@@ -24,4 +24,5 @@ const (
 	PathTeams            = "teams"
 	PathOncall           = "oncall"
 	PathDescriptionRevisions = "description-revisions"
+	PathRepositories     = "repositories"
 )

@@ -1,0 +1,318 @@
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+)
+
+// SourceRepoHandler handles namespace repository catalog and project
+// assignment endpoints.
+type SourceRepoHandler struct {
+	repos *service.SourceRepoService
+}
+
+// NewSourceRepoHandler creates a new SourceRepoHandler.
+func NewSourceRepoHandler(repos *service.SourceRepoService) *SourceRepoHandler {
+	return &SourceRepoHandler{repos: repos}
+}
+
+type createSourceRepoRequest struct {
+	URL   string  `json:"url"`
+	Name  *string `json:"name,omitempty"`
+	Token *string `json:"token,omitempty"`
+}
+
+type updateSourceRepoRequest struct {
+	Name  *string `json:"name,omitempty"`
+	Token *string `json:"token,omitempty"`
+}
+
+type sourceRepoIDRequest struct {
+	RepositoryID string `json:"repository_id"`
+}
+
+// sourceRepoResponse is the API shape of a repository. The token is never
+// included, only has_token.
+type sourceRepoResponse struct {
+	ID            uuid.UUID  `json:"id"`
+	NamespaceID   uuid.UUID  `json:"namespace_id"`
+	Name          string     `json:"name"`
+	URL           string     `json:"url"`
+	Provider      string     `json:"provider"`
+	HasToken      bool       `json:"has_token"`
+	FullName      *string    `json:"full_name"`
+	Description   *string    `json:"description"`
+	DefaultBranch *string    `json:"default_branch"`
+	Visibility    *string    `json:"visibility"`
+	Archived      *bool      `json:"archived"`
+	Stars         *int       `json:"stars"`
+	SyncStatus    string     `json:"sync_status"`
+	SyncError     *string    `json:"sync_error"`
+	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
+	resp := sourceRepoResponse{
+		ID:            r.ID,
+		NamespaceID:   r.NamespaceID,
+		Name:          r.Name,
+		URL:           r.URL,
+		Provider:      r.Provider,
+		HasToken:      r.HasToken(),
+		FullName:      r.FullName,
+		Description:   r.Description,
+		DefaultBranch: r.DefaultBranch,
+		Visibility:    r.Visibility,
+		Archived:      r.Archived,
+		Stars:         r.Stars,
+		SyncStatus:    r.SyncStatus,
+		SyncError:     r.SyncError,
+		CreatedAt:     r.CreatedAt.UTC(),
+		UpdatedAt:     r.UpdatedAt.UTC(),
+	}
+	if r.LastSyncedAt != nil {
+		t := r.LastSyncedAt.UTC()
+		resp.LastSyncedAt = &t
+	}
+	return resp
+}
+
+func toSourceRepoResponses(repos []model.SourceRepo) []sourceRepoResponse {
+	resp := make([]sourceRepoResponse, len(repos))
+	for i := range repos {
+		resp[i] = toSourceRepoResponse(&repos[i])
+	}
+	return resp
+}
+
+// ListNamespace handles GET /api/v1/namespaces/{slug}/repositories
+func (h *SourceRepoHandler) ListNamespace(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	includeArchived := r.URL.Query().Get("include_archived") == "true"
+	repos, err := h.repos.ListNamespaceRepos(r.Context(), info, chi.URLParam(r, "slug"), includeArchived)
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to list source repositories")
+		return
+	}
+	writeData(w, http.StatusOK, toSourceRepoResponses(repos))
+}
+
+// CreateNamespace handles POST /api/v1/namespaces/{slug}/repositories
+func (h *SourceRepoHandler) CreateNamespace(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	var req createSourceRepoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	repo, err := h.repos.CreateNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), service.CreateSourceRepoInput{
+		URL: req.URL, Name: req.Name, Token: req.Token,
+	})
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to create source repository")
+		return
+	}
+	writeData(w, http.StatusCreated, toSourceRepoResponse(repo))
+}
+
+// GetNamespace handles GET /api/v1/namespaces/{slug}/repositories/{repoId}
+func (h *SourceRepoHandler) GetNamespace(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, ok := parseUUIDParam(w, r, "repoId", "invalid repository ID")
+	if !ok {
+		return
+	}
+	repo, err := h.repos.GetNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), repoID)
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to get source repository")
+		return
+	}
+	writeData(w, http.StatusOK, toSourceRepoResponse(repo))
+}
+
+// UpdateNamespace handles PATCH /api/v1/namespaces/{slug}/repositories/{repoId}
+func (h *SourceRepoHandler) UpdateNamespace(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, ok := parseUUIDParam(w, r, "repoId", "invalid repository ID")
+	if !ok {
+		return
+	}
+	var req updateSourceRepoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	repo, err := h.repos.UpdateNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), repoID, service.UpdateSourceRepoInput{
+		Name: req.Name, Token: req.Token,
+	})
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to update source repository")
+		return
+	}
+	writeData(w, http.StatusOK, toSourceRepoResponse(repo))
+}
+
+// DeleteNamespace handles DELETE /api/v1/namespaces/{slug}/repositories/{repoId}
+func (h *SourceRepoHandler) DeleteNamespace(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, ok := parseUUIDParam(w, r, "repoId", "invalid repository ID")
+	if !ok {
+		return
+	}
+	if err := h.repos.DeleteNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), repoID); err != nil {
+		handleSourceRepoError(w, r, err, "failed to delete source repository")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// SyncNamespace handles POST /api/v1/namespaces/{slug}/repositories/{repoId}/sync
+func (h *SourceRepoHandler) SyncNamespace(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, ok := parseUUIDParam(w, r, "repoId", "invalid repository ID")
+	if !ok {
+		return
+	}
+	if err := h.repos.SyncNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), repoID); err != nil {
+		handleSourceRepoError(w, r, err, "failed to queue source repository sync")
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// ListProject handles GET /api/v1/{namespace}/projects/{projectKey}/repositories
+func (h *SourceRepoHandler) ListProject(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repos, err := h.repos.ListProjectRepos(r.Context(), info, chi.URLParam(r, "projectKey"))
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to list project repositories")
+		return
+	}
+	writeData(w, http.StatusOK, toSourceRepoResponses(repos))
+}
+
+// ListAvailableProject handles GET /api/v1/{namespace}/projects/{projectKey}/repositories/available
+func (h *SourceRepoHandler) ListAvailableProject(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repos, err := h.repos.ListAvailableProjectRepos(r.Context(), info, chi.URLParam(r, "projectKey"))
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to list available repositories")
+		return
+	}
+	writeData(w, http.StatusOK, toSourceRepoResponses(repos))
+}
+
+// AssignProject handles POST /api/v1/{namespace}/projects/{projectKey}/repositories
+func (h *SourceRepoHandler) AssignProject(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, ok := decodeRepositoryID(w, r)
+	if !ok {
+		return
+	}
+	repo, created, err := h.repos.AssignProjectRepo(r.Context(), info, chi.URLParam(r, "projectKey"), repoID)
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to assign repository to project")
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeData(w, status, toSourceRepoResponse(repo))
+}
+
+// UnassignProject handles DELETE /api/v1/{namespace}/projects/{projectKey}/repositories/{repoId}
+func (h *SourceRepoHandler) UnassignProject(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	repoID, ok := parseUUIDParam(w, r, "repoId", "invalid repository ID")
+	if !ok {
+		return
+	}
+	if err := h.repos.UnassignProjectRepo(r.Context(), info, chi.URLParam(r, "projectKey"), repoID); err != nil {
+		handleSourceRepoError(w, r, err, "failed to unassign repository from project")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// decodeRepositoryID reads {"repository_id": "<uuid>"} from the body.
+func decodeRepositoryID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	var req sourceRepoIDRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(req.RepositoryID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid repository_id")
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+func handleSourceRepoError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		writeError(w, http.StatusNotFound, CodeNotFound, "repository not found")
+	case errors.Is(err, model.ErrForbidden):
+		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
+	case errors.Is(err, model.ErrValidation):
+		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+	case errors.Is(err, model.ErrAlreadyExists), errors.Is(err, model.ErrConflict):
+		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
+	default:
+		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
+		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
+	}
+}

@@ -1,0 +1,276 @@
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+)
+
+type srHandlerEnv struct {
+	h         *SourceRepoHandler
+	catalog   *srFakeCatalog
+	publisher *srFakePublisher
+	nsMembers *srFakeNSMembers
+	members   *mockProjectMemberRepo
+	ns        *model.Namespace
+	project   *model.Project
+}
+
+func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
+	t.Helper()
+	e := &srHandlerEnv{catalog: newSRFakeCatalog(), publisher: &srFakePublisher{},
+		nsMembers: &srFakeNSMembers{roles: map[[2]uuid.UUID]string{}}, members: newMockProjectMemberRepo()}
+	e.ns = &model.Namespace{ID: uuid.New(), Slug: "acme", DisplayName: "Acme"}
+	projects := newMockProjectRepo()
+	e.project = &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test", NamespaceID: &e.ns.ID}
+	projects.Create(context.Background(), e.project)
+
+	svc := service.NewSourceRepoService(service.SourceRepoDeps{
+		Repos:       e.catalog,
+		Assignments: newSRFakeAssignments(e.catalog),
+		Namespaces:  &srFakeNamespaces{bySlug: map[string]*model.Namespace{"acme": e.ns}},
+		NSMembers:   e.nsMembers,
+		Projects:    projects,
+		Members:     e.members,
+		Encryptor:   srFakeEncryptor{},
+	})
+	svc.SetPublisher(e.publisher)
+	e.h = NewSourceRepoHandler(svc)
+	return e
+}
+
+func (e *srHandlerEnv) nsUser(role string) *model.AuthInfo {
+	info := &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser}
+	e.nsMembers.roles[[2]uuid.UUID{e.ns.ID, info.UserID}] = role
+	return info
+}
+
+func (e *srHandlerEnv) projectUser(role string) *model.AuthInfo {
+	info := &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser}
+	e.members.Add(context.Background(), &model.ProjectMember{ID: uuid.New(), ProjectID: e.project.ID, UserID: info.UserID, Role: role})
+	return info
+}
+
+func (e *srHandlerEnv) seed(url string) *model.SourceRepo {
+	r := &model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: url, URL: url,
+		Provider: model.SourceRepoProviderGitHub, SyncStatus: model.SourceRepoSyncOK}
+	e.catalog.Create(context.Background(), r)
+	return r
+}
+
+// srRequest builds a request with chi URL params and optional auth.
+func srRequest(method, target, body string, info *model.AuthInfo, params map[string]string) *http.Request {
+	req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	if info != nil {
+		ctx = model.ContextWithAuthInfo(ctx, info)
+	}
+	return req.WithContext(ctx)
+}
+
+func srData(t *testing.T, w *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	var resp struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v (%s)", err, w.Body.String())
+	}
+	if err := json.Unmarshal(resp.Data, v); err != nil {
+		t.Fatalf("decode data: %v", err)
+	}
+}
+
+func TestSourceRepoHandler_CreateNamespace_HidesToken(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	w := httptest.NewRecorder()
+	e.h.CreateNamespace(w, srRequest(http.MethodPost, "/api/v1/namespaces/acme/repositories",
+		`{"url":"https://github.com/acme/api.git","token":"secret"}`, e.nsUser(model.NamespaceRoleOwner), map[string]string{"slug": "acme"}))
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "enc(") || strings.Contains(w.Body.String(), "token_enc") {
+		t.Fatalf("response leaks the token: %s", w.Body.String())
+	}
+	var got map[string]any
+	srData(t, w, &got)
+	if got["has_token"] != true || got["url"] != "https://github.com/acme/api" || got["sync_status"] != "pending" {
+		t.Fatalf("unexpected body %v", got)
+	}
+	if got["full_name"] != nil {
+		t.Fatalf("unsynced metadata must be null, got %v", got["full_name"])
+	}
+}
+
+func TestSourceRepoHandler_CreateNamespace_Errors(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   string
+		info   func(e *srHandlerEnv) *model.AuthInfo
+		status int
+		key    string
+	}{
+		{"invalid url", `{"url":"nope nope"}`, func(e *srHandlerEnv) *model.AuthInfo { return e.nsUser(model.NamespaceRoleOwner) }, http.StatusBadRequest, "repo_url_invalid"},
+		{"bad json", `{`, func(e *srHandlerEnv) *model.AuthInfo { return e.nsUser(model.NamespaceRoleOwner) }, http.StatusBadRequest, ""},
+		{"member forbidden", `{"url":"https://github.com/a/b"}`, func(e *srHandlerEnv) *model.AuthInfo { return e.nsUser(model.NamespaceRoleMember) }, http.StatusForbidden, ""},
+		{"unauthenticated", `{"url":"https://github.com/a/b"}`, func(*srHandlerEnv) *model.AuthInfo { return nil }, http.StatusUnauthorized, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSRHandlerEnv(t)
+			w := httptest.NewRecorder()
+			e.h.CreateNamespace(w, srRequest(http.MethodPost, "/api/v1/namespaces/acme/repositories", tc.body, tc.info(e), map[string]string{"slug": "acme"}))
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			if tc.key != "" && !strings.Contains(w.Body.String(), `"error_key":"`+tc.key+`"`) {
+				t.Fatalf("missing error_key %s: %s", tc.key, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestSourceRepoHandler_CreateNamespace_DuplicateIs409(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	e.seed("https://github.com/acme/api")
+	w := httptest.NewRecorder()
+	e.h.CreateNamespace(w, srRequest(http.MethodPost, "/", `{"url":"https://github.com/acme/api"}`,
+		e.nsUser(model.NamespaceRoleOwner), map[string]string{"slug": "acme"}))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "repo_url_in_use") {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSourceRepoHandler_ListNamespace_IncludeArchived(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	e.seed("https://github.com/a/live")
+	old := e.seed("https://github.com/a/old")
+	yes := true
+	e.catalog.repos[old.ID].Archived = &yes
+	info := e.nsUser(model.NamespaceRoleMember)
+
+	for target, want := range map[string]int{"/?": 1, "/?include_archived=true": 2} {
+		w := httptest.NewRecorder()
+		e.h.ListNamespace(w, srRequest(http.MethodGet, target, "", info, map[string]string{"slug": "acme"}))
+		var got []map[string]any
+		srData(t, w, &got)
+		if w.Code != http.StatusOK || len(got) != want {
+			t.Fatalf("%s: status %d, %d repos, want %d", target, w.Code, len(got), want)
+		}
+	}
+}
+
+func TestSourceRepoHandler_UpdateGetDelete(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	info := e.nsUser(model.NamespaceRoleAdmin)
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+
+	w := httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"name":"Renamed","token":"t"}`, info, params))
+	var got map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["name"] != "Renamed" || got["has_token"] != true || len(e.publisher.subjects) != 1 {
+		t.Fatalf("update: status %d body %v published %v", w.Code, got, e.publisher.subjects)
+	}
+
+	w = httptest.NewRecorder()
+	e.h.DeleteNamespace(w, srRequest(http.MethodDelete, "/", "", info, params))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	e.h.GetNamespace(w, srRequest(http.MethodGet, "/", "", info, params))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("get after delete: %d", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	e.h.GetNamespace(w, srRequest(http.MethodGet, "/", "", info, map[string]string{"slug": "acme", "repoId": "not-a-uuid"}))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("bad id: %d", w.Code)
+	}
+}
+
+func TestSourceRepoHandler_SyncNamespace(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	info := e.nsUser(model.NamespaceRoleOwner)
+	w := httptest.NewRecorder()
+	e.h.SyncNamespace(w, srRequest(http.MethodPost, "/", "", info, map[string]string{"slug": "acme", "repoId": repo.ID.String()}))
+	if w.Code != http.StatusAccepted || len(e.publisher.subjects) != 1 {
+		t.Fatalf("status %d, published %v", w.Code, e.publisher.subjects)
+	}
+
+	e.catalog.repos[repo.ID].Provider = model.SourceRepoProviderGeneric
+	w = httptest.NewRecorder()
+	e.h.SyncNamespace(w, srRequest(http.MethodPost, "/", "", info, map[string]string{"slug": "acme", "repoId": repo.ID.String()}))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "repo_sync_unsupported") {
+		t.Fatalf("generic: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSourceRepoHandler_ProjectAssignment(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	admin := e.projectUser(model.ProjectRoleAdmin)
+	params := map[string]string{"projectKey": "TEST"}
+	body := `{"repository_id":"` + repo.ID.String() + `"}`
+
+	w := httptest.NewRecorder()
+	e.h.ListAvailableProject(w, srRequest(http.MethodGet, "/", "", admin, params))
+	var available []map[string]any
+	srData(t, w, &available)
+	if w.Code != http.StatusOK || len(available) != 1 {
+		t.Fatalf("available: %d %v", w.Code, available)
+	}
+
+	for i, want := range []int{http.StatusCreated, http.StatusOK} {
+		w = httptest.NewRecorder()
+		e.h.AssignProject(w, srRequest(http.MethodPost, "/", body, admin, params))
+		if w.Code != want {
+			t.Fatalf("assign #%d: %d, want %d: %s", i+1, w.Code, want, w.Body.String())
+		}
+	}
+
+	w = httptest.NewRecorder()
+	e.h.ListProject(w, srRequest(http.MethodGet, "/", "", e.projectUser(model.ProjectRoleViewer), params))
+	var assigned []map[string]any
+	srData(t, w, &assigned)
+	if len(assigned) != 1 {
+		t.Fatalf("assigned = %v", assigned)
+	}
+
+	unassign := map[string]string{"projectKey": "TEST", "repoId": repo.ID.String()}
+	w = httptest.NewRecorder()
+	e.h.UnassignProject(w, srRequest(http.MethodDelete, "/", "", admin, unassign))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("unassign: %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	e.h.UnassignProject(w, srRequest(http.MethodDelete, "/", "", admin, unassign))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("second unassign: %d", w.Code)
+	}
+
+	w = httptest.NewRecorder()
+	e.h.AssignProject(w, srRequest(http.MethodPost, "/", `{"repository_id":"nope"}`, admin, params))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id: %d", w.Code)
+	}
+}

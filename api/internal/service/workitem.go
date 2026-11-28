@@ -120,6 +120,7 @@ type CreateWorkItemInput struct {
 	DueDate      *time.Time
 	CustomFields map[string]interface{}
 	WatcherIDs   []uuid.UUID
+	RepositoryIDs []uuid.UUID // source repositories to link; each must be assigned to the project
 }
 
 // UpdateWorkItemInput holds the input for updating a work item.
@@ -223,6 +224,9 @@ type WorkItemService struct {
 	maxUploadSize int64
 	publisher     EventPublisher
 	embedCache    *FeatureFlagCache
+	repoLinks       WorkItemSourceRepoRepository
+	repoCatalog     WorkItemSourceRepoCatalog
+	repoAssignments WorkItemSourceRepoAssignments
 }
 
 // WorkItemServiceOption configures a WorkItemService at construction time.
@@ -308,6 +312,15 @@ func WithPublisher(p EventPublisher) WorkItemServiceOption {
 // WithEmbedCache enables the semantic-search feature-flag cache. Optional.
 func WithEmbedCache(cache *FeatureFlagCache) WorkItemServiceOption {
 	return func(s *WorkItemService) { s.embedCache = cache }
+}
+
+// WithSourceRepos wires work item <-> source repository links.
+func WithSourceRepos(links WorkItemSourceRepoRepository, catalog WorkItemSourceRepoCatalog, assignments WorkItemSourceRepoAssignments) WorkItemServiceOption {
+	return func(s *WorkItemService) {
+		s.repoLinks = links
+		s.repoCatalog = catalog
+		s.repoAssignments = assignments
+	}
 }
 
 // NewWorkItemService creates a WorkItemService from the given options. Callers
@@ -421,6 +434,11 @@ func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, proj
 		}
 	}
 
+	createRepos, repoErr := s.reposForCreate(ctx, project, input.RepositoryIDs)
+	if repoErr != nil {
+		return nil, repoErr
+	}
+
 	// Validate complexity against project settings
 	if input.Complexity != nil {
 		if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
@@ -520,6 +538,7 @@ func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, proj
 			log.Ctx(ctx).Warn().Err(err).Str("user_id", watcherUserID.String()).Msg("failed to add watcher on create")
 		}
 	}
+	s.linkReposOnCreate(ctx, info, item.ID, createRepos)
 
 	// Publish assignment notification if item was created with an assignee
 	s.publishAssignment(ctx, projectKey, item, info.UserID)

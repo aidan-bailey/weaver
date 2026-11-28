@@ -23,6 +23,7 @@ import { MentionSearchModal } from '@/components/ui/MentionSearchModal'
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete'
 import { getLocalizedError } from '@/utils/apiError'
 import { TeamsPage } from './TeamsPage'
+import { ProjectRepositoriesTab } from '@/components/repositories/ProjectRepositoriesTab'
 import type { UserSearchResult } from '@/api/users'
 
 function TruncatedName({ name, className }: { name: string; className?: string }) {
@@ -332,6 +333,7 @@ export function ProjectSettingsPage() {
     ...(canManageMembers ? [
       { key: 'invites', label: t('projects.settings.tab.invites') },
       { key: 'workItems', label: t('projects.settings.tab.workItems') },
+      { key: 'repositories', label: t('projects.settings.tab.repositories') },
     ] : []),
   ]
 
@@ -745,6 +747,9 @@ export function ProjectSettingsPage() {
 
       {/* ───── Teams tab ───── */}
       {effectiveTab === 'teams' && <TeamsPage />}
+
+      {/* ───── Repositories tab ───── */}
+      {effectiveTab === 'repositories' && <ProjectRepositoriesTab />}
 
       {/* ───── Invites tab ───── */}
       {effectiveTab === 'invites' && (

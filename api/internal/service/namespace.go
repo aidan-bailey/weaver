@@ -51,6 +51,12 @@ type NamespaceMemberRepository interface {
 	CountOwnedByUser(ctx context.Context, userID uuid.UUID) (int, error)
 }
 
+// NamespaceRepoAssignmentCleaner clears a project's source repository
+// assignments when the project moves to another namespace.
+type NamespaceRepoAssignmentCleaner interface {
+	UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error
+}
+
 // NamespaceProjectRepository defines the project operations needed by the namespace service.
 type NamespaceProjectRepository interface {
 	ListAll(ctx context.Context) ([]model.Project, error)
@@ -82,15 +88,16 @@ type NamespaceProjectMemberRepository interface {
 
 // NamespaceService handles namespace business logic.
 type NamespaceService struct {
-	namespaces     NamespaceRepository
-	members        NamespaceMemberRepository
-	projects       NamespaceProjectRepository
-	projectMembers NamespaceProjectMemberRepository
-	users          NamespaceUserRepository
-	systemSettings NamespaceSystemSettingsRepository
-	userSettings   NamespaceUserSettingsRepository
-	invites        InviteRepository
-	publisher      EventPublisher
+	namespaces      NamespaceRepository
+	members         NamespaceMemberRepository
+	projects        NamespaceProjectRepository
+	projectMembers  NamespaceProjectMemberRepository
+	users           NamespaceUserRepository
+	systemSettings  NamespaceSystemSettingsRepository
+	userSettings    NamespaceUserSettingsRepository
+	invites         InviteRepository
+	publisher       EventPublisher
+	repoAssignments NamespaceRepoAssignmentCleaner
 }
 
 // NewNamespaceService creates a new NamespaceService.
@@ -110,6 +117,11 @@ func NewNamespaceService(namespaces NamespaceRepository, members NamespaceMember
 // SetPublisher configures the event publisher for notifications.
 func (s *NamespaceService) SetPublisher(p EventPublisher) {
 	s.publisher = p
+}
+
+// SetSourceRepoAssignments configures clearing of repository assignments on project migration.
+func (s *NamespaceService) SetSourceRepoAssignments(a NamespaceRepoAssignmentCleaner) {
+	s.repoAssignments = a
 }
 
 // --- Namespace CRUD ---
@@ -849,6 +861,15 @@ func (s *NamespaceService) MigrateProject(ctx context.Context, info *model.AuthI
 	// Move the project
 	if err := s.projects.SetNamespaceID(ctx, project.ID, toNs.ID); err != nil {
 		return fmt.Errorf("migrating project: %w", err)
+	}
+
+	// Catalog repositories belong to the old namespace. Existing item links
+	// stay (shown as unassigned); the project re-assigns from its new catalog.
+	if s.repoAssignments != nil {
+		if err := s.repoAssignments.UnassignAllForProject(ctx, project.ID); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("project_key", projectKey).
+				Msg("failed to clear source repository assignments after namespace migration")
+		}
 	}
 
 	log.Ctx(ctx).Info().

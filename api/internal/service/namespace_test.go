@@ -1146,3 +1146,27 @@ func TestListUserNamespaces_AdminHideDisabledSeesAll(t *testing.T) {
 		t.Fatalf("expected 2 namespaces (hide disabled), got %d", len(namespaces))
 	}
 }
+func TestMigrateProject_ClearsSourceRepoAssignments(t *testing.T) {
+	svc, nsRepo, memberRepo, projectRepo, userRepo, _ := newTestNamespaceServiceWithSettings()
+	info := nsAdminAuthInfo()
+	userRepo.addUser(model.RoleAdmin)
+
+	fromNs := &model.Namespace{ID: uuid.New(), Slug: "source", DisplayName: "Source"}
+	toNs := &model.Namespace{ID: uuid.New(), Slug: "target", DisplayName: "Target"}
+	nsRepo.Create(context.Background(), fromNs)
+	nsRepo.Create(context.Background(), toNs)
+	memberRepo.Add(context.Background(), &model.NamespaceMember{NamespaceID: fromNs.ID, UserID: info.UserID, Role: model.NamespaceRoleOwner})
+	memberRepo.Add(context.Background(), &model.NamespaceMember{NamespaceID: toNs.ID, UserID: info.UserID, Role: model.NamespaceRoleOwner})
+	projectID := uuid.New()
+	projectRepo.projects = []model.Project{{ID: projectID, Key: "PROJ", Name: "Test Project", NamespaceID: &fromNs.ID}}
+
+	assignments := newSRFakeAssignments(newSRFakeCatalog())
+	svc.SetSourceRepoAssignments(assignments)
+
+	if err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target"); err != nil {
+		t.Fatalf("MigrateProject: %v", err)
+	}
+	if len(assignments.cleared) != 1 || assignments.cleared[0] != projectID {
+		t.Fatalf("cleared = %v, want [%s]", assignments.cleared, projectID)
+	}
+}

@@ -54,6 +54,7 @@ const ADMIN_PAGES: { route: string; heading: string }[] = [
   { route: '/admin/directory', heading: 'Directory' },
   { route: '/admin/workflows', heading: 'Workflows' },
   { route: '/admin/integrations', heading: 'Integrations' },
+  { route: '/admin/repositories', heading: 'Repositories' },
   { route: '/admin/authentication', heading: 'Authentication' },
   { route: '/admin/api-keys', heading: 'System API Keys' },
   { route: '/admin/features', heading: 'Features' },

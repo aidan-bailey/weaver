@@ -32,6 +32,7 @@ import {
   Key,
   Plug,
   ToggleRight,
+  FolderGit2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -131,6 +132,7 @@ export function systemSettingsNavItems(t: Translate): SidebarNavItem[] {
     { to: `${base}/authentication`, label: t('admin.sidebar.authentication'), icon: Lock, end: false },
     { to: `${base}/api-keys`, label: t('admin.sidebar.apiKeys'), icon: Key, end: false },
     { to: `${base}/integrations`, label: t('admin.sidebar.integrations'), icon: Plug, end: false },
+    { to: `${base}/repositories`, label: t('admin.sidebar.repositories'), icon: FolderGit2, end: false },
     { to: `${base}/features`, label: t('admin.sidebar.features'), icon: ToggleRight, end: false },
   ]
 }

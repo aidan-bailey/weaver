@@ -26,8 +26,10 @@ const SAME_VALUE_ALLOWED = new Set([
   'brand.name',
   'search.entityType.team',
   'sidebar.support',
+  'workitems.filters.allRepositories', // de: the loanword "Repository"
 
   // Placeholder examples (emails, domains, format strings)
+  'repositories.urlPlaceholder',
   'admin.integrations.smtp.fromAddressPlaceholder',
   'admin.integrations.smtp.fromNamePlaceholder',
   'admin.integrations.smtp.imapHostPlaceholder',

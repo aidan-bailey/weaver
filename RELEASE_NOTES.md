@@ -2,6 +2,16 @@
 
 Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The releases below are upstream Taskwondo's, kept unchanged.
 
+# Unreleased
+
+## New Features
+
+- **Source repositories** — namespaces register source repositories in a catalog (Namespace Settings → Repositories; System Settings → Repositories for the default namespace). GitHub repositories get their metadata (description, default branch, visibility, stars, archived) synced by the worker, with an optional per-repository access token stored encrypted; other hosts are stored without metadata
+- **Project repositories** — project owners and admins choose which catalog repositories their project uses (Project Settings → Repositories)
+- **Work item links** — link a work item to 0..* of its project's repositories from the item's Repositories tab, the create form or the MCP tools (`list_project_repositories`, `link_repository`, `unlink_repository`); links appear in the Activity log
+- **Repository filter** — filter the work item list by repository (including "No repository"); saved searches keep the filter
+- **`REPO_SYNC_INTERVAL`** — how often the worker re-syncs stale repositories (default `1h`)
+
 # v0.4.1
 
 A Cmd/Ctrl+K command palette that merges navigation with search, macOS development support, a hardened Go API with stricter validation and rate limiting, MCP server binaries cross-compiled for Linux, macOS, and Windows, and an MCPB bundle that now installs on Claude Desktop for macOS.

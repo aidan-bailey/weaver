@@ -17,7 +17,7 @@
 
 ## Periodic tasks
 
-A job on a timer is a `PeriodicTask`, run by the `Scheduler` rather than subscribed by the dispatcher; the existing ones are `stats.summarize`, `sla.monitor`, `oncall.rotation` and `token.cleanup`. Add it with `scheduler.Add(workers.PeriodicTask{...})` beside them in `api/cmd/worker/main.go`.
+A job on a timer is a `PeriodicTask`, run by the `Scheduler` rather than subscribed by the dispatcher; the existing ones are `stats.summarize`, `sla.monitor`, `oncall.rotation`, `token.cleanup` and `repository.refresh`. Add it with `scheduler.Add(workers.PeriodicTask{...})` beside them in `api/cmd/worker/main.go`.
 
 ## Traps
 

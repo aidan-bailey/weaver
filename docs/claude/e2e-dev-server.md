@@ -17,6 +17,7 @@
 - **Pass `BASE_URL` explicitly.** `test/e2e/playwright.config.ts` loads dotenv from `test/.env` (its relative path resolves from `test/e2e/`, though the comment beside it says the repo root), and that file is not committed, so `BASE_URL` comes only from your shell. A shell that sourced the root `.env` has `BASE_URL` pointing at `:3000` (nginx), not Vite.
 - **Login is rate-limited.** `/auth/login` allows 10 requests a minute per IP and each `testUser` spends 3, so more than about 3 dev-server tests in a minute hit 429s. Wait a minute or run fewer specs.
 - **The `admin` project mutates global settings.** It runs before `chromium-setup` (`test/e2e/tests/chromium.setup.ts`), which configures SMTP (Mailpit) and auth providers. Running a main-suite spec alone against a dev database that never ran those setup projects tests a different configuration.
+- **Project matching uses the full path.** The `namespace` project's `testMatch: /namespace/` (and `chromium`'s matching `testIgnore`) test the absolute file path. So in a checkout or worktree whose directory name contains `namespace`, every spec moves into the serial `namespace` project and `chromium` runs nothing. The Docker runner's `/e2e/tests/...` paths are unaffected. Check with `npx playwright test --list`.
 
 ## What the gates won't tell you
 

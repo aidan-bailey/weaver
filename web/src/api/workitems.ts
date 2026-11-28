@@ -57,6 +57,7 @@ export interface WorkItemFilter {
   assignee?: string[]
   queue?: string
   milestone?: string[]
+  repositories?: string[]
   label?: string
   cursor?: string
   limit?: number
@@ -80,6 +81,7 @@ export interface CreateWorkItemInput {
   visibility?: string
   due_date?: string
   watcher_ids?: string[]
+  repository_ids?: string[]
 }
 
 export interface UpdateWorkItemInput {
@@ -227,6 +229,7 @@ export async function listWorkItems(projectKey: string, filter: WorkItemFilter =
   if (filter.assignee?.length) params.set('assignees', filter.assignee.join(','))
   if (filter.queue) params.set('queue', filter.queue)
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))
+  if (filter.repositories?.length) params.set('repositories', filter.repositories.join(','))
   if (filter.label) params.set('label', filter.label)
   if (filter.cursor) params.set('cursor', filter.cursor)
   if (filter.limit) params.set('limit', String(filter.limit))

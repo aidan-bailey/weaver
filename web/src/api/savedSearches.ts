@@ -9,6 +9,7 @@ export interface SavedSearchFilters {
   priority?: string[]
   assignee?: string[]
   milestone?: string[]
+  repositories?: string[]
 }
 
 export interface SavedSearch {

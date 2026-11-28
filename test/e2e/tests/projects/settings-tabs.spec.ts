@@ -25,7 +25,7 @@ test.describe('Project settings tabs', () => {
     await expect(page.getByText('Manage who has access')).not.toBeVisible();
   });
 
-  test('all five tabs are present for project owners', async ({ page, testProject }) => {
+  test('all six tabs are present for project owners', async ({ page, testProject }) => {
     await page.goto(`/d/projects/${testProject.key}/settings`);
     await page.waitForLoadState('networkidle');
 
@@ -35,6 +35,7 @@ test.describe('Project settings tabs', () => {
     // Invites and Work Items tabs appear after permissions load
     await expect(page.getByRole('button', { name: 'Invites', exact: true })).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: 'Work Items', exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: 'Repositories', exact: true })).toBeVisible({ timeout: 10000 });
   });
 
   test('switching to Users tab shows members section', async ({ page, testProject }) => {

@@ -180,6 +180,19 @@ func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filt
 		qb.add("milestone_id = ANY(?)", pq.Array(filter.MilestoneIDs))
 	}
 
+	// Source repository filter. A link to a soft-deleted repository does not count.
+	const linkedRepoExists = `EXISTS (SELECT 1 FROM work_item_source_repositories wsr
+		JOIN source_repositories sr ON sr.id = wsr.source_repository_id AND sr.deleted_at IS NULL
+		WHERE wsr.work_item_id = wi.id`
+	if filter.SourceRepoNone && len(filter.SourceRepoIDs) > 0 {
+		qb.add("(NOT "+linkedRepoExists+") OR "+linkedRepoExists+" AND wsr.source_repository_id = ANY(?)))",
+			pq.Array(filter.SourceRepoIDs))
+	} else if filter.SourceRepoNone {
+		qb.addRaw("NOT " + linkedRepoExists + ")")
+	} else if len(filter.SourceRepoIDs) > 0 {
+		qb.add(linkedRepoExists+" AND wsr.source_repository_id = ANY(?))", pq.Array(filter.SourceRepoIDs))
+	}
+
 	// Labels filter (items must contain ALL specified labels)
 	if len(filter.Labels) > 0 {
 		qb.add("labels @> ?", pq.Array(filter.Labels))

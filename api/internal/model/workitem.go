@@ -107,6 +107,8 @@ type WorkItemFilter struct {
 	ReporterID *uuid.UUID // filter by reporter (customer's own tickets)
 	MilestoneIDs  []uuid.UUID // filter by milestone (multiple allowed)
 	MilestoneNone bool        // true = WHERE milestone_id IS NULL
+	SourceRepoIDs  []uuid.UUID // filter by linked source repository (any of)
+	SourceRepoNone bool        // true = items with no linked (non-deleted) repository
 	Labels        []string   // filter items that contain ALL these labels
 	ParentID   *uuid.UUID // children of a specific parent
 	ParentNone bool       // true = top-level items only (parent_id IS NULL)

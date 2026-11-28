@@ -1,0 +1,532 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// --- In-memory fakes for the source repository interfaces ---
+
+type srFakeCatalog struct {
+	repos   map[uuid.UUID]*model.SourceRepo
+	deleted map[uuid.UUID]bool
+}
+
+func newSRFakeCatalog() *srFakeCatalog {
+	return &srFakeCatalog{repos: map[uuid.UUID]*model.SourceRepo{}, deleted: map[uuid.UUID]bool{}}
+}
+
+func (f *srFakeCatalog) Create(_ context.Context, r *model.SourceRepo) error {
+	for id, existing := range f.repos {
+		if !f.deleted[id] && existing.NamespaceID == r.NamespaceID && strings.EqualFold(existing.URL, r.URL) {
+			return model.ErrAlreadyExists
+		}
+	}
+	r.CreatedAt, r.UpdatedAt = time.Now().UTC(), time.Now().UTC()
+	cp := *r
+	f.repos[r.ID] = &cp
+	return nil
+}
+
+func (f *srFakeCatalog) GetByID(_ context.Context, id uuid.UUID) (*model.SourceRepo, error) {
+	r, ok := f.repos[id]
+	if !ok || f.deleted[id] {
+		return nil, model.ErrNotFound
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (f *srFakeCatalog) GetByNamespaceAndURL(_ context.Context, nsID uuid.UUID, url string) (*model.SourceRepo, error) {
+	for id, r := range f.repos {
+		if !f.deleted[id] && r.NamespaceID == nsID && strings.EqualFold(r.URL, url) {
+			cp := *r
+			return &cp, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (f *srFakeCatalog) ListByNamespace(_ context.Context, nsID uuid.UUID, includeArchived bool) ([]model.SourceRepo, error) {
+	var out []model.SourceRepo
+	for id, r := range f.repos {
+		if f.deleted[id] || r.NamespaceID != nsID {
+			continue
+		}
+		if !includeArchived && r.Archived != nil && *r.Archived {
+			continue
+		}
+		out = append(out, *r)
+	}
+	return out, nil
+}
+
+func (f *srFakeCatalog) Update(_ context.Context, r *model.SourceRepo) error {
+	if _, ok := f.repos[r.ID]; !ok || f.deleted[r.ID] {
+		return model.ErrNotFound
+	}
+	cp := *r
+	f.repos[r.ID] = &cp
+	return nil
+}
+
+func (f *srFakeCatalog) SoftDelete(_ context.Context, id uuid.UUID) error {
+	if _, ok := f.repos[id]; !ok || f.deleted[id] {
+		return model.ErrNotFound
+	}
+	f.deleted[id] = true
+	return nil
+}
+
+type srFakeAssignments struct {
+	catalog *srFakeCatalog
+	pairs   map[[2]uuid.UUID]bool // {projectID, repoID}
+	cleared []uuid.UUID
+}
+
+func newSRFakeAssignments(c *srFakeCatalog) *srFakeAssignments {
+	return &srFakeAssignments{catalog: c, pairs: map[[2]uuid.UUID]bool{}}
+}
+
+func (f *srFakeAssignments) Assign(_ context.Context, projectID, repoID uuid.UUID) (bool, error) {
+	key := [2]uuid.UUID{projectID, repoID}
+	if f.pairs[key] {
+		return false, nil
+	}
+	f.pairs[key] = true
+	return true, nil
+}
+
+func (f *srFakeAssignments) Unassign(_ context.Context, projectID, repoID uuid.UUID) error {
+	key := [2]uuid.UUID{projectID, repoID}
+	if !f.pairs[key] {
+		return model.ErrNotFound
+	}
+	delete(f.pairs, key)
+	return nil
+}
+
+func (f *srFakeAssignments) IsAssigned(_ context.Context, projectID, repoID uuid.UUID) (bool, error) {
+	return f.pairs[[2]uuid.UUID{projectID, repoID}] && !f.catalog.deleted[repoID], nil
+}
+
+func (f *srFakeAssignments) ListByProject(_ context.Context, projectID uuid.UUID) ([]model.SourceRepo, error) {
+	var out []model.SourceRepo
+	for key := range f.pairs {
+		if key[0] != projectID || f.catalog.deleted[key[1]] {
+			continue
+		}
+		if r, ok := f.catalog.repos[key[1]]; ok {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func (f *srFakeAssignments) UnassignAllForProject(_ context.Context, projectID uuid.UUID) error {
+	for key := range f.pairs {
+		if key[0] == projectID {
+			delete(f.pairs, key)
+		}
+	}
+	f.cleared = append(f.cleared, projectID)
+	return nil
+}
+
+type srFakeEncryptor struct{ err error }
+
+func (f srFakeEncryptor) Encrypt(s string) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return "enc(" + s + ")", nil
+}
+
+type srFakePublisher struct {
+	subjects []string
+	payloads []any
+}
+
+func (f *srFakePublisher) Publish(subject string, data any) error {
+	f.subjects = append(f.subjects, subject)
+	f.payloads = append(f.payloads, data)
+	return nil
+}
+
+// --- Test environment ---
+
+type srTestEnv struct {
+	svc         *SourceRepoService
+	catalog     *srFakeCatalog
+	assignments *srFakeAssignments
+	publisher   *srFakePublisher
+	nsMembers   *mockNamespaceMemberRepo
+	members     *mockProjectMemberRepo
+	ns          *model.Namespace
+	project     *model.Project
+}
+
+func newSRTestEnv(t *testing.T) *srTestEnv {
+	t.Helper()
+	ctx := context.Background()
+	e := &srTestEnv{catalog: newSRFakeCatalog(), publisher: &srFakePublisher{}}
+	e.assignments = newSRFakeAssignments(e.catalog)
+
+	nsRepo := newMockNamespaceRepo()
+	e.nsMembers = newMockNamespaceMemberRepo()
+	projects := newMockProjectRepo()
+	e.members = newMockProjectMemberRepo()
+
+	e.ns = &model.Namespace{ID: uuid.New(), Slug: "acme", DisplayName: "Acme"}
+	nsRepo.Create(ctx, e.ns)
+	e.project = &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test", NamespaceID: &e.ns.ID}
+	projects.Create(ctx, e.project)
+
+	e.svc = NewSourceRepoService(SourceRepoDeps{
+		Repos:       e.catalog,
+		Assignments: e.assignments,
+		Namespaces:  nsRepo,
+		NSMembers:   e.nsMembers,
+		Projects:    projects,
+		Members:     e.members,
+		Encryptor:   srFakeEncryptor{},
+	})
+	e.svc.SetPublisher(e.publisher)
+	return e
+}
+
+// nsUser returns a user holding role in the env namespace ("" = not a member).
+func (e *srTestEnv) nsUser(role string) *model.AuthInfo {
+	info := userAuthInfo()
+	if role != "" {
+		e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: e.ns.ID, UserID: info.UserID, Role: role})
+	}
+	return info
+}
+
+// projectUser returns a user holding role in the env project.
+func (e *srTestEnv) projectUser(role string) *model.AuthInfo {
+	info := userAuthInfo()
+	e.members.Add(context.Background(), &model.ProjectMember{ID: uuid.New(), ProjectID: e.project.ID, UserID: info.UserID, Role: role})
+	return info
+}
+
+// seedRepo stores a GitHub repository directly in a namespace's catalog.
+func (e *srTestEnv) seedRepo(t *testing.T, nsID uuid.UUID, url string) *model.SourceRepo {
+	t.Helper()
+	r := &model.SourceRepo{ID: uuid.New(), NamespaceID: nsID, Name: url, URL: url,
+		Provider: model.SourceRepoProviderGitHub, SyncStatus: model.SourceRepoSyncOK}
+	if err := e.catalog.Create(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func srErrKey(err error) string {
+	key, _ := model.ErrorKey(err)
+	return key
+}
+
+func strPtrSR(s string) *string { return &s }
+
+// --- Catalog ---
+
+func TestCreateNamespaceRepo_NormalizesEncryptsAndPublishes(t *testing.T) {
+	e := newSRTestEnv(t)
+	info := e.nsUser(model.NamespaceRoleOwner)
+
+	repo, err := e.svc.CreateNamespaceRepo(context.Background(), info, "acme", CreateSourceRepoInput{
+		URL: "git@github.com:acme/api.git", Token: strPtrSR("  tok  "),
+	})
+	if err != nil {
+		t.Fatalf("CreateNamespaceRepo: %v", err)
+	}
+	if repo.URL != "https://github.com/acme/api" || repo.Name != "acme/api" || repo.Provider != model.SourceRepoProviderGitHub {
+		t.Fatalf("unexpected repo %+v", repo)
+	}
+	if repo.SyncStatus != model.SourceRepoSyncPending {
+		t.Fatalf("sync status = %q", repo.SyncStatus)
+	}
+	if repo.TokenEnc == nil || *repo.TokenEnc != "enc(tok)" {
+		t.Fatalf("token not encrypted: %v", repo.TokenEnc)
+	}
+	if len(e.publisher.subjects) != 1 || e.publisher.subjects[0] != model.EventRepositorySync {
+		t.Fatalf("published %v", e.publisher.subjects)
+	}
+	if evt := e.publisher.payloads[0].(model.RepositorySyncEvent); evt.RepositoryID != repo.ID {
+		t.Fatalf("payload = %+v", evt)
+	}
+}
+
+func TestCreateNamespaceRepo_GenericIsUnsupportedAndNotPublished(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo, err := e.svc.CreateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleAdmin), "acme",
+		CreateSourceRepoInput{URL: "https://gitlab.com/acme/api", Name: strPtrSR("API")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repo.Provider != model.SourceRepoProviderGeneric || repo.SyncStatus != model.SourceRepoSyncUnsupported || repo.Name != "API" {
+		t.Fatalf("unexpected repo %+v", repo)
+	}
+	if len(e.publisher.subjects) != 0 {
+		t.Fatalf("generic repo published %v", e.publisher.subjects)
+	}
+}
+
+func TestCreateNamespaceRepo_ValidationErrors(t *testing.T) {
+	cases := []struct {
+		name  string
+		input CreateSourceRepoInput
+		key   string
+	}{
+		{"invalid url", CreateSourceRepoInput{URL: "not a url"}, "repo_url_invalid"},
+		{"token on generic", CreateSourceRepoInput{URL: "https://gitlab.com/a/b", Token: strPtrSR("t")}, "repo_token_unsupported"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSRTestEnv(t)
+			_, err := e.svc.CreateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", tc.input)
+			if !errors.Is(err, model.ErrValidation) || srErrKey(err) != tc.key {
+				t.Fatalf("error = %v (key %q), want key %q", err, srErrKey(err), tc.key)
+			}
+		})
+	}
+}
+
+func TestCreateNamespaceRepo_DuplicateURL(t *testing.T) {
+	e := newSRTestEnv(t)
+	info := e.nsUser(model.NamespaceRoleOwner)
+	if _, err := e.svc.CreateNamespaceRepo(context.Background(), info, "acme", CreateSourceRepoInput{URL: "https://github.com/acme/api"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.svc.CreateNamespaceRepo(context.Background(), info, "acme", CreateSourceRepoInput{URL: "https://github.com/acme/api.git"})
+	if !errors.Is(err, model.ErrAlreadyExists) || srErrKey(err) != "repo_url_in_use" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestCreateNamespaceRepo_Authorization(t *testing.T) {
+	cases := []struct {
+		name string
+		info func(e *srTestEnv) *model.AuthInfo
+		want error
+	}{
+		{"member forbidden", func(e *srTestEnv) *model.AuthInfo { return e.nsUser(model.NamespaceRoleMember) }, model.ErrForbidden},
+		{"non-member not found", func(e *srTestEnv) *model.AuthInfo { return e.nsUser("") }, model.ErrNotFound},
+		{"system admin allowed", func(e *srTestEnv) *model.AuthInfo {
+			info := e.nsUser("")
+			info.GlobalRole = model.RoleAdmin
+			return info
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSRTestEnv(t)
+			_, err := e.svc.CreateNamespaceRepo(context.Background(), tc.info(e), "acme", CreateSourceRepoInput{URL: "https://github.com/a/b"})
+			if (tc.want == nil && err != nil) || (tc.want != nil && !errors.Is(err, tc.want)) {
+				t.Fatalf("error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateNamespaceRepo_EncryptFailure(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.svc.encryptor = srFakeEncryptor{err: errors.New("boom")}
+	_, err := e.svc.CreateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme",
+		CreateSourceRepoInput{URL: "https://github.com/a/b", Token: strPtrSR("t")})
+	if err == nil || !strings.Contains(err.Error(), "encrypting repository token") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestListNamespaceRepos_MemberReadsAndArchivedHidden(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.seedRepo(t, e.ns.ID, "https://github.com/a/live")
+	archived := e.seedRepo(t, e.ns.ID, "https://github.com/a/old")
+	yes := true
+	e.catalog.repos[archived.ID].Archived = &yes
+	info := e.nsUser(model.NamespaceRoleMember)
+
+	got, err := e.svc.ListNamespaceRepos(context.Background(), info, "acme", false)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %d repos, err %v", len(got), err)
+	}
+	all, _ := e.svc.ListNamespaceRepos(context.Background(), info, "acme", true)
+	if len(all) != 2 {
+		t.Fatalf("include archived: got %d", len(all))
+	}
+}
+
+func TestGetNamespaceRepo_OtherNamespaceIsNotFound(t *testing.T) {
+	e := newSRTestEnv(t)
+	foreign := e.seedRepo(t, uuid.New(), "https://github.com/x/y")
+	_, err := e.svc.GetNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", foreign.ID)
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestUpdateNamespaceRepo_TokenChangeResetsStatusAndPublishes(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.catalog.repos[repo.ID].SyncStatus = model.SourceRepoSyncError
+	e.catalog.repos[repo.ID].SyncError = strPtrSR(model.SourceRepoErrAuthFailed)
+
+	got, err := e.svc.UpdateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", repo.ID,
+		UpdateSourceRepoInput{Token: strPtrSR("new")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TokenEnc == nil || *got.TokenEnc != "enc(new)" || got.SyncStatus != model.SourceRepoSyncPending || got.SyncError != nil {
+		t.Fatalf("unexpected repo %+v", got)
+	}
+	if len(e.publisher.subjects) != 1 {
+		t.Fatalf("published %d events", len(e.publisher.subjects))
+	}
+}
+
+func TestUpdateNamespaceRepo_ClearTokenAndRename(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.catalog.repos[repo.ID].TokenEnc = strPtrSR("enc(old)")
+	info := e.nsUser(model.NamespaceRoleAdmin)
+
+	got, err := e.svc.UpdateNamespaceRepo(context.Background(), info, "acme", repo.ID, UpdateSourceRepoInput{Token: strPtrSR("")})
+	if err != nil || got.TokenEnc != nil {
+		t.Fatalf("clear token: %+v, %v", got, err)
+	}
+	published := len(e.publisher.subjects)
+
+	got, err = e.svc.UpdateNamespaceRepo(context.Background(), info, "acme", repo.ID, UpdateSourceRepoInput{Name: strPtrSR("   ")})
+	if err != nil || got.Name != "a/b" {
+		t.Fatalf("blank rename should restore the default name: %+v, %v", got, err)
+	}
+	if len(e.publisher.subjects) != published {
+		t.Fatal("a rename must not publish a sync")
+	}
+}
+
+func TestUpdateNamespaceRepo_TokenOnGenericRejected(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://gitlab.com/a/b")
+	e.catalog.repos[repo.ID].Provider = model.SourceRepoProviderGeneric
+	_, err := e.svc.UpdateNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", repo.ID,
+		UpdateSourceRepoInput{Token: strPtrSR("t")})
+	if srErrKey(err) != "repo_token_unsupported" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestDeleteNamespaceRepo_SoftDeletes(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	info := e.nsUser(model.NamespaceRoleOwner)
+	if err := e.svc.DeleteNamespaceRepo(context.Background(), info, "acme", repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GetNamespaceRepo(context.Background(), info, "acme", repo.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("deleted repo still readable: %v", err)
+	}
+}
+
+func TestSyncNamespaceRepo(t *testing.T) {
+	e := newSRTestEnv(t)
+	info := e.nsUser(model.NamespaceRoleOwner)
+	gh := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.catalog.repos[gh.ID].SyncError = strPtrSR(model.SourceRepoErrFetchFailed)
+	if err := e.svc.SyncNamespaceRepo(context.Background(), info, "acme", gh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.publisher.subjects) != 1 {
+		t.Fatalf("published %v", e.publisher.subjects)
+	}
+	if got := e.catalog.repos[gh.ID]; got.SyncStatus != model.SourceRepoSyncPending || got.SyncError != nil {
+		t.Fatalf("a manual sync must mark the repo pending: %+v", got)
+	}
+
+	generic := e.seedRepo(t, e.ns.ID, "https://gitlab.com/a/b")
+	e.catalog.repos[generic.ID].Provider = model.SourceRepoProviderGeneric
+	if err := e.svc.SyncNamespaceRepo(context.Background(), info, "acme", generic.ID); srErrKey(err) != "repo_sync_unsupported" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// --- Project assignment ---
+
+func TestAssignProjectRepo_IdempotentAndListed(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	info := e.projectUser(model.ProjectRoleAdmin)
+
+	_, created, err := e.svc.AssignProjectRepo(context.Background(), info, "TEST", repo.ID)
+	if err != nil || !created {
+		t.Fatalf("first assign: created=%v err=%v", created, err)
+	}
+	_, created, err = e.svc.AssignProjectRepo(context.Background(), info, "TEST", repo.ID)
+	if err != nil || created {
+		t.Fatalf("second assign: created=%v err=%v", created, err)
+	}
+	listed, err := e.svc.ListProjectRepos(context.Background(), e.projectUser(model.ProjectRoleViewer), "TEST")
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("viewer list: %d repos, err %v", len(listed), err)
+	}
+}
+
+func TestAssignProjectRepo_Rejections(t *testing.T) {
+	e := newSRTestEnv(t)
+	foreign := e.seedRepo(t, uuid.New(), "https://github.com/x/y")
+	own := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+
+	_, _, err := e.svc.AssignProjectRepo(context.Background(), e.projectUser(model.ProjectRoleOwner), "TEST", foreign.ID)
+	if srErrKey(err) != "repo_not_in_namespace" {
+		t.Fatalf("foreign repo: %v", err)
+	}
+	_, _, err = e.svc.AssignProjectRepo(context.Background(), e.projectUser(model.ProjectRoleMember), "TEST", own.ID)
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("member: %v", err)
+	}
+	_, _, err = e.svc.AssignProjectRepo(context.Background(), e.projectUser(model.ProjectRoleOwner), "TEST", uuid.New())
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("unknown repo: %v", err)
+	}
+}
+
+func TestListAvailableProjectRepos_ExcludesAssigned(t *testing.T) {
+	e := newSRTestEnv(t)
+	assigned := e.seedRepo(t, e.ns.ID, "https://github.com/a/one")
+	free := e.seedRepo(t, e.ns.ID, "https://github.com/a/two")
+	info := e.projectUser(model.ProjectRoleOwner)
+	if _, _, err := e.svc.AssignProjectRepo(context.Background(), info, "TEST", assigned.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.svc.ListAvailableProjectRepos(context.Background(), info, "TEST")
+	if err != nil || len(got) != 1 || got[0].ID != free.ID {
+		t.Fatalf("available = %+v, err %v", got, err)
+	}
+	if _, err := e.svc.ListAvailableProjectRepos(context.Background(), e.projectUser(model.ProjectRoleMember), "TEST"); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("member must not browse the catalog: %v", err)
+	}
+}
+
+func TestUnassignProjectRepo(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	info := e.projectUser(model.ProjectRoleOwner)
+	if _, _, err := e.svc.AssignProjectRepo(context.Background(), info, "TEST", repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.UnassignProjectRepo(context.Background(), info, "TEST", repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.UnassignProjectRepo(context.Background(), info, "TEST", repo.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("second unassign: %v", err)
+	}
+}

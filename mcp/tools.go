@@ -133,6 +133,7 @@ func listWorkItemsTool() mcp.Tool {
 		mcp.WithArray("type", mcp.WithStringItems(), mcp.Description("Filter by type: task, ticket, bug, feedback, epic")),
 		mcp.WithString("assignee", mcp.Description("Filter by assignee: 'me', 'unassigned', or user email")),
 		mcp.WithArray("milestone", mcp.WithStringItems(), mcp.Description("Filter by milestone UUIDs (from list_milestones). Use ['none'] for items with no milestone.")),
+		mcp.WithArray("repositories", mcp.WithStringItems(), mcp.Description("Filter by linked repository UUIDs (from list_project_repositories). Use ['none'] for items with no linked repository.")),
 		mcp.WithString("search", mcp.Description("Full-text search query")),
 		mcp.WithNumber("limit", mcp.Description("Max results to return (default 20)")),
 	)
@@ -148,6 +149,7 @@ func createWorkItemTool() mcp.Tool {
 		mcp.WithString("description", mcp.Description("Work item description (markdown supported)")),
 		mcp.WithArray("labels", mcp.WithStringItems(), mcp.Description("Labels to attach")),
 		mcp.WithString("due_date", mcp.Description("Due date in YYYY-MM-DD format")),
+		mcp.WithArray("repository_ids", mcp.WithStringItems(), mcp.Description("Repository UUIDs to link (from list_project_repositories); each must be assigned to the project")),
 	)
 }
 
@@ -365,14 +367,15 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 	}
 
 	params := ListWorkItemsParams{
-		Project:    project,
-		Statuses:   request.GetStringSlice("status", nil),
-		Priorities: request.GetStringSlice("priority", nil),
-		Types:      request.GetStringSlice("type", nil),
-		Assignee:   request.GetString("assignee", ""),
-		Milestones: request.GetStringSlice("milestone", nil),
-		Search:     request.GetString("search", ""),
-		Limit:      request.GetInt("limit", 20),
+		Project:      project,
+		Statuses:     request.GetStringSlice("status", nil),
+		Priorities:   request.GetStringSlice("priority", nil),
+		Types:        request.GetStringSlice("type", nil),
+		Assignee:     request.GetString("assignee", ""),
+		Milestones:   request.GetStringSlice("milestone", nil),
+		Repositories: request.GetStringSlice("repositories", nil),
+		Search:       request.GetString("search", ""),
+		Limit:        request.GetInt("limit", 20),
 	}
 
 	result, err := client.ListWorkItems(params)
@@ -420,11 +423,12 @@ func handleCreateWorkItem(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	}
 
 	params := CreateWorkItemParams{
-		Project:  project,
-		Title:    title,
-		Type:     request.GetString("type", ""),
-		Priority: request.GetString("priority", ""),
-		Labels:   request.GetStringSlice("labels", nil),
+		Project:       project,
+		Title:         title,
+		Type:          request.GetString("type", ""),
+		Priority:      request.GetString("priority", ""),
+		Labels:        request.GetStringSlice("labels", nil),
+		RepositoryIDs: request.GetStringSlice("repository_ids", nil),
 	}
 
 	if desc := request.GetString("description", ""); desc != "" {
@@ -825,6 +829,112 @@ func handleListRelations(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 			r.SourceTitle, r.TargetTitle, r.ID)
 	}
 	return mcp.NewToolResultText(sb.String()), nil
+}
+
+func listProjectRepositoriesTool() mcp.Tool {
+	return mcp.NewTool("list_project_repositories",
+		mcp.WithDescription("List the source repositories assigned to a project. Use their IDs with link_repository, unlink_repository, create_work_item (repository_ids) and list_work_items (repositories)."),
+		mcp.WithString("project", mcp.Required(), mcp.Description("Project key, e.g. TF")),
+	)
+}
+
+func linkRepositoryTool() mcp.Tool {
+	return mcp.NewTool("link_repository",
+		mcp.WithDescription("Link a work item to a source repository assigned to its project (see list_project_repositories). Linking an already linked repository is harmless."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Work item display ID, e.g. TF-141")),
+		mcp.WithString("repository_id", mcp.Required(), mcp.Description("Repository UUID from list_project_repositories")),
+	)
+}
+
+func unlinkRepositoryTool() mcp.Tool {
+	return mcp.NewTool("unlink_repository",
+		mcp.WithDescription("Remove a repository link from a work item."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Work item display ID, e.g. TF-141")),
+		mcp.WithString("repository_id", mcp.Required(), mcp.Description("Repository UUID")),
+	)
+}
+
+func handleListProjectRepositories(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	client, err := getClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	project, err := request.RequireString("project")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	repos, err := client.ListProjectRepos(project)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to list repositories: %v", err)), nil
+	}
+	if len(repos) == 0 {
+		return mcp.NewToolResultText(fmt.Sprintf(
+			"No repositories are assigned to %s. A project owner or admin assigns them in Project Settings → Repositories.", project)), nil
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Repositories assigned to %s (%d):\n\n", project, len(repos))
+	for _, r := range repos {
+		fmt.Fprintf(&sb, "- **%s** %s [id: %s]", r.Name, r.URL, r.ID)
+		if r.DefaultBranch != nil {
+			fmt.Fprintf(&sb, " branch: %s", *r.DefaultBranch)
+		}
+		if r.Archived != nil && *r.Archived {
+			sb.WriteString(" (archived)")
+		}
+		sb.WriteString("\n")
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+func handleLinkRepository(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	repoID, err := request.RequireString("repository_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	repo, err := client.LinkItemRepo(projectKey, itemNumber, repoID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to link repository: %v", err)), nil
+	}
+	return mcp.NewToolResultText(fmt.Sprintf("Linked %s to %s (%s)", displayID, repo.Name, repo.URL)), nil
+}
+
+func handleUnlinkRepository(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	repoID, err := request.RequireString("repository_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	if err := client.UnlinkItemRepo(projectKey, itemNumber, repoID); err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to unlink repository: %v", err)), nil
+	}
+	return mcp.NewToolResultText(fmt.Sprintf("Unlinked repository %s from %s", repoID, displayID)), nil
 }
 
 func handleListAttachments(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

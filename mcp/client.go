@@ -302,14 +302,15 @@ func (c *Client) GetProject(key string) (*Project, error) {
 }
 
 type ListWorkItemsParams struct {
-	Project    string
-	Statuses   []string
-	Priorities []string
-	Types      []string
-	Assignee   string
-	Milestones []string
-	Search     string
-	Limit      int
+	Project      string
+	Statuses     []string
+	Priorities   []string
+	Types        []string
+	Assignee     string
+	Milestones   []string
+	Repositories []string
+	Search       string
+	Limit        int
 }
 
 func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error) {
@@ -331,6 +332,9 @@ func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error
 	}
 	if len(params.Milestones) > 0 {
 		q.Set("milestones", strings.Join(params.Milestones, ","))
+	}
+	if len(params.Repositories) > 0 {
+		q.Set("repositories", strings.Join(params.Repositories, ","))
 	}
 	if params.Limit > 0 {
 		q.Set("limit", fmt.Sprintf("%d", params.Limit))
@@ -381,14 +385,15 @@ func (c *Client) GetWorkItem(projectKey string, itemNumber int) (*WorkItem, erro
 }
 
 type CreateWorkItemParams struct {
-	Project     string   `json:"-"`
-	Title       string   `json:"title"`
-	Type        string   `json:"type,omitempty"`
-	Priority    string   `json:"priority,omitempty"`
-	Description *string  `json:"description,omitempty"`
-	AssigneeID  *string  `json:"assignee_id,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
-	DueDate     *string  `json:"due_date,omitempty"`
+	Project       string   `json:"-"`
+	Title         string   `json:"title"`
+	Type          string   `json:"type,omitempty"`
+	Priority      string   `json:"priority,omitempty"`
+	Description   *string  `json:"description,omitempty"`
+	AssigneeID    *string  `json:"assignee_id,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	DueDate       *string  `json:"due_date,omitempty"`
+	RepositoryIDs []string `json:"repository_ids,omitempty"`
 }
 
 func (c *Client) CreateWorkItem(params CreateWorkItemParams) (*WorkItem, error) {
@@ -640,6 +645,61 @@ func (c *Client) ListRelations(projectKey string, itemNumber int) ([]Relation, e
 		return nil, fmt.Errorf("decode relations: %w", err)
 	}
 	return relations, nil
+}
+
+// SourceRepo is a source repository as the API returns it.
+type SourceRepo struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	URL           string  `json:"url"`
+	Provider      string  `json:"provider"`
+	Description   *string `json:"description"`
+	DefaultBranch *string `json:"default_branch"`
+	Visibility    *string `json:"visibility"`
+	Archived      *bool   `json:"archived"`
+	SyncStatus    string  `json:"sync_status"`
+	Assigned      *bool   `json:"assigned,omitempty"` // set on a work item's links only
+}
+
+func (c *Client) ListProjectRepos(projectKey string) ([]SourceRepo, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/repositories", url.PathEscape(projectKey))
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var repos []SourceRepo
+	if err := json.Unmarshal(resp.Data, &repos); err != nil {
+		return nil, fmt.Errorf("decode repositories: %w", err)
+	}
+	return repos, nil
+}
+
+func (c *Client) LinkItemRepo(projectKey string, itemNumber int, repoID string) (*SourceRepo, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/repositories", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("POST", path, map[string]string{"repository_id": repoID})
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var repo SourceRepo
+	if err := json.Unmarshal(resp.Data, &repo); err != nil {
+		return nil, fmt.Errorf("decode repository: %w", err)
+	}
+	return &repo, nil
+}
+
+func (c *Client) UnlinkItemRepo(projectKey string, itemNumber int, repoID string) error {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/repositories/%s",
+		url.PathEscape(projectKey), itemNumber, url.PathEscape(repoID))
+	_, err := c.doRequest("DELETE", path, nil)
+	return err
 }
 
 func (c *Client) ListAttachments(projectKey string, itemNumber int) ([]Attachment, error) {

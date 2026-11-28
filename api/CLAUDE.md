@@ -32,6 +32,8 @@ The Go module `github.com/aidan-bailey/weaver`: the HTTP API (`api/cmd/server`) 
 - **Filter every query on a soft-deletable table with `WHERE deleted_at IS NULL`.** Deletes only set `deleted_at`, so a missing filter shows deleted rows. **Convention** — deleted items reappearing in lists or counts.
 - **Derive `resolved_at` and board columns from a status's category (`todo`, `in_progress`, `done`, `cancelled`), never from its name.** Workflows are user-defined, so names vary per project. **Convention** — items that never resolve in a custom workflow.
 - **Hash passwords with bcrypt and API keys (`wvk_<hex>`) with SHA-256; store neither in clear.** **Convention** — credentials readable from a database dump.
+- **Serialize a source repository only through `toSourceRepoResponse` (`api/internal/handler/source_repo.go`), and never add JSON tags to `model.SourceRepo`.** The struct carries the encrypted access token, and a tagged field ships it in every response that encodes the model. **Convention** — a credential in API responses and MCP output.
+- **Add a work item list filter in every place [`docs/claude/adding-a-work-item-filter.md`](../docs/claude/adding-a-work-item-filter.md) lists, including the Go `model.SavedSearchFilters` struct.** That struct is typed, so a field missing from it is dropped when a saved search is stored. **Convention** — a filter that vanishes from saved searches.
 
 ### Tests
 

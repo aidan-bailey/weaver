@@ -29,6 +29,7 @@ Weaver is a self-hosted task and ticket management system, forked from Taskwondo
 ## Verification
 
 - `.env` is required: copy `.env.template`, or let `make setup` generate it (through `install.sh`).
+- **In a git worktree, give `.env` its own `COMPOSE_PROJECT_NAME` and `POSTGRES_PORT` before starting services.** Compose names the project from `.env`, so a copied file shares the main checkout's containers and database, and a branch's migrations land there. **Convention** — guide: [`docs/claude/worktree-dev-stack.md`](docs/claude/worktree-dev-stack.md).
 - `make test` runs `test-api` (`go test ./... -v -race -cover`), `test-mcp`, `test-web` (`npm ci`, Vitest, `tsc -b && vite build`), `lint-docs` and `lint-ci`.
 - One Go package or test: `cd api && mise exec -- go test ./internal/handler/... -v -race`, or `-run TestName` for one test.
 - Frontend lint and typecheck (no Make target): `cd web && npm run lint`, `cd web && npm run typecheck`.

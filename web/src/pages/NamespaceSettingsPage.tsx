@@ -29,6 +29,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Tabs } from '@/components/ui/Tabs'
 import { getLocalizedError } from '@/utils/apiError'
+import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 
 const ROLE_OPTIONS = ['admin', 'member'] as const
 const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | 'yellow'> = {
@@ -228,6 +229,7 @@ export function NamespaceSettingsPage() {
   const tabs = [
     { key: 'general', label: t('namespaces.tab.general') },
     { key: 'users', label: t('namespaces.tab.users') },
+    ...(canManage ? [{ key: 'repositories', label: t('namespaces.tab.repositories') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
 
@@ -489,6 +491,11 @@ export function NamespaceSettingsPage() {
             </div>
           )}
           </div>
+          )}
+
+          {/* ───── Repositories tab ───── */}
+          {effectiveTab === 'repositories' && (
+            <RepositoryCatalog slug={slug ?? ''} canManage={canManage} description={t('repositories.catalogDescription')} />
           )}
 
           {/* ───── Modals ───── */}

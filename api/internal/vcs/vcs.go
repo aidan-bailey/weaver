@@ -1,0 +1,111 @@
+// Package vcs normalizes source repository URLs and defines the interface for
+// fetching repository metadata from a hosting provider.
+package vcs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// Sentinel errors. A Provider returns ErrNotFound, ErrAuth or ErrRateLimited
+// for outcomes that retrying immediately cannot change.
+var (
+	ErrInvalidURL  = errors.New("invalid repository URL")
+	ErrNotFound    = errors.New("repository not found")
+	ErrAuth        = errors.New("repository auth failed")
+	ErrRateLimited = errors.New("provider rate limited")
+)
+
+// Provider fetches metadata for repositories hosted by one provider.
+type Provider interface {
+	// Name returns the provider stored in source_repositories.provider.
+	Name() string
+	// Fetch returns metadata for the normalized repoURL. token may be empty.
+	Fetch(ctx context.Context, repoURL, token string) (model.SourceRepoMetadata, error)
+}
+
+const githubHost = "github.com"
+
+// Normalize returns the canonical https URL for raw and the provider hosting
+// it. It accepts https/http/ssh URLs, scp-like "git@host:owner/repo" and a
+// bare "host/path". The host is lower-cased and loses "www."; a trailing "/"
+// and ".git" are dropped. github.com URLs keep only "owner/repo", so links to
+// /tree/main or /issues/4 resolve to the repository.
+func Normalize(raw string) (string, string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", ErrInvalidURL
+	}
+	if !strings.Contains(s, "://") {
+		if at, colon := strings.Index(s, "@"), strings.Index(s, ":"); at >= 0 && colon > at {
+			s = "ssh://" + s[:colon] + "/" + s[colon+1:]
+		} else {
+			s = "https://" + s
+		}
+	}
+
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrInvalidURL, err)
+	}
+	switch u.Scheme {
+	case "https", "http", "ssh":
+	default:
+		return "", "", ErrInvalidURL
+	}
+
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	if host == "" {
+		return "", "", ErrInvalidURL
+	}
+	if port := u.Port(); port != "" && u.Scheme != "ssh" {
+		host += ":" + port
+	}
+
+	segments := splitPath(u.Path)
+	if host == githubHost {
+		if len(segments) < 2 {
+			return "", "", ErrInvalidURL
+		}
+		segments = segments[:2]
+	}
+	if len(segments) == 0 {
+		return "", "", ErrInvalidURL
+	}
+	last := len(segments) - 1
+	segments[last] = strings.TrimSuffix(segments[last], ".git")
+	if segments[last] == "" {
+		return "", "", ErrInvalidURL
+	}
+
+	provider := model.SourceRepoProviderGeneric
+	if host == githubHost {
+		provider = model.SourceRepoProviderGitHub
+	}
+	return "https://" + host + "/" + strings.Join(segments, "/"), provider, nil
+}
+
+// DefaultName returns the display name for a normalized URL: its path
+// without the leading slash ("owner/repo" on GitHub).
+func DefaultName(normalized string) string {
+	u, err := url.Parse(normalized)
+	if err != nil {
+		return normalized
+	}
+	return strings.Trim(u.Path, "/")
+}
+
+func splitPath(p string) []string {
+	var out []string
+	for _, seg := range strings.Split(p, "/") {
+		if seg != "" {
+			out = append(out, seg)
+		}
+	}
+	return out
+}

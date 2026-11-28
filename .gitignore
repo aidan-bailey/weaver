@@ -41,3 +41,7 @@ test/e2e/.auth/
 
 # Docker
 docker/data/
+
+# nix build output
+/result
+/result-*

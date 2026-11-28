@@ -269,3 +269,15 @@ The implementer checks these headers and fields against the current GitHub REST 
 - **`mcp`**: the new tool handlers against an `httptest` API.
 - **E2E** (`test/e2e`, one spec): register a public repo through the API helper, assign it in Project Settings, link it on an item, check the chip and the activity entry, and filter the list by it. The stack has no GitHub access, so the spec checks the `pending` / `unsupported` chip, not fetched metadata.
 - Coverage of 80%+ per touched package.
+
+## Amendments (2026-11-28, during planning)
+
+1. `repository_ids` on create: every ID is validated before the item is inserted, then all links go in one statement. They are not in the item's transaction, because the repository layer has no cross-repository transactions. A link failure after the insert is logged, not returned.
+2. Activity events use `recordEventWithMetadata` with `{repository_id, repository_name, repository_url}`, like `relation_added`.
+3. `vcs.Provider` has no `Matches`; `vcs.Normalize` picks the provider. `Fetch` returns `model.SourceRepoMetadata`.
+4. New endpoint `GET /{ns}/projects/{key}/repositories/available` (project owner/admin): the namespace catalog minus the project's assigned repos. Project admins pick repos without namespace membership.
+5. Moving a project to another namespace clears its assignments. Linking also checks that the repo is in the project's namespace.
+6. `SavedSearchFilters` (typed) gains `repositories`.
+7. The default namespace has no reachable Namespace Settings page, so its catalog is managed from a System Settings → Repositories page (system admins). Other namespaces use the Namespace Settings tab.
+8. On the work item page, repositories are a "Repositories" tab beside "Relations", not a block inside it.
+9. A manual refresh (`POST …/sync`) marks the repository `pending` before publishing, so the catalog UI, which polls while any repository is pending, shows the refresh land.

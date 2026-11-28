@@ -27,8 +27,8 @@ function uniqueSlug() {
 async function addRepo(page: import('@playwright/test').Page, url: string) {
   await page.getByRole('button', { name: 'Add repository', exact: true }).click();
   const dialog = page.getByRole('dialog');
-  // A requiredMarker field: getByLabel would match the label text "Repository URL *".
-  await dialog.getByRole('textbox', { name: 'Repository URL', exact: true }).fill(url);
+  // A requiredMarker field: getByLabel would match the label text "Repository *".
+  await dialog.getByRole('textbox', { name: 'Repository', exact: true }).fill(url);
   await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   return dialog;
 }

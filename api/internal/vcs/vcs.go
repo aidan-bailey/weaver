@@ -32,10 +32,11 @@ type Provider interface {
 const githubHost = "github.com"
 
 // Normalize returns the canonical https URL for raw and the provider hosting
-// it. It accepts https/http/ssh URLs, scp-like "git@host:owner/repo" and a
-// bare "host/path". The host is lower-cased and loses "www."; a trailing "/"
-// and ".git" are dropped. github.com URLs keep only "owner/repo", so links to
-// /tree/main or /issues/4 resolve to the repository.
+// it. It accepts https/http/ssh URLs, scp-like "git@host:owner/repo", a bare
+// "host/path", and GitHub shorthand "owner/repo" (see isGitHubShorthand). The
+// host is lower-cased and loses "www."; a trailing "/" and ".git" are dropped.
+// github.com URLs keep only "owner/repo", so links to /tree/main or /issues/4
+// resolve to the repository.
 func Normalize(raw string) (string, string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -44,6 +45,8 @@ func Normalize(raw string) (string, string, error) {
 	if !strings.Contains(s, "://") {
 		if at, colon := strings.Index(s, "@"), strings.Index(s, ":"); at >= 0 && colon > at {
 			s = "ssh://" + s[:colon] + "/" + s[colon+1:]
+		} else if isGitHubShorthand(s) {
+			s = "https://" + githubHost + "/" + strings.Trim(s, "/")
 		} else {
 			s = "https://" + s
 		}
@@ -98,6 +101,15 @@ func DefaultName(normalized string) string {
 		return normalized
 	}
 	return strings.Trim(u.Path, "/")
+}
+
+// isGitHubShorthand reports whether s (with no scheme) is "owner/repo": exactly
+// two non-empty segments, the first of which cannot be a host because it has
+// no "." or ":". So "acme/api" is GitHub, while "gitlab.com/acme" and
+// "git.example.com/team/repo" keep their host.
+func isGitHubShorthand(s string) bool {
+	parts := strings.Split(strings.Trim(s, "/"), "/")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.ContainsAny(parts[0], ".:@")
 }
 
 func splitPath(p string) []string {

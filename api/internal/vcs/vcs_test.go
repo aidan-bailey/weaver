@@ -22,6 +22,10 @@ func TestNormalize(t *testing.T) {
 		{"git@github.com:acme/api.git", gh, github},
 		{"ssh://git@github.com/acme/api.git", gh, github},
 		{"github.com/acme/api", gh, github},
+		{"acme/api", gh, github},
+		{"acme/api.git", gh, github},
+		{" /acme/api/ ", gh, github},
+		{"gitlab.com/acme", "https://gitlab.com/acme", generic},
 		{"https://github.com/acme/api/tree/main?tab=readme#top", gh, github},
 		{"https://github.com/acme/api/issues/4", gh, github},
 		{"https://gitlab.com/group/sub/proj.git", "https://gitlab.com/group/sub/proj", generic},
@@ -50,6 +54,8 @@ func TestNormalize_Invalid(t *testing.T) {
 		"https://not a host/x",
 		"https://gitlab.com/.git",
 		"git@github.com",
+		"acme",
+		"acme/",
 	} {
 		t.Run(in, func(t *testing.T) {
 			if _, _, err := Normalize(in); !errors.Is(err, ErrInvalidURL) {

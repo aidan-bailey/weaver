@@ -27,6 +27,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'search.entityType.team',
   'sidebar.support',
   'workitems.filters.allRepositories', // de: the loanword "Repository"
+  'repositories.url', // de: the loanword "Repository"
 
   // Placeholder examples (emails, domains, format strings)
   'repositories.urlPlaceholder',

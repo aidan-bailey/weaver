@@ -19,6 +19,7 @@ type SavedSearchFilters struct {
 	Priority  []string `json:"priority,omitempty"`
 	Assignee  []string `json:"assignee,omitempty"`
 	Milestone []string `json:"milestone,omitempty"`
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 // SavedSearch represents a persisted filter+view configuration.

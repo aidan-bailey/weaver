@@ -234,6 +234,7 @@ type mockWorkItemRepo struct {
 	byProjectNum map[string]*model.WorkItem
 	counters     map[uuid.UUID]int
 	projectKeys  map[uuid.UUID]string
+	lastFilter   *model.WorkItemFilter
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -273,6 +274,7 @@ func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uu
 }
 
 func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+	m.lastFilter = filter
 	var matched []model.WorkItem
 	for _, item := range m.items {
 		if item.ProjectID != projectID || item.DeletedAt != nil {
@@ -1047,10 +1049,24 @@ func workItemTestSetup(t *testing.T) (*WorkItemHandler, *model.AuthInfo, string)
 // and project repos so callers can wire a workflow onto the test project.
 func workItemTestSetupParts(t *testing.T) (*WorkItemHandler, *model.AuthInfo, string, *mockWorkflowRepo, *mockProjectRepo) {
 	t.Helper()
+	return workItemTestSetupWithItemRepoParts(t, newMockWorkItemRepo())
+}
+
+// workItemTestSetupWithItemRepo is workItemTestSetup over a caller-owned item
+// repo, for tests that inspect what the handler passed down.
+func workItemTestSetupWithItemRepo(t *testing.T, itemRepo *mockWorkItemRepo) (*WorkItemHandler, *model.AuthInfo, string) {
+	t.Helper()
+	h, info, key, _, _ := workItemTestSetupWithItemRepoParts(t, itemRepo)
+	return h, info, key
+}
+
+// workItemTestSetupWithItemRepoParts is workItemTestSetupParts over a
+// caller-owned item repo.
+func workItemTestSetupWithItemRepoParts(t *testing.T, itemRepo *mockWorkItemRepo) (*WorkItemHandler, *model.AuthInfo, string, *mockWorkflowRepo, *mockProjectRepo) {
+	t.Helper()
 
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
-	itemRepo := newMockWorkItemRepo()
 	eventRepo := newMockWorkItemEventRepo()
 	commentRepo := newMockCommentRepo()
 	relationRepo := newMockRelationRepo()

@@ -38,21 +38,22 @@ func NewWorkItemHandler(items *service.WorkItemService, sla *service.SLAService,
 // --- Request DTOs ---
 
 type createWorkItemRequest struct {
-	Type         string                 `json:"type"`
-	Title        string                 `json:"title"`
-	Description  *string                `json:"description,omitempty"`
-	Priority     string                 `json:"priority,omitempty"`
-	Status       string                 `json:"status,omitempty"`
-	AssigneeID   *string                `json:"assignee_id,omitempty"`
-	Labels       []string               `json:"labels,omitempty"`
-	Complexity   *int                   `json:"complexity,omitempty"`
-	ParentID     *string                `json:"parent_id,omitempty"`
-	QueueID      *string                `json:"queue_id,omitempty"`
-	MilestoneID  *string                `json:"milestone_id,omitempty"`
-	Visibility   string                 `json:"visibility,omitempty"`
-	DueDate      *string                `json:"due_date,omitempty"`
-	CustomFields map[string]interface{} `json:"custom_fields,omitempty"`
-	WatcherIDs   []string               `json:"watcher_ids,omitempty"`
+	Type          string                 `json:"type"`
+	Title         string                 `json:"title"`
+	Description   *string                `json:"description,omitempty"`
+	Priority      string                 `json:"priority,omitempty"`
+	Status        string                 `json:"status,omitempty"`
+	AssigneeID    *string                `json:"assignee_id,omitempty"`
+	Labels        []string               `json:"labels,omitempty"`
+	Complexity    *int                   `json:"complexity,omitempty"`
+	ParentID      *string                `json:"parent_id,omitempty"`
+	QueueID       *string                `json:"queue_id,omitempty"`
+	MilestoneID   *string                `json:"milestone_id,omitempty"`
+	Visibility    string                 `json:"visibility,omitempty"`
+	DueDate       *string                `json:"due_date,omitempty"`
+	CustomFields  map[string]interface{} `json:"custom_fields,omitempty"`
+	WatcherIDs    []string               `json:"watcher_ids,omitempty"`
+	RepositoryIDs []string               `json:"repository_ids,omitempty"`
 }
 
 // --- Response DTOs ---
@@ -203,6 +204,15 @@ func (h *WorkItemHandler) Create(w http.ResponseWriter, r *http.Request) {
 		input.MilestoneID = &id
 	}
 
+	for _, raw := range req.RepositoryIDs {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid repository_ids")
+			return
+		}
+		input.RepositoryIDs = append(input.RepositoryIDs, id)
+	}
+
 	if req.DueDate != nil {
 		t, err := time.Parse("2006-01-02", *req.DueDate)
 		if err != nil {
@@ -328,6 +338,23 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			filter.MilestoneIDs = append(filter.MilestoneIDs, id)
+		}
+	}
+
+	// Parse repositories (multi-value; "none" = items with no linked repository)
+	if raw := q.Get("repositories"); raw != "" {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "none" {
+				filter.SourceRepoNone = true
+				continue
+			}
+			id, err := uuid.Parse(part)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, CodeValidationError, "invalid repositories parameter")
+				return
+			}
+			filter.SourceRepoIDs = append(filter.SourceRepoIDs, id)
 		}
 	}
 

@@ -79,6 +79,7 @@ type Config struct {
 
 	// Token cleanup
 	TokenCleanupInterval time.Duration // How often to purge expired verification tokens (default: 1h)
+	RepoSyncInterval     time.Duration // How often the worker re-syncs stale source repositories (default: 1h)
 
 	// Ollama (optional — semantic search)
 	OllamaURL   string // Ollama API URL (e.g. "http://ollama:11434"); empty = disabled
@@ -164,6 +165,13 @@ func Load() (*Config, error) {
 		}
 	}
 
+	repoSyncInterval := 1 * time.Hour
+	if v := os.Getenv("REPO_SYNC_INTERVAL"); v != "" {
+		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
+			repoSyncInterval = parsed
+		}
+	}
+
 	cfg := &Config{
 		DatabaseURL:         databaseURL,
 		APIPort:             envOrDefault("API_PORT", "8080"),
@@ -199,6 +207,7 @@ func Load() (*Config, error) {
 		BackfillStats:       envOrDefault("BACKFILL_STATS", "") == "true",
 		SLAMonitorInterval:   slaMonitorInterval,
 		TokenCleanupInterval: tokenCleanupInterval,
+		RepoSyncInterval:     repoSyncInterval,
 		OllamaURL:           envOrDefault("OLLAMA_URL", ""),
 		OllamaModel:         envOrDefault("OLLAMA_MODEL", "nomic-embed-text"),
 	}

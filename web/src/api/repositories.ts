@@ -1,0 +1,119 @@
+import { api, nsPrefix } from './client'
+
+interface DataResponse<T> {
+  data: T
+}
+
+export type RepoProvider = 'github' | 'generic'
+export type RepoSyncStatus = 'pending' | 'ok' | 'error' | 'unsupported'
+export type RepoVisibility = 'public' | 'private' | 'internal'
+
+/** A repository in a namespace's catalog. The token itself is never sent. */
+export interface SourceRepo {
+  id: string
+  namespace_id: string
+  name: string
+  url: string
+  provider: RepoProvider
+  has_token: boolean
+  full_name: string | null
+  description: string | null
+  default_branch: string | null
+  visibility: RepoVisibility | null
+  archived: boolean | null
+  stars: number | null
+  sync_status: RepoSyncStatus
+  /** An error key (translate as `errors.<key>`), set when sync_status is 'error'. */
+  sync_error: string | null
+  last_synced_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** A repository linked to a work item. */
+export interface WorkItemRepo extends SourceRepo {
+  /** False once the repository is unassigned from the item's project. */
+  assigned: boolean
+  linked_by: string
+  linked_at: string
+}
+
+export interface CreateRepoInput {
+  url: string
+  name?: string
+  token?: string
+}
+
+/** Omitted fields are unchanged; `token: ''` removes the stored token. */
+export interface UpdateRepoInput {
+  name?: string
+  token?: string
+}
+
+// --- Namespace catalog ---
+
+export async function listNamespaceRepos(slug: string, includeArchived = false) {
+  const res = await api.get<DataResponse<SourceRepo[]>>(`/namespaces/${slug}/repositories`, {
+    params: includeArchived ? { include_archived: 'true' } : undefined,
+  })
+  return res.data.data ?? []
+}
+
+export async function createNamespaceRepo(slug: string, input: CreateRepoInput) {
+  const res = await api.post<DataResponse<SourceRepo>>(`/namespaces/${slug}/repositories`, input)
+  return res.data.data
+}
+
+export async function updateNamespaceRepo(slug: string, repoId: string, input: UpdateRepoInput) {
+  const res = await api.patch<DataResponse<SourceRepo>>(`/namespaces/${slug}/repositories/${repoId}`, input)
+  return res.data.data
+}
+
+export async function deleteNamespaceRepo(slug: string, repoId: string) {
+  await api.delete(`/namespaces/${slug}/repositories/${repoId}`)
+}
+
+export async function syncNamespaceRepo(slug: string, repoId: string) {
+  await api.post(`/namespaces/${slug}/repositories/${repoId}/sync`)
+}
+
+// --- Project assignment ---
+
+export async function listProjectRepos(projectKey: string, namespaceSlug?: string) {
+  const res = await api.get<DataResponse<SourceRepo[]>>(`${nsPrefix(namespaceSlug)}/projects/${projectKey}/repositories`)
+  return res.data.data ?? []
+}
+
+export async function listAvailableProjectRepos(projectKey: string) {
+  const res = await api.get<DataResponse<SourceRepo[]>>(`${nsPrefix()}/projects/${projectKey}/repositories/available`)
+  return res.data.data ?? []
+}
+
+export async function assignProjectRepo(projectKey: string, repoId: string) {
+  const res = await api.post<DataResponse<SourceRepo>>(`${nsPrefix()}/projects/${projectKey}/repositories`, {
+    repository_id: repoId,
+  })
+  return res.data.data
+}
+
+export async function unassignProjectRepo(projectKey: string, repoId: string) {
+  await api.delete(`${nsPrefix()}/projects/${projectKey}/repositories/${repoId}`)
+}
+
+// --- Work item links ---
+
+export async function listItemRepos(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<WorkItemRepo[]>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/repositories`)
+  return res.data.data ?? []
+}
+
+export async function linkItemRepo(projectKey: string, itemNumber: number, repoId: string) {
+  const res = await api.post<DataResponse<WorkItemRepo>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/repositories`, {
+    repository_id: repoId,
+  })
+  return res.data.data
+}
+
+export async function unlinkItemRepo(projectKey: string, itemNumber: number, repoId: string) {
+  await api.delete(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/repositories/${repoId}`)
+}

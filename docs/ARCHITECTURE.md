@@ -1,0 +1,138 @@
+# Architecture
+
+How Weaver's pieces fit. These are facts; the rules for changing each piece are in its
+`CLAUDE.md` (`api/CLAUDE.md`, `mcp/CLAUDE.md`, `web/CLAUDE.md`, `test/e2e/CLAUDE.md`).
+
+## Repository layout
+
+A monorepo with a Go REST API and worker (`api/`), a React frontend (`web/`), a stdio MCP
+server (`mcp/`), a Claude Desktop MCP bundle (`mcpb/`), Playwright E2E tests (`test/e2e/`)
+and the repo's own developer tools (`tools/`, the CLAUDE.md lint). `api/`, `mcp/` and
+`tools/` are separate Go modules, each with its own go.mod (`api/go.mod`, `mcp/go.mod`, `tools/go.mod`).
+
+## Go API (`api/`)
+
+Module `github.com/aidan-bailey/weaver` builds two binaries: `api/cmd/server` (HTTP API) and
+`api/cmd/worker` (async jobs). Internal packages depend in the direction
+`handler → service → repository`.
+
+```
+api/internal/
+  config/       — Env-based configuration
+  database/     — DB connection + migration runner (golang-migrate, applied with Up on startup)
+    migrations/ — Numbered SQL files (000001_*.up.sql / *.down.sql)
+  handler/      — HTTP handlers (chi router), DTOs, request/response parsing
+  middleware/   — Auth (JWT + API key), CORS, logging, rate limit, etc.
+  model/        — Domain structs + error sentinels (ErrNotFound, ErrForbidden, ErrConflict, ErrValidation, ErrInvalidTransition)
+  repository/   — SQL queries implementing service interfaces
+  service/      — Business logic, RBAC authorization
+  storage/      — Storage interface + S3 implementation (MinIO client; the stack runs Silo)
+  workers/      — NATS JetStream dispatcher, scheduler and task handlers for cmd/worker
+  i18n/         — Server-side translations (email subjects and bodies)
+```
+
+Migrations run automatically on API startup. `-migrate-only` runs them and exits, for init
+containers and CI: `cd api && go run ./cmd/server -migrate-only` (what `make migrate` runs,
+with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
+
+### Async events: API → NATS JetStream → worker
+
+- Services take a `service.EventPublisher` via `SetPublisher` (wired in `api/cmd/server/main.go`)
+  and publish to the JetStream stream `WEAVER` on subject `weaver.<name>`.
+- If `NATS_URL` is unset, the server falls back to `workers.NoopPublisher`. Every API call
+  still succeeds, but no notifications, emails or search indexing happen.
+- The worker's `Dispatcher` (`api/internal/workers/dispatcher.go`) queue-subscribes each
+  registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
+  deliveries. A task that returns an error is nak'd and redelivered.
+- The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
+  `oncall.rotation`, `token.cleanup`).
+
+### Semantic search
+
+Embeddings are stored in Postgres with pgvector (`pgvector/pgvector:pg16`) and computed with
+Ollama. Ollama only runs under the compose profile `semantic-search`, which `make dev-services`
+enables. Indexing goes through the `embed.index` / `embed.delete` events
+(`api/internal/service/embed_publish.go`) and is gated by the semantic-search system setting,
+read through `FeatureFlagCache` (60 s TTL, so a toggled setting takes up to a minute to bite).
+The server probes Ollama in the background, and search falls back to full-text search when
+Ollama is unavailable.
+
+### Identity and data patterns
+
+- URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.
+- Work item numbers are per-project sequential integers, incremented atomically during insert.
+- IDs are UUIDv7 for time-ordered entities (work items, events) and UUIDv4 elsewhere.
+- Auth is JWT plus API keys (`wvk_<hex>`). Passwords are bcrypt-hashed, API keys SHA-256 hashed.
+- Pagination is cursor-based (the last item's ID), not page numbers.
+- Deletes are soft: queries filter `WHERE deleted_at IS NULL`.
+- Workflow status categories (`todo`, `in_progress`, `done`, `cancelled`) drive `resolved_at`
+  and board columns.
+
+## React frontend (`web/src/`)
+
+```
+api/          — Axios client functions (one file per domain)
+components/ui/— Reusable primitives (Button, Input, Modal, Badge, DataTable, etc.)
+components/workitems/ — Domain components (BoardView, CommentList, WorkItemForm, etc.)
+contexts/     — Auth, Theme, Language, Notification contexts
+hooks/        — TanStack Query hooks (useWorkItems, useProjects, useWorkflows, etc.)
+i18n/         — en.json (all UI strings) and one file per other locale, init config
+pages/        — Page components
+utils/        — Pure helpers (navigation catalog, sidebar builders, palette matching, key sequences)
+```
+
+Path alias: `@/` → `src/`. Vite proxies `/api` to `:8080` in dev.
+
+## MCP server (`mcp/`) and bundle (`mcpb/`)
+
+`mcp/` is the separate module `github.com/aidan-bailey/weaver/mcp`: a stdio MCP server that
+calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVER_API_KEY`.
+`mcpb/` packages it as a Claude Desktop extension (`make build-mcpb`).
+
+## Services and ports
+
+| Service    | Dev Port | Prod Port |
+|------------|----------|-----------|
+| Web (Vite) | 5173     | 3000 (nginx) |
+| API        | 8080 (local only) | internal (via nginx `/api` proxy) |
+| PostgreSQL | 5432     | -         |
+| Silo object storage (compose service `minio`) | 9000/9001 | - |
+| NATS       | 4222 (monitor 8222) | - |
+| Mailpit (dev only; all dev email lands here) | 8025 UI / 1025 SMTP | - |
+| Ollama (`semantic-search` profile) | 11434 | - |
+
+The API is not exposed directly in Docker: all API traffic goes through the nginx
+container's `/api` reverse proxy. Port 8080 is used only when running the API locally with
+`make dev-api`.
+
+`make dev` runs the API (`air`, `api/.air.toml`), Vite and the worker (`air -c .air-worker.toml`)
+in one terminal, after `dev-services` starts Postgres, Silo, NATS, Mailpit and Ollama.
+`make dev-stop` also stops the `semantic-search` profile.
+
+Health: `GET /healthz` (liveness), `GET /readyz` (readiness + DB ping).
+
+## Object storage is Silo, under MinIO names
+
+The image is Silo (`pgsty/silo`, a MinIO fork), but the compose services are still `minio` /
+`minio-init`, the env vars `MINIO_*`, and the Go constructor `storage.NewMinIOStorage`.
+Existing installs' volumes and `.env` files depend on those names. `pgsty/silo` and
+`pgsty/mc` are pinned by tag and digest in both `docker-compose.yml` and
+`docker-compose.e2e.yml`. Operator runbook: `docs/minio-to-silo-migration.md`.
+
+## Toolchain
+
+`mise.toml` pins Go, Node, npm and `air`; `mise.lock` holds a checksum per tool per platform.
+The Makefile puts the pinned tools on `PATH` for every target, and `make check-toolchain`
+(`scripts/check-toolchain.sh`) fails when a `*/go.mod`, a `docker/Dockerfile.*`, the CI workflow or
+`mise.lock` disagrees with the pin. Details: [`README_DEV.md`](../README_DEV.md#toolchain-pins).
+
+## E2E stack
+
+`make test-e2e` runs the whole stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker,
+web, Playwright), with the frontend served by the API. Playwright's projects run in order:
+`setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
+`chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
+`namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
+`test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test
+an isolated `testUser` and `testProject`; `test/e2e/lib/api.ts` holds typed helpers for setting
+up data through the API.

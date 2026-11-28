@@ -1,0 +1,25 @@
+# Adding a page or sidebar section to the web app
+
+**Symptom:** a new page works from its sidebar link but can't be found from the Cmd/Ctrl+K palette; or the palette lists a page that answers 403 when a member opens it.
+
+**Cause:** the navigation is rendered from one set of builders, but the gate on a page lives in three places. `AppSidebar`, `PreferencesSidebar`, `SystemSettingsSidebar` and the palette's catalog (`web/src/utils/navigationCatalog.ts`) all render from the `*NavItems` builders in `web/src/utils/sidebarNav.ts`; the route guard and any page without a sidebar entry are separate.
+
+**Rule:** every navigable page and sidebar section is reachable from the palette (`web/src/components/CommandPalette.tsx`), behind the same gate it has in the sidebar and the route guard.
+
+## Procedure
+
+1. **A page in an existing sidebar section:** add its item to the right builder in `web/src/utils/sidebarNav.ts` (`userNavItems`, `projectNavItems`, `preferencesNavItems`, `systemSettingsNavItems`). The sidebar and the palette both pick it up; that is the whole navigation edit.
+2. **A page with no sidebar entry:** add a hand-written entry in `buildNavigationCatalog` (`web/src/utils/navigationCatalog.ts`).
+3. **A new sidebar section:** export a new `*NavItems` builder, wire it into `buildNavigationCatalog`, and add it to `builderCalls` in `web/src/utils/navigationCatalog.test.ts`. The test `covers every *NavItems builder sidebarNav exports` fails until you do.
+4. **Label it** with `t(...)`: add the key to `web/src/i18n/en.json` and every other locale file.
+5. **Gate it the same way everywhere.** Use the predicates `isSystemAdmin`, `isCustomerOnly` and `isCustomerProject` from `web/src/utils/sidebarNav.ts` in the catalog, the sidebar and the route guard. There is no `isSystemAdmin` field on the user: the gate is `global_role === 'admin'`.
+6. **Verify:** `make test-web` (the catalog suite and the i18n suite), then open the palette as an admin, a member and a customer.
+
+## Traps
+
+- **Keep `web/src/utils/sidebarNav.ts` and `web/src/utils/navigationCatalog.ts` free of `@/api/client`.** Vitest runs with no DOM, and the client touches `localStorage` at import time, so importing it makes the catalog suite throw before a test runs.
+- **A gate in only one place is the bug.** A page hidden in the sidebar but listed in the palette is a row that 403s on click; one guarded only in the palette is reachable by URL.
+
+## What the gates won't tell you
+
+The catalog suite checks that every builder is wired in and that admin routes never reach a member's catalog. It doesn't check a hand-written entry's gate against the route guard, or that a page without a sidebar entry has a catalog entry at all.

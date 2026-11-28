@@ -1,4 +1,4 @@
-.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker up down logs logs-api migrate migrate-new test test-api test-mcp test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci
+.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker up down logs logs-api migrate migrate-new test test-api test-mcp test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
 
 # Required environment variables (checked by sourcing .env)
 REQUIRED_VARS := POSTGRES_USER POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD JWT_SECRET DATABASE_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY
@@ -361,11 +361,20 @@ lint-ci: check-tools ## Lint GitHub Actions workflows and check for deprecated N
 	'
 	@printf "$(GREEN)## CI lint check complete$(RESET)\n"
 
+# tools/ is its own module and the repo has no root go.mod, so the lint runs
+# from tools/ and is pointed back at the root. .github/workflows/docs.yml runs
+# the same two steps, because ci.yml skips Markdown-only changes.
+lint-docs: check-tools-api ## Check the CLAUDE.md files, guides and docs links (tools/claudemd)
+	@echo ""
+	@printf "$(CYAN)## Checking CLAUDE.md files and guides...$(RESET)\n"
+	cd tools && go test ./... && go run ./claudemd -root ..
+	@printf "$(GREEN)## Docs lint passed$(RESET)\n"
+
 # --- Testing ---
 
 LIGHT_BLUE := \033[94m
 
-test: test-api test-mcp test-web lint-ci ## Run all tests (API + MCP + frontend + CI lint)
+test: test-api test-mcp test-web lint-docs lint-ci ## Run all tests (API + MCP + frontend + docs lint + CI lint)
 
 test-api: check-tools-api ## Run Go API tests
 	@echo ""

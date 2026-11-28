@@ -188,4 +188,4 @@ shadows the pin when it comes first. The npm pin matters because `web/.npmrc` se
 
 ## Architecture
 
-See [CLAUDE.md](CLAUDE.md) for architecture notes and conventions.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit, and [CLAUDE.md](CLAUDE.md) for the rules when changing them.

@@ -1,10 +1,8 @@
 # Weaver — Self-Hosted Task & Project Management [![CI](https://github.com/aidan-bailey/weaver/actions/workflows/ci.yml/badge.svg)](https://github.com/aidan-bailey/weaver/actions/workflows/ci.yml)
 
-A self-hosted, open-source project management and issue tracking platform. Namespaces, kanban boards, customizable workflows, semantic search, email notifications, AI integration via MCP, and 9 languages — all included out of the box. Deploy with a single Docker Compose command. No paid tiers, no strings attached. Your backlog doesn't stand a chance! 🥋
+A self-hosted, open-source project management and issue tracking platform. Namespaces, kanban boards, customizable workflows, semantic search, email notifications, AI integration via MCP, and 9 languages — all included out of the box. Deploy with a single Docker Compose command.
 
-Try it out at https://weaver.example.com/
-
-Join our Discord server: https://discord.gg/mUAag4CtBH
+Weaver is a fork of [Taskwondo](https://github.com/marcoshack/taskwondo) by Marcos Hack, being integrated with [loom](https://github.com/aidan-bailey/loom) as its runner. See [NOTICE.md](NOTICE.md).
 
 ## Screenshots
 

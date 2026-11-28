@@ -1,3 +1,7 @@
+# Release notes
+
+Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The releases below are upstream Taskwondo's, kept unchanged.
+
 # v0.4.1
 
 A Cmd/Ctrl+K command palette that merges navigation with search, macOS development support, a hardened Go API with stricter validation and rate limiting, MCP server binaries cross-compiled for Linux, macOS, and Windows, and an MCPB bundle that now installs on Claude Desktop for macOS.

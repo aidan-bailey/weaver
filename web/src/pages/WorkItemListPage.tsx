@@ -6,6 +6,7 @@ import { useWorkItems, useBulkUpdateWorkItems, useDeleteWorkItem, type BulkUpdat
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
+import { useProjectRepos } from '@/hooks/useRepositories'
 import { useUserSetting, useSetUserSetting } from '@/hooks/useUserSettings'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -53,7 +54,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 }
 
 /** Filter keys synced to URL and persisted. */
-const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone'] as const
+const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories'] as const
 type FilterParam = typeof FILTER_PARAMS[number]
 
 type SavedFilter = Pick<WorkItemFilter, FilterParam>
@@ -70,7 +71,7 @@ interface ViewState {
 }
 
 function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone }
+  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories }
 }
 
 /** Check if URL has any filter/search/view params. */
@@ -153,6 +154,7 @@ export function WorkItemListPage() {
 
   const { data: members } = useMembers(projectKey ?? '')
   const { data: milestones } = useMilestones(projectKey ?? '')
+  const { data: projectRepos } = useProjectRepos(projectKey ?? '')
 
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
@@ -374,6 +376,7 @@ export function WorkItemListPage() {
     if (ss.filters.priority?.length) f.priority = ss.filters.priority
     if (ss.filters.assignee?.length) f.assignee = ss.filters.assignee
     if (ss.filters.milestone?.length) f.milestone = ss.filters.milestone
+    if (ss.filters.repositories?.length) f.repositories = ss.filters.repositories
 
     setFilter(f)
     setSearch(ss.filters.q ?? '')
@@ -759,6 +762,7 @@ export function WorkItemListPage() {
         onFilterChange={handleFilterChange}
         statuses={allStatuses ?? statuses}
         milestones={milestones ?? []}
+        repositories={projectRepos ?? []}
         members={members ?? []}
         search={search}
         onSearchChange={handleSearchChange}

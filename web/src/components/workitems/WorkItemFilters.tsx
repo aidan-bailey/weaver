@@ -9,6 +9,7 @@ import { MultiSelect, type MultiSelectOption, type GroupAction } from '@/compone
 import type { WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import type { Milestone } from '@/api/milestones'
+import type { SourceRepo } from '@/api/repositories'
 import type { ProjectMember } from '@/api/projects'
 import { useAuth } from '@/contexts/AuthContext'
 
@@ -17,6 +18,7 @@ interface WorkItemFiltersProps {
   onFilterChange: (filter: WorkItemFilter) => void
   statuses: WorkflowStatus[]
   milestones?: Milestone[]
+  repositories?: SourceRepo[]
   members?: ProjectMember[]
   search: string
   onSearchChange: (value: string) => void
@@ -42,7 +44,7 @@ interface WorkItemFiltersProps {
 
 const closedCategories = new Set(['done', 'cancelled'])
 
-export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter }: WorkItemFiltersProps) {
+export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter }: WorkItemFiltersProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -82,7 +84,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     }))
   }
 
-  function setArray(key: 'type' | 'status' | 'priority' | 'assignee' | 'milestone', values: string[]) {
+  function setArray(key: 'type' | 'status' | 'priority' | 'assignee' | 'milestone' | 'repositories', values: string[]) {
     onFilterChange({ ...filter, [key]: values.length > 0 ? values : undefined, cursor: undefined })
   }
 
@@ -96,6 +98,11 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     })),
   ]
 
+  const repositoryOptions: MultiSelectOption[] = [
+    { value: 'none', label: t('workitems.filters.noRepository') },
+    ...repositories.map((r) => ({ value: r.id, label: r.name })),
+  ]
+
   const statusOptions = buildStatusOptions(statuses)
   const statusGroupActions: GroupAction[] = [
     { label: t('workitems.filters.statusGroupOpen'), values: statuses.filter((s) => !closedCategories.has(s.category)).map((s) => s.name) },
@@ -107,7 +114,8 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     (filter.priority?.length ? 1 : 0) +
     (filter.status?.length ? 1 : 0) +
     (filter.assignee?.length ? 1 : 0) +
-    (filter.milestone?.length ? 1 : 0)
+    (filter.milestone?.length ? 1 : 0) +
+    (filter.repositories?.length ? 1 : 0)
 
   const sortOptions: { key: string; label: string }[] = [
     { key: 'created_at', label: t('workitems.sort.created') },
@@ -149,6 +157,11 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         {milestones.length > 0 && (
           <div className="flex-1 min-w-0">
             <MultiSelect options={milestoneOptions} selected={filter.milestone ?? []} onChange={(v) => setArray('milestone', v)} placeholder={t('workitems.filters.allMilestones')} />
+          </div>
+        )}
+        {repositories.length > 0 && (
+          <div className="flex-1 min-w-0">
+            <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
           </div>
         )}
         {onSave && (
@@ -373,6 +386,12 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allMilestones')}</label>
               <MultiSelect options={milestoneOptions} selected={filter.milestone ?? []} onChange={(v) => setArray('milestone', v)} placeholder={t('workitems.filters.allMilestones')} />
+            </div>
+          )}
+          {repositories.length > 0 && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allRepositories')}</label>
+              <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
             </div>
           )}
         </div>

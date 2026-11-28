@@ -261,7 +261,7 @@ describe('buildNavigationCatalog — translation', () => {
 })
 
 /**
- * The rule from AGENTS.md — every sidebar destination is reachable from the
+ * The rule from CLAUDE.md — every sidebar destination is reachable from the
  * palette — holds by construction *within* a builder: `buildNavigationCatalog`
  * maps the very array the sidebar renders, so a page added to `projectNavItems`
  * cannot go missing. What is not automatic is the wiring: a brand-new sidebar

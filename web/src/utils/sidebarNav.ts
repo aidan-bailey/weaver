@@ -7,7 +7,7 @@
  * single edit here — the palette picks it up for free.
  *
  * Every builder takes `t` as a parameter instead of holding translated strings
- * at module scope (see AGENTS.md: display strings must not live in module-level
+ * at module scope (see CLAUDE.md: display strings must not live in module-level
  * arrays, because `t` is only available at render time).
  *
  * This module must stay free of `@/api/client` — it is imported by units that

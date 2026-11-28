@@ -1,10 +1,12 @@
-# AGENTS.md
+# CLAUDE.md
 
-This file provides guidance to AI coding agents when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project
 
-Weaver — a self-hosted task and ticket management system. Monorepo with a Go REST API (`api/`), React frontend (`web/`), MCP server (`mcp/`), and Playwright E2E tests (`test/e2e/`).
+Weaver — a self-hosted task and ticket management system, forked from Taskwondo (see
+`NOTICE.md`). Monorepo with a Go REST API (`api/`), React frontend (`web/`), MCP server
+(`mcp/`), Claude Desktop MCP bundle (`mcpb/`), and Playwright E2E tests (`test/e2e/`).
 
 ## Commands
 
@@ -14,11 +16,20 @@ and `openssl` aside, which it warns about), the Makefile puts the pinned tools o
 for every target, and `make check-toolchain` — a prerequisite of every build and test
 target — fails when a `go.mod`, a Dockerfile, the CI workflow or `mise.lock` declares a
 version the pin disagrees with. `mise.lock` is committed and holds a checksum per tool
-per platform; run `mise lock` after changing any pin. See
+per platform; run `mise lock` after changing any pin, and change every file
+`scripts/check-toolchain.sh` checks in the same commit. See
 [README_DEV.md](README_DEV.md#toolchain-pins).
 
+Only `make` targets get the pinned tools automatically. A bare `cd api && go test ./...`
+uses whatever is on `PATH` unless the shell has mise activated (`make setup-shell`); use
+`mise exec -- <cmd>` when it isn't.
+
 Run `make help` for the full list of Make targets (setup, dev, test, build, migrate, release, etc.).
-Requires `.env` — copy from `.env.template`.
+Requires `.env` — copy from `.env.template` (`make setup` generates it via `install.sh`).
+
+`make test` runs `test-api` (`go test ./... -v -race -cover`) + `test-mcp` + `test-web`
+(`npm ci`, Vitest, `tsc -b && vite build`) + `lint-ci`. New migrations come from
+`make migrate-new name=<snake_case>`, which creates the next numbered up/down pair.
 
 Commands not covered by `make help`:
 
@@ -32,14 +43,18 @@ cd web && npm run lint
 cd web && npm run typecheck
 
 # Migrations also run automatically on API startup.
-# Use `./weaver --migrate-only` to run migrations and exit (useful for init containers / CI).
+# `-migrate-only` runs them and exits (useful for init containers / CI):
+cd api && go run ./cmd/server -migrate-only   # what `make migrate` runs, with .env sourced
+/bin/weaver -migrate-only                     # the same flag on the built API image
 ```
 
 ## Architecture
 
 ### Go API (`api/`)
 
-Entry point: `api/cmd/server/main.go`. Internal packages follow `handler → service → repository` dependency direction (never reversed). Interfaces are defined by the consumer.
+Module `github.com/aidan-bailey/weaver` builds two binaries: `cmd/server` (HTTP API) and
+`cmd/worker` (async jobs, see below). Internal packages follow `handler → service → repository`
+dependency direction (never reversed). Interfaces are defined by the consumer.
 
 ```
 api/internal/
@@ -51,8 +66,34 @@ api/internal/
   model/        — Domain structs + error sentinels (ErrNotFound, ErrForbidden, ErrConflict, ErrValidation, ErrInvalidTransition)
   repository/   — SQL queries implementing service interfaces
   service/      — Business logic, RBAC authorization
-  storage/      — Storage interface + MinIO/S3 implementation (attachments)
+  storage/      — Storage interface + S3 implementation (MinIO client; the stack runs Silo)
+  workers/      — NATS JetStream dispatcher, scheduler and task handlers for cmd/worker
 ```
+
+### Async events: API → NATS JetStream → worker
+
+- Services take a `service.EventPublisher` via `SetPublisher` (wired in `cmd/server/main.go`)
+  and publish to the JetStream stream `WEAVER` on subject `weaver.<name>`.
+- If `NATS_URL` is unset, the server falls back to `workers.NoopPublisher`. Every API call
+  still succeeds, but no notifications, emails or search indexing happen. When those "don't
+  fire" in dev, check NATS and the worker first.
+- The worker's `Dispatcher` (`api/internal/workers/dispatcher.go`) queue-subscribes each
+  registered `Task` to `weaver.<Task.Name()>`: manual ack, 30s ack wait, at most 3 deliveries.
+  The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
+  `oncall.rotation`, `token.cleanup`).
+- Adding an event takes three edits: the `Publish("<name>", evt)` call in the service, a
+  `Task` in `api/internal/workers/` whose `Name()` returns the same string, and
+  `dispatcher.Register(...)` in `cmd/worker/main.go`. Nothing at compile time links the
+  publisher's string to `Name()`, so a typo just drops the event.
+
+### Semantic search
+
+Embeddings are stored in Postgres with pgvector (`pgvector/pgvector:pg16`) and computed with
+Ollama. Ollama only runs under the compose profile `semantic-search`; `make dev-services`
+enables that profile. Indexing goes through the `embed.index` / `embed.delete` events
+(`api/internal/service/embed_publish.go`) and is gated by the semantic-search system setting
+(`FeatureFlagCache`, 60s TTL). The server probes Ollama in the background, and search falls
+back to full-text search when Ollama is unavailable.
 
 ### React Frontend (`web/src/`)
 
@@ -67,6 +108,11 @@ pages/        — Page components
 ```
 
 Path alias: `@/` → `src/`. Vite proxies `/api` to `:8080` in dev.
+
+### MCP server (`mcp/`)
+
+Separate module `github.com/aidan-bailey/weaver/mcp`: a stdio MCP server that calls a running
+Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVER_API_KEY`.
 
 ### Key Patterns
 
@@ -88,7 +134,10 @@ Path alias: `@/` → `src/`. Vite proxies `/api` to `:8080` in dev.
 - **Error keys**: Stable, snake_case identifiers (e.g. `namespace_slug_reserved`, `project_key_in_use`). Never rename once released. Add the corresponding `errors.<key>` i18n entry to all language files.
 - **No global state.** Dependency injection via constructors. No `init()` except in `main`.
 - **All times UTC** in the database. Convert to user timezone only in the frontend.
-- **Commit messages**: Prefix with `[DISPLAY_ID]` (e.g. `[TF-141]`, `[PROJ-23]`) when a work item display ID is provided. The display ID format is `<PROJECT_KEY>-<NUMBER>`. No Co-Authored-By.
+
+### Commits
+- Prefix the message with `[DISPLAY_ID]` (e.g. `[TF-141]`, `[PROJ-23]`) when a work item display ID is provided. The display ID format is `<PROJECT_KEY>-<NUMBER>`.
+- Never add a `Co-Authored-By` trailer. `.githooks/commit-msg` rejects any message containing it (case-insensitive); `make setup` turns the hook on with `git config core.hooksPath .githooks`.
 
 ### React/TypeScript
 - **i18n**: All UI strings in `web/src/i18n/en.json`. Use `const { t } = useTranslation()` in every component. `<Trans>` for JSX with embedded HTML. Module-level arrays with display strings must be inside component body. Interpolation: `{{var}}`. Pluralization: `_one`/`_other` suffixes. Any key added to `en.json` must also be added to all other language files.
@@ -112,11 +161,28 @@ Always ask before making breaking API changes. Deprecation pattern: keep old par
 | Web (Vite) | 5173     | 3000 (nginx) |
 | API        | 8080 (local only) | internal (via nginx `/api` proxy) |
 | PostgreSQL | 5432     | -         |
-| MinIO      | 9000/9001| -         |
+| Silo object storage (compose service `minio`) | 9000/9001 | - |
+| NATS       | 4222 (monitor 8222) | - |
+| Mailpit (dev only; all dev email lands here) | 8025 UI / 1025 SMTP | - |
+| Ollama (`semantic-search` profile) | 11434 | - |
 
 The API is not exposed directly in Docker — all API traffic goes through the nginx container's `/api` reverse proxy. Port 8080 is only used when running the API locally with `make dev-api`.
 
+`make dev` runs the API (`air`, `api/.air.toml`), Vite and the worker (`air -c .air-worker.toml`)
+in one terminal, after `dev-services` starts Postgres, Silo, NATS, Mailpit and Ollama.
+`make dev-stop` also stops the `semantic-search` profile.
+
 Health: `GET /healthz` (liveness), `GET /readyz` (readiness + DB ping)
+
+### Object storage is Silo, under MinIO names
+
+The image is Silo (`pgsty/silo`, a MinIO fork), but the compose services are still `minio` /
+`minio-init`, the env vars `MINIO_*`, and the Go type `storage.NewMinIOStorage`. Don't rename
+them, because existing installs' volumes and `.env` files depend on them. `pgsty/silo` and
+`pgsty/mc` are pinned by tag **and** digest in both `docker-compose.yml` and
+`docker-compose.e2e.yml`. Bump all four together, then run `make test-storage-migration`
+(needs `docker login ghcr.io` for the private MinIO mirrors). Operator runbook:
+`docs/minio-to-silo-migration.md`.
 
 ## Test Patterns
 
@@ -136,12 +202,18 @@ Vitest for unit tests. Tests use `*.test.ts` naming and live alongside source fi
 Vitest runs with **no DOM environment**, so a module a unit test imports must not reach `@/api/client` — it touches `localStorage` at import time and the import blows up. Either `vi.mock` it, or extract the pure part into a client-free module: that is why `toUrlSegment` / `fromUrlSegment` live in `web/src/utils/namespaceUrl.ts` rather than in `useNamespacePath.ts`. `sidebarNav.ts` and `navigationCatalog.ts` must stay client-free for the same reason.
 
 ### E2E (`test/e2e/`)
-Playwright with `*.spec.ts` naming. Tests organized by domain under `test/e2e/tests/` (auth, admin, workitems, projects, milestones, navigation, preferences).
+Playwright with `*.spec.ts` naming. Tests organized by domain under `test/e2e/tests/` (admin, auth, milestones, navigation, preferences, projects, queues, teams, workitems).
 
 Key infrastructure:
 - **Fixtures** (`test/e2e/lib/fixtures.ts`): extends Playwright's base test with `testUser` and `testProject` fixtures that auto-create isolated users and projects per test
-- **API helpers** (`test/e2e/lib/api.ts`): 60+ typed functions for setting up test data via API (work items, comments, relations, milestones, etc.)
+- **API helpers** (`test/e2e/lib/api.ts`): 100+ typed functions for setting up test data via API (work items, comments, relations, milestones, etc.)
 - **Multi-project setup**: auth.setup.ts → admin tests → chromium.setup.ts → main suite → cleanup.teardown.ts
-- **Fully containerized**: `make test-e2e` runs the entire stack in Docker (Postgres, MinIO, Mailpit, API, Web, Playwright)
+- **Fully containerized**: `make test-e2e` runs the entire stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker, Web, Playwright)
 
 **Use `make test-e2e` for the full suite.** There the frontend is served by the API, so root-level routes like `/metrics` resolve. `make test-e2e-dev` targets Vite (`:5173`), which only proxies `/api` — admin/metrics specs get the SPA shell and fail. Use the dev server for targeted specs only, passing `BASE_URL=http://localhost:5173` (`playwright.config.ts` loads dotenv from `test/.env`, which does not exist, and `.env` points `BASE_URL` at `:3000`). `/auth/login` is rate-limited to 10 req/min per IP and each `testUser` spends 3, so more than ~3 dev-server tests in a minute hit 429s.
+
+## Design specs
+
+`docs/specs/oauth.md` (an OAuth authorization server) and `docs/specs/remote_mcp.md` (a remote
+MCP server) are `status: draft` designs that haven't been built. The OAuth *login* that exists
+today (Discord, Google, GitHub, Microsoft) is a different feature.

@@ -188,4 +188,4 @@ shadows the pin when it comes first. The npm pin matters because `web/.npmrc` se
 
 ## Architecture
 
-See [AGENTS.md](AGENTS.md) for full architecture notes and conventions.
+See [CLAUDE.md](CLAUDE.md) for architecture notes and conventions.

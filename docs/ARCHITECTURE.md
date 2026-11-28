@@ -63,7 +63,7 @@ Namespaces keep a catalog of source repositories (`source_repositories`). Projec
 which catalog repositories they use (`project_source_repositories`), and work items link to
 0..* of their project's repositories (`work_item_source_repositories`). The pieces:
 
-- `api/internal/vcs` normalizes URLs and picks the provider: `github` for github.com,
+- `api/internal/vcs` normalizes URLs, accepting GitHub shorthand `owner/repo`, and picks the provider: `github` for github.com,
   `generic` (never synced) otherwise. `api/internal/vcs/github` fetches metadata from the
   GitHub REST API.
 - Registering a repository, changing its token or asking for a refresh marks it `pending`

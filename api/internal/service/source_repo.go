@@ -116,7 +116,7 @@ type UpdateSourceRepoInput struct {
 
 func errRepoURLInvalid() error {
 	return model.NewKeyedError(model.ErrValidation, "repo_url_invalid",
-		"repository URL must be an https, http or ssh URL with a repository path", nil)
+		"repository must be a GitHub owner/repo, or an https, http or ssh URL with a repository path", nil)
 }
 
 func errRepoURLInUse(url string) error {

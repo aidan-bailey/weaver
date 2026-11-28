@@ -117,6 +117,21 @@ func TestSourceRepoHandler_CreateNamespace_HidesToken(t *testing.T) {
 	}
 }
 
+func TestSourceRepoHandler_CreateNamespace_GitHubShorthand(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	w := httptest.NewRecorder()
+	e.h.CreateNamespace(w, srRequest(http.MethodPost, "/", `{"url":"acme/api"}`,
+		e.nsUser(model.NamespaceRoleOwner), map[string]string{"slug": "acme"}))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var got map[string]any
+	srData(t, w, &got)
+	if got["url"] != "https://github.com/acme/api" || got["provider"] != "github" || got["name"] != "acme/api" {
+		t.Fatalf("owner/repo must register the GitHub repository, got %v", got)
+	}
+}
+
 func TestSourceRepoHandler_CreateNamespace_Errors(t *testing.T) {
 	cases := []struct {
 		name   string

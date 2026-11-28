@@ -190,6 +190,7 @@ describe('buildNavigationCatalog — system admin gate', () => {
       'admin.sidebar.authentication',
       'admin.sidebar.apiKeys',
       'admin.sidebar.integrations',
+      'admin.sidebar.repositories',
       'admin.sidebar.features',
     ])
     expect(admin[4].target).toEqual({ kind: 'route', to: '/admin/api-keys' })

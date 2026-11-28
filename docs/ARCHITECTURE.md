@@ -45,7 +45,7 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`).
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`).
 
 ### Semantic search
 
@@ -56,6 +56,28 @@ enables. Indexing goes through the `embed.index` / `embed.delete` events
 read through `FeatureFlagCache` (60 s TTL, so a toggled setting takes up to a minute to bite).
 The server probes Ollama in the background, and search falls back to full-text search when
 Ollama is unavailable.
+
+### Source repositories
+
+Namespaces keep a catalog of source repositories (`source_repositories`). Projects choose
+which catalog repositories they use (`project_source_repositories`), and work items link to
+0..* of their project's repositories (`work_item_source_repositories`). The pieces:
+
+- `api/internal/vcs` normalizes URLs and picks the provider: `github` for github.com,
+  `generic` (never synced) otherwise. `api/internal/vcs/github` fetches metadata from the
+  GitHub REST API.
+- Registering a repository, changing its token or asking for a refresh marks it `pending`
+  and publishes `repository.sync` with only its ID.
+- The worker's `RepoSyncTask` decrypts the optional per-repository token (`crypto.Encryptor`),
+  fetches, and records `sync_status`, `sync_error` (an `errors.*` key) and `last_synced_at`.
+  Not-found, auth and rate-limit failures are recorded and acknowledged. Other failures are
+  recorded and redelivered.
+- `repository.refresh` re-syncs up to 50 GitHub repositories every `REPO_SYNC_INTERVAL`
+  (default 1h): those synced more than 24 h ago, or pending for over 10 minutes. It stops at
+  the first rate limit.
+- Without NATS, repositories stay `pending`.
+- The default namespace's catalog is managed from System Settings → Repositories, and other
+  namespaces' from Namespace Settings → Repositories.
 
 ### Identity and data patterns
 

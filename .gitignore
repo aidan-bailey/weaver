@@ -41,3 +41,5 @@ test/e2e/.auth/
 
 # Docker
 docker/data/
+# loom local data
+.loom/

@@ -164,7 +164,7 @@ export async function createWorkItem(
   request: APIRequestContext,
   token: string,
   projectKey: string,
-  data: { title: string; type: string; description?: string; priority?: string; assignee_id?: string; watcher_ids?: string[]; queue_id?: string },
+  data: { title: string; type: string; description?: string; priority?: string; assignee_id?: string; watcher_ids?: string[]; queue_id?: string; repository_ids?: string[] },
   namespace = 'default',
 ): Promise<{ id: string; item_number: number; display_id: string }> {
   const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items`, {
@@ -1922,4 +1922,70 @@ export async function addMemberInNamespace(
     data: { user_id: userId, role },
   });
   if (!res.ok()) throw new Error(`Add member in namespace failed (${res.status()}): ${await res.text()}`);
+}
+
+// --- Source repositories ---
+
+export interface SourceRepoResponse {
+  id: string;
+  name: string;
+  url: string;
+  provider: string;
+  sync_status: string;
+}
+
+export async function createNamespaceRepository(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  data: { url: string; name?: string },
+): Promise<SourceRepoResponse> {
+  const res = await request.post(`${BASE_URL}/api/v1/namespaces/${slug}/repositories`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  if (!res.ok()) throw new Error(`Create repository failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function deleteNamespaceRepository(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  repoId: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok() && res.status() !== 404) throw new Error(`Delete repository failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function assignProjectRepository(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  repoId: string,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/repositories`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { repository_id: repoId },
+  });
+  if (!res.ok()) throw new Error(`Assign repository failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function listWorkItemRepositories(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  namespace = 'default',
+): Promise<(SourceRepoResponse & { assigned: boolean })[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/repositories`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List item repositories failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
 }

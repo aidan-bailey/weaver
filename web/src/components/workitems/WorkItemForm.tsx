@@ -14,6 +14,8 @@ import { formatFileSize } from '@/utils/fileSize'
 import type { WorkflowStatus } from '@/api/workflows'
 import type { ProjectMember, Project } from '@/api/projects'
 import type { Milestone } from '@/api/milestones'
+import type { SourceRepo } from '@/api/repositories'
+import { MultiSelect } from '@/components/ui/MultiSelect'
 
 const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic']
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -29,6 +31,7 @@ interface WorkItemFormProps {
   mode: 'create' | 'edit'
   members: ProjectMember[]
   milestones?: Milestone[]
+  repositories?: SourceRepo[]
   allowedComplexityValues?: number[]
   projects?: Project[]
   projectLocked?: boolean
@@ -78,6 +81,7 @@ export function WorkItemForm({
   mode,
   members,
   milestones = [],
+  repositories = [],
   allowedComplexityValues = [],
   projects,
   projectLocked,
@@ -115,6 +119,7 @@ export function WorkItemForm({
   // type falls back to the new workflow's initial status without an effect.
   const [statusChoice, setStatusChoice] = useState<{ type: string; name: string } | null>(null)
   const [watcherIds, setWatcherIds] = useState<string[]>([])
+  const [repositoryIds, setRepositoryIds] = useState<string[]>([])
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   // Required fields are only marked once the user has tried to submit, so an
   // untouched form doesn't open covered in red.
@@ -176,6 +181,7 @@ export function WorkItemForm({
     dueDate !== (initialValues.due_date ?? '') ||
     milestoneId !== (initialValues.milestone_id ?? '') ||
     watcherIds.length > 0 ||
+    repositoryIds.length > 0 ||
     !!statusChoice
 
   useEffect(() => {
@@ -271,6 +277,7 @@ export function WorkItemForm({
         visibility,
         due_date: dueDate || undefined,
         watcher_ids: watcherIds.length > 0 ? watcherIds : undefined,
+        repository_ids: repositoryIds.length > 0 ? repositoryIds : undefined,
       })
     } else {
       const values: Record<string, unknown> = {}
@@ -463,6 +470,19 @@ export function WorkItemForm({
     <Input label={t('workitems.form.dueDate')} type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} disabled={locked} />
   )
 
+  const repositoriesField = mode === 'create' && repositories.length > 0 && (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('repositories.formField')}</label>
+      <MultiSelect
+        options={repositories.map((r) => ({ value: r.id, label: r.name }))}
+        selected={repositoryIds}
+        onChange={setRepositoryIds}
+        placeholder={t('repositories.formPlaceholder')}
+        searchable={repositories.length > 8}
+      />
+    </div>
+  )
+
   const milestoneField = milestones.length > 0 && (
     <Select label={t('workitems.form.milestone')} value={milestoneId} onChange={(e) => setMilestoneId(e.target.value)} disabled={locked}>
       <option value="">{t('milestones.noMilestone')}</option>
@@ -534,6 +554,7 @@ export function WorkItemForm({
               {visibilityField}
               {dueDateField}
               {milestoneField}
+              {repositoriesField}
             </div>
           </div>
         </div>

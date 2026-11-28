@@ -80,6 +80,7 @@ export interface CreateWorkItemInput {
   visibility?: string
   due_date?: string
   watcher_ids?: string[]
+  repository_ids?: string[]
 }
 
 export interface UpdateWorkItemInput {

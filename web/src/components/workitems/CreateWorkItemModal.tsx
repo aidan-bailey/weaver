@@ -7,6 +7,7 @@ import { WorkItemForm } from '@/components/workitems/WorkItemForm'
 import { useAllProjects, useMembers } from '@/hooks/useProjects'
 import { useCreateWorkItem } from '@/hooks/useWorkItems'
 import { useMilestones } from '@/hooks/useMilestones'
+import { useProjectRepos } from '@/hooks/useRepositories'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { useLastProjectKey } from '@/hooks/useLastProjectKey'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
@@ -82,6 +83,8 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated
 
   const { data: members } = useMembers(activeProjectKey, projectNamespaceSlug)
   const { data: milestones } = useMilestones(activeProjectKey, projectNamespaceSlug)
+  // Like members and milestones, read from the selected project's namespace.
+  const { data: repositories } = useProjectRepos(activeProjectKey, projectNamespaceSlug)
   // Statuses come from the workflow the project maps this type to.
   const { statuses } = useProjectWorkflow(activeProjectKey, type || undefined, projectNamespaceSlug)
 
@@ -174,6 +177,7 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated
         mode="create"
         members={members ?? []}
         milestones={milestones}
+        repositories={repositories}
         allowedComplexityValues={project?.allowed_complexity_values}
         projects={lockedProjectKey ? undefined : creatableProjects}
         projectLocked={!!lockedProjectKey}

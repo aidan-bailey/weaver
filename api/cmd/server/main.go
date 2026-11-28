@@ -110,6 +110,9 @@ func main() {
 	embeddingRepo := repository.NewEmbeddingRepository(db)
 	namespaceRepo := repository.NewNamespaceRepository(db)
 	namespaceMemberRepo := repository.NewNamespaceMemberRepository(db)
+	sourceRepoRepo := repository.NewSourceRepoRepository(db)
+	projectSourceRepoRepo := repository.NewProjectSourceRepoRepository(db)
+	workItemSourceRepoRepo := repository.NewWorkItemSourceRepoRepository(db)
 
 	// Initialize storage
 	store, err := storage.NewMinIOStorage(
@@ -168,6 +171,7 @@ func main() {
 		service.WithSLA(slaRepo, slaService),
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),
+		service.WithSourceRepos(workItemSourceRepoRepo, sourceRepoRepo, projectSourceRepoRepo),
 	)
 	inboxService := service.NewInboxService(inboxRepo, projectMemberRepo)
 	userSettingService := service.NewUserSettingService(userSettingRepo, projectRepo, projectMemberRepo)
@@ -240,6 +244,17 @@ func main() {
 		log.Fatal().Err(err).Msg("failed to create encryptor")
 	}
 
+	sourceRepoService := service.NewSourceRepoService(service.SourceRepoDeps{
+		Repos:       sourceRepoRepo,
+		Assignments: projectSourceRepoRepo,
+		Namespaces:  namespaceRepo,
+		NSMembers:   namespaceMemberRepo,
+		Projects:    projectRepo,
+		Members:     projectMemberRepo,
+		Encryptor:   encryptor,
+	})
+	namespaceService.SetSourceRepoAssignments(projectSourceRepoRepo)
+
 	// Initialize email sender
 	emailSender := email.NewSender(encryptor, systemSettingRepo)
 
@@ -267,6 +282,7 @@ func main() {
 	oncallService.SetPublisher(publisher)
 	teamService.SetPublisher(publisher)
 	namespaceService.SetPublisher(publisher)
+	sourceRepoService.SetPublisher(publisher)
 
 	// Wire SLA notification repository for clearing notifications on status transitions
 	slaNotificationRepo := repository.NewSLANotificationRepository(db)
@@ -323,6 +339,7 @@ func main() {
 	stats := handler.NewStatsHandler(statsService)
 	search := handler.NewSearchHandler(searchService)
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
+	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	invites := handler.NewInviteHandler(projectService, namespaceService)
 	portal := handler.NewPortalHandler(workItemService, queueService, authService, cfg.MaxUploadSize)
 
@@ -450,6 +467,16 @@ func main() {
 						r.Get("/", namespaces.ListInvites)
 						r.Post("/", namespaces.CreateInvite)
 						r.Delete("/{inviteId}", namespaces.DeleteInvite)
+					})
+					r.Route("/"+handler.PathRepositories, func(r chi.Router) {
+						r.Get("/", sourceRepos.ListNamespace)
+						r.Post("/", sourceRepos.CreateNamespace)
+						r.Route("/{repoId}", func(r chi.Router) {
+							r.Get("/", sourceRepos.GetNamespace)
+							r.Patch("/", sourceRepos.UpdateNamespace)
+							r.Delete("/", sourceRepos.DeleteNamespace)
+							r.Post("/sync", sourceRepos.SyncNamespace)
+						})
 					})
 					r.Post("/projects/{projectKey}/migrate", namespaces.MigrateProject)
 				})
@@ -593,6 +620,12 @@ func main() {
 								r.Get("/stats", milestones.Stats)
 							})
 						})
+						r.Route("/"+handler.PathRepositories, func(r chi.Router) {
+							r.Get("/", sourceRepos.ListProject)
+							r.Get("/available", sourceRepos.ListAvailableProject)
+							r.Post("/", sourceRepos.AssignProject)
+							r.Delete("/{repoId}", sourceRepos.UnassignProject)
+						})
 						r.Route("/"+handler.PathStats, func(r chi.Router) {
 							r.Get("/timeline", stats.Timeline)
 						})
@@ -617,6 +650,11 @@ func main() {
 									r.Get("/", items.ListRelations)
 									r.Post("/", items.CreateRelation)
 									r.Delete("/{relationId}", items.DeleteRelation)
+								})
+								r.Route("/"+handler.PathRepositories, func(r chi.Router) {
+									r.Get("/", items.ListRepositories)
+									r.Post("/", items.LinkRepository)
+									r.Delete("/{repoId}", items.UnlinkRepository)
 								})
 								r.Route("/"+handler.PathAttachments, func(r chi.Router) {
 									r.Get("/", items.ListAttachments)

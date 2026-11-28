@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -15,8 +16,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/email"
 	applog "github.com/aidan-bailey/weaver/internal/log"
+	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -70,6 +74,7 @@ func main() {
 	slaRepo := repository.NewSLARepository(db)
 	workflowRepo := repository.NewWorkflowRepository(db)
 	memberRepo := repository.NewProjectMemberRepository(db)
+	sourceRepoRepo := repository.NewSourceRepoRepository(db)
 
 	// Initialize embedding and indexer services
 	embeddingService := service.NewEmbeddingService(cfg.OllamaURL, cfg.OllamaModel)
@@ -208,6 +213,12 @@ func main() {
 	embedBackfill := workers.NewEmbedBackfillTask(indexerService, systemSettingRepo, log.Logger)
 	dispatcher.Register(embedBackfill)
 
+	// Source repository metadata sync
+	repoSyncer := workers.NewRepoSyncer(sourceRepoRepo, encryptor, map[string]vcs.Provider{
+		model.SourceRepoProviderGitHub: vcsgithub.New(vcsgithub.DefaultBaseURL, &http.Client{Timeout: 15 * time.Second}),
+	}, log.Logger)
+	dispatcher.Register(workers.NewRepoSyncTask(repoSyncer, log.Logger))
+
 	// Start dispatcher. Task execution uses baseCtx, not the signal-cancellable
 	// ctx, so in-flight work runs to completion during the Shutdown drain below
 	// rather than being aborted the instant a signal arrives.
@@ -273,6 +284,13 @@ func main() {
 		Name:     "token.cleanup",
 		Interval: cfg.TokenCleanupInterval,
 		Fn:       tokenCleanup.Run,
+	})
+
+	repoRefresh := workers.NewRepoRefreshTask(repoSyncer, log.Logger)
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "repository.refresh",
+		Interval: cfg.RepoSyncInterval,
+		Fn:       repoRefresh.Run,
 	})
 
 	// Run backfill if requested (before starting periodic tasks)

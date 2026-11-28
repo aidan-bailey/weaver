@@ -1,0 +1,37 @@
+name: Docs
+
+# Always on, with no path filters: ci.yml ignores docs/** and **/*.md, and a
+# CLAUDE.md, a guide or a README goes stale, or breaks a link, without any
+# code changing. tools/claudemd is the lint; tools/CLAUDE.md holds its rules.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  claude-md:
+    name: CLAUDE.md lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # tools/ is stdlib-only, so there is no go.sum to key a cache on.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tools/go.mod
+          cache: false
+
+      - name: Check structure
+        working-directory: tools
+        run: go test ./claudemd/
+
+      # Advisory: the symbol heuristic can misfire on a new doc, so stale
+      # symbols are reported, not failed.
+      - name: Report stale symbols
+        working-directory: tools
+        run: go run ./claudemd -root .. -idents

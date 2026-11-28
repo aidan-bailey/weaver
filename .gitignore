@@ -43,3 +43,7 @@ test/e2e/.auth/
 docker/data/
 # loom local data
 .loom/
+
+# nix build output
+/result
+/result-*

@@ -111,6 +111,19 @@ same Go as `make build-worker`.
 Absent mise the block is a no-op. CI installs its runtimes with `setup-go` and
 `setup-node`, and the check below is what holds those to the same pins.
 
+### Nix instead of mise
+
+`flake.nix` gives the same toolchain without mise: `nix develop` opens a shell with Go,
+Node, npm and `air` at exactly the `mise.toml` pins (plus `make`, `openssl` and a C
+compiler for `go test -race`), and every `make` target works inside it. Docker stays a
+system install. Go and Node are fetched from the URL and checksum `mise.lock` records
+for the platform, so a pin bump followed by `mise lock` reaches the shell with no edit
+to the flake. npm and `air` have no URL in `mise.lock`, so the flake keeps their hashes
+in `npmHashes` and `airHashes`, keyed by version: after bumping either pin, `nix
+develop` fails and prints the command that gives the new hash. The flake covers
+`x86_64-linux`, `aarch64-linux` and `aarch64-darwin`; nixpkgs no longer builds for Intel
+Macs, which use mise.
+
 ### Activating mise in your shell
 
 The Makefile's `PATH` block covers `make` targets and nothing else. Everything you run
@@ -188,4 +201,4 @@ shadows the pin when it comes first. The npm pin matters because `web/.npmrc` se
 
 ## Architecture
 
-See [CLAUDE.md](CLAUDE.md) for architecture notes and conventions.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit, and [CLAUDE.md](CLAUDE.md) for the rules when changing them.

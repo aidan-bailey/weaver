@@ -1,0 +1,20 @@
+# docs/claude — task guides for Claude
+
+Procedures shaped for someone (or some agent) actively performing a task in this repo. Each guide is linked from a specific `CLAUDE.md` rule.
+
+A guide belongs here when either:
+- A `CLAUDE.md` rule needs more than ~3 lines of supporting context to land safely.
+- A task has actual sequential steps (>2) that benefit from a checklist shape.
+
+If you're tempted to add a file because "it might be useful later", don't. Undocumented beats noise.
+
+Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its traps, and "What the gates won't tell you".
+
+| File | When to read |
+|------|-------------|
+| [`adding-an-event.md`](adding-an-event.md) | Adding or renaming an async event or a worker task; an email, notification or index update that never happens |
+| [`adding-a-locale.md`](adding-a-locale.md) | Adding a language to the web app |
+| [`adding-a-page.md`](adding-a-page.md) | Adding a page, a sidebar entry or a sidebar section; a page missing from the Cmd/Ctrl+K palette, or one that 403s from it |
+| [`e2e-dev-server.md`](e2e-dev-server.md) | Running Playwright specs against `make dev` instead of the containerized stack; 429s or SPA-shell failures in E2E |
+| [`adding-an-enforce-test.md`](adding-an-enforce-test.md) | A rule a `CLAUDE.md` states was broken a second time |
+| [`auditing-claude-md-currency.md`](auditing-claude-md-currency.md) | After a refactor, a deletion, a long merge, or monthly: checking the docs still tell the truth |

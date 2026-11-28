@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 var projectKeyRegexp = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,4}$`)

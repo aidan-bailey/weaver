@@ -16,9 +16,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
-	"github.com/marcoshack/taskwondo/internal/weburl"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
 // WorkItemHandler handles work item endpoints.
@@ -30,7 +30,7 @@ type WorkItemHandler struct {
 }
 
 // NewWorkItemHandler creates a new WorkItemHandler. baseURL is the public web
-// base (e.g. https://taskwondo.org), used to build absolute work item links.
+// base (e.g. https://weaver.example.com), used to build absolute work item links.
 func NewWorkItemHandler(items *service.WorkItemService, sla *service.SLAService, maxUploadSize int64, baseURL string) *WorkItemHandler {
 	return &WorkItemHandler{items: items, sla: sla, maxUploadSize: maxUploadSize, baseURL: baseURL}
 }

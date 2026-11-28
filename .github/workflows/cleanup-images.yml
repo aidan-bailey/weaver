@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: dataaxiom/ghcr-cleanup-action@v1
         with:
-          package: taskwondo/${{ matrix.package }}
+          package: weaver/${{ matrix.package }}
           delete-untagged: true
           older-than: 14 days
           token: ${{ secrets.GITHUB_TOKEN }}

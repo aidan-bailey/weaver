@@ -12,12 +12,12 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 go build -o /bin/taskwondo-worker ./cmd/worker
+RUN CGO_ENABLED=0 go build -o /bin/weaver-worker ./cmd/worker
 
 FROM alpine:3.20
 
 RUN apk add --no-cache ca-certificates tzdata
 
-COPY --from=builder /bin/taskwondo-worker /bin/taskwondo-worker
+COPY --from=builder /bin/weaver-worker /bin/weaver-worker
 
-ENTRYPOINT ["/bin/taskwondo-worker"]
+ENTRYPOINT ["/bin/weaver-worker"]

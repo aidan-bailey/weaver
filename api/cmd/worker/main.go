@@ -10,14 +10,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 
-	"github.com/marcoshack/taskwondo/internal/config"
-	"github.com/marcoshack/taskwondo/internal/crypto"
-	"github.com/marcoshack/taskwondo/internal/database"
-	"github.com/marcoshack/taskwondo/internal/email"
-	applog "github.com/marcoshack/taskwondo/internal/log"
-	"github.com/marcoshack/taskwondo/internal/repository"
-	"github.com/marcoshack/taskwondo/internal/service"
-	"github.com/marcoshack/taskwondo/internal/workers"
+	"github.com/aidan-bailey/weaver/internal/config"
+	"github.com/aidan-bailey/weaver/internal/crypto"
+	"github.com/aidan-bailey/weaver/internal/database"
+	"github.com/aidan-bailey/weaver/internal/email"
+	applog "github.com/aidan-bailey/weaver/internal/log"
+	"github.com/aidan-bailey/weaver/internal/repository"
+	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
 func main() {
@@ -36,7 +36,7 @@ func main() {
 	// graceful-shutdown drain below.
 	ctx, stop := signal.NotifyContext(baseCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	log.Info().Msg("starting taskwondo worker")
+	log.Info().Msg("starting weaver worker")
 
 	// Connect to database with worker-specific pool size
 	db, err := database.ConnectWithPool(ctx, cfg.DatabaseURL, cfg.WorkerDBPool, cfg.WorkerDBPool/2+1)

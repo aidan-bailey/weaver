@@ -14,7 +14,7 @@ const test = base.extend({
       origins: [
         {
           origin: BASE_URL,
-          localStorage: [{ name: 'taskwondo_token', value: adminToken }],
+          localStorage: [{ name: 'weaver_token', value: adminToken }],
         },
       ],
     };
@@ -48,20 +48,20 @@ test.describe('Prometheus Metrics — API', () => {
     expect(body).toContain('process_open_fds');
 
     // Should contain HTTP request metrics (at least the HELP/TYPE for registered counters)
-    expect(body).toContain('taskwondo_http_request_duration_seconds');
+    expect(body).toContain('weaver_http_request_duration_seconds');
 
     // Should contain DB connection pool metrics
-    expect(body).toContain('taskwondo_db_connections_open');
-    expect(body).toContain('taskwondo_db_connections_idle');
-    expect(body).toContain('taskwondo_db_connections_in_use');
-    expect(body).toContain('taskwondo_db_connections_wait_total');
-    expect(body).toContain('taskwondo_db_connections_wait_duration_seconds_total');
+    expect(body).toContain('weaver_db_connections_open');
+    expect(body).toContain('weaver_db_connections_idle');
+    expect(body).toContain('weaver_db_connections_in_use');
+    expect(body).toContain('weaver_db_connections_wait_total');
+    expect(body).toContain('weaver_db_connections_wait_duration_seconds_total');
 
     // Should contain resource count metrics
-    expect(body).toContain('taskwondo_users_total');
-    expect(body).toContain('taskwondo_namespaces_total');
-    expect(body).toContain('taskwondo_projects_total');
-    expect(body).toContain('taskwondo_milestones_total');
+    expect(body).toContain('weaver_users_total');
+    expect(body).toContain('weaver_namespaces_total');
+    expect(body).toContain('weaver_projects_total');
+    expect(body).toContain('weaver_milestones_total');
 
     // Content type should be Prometheus-compatible
     const contentType = res.headers()['content-type'] || '';
@@ -91,8 +91,8 @@ test.describe('Prometheus Metrics — API', () => {
 
     const body = await res.text();
 
-    // Should contain taskwondo_http_requests_total with status labels
-    expect(body).toContain('taskwondo_http_requests_total');
+    // Should contain weaver_http_requests_total with status labels
+    expect(body).toContain('weaver_http_requests_total');
 
     // Cleanup
     await api.deleteSystemAPIKey(request, adminToken, created.id);
@@ -119,18 +119,18 @@ test.describe('Prometheus Metrics — Resource Counts', () => {
     const body = await res.text();
 
     // Resource count gauges should be present
-    expect(body).toContain('taskwondo_users_total');
-    expect(body).toContain('taskwondo_namespaces_total');
-    expect(body).toContain('taskwondo_projects_total');
-    expect(body).toContain('taskwondo_milestones_total');
+    expect(body).toContain('weaver_users_total');
+    expect(body).toContain('weaver_namespaces_total');
+    expect(body).toContain('weaver_projects_total');
+    expect(body).toContain('weaver_milestones_total');
 
     // Users gauge should be >= 1 (at least the admin user)
-    const usersMatch = body.match(/^taskwondo_users_total\s+(\d+)/m);
+    const usersMatch = body.match(/^weaver_users_total\s+(\d+)/m);
     expect(usersMatch).not.toBeNull();
     expect(Number(usersMatch![1])).toBeGreaterThanOrEqual(1);
 
     // Namespaces gauge should be >= 1 (at least the default namespace)
-    const nsMatch = body.match(/^taskwondo_namespaces_total\s+(\d+)/m);
+    const nsMatch = body.match(/^weaver_namespaces_total\s+(\d+)/m);
     expect(nsMatch).not.toBeNull();
     expect(Number(nsMatch![1])).toBeGreaterThanOrEqual(1);
 
@@ -165,11 +165,11 @@ test.describe('Prometheus Metrics — Resource Counts', () => {
     const body = await res.text();
 
     // Should have HELP/TYPE declarations for work_items_total
-    expect(body).toContain('taskwondo_work_items_total');
+    expect(body).toContain('weaver_work_items_total');
 
     // Should have at least one line with status_category and type labels
-    // Format: taskwondo_work_items_total{status_category="todo",type="task"} N
-    const wiMatch = body.match(/^taskwondo_work_items_total\{status_category="[^"]+",type="[^"]+"\}\s+\d+/m);
+    // Format: weaver_work_items_total{status_category="todo",type="task"} N
+    const wiMatch = body.match(/^weaver_work_items_total\{status_category="[^"]+",type="[^"]+"\}\s+\d+/m);
     expect(wiMatch).not.toBeNull();
 
     // Cleanup

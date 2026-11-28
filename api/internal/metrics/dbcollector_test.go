@@ -46,11 +46,11 @@ func TestDBCollector_DescribeAndCollect(t *testing.T) {
 
 	// Verify metric names by writing to dto
 	expectedNames := map[string]bool{
-		"taskwondo_db_connections_open":                         false,
-		"taskwondo_db_connections_idle":                         false,
-		"taskwondo_db_connections_in_use":                       false,
-		"taskwondo_db_connections_wait_total":                   false,
-		"taskwondo_db_connections_wait_duration_seconds_total":  false,
+		"weaver_db_connections_open":                         false,
+		"weaver_db_connections_idle":                         false,
+		"weaver_db_connections_in_use":                       false,
+		"weaver_db_connections_wait_total":                   false,
+		"weaver_db_connections_wait_duration_seconds_total":  false,
 	}
 
 	for _, m := range mets {

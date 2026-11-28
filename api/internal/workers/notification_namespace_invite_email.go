@@ -7,8 +7,8 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/marcoshack/taskwondo/internal/i18n"
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/i18n"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // NotificationNamespaceInviteEmailTask sends an email invite to a user inviting

@@ -49,8 +49,8 @@ const OAUTH_PROVIDERS: Record<string, { icon: React.ReactNode }> = {
   },
 }
 
-const PENDING_INVITE_KEY = 'taskwondo_pending_invite'
-const OAUTH_NEXT_KEY = 'taskwondo_oauth_next'
+const PENDING_INVITE_KEY = 'weaver_pending_invite'
+const OAUTH_NEXT_KEY = 'weaver_oauth_next'
 
 export function LoginPage() {
   const { t } = useTranslation()

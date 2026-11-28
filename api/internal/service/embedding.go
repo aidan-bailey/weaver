@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // EmbeddingService communicates with Ollama to generate text embeddings.

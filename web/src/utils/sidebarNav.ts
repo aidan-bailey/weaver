@@ -58,7 +58,7 @@ export interface NavUser {
   total_project_count?: number
 }
 
-/** True when the user is a Taskwondo system administrator. */
+/** True when the user is a Weaver system administrator. */
 export function isSystemAdmin(user: NavUser | null | undefined): boolean {
   return user?.global_role === 'admin'
 }

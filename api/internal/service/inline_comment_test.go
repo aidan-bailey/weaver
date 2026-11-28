@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // inlineTestItem creates a project, membership and a work item carrying the

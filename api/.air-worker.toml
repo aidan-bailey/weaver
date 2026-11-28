@@ -1,8 +1,8 @@
 root = "."
 
 [build]
-  cmd = "go build -o ./tmp/taskwondo-worker ./cmd/worker"
-  entrypoint = "./tmp/taskwondo-worker"
+  cmd = "go build -o ./tmp/weaver-worker ./cmd/worker"
+  entrypoint = "./tmp/weaver-worker"
   delay = 1000
   exclude_dir = ["tmp", "vendor"]
   exclude_regex = ["_test\\.go$"]

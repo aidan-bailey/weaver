@@ -38,7 +38,7 @@ export function RegisterPage() {
     setError('')
     setLoading(true)
     try {
-      const pendingInvite = localStorage.getItem('taskwondo_pending_invite') || undefined
+      const pendingInvite = localStorage.getItem('weaver_pending_invite') || undefined
       await authApi.register(email, displayName, pendingInvite)
       setSuccess(true)
     } catch (err) {

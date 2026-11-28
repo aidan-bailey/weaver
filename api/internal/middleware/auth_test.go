@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 type mockAuthenticator struct {
@@ -51,7 +51,7 @@ func TestAuth_APIKeyPermission_ReadOnlyAllowsGET(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects", nil)
-	req.Header.Set("Authorization", "Bearer twk_testkey123")
+	req.Header.Set("Authorization", "Bearer wvk_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -74,7 +74,7 @@ func TestAuth_APIKeyPermission_ReadOnlyDeniesPOST(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/default/projects", nil)
-	req.Header.Set("Authorization", "Bearer twk_testkey123")
+	req.Header.Set("Authorization", "Bearer wvk_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -104,7 +104,7 @@ func TestAuth_APIKeyPermission_WriteAllowsPOST(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/default/projects", nil)
-	req.Header.Set("Authorization", "Bearer twk_testkey123")
+	req.Header.Set("Authorization", "Bearer wvk_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -128,7 +128,7 @@ func TestAuth_APIKeyPermission_EmptyAllowsAll(t *testing.T) {
 
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
 		req := httptest.NewRequest(method, "/api/v1/default/projects", nil)
-		req.Header.Set("Authorization", "Bearer twk_testkey123")
+		req.Header.Set("Authorization", "Bearer wvk_testkey123")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 
@@ -177,7 +177,7 @@ func TestAuth_SystemKey_ValidatesAndPassesThrough(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	req.Header.Set("Authorization", "Bearer twks_testkey123")
+	req.Header.Set("Authorization", "Bearer wvks_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -206,7 +206,7 @@ func TestAuth_SystemKey_ResourcePermissionCheck_Denied(t *testing.T) {
 
 	// POST to metrics with read-only permission should be denied
 	req := httptest.NewRequest(http.MethodPost, "/metrics", nil)
-	req.Header.Set("Authorization", "Bearer twks_testkey123")
+	req.Header.Set("Authorization", "Bearer wvks_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -235,7 +235,7 @@ func TestAuth_SystemKey_ResourcePermissionCheck_WriteAllowed(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodPost, "/metrics", nil)
-	req.Header.Set("Authorization", "Bearer twks_testkey123")
+	req.Header.Set("Authorization", "Bearer wvks_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -258,7 +258,7 @@ func TestAuth_SystemKey_UnmappedResource(t *testing.T) {
 
 	// Path that doesn't map to any known resource
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects", nil)
-	req.Header.Set("Authorization", "Bearer twks_testkey123")
+	req.Header.Set("Authorization", "Bearer wvks_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -280,7 +280,7 @@ func TestAuth_SystemKey_ItemsResource(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/PROJ/items", nil)
-	req.Header.Set("Authorization", "Bearer twks_testkey123")
+	req.Header.Set("Authorization", "Bearer wvks_testkey123")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -299,7 +299,7 @@ func TestAuth_SystemKey_InvalidKey(t *testing.T) {
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
-	req.Header.Set("Authorization", "Bearer twks_invalid_key")
+	req.Header.Set("Authorization", "Bearer wvks_invalid_key")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 

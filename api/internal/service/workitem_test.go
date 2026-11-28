@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/storage"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/storage"
 )
 
 // --- Mock project type workflow repository ---

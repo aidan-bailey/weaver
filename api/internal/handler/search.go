@@ -11,8 +11,8 @@ import (
 
 	"github.com/rs/zerolog/log"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // SearchHandler handles the search endpoint (FTS + semantic).

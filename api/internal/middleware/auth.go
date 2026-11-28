@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // Authenticator validates authentication tokens.
@@ -17,7 +17,7 @@ type Authenticator interface {
 }
 
 // Auth extracts and validates authentication from the Authorization header.
-// Supports JWT tokens, user API keys (twk_), and system API keys (twks_).
+// Supports JWT tokens, user API keys (wvk_), and system API keys (wvks_).
 func Auth(authenticator Authenticator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +41,7 @@ func Auth(authenticator Authenticator) func(http.Handler) http.Handler {
 			var authInfo *model.AuthInfo
 			var err error
 
-			if strings.HasPrefix(token, "twks_") {
+			if strings.HasPrefix(token, "wvks_") {
 				// System API key
 				authInfo, err = authenticator.ValidateSystemAPIKey(r.Context(), token)
 				if err != nil {
@@ -59,7 +59,7 @@ func Auth(authenticator Authenticator) func(http.Handler) http.Handler {
 					writeAuthError(w, http.StatusForbidden, "system key does not have sufficient permissions for this resource")
 					return
 				}
-			} else if strings.HasPrefix(token, "twk_") {
+			} else if strings.HasPrefix(token, "wvk_") {
 				authInfo, err = authenticator.ValidateAPIKey(r.Context(), token)
 				if err != nil {
 					writeAuthError(w, http.StatusUnauthorized, "invalid or expired token")

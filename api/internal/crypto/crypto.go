@@ -27,7 +27,7 @@ func NewEncryptor(key []byte) (*Encryptor, error) {
 
 // DeriveKey derives a 32-byte encryption key from a JWT secret using HKDF-SHA256.
 func DeriveKey(jwtSecret string) ([]byte, error) {
-	h := hkdf.New(sha256.New, []byte(jwtSecret), []byte("taskwondo-encryption"), []byte("settings-encryption-key"))
+	h := hkdf.New(sha256.New, []byte(jwtSecret), []byte("weaver-encryption"), []byte("settings-encryption-key"))
 	key := make([]byte, 32)
 	if _, err := io.ReadFull(h, key); err != nil {
 		return nil, fmt.Errorf("deriving encryption key: %w", err)

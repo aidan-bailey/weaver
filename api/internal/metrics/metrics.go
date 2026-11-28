@@ -5,7 +5,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 )
 
-const namespace = "taskwondo"
+const namespace = "weaver"
 
 // Registry is the custom Prometheus registry used by the application.
 // All application metrics are registered here instead of the global default.

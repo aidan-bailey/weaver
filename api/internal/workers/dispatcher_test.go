@@ -71,7 +71,7 @@ func TestDispatcher_RegisterAndProcess(t *testing.T) {
 
 	// Publish a message
 	js, _ := nc.JetStream()
-	_, err = js.Publish("taskwondo.test.echo", []byte("hello"))
+	_, err = js.Publish("weaver.test.echo", []byte("hello"))
 	if err != nil {
 		t.Fatalf("publishing message: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestDispatcher_AckOnSuccess(t *testing.T) {
 	}
 
 	js, _ := nc.JetStream()
-	_, err = js.Publish("taskwondo.test.ack", []byte("data"))
+	_, err = js.Publish("weaver.test.ack", []byte("data"))
 	if err != nil {
 		t.Fatalf("publishing message: %v", err)
 	}

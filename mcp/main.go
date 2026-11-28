@@ -9,7 +9,7 @@ import (
 
 func main() {
 	s := server.NewMCPServer(
-		"taskwondo",
+		"weaver",
 		"0.1.0",
 		server.WithToolCapabilities(false),
 	)

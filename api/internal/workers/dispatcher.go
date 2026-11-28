@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	streamName    = "TASKWONDO"
-	subjectPrefix = "taskwondo."
+	streamName    = "WEAVER"
+	subjectPrefix = "weaver."
 )
 
 // Dispatcher consumes messages from NATS JetStream and dispatches them

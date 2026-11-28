@@ -73,10 +73,10 @@ test.describe('API Key Management', () => {
     await createKey(page, 'E2E Test Key');
     await expect(page.getByText('Copy your key now')).toBeVisible();
 
-    // Verify the key value starts with twk_
+    // Verify the key value starts with wvk_
     const keyCode = page.locator('.border-amber-300 code, .border-amber-700 code');
     const keyText = await keyCode.textContent();
-    expect(keyText).toMatch(/^twk_/);
+    expect(keyText).toMatch(/^wvk_/);
     await attach(page, testInfo, '02-key-revealed');
 
     // Dismiss the reveal card

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/marcoshack/taskwondo/internal/metrics"
+	"github.com/aidan-bailey/weaver/internal/metrics"
 )
 
 func TestMetricsHandler_ServesPrometheusFormat(t *testing.T) {
@@ -52,10 +52,10 @@ func TestMetricsHandler_ContainsHTTPMetrics(t *testing.T) {
 
 	body := w.Body.String()
 
-	if !strings.Contains(body, "taskwondo_http_requests_total") {
-		t.Error("expected taskwondo_http_requests_total in metrics output")
+	if !strings.Contains(body, "weaver_http_requests_total") {
+		t.Error("expected weaver_http_requests_total in metrics output")
 	}
-	if !strings.Contains(body, "taskwondo_http_request_duration_seconds") {
-		t.Error("expected taskwondo_http_request_duration_seconds in metrics output")
+	if !strings.Contains(body, "weaver_http_request_duration_seconds") {
+		t.Error("expected weaver_http_request_duration_seconds in metrics output")
 	}
 }

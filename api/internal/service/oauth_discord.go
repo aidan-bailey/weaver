@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // DiscordProvider implements OAuthProvider for Discord.

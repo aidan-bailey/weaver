@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/marcoshack/taskwondo/internal/crypto"
-	"github.com/marcoshack/taskwondo/internal/email"
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
+	"github.com/aidan-bailey/weaver/internal/crypto"
+	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // --- Mock repository ---

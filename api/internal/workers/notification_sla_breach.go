@@ -8,8 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
-	"github.com/marcoshack/taskwondo/internal/i18n"
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/i18n"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // slaBreachEscalationRepository loads escalation list details for notification sending.

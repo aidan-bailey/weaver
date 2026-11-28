@@ -19,8 +19,8 @@ interface ThemeContextValue {
   setFontSize: (size: FontSize) => void
 }
 
-const THEME_KEY = 'taskwondo_theme'
-const FONT_SIZE_KEY = 'taskwondo_font_size'
+const THEME_KEY = 'weaver_theme'
+const FONT_SIZE_KEY = 'weaver_font_size'
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
 const darkMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')

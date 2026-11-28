@@ -6,8 +6,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/weburl"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
 // namespaceResolver looks up the namespace slug for a given project ID.
@@ -17,7 +17,7 @@ type namespaceResolver interface {
 }
 
 // URLBuilder is the single source of truth for constructing absolute URLs to
-// Taskwondo resources in notifications and emails. It resolves the correct
+// Weaver resources in notifications and emails. It resolves the correct
 // namespace URL segment for each project so that links point to the right
 // tenant (e.g. /mhack/projects/... rather than /d/projects/...).
 type URLBuilder struct {

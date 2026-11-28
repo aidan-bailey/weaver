@@ -1,6 +1,6 @@
 # Migrating object storage from MinIO to Silo
 
-Taskwondo stores attachments and avatars in an S3-compatible object store. The bundled
+Weaver stores attachments and avatars in an S3-compatible object store. The bundled
 Docker Compose stack used to run `minio/minio` and `minio/mc`; MinIO has stopped
 publishing those images, so a host that has to pull them again (a new server, a
 `docker image prune`, a rebuilt VM) can no longer start the stack.
@@ -57,7 +57,7 @@ volume (for the backup tarball). Run every command from the directory that holds
    the backup.
 
 3. **Check which bucket the API uses.** Older installs may use a bucket name other than
-   the default `taskwondo-attachments`:
+   the default `weaver-attachments`:
 
    ```bash
    grep -E '^(STORAGE_BUCKET|MINIO_BUCKET)=' .env
@@ -78,7 +78,7 @@ with `install.sh`, download it and read it before running it:
 ```bash
 mkdir -p scripts
 curl -fsSL -o scripts/storage-snapshot.sh \
-  https://raw.githubusercontent.com/marcoshack/taskwondo/main/scripts/storage-snapshot.sh
+  https://raw.githubusercontent.com/aidan-bailey/weaver/main/scripts/storage-snapshot.sh
 less scripts/storage-snapshot.sh
 ```
 
@@ -106,7 +106,7 @@ edits to it, resolve them so the `minio` and `minio-init` services end up as on 
 **Installed with `install.sh`:** the installer keeps your existing `docker-compose.yml`
 on upgrades, so edit it by hand. Copy the two `image:` lines and the healthcheck from the
 current
-[`docker-compose.yml` on `main`](https://github.com/marcoshack/taskwondo/blob/main/docker-compose.yml)
+[`docker-compose.yml` on `main`](https://github.com/aidan-bailey/weaver/blob/main/docker-compose.yml)
 — they are pinned by tag **and** digest, and the copy on `main` is always the version
 that has been tested. At the time of writing the services read:
 
@@ -142,7 +142,7 @@ Stop the object store so the files on disk are consistent, then tar the raw volu
 tarball is your rollback: it restores the volume exactly as MinIO left it.
 
 ```bash
-VOLUME=taskwondo_miniodata              # the volume from "Before you start", step 2
+VOLUME=weaver_miniodata              # the volume from "Before you start", step 2
 mkdir -p backup
 $C stop minio
 docker run --rm -v "$VOLUME":/data:ro -v "$PWD/backup":/backup alpine \

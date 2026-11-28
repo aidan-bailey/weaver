@@ -1,19 +1,19 @@
 .PHONY: build clean
 
 BUILD_DIR := ../build/mcpb
-MCP_BIN_WIN := ../build/mcp/taskwondo-mcp-windows-amd64.exe
-MCP_BIN_DARWIN := ../build/mcp/taskwondo-mcp-darwin-arm64
+MCP_BIN_WIN := ../build/mcp/weaver-mcp-windows-amd64.exe
+MCP_BIN_DARWIN := ../build/mcp/weaver-mcp-darwin-arm64
 VERSION ?=
-BUNDLE_NAME := $(if $(VERSION),taskwondo-v$(VERSION).mcpb,taskwondo.mcpb)
+BUNDLE_NAME := $(if $(VERSION),weaver-v$(VERSION).mcpb,weaver.mcpb)
 BUNDLE := $(BUILD_DIR)/$(BUNDLE_NAME)
 
 build: $(MCP_BIN_WIN) $(MCP_BIN_DARWIN) ## Build the .mcpb bundle (Windows + macOS)
 	rm -rf $(BUILD_DIR)/staging
 	mkdir -p $(BUILD_DIR)/staging/server
 	cp manifest.json $(BUILD_DIR)/staging/
-	cp $(MCP_BIN_WIN) $(BUILD_DIR)/staging/server/taskwondo-mcp.exe
-	cp $(MCP_BIN_DARWIN) $(BUILD_DIR)/staging/server/taskwondo-mcp
-	chmod +x $(BUILD_DIR)/staging/server/taskwondo-mcp
+	cp $(MCP_BIN_WIN) $(BUILD_DIR)/staging/server/weaver-mcp.exe
+	cp $(MCP_BIN_DARWIN) $(BUILD_DIR)/staging/server/weaver-mcp
+	chmod +x $(BUILD_DIR)/staging/server/weaver-mcp
 	cd $(BUILD_DIR)/staging && zip -r ../$(BUNDLE_NAME) .
 	rm -rf $(BUILD_DIR)/staging
 	@echo ""

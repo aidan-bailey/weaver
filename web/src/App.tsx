@@ -21,7 +21,7 @@ import { NamespaceSettingsPage } from '@/pages/NamespaceSettingsPage'
 
 /** Redirect to stored namespace or default */
 function DefaultRedirect() {
-  const stored = localStorage.getItem('taskwondo_namespace') || 'default'
+  const stored = localStorage.getItem('weaver_namespace') || 'default'
   const segment = stored === 'default' ? 'd' : stored
   return <Navigate to={`/${segment}/projects`} state={{ autoRedirect: true }} replace />
 }

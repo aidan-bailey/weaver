@@ -11,9 +11,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/marcoshack/taskwondo/internal/middleware"
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
+	"github.com/aidan-bailey/weaver/internal/middleware"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 func workflowTestSetup(t *testing.T) (*WorkflowHandler, *service.WorkflowService, *model.AuthInfo) {

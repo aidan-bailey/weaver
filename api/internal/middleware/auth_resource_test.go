@@ -3,7 +3,7 @@ package middleware
 import (
 	"testing"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 func TestResourceFromPath(t *testing.T) {

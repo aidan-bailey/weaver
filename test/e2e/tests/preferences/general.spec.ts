@@ -12,7 +12,7 @@ const test = base.extend({
       origins: [
         {
           origin: process.env.BASE_URL || 'http://localhost:5173',
-          localStorage: [{ name: 'taskwondo_token', value: adminToken }],
+          localStorage: [{ name: 'weaver_token', value: adminToken }],
         },
       ],
     };
@@ -144,7 +144,7 @@ test.describe('General Preferences — Hide Non-Member Projects', () => {
         origins: [
           {
             origin: process.env.BASE_URL || 'http://localhost:5173',
-            localStorage: [{ name: 'taskwondo_token', value: userLogin.token }],
+            localStorage: [{ name: 'weaver_token', value: userLogin.token }],
           },
         ],
       },

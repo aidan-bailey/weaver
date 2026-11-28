@@ -1,4 +1,4 @@
-module github.com/marcoshack/taskwondo
+module github.com/aidan-bailey/weaver
 
 go 1.25.5
 

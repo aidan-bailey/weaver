@@ -40,14 +40,14 @@ func TestHTTPRequestsTotal_Registered(t *testing.T) {
 
 	var found *dto.MetricFamily
 	for _, mf := range families {
-		if mf.GetName() == "taskwondo_http_requests_total" {
+		if mf.GetName() == "weaver_http_requests_total" {
 			found = mf
 			break
 		}
 	}
 
 	if found == nil {
-		t.Fatal("expected taskwondo_http_requests_total metric")
+		t.Fatal("expected weaver_http_requests_total metric")
 	}
 }
 
@@ -61,14 +61,14 @@ func TestHTTPRequestDuration_Registered(t *testing.T) {
 
 	var found *dto.MetricFamily
 	for _, mf := range families {
-		if mf.GetName() == "taskwondo_http_request_duration_seconds" {
+		if mf.GetName() == "weaver_http_request_duration_seconds" {
 			found = mf
 			break
 		}
 	}
 
 	if found == nil {
-		t.Fatal("expected taskwondo_http_request_duration_seconds metric")
+		t.Fatal("expected weaver_http_request_duration_seconds metric")
 	}
 }
 

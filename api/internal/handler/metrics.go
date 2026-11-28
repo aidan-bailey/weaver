@@ -5,7 +5,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/marcoshack/taskwondo/internal/metrics"
+	"github.com/aidan-bailey/weaver/internal/metrics"
 )
 
 // MetricsHandler serves Prometheus metrics.

@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/marcoshack/taskwondo/internal/metrics"
+	"github.com/aidan-bailey/weaver/internal/metrics"
 )
 
 func TestMetrics_RecordsRequestCountAndDuration(t *testing.T) {
@@ -34,19 +34,19 @@ func TestMetrics_RecordsRequestCountAndDuration(t *testing.T) {
 	foundCounter := false
 	foundHistogram := false
 	for _, mf := range families {
-		if mf.GetName() == "taskwondo_http_requests_total" {
+		if mf.GetName() == "weaver_http_requests_total" {
 			foundCounter = true
 		}
-		if mf.GetName() == "taskwondo_http_request_duration_seconds" {
+		if mf.GetName() == "weaver_http_request_duration_seconds" {
 			foundHistogram = true
 		}
 	}
 
 	if !foundCounter {
-		t.Error("expected taskwondo_http_requests_total metric after request")
+		t.Error("expected weaver_http_requests_total metric after request")
 	}
 	if !foundHistogram {
-		t.Error("expected taskwondo_http_request_duration_seconds metric after request")
+		t.Error("expected weaver_http_request_duration_seconds metric after request")
 	}
 }
 
@@ -76,7 +76,7 @@ func TestMetrics_UsesRoutePatternNotRawURL(t *testing.T) {
 
 	foundCounter := false
 	for _, mf := range families {
-		if mf.GetName() == "taskwondo_http_requests_total" {
+		if mf.GetName() == "weaver_http_requests_total" {
 			foundCounter = true
 			// Verify at least one metric entry exists
 			if len(mf.GetMetric()) == 0 {
@@ -86,6 +86,6 @@ func TestMetrics_UsesRoutePatternNotRawURL(t *testing.T) {
 	}
 
 	if !foundCounter {
-		t.Error("expected taskwondo_http_requests_total metric")
+		t.Error("expected weaver_http_requests_total metric")
 	}
 }

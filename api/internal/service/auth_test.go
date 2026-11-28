@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // --- Mock repositories ---
@@ -393,8 +393,8 @@ func TestCreateAndValidateAPIKey(t *testing.T) {
 	if apiKey.Name != "Test Key" {
 		t.Fatalf("expected name 'Test Key', got %s", apiKey.Name)
 	}
-	if fullKey[:4] != "twk_" {
-		t.Fatalf("expected key to start with 'twk_', got %s", fullKey[:4])
+	if fullKey[:4] != "wvk_" {
+		t.Fatalf("expected key to start with 'wvk_', got %s", fullKey[:4])
 	}
 	if apiKey.KeyPrefix != fullKey[:8] {
 		t.Fatalf("expected key_prefix %s, got %s", fullKey[:8], apiKey.KeyPrefix)
@@ -429,7 +429,7 @@ func TestValidateAPIKey_Expired(t *testing.T) {
 func TestValidateAPIKey_InvalidKey(t *testing.T) {
 	svc, _, _ := newTestAuthService()
 
-	_, err := svc.ValidateAPIKey(context.Background(), "twk_invalid_key_12345")
+	_, err := svc.ValidateAPIKey(context.Background(), "wvk_invalid_key_12345")
 	if err != model.ErrUnauthorized {
 		t.Fatalf("expected ErrUnauthorized, got %v", err)
 	}
@@ -1025,7 +1025,7 @@ func TestFindOrCreateOAuthUser_NoEmail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	expectedEmail := "discord_555666777@oauth.taskwondo.local"
+	expectedEmail := "discord_555666777@oauth.weaver.local"
 	if user.Email != expectedEmail {
 		t.Fatalf("expected email %s, got %s", expectedEmail, user.Email)
 	}
@@ -2064,8 +2064,8 @@ func TestAuthService_CreateSystemAPIKey_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
-	if !strings.HasPrefix(fullKey, "twks_") {
-		t.Fatalf("expected key to start with 'twks_', got %s", fullKey[:5])
+	if !strings.HasPrefix(fullKey, "wvks_") {
+		t.Fatalf("expected key to start with 'wvks_', got %s", fullKey[:5])
 	}
 	if apiKey.Type != model.KeyTypeSystem {
 		t.Fatalf("expected type 'system', got %s", apiKey.Type)
@@ -2216,7 +2216,7 @@ func TestAuthService_ValidateSystemAPIKey_Expired(t *testing.T) {
 func TestAuthService_ValidateSystemAPIKey_InvalidKey(t *testing.T) {
 	svc, _, _ := newTestAuthService()
 
-	_, err := svc.ValidateSystemAPIKey(context.Background(), "twks_nonexistent_key")
+	_, err := svc.ValidateSystemAPIKey(context.Background(), "wvks_nonexistent_key")
 	if err != model.ErrUnauthorized {
 		t.Fatalf("expected ErrUnauthorized, got %v", err)
 	}

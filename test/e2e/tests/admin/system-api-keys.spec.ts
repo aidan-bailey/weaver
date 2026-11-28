@@ -14,7 +14,7 @@ const test = base.extend({
       origins: [
         {
           origin: BASE_URL,
-          localStorage: [{ name: 'taskwondo_token', value: adminToken }],
+          localStorage: [{ name: 'weaver_token', value: adminToken }],
         },
       ],
     };
@@ -37,7 +37,7 @@ test.describe('System API Keys — API', () => {
     // 1. Create a system API key with items:rw permission
     const created = await api.createSystemAPIKey(request, adminToken, keyName, ['items:rw']);
     expect(created.id).toBeTruthy();
-    expect(created.key).toMatch(/^twks_/);
+    expect(created.key).toMatch(/^wvks_/);
     expect(created.name).toBe(keyName);
     expect(created.permissions).toContain('items:rw');
 
@@ -231,8 +231,8 @@ test.describe('System API Keys — UI', () => {
     await expect(page.getByText('API key created successfully!')).toBeVisible({ timeout: 10000 });
     await expect(page.getByText('Copy this key now')).toBeVisible();
 
-    // Verify the key value starts with twks_ (use first() since prefix also shows in list)
-    const keyCode = page.locator('code').filter({ hasText: /^twks_/ }).first();
+    // Verify the key value starts with wvks_ (use first() since prefix also shows in list)
+    const keyCode = page.locator('code').filter({ hasText: /^wvks_/ }).first();
     await expect(keyCode).toBeVisible();
     await attach(page, testInfo, '03-key-revealed');
 

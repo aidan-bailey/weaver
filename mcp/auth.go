@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Credentials stores the Taskwondo connection info.
+// Credentials stores the Weaver connection info.
 type Credentials struct {
 	URL       string `json:"url"`
 	APIKey    string `json:"api_key"`
@@ -23,14 +23,14 @@ type Credentials struct {
 
 // ConfigDir returns the configuration directory path.
 func ConfigDir() string {
-	if dir := os.Getenv("TASKWONDO_CONFIG_DIR"); dir != "" {
+	if dir := os.Getenv("WEAVER_CONFIG_DIR"); dir != "" {
 		return dir
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return filepath.Join(".", ".config", "taskwondo")
+		return filepath.Join(".", ".config", "weaver")
 	}
-	return filepath.Join(home, ".config", "taskwondo")
+	return filepath.Join(home, ".config", "weaver")
 }
 
 // LoadCredentials reads credentials from the config file.
@@ -79,9 +79,9 @@ func DeleteCredentials() error {
 
 // ResolveAuth determines the API key, base URL, and namespace from env vars or credentials file.
 func ResolveAuth() (baseURL, apiKey, namespace string, err error) {
-	baseURL = os.Getenv("TASKWONDO_URL")
-	apiKey = os.Getenv("TASKWONDO_API_KEY")
-	namespace = os.Getenv("TASKWONDO_NAMESPACE")
+	baseURL = os.Getenv("WEAVER_URL")
+	apiKey = os.Getenv("WEAVER_API_KEY")
+	namespace = os.Getenv("WEAVER_NAMESPACE")
 
 	if apiKey == "" {
 		creds, loadErr := LoadCredentials()
@@ -105,7 +105,7 @@ func ResolveAuth() (baseURL, apiKey, namespace string, err error) {
 }
 
 // BrowserLogin starts the browser-based login flow.
-// It starts a temporary HTTP server, opens the browser to the Taskwondo authorize page,
+// It starts a temporary HTTP server, opens the browser to the Weaver authorize page,
 // and waits for the callback with the API key.
 func BrowserLogin(baseURL string) (*Credentials, error) {
 	// Find a free port
@@ -123,7 +123,7 @@ func BrowserLogin(baseURL string) (*Credentials, error) {
 		theme := q.Get("theme")
 		brand := q.Get("brand")
 		if brand == "" {
-			brand = "Taskwondo"
+			brand = "Weaver"
 		}
 
 		if errMsg := q.Get("error"); errMsg != "" {
@@ -228,7 +228,7 @@ func searchString(s, substr string) bool {
 	return false
 }
 
-// renderCallbackPage returns a self-contained HTML page styled to match the Taskwondo app.
+// renderCallbackPage returns a self-contained HTML page styled to match the Weaver app.
 // status is "success" or "error". For errors, msg contains the error description.
 func renderCallbackPage(theme, brand, status, msg string) string {
 	brand = html.EscapeString(brand)

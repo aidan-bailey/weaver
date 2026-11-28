@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // OAuthProvider abstracts a single OAuth 2.0 provider.

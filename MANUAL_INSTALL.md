@@ -1,6 +1,6 @@
-# Taskwondo Manual Installation
+# Weaver Manual Installation
 
-This guide covers installing Taskwondo without Docker Compose. You'll need to provide your own PostgreSQL, NATS, and S3-compatible storage (MinIO, AWS S3, etc.) and a reverse proxy for the web frontend.
+This guide covers installing Weaver without Docker Compose. You'll need to provide your own PostgreSQL, NATS, and S3-compatible storage (MinIO, AWS S3, etc.) and a reverse proxy for the web frontend.
 
 ## Prerequisites
 
@@ -11,14 +11,14 @@ This guide covers installing Taskwondo without Docker Compose. You'll need to pr
 
 ## Download
 
-Download the server bundle (`taskwondo-server-*.tar.gz`) from the [Releases](https://github.com/marcoshack/taskwondo/releases) page. The [Dev Build](https://github.com/marcoshack/taskwondo/releases/tag/dev) release always has the latest build from `main`.
+Download the server bundle (`weaver-server-*.tar.gz`) from the [Releases](https://github.com/aidan-bailey/weaver/releases) page. The [Dev Build](https://github.com/aidan-bailey/weaver/releases/tag/dev) release always has the latest build from `main`.
 
 ## Archive Contents
 
 ```
-taskwondo-server-<version>/
-  bin/taskwondo-api          # API server (static Linux binary)
-  bin/taskwondo-worker             # Background worker (static Linux binary)
+weaver-server-<version>/
+  bin/weaver-api          # API server (static Linux binary)
+  bin/weaver-worker             # Background worker (static Linux binary)
   html/                  # Web frontend (static files)
   nginx.conf             # Nginx site configuration (reference)
   .env.template          # Configuration template
@@ -62,14 +62,14 @@ openssl rand -base64 24
 Create the database and user in PostgreSQL:
 
 ```sql
-CREATE USER taskwondo WITH PASSWORD 'your-password';
-CREATE DATABASE taskwondo OWNER taskwondo;
+CREATE USER weaver WITH PASSWORD 'your-password';
+CREATE DATABASE weaver OWNER weaver;
 ```
 
 Migrations run automatically on startup. To run them without starting the server:
 
 ```sh
-bin/taskwondo-api -migrate-only
+bin/weaver-api -migrate-only
 ```
 
 ## 3. Object Storage
@@ -77,7 +77,7 @@ bin/taskwondo-api -migrate-only
 Create a bucket in your S3-compatible storage matching the `STORAGE_BUCKET` value. For MinIO:
 
 ```sh
-mc mb myminio/taskwondo-attachments
+mc mb myminio/weaver-attachments
 ```
 
 ## 4. Running the API
@@ -86,26 +86,26 @@ Source the environment and start the binary:
 
 ```sh
 set -a && source .env && set +a
-bin/taskwondo-api
+bin/weaver-api
 ```
 
 The API listens on `API_HOST:API_PORT` (default `0.0.0.0:8080`). On first start it runs migrations and seeds the admin user.
 
-To run as a systemd service, create `/etc/systemd/system/taskwondo-api.service`:
+To run as a systemd service, create `/etc/systemd/system/weaver-api.service`:
 
 ```ini
 [Unit]
-Description=Taskwondo API
+Description=Weaver API
 After=network.target postgresql.service
-Requires=taskwondo-worker.service
+Requires=weaver-worker.service
 
 [Service]
 Type=simple
-EnvironmentFile=/opt/taskwondo/.env
-ExecStart=/opt/taskwondo/bin/taskwondo-api
+EnvironmentFile=/opt/weaver/.env
+ExecStart=/opt/weaver/bin/weaver-api
 Restart=on-failure
-User=taskwondo
-WorkingDirectory=/opt/taskwondo
+User=weaver
+WorkingDirectory=/opt/weaver
 
 [Install]
 WantedBy=multi-user.target
@@ -117,23 +117,23 @@ The worker processes background jobs (email notifications, stats aggregation). I
 
 ```sh
 set -a && source .env && set +a
-bin/taskwondo-worker
+bin/weaver-worker
 ```
 
-To run as a systemd service, create `/etc/systemd/system/taskwondo-worker.service`:
+To run as a systemd service, create `/etc/systemd/system/weaver-worker.service`:
 
 ```ini
 [Unit]
-Description=Taskwondo Worker
+Description=Weaver Worker
 After=network.target postgresql.service
 
 [Service]
 Type=simple
-EnvironmentFile=/opt/taskwondo/.env
-ExecStart=/opt/taskwondo/bin/taskwondo-worker
+EnvironmentFile=/opt/weaver/.env
+ExecStart=/opt/weaver/bin/weaver-worker
 Restart=on-failure
-User=taskwondo
-WorkingDirectory=/opt/taskwondo
+User=weaver
+WorkingDirectory=/opt/weaver
 
 [Install]
 WantedBy=multi-user.target
@@ -156,8 +156,8 @@ Adjust `proxy_pass http://api:8080` to match your API address (e.g. `http://127.
 Example Nginx setup:
 
 ```sh
-cp nginx.conf /etc/nginx/sites-available/taskwondo
-ln -s /etc/nginx/sites-available/taskwondo /etc/nginx/sites-enabled/
+cp nginx.conf /etc/nginx/sites-available/weaver
+ln -s /etc/nginx/sites-available/weaver /etc/nginx/sites-enabled/
 # Edit the file: update root path, proxy_pass address, server_name
 nginx -t && systemctl reload nginx
 ```

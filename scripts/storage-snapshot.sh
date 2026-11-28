@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print a checksum manifest of every object in the Taskwondo object store.
+# Print a checksum manifest of every object in the Weaver object store.
 #
 # Output: one line per object, "<sha256>  <size-bytes>  <bucket>/<key>", sorted.
 # Take one before changing the storage service and one after; `diff` the two.

@@ -13,8 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // --- Mock repos implementing service interfaces ---
@@ -1271,8 +1271,8 @@ func TestAuthHandler_CreateSystemAPIKey(t *testing.T) {
 		t.Fatal("expected full key in create response")
 	}
 	key := data["key"].(string)
-	if !strings.HasPrefix(key, "twks_") {
-		t.Fatalf("expected key to start with 'twks_', got %s", key[:5])
+	if !strings.HasPrefix(key, "wvks_") {
+		t.Fatalf("expected key to start with 'wvks_', got %s", key[:5])
 	}
 	if data["name"] != "CI Pipeline" {
 		t.Fatalf("expected name 'CI Pipeline', got %v", data["name"])

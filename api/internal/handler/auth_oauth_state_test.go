@@ -20,8 +20,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 const oauthTestSecret = "test-secret-that-is-at-least-32!"
@@ -189,7 +189,7 @@ func signStateWith(secret string, age time.Duration) string {
 	ts := strconv.FormatInt(time.Now().Add(-age).Unix(), 10)
 	payload := ts + ".00112233445566778899aabbccddeeff"
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("taskwondo-oauth-state:v2:"))
+	mac.Write([]byte("weaver-oauth-state:v2:"))
 	mac.Write([]byte(payload))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload + "." + hex.EncodeToString(mac.Sum(nil))))
 }
@@ -207,9 +207,9 @@ func TestOAuthAuth_SetsStateCookie(t *testing.T) {
 		{"://not a url", false},
 	}
 	for _, tc := range cases {
-		wantName := "taskwondo_oauth_state"
+		wantName := "weaver_oauth_state"
 		if tc.secure {
-			wantName = "__Secure-taskwondo_oauth_state"
+			wantName = "__Secure-weaver_oauth_state"
 		}
 		if got := newOAuthTestEnv(t, tc.baseURL).cookie; got != wantName {
 			t.Fatalf("base URL %q: expected cookie name %q, got %q", tc.baseURL, wantName, got)
@@ -452,7 +452,7 @@ func TestOAuthCallback_SecureDeploymentIgnoresUnprefixedCookie(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]string{"code": "the-code", "state": state})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/discord/callback", bytes.NewReader(body))
-	req.AddCookie(&http.Cookie{Name: "taskwondo_oauth_state", Value: state})
+	req.AddCookie(&http.Cookie{Name: "weaver_oauth_state", Value: state})
 	w := httptest.NewRecorder()
 	env.router.ServeHTTP(w, req)
 	assertOAuthError(t, w)

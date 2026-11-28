@@ -1,31 +1,31 @@
 {
   "manifest_version": "0.1",
-  "name": "taskwondo",
+  "name": "weaver",
   "version": "0.3.0",
-  "display_name": "Taskwondo",
-  "description": "Project management and work item tracking with Taskwondo",
-  "long_description": "Connect Claude Desktop to your Taskwondo instance for full project management capabilities. Create and manage projects, work items, milestones, queues, and more — all from within Claude.",
+  "display_name": "Weaver",
+  "description": "Project management and work item tracking with Weaver",
+  "long_description": "Connect Claude Desktop to your Weaver instance for full project management capabilities. Create and manage projects, work items, milestones, queues, and more — all from within Claude.",
   "author": {
-    "name": "Marcos Hack",
-    "url": "https://github.com/marcoshack/taskwondo"
+    "name": "Aidan Bailey",
+    "url": "https://github.com/aidan-bailey/weaver"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/marcoshack/taskwondo"
+    "url": "https://github.com/aidan-bailey/weaver"
   },
   "license": "MIT",
   "server": {
     "type": "binary",
-    "entry_point": "server/taskwondo-mcp",
+    "entry_point": "server/weaver-mcp",
     "mcp_config": {
-      "command": "${__dirname}/server/taskwondo-mcp",
+      "command": "${__dirname}/server/weaver-mcp",
       "env": {
-        "TASKWONDO_URL": "${user_config.server_url}",
-        "TASKWONDO_API_KEY": "${user_config.api_key}"
+        "WEAVER_URL": "${user_config.server_url}",
+        "WEAVER_API_KEY": "${user_config.api_key}"
       },
       "platform_overrides": {
         "win32": {
-          "command": "${__dirname}/server/taskwondo-mcp.exe"
+          "command": "${__dirname}/server/weaver-mcp.exe"
         }
       }
     }
@@ -34,13 +34,13 @@
     "server_url": {
       "type": "string",
       "title": "Server URL",
-      "description": "Your Taskwondo server URL (e.g. https://taskwondo.example.com)",
+      "description": "Your Weaver server URL (e.g. https://weaver.example.com)",
       "required": true
     },
     "api_key": {
       "type": "string",
       "title": "API Key",
-      "description": "Optional: your Taskwondo API key. Leave blank to use browser login instead.",
+      "description": "Optional: your Weaver API key. Leave blank to use browser login instead.",
       "required": false,
       "sensitive": true
     }
@@ -49,5 +49,5 @@
     "platforms": ["win32", "darwin"]
   },
   "tools_generated": true,
-  "keywords": ["project-management", "work-items", "task-tracking", "taskwondo"]
+  "keywords": ["project-management", "work-items", "task-tracking", "weaver"]
 }

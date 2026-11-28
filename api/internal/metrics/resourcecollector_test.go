@@ -29,11 +29,11 @@ func TestResourceCollector_Describe(t *testing.T) {
 	}
 
 	expectedNames := map[string]bool{
-		"taskwondo_users_total":      false,
-		"taskwondo_namespaces_total": false,
-		"taskwondo_projects_total":   false,
-		"taskwondo_work_items_total": false,
-		"taskwondo_milestones_total": false,
+		"weaver_users_total":      false,
+		"weaver_namespaces_total": false,
+		"weaver_projects_total":   false,
+		"weaver_work_items_total": false,
+		"weaver_milestones_total": false,
 	}
 
 	for _, d := range descs {

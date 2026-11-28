@@ -17,6 +17,7 @@
 # NEW_MC_IMAGE. KEEP_STACK=1 leaves the stack up afterwards for inspection.
 set -euo pipefail
 
+# The old MinIO images were published by upstream Taskwondo, before the fork.
 OLD_STORAGE_IMAGE=${OLD_STORAGE_IMAGE:-ghcr.io/marcoshack/taskwondo/minio:RELEASE.2025-09-07T16-13-09Z}
 OLD_MC_IMAGE=${OLD_MC_IMAGE:-ghcr.io/marcoshack/taskwondo/mc:RELEASE.2025-08-13T08-35-41Z}
 # Default the new images to whatever docker-compose.yml pins, so the test
@@ -28,7 +29,7 @@ PORT=${MIGRATION_API_PORT:-18089}
 API="http://127.0.0.1:$PORT/api/v1"
 NS=default
 PROJECT=MIG
-COMPOSE="docker compose --progress quiet -f docker-compose.storage-migration.yml -p taskwondo-storage-migration"
+COMPOSE="docker compose --progress quiet -f docker-compose.storage-migration.yml -p weaver-storage-migration"
 WORK=$(mktemp -d)
 FAILURES=0
 

@@ -14,8 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/service"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // InviteAcceptor accepts a project invite on behalf of a user.
@@ -258,7 +258,7 @@ type oauthCallbackRequest struct {
 
 const (
 	// oauthStateCookie binds an OAuth state to the browser that started the login.
-	oauthStateCookie = "taskwondo_oauth_state"
+	oauthStateCookie = "weaver_oauth_state"
 	// secureCookiePrefix makes browsers accept the cookie only when it is set
 	// with Secure from an https origin, so a network attacker on a plain-http
 	// response for the host cannot plant ("toss") a state cookie of their own.

@@ -14,19 +14,19 @@ import (
 	"github.com/rs/zerolog/log"
 	"golang.org/x/time/rate"
 
-	"github.com/marcoshack/taskwondo/internal/config"
-	"github.com/marcoshack/taskwondo/internal/crypto"
-	"github.com/marcoshack/taskwondo/internal/database"
-	"github.com/marcoshack/taskwondo/internal/email"
-	"github.com/marcoshack/taskwondo/internal/handler"
-	applog "github.com/marcoshack/taskwondo/internal/log"
-	"github.com/marcoshack/taskwondo/internal/metrics"
-	"github.com/marcoshack/taskwondo/internal/middleware"
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/repository"
-	"github.com/marcoshack/taskwondo/internal/service"
-	"github.com/marcoshack/taskwondo/internal/storage"
-	"github.com/marcoshack/taskwondo/internal/workers"
+	"github.com/aidan-bailey/weaver/internal/config"
+	"github.com/aidan-bailey/weaver/internal/crypto"
+	"github.com/aidan-bailey/weaver/internal/database"
+	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/handler"
+	applog "github.com/aidan-bailey/weaver/internal/log"
+	"github.com/aidan-bailey/weaver/internal/metrics"
+	"github.com/aidan-bailey/weaver/internal/middleware"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/repository"
+	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/storage"
+	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
 // commitSHA is set at build time via -ldflags.
@@ -51,7 +51,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(baseCtx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	log.Info().Msg("starting taskwondo")
+	log.Info().Msg("starting weaver")
 
 	// Connect to database
 	db, err := database.Connect(ctx, cfg.DatabaseURL)

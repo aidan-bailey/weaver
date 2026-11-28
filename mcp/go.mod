@@ -1,4 +1,4 @@
-module github.com/marcoshack/taskwondo/mcp
+module github.com/aidan-bailey/weaver/mcp
 
 go 1.25.5
 

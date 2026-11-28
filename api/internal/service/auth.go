@@ -27,9 +27,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/image/draw"
 
-	"github.com/marcoshack/taskwondo/internal/crypto"
-	"github.com/marcoshack/taskwondo/internal/model"
-	"github.com/marcoshack/taskwondo/internal/storage"
+	"github.com/aidan-bailey/weaver/internal/crypto"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/storage"
 )
 
 // UserRepository defines the persistence operations the auth service needs for users.
@@ -113,7 +113,7 @@ const (
 	// oauthStateClockSkew tolerates a state timestamp slightly in the future.
 	oauthStateClockSkew = time.Minute
 	// oauthStateMACPrefix separates the state HMAC from other uses of jwtSecret.
-	oauthStateMACPrefix = "taskwondo-oauth-state:v2:"
+	oauthStateMACPrefix = "weaver-oauth-state:v2:"
 )
 
 // ErrOAuthStateNotBound is returned when the state submitted to the OAuth
@@ -424,7 +424,7 @@ func (s *AuthService) CreateAPIKey(ctx context.Context, userID uuid.UUID, name s
 		return nil, "", fmt.Errorf("generating random bytes: %w", err)
 	}
 
-	fullKey := "twk_" + hex.EncodeToString(raw)
+	fullKey := "wvk_" + hex.EncodeToString(raw)
 	keyPrefix := fullKey[:8]
 	keyHash := HashAPIKey(fullKey)
 
@@ -476,8 +476,8 @@ func (s *AuthService) CreateSystemAPIKey(ctx context.Context, createdBy uuid.UUI
 		return nil, "", fmt.Errorf("generating random bytes: %w", err)
 	}
 
-	fullKey := "twks_" + hex.EncodeToString(raw)
-	keyPrefix := fullKey[:9] // "twks_" + 4 hex chars
+	fullKey := "wvks_" + hex.EncodeToString(raw)
+	keyPrefix := fullKey[:9] // "wvks_" + 4 hex chars
 	keyHash := HashAPIKey(fullKey)
 
 	apiKey := &model.APIKey{
@@ -1097,7 +1097,7 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 	if user == nil {
 		email := info.Email
 		if email == "" {
-			email = provider + "_" + info.ProviderUserID + "@oauth.taskwondo.local"
+			email = provider + "_" + info.ProviderUserID + "@oauth.weaver.local"
 		}
 
 		user = &model.User{
@@ -1219,7 +1219,7 @@ func (s *AuthService) generateJWT(user *model.User) (string, error) {
 			Subject:   user.ID.String(),
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(s.jwtExpiry)),
-			Issuer:    "taskwondo",
+			Issuer:    "weaver",
 		},
 		Email:               user.Email,
 		GlobalRole:          user.GlobalRole,

@@ -7,7 +7,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
-	"github.com/marcoshack/taskwondo/internal/model"
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // SystemSettingRepositoryInterface defines persistence operations for system settings.
@@ -193,7 +193,7 @@ func (s *SystemSettingService) SeedDefaultLimits(ctx context.Context) error {
 // lists if they do not already exist.
 func (s *SystemSettingService) SeedDefaultDenyLists(ctx context.Context) error {
 	defaults := map[string][]string{
-		model.SettingReservedNamespaceSlugs: {"admin", "taskwondo"},
+		model.SettingReservedNamespaceSlugs: {"admin", "weaver"},
 		model.SettingReservedProjectKeys:   {},
 	}
 	for key, value := range defaults {

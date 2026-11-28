@@ -114,8 +114,8 @@ jobs:
         run: |
           VERSION=${GITHUB_REF#refs/tags/}
           for img in api web worker; do
-            docker tag ghcr.io/marcoshack/taskwondo/$img:latest ghcr.io/marcoshack/taskwondo/$img:$VERSION
-            docker push ghcr.io/marcoshack/taskwondo/$img:$VERSION
+            docker tag ghcr.io/aidan-bailey/weaver/$img:latest ghcr.io/aidan-bailey/weaver/$img:$VERSION
+            docker push ghcr.io/aidan-bailey/weaver/$img:$VERSION
           done
 
   smoke-test:
@@ -183,11 +183,11 @@ jobs:
           > **This is an automated pre-release.** For stable versions, see tagged releases.
 
           ### Assets
-          - \`taskwondo-server-dev.tar.gz\` — Server bundle (API + Worker + Web) for manual installation
-          - \`taskwondo-mcp-linux-amd64\` — MCP server (Linux/amd64)
-          - \`taskwondo-mcp-darwin-arm64\` — MCP server (macOS/arm64)
-          - \`taskwondo-mcp-windows-amd64.exe\` — MCP server (Windows/amd64)
-          - \`taskwondo.mcpb\` — MCP bundle for Claude Desktop (Windows + macOS)"
+          - \`weaver-server-dev.tar.gz\` — Server bundle (API + Worker + Web) for manual installation
+          - \`weaver-mcp-linux-amd64\` — MCP server (Linux/amd64)
+          - \`weaver-mcp-darwin-arm64\` — MCP server (macOS/arm64)
+          - \`weaver-mcp-windows-amd64.exe\` — MCP server (Windows/amd64)
+          - \`weaver.mcpb\` — MCP bundle for Claude Desktop (Windows + macOS)"
 
           if gh release view dev > /dev/null 2>&1; then
             gh release edit dev --title "Dev Build" --notes "$NOTES" --prerelease
@@ -196,11 +196,11 @@ jobs:
           fi
 
           gh release upload dev --clobber \
-            build/release/taskwondo-server-dev.tar.gz \
-            build/mcp/taskwondo-mcp-linux-amd64 \
-            build/mcp/taskwondo-mcp-darwin-arm64 \
-            build/mcp/taskwondo-mcp-windows-amd64.exe \
-            build/mcpb/taskwondo.mcpb
+            build/release/weaver-server-dev.tar.gz \
+            build/mcp/weaver-mcp-linux-amd64 \
+            build/mcp/weaver-mcp-darwin-arm64 \
+            build/mcp/weaver-mcp-windows-amd64.exe \
+            build/mcpb/weaver.mcpb
 
   release:
     name: Release
@@ -242,8 +242,8 @@ jobs:
             --title "$VERSION" \
             --generate-notes \
             --draft \
-            build/release/taskwondo-server-${VERSION#v}.tar.gz \
-            build/mcp/taskwondo-mcp-linux-amd64 \
-            build/mcp/taskwondo-mcp-darwin-arm64 \
-            build/mcp/taskwondo-mcp-windows-amd64.exe \
-            build/mcpb/taskwondo-v${VERSION#v}.mcpb
+            build/release/weaver-server-${VERSION#v}.tar.gz \
+            build/mcp/weaver-mcp-linux-amd64 \
+            build/mcp/weaver-mcp-darwin-arm64 \
+            build/mcp/weaver-mcp-windows-amd64.exe \
+            build/mcpb/weaver-v${VERSION#v}.mcpb

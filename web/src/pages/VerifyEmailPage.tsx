@@ -50,7 +50,7 @@ export function VerifyEmailPage() {
       if (result.project_key) {
         setRedirectTo(`/d/projects/${result.project_key}`)
       }
-      localStorage.removeItem('taskwondo_pending_invite')
+      localStorage.removeItem('weaver_pending_invite')
       loginWithToken(result.token, result.user)
     } catch (err) {
       setError(getLocalizedError(err, t, 'verifyEmail.error'))

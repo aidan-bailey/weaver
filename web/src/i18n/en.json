@@ -60,7 +60,7 @@
   "errors.email_already_exists": "A user with this email already exists.",
   "errors.last_login_method": "You cannot unlink your only sign-in method. Set a password first.",
 
-  "brand.name": "Taskwondo",
+  "brand.name": "Weaver",
 
   "nav.preferences": "Preferences",
   "nav.help": "Help",
@@ -935,7 +935,7 @@
   "admin.integrations.smtp.fromAddress": "From Address",
   "admin.integrations.smtp.fromAddressPlaceholder": "notifications@company.com",
   "admin.integrations.smtp.fromName": "From Name",
-  "admin.integrations.smtp.fromNamePlaceholder": "Taskwondo",
+  "admin.integrations.smtp.fromNamePlaceholder": "Weaver",
   "admin.integrations.smtp.saved": "SMTP settings saved.",
   "admin.integrations.smtp.saveError": "Failed to save SMTP settings.",
   "admin.integrations.smtp.testEmail": "Send test e-mail",
@@ -956,7 +956,7 @@
   "changePassword.tooShort": "Password must be at least 8 characters.",
   "changePassword.error": "Failed to change password.",
 
-  "footer.poweredBy": "Powered by <brand>Taskwondo</brand>",
+  "footer.poweredBy": "Powered by <brand>Weaver</brand>",
 
   "milestones.title": "Milestones",
   "milestones.description": "Track progress toward goals with milestones.",

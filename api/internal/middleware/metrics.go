@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/marcoshack/taskwondo/internal/metrics"
+	"github.com/aidan-bailey/weaver/internal/metrics"
 )
 
 // Metrics records HTTP request metrics (total count and duration).

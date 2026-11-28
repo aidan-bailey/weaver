@@ -1,0 +1,486 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+)
+
+// SourceRepoRepository defines persistence for the namespace repository catalog.
+type SourceRepoRepository interface {
+	Create(ctx context.Context, repo *model.SourceRepo) error
+	GetByID(ctx context.Context, id uuid.UUID) (*model.SourceRepo, error)
+	GetByNamespaceAndURL(ctx context.Context, namespaceID uuid.UUID, url string) (*model.SourceRepo, error)
+	ListByNamespace(ctx context.Context, namespaceID uuid.UUID, includeArchived bool) ([]model.SourceRepo, error)
+	Update(ctx context.Context, repo *model.SourceRepo) error
+	SoftDelete(ctx context.Context, id uuid.UUID) error
+}
+
+// ProjectSourceRepoRepository defines persistence for project repository assignments.
+type ProjectSourceRepoRepository interface {
+	Assign(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
+	Unassign(ctx context.Context, projectID, repoID uuid.UUID) error
+	IsAssigned(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
+	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error)
+	UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error
+}
+
+// SourceRepoNamespaceLookup resolves a namespace slug.
+type SourceRepoNamespaceLookup interface {
+	GetBySlug(ctx context.Context, slug string) (*model.Namespace, error)
+}
+
+// SourceRepoNamespaceMembers looks up a user's namespace membership.
+type SourceRepoNamespaceMembers interface {
+	GetByNamespaceAndUser(ctx context.Context, namespaceID, userID uuid.UUID) (*model.NamespaceMember, error)
+}
+
+// SourceRepoProjectLookup resolves a project key in the request's namespace.
+type SourceRepoProjectLookup interface {
+	GetByKey(ctx context.Context, key string) (*model.Project, error)
+}
+
+// SourceRepoProjectMembers looks up a user's project membership.
+type SourceRepoProjectMembers interface {
+	GetByProjectAndUser(ctx context.Context, projectID, userID uuid.UUID) (*model.ProjectMember, error)
+}
+
+// SourceRepoEncryptor encrypts repository access tokens (crypto.Encryptor).
+type SourceRepoEncryptor interface {
+	Encrypt(plaintext string) (string, error)
+}
+
+// SourceRepoDeps groups SourceRepoService's dependencies.
+type SourceRepoDeps struct {
+	Repos       SourceRepoRepository
+	Assignments ProjectSourceRepoRepository
+	Namespaces  SourceRepoNamespaceLookup
+	NSMembers   SourceRepoNamespaceMembers
+	Projects    SourceRepoProjectLookup
+	Members     SourceRepoProjectMembers
+	Encryptor   SourceRepoEncryptor
+}
+
+// SourceRepoService manages namespace repository catalogs and project
+// assignments. Namespace owners/admins manage the catalog; project
+// owners/admins choose which catalog repositories their project uses.
+type SourceRepoService struct {
+	repos       SourceRepoRepository
+	assignments ProjectSourceRepoRepository
+	namespaces  SourceRepoNamespaceLookup
+	nsMembers   SourceRepoNamespaceMembers
+	projects    SourceRepoProjectLookup
+	members     SourceRepoProjectMembers
+	encryptor   SourceRepoEncryptor
+	publisher   EventPublisher
+}
+
+// NewSourceRepoService creates a SourceRepoService.
+func NewSourceRepoService(d SourceRepoDeps) *SourceRepoService {
+	return &SourceRepoService{
+		repos:       d.Repos,
+		assignments: d.Assignments,
+		namespaces:  d.Namespaces,
+		nsMembers:   d.NSMembers,
+		projects:    d.Projects,
+		members:     d.Members,
+		encryptor:   d.Encryptor,
+	}
+}
+
+// SetPublisher configures the publisher for repository.sync events.
+func (s *SourceRepoService) SetPublisher(p EventPublisher) {
+	s.publisher = p
+}
+
+// CreateSourceRepoInput is the input for registering a repository.
+type CreateSourceRepoInput struct {
+	URL   string
+	Name  *string // nil or blank = the URL path ("owner/repo")
+	Token *string // nil or blank = no token
+}
+
+// UpdateSourceRepoInput is the input for editing a repository. A nil field
+// is left unchanged; Token "" clears the stored token.
+type UpdateSourceRepoInput struct {
+	Name  *string
+	Token *string
+}
+
+func errRepoURLInvalid() error {
+	return model.NewKeyedError(model.ErrValidation, "repo_url_invalid",
+		"repository URL must be an https, http or ssh URL with a repository path", nil)
+}
+
+func errRepoURLInUse(url string) error {
+	return model.NewKeyedError(model.ErrAlreadyExists, "repo_url_in_use",
+		fmt.Sprintf("repository %q is already registered in this namespace", url), map[string]string{"url": url})
+}
+
+func errRepoTokenUnsupported() error {
+	return model.NewKeyedError(model.ErrValidation, "repo_token_unsupported",
+		"access tokens are only supported for GitHub repositories", nil)
+}
+
+func errRepoNotInNamespace() error {
+	return model.NewKeyedError(model.ErrValidation, "repo_not_in_namespace",
+		"repository does not belong to this project's namespace", nil)
+}
+
+// --- Catalog ---
+
+// ListNamespaceRepos returns a namespace's catalog. Requires namespace membership.
+func (s *SourceRepoService) ListNamespaceRepos(ctx context.Context, info *model.AuthInfo, slug string, includeArchived bool) ([]model.SourceRepo, error) {
+	ns, err := s.namespaceFor(ctx, info, slug)
+	if err != nil {
+		return nil, err
+	}
+	repos, err := s.repos.ListByNamespace(ctx, ns.ID, includeArchived)
+	if err != nil {
+		return nil, fmt.Errorf("listing source repositories: %w", err)
+	}
+	return repos, nil
+}
+
+// GetNamespaceRepo returns one catalog repository. Requires namespace membership.
+func (s *SourceRepoService) GetNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID) (*model.SourceRepo, error) {
+	ns, err := s.namespaceFor(ctx, info, slug)
+	if err != nil {
+		return nil, err
+	}
+	return s.repoInNamespace(ctx, ns.ID, repoID)
+}
+
+// CreateNamespaceRepo registers a repository. Requires namespace owner/admin.
+func (s *SourceRepoService) CreateNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, input CreateSourceRepoInput) (*model.SourceRepo, error) {
+	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+
+	normalized, provider, err := vcs.Normalize(input.URL)
+	if err != nil {
+		return nil, errRepoURLInvalid()
+	}
+	existing, err := s.repos.GetByNamespaceAndURL(ctx, ns.ID, normalized)
+	if err == nil && existing != nil {
+		return nil, errRepoURLInUse(normalized)
+	}
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return nil, fmt.Errorf("checking repository URL: %w", err)
+	}
+
+	repo := &model.SourceRepo{
+		ID:          uuid.New(),
+		NamespaceID: ns.ID,
+		Name:        vcs.DefaultName(normalized),
+		URL:         normalized,
+		Provider:    provider,
+		SyncStatus:  model.SourceRepoSyncPending,
+		CreatedBy:   info.UserID,
+	}
+	if provider != model.SourceRepoProviderGitHub {
+		repo.SyncStatus = model.SourceRepoSyncUnsupported
+	}
+	if input.Name != nil && strings.TrimSpace(*input.Name) != "" {
+		repo.Name = strings.TrimSpace(*input.Name)
+	}
+	if token := trimmedToken(input.Token); token != "" {
+		if provider != model.SourceRepoProviderGitHub {
+			return nil, errRepoTokenUnsupported()
+		}
+		enc, err := s.encryptor.Encrypt(token)
+		if err != nil {
+			return nil, fmt.Errorf("encrypting repository token: %w", err)
+		}
+		repo.TokenEnc = &enc
+	}
+
+	if err := s.repos.Create(ctx, repo); err != nil {
+		if errors.Is(err, model.ErrAlreadyExists) {
+			return nil, errRepoURLInUse(normalized)
+		}
+		return nil, fmt.Errorf("creating source repository: %w", err)
+	}
+
+	log.Ctx(ctx).Info().
+		Str("repository_id", repo.ID.String()).
+		Str("namespace_id", ns.ID.String()).
+		Str("provider", provider).
+		Msg("source repository registered")
+
+	s.publishSync(ctx, repo)
+	return repo, nil
+}
+
+// UpdateNamespaceRepo renames a repository or changes its token. A token
+// change resets the sync status and queues a sync. Requires namespace owner/admin.
+func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID, input UpdateSourceRepoInput) (*model.SourceRepo, error) {
+	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := s.repoInNamespace(ctx, ns.ID, repoID)
+	if err != nil {
+		return nil, err
+	}
+
+	if input.Name != nil {
+		repo.Name = strings.TrimSpace(*input.Name)
+		if repo.Name == "" {
+			repo.Name = vcs.DefaultName(repo.URL)
+		}
+	}
+
+	tokenChanged := false
+	if input.Token != nil {
+		token := strings.TrimSpace(*input.Token)
+		switch {
+		case token == "":
+			tokenChanged = repo.TokenEnc != nil
+			repo.TokenEnc = nil
+		case repo.Provider != model.SourceRepoProviderGitHub:
+			return nil, errRepoTokenUnsupported()
+		default:
+			enc, err := s.encryptor.Encrypt(token)
+			if err != nil {
+				return nil, fmt.Errorf("encrypting repository token: %w", err)
+			}
+			repo.TokenEnc = &enc
+			tokenChanged = true
+		}
+	}
+	if tokenChanged && repo.Provider == model.SourceRepoProviderGitHub {
+		repo.SyncStatus = model.SourceRepoSyncPending
+		repo.SyncError = nil
+	}
+
+	if err := s.repos.Update(ctx, repo); err != nil {
+		return nil, fmt.Errorf("updating source repository: %w", err)
+	}
+	if tokenChanged {
+		s.publishSync(ctx, repo)
+	}
+	return repo, nil
+}
+
+// DeleteNamespaceRepo soft-deletes a repository, hiding its links
+// everywhere. Requires namespace owner/admin.
+func (s *SourceRepoService) DeleteNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID) error {
+	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
+	if err != nil {
+		return err
+	}
+	if _, err := s.repoInNamespace(ctx, ns.ID, repoID); err != nil {
+		return err
+	}
+	if err := s.repos.SoftDelete(ctx, repoID); err != nil {
+		return fmt.Errorf("deleting source repository: %w", err)
+	}
+	log.Ctx(ctx).Info().Str("repository_id", repoID.String()).Msg("source repository deleted")
+	return nil
+}
+
+// SyncNamespaceRepo marks a repository pending and queues a metadata sync,
+// so clients polling while a repository is pending see the refresh land.
+// Requires namespace owner/admin.
+func (s *SourceRepoService) SyncNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID) error {
+	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
+	if err != nil {
+		return err
+	}
+	repo, err := s.repoInNamespace(ctx, ns.ID, repoID)
+	if err != nil {
+		return err
+	}
+	if repo.Provider != model.SourceRepoProviderGitHub {
+		return model.NewKeyedError(model.ErrValidation, "repo_sync_unsupported",
+			"metadata can only be fetched for GitHub repositories", nil)
+	}
+	repo.SyncStatus = model.SourceRepoSyncPending
+	repo.SyncError = nil
+	if err := s.repos.Update(ctx, repo); err != nil {
+		return fmt.Errorf("marking source repository pending: %w", err)
+	}
+	s.publishSync(ctx, repo)
+	return nil
+}
+
+// --- Project assignment ---
+
+// ListProjectRepos returns the repositories assigned to a project. Requires
+// project membership.
+func (s *SourceRepoService) ListProjectRepos(ctx context.Context, info *model.AuthInfo, projectKey string) ([]model.SourceRepo, error) {
+	project, err := s.projectFor(ctx, info, projectKey)
+	if err != nil {
+		return nil, err
+	}
+	repos, err := s.assignments.ListByProject(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing project repositories: %w", err)
+	}
+	return repos, nil
+}
+
+// ListAvailableProjectRepos returns the project namespace's catalog minus the
+// repositories already assigned. Requires project owner/admin, so project
+// admins can choose repositories without being namespace members.
+func (s *SourceRepoService) ListAvailableProjectRepos(ctx context.Context, info *model.AuthInfo, projectKey string) ([]model.SourceRepo, error) {
+	project, err := s.projectFor(ctx, info, projectKey, model.ProjectRoleOwner, model.ProjectRoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if project.NamespaceID == nil {
+		return []model.SourceRepo{}, nil
+	}
+	all, err := s.repos.ListByNamespace(ctx, *project.NamespaceID, false)
+	if err != nil {
+		return nil, fmt.Errorf("listing namespace repositories: %w", err)
+	}
+	assigned, err := s.assignments.ListByProject(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing project repositories: %w", err)
+	}
+	taken := make(map[uuid.UUID]bool, len(assigned))
+	for _, r := range assigned {
+		taken[r.ID] = true
+	}
+	available := make([]model.SourceRepo, 0, len(all))
+	for _, r := range all {
+		if !taken[r.ID] {
+			available = append(available, r)
+		}
+	}
+	return available, nil
+}
+
+// AssignProjectRepo makes a catalog repository available to a project. It
+// reports false when it already was. Requires project owner/admin.
+func (s *SourceRepoService) AssignProjectRepo(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID) (*model.SourceRepo, bool, error) {
+	project, err := s.projectFor(ctx, info, projectKey, model.ProjectRoleOwner, model.ProjectRoleAdmin)
+	if err != nil {
+		return nil, false, err
+	}
+	repo, err := s.repos.GetByID(ctx, repoID)
+	if err != nil {
+		return nil, false, fmt.Errorf("loading source repository: %w", err)
+	}
+	if project.NamespaceID == nil || *project.NamespaceID != repo.NamespaceID {
+		return nil, false, errRepoNotInNamespace()
+	}
+	created, err := s.assignments.Assign(ctx, project.ID, repo.ID)
+	if err != nil {
+		return nil, false, fmt.Errorf("assigning source repository: %w", err)
+	}
+	return repo, created, nil
+}
+
+// UnassignProjectRepo stops a repository being linkable from a project.
+// Existing links stay. Requires project owner/admin.
+func (s *SourceRepoService) UnassignProjectRepo(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID) error {
+	project, err := s.projectFor(ctx, info, projectKey, model.ProjectRoleOwner, model.ProjectRoleAdmin)
+	if err != nil {
+		return err
+	}
+	if err := s.assignments.Unassign(ctx, project.ID, repoID); err != nil {
+		return fmt.Errorf("unassigning source repository: %w", err)
+	}
+	return nil
+}
+
+// --- helpers ---
+
+// namespaceFor resolves slug and checks the caller is a namespace member
+// holding one of roles (any role when none are given). System admins pass.
+func (s *SourceRepoService) namespaceFor(ctx context.Context, info *model.AuthInfo, slug string, roles ...string) (*model.Namespace, error) {
+	ns, err := s.namespaces.GetBySlug(ctx, slug)
+	if err != nil {
+		return nil, fmt.Errorf("resolving namespace: %w", err)
+	}
+	if info.GlobalRole == model.RoleAdmin {
+		return ns, nil
+	}
+	member, err := s.nsMembers.GetByNamespaceAndUser(ctx, ns.ID, info.UserID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("checking namespace membership: %w", err)
+	}
+	if !hasRole(member.Role, roles) {
+		return nil, model.ErrForbidden
+	}
+	return ns, nil
+}
+
+// projectFor resolves projectKey and checks the caller is a project member
+// holding one of roles (any role when none are given). System admins pass.
+func (s *SourceRepoService) projectFor(ctx context.Context, info *model.AuthInfo, projectKey string, roles ...string) (*model.Project, error) {
+	project, err := s.projects.GetByKey(ctx, projectKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project: %w", err)
+	}
+	if info.GlobalRole == model.RoleAdmin {
+		return project, nil
+	}
+	member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("checking project membership: %w", err)
+	}
+	if !hasRole(member.Role, roles) {
+		return nil, model.ErrForbidden
+	}
+	return project, nil
+}
+
+func hasRole(role string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, r := range allowed {
+		if role == r {
+			return true
+		}
+	}
+	return false
+}
+
+// repoInNamespace loads a repository, reporting ErrNotFound when it belongs
+// to another namespace so IDs from elsewhere reveal nothing.
+func (s *SourceRepoService) repoInNamespace(ctx context.Context, namespaceID, repoID uuid.UUID) (*model.SourceRepo, error) {
+	repo, err := s.repos.GetByID(ctx, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("loading source repository: %w", err)
+	}
+	if repo.NamespaceID != namespaceID {
+		return nil, model.ErrNotFound
+	}
+	return repo, nil
+}
+
+func trimmedToken(token *string) string {
+	if token == nil {
+		return ""
+	}
+	return strings.TrimSpace(*token)
+}
+
+// publishSync queues a metadata fetch. The payload holds only the ID.
+func (s *SourceRepoService) publishSync(ctx context.Context, repo *model.SourceRepo) {
+	if s.publisher == nil || repo.Provider != model.SourceRepoProviderGitHub {
+		return
+	}
+	if err := s.publisher.Publish(model.EventRepositorySync, model.RepositorySyncEvent{RepositoryID: repo.ID}); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("repository_id", repo.ID.String()).Msg("failed to publish repository sync")
+	}
+}

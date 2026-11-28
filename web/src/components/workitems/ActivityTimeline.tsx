@@ -8,6 +8,7 @@ import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
 import type { ProjectMember } from '@/api/projects'
+import { safeRepoHref } from '@/utils/sourceRepo'
 
 /** Fields whose values are user UUIDs that should be resolved to display names */
 const userFields = new Set(['assignee_id', 'reporter_id'])
@@ -39,6 +40,8 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction): string {
   if (event.event_type === 'comment_added') return t('activity.addedComment')
   if (event.event_type === 'comment_updated') return t('activity.editedComment')
   if (event.event_type === 'comment_deleted') return t('activity.deletedComment')
+  if (event.event_type === 'repository_linked') return t('activity.linkedRepository')
+  if (event.event_type === 'repository_unlinked') return t('activity.unlinkedRepository')
   if (event.field_name) {
     const field = fieldLabel(event.field_name, t)
     if (event.old_value && event.new_value) {
@@ -76,6 +79,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
               <span className="text-gray-500 dark:text-gray-400">{formatEventLabel(event, t)}</span>
               <CommentLink event={event} onClick={onCommentClick} t={t} />
               <AttachmentLink event={event} onClick={onAttachmentClick} />
+              <RepositoryLink event={event} />
             </div>
             <FieldChangeDiff event={event} members={members} t={t} onExpand={setDiffTarget} />
             <CommentPreview event={event} t={t} onExpand={setDiffTarget} />
@@ -500,4 +504,22 @@ function AttachmentLink({ event, onClick }: { event: WorkItemEvent; onClick?: (a
   }
 
   return <span className="text-gray-600 dark:text-gray-300"> {filename}</span>
+}
+
+function RepositoryLink({ event }: { event: WorkItemEvent }) {
+  if (event.event_type !== 'repository_linked' && event.event_type !== 'repository_unlinked') return null
+  const name = event.metadata?.repository_name as string | undefined
+  const url = event.metadata?.repository_url as string | undefined
+  if (!name) return null
+
+  const href = url ? safeRepoHref(url) : '#'
+  if (href === '#') return <span className="text-gray-600 dark:text-gray-300"> {name}</span>
+  return (
+    <>
+      {' '}
+      <a href={href} target="_blank" rel="noopener noreferrer" className="text-indigo-600 dark:text-indigo-400 hover:underline">
+        {name}
+      </a>
+    </>
+  )
 }

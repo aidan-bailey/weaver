@@ -16,6 +16,7 @@ import { CommentList } from '@/components/workitems/CommentList'
 import { DescriptionWithInlineComments } from '@/components/workitems/DescriptionWithInlineComments'
 import { ActivityTimeline } from '@/components/workitems/ActivityTimeline'
 import { RelationList } from '@/components/workitems/RelationList'
+import { RepositoryList } from '@/components/workitems/RepositoryList'
 import { AttachmentList } from '@/components/workitems/AttachmentList'
 import { TimeEntryList } from '@/components/workitems/TimeEntryList'
 import { FilePreviewModal } from '@/components/workitems/FilePreviewModal'
@@ -41,7 +42,7 @@ import { formatRelativeTime } from '@/utils/duration'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 
-type Tab = 'comments' | 'activity' | 'relations' | 'attachments' | 'time' | 'watchers'
+type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers'
 
 export function WorkItemDetailPage() {
   const { t } = useTranslation()
@@ -110,7 +111,7 @@ export function WorkItemDetailPage() {
   const initialTab = searchParams.get('tab') as Tab | null
   const initialHighlight = searchParams.get('highlight')
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'attachments', 'time', 'watchers'].includes(initialTab)
+    initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
       : 'comments'
   )
@@ -290,6 +291,7 @@ export function WorkItemDetailPage() {
     { key: 'activity', label: t('tabs.activity') },
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
+    { key: 'repositories', label: t('tabs.repositories') },
     { key: 'attachments', label: t('tabs.attachments') },
     { key: 'watchers', label: t('watchers.watchersTab') },
   ]
@@ -621,6 +623,7 @@ export function WorkItemDetailPage() {
             {activeTab === 'comments' && <CommentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedCommentId={highlightedCommentId} onHighlightClear={() => setHighlightedCommentId(null)} onImageClick={handleImageClick} onAttachmentLinkClick={handleAttachmentLinkClick} draft={commentDraft} onDraftChange={setCommentDraft} readOnly={readOnly} itemVisibility={item?.visibility} onViewInline={setOpenThreadRootId} />}
             {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
             {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+            {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
             {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
             {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
             {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}

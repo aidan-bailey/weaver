@@ -34,6 +34,11 @@ func main() {
 	s.AddTool(createRelationTool(), handleCreateRelation)
 	s.AddTool(listRelationsTool(), handleListRelations)
 
+	// Source repository tools
+	s.AddTool(listProjectRepositoriesTool(), handleListProjectRepositories)
+	s.AddTool(linkRepositoryTool(), handleLinkRepository)
+	s.AddTool(unlinkRepositoryTool(), handleUnlinkRepository)
+
 	// Attachment tools
 	s.AddTool(listAttachmentsTool(), handleListAttachments)
 	s.AddTool(uploadAttachmentTool(), handleUploadAttachment)

@@ -83,7 +83,13 @@ func writeData(t *testing.T, w http.ResponseWriter, payload any) {
 // resolves without a search round trip.
 func useServer(t *testing.T, srv *relationServer) {
 	t.Helper()
-	t.Setenv("WEAVER_URL", srv.URL)
+	useServerURL(t, srv.URL)
+}
+
+// useServerURL is useServer for any test server.
+func useServerURL(t *testing.T, serverURL string) {
+	t.Helper()
+	t.Setenv("WEAVER_URL", serverURL)
 	t.Setenv("WEAVER_API_KEY", "wvk_test")
 	previous := activeNamespace
 	activeNamespace = "default"

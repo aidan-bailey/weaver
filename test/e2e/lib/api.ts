@@ -1989,3 +1989,83 @@ export async function listWorkItemRepositories(
   const body = await res.json();
   return body.data;
 }
+
+export async function listNamespaceRepositories(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+): Promise<SourceRepoResponse[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/namespaces/${slug}/repositories?include_archived=true`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List repositories failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data ?? [];
+}
+
+// --- GitHub App ---
+
+export interface GitHubInstallationResponse {
+  id: string;
+  installation_id: number;
+  account_login: string;
+  status: string;
+}
+
+export interface GitHubAppResponse {
+  configured: boolean;
+  install_url: string;
+  installations: (GitHubInstallationResponse & { namespaces: { slug: string; name: string }[] })[];
+}
+
+export async function getGitHubApp(request: APIRequestContext, token: string): Promise<GitHubAppResponse> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/github-app`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Get GitHub App failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+export async function reconcileGitHubApp(request: APIRequestContext, token: string): Promise<GitHubAppResponse> {
+  const res = await request.post(`${BASE_URL}/api/v1/admin/github-app/installations/reconcile`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Reconcile GitHub App failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+export async function grantGitHubInstallation(
+  request: APIRequestContext,
+  token: string,
+  installationId: string,
+  slug: string,
+): Promise<void> {
+  const res = await request.put(`${BASE_URL}/api/v1/admin/github-app/installations/${installationId}/namespaces/${slug}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Grant installation failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function revokeGitHubInstallation(
+  request: APIRequestContext,
+  token: string,
+  installationId: string,
+  slug: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/admin/github-app/installations/${installationId}/namespaces/${slug}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Revoke installation failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function listNamespaceGitHubInstallations(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+): Promise<GitHubInstallationResponse[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/namespaces/${slug}/github-installations`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List namespace installations failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data ?? [];
+}

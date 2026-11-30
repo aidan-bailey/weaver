@@ -57,6 +57,12 @@ type SourceRepoEncryptor interface {
 	Encrypt(plaintext string) (string, error)
 }
 
+// SourceRepoAuthSources reports which GitHub owners a namespace's GitHub App
+// installations cover (GitHubAppService).
+type SourceRepoAuthSources interface {
+	AuthSources(ctx context.Context, namespaceID uuid.UUID) (map[string]bool, error)
+}
+
 // SourceRepoDeps groups SourceRepoService's dependencies.
 type SourceRepoDeps struct {
 	Repos       SourceRepoRepository
@@ -80,6 +86,7 @@ type SourceRepoService struct {
 	members     SourceRepoProjectMembers
 	encryptor   SourceRepoEncryptor
 	publisher   EventPublisher
+	authSources SourceRepoAuthSources
 }
 
 // NewSourceRepoService creates a SourceRepoService.
@@ -98,6 +105,12 @@ func NewSourceRepoService(d SourceRepoDeps) *SourceRepoService {
 // SetPublisher configures the publisher for repository.sync events.
 func (s *SourceRepoService) SetPublisher(p EventPublisher) {
 	s.publisher = p
+}
+
+// SetAuthSources configures how repositories' auth sources are resolved.
+// Without it, repositories report only "token" or "none".
+func (s *SourceRepoService) SetAuthSources(a SourceRepoAuthSources) {
+	s.authSources = a
 }
 
 // CreateSourceRepoInput is the input for registering a repository.
@@ -146,6 +159,7 @@ func (s *SourceRepoService) ListNamespaceRepos(ctx context.Context, info *model.
 	if err != nil {
 		return nil, fmt.Errorf("listing source repositories: %w", err)
 	}
+	s.annotateAuth(ctx, &ns.ID, repos)
 	return repos, nil
 }
 
@@ -155,7 +169,12 @@ func (s *SourceRepoService) GetNamespaceRepo(ctx context.Context, info *model.Au
 	if err != nil {
 		return nil, err
 	}
-	return s.repoInNamespace(ctx, ns.ID, repoID)
+	repo, err := s.repoInNamespace(ctx, ns.ID, repoID)
+	if err != nil {
+		return nil, err
+	}
+	s.annotateRepo(ctx, repo)
+	return repo, nil
 }
 
 // CreateNamespaceRepo registers a repository. Requires namespace owner/admin.
@@ -217,6 +236,7 @@ func (s *SourceRepoService) CreateNamespaceRepo(ctx context.Context, info *model
 		Msg("source repository registered")
 
 	s.publishSync(ctx, repo)
+	s.annotateRepo(ctx, repo)
 	return repo, nil
 }
 
@@ -268,6 +288,7 @@ func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model
 	if tokenChanged {
 		s.publishSync(ctx, repo)
 	}
+	s.annotateRepo(ctx, repo)
 	return repo, nil
 }
 
@@ -326,6 +347,7 @@ func (s *SourceRepoService) ListProjectRepos(ctx context.Context, info *model.Au
 	if err != nil {
 		return nil, fmt.Errorf("listing project repositories: %w", err)
 	}
+	s.annotateAuth(ctx, project.NamespaceID, repos)
 	return repos, nil
 }
 
@@ -358,6 +380,7 @@ func (s *SourceRepoService) ListAvailableProjectRepos(ctx context.Context, info 
 			available = append(available, r)
 		}
 	}
+	s.annotateAuth(ctx, project.NamespaceID, available)
 	return available, nil
 }
 
@@ -379,6 +402,7 @@ func (s *SourceRepoService) AssignProjectRepo(ctx context.Context, info *model.A
 	if err != nil {
 		return nil, false, fmt.Errorf("assigning source repository: %w", err)
 	}
+	s.annotateRepo(ctx, repo)
 	return repo, created, nil
 }
 
@@ -466,4 +490,45 @@ func (s *SourceRepoService) publishSync(ctx context.Context, repo *model.SourceR
 	if err := s.publisher.Publish(model.EventRepositorySync, model.RepositorySyncEvent{RepositoryID: repo.ID}); err != nil {
 		log.Ctx(ctx).Warn().Err(err).Str("repository_id", repo.ID.String()).Msg("failed to publish repository sync")
 	}
+}
+
+// authLogins returns the owners covered by a namespace's App installations.
+// A lookup failure is logged and treated as none, so listings still work.
+func (s *SourceRepoService) authLogins(ctx context.Context, namespaceID *uuid.UUID) map[string]bool {
+	if s.authSources == nil || namespaceID == nil {
+		return nil
+	}
+	logins, err := s.authSources.AuthSources(ctx, *namespaceID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("resolving github app auth sources")
+		return nil
+	}
+	return logins
+}
+
+// annotateAuth sets AuthSource on repos, which all belong to namespaceID.
+func (s *SourceRepoService) annotateAuth(ctx context.Context, namespaceID *uuid.UUID, repos []model.SourceRepo) {
+	logins := s.authLogins(ctx, namespaceID)
+	for i := range repos {
+		repos[i].AuthSource = authSourceFor(&repos[i], logins)
+	}
+}
+
+// annotateRepo sets AuthSource on one repository.
+func (s *SourceRepoService) annotateRepo(ctx context.Context, repo *model.SourceRepo) {
+	repo.AuthSource = authSourceFor(repo, s.authLogins(ctx, &repo.NamespaceID))
+}
+
+// authSourceFor applies the precedence: the repository's own token, then a
+// granted installation covering its owner, then none.
+func authSourceFor(r *model.SourceRepo, logins map[string]bool) string {
+	if r.HasToken() {
+		return model.SourceRepoAuthToken
+	}
+	if r.Provider == model.SourceRepoProviderGitHub {
+		if owner, ok := vcs.GitHubOwner(r.URL); ok && logins[strings.ToLower(owner)] {
+			return model.SourceRepoAuthApp
+		}
+	}
+	return model.SourceRepoAuthNone
 }

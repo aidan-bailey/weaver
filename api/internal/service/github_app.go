@@ -2,14 +2,17 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 )
 
@@ -275,4 +278,115 @@ func (s *GitHubAppService) publishOwnerSyncs(ctx context.Context, namespaceID uu
 			log.Ctx(ctx).Warn().Err(err).Str("repository_id", r.ID.String()).Msg("failed to publish repository sync")
 		}
 	}
+}
+
+func errGitHubAppInstallationUnavailable() error {
+	return model.NewKeyedError(model.ErrValidation, "github_app_installation_unavailable",
+		"GitHub no longer lets Weaver use this installation", nil)
+}
+
+func errGitHubRateLimited() error {
+	return model.NewKeyedError(model.ErrValidation, "repo_rate_limited", "GitHub's rate limit was reached", nil)
+}
+
+// AuthSources returns the lower-cased account logins of the active
+// installations granted to a namespace. It is empty when the App is not configured.
+func (s *GitHubAppService) AuthSources(ctx context.Context, namespaceID uuid.UUID) (map[string]bool, error) {
+	if !s.Configured() {
+		return map[string]bool{}, nil
+	}
+	insts, err := s.installations.ListActiveForNamespace(ctx, namespaceID)
+	if err != nil {
+		return nil, fmt.Errorf("listing namespace github installations: %w", err)
+	}
+	logins := make(map[string]bool, len(insts))
+	for _, in := range insts {
+		logins[strings.ToLower(in.AccountLogin)] = true
+	}
+	return logins, nil
+}
+
+// ListNamespaceInstallations returns the active installations granted to a
+// namespace (none when the App is not configured). Database only. Requires
+// namespace owner/admin.
+func (s *GitHubAppService) ListNamespaceInstallations(ctx context.Context, info *model.AuthInfo, slug string) ([]model.GitHubInstallation, error) {
+	ns, err := resolveNamespace(ctx, s.namespaces, s.nsMembers, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if !s.Configured() {
+		return []model.GitHubInstallation{}, nil
+	}
+	insts, err := s.installations.ListActiveForNamespace(ctx, ns.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing namespace github installations: %w", err)
+	}
+	if insts == nil {
+		insts = []model.GitHubInstallation{}
+	}
+	return insts, nil
+}
+
+// ListInstallationRepos lists the repositories an installation granted to
+// the namespace can see, marking those already in its catalog. Requires
+// namespace owner/admin.
+func (s *GitHubAppService) ListInstallationRepos(ctx context.Context, info *model.AuthInfo, slug string, installationID uuid.UUID) (*model.GitHubAppRepoList, error) {
+	ns, err := resolveNamespace(ctx, s.namespaces, s.nsMembers, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if !s.Configured() {
+		return nil, errGitHubAppNotConfigured()
+	}
+	granted, err := s.installations.ListActiveForNamespace(ctx, ns.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing namespace github installations: %w", err)
+	}
+	var inst *model.GitHubInstallation
+	for i := range granted {
+		if granted[i].ID == installationID {
+			inst = &granted[i]
+		}
+	}
+	if inst == nil {
+		return nil, model.ErrNotFound
+	}
+
+	repos, truncated, err := s.client.ListInstallationRepos(ctx, inst.InstallationID)
+	if err != nil {
+		switch {
+		case errors.Is(err, vcs.ErrInstallationGone), errors.Is(err, vcs.ErrInstallationSuspended), errors.Is(err, vcs.ErrAppAuth):
+			return nil, errGitHubAppInstallationUnavailable()
+		case errors.Is(err, vcs.ErrRateLimited):
+			return nil, errGitHubRateLimited()
+		default:
+			return nil, fmt.Errorf("listing installation repositories: %w", err)
+		}
+	}
+
+	existing, err := s.repos.ListByNamespace(ctx, ns.ID, true)
+	if err != nil {
+		return nil, fmt.Errorf("listing source repositories: %w", err)
+	}
+	registered := make(map[string]bool, len(existing))
+	for _, r := range existing {
+		registered[strings.ToLower(r.URL)] = true
+	}
+
+	out := &model.GitHubAppRepoList{Repositories: make([]model.GitHubAppRepo, 0, len(repos)), Truncated: truncated}
+	for _, r := range repos {
+		repoURL := r.HTMLURL
+		if normalized, _, err := vcs.Normalize(r.HTMLURL); err == nil {
+			repoURL = normalized
+		}
+		out.Repositories = append(out.Repositories, model.GitHubAppRepo{
+			FullName:    r.FullName,
+			URL:         repoURL,
+			Description: r.Description,
+			Private:     r.Private,
+			Archived:    r.Archived,
+			Registered:  registered[strings.ToLower(repoURL)],
+		})
+	}
+	return out, nil
 }

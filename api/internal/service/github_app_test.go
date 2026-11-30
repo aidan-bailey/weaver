@@ -352,3 +352,171 @@ func TestRevoke(t *testing.T) {
 		t.Fatal("grant still present")
 	}
 }
+
+// --- Auth sources and picker ---
+
+func TestAuthSources(t *testing.T) {
+	e := newGATestEnv(t, true)
+	acme := e.seedInstallation("Acme", model.GitHubInstallationActive)
+	gone := e.seedInstallation("old", model.GitHubInstallationRemoved)
+	e.installations.grants[[2]uuid.UUID{e.ns.ID, acme.ID}] = true
+	e.installations.grants[[2]uuid.UUID{e.ns.ID, gone.ID}] = true
+
+	got, err := e.svc.AuthSources(context.Background(), e.ns.ID)
+	if err != nil || len(got) != 1 || !got["acme"] {
+		t.Fatalf("AuthSources = %v, %v", got, err)
+	}
+	if got, err := newGATestEnv(t, false).svc.AuthSources(context.Background(), e.ns.ID); err != nil || len(got) != 0 {
+		t.Fatalf("unconfigured AuthSources = %v, %v", got, err)
+	}
+}
+
+func TestListNamespaceInstallations(t *testing.T) {
+	e := newGATestEnv(t, true)
+	inst := e.seedInstallation("acme", model.GitHubInstallationActive)
+	e.installations.grants[[2]uuid.UUID{e.ns.ID, inst.ID}] = true
+
+	if _, err := e.svc.ListNamespaceInstallations(context.Background(), e.nsUser(model.NamespaceRoleMember), "acme"); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("member err = %v", err)
+	}
+	got, err := e.svc.ListNamespaceInstallations(context.Background(), e.nsUser(model.NamespaceRoleAdmin), "acme")
+	if err != nil || len(got) != 1 || got[0].ID != inst.ID {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+
+	u := newGATestEnv(t, false)
+	if got, err := u.svc.ListNamespaceInstallations(context.Background(), adminAuthInfo(), "acme"); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("unconfigured = %+v, %v", got, err)
+	}
+}
+
+func TestListInstallationRepos(t *testing.T) {
+	e := newGATestEnv(t, true)
+	inst := e.seedInstallation("acme", model.GitHubInstallationActive)
+	other := e.seedInstallation("other", model.GitHubInstallationActive) // not granted
+	e.installations.grants[[2]uuid.UUID{e.ns.ID, inst.ID}] = true
+	e.seedRepo("https://github.com/acme/api", false)
+	e.client.repos = []ghapp.Repo{
+		{FullName: "acme/api", HTMLURL: "https://github.com/acme/api", Private: true},
+		{FullName: "acme/web", HTMLURL: "https://github.com/acme/web", Description: "Site"},
+	}
+	e.client.truncated = true
+	owner := e.nsUser(model.NamespaceRoleOwner)
+
+	got, err := e.svc.ListInstallationRepos(context.Background(), owner, "acme", inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.client.gotRepoInst != inst.InstallationID || !got.Truncated || len(got.Repositories) != 2 ||
+		!got.Repositories[0].Registered || got.Repositories[1].Registered || got.Repositories[1].Description != "Site" ||
+		got.Repositories[0].URL != "https://github.com/acme/api" {
+		t.Fatalf("got %+v", got)
+	}
+
+	if _, err := e.svc.ListInstallationRepos(context.Background(), owner, "acme", other.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("ungranted err = %v", err)
+	}
+	if _, err := e.svc.ListInstallationRepos(context.Background(), e.nsUser(model.NamespaceRoleMember), "acme", inst.ID); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("member err = %v", err)
+	}
+}
+
+func TestListInstallationRepos_Errors(t *testing.T) {
+	tests := []struct {
+		err  error
+		want string
+	}{
+		{vcs.ErrInstallationGone, "github_app_installation_unavailable"},
+		{vcs.ErrInstallationSuspended, "github_app_installation_unavailable"},
+		{vcs.ErrAppAuth, "github_app_installation_unavailable"},
+		{vcs.ErrRateLimited, "repo_rate_limited"},
+	}
+	for _, tt := range tests {
+		e := newGATestEnv(t, true)
+		inst := e.seedInstallation("acme", model.GitHubInstallationActive)
+		e.installations.grants[[2]uuid.UUID{e.ns.ID, inst.ID}] = true
+		e.client.reposErr = tt.err
+		if _, err := e.svc.ListInstallationRepos(context.Background(), adminAuthInfo(), "acme", inst.ID); srErrKey(err) != tt.want {
+			t.Errorf("%v: err = %v, want key %s", tt.err, err, tt.want)
+		}
+	}
+
+	e := newGATestEnv(t, true)
+	inst := e.seedInstallation("acme", model.GitHubInstallationActive)
+	e.installations.grants[[2]uuid.UUID{e.ns.ID, inst.ID}] = true
+	e.client.reposErr = errors.New("timeout")
+	if _, err := e.svc.ListInstallationRepos(context.Background(), adminAuthInfo(), "acme", inst.ID); err == nil || srErrKey(err) != "" {
+		t.Fatalf("transient err = %v", err)
+	}
+
+	u := newGATestEnv(t, false)
+	if _, err := u.svc.ListInstallationRepos(context.Background(), adminAuthInfo(), "acme", uuid.New()); srErrKey(err) != "github_app_not_configured" {
+		t.Fatalf("unconfigured err = %v", err)
+	}
+}
+
+// --- SourceRepoService annotation ---
+
+type srFakeAuthSources struct {
+	logins map[string]bool
+	err    error
+}
+
+func (f srFakeAuthSources) AuthSources(context.Context, uuid.UUID) (map[string]bool, error) {
+	return f.logins, f.err
+}
+
+func TestSourceRepoService_AnnotatesAuth(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.svc.SetAuthSources(srFakeAuthSources{logins: map[string]bool{"acme": true}})
+	app := e.seedRepo(t, e.ns.ID, "https://github.com/ACME/api")
+	tok := e.seedRepo(t, e.ns.ID, "https://github.com/acme/web")
+	enc := "enc(t)"
+	e.catalog.repos[tok.ID].TokenEnc = &enc
+	none := e.seedRepo(t, e.ns.ID, "https://github.com/other/api")
+	admin := adminAuthInfo()
+
+	repos, err := e.svc.ListNamespaceRepos(context.Background(), admin, "acme", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[uuid.UUID]string{app.ID: model.SourceRepoAuthApp, tok.ID: model.SourceRepoAuthToken, none.ID: model.SourceRepoAuthNone}
+	for _, r := range repos {
+		if r.AuthSource != want[r.ID] {
+			t.Errorf("%s: AuthSource = %q, want %q", r.URL, r.AuthSource, want[r.ID])
+		}
+	}
+
+	got, err := e.svc.GetNamespaceRepo(context.Background(), admin, "acme", app.ID)
+	if err != nil || got.AuthSource != model.SourceRepoAuthApp {
+		t.Fatalf("GetNamespaceRepo = %+v, %v", got, err)
+	}
+
+	if _, _, err := e.svc.AssignProjectRepo(context.Background(), admin, "TEST", app.ID); err != nil {
+		t.Fatal(err)
+	}
+	assigned, err := e.svc.ListProjectRepos(context.Background(), admin, "TEST")
+	if err != nil || len(assigned) != 1 || assigned[0].AuthSource != model.SourceRepoAuthApp {
+		t.Fatalf("ListProjectRepos = %+v, %v", assigned, err)
+	}
+	available, err := e.svc.ListAvailableProjectRepos(context.Background(), admin, "TEST")
+	if err != nil || len(available) != 2 || available[0].AuthSource == "" {
+		t.Fatalf("ListAvailableProjectRepos = %+v, %v", available, err)
+	}
+}
+
+func TestSourceRepoService_AuthSourcesErrorFallsBack(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.svc.SetAuthSources(srFakeAuthSources{err: errors.New("db down")})
+	e.seedRepo(t, e.ns.ID, "https://github.com/acme/api")
+	repos, err := e.svc.ListNamespaceRepos(context.Background(), adminAuthInfo(), "acme", false)
+	if err != nil || len(repos) != 1 || repos[0].AuthSource != model.SourceRepoAuthNone {
+		t.Fatalf("repos = %+v, %v", repos, err)
+	}
+
+	created, err := newSRTestEnv(t).svc.CreateNamespaceRepo(context.Background(), adminAuthInfo(), "acme",
+		CreateSourceRepoInput{URL: "https://github.com/acme/x"})
+	if err != nil || created.AuthSource != model.SourceRepoAuthNone {
+		t.Fatalf("created without auth sources = %+v, %v", created, err)
+	}
+}

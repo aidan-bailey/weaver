@@ -1,0 +1,85 @@
+import { useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ExternalLink } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
+import { useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
+import { isLive, loomSessionUrl } from '@/utils/agentSession'
+import { getLocalizedError } from '@/utils/apiError'
+import { AgentConversation } from './AgentConversation'
+import { AgentStatusBadge } from './AgentStatusBadge'
+import { StartAgentModal } from './StartAgentModal'
+import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
+
+interface AgentTabProps {
+  projectKey: string
+  itemNumber: number
+  displayId: string
+  canStart: boolean
+}
+
+/** The work item's Agent tab: the session's state, conversation, asks and reply box. */
+export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentTabProps): ReactElement {
+  const { t } = useTranslation()
+  const { enabled, webUrl } = useLoomSettings()
+  const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: true })
+  const [starting, setStarting] = useState(false)
+
+  const startModal = starting && (
+    <StartAgentModal
+      projectKey={projectKey}
+      itemNumber={itemNumber}
+      displayId={displayId}
+      onClose={() => setStarting(false)}
+      onStarted={() => setStarting(false)}
+    />
+  )
+
+  if (isLoading) return <Spinner />
+  if (error) return <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.loadFailed')}</p>
+
+  if (!view) {
+    return (
+      <div className="space-y-3 py-6 text-center">
+        <p className={`text-sm ${MUTED}`}>{t('agent.empty')}</p>
+        {canStart && <Button onClick={() => setStarting(true)}>{t('agent.start')}</Button>}
+        {startModal}
+      </div>
+    )
+  }
+
+  const { session, loom } = view
+  const live = isLive(session)
+  const link = loomSessionUrl(webUrl, session.loom_session_id)
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <AgentStatusBadge session={session} />
+        <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
+        {loom?.branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: loom.branch })}</span>}
+        {link && (
+          <a href={link} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
+            {t('agent.openInLoom')}
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        )}
+      </div>
+      {live && view.loom_error && (
+        <p className={`rounded-md border p-2 text-sm ${ATTENTION}`}>
+          {t('agent.loomError', { reason: t(`errors.${view.loom_error}`) })}
+        </p>
+      )}
+      {!live ? (
+        <div className="space-y-3">
+          <p className={`text-sm ${MUTED}`}>{t('agent.ended')}</p>
+          {canStart && <Button onClick={() => setStarting(true)}>{t('agent.startAgain')}</Button>}
+        </div>
+      ) : loom ? (
+        <AgentConversation key={loom.id} projectKey={projectKey} itemNumber={itemNumber} session={loom} />
+      ) : (
+        !view.loom_error && <p className={`text-sm ${MUTED}`}>{t('agent.waitingForLoom')}</p>
+      )}
+      {startModal}
+    </div>
+  )
+}

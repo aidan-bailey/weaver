@@ -1,0 +1,59 @@
+import { useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Bot } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
+import { isLive } from '@/utils/agentSession'
+import { AgentStatusBadge } from './AgentStatusBadge'
+import { StartAgentModal } from './StartAgentModal'
+
+interface AgentButtonProps {
+  projectKey: string
+  itemNumber: number
+  displayId: string
+  /** The user may start a session (project owner, admin or member). */
+  canStart: boolean
+  /** Opens the item's Agent tab. */
+  onOpen: () => void
+}
+
+/** The header's agent control: Start agent, or a live session's status badge. */
+export function AgentButton({ projectKey, itemNumber, displayId, canStart, onOpen }: AgentButtonProps): ReactElement | null {
+  const { t } = useTranslation()
+  const { enabled } = useLoomSettings()
+  const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false })
+  const [starting, setStarting] = useState(false)
+  if (!enabled) return null
+  const session = view?.session
+  if (session && isLive(session)) {
+    return (
+      <Tooltip content={t('agent.statusTooltip')}>
+        <button type="button" onClick={onOpen} className="inline-flex items-center">
+          <AgentStatusBadge session={session} />
+        </button>
+      </Tooltip>
+    )
+  }
+  if (!canStart) return null
+  return (
+    <>
+      <Button size="sm" variant="secondary" onClick={() => setStarting(true)}>
+        <Bot className="mr-1 h-4 w-4" />
+        {t('agent.start')}
+      </Button>
+      {starting && (
+        <StartAgentModal
+          projectKey={projectKey}
+          itemNumber={itemNumber}
+          displayId={displayId}
+          onClose={() => setStarting(false)}
+          onStarted={() => {
+            setStarting(false)
+            onOpen()
+          }}
+        />
+      )}
+    </>
+  )
+}

@@ -1,0 +1,94 @@
+// Ported from loom internal/web/ui/src/panels/turns/Conversation.tsx @ e68262ec.
+import { useEffect, useLayoutEffect, useRef, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { Session } from '@/api/loomTypes'
+import { Button } from '@/components/ui/Button'
+import { useAgentTurns } from '@/hooks/useAgentSession'
+import { getLocalizedError } from '@/utils/apiError'
+import type { HeldTurns } from '@/utils/loomTurns'
+import { NeedsYou } from './NeedsYou'
+import { ReplyBox } from './ReplyBox'
+import { TurnList } from './TurnList'
+import { ERROR_TEXT, MUTED } from './styles'
+
+// A reader this close to the bottom (px) follows a refreshed conversation down.
+const BOTTOM_MARGIN = 48
+
+interface Metrics {
+  atBottom: boolean
+  fromBottom: number
+}
+
+function measure(el: HTMLElement): Metrics {
+  return {
+    atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - BOTTOM_MARGIN,
+    fromBottom: el.scrollHeight - el.scrollTop,
+  }
+}
+
+/** The conversation of a live session: its turns, the needs-you box and the reply box. Key it by the loom session ID. */
+export function AgentConversation({ projectKey, itemNumber, session }: { projectKey: string; itemNumber: number; session: Session }): ReactElement {
+  const { t } = useTranslation()
+  const working = session.status === 'Running'
+  const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working)
+
+  // A change of status or last message reads the newest turn again (never on mount).
+  const signature = `${session.status}\n${session.last_message}`
+  const seenSignature = useRef(signature)
+  useEffect(() => {
+    if (signature === seenSignature.current) return
+    seenSignature.current = signature
+    if (held !== undefined) load('refresh')
+  }, [signature, held, load])
+
+  const pane = useRef<HTMLDivElement>(null)
+  const metrics = useRef<Metrics>({ atBottom: true, fromBottom: 0 })
+  const anchored = useRef<HeldTurns | undefined>(undefined)
+  useLayoutEffect(() => {
+    const el = pane.current
+    if (el === null || held === anchored.current) return
+    anchored.current = held
+    if (landed === 'newest' || (landed === 'refresh' && metrics.current.atBottom)) {
+      el.scrollTop = el.scrollHeight
+    } else if (landed === 'earlier') {
+      el.scrollTop = el.scrollHeight - metrics.current.fromBottom
+    }
+    metrics.current = measure(el)
+  }, [held, landed])
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div
+        ref={pane}
+        onScroll={() => {
+          if (pane.current !== null) metrics.current = measure(pane.current)
+        }}
+        className="max-h-[60vh] overflow-y-auto pr-1"
+      >
+        {held !== undefined && held.skipped > 0 && <p className={`text-xs ${MUTED}`}>{t('agent.turns.skipped')}</p>}
+        {held !== undefined && held.earlier !== null && (
+          <Button variant="ghost" size="sm" onClick={() => load('earlier')}>{t('agent.turns.earlier')}</Button>
+        )}
+        {held === undefined &&
+          (error != null ? (
+            <div className="space-y-2">
+              <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.turns.loadFailed')}</p>
+              <Button variant="secondary" size="sm" onClick={() => load('newest')}>{t('agent.turns.retry')}</Button>
+            </div>
+          ) : (
+            <p className={`text-sm ${MUTED}`}>{t('agent.turns.loading')}</p>
+          ))}
+        {held !== undefined && held.turns.length === 0 && <p className={`text-sm ${MUTED}`}>{t('agent.turns.empty')}</p>}
+        <TurnList turns={held?.turns ?? []} live={working} remote={session.remote_url} />
+        {held !== undefined && error != null && (
+          <p className={`text-xs ${MUTED}`}>
+            {t('agent.turns.refreshFailed')}{' '}
+            <Button variant="ghost" size="sm" onClick={() => load('refresh')}>{t('agent.turns.retry')}</Button>
+          </p>
+        )}
+      </div>
+      {session.group === 'needs_you' && <NeedsYou projectKey={projectKey} itemNumber={itemNumber} session={session} />}
+      <ReplyBox projectKey={projectKey} itemNumber={itemNumber} session={session} />
+    </section>
+  )
+}

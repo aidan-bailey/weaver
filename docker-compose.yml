@@ -26,6 +26,9 @@ services:
       - STORAGE_BUCKET=${MINIO_BUCKET:-weaver-attachments}
       - NATS_URL=nats://nats:4222
       - OLLAMA_URL=http://ollama:11434
+    extra_hosts:
+      # Lets the loom integration (LOOM_URL) reach a loom daemon on the host.
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     deploy:
       resources:
@@ -89,6 +92,9 @@ services:
       - STORAGE_BUCKET=${MINIO_BUCKET:-weaver-attachments}
       - NATS_URL=nats://nats:4222
       - OLLAMA_URL=http://ollama:11434
+    extra_hosts:
+      # Lets the loom integration (LOOM_URL) reach a loom daemon on the host.
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     deploy:
       resources:

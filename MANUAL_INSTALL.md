@@ -195,3 +195,29 @@ Without a GitHub App, a private GitHub repository needs its own access token in 
    Set either `GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_FILE`, not both. A partial configuration stops the API and worker at startup.
 4. In Weaver, open **System Settings → Integrations → GitHub App** and choose **Install on GitHub**. Pick the account and repositories; GitHub sends you back and the installation appears. Grant it to the namespaces that may use it.
 5. Namespace owners and admins can now use **Add from GitHub** on their **Repositories** tab. Installations GitHub removes or suspends are picked up on **Refresh** and on the worker's next `REPO_SYNC_INTERVAL` run.
+
+## 9. Loom agent sessions (optional)
+
+With [loom](https://github.com/aidan-bailey/loom) running on the same machine, members can start a loom agent session from a work item and follow it, answer its questions and reply from the item's **Agent** tab.
+
+1. **Turn on loom's integration listener** where Weaver's API can reach it, and add a token for Weaver:
+   - Docker Compose: listen on the Docker bridge, for example `loom integration enable --listen 172.17.0.1:7421`; Weaver reaches it as `http://host.docker.internal:7421` (`docker-compose.yml` maps `host.docker.internal` for the API and worker).
+   - API on the host: `loom integration enable --listen 127.0.0.1:7421`.
+   - `loom integration token add weaver` prints the token once. A token reaches only the sessions it created, so to rotate it, revoke and re-add **the same name**; a new name would leave Weaver's running sessions behind.
+2. **Create the agent user** in Weaver (System Settings → Directory), for example "Weaver Agent", and add it as a **member** of every project agents should work in. Its comments show under this name.
+3. **Install `weaver-mcp`** on the loom host, on the loom daemon's `PATH` (see the MCP server section of the README).
+4. **Set the environment** for both the API and the worker:
+
+   | Variable | Value |
+   |---|---|
+   | `LOOM_URL` | The listener, e.g. `http://host.docker.internal:7421` |
+   | `LOOM_TOKEN` or `LOOM_TOKEN_FILE` | The token from step 1 |
+   | `LOOM_AGENT_USER` | The agent user's email |
+   | `LOOM_AGENT_WEAVER_URL` | Weaver's URL as the agent on the host reaches it, e.g. `http://localhost:8080` |
+   | `LOOM_AGENT_MCP_COMMAND` | Optional; default `weaver-mcp` |
+   | `LOOM_WEB_URL` | Optional; loom's web app, for the **Open in loom** link |
+
+5. **Map repositories to loom workspaces**: in **Repositories**, edit a repository and pick its **Loom workspace**.
+6. Check **System Settings → Integrations → Loom**: loom reachable, the agent user active.
+
+Each session gets its own key for the agent user, revoked when the session ends (and expiring after 30 days at the latest). Deleting a work item ends its session in Weaver; the loom session keeps running without Weaver access.

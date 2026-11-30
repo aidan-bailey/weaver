@@ -88,6 +88,28 @@ which catalog repositories they use (`project_source_repositories`), and work it
 - The default namespace's catalog is managed from System Settings → Repositories, and other
   namespaces' from Namespace Settings → Repositories.
 
+### Loom agent sessions
+
+Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
+session from a work item, and the item's Agent tab shows it. Loom runs on the same machine; the
+API and worker reach its integration listener at `LOOM_URL` with a bearer token
+(`api/internal/loom`), through `host.docker.internal` in Compose.
+
+- `AgentSessionService` (`api/internal/service/agent_session.go`) owns the rules. A start
+  inserts the `loom_sessions` row first (the partial unique index `loom_sessions_active` allows
+  one active session per item), mints a read+write key for the bot user (`LOOM_AGENT_USER`,
+  30-day backstop expiry) and stores its ID, then asks loom to create the session with the
+  prompt (`agent_prompt.tmpl`) and an `mcp_servers` entry carrying the key. Each step's failure
+  undoes the ones before it.
+- The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
+  loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
+- The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
+  verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
+  revokes the ended session's key. A relay that meets a 404 ends the row at once.
+- `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
+- The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
+  conversation components in `web/src/components/agent/` are ported from loom's web app.
+
 ### Identity and data patterns
 
 - URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.
@@ -160,7 +182,7 @@ The Makefile puts the pinned tools on `PATH` for every target, and `make check-t
 ## E2E stack
 
 `make test-e2e` runs the whole stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker,
-web, Playwright, and a GitHub API stub, `test/e2e/stubs/github/server.mjs`), with the frontend served by the API. Playwright's projects run in order:
+web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs`, and a loom stub, `test/e2e/stubs/loom/server.mjs`, whose `/__stub/sessions` shows what Weaver sent it), with the frontend served by the API. Playwright's projects run in order:
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as

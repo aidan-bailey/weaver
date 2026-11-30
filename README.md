@@ -83,6 +83,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 
 - **MCP server** (50+ tools) for AI/LLM integration
 - **Prometheus metrics** endpoint with resource count gauges
+- **Loom agent sessions** (optional): start a [loom](https://github.com/aidan-bailey/loom) agent from a work item, then answer its questions and reply from the item's Agent tab
 
 ### Customization & UI
 

@@ -1,12 +1,14 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Check, FolderGit2, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { RepoIconButton } from '@/components/repositories/RepoIconButton'
 import { RepositorySummary } from '@/components/repositories/RepositorySummary'
 import { RepositoryFormModal } from '@/components/repositories/RepositoryFormModal'
+import { GitHubRepoPickerModal } from '@/components/repositories/GitHubRepoPickerModal'
+import { useNamespaceGitHubInstallations } from '@/hooks/useGitHubApp'
 import {
   useNamespaceRepos,
   useCreateNamespaceRepo,
@@ -32,6 +34,9 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
   const updateMutation = useUpdateNamespaceRepo(slug)
   const deleteMutation = useDeleteNamespaceRepo(slug)
   const syncMutation = useSyncNamespaceRepo(slug)
+  // Only managers may list the namespace's installations.
+  const { data: installations } = useNamespaceGitHubInstallations(slug, canManage)
+  const [pickerOpen, setPickerOpen] = useState(false)
 
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<SourceRepo | null>(null)
@@ -80,10 +85,23 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
       <div className="flex items-start justify-between gap-4">
         <p className="text-sm text-gray-500 dark:text-gray-400">{description}</p>
         {canManage && (
-          <Button size="sm" className="shrink-0 inline-flex items-center gap-1" onClick={() => openForm(null)}>
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            {t('repositories.add')}
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            {(installations?.length ?? 0) > 0 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="inline-flex items-center gap-1"
+                onClick={() => setPickerOpen(true)}
+              >
+                <FolderGit2 className="w-4 h-4" aria-hidden="true" />
+                {t('githubApp.addFromGitHub')}
+              </Button>
+            )}
+            <Button size="sm" className="inline-flex items-center gap-1" onClick={() => openForm(null)}>
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              {t('repositories.add')}
+            </Button>
+          </div>
         )}
       </div>
 
@@ -129,6 +147,15 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
           onUpdate={handleUpdate}
           isSubmitting={createMutation.isPending || updateMutation.isPending}
           error={formError}
+        />
+      )}
+
+      {pickerOpen && installations && installations.length > 0 && (
+        <GitHubRepoPickerModal
+          slug={slug}
+          installations={installations}
+          onClose={() => setPickerOpen(false)}
+          onAdded={() => setPickerOpen(false)}
         />
       )}
 

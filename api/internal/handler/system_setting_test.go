@@ -566,6 +566,9 @@ func TestSystemSettingGetPublicHandler_LoomEnabled(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		h, _ := systemSettingTestSetup(t)
 		h.SetLoomEnabled(on)
+		if on {
+			h.SetLoomWebURL("http://loom.localhost:7420")
+		}
 
 		w := httptest.NewRecorder()
 		h.GetPublic(w, httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil))
@@ -579,6 +582,13 @@ func TestSystemSettingGetPublicHandler_LoomEnabled(t *testing.T) {
 		data := resp["data"].(map[string]interface{})
 		if data["loom_enabled"] != on {
 			t.Fatalf("SetLoomEnabled(%v): loom_enabled = %v", on, data["loom_enabled"])
+		}
+		wantURL := ""
+		if on {
+			wantURL = "http://loom.localhost:7420"
+		}
+		if data["loom_web_url"] != wantURL {
+			t.Fatalf("loom_web_url = %v, want %q", data["loom_web_url"], wantURL)
 		}
 	}
 }

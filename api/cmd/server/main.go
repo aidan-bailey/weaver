@@ -390,6 +390,9 @@ func main() {
 	userSettings := handler.NewUserSettingHandler(userSettingService)
 	systemSettings := handler.NewSystemSettingHandler(systemSettingService, encryptor, emailSender, cfg.MaxUploadSize)
 	systemSettings.SetLoomEnabled(agentSessionService.Enabled())
+	if loomCfg != nil {
+		systemSettings.SetLoomWebURL(loomCfg.WebURL)
+	}
 	agentSessions := handler.NewAgentSessionHandler(agentSessionService)
 	admin := handler.NewAdminHandler(adminService)
 	sla := handler.NewSLAHandler(slaService)

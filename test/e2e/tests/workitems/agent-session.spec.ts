@@ -32,8 +32,9 @@ test.describe('Agent sessions', () => {
 
       // Start from the header.
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
-      const dialog = page.getByRole('dialog', { name: `Start an agent on ${displayId}` });
-      await expect(dialog.getByLabel('Repository', { exact: true })).toHaveValue(repo.id);
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: `Start an agent on ${displayId}`, exact: true })).toBeVisible();
+      await expect(dialog.getByRole('combobox', { name: 'Repository', exact: true })).toHaveValue(repo.id);
       await dialog.getByLabel('Extra instructions (optional)', { exact: true }).fill('Start with the API side only.');
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });

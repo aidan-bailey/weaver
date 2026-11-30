@@ -48,6 +48,9 @@ type Config struct {
 	GitHubClientID     string
 	GitHubClientSecret string
 
+	// GitHub REST API base URL, used by the metadata provider and the GitHub App.
+	GitHubAPIURL string
+
 	// Microsoft OAuth
 	MicrosoftClientID     string
 	MicrosoftClientSecret string
@@ -189,6 +192,7 @@ func Load() (*Config, error) {
 		GoogleClientSecret:  envOrDefault("GOOGLE_CLIENT_SECRET", ""),
 		GitHubClientID:      envOrDefault("GITHUB_CLIENT_ID", ""),
 		GitHubClientSecret:  envOrDefault("GITHUB_CLIENT_SECRET", ""),
+		GitHubAPIURL:        envOrDefault("GITHUB_API_URL", DefaultGitHubAPIURL),
 		MicrosoftClientID:      envOrDefault("MICROSOFT_CLIENT_ID", ""),
 		MicrosoftClientSecret:  envOrDefault("MICROSOFT_CLIENT_SECRET", ""),
 		StorageEndpoint:     envOrDefault("STORAGE_ENDPOINT", "localhost:9000"),

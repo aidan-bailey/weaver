@@ -297,3 +297,12 @@ unconditionally.
   - An unconfigured-App case is not run in E2E (the stack is configured); the handler tests cover it.
   - With `GITHUB_API_URL` pointing at the stub, the worker's metadata fetches for the existing repository specs also reach it. The stub answers 404 for any repo it doesn't know, and the plan checks what those specs assert about sync status (they were written for a stack with no GitHub access) and updates them if a `repo_not_found` chip now appears where they expected `pending`.
 - Coverage of 80%+ per touched package.
+
+## Amendments (2026-11-30, during planning)
+
+1. The App sentinels (`ErrInstallationGone`, `ErrInstallationSuspended`, `ErrAppAuth`) live in `api/internal/vcs`, not `vcs/github/app`, so the worker and the service match them without importing the client.
+2. `auth` is set only on catalog and project-assignment responses. Work item repository responses (built by `WorkItemService`) omit it: the DTO field is `omitempty` and `AuthSource` stays empty there.
+3. `SourceRepoService.namespaceFor`'s check moved to the package function `resolveNamespace`, which `GitHubAppService` shares.
+4. The worker builds a `GitHubAppService` only when the App is configured, for `RepoRefreshTask.SetReconciler`; `RepoSyncer.SetGitHubApp` is likewise called only then.
+5. `GET /namespaces/{slug}/github-installations` returns full `GitHubInstallation` objects (a superset of the fields §6 lists).
+6. The handler reuses `parseUUIDParam` for `{installationId}`; keyed errors reach clients as `error.error_key`, as for every other keyed error.

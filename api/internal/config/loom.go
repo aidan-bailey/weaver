@@ -1,0 +1,77 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// DefaultLoomAgentMCPCommand is the Weaver MCP server command a loom session
+// runs when LOOM_AGENT_MCP_COMMAND is unset.
+const DefaultLoomAgentMCPCommand = "weaver-mcp"
+
+// Loom is the optional loom integration: where loom's integration listener
+// is, its token, and what an agent session gets to reach Weaver.
+type Loom struct {
+	URL             string // loom's integration listener, no trailing slash
+	Token           string // loom's integration token
+	AgentUser       string // email of the bot user agent sessions act as
+	AgentWeaverURL  string // Weaver's URL as the agent on the loom host reaches it
+	AgentMCPCommand string // the MCP server command on the loom host
+	WebURL          string // loom's web app origin, for "Open in loom"; may be empty
+}
+
+// LoadLoom reads the LOOM_* variables through getenv and LOOM_TOKEN_FILE
+// through readFile. It returns nil, nil when none is set, and an error for a
+// partial set, for both token variables, or for an unreadable or empty token
+// file.
+func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error)) (*Loom, error) {
+	get := func(k string) string { return strings.TrimSpace(getenv(k)) }
+	url := strings.TrimRight(get("LOOM_URL"), "/")
+	token := get("LOOM_TOKEN")
+	tokenFile := get("LOOM_TOKEN_FILE")
+	agentUser := get("LOOM_AGENT_USER")
+	agentURL := strings.TrimRight(get("LOOM_AGENT_WEAVER_URL"), "/")
+	mcpCommand := get("LOOM_AGENT_MCP_COMMAND")
+	webURL := strings.TrimRight(get("LOOM_WEB_URL"), "/")
+
+	if url == "" {
+		if token != "" || tokenFile != "" || agentUser != "" || agentURL != "" || mcpCommand != "" || webURL != "" {
+			return nil, errors.New("LOOM_* variables are set but LOOM_URL is not")
+		}
+		return nil, nil
+	}
+	if token != "" && tokenFile != "" {
+		return nil, errors.New("set only one of LOOM_TOKEN and LOOM_TOKEN_FILE")
+	}
+	if token == "" && tokenFile == "" {
+		return nil, errors.New("LOOM_URL is set: LOOM_TOKEN or LOOM_TOKEN_FILE must be set too")
+	}
+	if agentUser == "" {
+		return nil, errors.New("LOOM_URL is set: LOOM_AGENT_USER must be set too")
+	}
+	if agentURL == "" {
+		return nil, errors.New("LOOM_URL is set: LOOM_AGENT_WEAVER_URL must be set too")
+	}
+	if tokenFile != "" {
+		b, err := readFile(tokenFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading LOOM_TOKEN_FILE: %w", err)
+		}
+		token = strings.TrimSpace(string(b))
+		if token == "" {
+			return nil, errors.New("LOOM_TOKEN_FILE is empty")
+		}
+	}
+	if mcpCommand == "" {
+		mcpCommand = DefaultLoomAgentMCPCommand
+	}
+	return &Loom{
+		URL:             url,
+		Token:           token,
+		AgentUser:       agentUser,
+		AgentWeaverURL:  agentURL,
+		AgentMCPCommand: mcpCommand,
+		WebURL:          webURL,
+	}, nil
+}

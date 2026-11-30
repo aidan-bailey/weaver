@@ -289,3 +289,33 @@ func TestSourceRepoHandler_ProjectAssignment(t *testing.T) {
 		t.Fatalf("invalid id: %d", w.Code)
 	}
 }
+type srHFakeAuthSources map[string]bool
+
+func (f srHFakeAuthSources) AuthSources(context.Context, uuid.UUID) (map[string]bool, error) {
+	return f, nil
+}
+
+func TestSourceRepoHandler_ResponseCarriesAuth(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	e.h.repos.SetAuthSources(srHFakeAuthSources{"acme": true})
+	repo := e.seed("https://github.com/acme/api")
+
+	w := httptest.NewRecorder()
+	e.h.GetNamespace(w, srRequest(http.MethodGet, "/", "", e.nsUser(model.NamespaceRoleMember),
+		map[string]string{"slug": "acme", "repoId": repo.ID.String()}))
+	var got map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["auth"] != "app" {
+		t.Fatalf("status = %d auth = %v", w.Code, got["auth"])
+	}
+}
+
+func TestToSourceRepoResponse_OmitsEmptyAuth(t *testing.T) {
+	b, err := json.Marshal(toSourceRepoResponse(&model.SourceRepo{ID: uuid.New()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"auth"`) {
+		t.Fatalf("auth present without an AuthSource: %s", b)
+	}
+}

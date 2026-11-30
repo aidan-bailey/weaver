@@ -49,6 +49,7 @@ type sourceRepoResponse struct {
 	URL           string     `json:"url"`
 	Provider      string     `json:"provider"`
 	HasToken      bool       `json:"has_token"`
+	Auth          string     `json:"auth,omitempty"` // "token", "app" or "none"; omitted where not computed
 	FullName      *string    `json:"full_name"`
 	Description   *string    `json:"description"`
 	DefaultBranch *string    `json:"default_branch"`
@@ -70,6 +71,7 @@ func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
 		URL:           r.URL,
 		Provider:      r.Provider,
 		HasToken:      r.HasToken(),
+		Auth:          r.AuthSource,
 		FullName:      r.FullName,
 		Description:   r.Description,
 		DefaultBranch: r.DefaultBranch,

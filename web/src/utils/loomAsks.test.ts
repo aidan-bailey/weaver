@@ -10,6 +10,7 @@ import {
   suggestionPersists,
   tooLong,
   utf8Length,
+  type QuestionDraft,
 } from './loomAsks'
 
 const ask: Ask = {
@@ -31,13 +32,13 @@ describe('utf8Length', () => {
 
 describe('pickOption and setOther', () => {
   it('keeps one label on a single-select question and clears Other', () => {
-    let a = { labels: [], other: 'x', note: '' }
+    let a: QuestionDraft = { labels: [], other: 'x', note: '' }
     a = pickOption(a, 'pg', false)
     expect(a).toEqual({ labels: ['pg'], other: '', note: '' })
     expect(pickOption(a, 'sqlite', false).labels).toEqual(['sqlite'])
   })
   it('toggles labels on a multi-select question', () => {
-    let a = { labels: [] as string[], other: '', note: '' }
+    let a: QuestionDraft = { labels: [], other: '', note: '' }
     a = pickOption(a, 'a', true)
     a = pickOption(a, 'b', true)
     expect(a.labels).toEqual(['a', 'b'])

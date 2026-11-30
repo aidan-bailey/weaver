@@ -68,8 +68,17 @@ which catalog repositories they use (`project_source_repositories`), and work it
   GitHub REST API.
 - Registering a repository, changing its token or asking for a refresh marks it `pending`
   and publishes `repository.sync` with only its ID.
-- The worker's `RepoSyncTask` decrypts the optional per-repository token (`crypto.Encryptor`),
-  fetches, and records `sync_status`, `sync_error` (an `errors.*` key) and `last_synced_at`.
+- The worker's `RepoSyncTask` picks a repository's credential, fetches, and records
+  `sync_status`, `sync_error` (an `errors.*` key) and `last_synced_at`. The credential is the
+  repository's own token (decrypted with `crypto.Encryptor`), else an installation token for an
+  `active` GitHub App installation granted to its namespace on the account that owns it, else none.
+- The GitHub App is optional (`GITHUB_APP_*`). `api/internal/vcs/github/app` signs the App JWT,
+  caches 1-hour installation tokens in memory per process, and lists installations and their
+  repositories. Installations (`github_installations`) and the namespaces a system admin grants
+  them to (`namespace_github_installations`) are refreshed from `GET /app/installations` by
+  `GitHubAppService.Reconcile`, from System Settings → Integrations and at the start of each
+  `repository.refresh` run. `GITHUB_API_URL` points the App client and the metadata provider at
+  the API (the E2E stub in tests).
   Not-found, auth and rate-limit failures are recorded and acknowledged. Other failures are
   recorded and redelivered.
 - `repository.refresh` re-syncs up to 50 GitHub repositories every `REPO_SYNC_INTERVAL`
@@ -151,7 +160,7 @@ The Makefile puts the pinned tools on `PATH` for every target, and `make check-t
 ## E2E stack
 
 `make test-e2e` runs the whole stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker,
-web, Playwright), with the frontend served by the API. Playwright's projects run in order:
+web, Playwright, and a GitHub API stub, `test/e2e/stubs/github/server.mjs`), with the frontend served by the API. Playwright's projects run in order:
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as

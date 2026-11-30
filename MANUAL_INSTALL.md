@@ -166,3 +166,32 @@ nginx -t && systemctl reload nginx
 
 - **Liveness:** `GET /healthz` — returns `200` if the process is running
 - **Readiness:** `GET /readyz` — returns `200` when the database is reachable
+
+## 8. GitHub App (optional)
+
+Without a GitHub App, a private GitHub repository needs its own access token in the catalog. With one, an organization or user installs your instance's App once, a system admin grants that installation to namespaces, and Weaver syncs their repositories with short-lived installation tokens. A per-repository token keeps working and takes precedence.
+
+1. **Register the App** on GitHub: your account's or organization's **Settings → Developer settings → GitHub Apps → New GitHub App**.
+   - **Homepage URL:** your `BASE_URL`.
+   - **Setup URL:** `<BASE_URL>/admin/integrations?github_app=installed`, with **Redirect on update** ticked.
+   - **Webhook:** untick **Active**.
+   - **Repository permissions:** leave only **Metadata: Read-only** (the default).
+   - **Where can this GitHub App be installed?** "Only on this account", or "Any account" to let other organizations install it.
+2. On the App's settings page, note the **Client ID** and the slug (the last part of its public page, `https://github.com/apps/<slug>`), and **Generate a private key** (a `.pem` file).
+3. Configure the API **and** the worker, then restart both:
+
+   ```sh
+   GITHUB_APP_CLIENT_ID=Iv23liExampleClientID
+   GITHUB_APP_SLUG=my-weaver
+   GITHUB_APP_PRIVATE_KEY_FILE=/opt/weaver/github-app.pem
+   ```
+
+   With Docker Compose, put the key in `.env` instead, single-quoted, with each newline written as `\n`:
+
+   ```sh
+   GITHUB_APP_PRIVATE_KEY='-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----'
+   ```
+
+   Set either `GITHUB_APP_PRIVATE_KEY` or `GITHUB_APP_PRIVATE_KEY_FILE`, not both. A partial configuration stops the API and worker at startup.
+4. In Weaver, open **System Settings → Integrations → GitHub App** and choose **Install on GitHub**. Pick the account and repositories; GitHub sends you back and the installation appears. Grant it to the namespaces that may use it.
+5. Namespace owners and admins can now use **Add from GitHub** on their **Repositories** tab. Installations GitHub removes or suspends are picked up on **Refresh** and on the worker's next `REPO_SYNC_INTERVAL` run.

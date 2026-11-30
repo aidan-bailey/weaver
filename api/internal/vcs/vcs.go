@@ -21,6 +21,15 @@ var (
 	ErrRateLimited = errors.New("provider rate limited")
 )
 
+// GitHub App sentinels. ErrInstallationGone and ErrInstallationSuspended mean
+// GitHub no longer lets the App use an installation; ErrAppAuth means GitHub
+// rejected the App's own credentials (private key, client ID or clock skew).
+var (
+	ErrInstallationGone      = errors.New("github app installation not found")
+	ErrInstallationSuspended = errors.New("github app installation suspended")
+	ErrAppAuth               = errors.New("github app authentication failed")
+)
+
 // Provider fetches metadata for repositories hosted by one provider.
 type Provider interface {
 	// Name returns the provider stored in source_repositories.provider.
@@ -107,6 +116,20 @@ func DefaultName(normalized string) string {
 // two non-empty segments, the first of which cannot be a host because it has
 // no "." or ":". So "acme/api" is GitHub, while "gitlab.com/acme" and
 // "git.example.com/team/repo" keep their host.
+// GitHubOwner returns the owner of a normalized github.com repository URL
+// ("https://github.com/owner/repo"). ok is false for any other URL.
+func GitHubOwner(normalized string) (string, bool) {
+	u, err := url.Parse(normalized)
+	if err != nil || strings.ToLower(u.Hostname()) != githubHost {
+		return "", false
+	}
+	segments := splitPath(u.Path)
+	if len(segments) != 2 {
+		return "", false
+	}
+	return segments[0], true
+}
+
 func isGitHubShorthand(s string) bool {
 	parts := strings.Split(strings.Trim(s, "/"), "/")
 	return len(parts) == 2 && parts[0] != "" && parts[1] != "" && !strings.ContainsAny(parts[0], ".:@")

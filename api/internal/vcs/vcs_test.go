@@ -76,3 +76,24 @@ func TestDefaultName(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubOwner(t *testing.T) {
+	tests := []struct {
+		in        string
+		wantOwner string
+		wantOK    bool
+	}{
+		{"https://github.com/acme/api", "acme", true},
+		{"https://GitHub.com/Acme/api", "Acme", true},
+		{"https://gitlab.com/acme/api", "", false},
+		{"https://github.com/acme", "", false},
+		{"https://github.com/acme/api/extra", "", false},
+		{"::not a url", "", false},
+	}
+	for _, tt := range tests {
+		owner, ok := GitHubOwner(tt.in)
+		if owner != tt.wantOwner || ok != tt.wantOK {
+			t.Errorf("GitHubOwner(%q) = %q, %v; want %q, %v", tt.in, owner, ok, tt.wantOwner, tt.wantOK)
+		}
+	}
+}

@@ -3761,3 +3761,36 @@ func TestUpdateEstimatedSeconds(t *testing.T) {
 		t.Fatalf("expected ErrValidation for zero estimate, got %v", err)
 	}
 }
+
+type fakeAgentSessionEnder struct {
+	ended []uuid.UUID
+	err   error
+}
+
+func (f *fakeAgentSessionEnder) EndForItem(_ context.Context, id uuid.UUID) error {
+	f.ended = append(f.ended, id)
+	return f.err
+}
+
+func TestDelete_EndsAgentSession(t *testing.T) {
+	for name, endErr := range map[string]error{"ends": nil, "ending fails": errors.New("boom")} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestWorkItemSetup()
+			owner := userAuthInfo()
+			setupProjectWithMember(t, s.projectRepo, s.memberRepo, owner, model.ProjectRoleOwner)
+			ender := &fakeAgentSessionEnder{err: endErr}
+			s.svc.SetAgentSessions(ender)
+
+			item, err := s.svc.Create(context.Background(), owner, "TEST", validCreateInput())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.svc.Delete(context.Background(), owner, "TEST", item.ItemNumber); err != nil {
+				t.Fatalf("delete must succeed even when ending the session fails: %v", err)
+			}
+			if len(ender.ended) != 1 || ender.ended[0] != item.ID {
+				t.Fatalf("ended %v, want [%s]", ender.ended, item.ID)
+			}
+		})
+	}
+}

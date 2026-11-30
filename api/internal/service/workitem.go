@@ -202,6 +202,12 @@ type RelationWithDisplay struct {
 }
 
 // WorkItemService handles work item business logic and authorization.
+// AgentSessionEnder ends a work item's loom agent session
+// (*AgentSessionService).
+type AgentSessionEnder interface {
+	EndForItem(ctx context.Context, workItemID uuid.UUID) error
+}
+
 type WorkItemService struct {
 	items         WorkItemRepository
 	events        WorkItemEventRepository
@@ -224,6 +230,7 @@ type WorkItemService struct {
 	maxUploadSize int64
 	publisher     EventPublisher
 	embedCache    *FeatureFlagCache
+	agentSessions AgentSessionEnder
 	repoLinks       WorkItemSourceRepoRepository
 	repoCatalog     WorkItemSourceRepoCatalog
 	repoAssignments WorkItemSourceRepoAssignments
@@ -341,6 +348,9 @@ func NewWorkItemService(opts ...WorkItemServiceOption) *WorkItemService {
 
 // SetPublisher configures the event publisher for async notifications.
 func (s *WorkItemService) SetPublisher(p EventPublisher) { s.publisher = p }
+
+// SetAgentSessions makes Delete end a deleted item's agent session.
+func (s *WorkItemService) SetAgentSessions(e AgentSessionEnder) { s.agentSessions = e }
 
 // SetSLANotifications configures the SLA notification repository for clearing
 // sent notifications on status transitions.
@@ -1033,6 +1043,12 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 
 	if err := s.items.Delete(ctx, item.ID); err != nil {
 		return fmt.Errorf("deleting work item: %w", err)
+	}
+
+	if s.agentSessions != nil {
+		if err := s.agentSessions.EndForItem(ctx, item.ID); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Msg("ending a deleted item's agent session")
+		}
 	}
 
 	// Publish embed.delete event for semantic search

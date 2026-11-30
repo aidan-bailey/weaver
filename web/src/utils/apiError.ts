@@ -37,3 +37,9 @@ export function getLocalizedError(err: unknown, t: TFunction, fallbackKey: strin
 
   return message || t(fallbackKey)
 }
+
+/** The `error_key` of an API error response, or undefined. */
+export function getErrorKey(err: unknown): string | undefined {
+  if (!isAxiosError<APIErrorBody>(err)) return undefined
+  return err.response?.data?.error?.error_key
+}

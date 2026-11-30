@@ -1,0 +1,565 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// --- fakes ---
+
+type asFakeSessions struct {
+	rows                             map[uuid.UUID]*model.LoomSession
+	createErr, setKeyErr, setLoomErr error
+	deleted                          []uuid.UUID
+	clock                            func() time.Time
+}
+
+func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
+	if f.createErr != nil {
+		return f.createErr
+	}
+	for _, r := range f.rows {
+		if r.WorkItemID == s.WorkItemID && r.EndedAt == nil {
+			return model.ErrConflict
+		}
+	}
+	s.CreatedAt, s.UpdatedAt = f.clock(), f.clock()
+	cp := *s
+	f.rows[s.ID] = &cp
+	return nil
+}
+func (f *asFakeSessions) SetAPIKey(_ context.Context, id, keyID uuid.UUID) error {
+	if f.setKeyErr != nil {
+		return f.setKeyErr
+	}
+	f.rows[id].APIKeyID = &keyID
+	return nil
+}
+func (f *asFakeSessions) SetLoomSessionID(_ context.Context, id uuid.UUID, loomID int64) error {
+	if f.setLoomErr != nil {
+		return f.setLoomErr
+	}
+	f.rows[id].LoomSessionID = &loomID
+	return nil
+}
+func (f *asFakeSessions) UpdateState(_ context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error {
+	r := f.rows[id]
+	if r.EndedAt != nil {
+		return nil
+	}
+	r.Status, r.SessionGroup, r.Verdict, r.WaitReason = st.Status, asNilIfEmpty(st.Group), asNilIfEmpty(st.Verdict), asNilIfEmpty(st.WaitReason)
+	r.SyncedAt, r.SyncError = &at, nil
+	return nil
+}
+func (f *asFakeSessions) SetSyncError(_ context.Context, id uuid.UUID, key string, at time.Time) error {
+	f.rows[id].SyncError, f.rows[id].SyncedAt = &key, &at
+	return nil
+}
+func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
+	r := f.rows[id]
+	if r.EndedAt == nil {
+		r.EndedAt, r.APIKeyID = &at, nil
+	}
+	return nil
+}
+func (f *asFakeSessions) Delete(_ context.Context, id uuid.UUID) error {
+	delete(f.rows, id)
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+func (f *asFakeSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model.LoomSession, error) {
+	var best *model.LoomSession
+	for _, r := range f.rows {
+		if r.WorkItemID != itemID {
+			continue
+		}
+		if best == nil || (r.EndedAt == nil && best.EndedAt != nil) ||
+			((r.EndedAt == nil) == (best.EndedAt == nil) && r.CreatedAt.After(best.CreatedAt)) {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil, model.ErrNotFound
+	}
+	cp := *best
+	return &cp, nil
+}
+func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.EndedAt == nil {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+func asNilIfEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+type asFakeProjects struct{ byKey map[string]*model.Project }
+
+func (f *asFakeProjects) GetByKey(_ context.Context, key string) (*model.Project, error) {
+	if p, ok := f.byKey[key]; ok {
+		return p, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeMembers struct{ roles map[[2]uuid.UUID]string }
+
+func (f *asFakeMembers) GetByProjectAndUser(_ context.Context, projectID, userID uuid.UUID) (*model.ProjectMember, error) {
+	if role, ok := f.roles[[2]uuid.UUID{projectID, userID}]; ok {
+		return &model.ProjectMember{ID: uuid.New(), ProjectID: projectID, UserID: userID, Role: role}, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeItems struct{ byNumber map[int]*model.WorkItem }
+
+func (f *asFakeItems) GetByProjectAndNumber(_ context.Context, _ uuid.UUID, n int) (*model.WorkItem, error) {
+	if it, ok := f.byNumber[n]; ok {
+		return it, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeLinks struct{ links []model.WorkItemSourceRepo }
+
+func (f *asFakeLinks) ListByWorkItem(context.Context, uuid.UUID, uuid.UUID) ([]model.WorkItemSourceRepo, error) {
+	return f.links, nil
+}
+
+type asFakeNSResolver struct{ slug string }
+
+func (f *asFakeNSResolver) ResolveNamespacesByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error) {
+	out := map[uuid.UUID]model.ProjectNamespaceInfo{}
+	for _, id := range ids {
+		out[id] = model.ProjectNamespaceInfo{NamespaceSlug: f.slug}
+	}
+	return out, nil
+}
+
+type asFakeNamespaces struct{ ns *model.Namespace }
+
+func (f *asFakeNamespaces) GetBySlug(_ context.Context, slug string) (*model.Namespace, error) {
+	if f.ns != nil && f.ns.Slug == slug {
+		return f.ns, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeNSMembers struct{ roles map[[2]uuid.UUID]string }
+
+func (f *asFakeNSMembers) GetByNamespaceAndUser(_ context.Context, nsID, userID uuid.UUID) (*model.NamespaceMember, error) {
+	if role, ok := f.roles[[2]uuid.UUID{nsID, userID}]; ok {
+		return &model.NamespaceMember{NamespaceID: nsID, UserID: userID, Role: role}, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeUsers struct{ byEmail map[string]*model.User }
+
+func (f *asFakeUsers) GetByEmail(_ context.Context, email string) (*model.User, error) {
+	if u, ok := f.byEmail[email]; ok {
+		return u, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeKeys struct {
+	minted  []*model.APIKey
+	revoked []uuid.UUID
+	mintErr error
+}
+
+func (f *asFakeKeys) CreateAPIKey(_ context.Context, userID uuid.UUID, name string, perms []string, exp *time.Time) (*model.APIKey, string, error) {
+	if f.mintErr != nil {
+		return nil, "", f.mintErr
+	}
+	k := &model.APIKey{ID: uuid.New(), UserID: &userID, Name: name, Permissions: perms, ExpiresAt: exp}
+	f.minted = append(f.minted, k)
+	return k, "wvk_secret", nil
+}
+func (f *asFakeKeys) DeleteByID(_ context.Context, id uuid.UUID) error {
+	f.revoked = append(f.revoked, id)
+	return nil
+}
+
+type asFakeLoom struct {
+	workspaces    []loom.Workspace
+	workspacesErr error
+	createID      int64
+	createErr     error
+	created       []loom.CreateRequest
+	raw           map[int64]string
+	states        map[int64]loom.SessionState
+	sessionErr    map[int64]error
+	sessionCalls  int
+	turnsQuery    url.Values
+	sendErr       error
+	answerErr     error
+	sent          []string
+	answered      []string
+	killed        []int64
+}
+
+func newASFakeLoom() *asFakeLoom {
+	return &asFakeLoom{createID: 7001, raw: map[int64]string{}, states: map[int64]loom.SessionState{}, sessionErr: map[int64]error{}}
+}
+func (f *asFakeLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
+	return f.workspaces, f.workspacesErr
+}
+func (f *asFakeLoom) Create(_ context.Context, req loom.CreateRequest) (int64, error) {
+	f.created = append(f.created, req)
+	return f.createID, f.createErr
+}
+func (f *asFakeLoom) Session(_ context.Context, id int64) (json.RawMessage, loom.SessionState, error) {
+	f.sessionCalls++
+	if err := f.sessionErr[id]; err != nil {
+		return nil, loom.SessionState{}, err
+	}
+	return json.RawMessage(f.raw[id]), f.states[id], nil
+}
+func (f *asFakeLoom) Turns(_ context.Context, id int64, q url.Values) (json.RawMessage, error) {
+	f.turnsQuery = q
+	if err := f.sessionErr[id]; err != nil {
+		return nil, err
+	}
+	return json.RawMessage(`{"turns":[]}`), nil
+}
+func (f *asFakeLoom) Send(_ context.Context, _ int64, body json.RawMessage) error {
+	f.sent = append(f.sent, string(body))
+	return f.sendErr
+}
+func (f *asFakeLoom) Answer(_ context.Context, _ int64, ask string, _ json.RawMessage) error {
+	f.answered = append(f.answered, ask)
+	return f.answerErr
+}
+func (f *asFakeLoom) Kill(_ context.Context, id int64) error {
+	f.killed = append(f.killed, id)
+	return nil
+}
+
+// --- env ---
+
+type asEnv struct {
+	svc       *AgentSessionService
+	sessions  *asFakeSessions
+	members   *asFakeMembers
+	nsMembers *asFakeNSMembers
+	links     *asFakeLinks
+	users     *asFakeUsers
+	keys      *asFakeKeys
+	loom      *asFakeLoom
+	ns        *model.Namespace
+	project   *model.Project
+	item      *model.WorkItem
+	repo      model.SourceRepo
+	bot       *model.User
+	now       time.Time
+}
+
+func newASEnv(t *testing.T) *asEnv {
+	t.Helper()
+	e := &asEnv{now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	e.ns = &model.Namespace{ID: uuid.New(), Slug: "acme"}
+	e.project = &model.Project{ID: uuid.New(), Key: "PROJ", NamespaceID: &e.ns.ID}
+	desc := "Fix the redirect after login."
+	e.item = &model.WorkItem{ID: uuid.New(), ProjectID: e.project.ID, ItemNumber: 23, Type: "bug", Title: "Fix login redirect", Description: &desc}
+	ws, branch, full := "weaver", "main", "acme/weaver"
+	e.repo = model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: "weaver", URL: "https://github.com/acme/weaver",
+		FullName: &full, DefaultBranch: &branch, LoomWorkspace: &ws}
+	e.bot = &model.User{ID: uuid.New(), Email: "agent@example.com", IsActive: true}
+	e.sessions = &asFakeSessions{rows: map[uuid.UUID]*model.LoomSession{}, clock: func() time.Time { return e.now }}
+	e.members = &asFakeMembers{roles: map[[2]uuid.UUID]string{{e.project.ID, e.bot.ID}: model.ProjectRoleMember}}
+	e.nsMembers = &asFakeNSMembers{roles: map[[2]uuid.UUID]string{}}
+	e.links = &asFakeLinks{links: []model.WorkItemSourceRepo{{SourceRepo: e.repo, Assigned: true}}}
+	e.users = &asFakeUsers{byEmail: map[string]*model.User{e.bot.Email: e.bot}}
+	e.keys = &asFakeKeys{}
+	e.loom = newASFakeLoom()
+	e.svc = NewAgentSessionService(e.deps(e.loom))
+	return e
+}
+
+func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
+	d := AgentSessionDeps{
+		Sessions:          e.sessions,
+		Projects:          &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+		Members:           e.members,
+		Items:             &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
+		RepoLinks:         e.links,
+		ProjectNamespaces: &asFakeNSResolver{slug: "acme"},
+		Namespaces:        &asFakeNamespaces{ns: e.ns},
+		NSMembers:         e.nsMembers,
+		Users:             e.users,
+		KeyMinter:         e.keys,
+		KeyRevoker:        e.keys,
+		AgentUserEmail:    e.bot.Email,
+		AgentWeaverURL:    "http://localhost:8080",
+		AgentMCPCommand:   "weaver-mcp",
+		BaseURL:           "http://weaver.test",
+		Now:               func() time.Time { return e.now },
+	}
+	if client != nil {
+		d.Loom = client
+	}
+	return d
+}
+
+func (e *asEnv) user(role string) *model.AuthInfo {
+	info := &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser}
+	if role != "" {
+		e.members.roles[[2]uuid.UUID{e.project.ID, info.UserID}] = role
+	}
+	return info
+}
+
+func asKey(err error) string {
+	k, _ := model.ErrorKey(err)
+	return k
+}
+
+func (e *asEnv) start(t *testing.T) *model.LoomSession {
+	t.Helper()
+	row, err := e.svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return row
+}
+
+// --- start ---
+
+func TestAgentStart_Success(t *testing.T) {
+	e := newASEnv(t)
+	info := e.user(model.ProjectRoleMember)
+	row, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{Instructions: "  Start with the API.  "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != model.LoomSessionStarting || row.LoomSessionID == nil || *row.LoomSessionID != 7001 ||
+		row.APIKeyID == nil || row.LoomWorkspace != "weaver" || row.Title != "[PROJ-23] Fix login redirect" ||
+		*row.StartedBy != info.UserID || *row.SourceRepositoryID != e.repo.ID {
+		t.Fatalf("row %+v", row)
+	}
+	stored := e.sessions.rows[row.ID]
+	if stored.LoomSessionID == nil || stored.APIKeyID == nil || *stored.APIKeyID != *row.APIKeyID {
+		t.Fatalf("stored row %+v", stored)
+	}
+
+	if len(e.keys.minted) != 1 {
+		t.Fatalf("minted %d keys", len(e.keys.minted))
+	}
+	k := e.keys.minted[0]
+	if *k.UserID != e.bot.ID || k.Name != "loom PROJ-23" || strings.Join(k.Permissions, ",") != "read,write" ||
+		!k.ExpiresAt.Equal(e.now.Add(30*24*time.Hour)) {
+		t.Fatalf("key %+v", k)
+	}
+
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates: %d", len(e.loom.created))
+	}
+	req := e.loom.created[0]
+	mcp := req.MCPServers["weaver"]
+	if req.Workspace != "weaver" || req.Title != row.Title || mcp.Command != "weaver-mcp" ||
+		mcp.Env["WEAVER_URL"] != "http://localhost:8080" || mcp.Env["WEAVER_API_KEY"] != "wvk_secret" ||
+		mcp.Env["WEAVER_NAMESPACE"] != "acme" {
+		t.Fatalf("create request %+v", req)
+	}
+	for _, want := range []string{"PROJ-23: Fix login redirect", "http://weaver.test/acme/projects/PROJ/items/23",
+		"acme/weaver (default branch: main)", "Fix the redirect after login.", "## Extra instructions\n\nStart with the API."} {
+		if !strings.Contains(req.Prompt, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, req.Prompt)
+		}
+	}
+}
+
+func TestAgentStart_Access(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, StartAgentInput{}); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("viewer: %v", err)
+	}
+	if _, err := e.svc.Start(ctx, e.user(""), "PROJ", 23, StartAgentInput{}); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("non-member: %v", err)
+	}
+	sys := &model.AuthInfo{KeyType: model.KeyTypeSystem}
+	if _, err := e.svc.Start(ctx, sys, "PROJ", 23, StartAgentInput{}); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("system key: %v", err)
+	}
+	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	if _, err := e.svc.Start(ctx, admin, "PROJ", 23, StartAgentInput{}); err != nil {
+		t.Errorf("system admin: %v", err)
+	}
+	if len(e.keys.minted) != 1 {
+		t.Errorf("only the admin's start should mint a key, minted %d", len(e.keys.minted))
+	}
+}
+
+func TestAgentStart_NotConfigured(t *testing.T) {
+	e := newASEnv(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	if svc.Enabled() {
+		t.Fatal("no loom client: Enabled must be false")
+	}
+	_, err := svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if !errors.Is(err, model.ErrUnavailable) || asKey(err) != "loom_not_configured" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAgentStart_ActiveSession(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	_, err := e.svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if !errors.Is(err, model.ErrConflict) || asKey(err) != "agent_session_active" {
+		t.Fatalf("got %v", err)
+	}
+	if len(e.keys.minted) != 1 {
+		t.Fatalf("a refused start must not mint a key; minted %d", len(e.keys.minted))
+	}
+}
+
+func TestAgentStart_RepositoryChoice(t *testing.T) {
+	ctx := context.Background()
+	other := uuid.New()
+
+	e := newASEnv(t)
+	_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &other})
+	if asKey(err) != "agent_repo_not_linked" || !errors.Is(err, model.ErrUnprocessable) {
+		t.Errorf("unlinked id: %v", err)
+	}
+
+	e = newASEnv(t)
+	e.links.links[0].LoomWorkspace = nil
+	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &e.repo.ID})
+	if asKey(err) != "agent_repo_no_workspace" {
+		t.Errorf("linked without workspace: %v", err)
+	}
+	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if asKey(err) != "agent_repo_no_workspace" {
+		t.Errorf("single link without workspace, no id: %v", err)
+	}
+
+	e = newASEnv(t)
+	second := e.repo
+	second.ID = uuid.New()
+	e.links.links = append(e.links.links, model.WorkItemSourceRepo{SourceRepo: second})
+	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if asKey(err) != "agent_repo_not_linked" {
+		t.Errorf("two candidates, no id: %v", err)
+	}
+	row, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &second.ID})
+	if err != nil || *row.SourceRepositoryID != second.ID {
+		t.Errorf("two candidates, explicit id: %+v, %v", row, err)
+	}
+}
+
+func TestAgentStart_InstructionsTooLong(t *testing.T) {
+	e := newASEnv(t)
+	_, err := e.svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23,
+		StartAgentInput{Instructions: strings.Repeat("x", 8<<10+1)})
+	if !errors.Is(err, model.ErrValidation) || asKey(err) != "agent_instructions_too_long" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAgentStart_BotChecks(t *testing.T) {
+	ctx := context.Background()
+	cases := map[string]struct {
+		mutate func(e *asEnv)
+		key    string
+	}{
+		"missing":    {func(e *asEnv) { delete(e.users.byEmail, e.bot.Email) }, "agent_user_missing"},
+		"inactive":   {func(e *asEnv) { e.bot.IsActive = false }, "agent_user_missing"},
+		"not member": {func(e *asEnv) { delete(e.members.roles, [2]uuid.UUID{e.project.ID, e.bot.ID}) }, "agent_user_not_member"},
+		"viewer":     {func(e *asEnv) { e.members.roles[[2]uuid.UUID{e.project.ID, e.bot.ID}] = model.ProjectRoleViewer }, "agent_user_not_member"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			c.mutate(e)
+			_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+			if !errors.Is(err, model.ErrConflict) || asKey(err) != c.key {
+				t.Fatalf("got %v, want %s", err, c.key)
+			}
+			if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 {
+				t.Fatal("a refused start must leave no row and mint no key")
+			}
+		})
+	}
+}
+
+func TestAgentStart_Rollback(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("boom")
+
+	t.Run("mint fails", func(t *testing.T) {
+		e := newASEnv(t)
+		e.keys.mintErr = boom
+		if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
+			t.Fatalf("got %v", err)
+		}
+		if len(e.sessions.rows) != 0 || len(e.sessions.deleted) != 1 || len(e.keys.revoked) != 0 {
+			t.Fatalf("rows %d deleted %d revoked %d", len(e.sessions.rows), len(e.sessions.deleted), len(e.keys.revoked))
+		}
+	})
+	t.Run("storing the key fails", func(t *testing.T) {
+		e := newASEnv(t)
+		e.sessions.setKeyErr = boom
+		if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
+			t.Fatalf("got %v", err)
+		}
+		if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 || len(e.loom.created) != 0 {
+			t.Fatalf("rows %d revoked %d creates %d", len(e.sessions.rows), len(e.keys.revoked), len(e.loom.created))
+		}
+	})
+	t.Run("loom rejects", func(t *testing.T) {
+		e := newASEnv(t)
+		e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
+		_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+		_, params := model.ErrorKey(err)
+		if !errors.Is(err, model.ErrConflict) || asKey(err) != "loom_rejected" || params["message"] != "title taken" {
+			t.Fatalf("got %v %v", err, params)
+		}
+		if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+			t.Fatalf("rows %d revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+		}
+	})
+	t.Run("loom unreachable", func(t *testing.T) {
+		e := newASEnv(t)
+		e.loom.createErr = loom.ErrUnreachable
+		_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+		if !errors.Is(err, model.ErrUnavailable) || asKey(err) != "loom_unreachable" {
+			t.Fatalf("got %v", err)
+		}
+		if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+			t.Fatalf("rows %d revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+		}
+	})
+	t.Run("storing loom's id fails", func(t *testing.T) {
+		e := newASEnv(t)
+		e.sessions.setLoomErr = boom
+		if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
+			t.Fatalf("got %v", err)
+		}
+		if len(e.loom.killed) != 1 || e.loom.killed[0] != 7001 || len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+			t.Fatalf("killed %v rows %d revoked %d", e.loom.killed, len(e.sessions.rows), len(e.keys.revoked))
+		}
+	})
+}

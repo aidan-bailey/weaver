@@ -1,0 +1,482 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/weburl"
+)
+
+const (
+	// agentKeyLifetime is the backstop expiry of a session's minted key.
+	agentKeyLifetime = 30 * 24 * time.Hour
+	// agentStaleStart is how long a row may wait for loom's ID before the
+	// sync task gives it up.
+	agentStaleStart = 5 * time.Minute
+	// agentMaxInstructions caps the Start dialog's extra instructions, in bytes.
+	agentMaxInstructions = 8 << 10
+)
+
+var (
+	agentReadRoles  = []string{model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember, model.ProjectRoleViewer}
+	agentWriteRoles = []string{model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember}
+)
+
+// AgentSessionRepository persists loom agent sessions
+// (*repository.LoomSessionRepository).
+type AgentSessionRepository interface {
+	Create(ctx context.Context, s *model.LoomSession) error
+	SetAPIKey(ctx context.Context, id, keyID uuid.UUID) error
+	SetLoomSessionID(ctx context.Context, id uuid.UUID, loomID int64) error
+	UpdateState(ctx context.Context, id uuid.UUID, st model.LoomSessionState, at time.Time) error
+	SetSyncError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	End(ctx context.Context, id uuid.UUID, at time.Time) error
+	Delete(ctx context.Context, id uuid.UUID) error
+	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
+	ListActive(ctx context.Context) ([]model.LoomSession, error)
+}
+
+// LoomClient calls loom's integration API (*loom.Client).
+type LoomClient interface {
+	Workspaces(ctx context.Context) ([]loom.Workspace, error)
+	Create(ctx context.Context, req loom.CreateRequest) (int64, error)
+	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
+	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
+	Send(ctx context.Context, id int64, body json.RawMessage) error
+	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
+	Kill(ctx context.Context, id int64) error
+}
+
+// AgentProjectMembers looks up a user's project role.
+type AgentProjectMembers interface {
+	GetByProjectAndUser(ctx context.Context, projectID, userID uuid.UUID) (*model.ProjectMember, error)
+}
+
+// AgentWorkItems resolves a work item by project and number.
+type AgentWorkItems interface {
+	GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error)
+}
+
+// AgentRepoLinks lists a work item's linked repositories.
+type AgentRepoLinks interface {
+	ListByWorkItem(ctx context.Context, workItemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error)
+}
+
+// AgentNamespaceResolver resolves a project's namespace slug.
+type AgentNamespaceResolver interface {
+	ResolveNamespacesByIDs(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error)
+}
+
+// AgentUsers looks up the bot user.
+type AgentUsers interface {
+	GetByEmail(ctx context.Context, email string) (*model.User, error)
+}
+
+// AgentKeyMinter mints the agent's per-session key (*AuthService).
+type AgentKeyMinter interface {
+	CreateAPIKey(ctx context.Context, userID uuid.UUID, name string, permissions []string, expiresAt *time.Time) (*model.APIKey, string, error)
+}
+
+// AgentKeyRevoker deletes a key by ID (*repository.APIKeyRepository).
+type AgentKeyRevoker interface {
+	DeleteByID(ctx context.Context, id uuid.UUID) error
+}
+
+// AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
+// unset when the integration is off: a nil *loom.Client stored in the
+// interface would not compare equal to nil. The worker sets only Sessions,
+// Loom, KeyRevoker and Now.
+type AgentSessionDeps struct {
+	Sessions          AgentSessionRepository
+	Loom              LoomClient
+	Projects          SourceRepoProjectLookup
+	Members           AgentProjectMembers
+	Items             AgentWorkItems
+	RepoLinks         AgentRepoLinks
+	ProjectNamespaces AgentNamespaceResolver
+	Namespaces        SourceRepoNamespaceLookup
+	NSMembers         SourceRepoNamespaceMembers
+	Users             AgentUsers
+	KeyMinter         AgentKeyMinter
+	KeyRevoker        AgentKeyRevoker
+	AgentUserEmail    string
+	AgentWeaverURL    string
+	AgentMCPCommand   string
+	BaseURL           string           // Weaver's web URL, for the item link in the prompt
+	Now               func() time.Time // defaults to time.Now
+}
+
+// AgentSessionService starts loom agent sessions for work items, relays
+// their state and conversation, and ends them, revoking the agent's key.
+type AgentSessionService struct {
+	sessions          AgentSessionRepository
+	loom              LoomClient
+	projects          SourceRepoProjectLookup
+	members           AgentProjectMembers
+	items             AgentWorkItems
+	repoLinks         AgentRepoLinks
+	projectNamespaces AgentNamespaceResolver
+	namespaces        SourceRepoNamespaceLookup
+	nsMembers         SourceRepoNamespaceMembers
+	users             AgentUsers
+	keyMinter         AgentKeyMinter
+	keyRevoker        AgentKeyRevoker
+	agentUserEmail    string
+	agentWeaverURL    string
+	agentMCPCommand   string
+	baseURL           string
+	now               func() time.Time
+}
+
+// NewAgentSessionService creates an AgentSessionService.
+func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &AgentSessionService{
+		sessions: d.Sessions, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
+		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
+		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
+		baseURL: d.BaseURL, now: now,
+	}
+}
+
+// Enabled reports whether the loom integration is configured.
+func (s *AgentSessionService) Enabled() bool {
+	return s.loom != nil
+}
+
+// --- errors ---
+
+func errLoomNotConfigured() error {
+	return model.NewKeyedError(model.ErrUnavailable, "loom_not_configured", "the loom integration is not configured", nil)
+}
+
+func errLoomUnreachable() error {
+	return model.NewKeyedError(model.ErrUnavailable, "loom_unreachable", "loom is unreachable", nil)
+}
+
+func errLoomUnauthorized() error {
+	return model.NewKeyedError(model.ErrUnavailable, "loom_unauthorized", "loom refused Weaver's integration token", nil)
+}
+
+func errLoomRejected(status int, msg string) error {
+	sentinel := model.ErrValidation
+	if status == 409 {
+		sentinel = model.ErrConflict
+	}
+	return model.NewKeyedError(sentinel, "loom_rejected", "loom rejected the request: "+msg, map[string]string{"message": msg})
+}
+
+func errAgentSessionNotFound() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_session_not_found", "this work item has no agent session", nil)
+}
+
+func errAgentSessionGone() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_session_gone", "loom no longer has this agent session", nil)
+}
+
+func errAgentSessionActive() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_session_active", "this work item already has an active agent session", nil)
+}
+
+func errAgentAskClosed(msg string) error {
+	return model.NewKeyedError(model.ErrConflict, "agent_session_ask_closed", "the question is no longer open: "+msg, map[string]string{"message": msg})
+}
+
+func errAgentRepoNotLinked() error {
+	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_not_linked", "pick a repository linked to this work item", nil)
+}
+
+func errAgentRepoNoWorkspace() error {
+	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_no_workspace", "the repository has no loom workspace", nil)
+}
+
+func errAgentInstructionsTooLong() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_instructions_too_long", "the extra instructions are too long",
+		map[string]string{"max": fmt.Sprint(agentMaxInstructions)})
+}
+
+func errAgentUserMissing() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_user_missing", "the agent user does not exist or is inactive", nil)
+}
+
+func errAgentUserNotMember() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_user_not_member", "the agent user is not a member of this project", nil)
+}
+
+// loomError maps a loom client error (other than loom.ErrNotFound, which
+// callers handle) to a keyed service error.
+func loomError(err error) error {
+	var rej *loom.RejectedError
+	switch {
+	case errors.Is(err, loom.ErrUnauthorized):
+		return errLoomUnauthorized()
+	case errors.Is(err, loom.ErrUnreachable):
+		return errLoomUnreachable()
+	case errors.As(err, &rej):
+		return errLoomRejected(rej.Status, rej.Message)
+	default:
+		return fmt.Errorf("calling loom: %w", err)
+	}
+}
+
+// syncErrorKey is the sync_error key for a failed read of loom.
+func syncErrorKey(err error) string {
+	if errors.Is(err, loom.ErrUnauthorized) {
+		return "loom_unauthorized"
+	}
+	return "loom_unreachable"
+}
+
+// --- access ---
+
+// itemFor resolves the project and work item and checks the caller holds
+// one of roles in the project. System admins pass; system keys never do.
+func (s *AgentSessionService) itemFor(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, roles []string) (*model.Project, *model.WorkItem, error) {
+	if info == nil || info.IsSystemKey() {
+		return nil, nil, model.ErrForbidden
+	}
+	project, err := s.projects.GetByKey(ctx, projectKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolving project: %w", err)
+	}
+	if info.GlobalRole != model.RoleAdmin {
+		member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
+		if err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				return nil, nil, model.ErrNotFound
+			}
+			return nil, nil, fmt.Errorf("checking project membership: %w", err)
+		}
+		if !hasRole(member.Role, roles) {
+			return nil, nil, model.ErrForbidden
+		}
+	}
+	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolving work item: %w", err)
+	}
+	return project, item, nil
+}
+
+// --- start ---
+
+// StartAgentInput is a start request: the repository (optional when the item
+// has exactly one linked repository with a loom workspace) and the Start
+// dialog's extra instructions.
+type StartAgentInput struct {
+	SourceRepositoryID *uuid.UUID
+	Instructions       string
+}
+
+// Start starts a loom session for the work item. It records the row first,
+// so the active-session index refuses a concurrent start, then mints the
+// agent's key and stores its ID, then asks loom to create the session. Any
+// failure undoes what came before it. Requires project owner/admin/member.
+func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
+	if !s.Enabled() {
+		return nil, errLoomNotConfigured()
+	}
+	project, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	instructions := strings.TrimSpace(in.Instructions)
+	if len(instructions) > agentMaxInstructions {
+		return nil, errAgentInstructionsTooLong()
+	}
+	repo, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	bot, err := s.agentUser(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
+	slug, err := s.namespaceSlug(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	displayID := fmt.Sprintf("%s-%d", project.Key, item.ItemNumber)
+	repoName := repo.Name
+	if repo.FullName != nil && *repo.FullName != "" {
+		repoName = *repo.FullName
+	}
+	data := agentPromptData{
+		DisplayID:    displayID,
+		Title:        item.Title,
+		Type:         item.Type,
+		ItemURL:      weburl.WorkItem(s.baseURL, slug, project.Key, item.ItemNumber),
+		RepoName:     repoName,
+		Instructions: instructions,
+	}
+	if repo.DefaultBranch != nil {
+		data.DefaultBranch = *repo.DefaultBranch
+	}
+	if item.Description != nil {
+		data.Description = strings.TrimSpace(*item.Description)
+	}
+	prompt, err := renderAgentPrompt(data)
+	if err != nil {
+		return nil, err
+	}
+
+	row := &model.LoomSession{
+		ID:                 uuid.New(),
+		WorkItemID:         item.ID,
+		SourceRepositoryID: &repo.ID,
+		LoomWorkspace:      *repo.LoomWorkspace,
+		Title:              agentSessionTitle(displayID, item.Title),
+		StartedBy:          &info.UserID,
+		Status:             model.LoomSessionStarting,
+	}
+	if err := s.sessions.Create(ctx, row); err != nil {
+		if errors.Is(err, model.ErrConflict) {
+			return nil, errAgentSessionActive()
+		}
+		return nil, fmt.Errorf("recording agent session: %w", err)
+	}
+
+	expires := s.now().UTC().Add(agentKeyLifetime)
+	key, secret, err := s.keyMinter.CreateAPIKey(ctx, bot.ID, "loom "+displayID,
+		[]string{model.PermissionRead, model.PermissionWrite}, &expires)
+	if err != nil {
+		s.discard(ctx, row, nil)
+		return nil, fmt.Errorf("minting the agent key: %w", err)
+	}
+	if err := s.sessions.SetAPIKey(ctx, row.ID, key.ID); err != nil {
+		s.discard(ctx, row, &key.ID)
+		return nil, fmt.Errorf("recording the agent key: %w", err)
+	}
+	row.APIKeyID = &key.ID
+
+	loomID, err := s.loom.Create(ctx, loom.CreateRequest{
+		Workspace: row.LoomWorkspace,
+		Title:     row.Title,
+		Prompt:    prompt,
+		MCPServers: map[string]loom.MCPServer{"weaver": {
+			Command: s.agentMCPCommand,
+			Env: map[string]string{
+				"WEAVER_URL":       s.agentWeaverURL,
+				"WEAVER_API_KEY":   secret,
+				"WEAVER_NAMESPACE": slug,
+			},
+		}},
+	})
+	if err != nil {
+		s.discard(ctx, row, &key.ID)
+		return nil, loomError(err)
+	}
+	if err := s.sessions.SetLoomSessionID(ctx, row.ID, loomID); err != nil {
+		if kerr := s.loom.Kill(ctx, loomID); kerr != nil {
+			log.Ctx(ctx).Error().Err(kerr).Int64("loom_session_id", loomID).Msg("killing an orphaned loom session")
+		}
+		s.discard(ctx, row, &key.ID)
+		return nil, fmt.Errorf("recording the loom session id: %w", err)
+	}
+	row.LoomSessionID = &loomID
+	return row, nil
+}
+
+// pickRepo returns the repository to run in: the given linked repository, or
+// the item's only linked repository with a loom workspace.
+func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
+	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing work item repositories: %w", err)
+	}
+	hasWorkspace := func(r *model.SourceRepo) bool { return r.LoomWorkspace != nil && *r.LoomWorkspace != "" }
+	if id != nil {
+		for i := range links {
+			if links[i].ID == *id {
+				repo := links[i].SourceRepo
+				if !hasWorkspace(&repo) {
+					return nil, errAgentRepoNoWorkspace()
+				}
+				return &repo, nil
+			}
+		}
+		return nil, errAgentRepoNotLinked()
+	}
+	var found []model.SourceRepo
+	for i := range links {
+		if hasWorkspace(&links[i].SourceRepo) {
+			found = append(found, links[i].SourceRepo)
+		}
+	}
+	switch {
+	case len(found) == 1:
+		return &found[0], nil
+	case len(found) == 0 && len(links) == 1:
+		return nil, errAgentRepoNoWorkspace()
+	default:
+		return nil, errAgentRepoNotLinked()
+	}
+}
+
+// agentUser returns the bot user, which must exist, be active and be an
+// owner, admin or member of the project.
+func (s *AgentSessionService) agentUser(ctx context.Context, projectID uuid.UUID) (*model.User, error) {
+	u, err := s.users.GetByEmail(ctx, s.agentUserEmail)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errAgentUserMissing()
+		}
+		return nil, fmt.Errorf("looking up the agent user: %w", err)
+	}
+	if !u.IsActive {
+		return nil, errAgentUserMissing()
+	}
+	m, err := s.members.GetByProjectAndUser(ctx, projectID, u.ID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errAgentUserNotMember()
+		}
+		return nil, fmt.Errorf("checking the agent user's membership: %w", err)
+	}
+	if !hasRole(m.Role, agentWriteRoles) {
+		return nil, errAgentUserNotMember()
+	}
+	return u, nil
+}
+
+func (s *AgentSessionService) namespaceSlug(ctx context.Context, projectID uuid.UUID) (string, error) {
+	infos, err := s.projectNamespaces.ResolveNamespacesByIDs(ctx, []uuid.UUID{projectID})
+	if err != nil {
+		return "", fmt.Errorf("resolving the project's namespace: %w", err)
+	}
+	if e, ok := infos[projectID]; ok && e.NamespaceSlug != "" {
+		return e.NamespaceSlug, nil
+	}
+	return model.DefaultNamespaceSlug, nil
+}
+
+// discard undoes a start: it revokes keyID, when set, and deletes the row.
+func (s *AgentSessionService) discard(ctx context.Context, row *model.LoomSession, keyID *uuid.UUID) {
+	if keyID != nil {
+		s.revoke(ctx, *keyID)
+	}
+	if err := s.sessions.Delete(ctx, row.ID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("deleting an abandoned agent session")
+	}
+}
+
+func (s *AgentSessionService) revoke(ctx context.Context, keyID uuid.UUID) {
+	if err := s.keyRevoker.DeleteByID(ctx, keyID); err != nil && !errors.Is(err, model.ErrNotFound) {
+		log.Ctx(ctx).Error().Err(err).Str("api_key_id", keyID.String()).Msg("revoking an agent key")
+	}
+}

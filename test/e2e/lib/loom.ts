@@ -1,0 +1,56 @@
+import type { APIRequestContext } from '@playwright/test';
+import * as api from './api';
+
+// The loom stub (test/e2e/stubs/loom/server.mjs) and the API's LOOM_* settings in docker-compose.e2e.yml.
+export const LOOM_AGENT_EMAIL = 'loom-agent@e2e.test';
+export const LOOM_WORKSPACE = 'weaver-e2e';
+export const LOOM_STUB_URL = process.env.LOOM_STUB_URL || 'http://localhost:7421';
+
+const PASSWORD = 'TestPass123!';
+
+/** The bot user LOOM_AGENT_USER names: created once, shared by every spec (never deactivated). */
+export async function ensureLoomAgent(request: APIRequestContext, adminToken: string): Promise<string> {
+  const find = async () => (await api.listUsers(request, adminToken)).find((u) => u.email === LOOM_AGENT_EMAIL);
+  const existing = await find();
+  if (existing) return existing.id;
+  try {
+    return (await api.createUser(request, adminToken, LOOM_AGENT_EMAIL, 'Loom Agent')).user.id;
+  } catch (err) {
+    // Another spec created it first.
+    const raced = await find();
+    if (raced) return raced.id;
+    throw err;
+  }
+}
+
+/** A fresh user with a known password and a token, as the testUser fixture makes one. */
+export async function createLoggedInUser(request: APIRequestContext, adminToken: string, email: string, displayName: string) {
+  const created = await api.createUser(request, adminToken, email, displayName);
+  const temp = await api.login(request, email, created.temporary_password);
+  await api.changePassword(request, temp.token, created.temporary_password, PASSWORD);
+  const final = await api.login(request, email, PASSWORD);
+  await api.setPreference(request, final.token, 'welcome_dismissed', true);
+  return { id: final.user.id, token: final.token };
+}
+
+export interface StubSession {
+  id: number;
+  title: string;
+  status: string;
+  group: string;
+  created: {
+    workspace: string;
+    title: string;
+    prompt: string;
+    mcp_servers?: Record<string, { command: string; env?: Record<string, string> }>;
+  };
+  answers: { ask: string; body: Record<string, unknown> }[];
+  replies: string[];
+}
+
+/** What Weaver sent the stub, session by session. */
+export async function stubSessions(request: APIRequestContext): Promise<StubSession[]> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions`);
+  if (!res.ok()) throw new Error(`Loom stub sessions failed (${res.status()})`);
+  return res.json();
+}

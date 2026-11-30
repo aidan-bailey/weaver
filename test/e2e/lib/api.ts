@@ -1932,6 +1932,7 @@ export interface SourceRepoResponse {
   url: string;
   provider: string;
   sync_status: string;
+  loom_workspace?: string | null;
 }
 
 export async function createNamespaceRepository(
@@ -1959,6 +1960,22 @@ export async function deleteNamespaceRepository(
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete repository failed (${res.status()}): ${await res.text()}`);
+}
+
+export async function updateNamespaceRepository(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  repoId: string,
+  data: { name?: string; token?: string; loom_workspace?: string | null },
+): Promise<SourceRepoResponse> {
+  const res = await request.patch(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  if (!res.ok()) throw new Error(`Update repository failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
 }
 
 export async function assignProjectRepository(

@@ -242,3 +242,20 @@ func (r *SourceRepoRepository) ListStale(ctx context.Context, staleBefore, pendi
 	}
 	return scanSourceRepoRows(rows)
 }
+
+// ListGitHubWithoutTokenByOwner returns a namespace's non-deleted GitHub
+// repositories with no token whose URL owner is owner (case-insensitive).
+// Normalized GitHub URLs are "https://github.com/owner/repo", so the owner
+// is the fourth "/"-separated part.
+func (r *SourceRepoRepository) ListGitHubWithoutTokenByOwner(ctx context.Context, namespaceID uuid.UUID, owner string) ([]model.SourceRepo, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+sourceRepoColumns+` FROM source_repositories sr
+		 WHERE sr.namespace_id = $1 AND sr.provider = $2 AND sr.token_enc IS NULL AND sr.deleted_at IS NULL
+		   AND lower(split_part(sr.url, '/', 4)) = lower($3)
+		 ORDER BY lower(sr.name)`,
+		namespaceID, model.SourceRepoProviderGitHub, owner)
+	if err != nil {
+		return nil, fmt.Errorf("listing source repositories by owner: %w", err)
+	}
+	return scanSourceRepoRows(rows)
+}

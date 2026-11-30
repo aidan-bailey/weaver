@@ -59,9 +59,12 @@ type SourceRepo struct {
 	SyncStatus    string
 	SyncError     *string
 	LastSyncedAt  *time.Time // time of the last sync attempt, successful or not
-	CreatedBy     uuid.UUID
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// AuthSource is one of SourceRepoAuth*, set by SourceRepoService on the
+	// repositories it returns; empty where it was not computed.
+	AuthSource string
+	CreatedBy  uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // HasToken reports whether an access token is stored for the repository.

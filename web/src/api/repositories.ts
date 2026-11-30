@@ -8,6 +8,9 @@ export type RepoProvider = 'github' | 'generic'
 export type RepoSyncStatus = 'pending' | 'ok' | 'error' | 'unsupported'
 export type RepoVisibility = 'public' | 'private' | 'internal'
 
+/** Where a repository's GitHub credentials come from. */
+export type RepoAuth = 'token' | 'app' | 'none'
+
 /** A repository in a namespace's catalog. The token itself is never sent. */
 export interface SourceRepo {
   id: string
@@ -16,6 +19,8 @@ export interface SourceRepo {
   url: string
   provider: RepoProvider
   has_token: boolean
+  /** Set on catalog and project responses; absent on work item responses. */
+  auth?: RepoAuth
   full_name: string | null
   description: string | null
   default_branch: string | null

@@ -232,3 +232,174 @@ func TestRepoRefreshTask_ContinuesPastPermanentAndJoinsTransient(t *testing.T) {
 		t.Fatalf("calls = %v", p.calls)
 	}
 }
+
+type srFakeInstallations struct {
+	inst     *model.GitHubInstallation // returned for any owner when set
+	err      error
+	gotOwner string
+	statuses map[uuid.UUID]string
+}
+
+func (f *srFakeInstallations) FindActiveGrantedInstallation(_ context.Context, _ uuid.UUID, owner string) (*model.GitHubInstallation, error) {
+	f.gotOwner = owner
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.inst == nil {
+		return nil, model.ErrNotFound
+	}
+	return f.inst, nil
+}
+
+func (f *srFakeInstallations) SetStatus(_ context.Context, id uuid.UUID, status string) error {
+	if f.statuses == nil {
+		f.statuses = map[uuid.UUID]string{}
+	}
+	f.statuses[id] = status
+	return nil
+}
+
+type srFakeTokens struct {
+	token string
+	err   error
+	calls []int64
+}
+
+func (f *srFakeTokens) Token(_ context.Context, id int64) (string, error) {
+	f.calls = append(f.calls, id)
+	return f.token, f.err
+}
+
+func appInstallation() *model.GitHubInstallation {
+	return &model.GitHubInstallation{ID: uuid.New(), InstallationID: 77, AccountLogin: "acme", Status: model.GitHubInstallationActive}
+}
+
+func TestRepoSync_AppTokenUsedWhenNoPAT(t *testing.T) {
+	repo := ghRepo("https://github.com/acme/api")
+	store := newSRFakeStore(repo)
+	p := &srFakeProvider{}
+	installs := &srFakeInstallations{inst: appInstallation()}
+	tokens := &srFakeTokens{token: "ghs_app"}
+	s := newTestSyncer(store, p, srFakeDecryptor{})
+	s.SetGitHubApp(installs, tokens)
+
+	if err := s.Sync(context.Background(), repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if installs.gotOwner != "acme" || len(tokens.calls) != 1 || tokens.calls[0] != 77 || p.gotTokens[0] != "ghs_app" {
+		t.Fatalf("owner %q, token calls %v, provider tokens %v", installs.gotOwner, tokens.calls, p.gotTokens)
+	}
+	if res := store.results[repo.ID]; len(res) != 1 || res[0].Status != model.SourceRepoSyncOK {
+		t.Fatalf("results = %+v", res)
+	}
+}
+
+func TestRepoSync_PATWinsOverApp(t *testing.T) {
+	repo := ghRepo("https://github.com/acme/api")
+	tok := "enc:pat"
+	repo.TokenEnc = &tok
+	p := &srFakeProvider{}
+	tokens := &srFakeTokens{token: "ghs_app"}
+	s := newTestSyncer(newSRFakeStore(repo), p, srFakeDecryptor{})
+	s.SetGitHubApp(&srFakeInstallations{inst: appInstallation()}, tokens)
+
+	if err := s.Sync(context.Background(), repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(tokens.calls) != 0 || p.gotTokens[0] != "pat" {
+		t.Fatalf("token calls %v, provider tokens %v", tokens.calls, p.gotTokens)
+	}
+}
+
+func TestRepoSync_NoInstallationOrNoAppIsAnonymous(t *testing.T) {
+	repo := ghRepo("https://github.com/acme/api")
+	p := &srFakeProvider{}
+	s := newTestSyncer(newSRFakeStore(repo), p, srFakeDecryptor{})
+	s.SetGitHubApp(&srFakeInstallations{}, &srFakeTokens{token: "x"})
+	if err := s.Sync(context.Background(), repo.ID); err != nil || p.gotTokens[0] != "" {
+		t.Fatalf("err %v, tokens %v", err, p.gotTokens)
+	}
+
+	p2 := &srFakeProvider{}
+	if err := newTestSyncer(newSRFakeStore(repo), p2, srFakeDecryptor{}).Sync(context.Background(), repo.ID); err != nil || p2.gotTokens[0] != "" {
+		t.Fatalf("unconfigured: err %v, tokens %v", err, p2.gotTokens)
+	}
+}
+
+func TestRepoSyncTask_AppTokenFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantKey    string
+		wantStatus string // installation status set, "" = unchanged
+		wantRetry  bool
+	}{
+		{"gone", vcs.ErrInstallationGone, model.SourceRepoErrAppUnavailable, model.GitHubInstallationRemoved, false},
+		{"suspended", vcs.ErrInstallationSuspended, model.SourceRepoErrAppUnavailable, model.GitHubInstallationSuspended, false},
+		{"app auth", vcs.ErrAppAuth, model.SourceRepoErrAppUnavailable, "", false},
+		{"rate limited", vcs.ErrRateLimited, model.SourceRepoErrRateLimited, "", false},
+		{"transient", errors.New("timeout"), model.SourceRepoErrFetchFailed, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := ghRepo("https://github.com/acme/api")
+			store := newSRFakeStore(repo)
+			p := &srFakeProvider{}
+			inst := appInstallation()
+			installs := &srFakeInstallations{inst: inst}
+			s := newTestSyncer(store, p, srFakeDecryptor{})
+			s.SetGitHubApp(installs, &srFakeTokens{err: tt.err})
+
+			err := NewRepoSyncTask(s, zerolog.Nop()).Execute(context.Background(), syncPayload(t, repo.ID))
+			if (err != nil) != tt.wantRetry {
+				t.Fatalf("Execute err = %v, want retry %v", err, tt.wantRetry)
+			}
+			res := store.results[repo.ID]
+			if len(res) != 1 || res[0].Status != model.SourceRepoSyncError || *res[0].ErrorKey != tt.wantKey ||
+				!res[0].SyncedAt.Equal(srFixedNow) {
+				t.Fatalf("results = %+v", res)
+			}
+			if installs.statuses[inst.ID] != tt.wantStatus {
+				t.Fatalf("installation status = %q, want %q", installs.statuses[inst.ID], tt.wantStatus)
+			}
+			if len(p.calls) != 0 {
+				t.Fatal("provider called without a token")
+			}
+		})
+	}
+}
+
+func TestRepoSync_InstallationLookupErrorIsRetried(t *testing.T) {
+	repo := ghRepo("https://github.com/acme/api")
+	store := newSRFakeStore(repo)
+	s := newTestSyncer(store, &srFakeProvider{}, srFakeDecryptor{})
+	s.SetGitHubApp(&srFakeInstallations{err: errors.New("db down")}, &srFakeTokens{})
+	if err := NewRepoSyncTask(s, zerolog.Nop()).Execute(context.Background(), syncPayload(t, repo.ID)); err == nil {
+		t.Fatal("want a retryable error")
+	}
+}
+
+type srFakeReconciler struct {
+	calls int
+	err   error
+}
+
+func (f *srFakeReconciler) Reconcile(context.Context) error {
+	f.calls++
+	return f.err
+}
+
+func TestRepoRefreshTask_ReconcilesFirstAndContinuesOnFailure(t *testing.T) {
+	a := ghRepo("https://github.com/a/a")
+	p := &srFakeProvider{}
+	task := NewRepoRefreshTask(newTestSyncer(newSRFakeStore(a), p, srFakeDecryptor{}), zerolog.Nop())
+	r := &srFakeReconciler{err: errors.New("github down")}
+	task.SetReconciler(r)
+
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if r.calls != 1 || len(p.calls) != 1 {
+		t.Fatalf("reconcile calls %d, provider calls %v", r.calls, p.calls)
+	}
+}

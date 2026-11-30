@@ -36,13 +36,16 @@ import { Settings2, User, Calendar, CalendarPlus, History, Lock, Unlock, Globe, 
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
 import { WatcherList } from '@/components/workitems/WatcherList'
+import { AgentButton } from '@/components/agent/AgentButton'
+import { AgentTab } from '@/components/agent/AgentTab'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useInboxItems } from '@/hooks/useInbox'
 import { useWatchers } from '@/hooks/useWorkItems'
 import { formatRelativeTime } from '@/utils/duration'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 
-type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers'
+type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers' | 'agent'
 
 export function WorkItemDetailPage() {
   const { t } = useTranslation()
@@ -86,6 +89,7 @@ export function WorkItemDetailPage() {
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
   const readOnly = !canEdit
+  const { enabled: loomEnabled } = useLoomSettings()
 
   const currentDisplayId = projectKey && itemNumber ? `${projectKey}-${itemNumber}` : ''
   // Prefer the API-provided absolute URL (built from the instance's configured
@@ -111,7 +115,7 @@ export function WorkItemDetailPage() {
   const initialTab = searchParams.get('tab') as Tab | null
   const initialHighlight = searchParams.get('highlight')
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers'].includes(initialTab)
+    initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers', 'agent'].includes(initialTab)
       ? initialTab
       : 'comments'
   )
@@ -292,6 +296,7 @@ export function WorkItemDetailPage() {
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
     { key: 'repositories', label: t('tabs.repositories') },
+    ...(loomEnabled ? [{ key: 'agent' as Tab, label: t('tabs.agent') }] : []),
     { key: 'attachments', label: t('tabs.attachments') },
     { key: 'watchers', label: t('watchers.watchersTab') },
   ]
@@ -321,6 +326,7 @@ export function WorkItemDetailPage() {
           &larr; {t(backLabelKey)}
         </button>
         <span className="lg:hidden ml-auto flex items-center gap-1">
+          {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} onOpen={() => setActiveTab('agent')} />}
           {item && <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1.5" />}
           {item && <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1.5" />}
           <button
@@ -417,6 +423,7 @@ export function WorkItemDetailPage() {
                 className=""
               />
               <span className="hidden lg:inline-flex items-center gap-1">
+                <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} onOpen={() => setActiveTab('agent')} />
                 <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1" />
                 <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1" />
               </span>
@@ -624,6 +631,7 @@ export function WorkItemDetailPage() {
             {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
             {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
             {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+            {activeTab === 'agent' && loomEnabled && <AgentTab projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} />}
             {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
             {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
             {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}

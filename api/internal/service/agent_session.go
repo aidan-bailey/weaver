@@ -732,3 +732,53 @@ func (s *AgentSessionService) AdminStatus(ctx context.Context, info *model.AuthI
 	}
 	return st, nil
 }
+
+// --- sync ---
+
+// Sync refreshes every active session from loom (the worker's loom.sync
+// task). A session loom no longer has is ended; a row still waiting for
+// loom's ID after agentStaleStart is given up. When loom is unreachable or
+// refuses the token, every remaining row records the error and the run stops.
+func (s *AgentSessionService) Sync(ctx context.Context) error {
+	if !s.Enabled() {
+		return nil
+	}
+	rows, err := s.sessions.ListActive(ctx)
+	if err != nil {
+		return fmt.Errorf("listing active agent sessions: %w", err)
+	}
+	now := s.now().UTC()
+	for i := range rows {
+		row := &rows[i]
+		if row.LoomSessionID == nil {
+			if now.Sub(row.CreatedAt) > agentStaleStart {
+				if err := s.end(ctx, row); err != nil {
+					log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("giving up a stale agent session start")
+				}
+			}
+			continue
+		}
+		_, st, err := s.loom.Session(ctx, *row.LoomSessionID)
+		switch {
+		case err == nil:
+			s.applyState(ctx, row, st)
+		case errors.Is(err, loom.ErrNotFound):
+			if err := s.end(ctx, row); err != nil {
+				log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("ending a gone agent session")
+			}
+		default:
+			key := syncErrorKey(err)
+			log.Ctx(ctx).Warn().Err(err).Msg("loom sync stopped: loom could not be read")
+			for j := i; j < len(rows); j++ {
+				if rows[j].LoomSessionID == nil {
+					continue
+				}
+				if err := s.sessions.SetSyncError(ctx, rows[j].ID, key, now); err != nil {
+					log.Ctx(ctx).Error().Err(err).Str("loom_session_row", rows[j].ID.String()).Msg("recording a sync error")
+				}
+			}
+			return nil
+		}
+	}
+	return nil
+}

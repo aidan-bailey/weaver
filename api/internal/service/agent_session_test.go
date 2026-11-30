@@ -755,3 +755,72 @@ func TestAgentAdminStatus(t *testing.T) {
 		t.Fatalf("not configured: %+v, %v", st, err)
 	}
 }
+
+// --- sync ---
+
+func (e *asEnv) seedRow(loomID *int64, created time.Time) *model.LoomSession {
+	keyID := uuid.New()
+	itemID := uuid.New()
+	r := &model.LoomSession{ID: uuid.New(), WorkItemID: itemID, LoomWorkspace: "weaver", LoomSessionID: loomID,
+		APIKeyID: &keyID, Status: model.LoomSessionStarting, CreatedAt: created}
+	e.sessions.rows[r.ID] = r
+	return r
+}
+
+func i64(v int64) *int64 { return &v }
+
+func TestAgentSync(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	live := e.seedRow(i64(1), e.now.Add(-time.Hour))
+	gone := e.seedRow(i64(2), e.now.Add(-time.Hour))
+	stale := e.seedRow(nil, e.now.Add(-6*time.Minute))
+	fresh := e.seedRow(nil, e.now.Add(-time.Minute))
+	e.loom.states[1] = loom.SessionState{Status: "Running", Group: "working"}
+	e.loom.sessionErr[2] = loom.ErrNotFound
+
+	if err := e.svc.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if live.Status != "Running" || *live.SessionGroup != "working" || live.EndedAt != nil {
+		t.Errorf("live: %+v", live)
+	}
+	if gone.EndedAt == nil || stale.EndedAt == nil || fresh.EndedAt != nil {
+		t.Errorf("ended: gone %v stale %v fresh %v", gone.EndedAt, stale.EndedAt, fresh.EndedAt)
+	}
+	if len(e.keys.revoked) != 2 {
+		t.Errorf("revoked %d keys, want 2 (gone and stale)", len(e.keys.revoked))
+	}
+}
+
+func TestAgentSync_Unreachable(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	a := e.seedRow(i64(1), e.now.Add(-2*time.Hour))
+	b := e.seedRow(i64(2), e.now.Add(-time.Hour))
+	e.loom.sessionErr[1] = loom.ErrUnreachable
+	e.loom.sessionErr[2] = loom.ErrUnreachable
+
+	if err := e.svc.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if e.loom.sessionCalls != 1 {
+		t.Errorf("an unreachable loom must stop the run after one call, made %d", e.loom.sessionCalls)
+	}
+	for _, r := range []*model.LoomSession{a, b} {
+		if r.SyncError == nil || *r.SyncError != "loom_unreachable" || r.EndedAt != nil {
+			t.Errorf("row %+v", r)
+		}
+	}
+}
+
+func TestAgentSync_Disabled(t *testing.T) {
+	e := newASEnv(t)
+	e.seedRow(i64(1), e.now.Add(-time.Hour))
+	if err := NewAgentSessionService(e.deps(nil)).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.loom.sessionCalls != 0 {
+		t.Fatal("a disabled integration must not call loom")
+	}
+}

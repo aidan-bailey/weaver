@@ -16,6 +16,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/email"
 	applog "github.com/aidan-bailey/weaver/internal/log"
+	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/service"
@@ -318,6 +319,26 @@ func main() {
 		Interval: cfg.RepoSyncInterval,
 		Fn:       repoRefresh.Run,
 	})
+
+	// Loom agent sessions (optional): refresh their state, end gone ones and
+	// revoke their keys.
+	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid loom configuration")
+	}
+	if loomCfg != nil {
+		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
+			Sessions:   repository.NewLoomSessionRepository(db),
+			Loom:       loom.New(loomCfg.URL, loomCfg.Token),
+			KeyRevoker: repository.NewAPIKeyRepository(db),
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.sync",
+			Interval: 30 * time.Second,
+			Fn:       agentSessions.Sync,
+		})
+		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+	}
 
 	// Run backfill if requested (before starting periodic tasks)
 	if cfg.BackfillStats {

@@ -1,0 +1,31 @@
+// Ported from loom internal/web/ui/src/conversation/NeedsYou.tsx @ e68262ec.
+import type { ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { Session } from '@/api/loomTypes'
+import { Asks } from './Asks'
+import { ATTENTION, MONO_BLOCK } from './styles'
+
+/** NeedsYou is the box over a waiting session's conversation: why it waits and its asks. */
+export function NeedsYou({ projectKey, itemNumber, session }: { projectKey: string; itemNumber: number; session: Session }): ReactElement {
+  const { t } = useTranslation()
+  const asks = session.asks ?? []
+  const reason =
+    session.wait.reason !== ''
+      ? session.wait.reason
+      : session.gist
+        ? t('agent.needsYou.asks', { gist: session.gist })
+        : t('agent.needsYou.title')
+  return (
+    <section aria-label={t('agent.needsYou.title')} className={`flex flex-col gap-3 rounded-xl border p-3 ${ATTENTION}`}>
+      <div className="text-xs font-semibold">{t('agent.needsYou.title')}</div>
+      <div className="text-sm">{reason}</div>
+      {session.wait.detail !== '' && asks.length === 0 && <pre className={MONO_BLOCK}>{session.wait.detail}</pre>}
+      <Asks projectKey={projectKey} itemNumber={itemNumber} asks={asks} />
+      {session.remote_url !== '' && (
+        <a href={session.remote_url} target="_blank" rel="noopener noreferrer" className="text-sm underline">
+          {t('agent.needsYou.openInClaude')}
+        </a>
+      )}
+    </section>
+  )
+}

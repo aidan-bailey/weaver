@@ -1,0 +1,99 @@
+import { isAxiosError } from 'axios'
+import { api, nsPrefix } from './client'
+import type { AnswerBody, Session, Turns, TurnsParams } from './loomTypes'
+
+interface DataResponse<T> {
+  data: T
+}
+
+/** A work item's loom agent session, as Weaver stores it. */
+export interface AgentSession {
+  id: string
+  work_item_id: string
+  source_repository_id: string | null
+  loom_workspace: string
+  loom_session_id: number | null
+  title: string
+  started_by: string | null
+  /** 'starting', else loom's SessionStatus as last seen. */
+  status: string
+  session_group: 'needs_you' | 'your_turn' | 'working' | 'paused' | null
+  verdict: 'needs_you' | 'done' | 'waiting' | 'stopped' | null
+  wait_reason: string | null
+  synced_at: string | null
+  /** An error key (translate as `errors.<key>`) when loom could not be read. */
+  sync_error: string | null
+  ended_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
+export interface AgentSessionView {
+  session: AgentSession
+  loom: Session | null
+  /** An error key when loom could not be read; the row then holds the last known state. */
+  loom_error?: string
+}
+
+export interface LoomWorkspace {
+  name: string
+  label: string
+}
+
+export interface LoomStatus {
+  configured: boolean
+  reachable: boolean
+  agent_user: { email: string; found: boolean; active: boolean }
+  /** An error key when loom could not be reached. */
+  error?: string
+}
+
+export interface StartAgentInput {
+  source_repository_id?: string
+  instructions?: string
+}
+
+const sessionPath = (projectKey: string, itemNumber: number) =>
+  `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/agent-session`
+
+/** The item's agent session, or null when it never had one. */
+export async function getAgentSession(projectKey: string, itemNumber: number): Promise<AgentSessionView | null> {
+  try {
+    const res = await api.get<DataResponse<AgentSessionView>>(sessionPath(projectKey, itemNumber))
+    return res.data.data
+  } catch (err) {
+    if (isAxiosError(err) && err.response?.status === 404 && err.response.data?.error?.error_key === 'agent_session_not_found') {
+      return null
+    }
+    throw err
+  }
+}
+
+export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput) {
+  const res = await api.post<DataResponse<{ session: AgentSession }>>(sessionPath(projectKey, itemNumber), input)
+  return res.data.data.session
+}
+
+export async function getAgentTurns(projectKey: string, itemNumber: number, params: TurnsParams) {
+  const res = await api.get<DataResponse<Turns>>(`${sessionPath(projectKey, itemNumber)}/turns`, { params })
+  return res.data.data
+}
+
+export async function sendAgentReply(projectKey: string, itemNumber: number, text: string) {
+  await api.post(`${sessionPath(projectKey, itemNumber)}/send`, { text })
+}
+
+export async function answerAgentAsk(projectKey: string, itemNumber: number, ask: string, body: AnswerBody) {
+  await api.post(`${sessionPath(projectKey, itemNumber)}/asks/${encodeURIComponent(ask)}/answer`, body)
+}
+
+export async function listLoomWorkspaces(slug: string) {
+  const res = await api.get<DataResponse<LoomWorkspace[]>>(`/namespaces/${slug}/loom/workspaces`)
+  return res.data.data ?? []
+}
+
+export async function getLoomStatus() {
+  const res = await api.get<DataResponse<LoomStatus>>('/admin/loom')
+  return res.data.data
+}

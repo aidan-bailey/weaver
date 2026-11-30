@@ -1,0 +1,145 @@
+// Ported from loom internal/web/ui/src/api/gen.ts @ e68262ec: the subset the agent
+// session components read. Loom's /api/v1 only ever gains fields (internal/web/api.fields),
+// so these stay valid against a newer loom.
+
+export type AskKind = 'question' | 'permission'
+export type ItemKind = 'text' | 'thinking' | 'steps' | 'compacted' | 'note'
+export type SessionGroup = 'needs_you' | 'your_turn' | 'working' | 'paused'
+export type SessionStatus = 'Running' | 'Ready' | 'Loading' | 'Paused' | 'Prompting' | 'Deleting' | 'Recoverable'
+export type StepState = 'pending' | 'done' | 'failed' | 'interrupted'
+export type StopVerdict = 'needs_you' | 'done' | 'waiting' | 'stopped'
+export type TurnFrom = 'you' | 'plugin' | 'peer' | 'task' | 'brief'
+
+export interface AskOption {
+  label: string
+  description: string
+  preview?: string
+}
+
+export interface AskQuestion {
+  question: string
+  header: string
+  multi: boolean
+  options: AskOption[] | null
+}
+
+export interface Block {
+  label: string
+  text: string
+  mono?: boolean
+  cut?: boolean
+}
+
+export interface Suggestion {
+  label: string
+  persists?: boolean
+}
+
+export interface Ask {
+  id: string
+  kind: AskKind
+  agent: string
+  opened: string
+  answering: boolean
+  questions?: AskQuestion[]
+  tool?: string
+  summary?: string
+  input?: Block[]
+  suggestions?: Suggestion[]
+}
+
+export interface Wait {
+  reason: string
+  detail: string
+}
+
+/** Loom's Session object, as GET /sessions/{id} sends it (the fields Weaver reads). */
+export interface Session {
+  id: number
+  title: string
+  branch: string
+  group: SessionGroup
+  status: SessionStatus
+  since: string
+  wait: Wait
+  last_message: string
+  remote_url: string
+  asks: Ask[] | null
+  verdict?: StopVerdict
+  gist?: string
+}
+
+export interface MdNode {
+  t: string
+  v?: string
+  level?: number
+  start?: number
+  lang?: string
+  href?: string
+  align?: string[]
+  line?: number
+  c?: (MdNode | null)[]
+}
+
+export interface Step {
+  tool: string
+  summary: string
+  at: string
+  state: StepState
+  agent?: string
+  finished: boolean
+}
+
+export interface Item {
+  kind: ItemKind
+  at: string
+  blocks?: (MdNode | null)[]
+  truncated?: boolean
+  text?: string
+  error?: boolean
+  total?: number
+  failed?: number
+  steps?: Step[]
+}
+
+export interface Turn {
+  id: number
+  at: string
+  from: TurnFrom
+  name: string
+  text: string
+  cut: boolean
+  command: boolean
+  partial: boolean
+  items: Item[] | null
+}
+
+export interface Turns {
+  conversation: string
+  turns: Turn[] | null
+  earlier: number | null
+  reset: boolean
+  skipped: number
+}
+
+/** GET /sessions/{id}/turns query: `before` or `after` (byte offsets), at most one. */
+export interface TurnsParams {
+  before?: string
+  after?: string
+  conversation?: string
+}
+
+export interface QuestionAnswerBody {
+  labels?: string[]
+  other?: string
+  note?: string
+}
+
+export interface AnswerBody {
+  answers?: Record<string, QuestionAnswerBody>
+  chat?: boolean
+  chat_text?: string
+  allow?: boolean
+  suggestion?: number
+  message?: string
+}

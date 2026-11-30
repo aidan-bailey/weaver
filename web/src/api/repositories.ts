@@ -31,6 +31,8 @@ export interface SourceRepo {
   /** An error key (translate as `errors.<key>`), set when sync_status is 'error'. */
   sync_error: string | null
   last_synced_at: string | null
+  /** The loom workspace agent sessions for this repository run in; null when unmapped. */
+  loom_workspace: string | null
   created_at: string
   updated_at: string
 }
@@ -49,10 +51,11 @@ export interface CreateRepoInput {
   token?: string
 }
 
-/** Omitted fields are unchanged; `token: ''` removes the stored token. */
+/** Omitted fields are unchanged; `token: ''` removes the stored token; `loom_workspace: null` unmaps it. */
 export interface UpdateRepoInput {
   name?: string
   token?: string
+  loom_workspace?: string | null
 }
 
 // --- Namespace catalog ---

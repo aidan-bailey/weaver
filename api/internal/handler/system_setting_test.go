@@ -561,3 +561,24 @@ func TestTestSMTP_Forbidden(t *testing.T) {
 		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestSystemSettingGetPublicHandler_LoomEnabled(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		h, _ := systemSettingTestSetup(t)
+		h.SetLoomEnabled(on)
+
+		w := httptest.NewRecorder()
+		h.GetPublic(w, httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+		}
+		var resp map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		data := resp["data"].(map[string]interface{})
+		if data["loom_enabled"] != on {
+			t.Fatalf("SetLoomEnabled(%v): loom_enabled = %v", on, data["loom_enabled"])
+		}
+	}
+}

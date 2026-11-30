@@ -28,6 +28,7 @@ const (
 	CodeStatusIncompatible = "STATUS_INCOMPATIBLE"
 	CodeNamespaceNotEmpty  = "NAMESPACE_NOT_EMPTY"
 	CodeInvalidTransition  = "INVALID_TRANSITION"
+	CodeUnavailable        = "UNAVAILABLE"
 )
 
 // writeJSON writes a raw JSON response with the given status code.

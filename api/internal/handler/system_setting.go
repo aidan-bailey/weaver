@@ -21,6 +21,7 @@ type SystemSettingHandler struct {
 	encryptor     *crypto.Encryptor
 	email         *email.Sender
 	maxUploadSize int64
+	loomEnabled   bool
 }
 
 // NewSystemSettingHandler creates a new SystemSettingHandler. maxUploadSize is
@@ -29,6 +30,9 @@ type SystemSettingHandler struct {
 func NewSystemSettingHandler(settings *service.SystemSettingService, encryptor *crypto.Encryptor, emailSender *email.Sender, maxUploadSize int64) *SystemSettingHandler {
 	return &SystemSettingHandler{settings: settings, encryptor: encryptor, email: emailSender, maxUploadSize: maxUploadSize}
 }
+
+// SetLoomEnabled makes GetPublic report whether the loom integration is configured.
+func (h *SystemSettingHandler) SetLoomEnabled(on bool) { h.loomEnabled = on }
 
 type systemSettingResponse struct {
 	Key   string          `json:"key"`
@@ -143,6 +147,8 @@ func (h *SystemSettingHandler) GetPublic(w http.ResponseWriter, r *http.Request)
 	// max_upload_size comes from env config rather than the settings table, so
 	// it is merged in here instead of being listed as a public setting key.
 	settings[model.SettingMaxUploadSize] = json.RawMessage(strconv.FormatInt(h.maxUploadSize, 10))
+	// loom_enabled comes from env config (LOOM_URL) rather than the settings table.
+	settings["loom_enabled"] = json.RawMessage(strconv.FormatBool(h.loomEnabled))
 
 	writeData(w, http.StatusOK, settings)
 }

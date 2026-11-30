@@ -21,6 +21,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/email"
 	"github.com/aidan-bailey/weaver/internal/handler"
 	applog "github.com/aidan-bailey/weaver/internal/log"
+	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/metrics"
 	"github.com/aidan-bailey/weaver/internal/middleware"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -279,6 +280,37 @@ func main() {
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
 	sourceRepoService.SetAuthSources(githubAppService)
 
+	// Loom agent sessions (optional): start loom sessions from work items.
+	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid loom configuration")
+	}
+	agentDeps := service.AgentSessionDeps{
+		Sessions:          repository.NewLoomSessionRepository(db),
+		Projects:          projectRepo,
+		Members:           projectMemberRepo,
+		Items:             workItemRepo,
+		RepoLinks:         workItemSourceRepoRepo,
+		ProjectNamespaces: projectRepo,
+		Namespaces:        namespaceRepo,
+		NSMembers:         namespaceMemberRepo,
+		Users:             userRepo,
+		KeyMinter:         authService,
+		KeyRevoker:        apiKeyRepo,
+		BaseURL:           cfg.BaseURL,
+	}
+	if loomCfg != nil {
+		// Set Loom only when configured: a nil *loom.Client in the interface
+		// would not be nil.
+		agentDeps.Loom = loom.New(loomCfg.URL, loomCfg.Token)
+		agentDeps.AgentUserEmail = loomCfg.AgentUser
+		agentDeps.AgentWeaverURL = loomCfg.AgentWeaverURL
+		agentDeps.AgentMCPCommand = loomCfg.AgentMCPCommand
+		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+	}
+	agentSessionService := service.NewAgentSessionService(agentDeps)
+	workItemService.SetAgentSessions(agentSessionService)
+
 	// Initialize email sender
 	emailSender := email.NewSender(encryptor, systemSettingRepo)
 
@@ -357,6 +389,8 @@ func main() {
 	items := handler.NewWorkItemHandler(workItemService, slaService, cfg.MaxUploadSize, cfg.BaseURL)
 	userSettings := handler.NewUserSettingHandler(userSettingService)
 	systemSettings := handler.NewSystemSettingHandler(systemSettingService, encryptor, emailSender, cfg.MaxUploadSize)
+	systemSettings.SetLoomEnabled(agentSessionService.Enabled())
+	agentSessions := handler.NewAgentSessionHandler(agentSessionService)
 	admin := handler.NewAdminHandler(adminService)
 	sla := handler.NewSLAHandler(slaService)
 	escalations := handler.NewEscalationHandler(escalationService)
@@ -504,6 +538,7 @@ func main() {
 							r.Post("/sync", sourceRepos.SyncNamespace)
 						})
 					})
+					r.Get("/loom/workspaces", agentSessions.LoomWorkspaces)
 					r.Route("/github-installations", func(r chi.Router) {
 						r.Get("/", githubApp.ListNamespaceInstallations)
 						r.Get("/{installationId}/repositories", githubApp.ListInstallationRepos)
@@ -704,6 +739,13 @@ func main() {
 									r.Post("/", items.AddWatcher)
 									r.Delete("/{userId}", items.RemoveWatcher)
 								})
+								r.Route("/"+handler.PathAgentSession, func(r chi.Router) {
+									r.Get("/", agentSessions.Get)
+									r.Post("/", agentSessions.Start)
+									r.Get("/turns", agentSessions.Turns)
+									r.Post("/send", agentSessions.Send)
+									r.Post("/asks/{ask}/answer", agentSessions.Answer)
+								})
 								r.Post("/watch", items.ToggleWatch)
 								r.Get("/"+handler.PathEvents, items.ListEvents)
 							})
@@ -738,6 +780,7 @@ func main() {
 			// Admin routes (requires admin role)
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
+				r.Get("/loom", agentSessions.AdminStatus)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)
 					r.Post("/", auth.CreateSystemAPIKey)

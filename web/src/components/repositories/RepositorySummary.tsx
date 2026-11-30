@@ -33,6 +33,7 @@ export function RepositorySummary({ repo, showSync = false, extra }: RepositoryS
         )}
         {repo.archived && <Badge color="gray">{t('repositories.archived')}</Badge>}
         {repo.has_token && <Lock className="w-3.5 h-3.5 shrink-0 text-gray-400" aria-label={t('repositories.hasToken')} />}
+        {repo.auth === 'app' && <Badge color="indigo">{t('repositories.authApp')}</Badge>}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
         <span className="truncate">{repoHost(repo.url)}</span>

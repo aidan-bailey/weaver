@@ -72,7 +72,9 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
               onChange={(e) => setToken(e.target.value)}
               placeholder={repo?.has_token ? t('repositories.tokenKeep') : ''}
             />
-            <p className="text-xs text-gray-500 dark:text-gray-400">{t('repositories.tokenHint')}</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {repo?.auth === 'app' && !repo.has_token ? t('repositories.tokenNotNeeded') : t('repositories.tokenHint')}
+            </p>
             {repo?.has_token && (
               <label className="inline-flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
                 <input type="checkbox" checked={clearToken} onChange={(e) => setClearToken(e.target.checked)} />

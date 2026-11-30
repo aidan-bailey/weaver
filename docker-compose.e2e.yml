@@ -59,6 +59,24 @@ services:
       retries: 10
     restart: "no"
 
+  github-stub:
+    # Stands in for api.github.com (test/e2e/stubs/github/server.mjs) and
+    # generates the GitHub App key the API and worker read from /keys.
+    image: node:22-alpine
+    command: ["node", "/stub/server.mjs"]
+    environment:
+      GITHUB_APP_CLIENT_ID: "Iv1.e2e"
+      KEY_FILE: "/keys/app.pem"
+    volumes:
+      - ./test/e2e/stubs/github:/stub:ro
+      - github-app-key:/keys
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8090/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: "no"
+
   api:
     build:
       context: ./api
@@ -69,6 +87,8 @@ services:
       minio-init:
         condition: service_completed_successfully
       nats:
+        condition: service_healthy
+      github-stub:
         condition: service_healthy
     environment:
       API_PORT: "8080"
@@ -87,6 +107,12 @@ services:
       NATS_URL: "nats://nats:4222"
       LOG_LEVEL: "info"
       LOG_FORMAT: "text"
+      GITHUB_API_URL: "http://github-stub:8090"
+      GITHUB_APP_CLIENT_ID: "Iv1.e2e"
+      GITHUB_APP_SLUG: "weaver-e2e"
+      GITHUB_APP_PRIVATE_KEY_FILE: "/keys/app.pem"
+    volumes:
+      - github-app-key:/keys:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
       interval: 3s
@@ -104,6 +130,8 @@ services:
         condition: service_healthy
       nats:
         condition: service_healthy
+      github-stub:
+        condition: service_healthy
     environment:
       DATABASE_URL: "postgres://e2euser:e2epass@postgres:5432/e2edb?sslmode=disable"
       JWT_SECRET: "e2e-test-jwt-secret-at-least-32-chars-long"
@@ -115,6 +143,12 @@ services:
       SLA_MONITOR_INTERVAL: "3s"
       LOG_LEVEL: "info"
       LOG_FORMAT: "text"
+      GITHUB_API_URL: "http://github-stub:8090"
+      GITHUB_APP_CLIENT_ID: "Iv1.e2e"
+      GITHUB_APP_SLUG: "weaver-e2e"
+      GITHUB_APP_PRIVATE_KEY_FILE: "/keys/app.pem"
+    volumes:
+      - github-app-key:/keys:ro
     restart: "no"
 
   web:
@@ -148,3 +182,6 @@ services:
       - ./test/e2e/test-results:/e2e/test-results
       - ./test/e2e/playwright-report:/e2e/playwright-report
     restart: "no"
+
+volumes:
+  github-app-key:

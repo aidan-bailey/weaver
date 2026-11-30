@@ -306,3 +306,6 @@ unconditionally.
 4. The worker builds a `GitHubAppService` only when the App is configured, for `RepoRefreshTask.SetReconciler`; `RepoSyncer.SetGitHubApp` is likewise called only then.
 5. `GET /namespaces/{slug}/github-installations` returns full `GitHubInstallation` objects (a superset of the fields §6 lists).
 6. The handler reuses `parseUUIDParam` for `{installationId}`; keyed errors reach clients as `error.error_key`, as for every other keyed error.
+7. Grants are edited per installation as namespace chips (✕ revokes after a confirm modal) plus a "Grant to a namespace…" select, not a multi-select.
+8. Catalog rows keep the lock icon for a stored token and add a "GitHub App" badge for `auth = "app"`; `auth = "none"` shows no badge ("Public" would mislabel a private repository without credentials).
+9. The grant select lists namespaces from `GET /admin/namespaces`, all pages loaded.

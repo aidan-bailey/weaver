@@ -59,6 +59,7 @@ type SourceRepo struct {
 	SyncStatus    string
 	SyncError     *string
 	LastSyncedAt  *time.Time // time of the last sync attempt, successful or not
+	LoomWorkspace *string    // the loom workspace name agent sessions use; nil when unmapped
 	// AuthSource is one of SourceRepoAuth*, set by SourceRepoService on the
 	// repositories it returns; empty where it was not computed.
 	AuthSource string

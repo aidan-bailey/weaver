@@ -21,6 +21,8 @@ var (
 	ErrFeatureDisabled         = errors.New("feature is disabled")
 	ErrNamespacesDisabled      = errors.New("namespaces are disabled")
 	ErrNamespaceNotEmpty       = errors.New("namespace is not empty")
+	ErrUnavailable             = errors.New("dependency unavailable")
+	ErrUnprocessable           = errors.New("unprocessable request")
 )
 
 // KeyedError wraps an error with a stable error key and interpolation params

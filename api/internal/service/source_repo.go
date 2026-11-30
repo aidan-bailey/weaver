@@ -400,24 +400,7 @@ func (s *SourceRepoService) UnassignProjectRepo(ctx context.Context, info *model
 // namespaceFor resolves slug and checks the caller is a namespace member
 // holding one of roles (any role when none are given). System admins pass.
 func (s *SourceRepoService) namespaceFor(ctx context.Context, info *model.AuthInfo, slug string, roles ...string) (*model.Namespace, error) {
-	ns, err := s.namespaces.GetBySlug(ctx, slug)
-	if err != nil {
-		return nil, fmt.Errorf("resolving namespace: %w", err)
-	}
-	if info.GlobalRole == model.RoleAdmin {
-		return ns, nil
-	}
-	member, err := s.nsMembers.GetByNamespaceAndUser(ctx, ns.ID, info.UserID)
-	if err != nil {
-		if errors.Is(err, model.ErrNotFound) {
-			return nil, model.ErrNotFound
-		}
-		return nil, fmt.Errorf("checking namespace membership: %w", err)
-	}
-	if !hasRole(member.Role, roles) {
-		return nil, model.ErrForbidden
-	}
-	return ns, nil
+	return resolveNamespace(ctx, s.namespaces, s.nsMembers, info, slug, roles...)
 }
 
 // projectFor resolves projectKey and checks the caller is a project member

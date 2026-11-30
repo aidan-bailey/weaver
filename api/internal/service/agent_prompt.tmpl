@@ -1,0 +1,28 @@
+You are working on Weaver work item {{.DisplayID}}: {{.Title}}
+
+- Type: {{.Type}}
+- In Weaver: {{.ItemURL}}
+- Repository: {{.RepoName}}{{if .DefaultBranch}} (default branch: {{.DefaultBranch}}){{end}}
+
+## Description
+
+{{if .Description}}{{.Description}}{{else}}(No description.){{end}}
+{{- if .DescriptionCut}}
+
+(The description was cut to fit. Read the full text with the weaver MCP tool get_work_item.)
+{{- end}}
+
+## How to work
+
+- Before you start, read {{.DisplayID}} and its latest comments with the weaver MCP tools get_work_item and list_comments.
+- When you start, comment on {{.DisplayID}} with a short plan (add_comment).
+- Ask your questions here, in this session: they appear on the item's Agent tab in Weaver.
+- When you finish, comment on {{.DisplayID}} with a summary, your branch and any pull request.
+- Prefix every commit message with [{{.DisplayID}}].
+- Never change the item's status, assignee or other fields: comment only.
+{{- if .Instructions}}
+
+## Extra instructions
+
+{{.Instructions}}
+{{- end}}

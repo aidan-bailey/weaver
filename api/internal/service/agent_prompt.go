@@ -1,0 +1,93 @@
+package service
+
+import (
+	"bytes"
+	_ "embed"
+	"fmt"
+	"strings"
+	"text/template"
+	"unicode/utf8"
+
+	"github.com/mattn/go-runewidth"
+)
+
+const (
+	// loomMaxTitleWidth is loom's core.MaxTitleWidth, in display columns.
+	loomMaxTitleWidth = 32
+	// loomMaxPromptBytes is the largest prompt loom's create accepts.
+	loomMaxPromptBytes = 64 << 10
+	// agentPromptCutSlack covers the cut note added when the description is cut.
+	agentPromptCutSlack = 256
+)
+
+//go:embed agent_prompt.tmpl
+var agentPromptSource string
+
+// agentPromptTemplate is parsed once and only read afterwards.
+var agentPromptTemplate = template.Must(template.New("agent_prompt").Parse(agentPromptSource))
+
+// agentPromptData is what agent_prompt.tmpl renders.
+type agentPromptData struct {
+	DisplayID      string
+	Title          string
+	Type           string
+	ItemURL        string
+	RepoName       string
+	DefaultBranch  string
+	Description    string
+	DescriptionCut bool
+	Instructions   string
+}
+
+// agentSessionTitle is "[<displayID>] <title>" with whitespace collapsed, cut
+// to loom's 32 display columns with a trailing "…". The ID leads, so a cut
+// never reaches it.
+func agentSessionTitle(displayID, title string) string {
+	cond := runewidth.NewCondition()
+	cond.EastAsianWidth = false
+	full := "[" + displayID + "] " + strings.Join(strings.Fields(title), " ")
+	if cond.StringWidth(full) <= loomMaxTitleWidth {
+		return full
+	}
+	return cond.Truncate(full, loomMaxTitleWidth, "…")
+}
+
+// renderAgentPrompt renders the prompt, cutting only the description (at a
+// rune boundary, with a note) until it fits loom's limit.
+func renderAgentPrompt(d agentPromptData) (string, error) {
+	out, err := execAgentPrompt(d)
+	if err != nil {
+		return "", err
+	}
+	for len(out) > loomMaxPromptBytes {
+		if d.Description == "" {
+			return "", fmt.Errorf("agent prompt is %d bytes without a description", len(out))
+		}
+		d.DescriptionCut = true
+		keep := len(d.Description) - (len(out) - loomMaxPromptBytes) - agentPromptCutSlack
+		d.Description = cutUTF8(d.Description, max(keep, 0))
+		if out, err = execAgentPrompt(d); err != nil {
+			return "", err
+		}
+	}
+	return out, nil
+}
+
+func execAgentPrompt(d agentPromptData) (string, error) {
+	var buf bytes.Buffer
+	if err := agentPromptTemplate.Execute(&buf, d); err != nil {
+		return "", fmt.Errorf("rendering agent prompt: %w", err)
+	}
+	return buf.String(), nil
+}
+
+// cutUTF8 returns at most n bytes of s, never splitting a rune.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

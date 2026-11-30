@@ -1,0 +1,22 @@
+You are working on Weaver work item PROJ-23: Fix login redirect
+
+- Type: bug
+- In Weaver: http://weaver.test/acme/projects/PROJ/items/23
+- Repository: acme/weaver (default branch: main)
+
+## Description
+
+After login the app sends people to /home instead of where they were.
+
+## How to work
+
+- Before you start, read PROJ-23 and its latest comments with the weaver MCP tools get_work_item and list_comments.
+- When you start, comment on PROJ-23 with a short plan (add_comment).
+- Ask your questions here, in this session: they appear on the item's Agent tab in Weaver.
+- When you finish, comment on PROJ-23 with a summary, your branch and any pull request.
+- Prefix every commit message with [PROJ-23].
+- Never change the item's status, assignee or other fields: comment only.
+
+## Extra instructions
+
+Start with the API side only.

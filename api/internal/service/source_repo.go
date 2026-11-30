@@ -125,6 +125,10 @@ type CreateSourceRepoInput struct {
 type UpdateSourceRepoInput struct {
 	Name  *string
 	Token *string
+	// LoomWorkspaceSet says the request carried loom_workspace; LoomWorkspace
+	// nil or blank then clears the mapping.
+	LoomWorkspaceSet bool
+	LoomWorkspace    *string
 }
 
 func errRepoURLInvalid() error {
@@ -256,6 +260,15 @@ func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model
 		repo.Name = strings.TrimSpace(*input.Name)
 		if repo.Name == "" {
 			repo.Name = vcs.DefaultName(repo.URL)
+		}
+	}
+
+	if input.LoomWorkspaceSet {
+		repo.LoomWorkspace = nil
+		if input.LoomWorkspace != nil {
+			if ws := strings.TrimSpace(*input.LoomWorkspace); ws != "" {
+				repo.LoomWorkspace = &ws
+			}
 		}
 	}
 

@@ -17,7 +17,7 @@ import (
 // order scanSourceRepo reads them.
 const sourceRepoColumns = `sr.id, sr.namespace_id, sr.name, sr.url, sr.provider, sr.token_enc,
 	sr.full_name, sr.description, sr.default_branch, sr.visibility, sr.archived, sr.stars,
-	sr.sync_status, sr.sync_error, sr.last_synced_at, sr.created_by, sr.created_at, sr.updated_at`
+	sr.sync_status, sr.sync_error, sr.last_synced_at, sr.loom_workspace, sr.created_by, sr.created_at, sr.updated_at`
 
 // sourceRepoScanner is satisfied by *sql.Row and *sql.Rows.
 type sourceRepoScanner interface {
@@ -27,14 +27,14 @@ type sourceRepoScanner interface {
 // scanSourceRepo reads sourceRepoColumns into r, followed by any extra
 // destinations for columns selected after them.
 func scanSourceRepo(s sourceRepoScanner, r *model.SourceRepo, extra ...any) error {
-	var tokenEnc, fullName, description, defaultBranch, visibility, syncError sql.NullString
+	var tokenEnc, fullName, description, defaultBranch, visibility, syncError, loomWorkspace sql.NullString
 	var archived sql.NullBool
 	var stars sql.NullInt64
 	var lastSynced sql.NullTime
 
 	dest := []any{&r.ID, &r.NamespaceID, &r.Name, &r.URL, &r.Provider, &tokenEnc,
 		&fullName, &description, &defaultBranch, &visibility, &archived, &stars,
-		&r.SyncStatus, &syncError, &lastSynced, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt}
+		&r.SyncStatus, &syncError, &lastSynced, &loomWorkspace, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt}
 	if err := s.Scan(append(dest, extra...)...); err != nil {
 		return err
 	}
@@ -45,6 +45,7 @@ func scanSourceRepo(s sourceRepoScanner, r *model.SourceRepo, extra ...any) erro
 	r.DefaultBranch = sourceRepoNullString(defaultBranch)
 	r.Visibility = sourceRepoNullString(visibility)
 	r.SyncError = sourceRepoNullString(syncError)
+	r.LoomWorkspace = sourceRepoNullString(loomWorkspace)
 	if archived.Valid {
 		v := archived.Bool
 		r.Archived = &v
@@ -159,10 +160,10 @@ func (r *SourceRepoRepository) ListByNamespace(ctx context.Context, namespaceID 
 func (r *SourceRepoRepository) Update(ctx context.Context, repo *model.SourceRepo) error {
 	err := r.db.QueryRowContext(ctx,
 		`UPDATE source_repositories
-		 SET name = $2, token_enc = $3, sync_status = $4, sync_error = $5, updated_at = now()
+		 SET name = $2, token_enc = $3, sync_status = $4, sync_error = $5, loom_workspace = $6, updated_at = now()
 		 WHERE id = $1 AND deleted_at IS NULL
 		 RETURNING updated_at`,
-		repo.ID, repo.Name, repo.TokenEnc, repo.SyncStatus, repo.SyncError,
+		repo.ID, repo.Name, repo.TokenEnc, repo.SyncStatus, repo.SyncError, repo.LoomWorkspace,
 	).Scan(&repo.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

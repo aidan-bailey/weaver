@@ -319,3 +319,40 @@ func TestToSourceRepoResponse_OmitsEmptyAuth(t *testing.T) {
 		t.Fatalf("auth present without an AuthSource: %s", b)
 	}
 }
+
+func TestSourceRepoHandler_UpdateLoomWorkspace(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	info := e.nsUser(model.NamespaceRoleAdmin)
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+
+	w := httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"loom_workspace":"weaver"}`, info, params))
+	var got map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["loom_workspace"] != "weaver" {
+		t.Fatalf("set: status %d body %v", w.Code, got)
+	}
+
+	w = httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"name":"Renamed"}`, info, params))
+	got = nil
+	srData(t, w, &got)
+	if got["loom_workspace"] != "weaver" {
+		t.Fatalf("absent field must keep the mapping: %v", got)
+	}
+
+	w = httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"loom_workspace":null}`, info, params))
+	got = nil
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["loom_workspace"] != nil {
+		t.Fatalf("null must clear: status %d body %v", w.Code, got)
+	}
+
+	w = httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"loom_workspace":42}`, info, params))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("a non-string must be 400, got %d", w.Code)
+	}
+}

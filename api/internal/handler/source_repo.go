@@ -32,8 +32,9 @@ type createSourceRepoRequest struct {
 }
 
 type updateSourceRepoRequest struct {
-	Name  *string `json:"name,omitempty"`
-	Token *string `json:"token,omitempty"`
+	Name          *string         `json:"name,omitempty"`
+	Token         *string         `json:"token,omitempty"`
+	LoomWorkspace json.RawMessage `json:"loom_workspace,omitempty"`
 }
 
 type sourceRepoIDRequest struct {
@@ -59,6 +60,7 @@ type sourceRepoResponse struct {
 	SyncStatus    string     `json:"sync_status"`
 	SyncError     *string    `json:"sync_error"`
 	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	LoomWorkspace *string    `json:"loom_workspace"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -80,6 +82,7 @@ func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
 		Stars:         r.Stars,
 		SyncStatus:    r.SyncStatus,
 		SyncError:     r.SyncError,
+		LoomWorkspace: r.LoomWorkspace,
 		CreatedAt:     r.CreatedAt.UTC(),
 		UpdatedAt:     r.UpdatedAt.UTC(),
 	}
@@ -171,9 +174,18 @@ func (h *SourceRepoHandler) UpdateNamespace(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	repo, err := h.repos.UpdateNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), repoID, service.UpdateSourceRepoInput{
-		Name: req.Name, Token: req.Token,
-	})
+	input := service.UpdateSourceRepoInput{Name: req.Name, Token: req.Token}
+	if req.LoomWorkspace != nil {
+		input.LoomWorkspaceSet = true
+		if string(req.LoomWorkspace) != "null" {
+			ws, ok := unmarshalField[string](w, req.LoomWorkspace, "loom_workspace")
+			if !ok {
+				return
+			}
+			input.LoomWorkspace = &ws
+		}
+	}
+	repo, err := h.repos.UpdateNamespaceRepo(r.Context(), info, chi.URLParam(r, "slug"), repoID, input)
 	if err != nil {
 		handleSourceRepoError(w, r, err, "failed to update source repository")
 		return

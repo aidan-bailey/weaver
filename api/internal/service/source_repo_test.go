@@ -530,3 +530,37 @@ func TestUnassignProjectRepo(t *testing.T) {
 		t.Fatalf("second unassign: %v", err)
 	}
 }
+
+func TestUpdateNamespaceRepo_LoomWorkspace(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	info := e.nsUser(model.NamespaceRoleAdmin)
+	published := len(e.publisher.subjects)
+
+	got, err := e.svc.UpdateNamespaceRepo(context.Background(), info, "acme", repo.ID,
+		UpdateSourceRepoInput{LoomWorkspaceSet: true, LoomWorkspace: strPtrSR("  weaver ")})
+	if err != nil || got.LoomWorkspace == nil || *got.LoomWorkspace != "weaver" {
+		t.Fatalf("set: %+v, %v", got, err)
+	}
+	if len(e.publisher.subjects) != published {
+		t.Fatal("mapping a workspace must not publish a sync")
+	}
+
+	got, err = e.svc.UpdateNamespaceRepo(context.Background(), info, "acme", repo.ID, UpdateSourceRepoInput{Name: strPtrSR("Renamed")})
+	if err != nil || got.LoomWorkspace == nil || *got.LoomWorkspace != "weaver" {
+		t.Fatalf("an update without the field must keep it: %+v, %v", got, err)
+	}
+
+	got, err = e.svc.UpdateNamespaceRepo(context.Background(), info, "acme", repo.ID,
+		UpdateSourceRepoInput{LoomWorkspaceSet: true, LoomWorkspace: nil})
+	if err != nil || got.LoomWorkspace != nil {
+		t.Fatalf("clear with null: %+v, %v", got, err)
+	}
+
+	e.catalog.repos[repo.ID].LoomWorkspace = strPtrSR("weaver")
+	got, err = e.svc.UpdateNamespaceRepo(context.Background(), info, "acme", repo.ID,
+		UpdateSourceRepoInput{LoomWorkspaceSet: true, LoomWorkspace: strPtrSR("  ")})
+	if err != nil || got.LoomWorkspace != nil {
+		t.Fatalf("clear with blank: %+v, %v", got, err)
+	}
+}

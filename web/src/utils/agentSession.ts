@@ -1,0 +1,69 @@
+import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { WorkItemRepo } from '@/api/repositories'
+import type { Session } from '@/api/loomTypes'
+
+/** What the header badge and the Agent tab show for a session. */
+export type AgentBadge = 'starting' | 'working' | 'needs_you' | 'your_turn' | 'done' | 'paused' | 'ended' | 'sync_error'
+
+/** A Badge colour (components/ui/Badge.tsx) per state. */
+export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | 'yellow' | 'red' | 'indigo'> = {
+  starting: 'gray',
+  working: 'blue',
+  needs_you: 'yellow',
+  your_turn: 'indigo',
+  done: 'green',
+  paused: 'gray',
+  ended: 'gray',
+  sync_error: 'red',
+}
+
+/** Poll intervals: the Agent tab open on a live session, and otherwise (the header badge). */
+export const AGENT_POLL_OPEN_MS = 5000
+export const AGENT_POLL_IDLE_MS = 30000
+
+/** agentBadge maps Weaver's row to a badge: loom's group, with `done` from the verdict. */
+export function agentBadge(s: AgentSession): AgentBadge {
+  if (s.ended_at) return 'ended'
+  if (s.sync_error) return 'sync_error'
+  if (s.status === 'starting' || !s.session_group) return 'starting'
+  if (s.session_group === 'your_turn' && s.verdict === 'done') return 'done'
+  return s.session_group
+}
+
+/** isLive: the session has not ended. */
+export function isLive(s: AgentSession | null | undefined): boolean {
+  return !!s && !s.ended_at
+}
+
+/** agentPollMs is the refetch interval for an item's session view; false stops polling. */
+export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean): number | false {
+  if (!view || !isLive(view.session)) return false
+  return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
+}
+
+export interface AgentRepoChoices {
+  /** Linked repositories with a loom workspace. */
+  usable: WorkItemRepo[]
+  /** Linked repositories without one (shown disabled). */
+  unusable: WorkItemRepo[]
+  /** The repository to preselect: the only usable one, else ''. */
+  preselect: string
+}
+
+export function agentRepoChoices(repos: WorkItemRepo[]): AgentRepoChoices {
+  const usable = repos.filter((r) => !!r.loom_workspace)
+  const unusable = repos.filter((r) => !r.loom_workspace)
+  return { usable, unusable, preselect: usable.length === 1 ? usable[0].id : '' }
+}
+
+/** canReply is loom's sessionActions(session).send: not while loading, deleting or paused. */
+export function canReply(session: Session): boolean {
+  const busy = session.status === 'Loading' || session.status === 'Deleting'
+  return !busy && session.group !== 'paused'
+}
+
+/** loomSessionUrl is the session's page in loom's web app (hash routes), '' without one. */
+export function loomSessionUrl(webUrl: string, loomSessionId: number | null): string {
+  if (webUrl === '' || loomSessionId === null) return ''
+  return `${webUrl.replace(/\/+$/, '')}/#/s/${loomSessionId}`
+}

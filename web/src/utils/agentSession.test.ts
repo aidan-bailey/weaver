@@ -1,0 +1,107 @@
+import { describe, it, expect } from 'vitest'
+import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { WorkItemRepo } from '@/api/repositories'
+import type { Session } from '@/api/loomTypes'
+import {
+  AGENT_BADGE_COLOR,
+  AGENT_POLL_IDLE_MS,
+  AGENT_POLL_OPEN_MS,
+  agentBadge,
+  agentPollMs,
+  agentRepoChoices,
+  canReply,
+  isLive,
+  loomSessionUrl,
+} from './agentSession'
+
+const row = (over: Partial<AgentSession> = {}): AgentSession => ({
+  id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
+  title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
+  wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
+  ...over,
+})
+
+const repo = (id: string, ws: string | null): WorkItemRepo => ({
+  id, namespace_id: 'n', name: id, url: `https://github.com/a/${id}`, provider: 'github', has_token: false,
+  full_name: `a/${id}`, description: null, default_branch: 'main', visibility: null, archived: null, stars: null,
+  sync_status: 'ok', sync_error: null, last_synced_at: null, loom_workspace: ws, created_at: '', updated_at: '',
+  assigned: true, linked_by: 'u', linked_at: '',
+})
+
+const loom = (over: Partial<Session> = {}): Session => ({
+  id: 7, title: 't', branch: 'b', group: 'working', status: 'Running', since: '',
+  wait: { reason: '', detail: '' }, last_message: '', remote_url: '', asks: null, ...over,
+})
+
+describe('agentBadge', () => {
+  it('maps a session to its badge', () => {
+    expect(agentBadge(row({ ended_at: '2026-11-30T00:00:00Z' }))).toBe('ended')
+    expect(agentBadge(row({ sync_error: 'loom_unreachable' }))).toBe('sync_error')
+    expect(agentBadge(row({ status: 'starting', session_group: null }))).toBe('starting')
+    expect(agentBadge(row({ session_group: 'needs_you' }))).toBe('needs_you')
+    expect(agentBadge(row({ session_group: 'your_turn' }))).toBe('your_turn')
+    expect(agentBadge(row({ session_group: 'your_turn', verdict: 'done' }))).toBe('done')
+    expect(agentBadge(row({ session_group: 'paused' }))).toBe('paused')
+    expect(agentBadge(row())).toBe('working')
+  })
+  it('ends before it errors', () => {
+    expect(agentBadge(row({ ended_at: 'x', sync_error: 'loom_unreachable' }))).toBe('ended')
+  })
+  it('has a colour for every badge', () => {
+    for (const b of ['starting', 'working', 'needs_you', 'your_turn', 'done', 'paused', 'ended', 'sync_error'] as const) {
+      expect(AGENT_BADGE_COLOR[b]).toBeTruthy()
+    }
+  })
+})
+
+describe('isLive and agentPollMs', () => {
+  const view = (s: AgentSession): AgentSessionView => ({ session: s, loom: null })
+  it('polls a live session fast while the tab is open', () => {
+    expect(isLive(row())).toBe(true)
+    expect(agentPollMs(view(row()), true)).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(view(row()), false)).toBe(AGENT_POLL_IDLE_MS)
+  })
+  it('stops polling an ended or absent session', () => {
+    expect(isLive(row({ ended_at: 'x' }))).toBe(false)
+    expect(isLive(null)).toBe(false)
+    expect(agentPollMs(view(row({ ended_at: 'x' })), true)).toBe(false)
+    expect(agentPollMs(null, true)).toBe(false)
+    expect(agentPollMs(undefined, false)).toBe(false)
+  })
+})
+
+describe('agentRepoChoices', () => {
+  it('splits repositories by workspace and preselects a single usable one', () => {
+    const c = agentRepoChoices([repo('a', 'weaver'), repo('b', null)])
+    expect(c.usable.map((r) => r.id)).toEqual(['a'])
+    expect(c.unusable.map((r) => r.id)).toEqual(['b'])
+    expect(c.preselect).toBe('a')
+  })
+  it('preselects nothing with two usable repositories', () => {
+    expect(agentRepoChoices([repo('a', 'x'), repo('b', 'y')]).preselect).toBe('')
+  })
+  it('treats a blank workspace as unmapped', () => {
+    expect(agentRepoChoices([repo('a', '')]).usable).toEqual([])
+  })
+})
+
+describe('canReply', () => {
+  it('follows loom: no reply while busy or paused', () => {
+    expect(canReply(loom())).toBe(true)
+    expect(canReply(loom({ status: 'Loading' }))).toBe(false)
+    expect(canReply(loom({ status: 'Deleting' }))).toBe(false)
+    expect(canReply(loom({ group: 'paused', status: 'Paused' }))).toBe(false)
+    expect(canReply(loom({ group: 'needs_you', status: 'Prompting' }))).toBe(true)
+  })
+})
+
+describe('loomSessionUrl', () => {
+  it('links to the session in loom’s web app', () => {
+    expect(loomSessionUrl('http://loom.localhost:7420', 7)).toBe('http://loom.localhost:7420/#/s/7')
+    expect(loomSessionUrl('http://loom.localhost:7420/', 7)).toBe('http://loom.localhost:7420/#/s/7')
+  })
+  it('has no link without a web URL or a session', () => {
+    expect(loomSessionUrl('', 7)).toBe('')
+    expect(loomSessionUrl('http://x', null)).toBe('')
+  })
+})

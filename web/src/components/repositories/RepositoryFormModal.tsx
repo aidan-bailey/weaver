@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
+import { Select } from '@/components/ui/Select'
+import type { LoomWorkspace } from '@/api/agentSessions'
 import type { CreateRepoInput, SourceRepo, UpdateRepoInput } from '@/api/repositories'
 
 interface RepositoryFormModalProps {
@@ -13,14 +15,19 @@ interface RepositoryFormModalProps {
   onUpdate: (input: UpdateRepoInput) => void
   isSubmitting: boolean
   error: string
+  /** Loom's workspaces, when the select should show (loom enabled, a manager, editing); undefined hides it. */
+  loomWorkspaces?: LoomWorkspace[]
+  /** Loom's workspaces could not be loaded. */
+  loomWorkspacesError?: boolean
 }
 
-export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error }: RepositoryFormModalProps) {
+export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError }: RepositoryFormModalProps) {
   const { t } = useTranslation()
   const [url, setUrl] = useState('')
   const [name, setName] = useState(repo?.name ?? '')
   const [token, setToken] = useState('')
   const [clearToken, setClearToken] = useState(false)
+  const [loomWorkspace, setLoomWorkspace] = useState(repo?.loom_workspace ?? '')
 
   // Tokens only apply to GitHub; the API rejects them for other hosts with a
   // translated error, so the create form always offers the field.
@@ -36,6 +43,9 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
     if (name.trim() !== repo.name) input.name = name.trim()
     if (clearToken) input.token = ''
     else if (token.trim()) input.token = token.trim()
+    if (loomWorkspaces !== undefined && loomWorkspace !== (repo.loom_workspace ?? '')) {
+      input.loom_workspace = loomWorkspace === '' ? null : loomWorkspace
+    }
     onUpdate(input)
   }
 
@@ -81,6 +91,24 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
                 {t('repositories.clearToken')}
               </label>
             )}
+          </div>
+        )}
+        {repo && loomWorkspaces !== undefined && (
+          <div className="space-y-1">
+            <Select label={t('repositories.loomWorkspace')} value={loomWorkspace} onChange={(e) => setLoomWorkspace(e.target.value)}>
+              <option value="">{t('repositories.loomWorkspaceNone')}</option>
+              {loomWorkspace !== '' && !loomWorkspaces.some((w) => w.name === loomWorkspace) && (
+                <option value={loomWorkspace}>{loomWorkspace}</option>
+              )}
+              {loomWorkspaces.map((w) => (
+                <option key={w.name} value={w.name}>
+                  {w.label && w.label !== w.name ? `${w.label} (${w.name})` : w.name}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {loomWorkspacesError ? t('repositories.loomWorkspaceUnavailable') : t('repositories.loomWorkspaceHint')}
+            </p>
           </div>
         )}
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

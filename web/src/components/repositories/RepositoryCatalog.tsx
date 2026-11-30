@@ -9,6 +9,7 @@ import { RepositorySummary } from '@/components/repositories/RepositorySummary'
 import { RepositoryFormModal } from '@/components/repositories/RepositoryFormModal'
 import { GitHubRepoPickerModal } from '@/components/repositories/GitHubRepoPickerModal'
 import { useNamespaceGitHubInstallations } from '@/hooks/useGitHubApp'
+import { useLoomSettings, useLoomWorkspaces } from '@/hooks/useAgentSession'
 import {
   useNamespaceRepos,
   useCreateNamespaceRepo,
@@ -39,6 +40,9 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
   const [pickerOpen, setPickerOpen] = useState(false)
 
   const [formOpen, setFormOpen] = useState(false)
+  const { enabled: loomEnabled } = useLoomSettings()
+  const showLoom = loomEnabled && canManage
+  const loomWorkspaces = useLoomWorkspaces(slug, showLoom && formOpen)
   const [editing, setEditing] = useState<SourceRepo | null>(null)
   const [formError, setFormError] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<SourceRepo | null>(null)
@@ -147,6 +151,8 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
           onUpdate={handleUpdate}
           isSubmitting={createMutation.isPending || updateMutation.isPending}
           error={formError}
+          loomWorkspaces={showLoom ? (loomWorkspaces.data ?? []) : undefined}
+          loomWorkspacesError={loomWorkspaces.isError}
         />
       )}
 

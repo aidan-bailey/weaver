@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
+	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -255,6 +257,28 @@ func main() {
 	})
 	namespaceService.SetSourceRepoAssignments(projectSourceRepoRepo)
 
+	// GitHub App (optional): lets namespaces sync repositories through
+	// installation tokens and pick repositories from an installation.
+	ghAppCfg, err := config.LoadGitHubApp(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid GitHub App configuration")
+	}
+	githubAppDeps := service.GitHubAppDeps{
+		Installations: repository.NewGitHubInstallationRepository(db),
+		Repos:         sourceRepoRepo,
+		Namespaces:    namespaceRepo,
+		NSMembers:     namespaceMemberRepo,
+	}
+	if ghAppCfg != nil {
+		// Set Client only when configured: a nil *ghapp.Client in the
+		// interface would not be nil.
+		githubAppDeps.Client = ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
+		githubAppDeps.Slug = ghAppCfg.Slug
+		log.Info().Str("slug", ghAppCfg.Slug).Msg("GitHub App configured")
+	}
+	githubAppService := service.NewGitHubAppService(githubAppDeps)
+	sourceRepoService.SetAuthSources(githubAppService)
+
 	// Initialize email sender
 	emailSender := email.NewSender(encryptor, systemSettingRepo)
 
@@ -283,6 +307,7 @@ func main() {
 	teamService.SetPublisher(publisher)
 	namespaceService.SetPublisher(publisher)
 	sourceRepoService.SetPublisher(publisher)
+	githubAppService.SetPublisher(publisher)
 
 	// Wire SLA notification repository for clearing notifications on status transitions
 	slaNotificationRepo := repository.NewSLANotificationRepository(db)
@@ -340,6 +365,7 @@ func main() {
 	search := handler.NewSearchHandler(searchService)
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
+	githubApp := handler.NewGitHubAppHandler(githubAppService)
 	invites := handler.NewInviteHandler(projectService, namespaceService)
 	portal := handler.NewPortalHandler(workItemService, queueService, authService, cfg.MaxUploadSize)
 
@@ -477,6 +503,10 @@ func main() {
 							r.Delete("/", sourceRepos.DeleteNamespace)
 							r.Post("/sync", sourceRepos.SyncNamespace)
 						})
+					})
+					r.Route("/github-installations", func(r chi.Router) {
+						r.Get("/", githubApp.ListNamespaceInstallations)
+						r.Get("/{installationId}/repositories", githubApp.ListInstallationRepos)
 					})
 					r.Post("/projects/{projectKey}/migrate", namespaces.MigrateProject)
 				})
@@ -713,6 +743,12 @@ func main() {
 					r.Post("/", auth.CreateSystemAPIKey)
 					r.Patch("/{keyId}", auth.RenameSystemAPIKey)
 					r.Delete("/{keyId}", auth.DeleteSystemAPIKey)
+				})
+				r.Route("/github-app", func(r chi.Router) {
+					r.Get("/", githubApp.AdminGet)
+					r.Post("/installations/reconcile", githubApp.AdminReconcile)
+					r.Put("/installations/{installationId}/namespaces/{slug}", githubApp.AdminGrant)
+					r.Delete("/installations/{installationId}/namespaces/{slug}", githubApp.AdminRevoke)
 				})
 				r.Route("/workflows", func(r chi.Router) {
 					r.Get("/", workflows.List)

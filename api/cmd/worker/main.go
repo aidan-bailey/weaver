@@ -21,6 +21,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
+	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -215,8 +216,30 @@ func main() {
 
 	// Source repository metadata sync
 	repoSyncer := workers.NewRepoSyncer(sourceRepoRepo, encryptor, map[string]vcs.Provider{
-		model.SourceRepoProviderGitHub: vcsgithub.New(vcsgithub.DefaultBaseURL, &http.Client{Timeout: 15 * time.Second}),
+		model.SourceRepoProviderGitHub: vcsgithub.New(cfg.GitHubAPIURL, &http.Client{Timeout: 15 * time.Second}),
 	}, log.Logger)
+
+	// GitHub App (optional): installation tokens for repositories without
+	// their own token, and installation reconciling on each refresh run.
+	ghAppCfg, err := config.LoadGitHubApp(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid GitHub App configuration")
+	}
+	var ghAppService *service.GitHubAppService
+	if ghAppCfg != nil {
+		installationRepo := repository.NewGitHubInstallationRepository(db)
+		appClient := ghapp.New(cfg.GitHubAPIURL, ghAppCfg.ClientID, ghAppCfg.Key, &http.Client{Timeout: 15 * time.Second})
+		repoSyncer.SetGitHubApp(installationRepo, appClient)
+		ghAppService = service.NewGitHubAppService(service.GitHubAppDeps{
+			Installations: installationRepo,
+			Repos:         sourceRepoRepo,
+			Namespaces:    repository.NewNamespaceRepository(db),
+			NSMembers:     repository.NewNamespaceMemberRepository(db),
+			Client:        appClient,
+			Slug:          ghAppCfg.Slug,
+		})
+		log.Info().Str("slug", ghAppCfg.Slug).Msg("GitHub App configured")
+	}
 	dispatcher.Register(workers.NewRepoSyncTask(repoSyncer, log.Logger))
 
 	// Start dispatcher. Task execution uses baseCtx, not the signal-cancellable
@@ -287,6 +310,9 @@ func main() {
 	})
 
 	repoRefresh := workers.NewRepoRefreshTask(repoSyncer, log.Logger)
+	if ghAppService != nil {
+		repoRefresh.SetReconciler(ghAppService)
+	}
 	scheduler.Add(workers.PeriodicTask{
 		Name:     "repository.refresh",
 		Interval: cfg.RepoSyncInterval,

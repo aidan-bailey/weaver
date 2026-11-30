@@ -19,6 +19,9 @@ const enKeys = Object.keys(en).sort()
 // Includes brand names, technical terms, cognates, and format-only strings.
 const SAME_VALUE_ALLOWED = new Set([
   // Brand / proper nouns / loanwords identical across languages
+  'loom.title',
+  'agent.turns.claude',
+  'tabs.agent',
   'admin.authentication.discord.title',
   'admin.authentication.google.title',
   'admin.authentication.github.title',

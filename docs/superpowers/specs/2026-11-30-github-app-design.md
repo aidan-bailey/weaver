@@ -309,3 +309,7 @@ unconditionally.
 7. Grants are edited per installation as namespace chips (✕ revokes after a confirm modal) plus a "Grant to a namespace…" select, not a multi-select.
 8. Catalog rows keep the lock icon for a stored token and add a "GitHub App" badge for `auth = "app"`; `auth = "none"` shows no badge ("Public" would mislabel a private repository without credentials).
 9. The grant select lists namespaces from `GET /admin/namespaces`, all pages loaded.
+10. The existing repository E2E specs register only generic `git.example.test` URLs, so pointing `GITHUB_API_URL` at the stub leaves them unchanged; §9's caveat does not apply.
+11. The stub generates the App key itself at start (into the `github-app-key` Compose volume) instead of a separate init container; the API and worker wait for its healthcheck.
+12. The E2E spec also covers grants over the API: admin-only (403), idempotent, revocable.
+13. The GitHub App card adds a `<select>` to System Settings → Integrations, which broke `test/e2e/tests/admin/smtp-config.spec.ts`'s bare `page.locator('select')`. The SMTP encryption `<label>` is now tied to its `<select>` (`id="smtp-encryption"`) and the spec finds it by name.

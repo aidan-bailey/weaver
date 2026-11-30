@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
+import { GitHubAppCard } from '@/components/githubApp/GitHubAppCard'
 
 const PASSWORD_MASK = '••••••••'
 
@@ -260,6 +261,8 @@ export function SystemIntegrationsPage() {
           </div>
         </div>
       </ExpandableConfigCard>
+
+      <GitHubAppCard />
     </div>
   )
 }

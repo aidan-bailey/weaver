@@ -480,3 +480,255 @@ func (s *AgentSessionService) revoke(ctx context.Context, keyID uuid.UUID) {
 		log.Ctx(ctx).Error().Err(err).Str("api_key_id", keyID.String()).Msg("revoking an agent key")
 	}
 }
+
+// --- relay ---
+
+// AgentSessionView is a work item's agent session: Weaver's row and, for an
+// active session, loom's Session object unchanged. LoomError is an error key
+// when loom could not be read; the row then holds the last known state.
+type AgentSessionView struct {
+	Session   *model.LoomSession
+	Loom      json.RawMessage
+	LoomError string
+}
+
+// Get returns the item's active session, else its latest ended one, reading
+// an active session's state from loom and storing it. A session loom no
+// longer has is ended. Requires project owner/admin/member/viewer.
+func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
+	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.latest(ctx, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	view := &AgentSessionView{Session: row}
+	if row.EndedAt != nil || row.LoomSessionID == nil {
+		return view, nil
+	}
+	if !s.Enabled() {
+		view.LoomError = "loom_not_configured"
+		return view, nil
+	}
+	raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
+	switch {
+	case err == nil:
+		s.applyState(ctx, row, st)
+		view.Loom = raw
+	case errors.Is(err, loom.ErrNotFound):
+		if err := s.end(ctx, row); err != nil {
+			return nil, err
+		}
+	default:
+		view.LoomError = syncErrorKey(err)
+		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
+	}
+	return view, nil
+}
+
+// Turns relays a page of the active session's turns, passing only the
+// before, after and conversation parameters. Requires owner/admin/member/viewer.
+func (s *AgentSessionService) Turns(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, query url.Values) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	pass := url.Values{}
+	for _, k := range []string{"before", "after", "conversation"} {
+		if v := query.Get(k); v != "" {
+			pass.Set(k, v)
+		}
+	}
+	raw, err := s.loom.Turns(ctx, *row.LoomSessionID, pass)
+	if err != nil {
+		return nil, s.relayError(ctx, row, err)
+	}
+	return raw, nil
+}
+
+// Send relays body ({text}) to the active session. Requires owner/admin/member.
+func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, body json.RawMessage) error {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return err
+	}
+	if err := s.loom.Send(ctx, *row.LoomSessionID, body); err != nil {
+		return s.relayError(ctx, row, err)
+	}
+	return nil
+}
+
+// Answer relays an answer to one of the active session's asks. Loom refusing
+// it (409) is agent_session_ask_closed. Requires owner/admin/member.
+func (s *AgentSessionService) Answer(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, ask string, body json.RawMessage) error {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return err
+	}
+	if err := s.loom.Answer(ctx, *row.LoomSessionID, ask, body); err != nil {
+		var rej *loom.RejectedError
+		if errors.As(err, &rej) && rej.Status == 409 {
+			return errAgentAskClosed(rej.Message)
+		}
+		return s.relayError(ctx, row, err)
+	}
+	return nil
+}
+
+// EndForItem ends the work item's active session, if any, revoking its key.
+// The loom session keeps running without Weaver access.
+func (s *AgentSessionService) EndForItem(ctx context.Context, workItemID uuid.UUID) error {
+	row, err := s.sessions.LatestForItem(ctx, workItemID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("loading the item's agent session: %w", err)
+	}
+	return s.end(ctx, row)
+}
+
+func (s *AgentSessionService) latest(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error) {
+	row, err := s.sessions.LatestForItem(ctx, workItemID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errAgentSessionNotFound()
+		}
+		return nil, fmt.Errorf("loading the item's agent session: %w", err)
+	}
+	return row, nil
+}
+
+// active resolves the item's session for a relay: it must be active and
+// created in loom.
+func (s *AgentSessionService) active(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, roles []string) (*model.LoomSession, error) {
+	if !s.Enabled() {
+		return nil, errLoomNotConfigured()
+	}
+	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, roles)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.latest(ctx, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	if row.EndedAt != nil {
+		return nil, errAgentSessionGone()
+	}
+	if row.LoomSessionID == nil {
+		return nil, errAgentSessionNotFound()
+	}
+	return row, nil
+}
+
+// relayError ends a session loom no longer has, else maps loom's error.
+func (s *AgentSessionService) relayError(ctx context.Context, row *model.LoomSession, err error) error {
+	if errors.Is(err, loom.ErrNotFound) {
+		if eerr := s.end(ctx, row); eerr != nil {
+			return eerr
+		}
+		return errAgentSessionGone()
+	}
+	return loomError(err)
+}
+
+// applyState stores loom's state on the row and mirrors it on row.
+func (s *AgentSessionService) applyState(ctx context.Context, row *model.LoomSession, st loom.SessionState) {
+	at := s.now().UTC()
+	state := model.LoomSessionState{Status: st.Status, Group: st.Group, Verdict: st.Verdict, WaitReason: st.WaitReason}
+	if err := s.sessions.UpdateState(ctx, row.ID, state, at); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("storing loom session state")
+		return
+	}
+	row.Status = st.Status
+	row.SessionGroup = nilIfBlank(st.Group)
+	row.Verdict = nilIfBlank(st.Verdict)
+	row.WaitReason = nilIfBlank(st.WaitReason)
+	row.SyncedAt = &at
+	row.SyncError = nil
+}
+
+func nilIfBlank(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// end marks the row ended and revokes its key; ending an ended row is a no-op.
+func (s *AgentSessionService) end(ctx context.Context, row *model.LoomSession) error {
+	if row.EndedAt != nil {
+		return nil
+	}
+	if row.APIKeyID != nil {
+		s.revoke(ctx, *row.APIKeyID)
+	}
+	at := s.now().UTC()
+	if err := s.sessions.End(ctx, row.ID, at); err != nil {
+		return fmt.Errorf("ending agent session: %w", err)
+	}
+	row.EndedAt = &at
+	row.APIKeyID = nil
+	return nil
+}
+
+// --- workspaces and admin ---
+
+// LoomWorkspaces lists loom's workspaces for the repository settings
+// dropdown. Requires namespace owner/admin.
+func (s *AgentSessionService) LoomWorkspaces(ctx context.Context, info *model.AuthInfo, slug string) ([]loom.Workspace, error) {
+	if !s.Enabled() {
+		return nil, errLoomNotConfigured()
+	}
+	if _, err := resolveNamespace(ctx, s.namespaces, s.nsMembers, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin); err != nil {
+		return nil, err
+	}
+	ws, err := s.loom.Workspaces(ctx)
+	if err != nil {
+		return nil, loomError(err)
+	}
+	return ws, nil
+}
+
+// LoomStatus is the admin card's view of the integration.
+type LoomStatus struct {
+	Configured bool
+	Reachable  bool
+	AgentUser  AgentUserStatus
+	Error      string // an error key when loom could not be reached
+}
+
+// AgentUserStatus says whether the configured bot user exists and is active.
+type AgentUserStatus struct {
+	Email  string
+	Found  bool
+	Active bool
+}
+
+// AdminStatus reports whether the integration is configured, loom answers,
+// and the bot user exists. Requires a system admin.
+func (s *AgentSessionService) AdminStatus(ctx context.Context, info *model.AuthInfo) (*LoomStatus, error) {
+	if err := requireSystemAdmin(info); err != nil {
+		return nil, err
+	}
+	st := &LoomStatus{Configured: s.Enabled(), AgentUser: AgentUserStatus{Email: s.agentUserEmail}}
+	if !st.Configured {
+		return st, nil
+	}
+	if _, err := s.loom.Workspaces(ctx); err != nil {
+		st.Error = syncErrorKey(err)
+	} else {
+		st.Reachable = true
+	}
+	u, err := s.users.GetByEmail(ctx, s.agentUserEmail)
+	switch {
+	case err == nil:
+		st.AgentUser.Found, st.AgentUser.Active = true, u.IsActive
+	case !errors.Is(err, model.ErrNotFound):
+		return nil, fmt.Errorf("looking up the agent user: %w", err)
+	}
+	return st, nil
+}

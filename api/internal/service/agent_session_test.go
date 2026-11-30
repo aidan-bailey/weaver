@@ -563,3 +563,195 @@ func TestAgentStart_Rollback(t *testing.T) {
 		}
 	})
 }
+
+// --- relay ---
+
+func TestAgentGet(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	if _, err := e.svc.Get(ctx, viewer, "PROJ", 23); asKey(err) != "agent_session_not_found" {
+		t.Fatalf("no session: %v", err)
+	}
+	if _, err := e.svc.Get(ctx, e.user(model.ProjectRoleCustomer), "PROJ", 23); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("customer: %v", err)
+	}
+
+	row := e.start(t)
+	e.loom.raw[7001] = `{"id":7001,"status":"Prompting"}`
+	e.loom.states[7001] = loom.SessionState{Status: "Prompting", Group: "needs_you", WaitReason: "question"}
+	view, err := e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(view.Loom) != `{"id":7001,"status":"Prompting"}` || view.LoomError != "" {
+		t.Fatalf("view %+v", view)
+	}
+	stored := e.sessions.rows[row.ID]
+	if stored.Status != "Prompting" || *stored.SessionGroup != "needs_you" || *stored.WaitReason != "question" || stored.SyncedAt == nil {
+		t.Fatalf("Get must store loom's state: %+v", stored)
+	}
+	if view.Session.Status != "Prompting" {
+		t.Fatalf("the returned row must carry the new state: %+v", view.Session)
+	}
+
+	e.loom.sessionErr[7001] = loom.ErrUnreachable
+	view, err = e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil || view.Loom != nil || view.LoomError != "loom_unreachable" || view.Session.Status != "Prompting" {
+		t.Fatalf("unreachable: %+v, %v", view, err)
+	}
+
+	e.loom.sessionErr[7001] = loom.ErrNotFound
+	view, err = e.svc.Get(ctx, viewer, "PROJ", 23)
+	if err != nil || view.Session.EndedAt == nil || view.Loom != nil {
+		t.Fatalf("gone: %+v, %v", view, err)
+	}
+	if e.sessions.rows[row.ID].EndedAt == nil || len(e.keys.revoked) != 1 || e.keys.revoked[0] != *row.APIKeyID {
+		t.Fatalf("a gone session must be ended and its key revoked: %+v %v", e.sessions.rows[row.ID], e.keys.revoked)
+	}
+
+	calls := e.loom.sessionCalls
+	if _, err := e.svc.Get(ctx, viewer, "PROJ", 23); err != nil || e.loom.sessionCalls != calls {
+		t.Fatalf("an ended session must not be read from loom: %v, calls %d→%d", err, calls, e.loom.sessionCalls)
+	}
+}
+
+func TestAgentGet_NotConfigured(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	view, err := svc.Get(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23)
+	if err != nil || view.LoomError != "loom_not_configured" {
+		t.Fatalf("got %+v, %v", view, err)
+	}
+}
+
+func TestAgentTurns(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	e.start(t)
+	q := url.Values{"before": {"9"}, "after": {"2"}, "conversation": {"c"}, "agent": {"sub"}, "x": {"y"}}
+	raw, err := e.svc.Turns(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, q)
+	if err != nil || string(raw) != `{"turns":[]}` {
+		t.Fatalf("got %s, %v", raw, err)
+	}
+	if e.loom.turnsQuery.Encode() != "after=2&before=9&conversation=c" {
+		t.Fatalf("passed query %q", e.loom.turnsQuery.Encode())
+	}
+}
+
+func TestAgentSendAndAnswer(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	row := e.start(t)
+	member := e.user(model.ProjectRoleMember)
+
+	if err := e.svc.Send(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, json.RawMessage(`{"text":"hi"}`)); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("viewer send: %v", err)
+	}
+	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"hi"}`)); err != nil || e.loom.sent[0] != `{"text":"hi"}` {
+		t.Fatalf("send: %v %v", err, e.loom.sent)
+	}
+	if err := e.svc.Answer(ctx, member, "PROJ", 23, "ask-1", json.RawMessage(`{"allow":true}`)); err != nil || e.loom.answered[0] != "ask-1" {
+		t.Fatalf("answer: %v %v", err, e.loom.answered)
+	}
+
+	e.loom.answerErr = &loom.RejectedError{Status: 409, Message: "already answered"}
+	err := e.svc.Answer(ctx, member, "PROJ", 23, "ask-1", json.RawMessage(`{"allow":true}`))
+	_, params := model.ErrorKey(err)
+	if asKey(err) != "agent_session_ask_closed" || params["message"] != "already answered" {
+		t.Fatalf("answer 409: %v %v", err, params)
+	}
+
+	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "too long"}
+	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"x"}`)); asKey(err) != "loom_rejected" || !errors.Is(err, model.ErrValidation) {
+		t.Fatalf("send 400: %v", err)
+	}
+
+	e.loom.sendErr = loom.ErrNotFound
+	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"x"}`)); asKey(err) != "agent_session_gone" {
+		t.Fatalf("send to a gone session: %v", err)
+	}
+	if e.sessions.rows[row.ID].EndedAt == nil || len(e.keys.revoked) != 1 {
+		t.Fatal("a gone session must be ended and its key revoked")
+	}
+	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"x"}`)); asKey(err) != "agent_session_gone" {
+		t.Fatalf("send to an ended session: %v", err)
+	}
+}
+
+func TestAgentRelay_NoSession(t *testing.T) {
+	e := newASEnv(t)
+	err := e.svc.Send(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, json.RawMessage(`{}`))
+	if asKey(err) != "agent_session_not_found" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAgentEndForItem(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	if err := e.svc.EndForItem(ctx, e.item.ID); err != nil {
+		t.Fatalf("no session: %v", err)
+	}
+	row := e.start(t)
+	if err := e.svc.EndForItem(ctx, e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if e.sessions.rows[row.ID].EndedAt == nil || len(e.keys.revoked) != 1 || len(e.loom.killed) != 0 {
+		t.Fatalf("ended %v revoked %v killed %v", e.sessions.rows[row.ID].EndedAt, e.keys.revoked, e.loom.killed)
+	}
+	if err := e.svc.EndForItem(ctx, e.item.ID); err != nil || len(e.keys.revoked) != 1 {
+		t.Fatalf("ending twice: %v, revoked %v", err, e.keys.revoked)
+	}
+}
+
+func TestAgentLoomWorkspaces(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	e.loom.workspaces = []loom.Workspace{{Name: "weaver", Label: "Weaver"}}
+	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	e.nsMembers.roles[[2]uuid.UUID{e.ns.ID, admin.UserID}] = model.NamespaceRoleAdmin
+	member := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	e.nsMembers.roles[[2]uuid.UUID{e.ns.ID, member.UserID}] = model.NamespaceRoleMember
+
+	ws, err := e.svc.LoomWorkspaces(ctx, admin, "acme")
+	if err != nil || len(ws) != 1 || ws[0].Name != "weaver" {
+		t.Fatalf("admin: %+v, %v", ws, err)
+	}
+	if _, err := e.svc.LoomWorkspaces(ctx, member, "acme"); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("member: %v", err)
+	}
+	e.loom.workspacesErr = loom.ErrUnreachable
+	if _, err := e.svc.LoomWorkspaces(ctx, admin, "acme"); asKey(err) != "loom_unreachable" {
+		t.Fatalf("unreachable: %v", err)
+	}
+	if _, err := NewAgentSessionService(e.deps(nil)).LoomWorkspaces(ctx, admin, "acme"); asKey(err) != "loom_not_configured" {
+		t.Fatalf("not configured: %v", err)
+	}
+}
+
+func TestAgentAdminStatus(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	sysAdmin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+
+	if _, err := e.svc.AdminStatus(ctx, e.user(model.ProjectRoleOwner)); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("non-admin: %v", err)
+	}
+	st, err := e.svc.AdminStatus(ctx, sysAdmin)
+	if err != nil || !st.Configured || !st.Reachable || !st.AgentUser.Found || !st.AgentUser.Active || st.AgentUser.Email != e.bot.Email || st.Error != "" {
+		t.Fatalf("healthy: %+v, %v", st, err)
+	}
+	e.loom.workspacesErr = loom.ErrUnauthorized
+	delete(e.users.byEmail, e.bot.Email)
+	st, err = e.svc.AdminStatus(ctx, sysAdmin)
+	if err != nil || st.Reachable || st.Error != "loom_unauthorized" || st.AgentUser.Found {
+		t.Fatalf("unhealthy: %+v, %v", st, err)
+	}
+	st, err = NewAgentSessionService(e.deps(nil)).AdminStatus(ctx, sysAdmin)
+	if err != nil || st.Configured || st.Reachable {
+		t.Fatalf("not configured: %+v, %v", st, err)
+	}
+}

@@ -90,8 +90,8 @@ test.describe('SMTP Configuration', () => {
     await page.getByLabel('From Address').fill('noreply@example.com');
     await page.getByLabel('From Name').fill('Weaver Test');
 
-    // Select encryption via the select element
-    await page.locator('select').selectOption('tls');
+    // Scoped by name: the page also renders the GitHub App card's grant select.
+    await page.getByRole('combobox', { name: 'Encryption', exact: true }).selectOption('tls');
 
     // Fill IMAP fields
     await page.getByLabel('IMAP Host').fill('imap.example.com');
@@ -233,7 +233,7 @@ test.describe('SMTP Configuration', () => {
     await page.getByLabel('From Address').fill('noreply@example.com');
 
     // Select TLS encryption
-    await page.locator('select').selectOption('tls');
+    await page.getByRole('combobox', { name: 'Encryption', exact: true }).selectOption('tls');
 
     // Save
     await page.getByRole('button', { name: 'Save' }).click();
@@ -243,7 +243,7 @@ test.describe('SMTP Configuration', () => {
     await page.reload();
     await page.waitForLoadState('networkidle');
     await page.getByRole('heading', { name: 'SMTP' }).click();
-    await expect(page.locator('select')).toHaveValue('tls');
+    await expect(page.getByRole('combobox', { name: 'Encryption', exact: true })).toHaveValue('tls');
     await attach(page, testInfo, '01-encryption-persisted');
   });
 

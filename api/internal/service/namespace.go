@@ -98,6 +98,7 @@ type NamespaceService struct {
 	invites         InviteRepository
 	publisher       EventPublisher
 	repoAssignments NamespaceRepoAssignmentCleaner
+	subItemDetacher SubItemDetacher
 }
 
 // NewNamespaceService creates a new NamespaceService.
@@ -122,6 +123,11 @@ func (s *NamespaceService) SetPublisher(p EventPublisher) {
 // SetSourceRepoAssignments configures clearing of repository assignments on project migration.
 func (s *NamespaceService) SetSourceRepoAssignments(a NamespaceRepoAssignmentCleaner) {
 	s.repoAssignments = a
+}
+
+// SetSubItemDetacher configures cleanup of cross-project sub-item links on project migration.
+func (s *NamespaceService) SetSubItemDetacher(d SubItemDetacher) {
+	s.subItemDetacher = d
 }
 
 // --- Namespace CRUD ---
@@ -869,6 +875,13 @@ func (s *NamespaceService) MigrateProject(ctx context.Context, info *model.AuthI
 		if err := s.repoAssignments.UnassignAllForProject(ctx, project.ID); err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("project_key", projectKey).
 				Msg("failed to clear source repository assignments after namespace migration")
+		}
+	}
+
+	if s.subItemDetacher != nil {
+		if err := s.subItemDetacher.DetachCrossProjectSubItems(ctx, info, project.ID); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("project_key", projectKey).
+				Msg("failed to detach cross-project sub-items after namespace migration")
 		}
 	}
 

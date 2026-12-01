@@ -66,18 +66,19 @@ type InviteRepository interface {
 
 // ProjectService handles project business logic and authorization.
 type ProjectService struct {
-	projects       ProjectRepository
-	members        ProjectMemberRepository
-	users          UserRepository
-	workflows      WorkflowRepository
-	typeWorkflows  ProjectTypeWorkflowRepository
-	systemSettings SystemSettingRepositoryInterface
-	invites        InviteRepository
-	inboxItems     InboxRepository
-	watchers       WatcherRepository
-	userSettings   UserSettingRepository
-	publisher      EventPublisher
-	embedCache     *FeatureFlagCache
+	projects        ProjectRepository
+	members         ProjectMemberRepository
+	users           UserRepository
+	workflows       WorkflowRepository
+	typeWorkflows   ProjectTypeWorkflowRepository
+	systemSettings  SystemSettingRepositoryInterface
+	invites         InviteRepository
+	inboxItems      InboxRepository
+	watchers        WatcherRepository
+	userSettings    UserSettingRepository
+	publisher       EventPublisher
+	embedCache      *FeatureFlagCache
+	subItemDetacher SubItemDetacher
 }
 
 // SetPublisher configures the event publisher for embed events.
@@ -88,6 +89,11 @@ func (s *ProjectService) SetPublisher(p EventPublisher) {
 // SetEmbedCache configures the feature flag cache for semantic search indexing.
 func (s *ProjectService) SetEmbedCache(cache *FeatureFlagCache) {
 	s.embedCache = cache
+}
+
+// SetSubItemDetacher configures cleanup of cross-project sub-item links on project deletion.
+func (s *ProjectService) SetSubItemDetacher(d SubItemDetacher) {
+	s.subItemDetacher = d
 }
 
 // NewProjectService creates a new ProjectService.
@@ -451,6 +457,13 @@ func (s *ProjectService) Delete(ctx context.Context, info *model.AuthInfo, proje
 
 	if err := s.projects.Delete(ctx, project.ID); err != nil {
 		return fmt.Errorf("deleting project: %w", err)
+	}
+
+	if s.subItemDetacher != nil {
+		if err := s.subItemDetacher.DetachCrossProjectSubItems(ctx, info, project.ID); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("project_id", project.ID.String()).
+				Msg("failed to detach cross-project sub-items for deleted project")
+		}
 	}
 
 	// Clean up user-facing references to the project's work items

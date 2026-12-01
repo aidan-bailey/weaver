@@ -2587,3 +2587,33 @@ func TestCreateEmailInvite_OwnerRoleDenied(t *testing.T) {
 		t.Fatalf("expected ErrValidation for owner role, got %v", err)
 	}
 }
+
+type fakeSubItemDetacher struct {
+	called []uuid.UUID
+	err    error
+}
+
+func (f *fakeSubItemDetacher) DetachCrossProjectSubItems(_ context.Context, _ *model.AuthInfo, projectID uuid.UUID) error {
+	f.called = append(f.called, projectID)
+	return f.err
+}
+
+func TestDeleteProject_DetachesCrossProjectSubItems(t *testing.T) {
+	svc, _, _, _ := newTestProjectService()
+	info := userAuthInfo()
+
+	project, err := svc.Create(context.Background(), info, "Test", "TT", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	detacher := &fakeSubItemDetacher{}
+	svc.SetSubItemDetacher(detacher)
+
+	if err := svc.Delete(context.Background(), info, "TT"); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if len(detacher.called) != 1 || detacher.called[0] != project.ID {
+		t.Fatalf("expected DetachCrossProjectSubItems called with %s, got %v", project.ID, detacher.called)
+	}
+}

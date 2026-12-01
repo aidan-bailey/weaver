@@ -19,11 +19,23 @@ import (
 // WorkItemRepository defines persistence operations for work items.
 type WorkItemRepository interface {
 	Create(ctx context.Context, item *model.WorkItem) error
+	GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItem, error)
 	GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error)
 	List(ctx context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error)
 	Update(ctx context.Context, item *model.WorkItem) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	TouchUpdatedAt(ctx context.Context, id uuid.UUID) error
+	ListSubItems(ctx context.Context, parentID uuid.UUID) ([]model.SubItemDetail, error)
+	GetSubItemSummaries(ctx context.Context, parentIDs []uuid.UUID) (map[uuid.UUID]model.SubItemSummary, error)
+	GetParentSummaries(ctx context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error)
+	GetAncestorChain(ctx context.Context, itemID uuid.UUID) ([]uuid.UUID, error)
+	GetMaxDescendantDepth(ctx context.Context, itemID uuid.UUID) (int, error)
+	CountIncompleteDescendants(ctx context.Context, itemID uuid.UUID) (int, error)
+	NextSubItemPosition(ctx context.Context, parentID uuid.UUID) (int, error)
+	SetParent(ctx context.Context, childID uuid.UUID, parentID *uuid.UUID, position int) error
+	ReorderSubItems(ctx context.Context, parentID uuid.UUID, orderedIDs []uuid.UUID) error
+	DetachDirectChildren(ctx context.Context, parentID uuid.UUID) ([]model.WorkItem, error)
+	DetachCrossProjectLinksForProject(ctx context.Context, projectID uuid.UUID) ([]model.DetachedSubItemLink, error)
 }
 
 // WorkItemEventRepository defines persistence operations for work item events.
@@ -503,25 +515,53 @@ func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, proj
 		return nil, fmt.Errorf("cannot set status: no workflow resolved for type %q: %w", input.Type, model.ErrValidation)
 	}
 
+	itemID := uuid.Must(uuid.NewV7())
+	var (
+		parentItem    *model.WorkItem
+		parentProject *model.Project
+		parentPos     int
+	)
+	if input.ParentID != nil {
+		p, err := s.items.GetByID(ctx, *input.ParentID)
+		if err != nil {
+			return nil, fmt.Errorf("resolving parent work item: %w", err)
+		}
+		pp, err := s.projects.GetByID(ctx, p.ProjectID)
+		if err != nil {
+			return nil, fmt.Errorf("resolving parent project: %w", err)
+		}
+		_, _, pos, err := s.validateParentAttachment(ctx, info, pp, p, project, &model.WorkItem{
+			ID:        itemID,
+			ProjectID: project.ID,
+		}, false, true)
+		if err != nil {
+			return nil, err
+		}
+		parentItem = p
+		parentProject = pp
+		parentPos = pos
+	}
+
 	item := &model.WorkItem{
-		ID:           uuid.Must(uuid.NewV7()),
-		ProjectID:    project.ID,
-		QueueID:      input.QueueID,
-		MilestoneID:  input.MilestoneID,
-		ParentID:     input.ParentID,
-		Type:         input.Type,
-		Title:        input.Title,
-		Description:  input.Description,
-		Status:       initialStatus,
-		Priority:     input.Priority,
-		AssigneeID:   input.AssigneeID,
-		ReporterID:   info.UserID,
-		Visibility:   input.Visibility,
-		Labels:       labels,
-		Complexity:   input.Complexity,
-		CustomFields: customFields,
-		DueDate:      input.DueDate,
-		SLATargetAt:  slaTargetAt,
+		ID:             itemID,
+		ProjectID:      project.ID,
+		QueueID:        input.QueueID,
+		MilestoneID:    input.MilestoneID,
+		ParentID:       input.ParentID,
+		ParentPosition: parentPos,
+		Type:           input.Type,
+		Title:          input.Title,
+		Description:    input.Description,
+		Status:         initialStatus,
+		Priority:       input.Priority,
+		AssigneeID:     input.AssigneeID,
+		ReporterID:     info.UserID,
+		Visibility:     input.Visibility,
+		Labels:         labels,
+		Complexity:     input.Complexity,
+		CustomFields:   customFields,
+		DueDate:        input.DueDate,
+		SLATargetAt:    slaTargetAt,
 	}
 
 	if err := s.items.Create(ctx, item); err != nil {
@@ -530,6 +570,9 @@ func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, proj
 
 	// Record "created" event
 	s.recordEvent(ctx, item.ID, info, "created", nil, nil, nil)
+	if parentItem != nil {
+		s.recordParentAttachmentEvents(ctx, info, parentProject, parentItem, project, item, nil, nil)
+	}
 
 	// Initialize SLA elapsed tracking for the initial status
 	if err := s.sla.InitElapsedOnCreate(ctx, item.ID, item.Status, time.Now()); err != nil {
@@ -568,6 +611,10 @@ func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, proj
 		return nil, fmt.Errorf("fetching created work item: %w", err)
 	}
 
+	enriched := []model.WorkItem{*created}
+	s.enrichWorkItemsWithHierarchy(ctx, info, enriched)
+	created = &enriched[0]
+
 	// Publish embed.index event for semantic search
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, created.ID, &created.ProjectID)
 
@@ -585,7 +632,14 @@ func (s *WorkItemService) Get(ctx context.Context, info *model.AuthInfo, project
 		return nil, err
 	}
 
-	return s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
+	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
+	if err != nil {
+		return nil, err
+	}
+
+	enriched := []model.WorkItem{*item}
+	s.enrichWorkItemsWithHierarchy(ctx, info, enriched)
+	return &enriched[0], nil
 }
 
 // List returns work items matching the given filter.
@@ -629,6 +683,7 @@ func (s *WorkItemService) List(ctx context.Context, info *model.AuthInfo, projec
 		return nil, err
 	}
 	s.attachRepoSummaries(ctx, result.Items)
+	s.enrichWorkItemsWithHierarchy(ctx, info, result.Items)
 	return result, nil
 }
 
@@ -718,10 +773,24 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 					Str("new_status", initialStatus.Name).
 					Str("new_type", *input.Type).
 					Msg("auto-resetting status to initial for new workflow")
-				s.recordFieldChange(ctx, item.ID, info, "status", item.Status, initialStatus.Name)
-				// Manage resolved_at based on status category change
 				newCategory, _ := s.workflows.GetStatusCategory(ctx, newWfID, initialStatus.Name)
 				oldCategory, _ := s.workflows.GetStatusCategory(ctx, newWfID, item.Status)
+				if newCategory == model.CategoryDone {
+					incomplete, err := s.items.CountIncompleteDescendants(ctx, item.ID)
+					if err != nil {
+						return nil, fmt.Errorf("counting incomplete sub-items: %w", err)
+					}
+					if incomplete > 0 {
+						return nil, model.NewKeyedError(
+							model.ErrConflict,
+							"sub_items_incomplete",
+							fmt.Sprintf("cannot complete item while %d sub-item(s) remain open", incomplete),
+							map[string]string{"count": strconv.Itoa(incomplete)},
+						)
+					}
+				}
+				s.recordFieldChange(ctx, item.ID, info, "status", item.Status, initialStatus.Name)
+				// Manage resolved_at based on status category change
 				if oldCategory != newCategory {
 					now := time.Now()
 					if newCategory == "done" || newCategory == "cancelled" {
@@ -761,6 +830,21 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 			// Manage resolved_at based on status category
 			newCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, *input.Status)
 			oldCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, item.Status)
+
+			if newCategory == model.CategoryDone {
+				incomplete, err := s.items.CountIncompleteDescendants(ctx, item.ID)
+				if err != nil {
+					return nil, fmt.Errorf("counting incomplete sub-items: %w", err)
+				}
+				if incomplete > 0 {
+					return nil, model.NewKeyedError(
+						model.ErrConflict,
+						"sub_items_incomplete",
+						fmt.Sprintf("cannot complete item while %d sub-item(s) remain open", incomplete),
+						map[string]string{"count": strconv.Itoa(incomplete)},
+					)
+				}
+			}
 
 			if (newCategory == model.CategoryDone || newCategory == model.CategoryCancelled) &&
 				oldCategory != model.CategoryDone && oldCategory != model.CategoryCancelled {
@@ -923,10 +1007,46 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		}
 	}
 
+	var (
+		clearedOldParent        *model.WorkItem
+		clearedOldParentProject *model.Project
+		attachedNewParent       *model.WorkItem
+		attachedNewParentProj   *model.Project
+		attachedOldParent       *model.WorkItem
+		attachedOldParentProj   *model.Project
+	)
 	if input.ClearParent {
-		item.ParentID = nil
+		if item.ParentID != nil {
+			if op, err := s.items.GetByID(ctx, *item.ParentID); err == nil {
+				if opp, projErr := s.projects.GetByID(ctx, op.ProjectID); projErr == nil {
+					clearedOldParent = op
+					clearedOldParentProject = opp
+				}
+			}
+			item.ParentID = nil
+			item.ParentPosition = 0
+		}
 	} else if input.ParentID != nil {
-		item.ParentID = input.ParentID
+		if item.ParentID == nil || *item.ParentID != *input.ParentID {
+			newParent, err := s.items.GetByID(ctx, *input.ParentID)
+			if err != nil {
+				return nil, fmt.Errorf("resolving parent work item: %w", err)
+			}
+			newParentProj, err := s.projects.GetByID(ctx, newParent.ProjectID)
+			if err != nil {
+				return nil, fmt.Errorf("resolving parent project: %w", err)
+			}
+			oldParent, oldParentProj, nextPos, err := s.validateParentAttachment(ctx, info, newParentProj, newParent, project, item, true, false)
+			if err != nil {
+				return nil, err
+			}
+			item.ParentID = &newParent.ID
+			item.ParentPosition = nextPos
+			attachedNewParent = newParent
+			attachedNewParentProj = newParentProj
+			attachedOldParent = oldParent
+			attachedOldParentProj = oldParentProj
+		}
 	}
 
 	if input.ClearQueue {
@@ -998,6 +1118,17 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		return nil, fmt.Errorf("updating work item: %w", err)
 	}
 
+	if clearedOldParent != nil {
+		s.recordParentRemovedEvents(
+			ctx, info,
+			clearedOldParent.ID, workItemDisplayID(clearedOldParent, clearedOldParentProject), clearedOldParent.Title,
+			item.ID, workItemDisplayID(item, project), item.Title,
+		)
+	}
+	if attachedNewParent != nil {
+		s.recordParentAttachmentEvents(ctx, info, attachedNewParentProj, attachedNewParent, project, item, attachedOldParent, attachedOldParentProj)
+	}
+
 	// TF-350: when the description changed, persist a new revision and try
 	// to re-anchor active inline comments against the new content. Best-effort —
 	// failures here must not break the update.
@@ -1026,7 +1157,13 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, item.ID, &project.ID)
 
 	// Re-fetch to get updated timestamp
-	return s.items.GetByProjectAndNumber(ctx, project.ID, item.ItemNumber)
+	updated, err := s.items.GetByProjectAndNumber(ctx, project.ID, item.ItemNumber)
+	if err != nil {
+		return nil, fmt.Errorf("fetching updated work item: %w", err)
+	}
+	enriched := []model.WorkItem{*updated}
+	s.enrichWorkItemsWithHierarchy(ctx, info, enriched)
+	return &enriched[0], nil
 }
 
 // Delete soft-deletes a work item.
@@ -1046,8 +1183,39 @@ func (s *WorkItemService) Delete(ctx context.Context, info *model.AuthInfo, proj
 		return err
 	}
 
+	var parentItem *model.WorkItem
+	if item.ParentID != nil {
+		if p, err := s.items.GetByID(ctx, *item.ParentID); err == nil {
+			parentItem = p
+		}
+		if err := s.items.SetParent(ctx, item.ID, nil, 0); err != nil {
+			return fmt.Errorf("clearing deleted item parent: %w", err)
+		}
+	}
+
 	if err := s.items.Delete(ctx, item.ID); err != nil {
 		return fmt.Errorf("deleting work item: %w", err)
+	}
+
+	if parentItem != nil {
+		s.recordEventWithMetadata(ctx, parentItem.ID, info, "sub_item_removed", model.VisibilityInternal, map[string]interface{}{
+			"child_id":         item.ID.String(),
+			"child_display_id": workItemDisplayID(item, project),
+			"child_title":      item.Title,
+		})
+	}
+
+	detachedChildren, err := s.items.DetachDirectChildren(ctx, item.ID)
+	if err != nil {
+		return fmt.Errorf("detaching direct sub-items: %w", err)
+	}
+	parentDisplayID := workItemDisplayID(item, project)
+	for i := range detachedChildren {
+		s.recordEventWithMetadata(ctx, detachedChildren[i].ID, info, "parent_removed", model.VisibilityInternal, map[string]interface{}{
+			"parent_id":         item.ID.String(),
+			"parent_display_id": parentDisplayID,
+			"parent_title":      item.Title,
+		})
 	}
 
 	if s.agentSessions != nil {
@@ -1918,6 +2086,9 @@ func (s *WorkItemService) requireRole(ctx context.Context, info *model.AuthInfo,
 // eventActorFromAuthInfo returns actor fields for a WorkItemEvent based on the auth info.
 // System keys get ActorType "system_key" with key metadata; regular users get ActorType "user" with their UserID.
 func eventActorFromAuthInfo(info *model.AuthInfo) (actorID *uuid.UUID, actorType string, metadata map[string]interface{}) {
+	if info == nil {
+		return nil, model.ActorTypeSystemKey, nil
+	}
 	if info.IsSystemKey() {
 		return nil, model.ActorTypeSystemKey, map[string]interface{}{
 			"key_id":   info.KeyID.String(),
@@ -2699,6 +2870,7 @@ func (s *WorkItemService) ListWatchedItems(ctx context.Context, info *model.Auth
 			return nil, err
 		}
 		s.attachRepoSummaries(ctx, result.Items)
+		s.enrichWorkItemsWithHierarchy(ctx, info, result.Items)
 		return result, nil
 	}
 
@@ -2748,6 +2920,7 @@ func (s *WorkItemService) ListWatchedItems(ctx context.Context, info *model.Auth
 		return nil, err
 	}
 	s.attachRepoSummaries(ctx, result.Items)
+	s.enrichWorkItemsWithHierarchy(ctx, info, result.Items)
 	return result, nil
 }
 

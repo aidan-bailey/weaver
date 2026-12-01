@@ -2,10 +2,12 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -229,10 +231,13 @@ func (m *mockWorkflowRepo) IsInUse(_ context.Context, _ uuid.UUID) (bool, error)
 // --- Mock work item repository ---
 
 type mockWorkItemRepo struct {
-	items        map[uuid.UUID]*model.WorkItem
-	byProjectNum map[string]*model.WorkItem // key: "projectID:itemNumber"
-	counters     map[uuid.UUID]int          // project item counters
-	projectKeys  map[uuid.UUID]string       // projectID -> project key
+	items             map[uuid.UUID]*model.WorkItem
+	byProjectNum      map[string]*model.WorkItem // key: "projectID:itemNumber"
+	counters          map[uuid.UUID]int          // project item counters
+	projectKeys       map[uuid.UUID]string       // projectID -> project key
+	statusCategoryFn  func(projectID uuid.UUID, itemType, status string) string
+	projectDeletedFn  func(projectID uuid.UUID) bool
+	countIncompleteFn func(itemID uuid.UUID) (int, error)
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -242,6 +247,46 @@ func newMockWorkItemRepo() *mockWorkItemRepo {
 		counters:     make(map[uuid.UUID]int),
 		projectKeys:  make(map[uuid.UUID]string),
 	}
+}
+
+func (m *mockWorkItemRepo) isProjectDeleted(projectID uuid.UUID) bool {
+	if m.projectDeletedFn != nil {
+		return m.projectDeletedFn(projectID)
+	}
+	return false
+}
+
+func (m *mockWorkItemRepo) statusCategory(projectID uuid.UUID, itemType, status string) string {
+	if m.statusCategoryFn != nil {
+		if cat := m.statusCategoryFn(projectID, itemType, status); cat != "" {
+			return cat
+		}
+	}
+	switch status {
+	case "done":
+		return model.CategoryDone
+	case "cancelled":
+		return model.CategoryCancelled
+	case "in_progress":
+		return model.CategoryInProgress
+	default:
+		return model.CategoryTodo
+	}
+}
+
+func (m *mockWorkItemRepo) displayIDFor(item *model.WorkItem) string {
+	if item.DisplayID != "" {
+		return item.DisplayID
+	}
+	if key, ok := m.projectKeys[item.ProjectID]; ok && item.ItemNumber > 0 {
+		return fmt.Sprintf("%s-%d", key, item.ItemNumber)
+	}
+	return ""
+}
+
+func cloneWorkItem(item *model.WorkItem) *model.WorkItem {
+	cp := *item
+	return &cp
 }
 
 func itemKey(projectID uuid.UUID, itemNumber int) string {
@@ -261,9 +306,18 @@ func (m *mockWorkItemRepo) Create(_ context.Context, item *model.WorkItem) error
 	now := time.Now()
 	item.CreatedAt = now
 	item.UpdatedAt = now
-	m.items[item.ID] = item
-	m.byProjectNum[itemKey(item.ProjectID, item.ItemNumber)] = item
+	cp := cloneWorkItem(item)
+	m.items[item.ID] = cp
+	m.byProjectNum[itemKey(item.ProjectID, item.ItemNumber)] = cp
 	return nil
+}
+
+func (m *mockWorkItemRepo) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	item, ok := m.items[id]
+	if !ok || item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
+		return nil, model.ErrNotFound
+	}
+	return cloneWorkItem(item), nil
 }
 
 func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error) {
@@ -272,13 +326,19 @@ func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uu
 	if !ok || item.DeletedAt != nil {
 		return nil, model.ErrNotFound
 	}
-	return item, nil
+	return cloneWorkItem(item), nil
 }
 
 func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
 	var matched []model.WorkItem
 	for _, item := range m.items {
-		if item.ProjectID != projectID || item.DeletedAt != nil {
+		if item.DeletedAt != nil {
+			continue
+		}
+		if !filter.SkipProjectFilter && item.ProjectID != projectID {
+			continue
+		}
+		if len(filter.ItemIDs) > 0 && !slices.Contains(filter.ItemIDs, item.ID) {
 			continue
 		}
 		if len(filter.Types) > 0 && !contains(filter.Types, item.Type) {
@@ -296,7 +356,7 @@ func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *
 		if filter.AssigneeID != nil && (item.AssigneeID == nil || *item.AssigneeID != *filter.AssigneeID) {
 			continue
 		}
-		matched = append(matched, *item)
+		matched = append(matched, *cloneWorkItem(item))
 	}
 
 	total := len(matched)
@@ -333,8 +393,9 @@ func (m *mockWorkItemRepo) Update(_ context.Context, item *model.WorkItem) error
 	}
 	now := time.Now()
 	item.UpdatedAt = now
-	m.items[item.ID] = item
-	m.byProjectNum[itemKey(item.ProjectID, item.ItemNumber)] = item
+	cp := cloneWorkItem(item)
+	m.items[item.ID] = cp
+	m.byProjectNum[itemKey(item.ProjectID, item.ItemNumber)] = cp
 	return nil
 }
 
@@ -355,6 +416,337 @@ func (m *mockWorkItemRepo) TouchUpdatedAt(_ context.Context, id uuid.UUID) error
 	}
 	item.UpdatedAt = time.Now()
 	return nil
+}
+
+func (m *mockWorkItemRepo) sortedDirectChildren(parentID uuid.UUID) []*model.WorkItem {
+	var children []*model.WorkItem
+	for _, item := range m.items {
+		if item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
+			continue
+		}
+		if item.ParentID != nil && *item.ParentID == parentID {
+			children = append(children, item)
+		}
+	}
+	slices.SortFunc(children, func(a, b *model.WorkItem) int {
+		if c := cmp.Compare(a.ParentPosition, b.ParentPosition); c != 0 {
+			return c
+		}
+		return a.CreatedAt.Compare(b.CreatedAt)
+	})
+	return children
+}
+
+func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID) ([]model.SubItemDetail, error) {
+	children := m.sortedDirectChildren(parentID)
+	items := make([]model.SubItemDetail, 0, len(children))
+	childIDs := make([]uuid.UUID, 0, len(children))
+	for _, c := range children {
+		items = append(items, model.SubItemDetail{
+			ID:             c.ID,
+			ProjectID:      c.ProjectID,
+			ProjectKey:     m.projectKeys[c.ProjectID],
+			ItemNumber:     c.ItemNumber,
+			DisplayID:      m.displayIDFor(c),
+			Type:           c.Type,
+			Title:          c.Title,
+			Status:         c.Status,
+			StatusCategory: m.statusCategory(c.ProjectID, c.Type, c.Status),
+			Priority:       c.Priority,
+			AssigneeID:     c.AssigneeID,
+			Position:       c.ParentPosition,
+		})
+		childIDs = append(childIDs, c.ID)
+	}
+	summaries, err := m.GetSubItemSummaries(ctx, childIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if s, ok := summaries[items[i].ID]; ok {
+			sc := s
+			items[i].SubItemSummary = &sc
+		}
+	}
+	return items, nil
+}
+
+func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uuid.UUID) (map[uuid.UUID]model.SubItemSummary, error) {
+	out := make(map[uuid.UUID]model.SubItemSummary)
+	if len(parentIDs) == 0 {
+		return out, nil
+	}
+	wanted := make(map[uuid.UUID]bool, len(parentIDs))
+	for _, id := range parentIDs {
+		wanted[id] = true
+	}
+	for _, item := range m.items {
+		if item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) || item.ParentID == nil {
+			continue
+		}
+		if !wanted[*item.ParentID] {
+			continue
+		}
+		s := out[*item.ParentID]
+		s.Total++
+		cat := m.statusCategory(item.ProjectID, item.Type, item.Status)
+		if cat == model.CategoryDone || cat == model.CategoryCancelled {
+			s.Completed++
+		}
+		out[*item.ParentID] = s
+	}
+	return out, nil
+}
+
+func (m *mockWorkItemRepo) GetParentSummaries(_ context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error) {
+	out := make(map[uuid.UUID]model.ParentSummary)
+	for _, cid := range childIDs {
+		c, ok := m.items[cid]
+		if !ok || c.DeletedAt != nil || m.isProjectDeleted(c.ProjectID) || c.ParentID == nil {
+			continue
+		}
+		p, ok := m.items[*c.ParentID]
+		if !ok || p.DeletedAt != nil || m.isProjectDeleted(p.ProjectID) {
+			continue
+		}
+		out[cid] = model.ParentSummary{
+			ID:             p.ID,
+			ProjectKey:     m.projectKeys[p.ProjectID],
+			ItemNumber:     p.ItemNumber,
+			DisplayID:      m.displayIDFor(p),
+			Title:          p.Title,
+			Status:         p.Status,
+			StatusCategory: m.statusCategory(p.ProjectID, p.Type, p.Status),
+		}
+	}
+	return out, nil
+}
+
+func (m *mockWorkItemRepo) GetAncestorChain(_ context.Context, itemID uuid.UUID) ([]uuid.UUID, error) {
+	var chain []uuid.UUID
+	seen := make(map[uuid.UUID]bool)
+	curID := &itemID
+	for curID != nil && len(chain) < model.MaxSubItemDepth+2 {
+		if seen[*curID] {
+			break
+		}
+		item, ok := m.items[*curID]
+		if !ok || item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
+			break
+		}
+		seen[*curID] = true
+		chain = append(chain, item.ID)
+		curID = item.ParentID
+	}
+	return chain, nil
+}
+
+func (m *mockWorkItemRepo) GetMaxDescendantDepth(_ context.Context, itemID uuid.UUID) (int, error) {
+	type node struct {
+		id    uuid.UUID
+		depth int
+	}
+	item, ok := m.items[itemID]
+	if !ok || item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
+		return 0, nil
+	}
+	seen := map[uuid.UUID]bool{itemID: true}
+	queue := []node{{id: itemID, depth: 0}}
+	maxDepth := 0
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.depth > maxDepth {
+			maxDepth = cur.depth
+		}
+		if cur.depth >= 16 {
+			continue
+		}
+		for _, cand := range m.items {
+			if cand.DeletedAt != nil || m.isProjectDeleted(cand.ProjectID) || cand.ParentID == nil || *cand.ParentID != cur.id {
+				continue
+			}
+			if !seen[cand.ID] {
+				seen[cand.ID] = true
+				queue = append(queue, node{id: cand.ID, depth: cur.depth + 1})
+			}
+		}
+	}
+	return maxDepth, nil
+}
+
+func (m *mockWorkItemRepo) CountIncompleteDescendants(_ context.Context, itemID uuid.UUID) (int, error) {
+	if m.countIncompleteFn != nil {
+		return m.countIncompleteFn(itemID)
+	}
+	type node struct {
+		id    uuid.UUID
+		depth int
+	}
+	item, ok := m.items[itemID]
+	if !ok || item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
+		return 0, nil
+	}
+	seen := map[uuid.UUID]bool{itemID: true}
+	queue := []node{{id: itemID, depth: 0}}
+	incomplete := 0
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		if cur.depth >= 16 {
+			continue
+		}
+		for _, cand := range m.items {
+			if cand.DeletedAt != nil || m.isProjectDeleted(cand.ProjectID) || cand.ParentID == nil || *cand.ParentID != cur.id {
+				continue
+			}
+			if seen[cand.ID] {
+				continue
+			}
+			seen[cand.ID] = true
+			cat := m.statusCategory(cand.ProjectID, cand.Type, cand.Status)
+			if cat != model.CategoryDone && cat != model.CategoryCancelled {
+				incomplete++
+			}
+			queue = append(queue, node{id: cand.ID, depth: cur.depth + 1})
+		}
+	}
+	return incomplete, nil
+}
+
+func (m *mockWorkItemRepo) NextSubItemPosition(_ context.Context, parentID uuid.UUID) (int, error) {
+	children := m.sortedDirectChildren(parentID)
+	if len(children) == 0 {
+		return 0, nil
+	}
+	maxPos := children[0].ParentPosition
+	for _, c := range children[1:] {
+		if c.ParentPosition > maxPos {
+			maxPos = c.ParentPosition
+		}
+	}
+	return maxPos + 1, nil
+}
+
+func (m *mockWorkItemRepo) SetParent(_ context.Context, childID uuid.UUID, parentID *uuid.UUID, position int) error {
+	item, ok := m.items[childID]
+	if !ok || item.DeletedAt != nil {
+		return model.ErrNotFound
+	}
+	item.ParentID = parentID
+	item.ParentPosition = position
+	item.UpdatedAt = time.Now()
+	return nil
+}
+
+func (m *mockWorkItemRepo) ReorderSubItems(_ context.Context, parentID uuid.UUID, orderedIDs []uuid.UUID) error {
+	children := m.sortedDirectChildren(parentID)
+	allChildIDs := make([]uuid.UUID, len(children))
+	for i, c := range children {
+		allChildIDs[i] = c.ID
+	}
+
+	allSet := make(map[uuid.UUID]struct{}, len(allChildIDs))
+	for _, id := range allChildIDs {
+		allSet[id] = struct{}{}
+	}
+	filteredVisible := make([]uuid.UUID, 0, len(orderedIDs))
+	visibleSet := make(map[uuid.UUID]struct{}, len(orderedIDs))
+	for _, id := range orderedIDs {
+		if _, ok := allSet[id]; !ok {
+			continue
+		}
+		if _, seen := visibleSet[id]; seen {
+			continue
+		}
+		visibleSet[id] = struct{}{}
+		filteredVisible = append(filteredVisible, id)
+	}
+	merged := make([]uuid.UUID, len(allChildIDs))
+	cursor := 0
+	for i, id := range allChildIDs {
+		if _, isVis := visibleSet[id]; isVis {
+			merged[i] = filteredVisible[cursor]
+			cursor++
+		} else {
+			merged[i] = id
+		}
+	}
+
+	now := time.Now()
+	for pos, id := range merged {
+		if item, ok := m.items[id]; ok {
+			item.ParentPosition = pos
+			item.UpdatedAt = now
+		}
+	}
+	return nil
+}
+
+func (m *mockWorkItemRepo) DetachDirectChildren(_ context.Context, parentID uuid.UUID) ([]model.WorkItem, error) {
+	var detached []model.WorkItem
+	now := time.Now()
+	for _, item := range m.items {
+		if item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
+			continue
+		}
+		if item.ParentID != nil && *item.ParentID == parentID {
+			item.ParentID = nil
+			item.ParentPosition = 0
+			item.UpdatedAt = now
+			detached = append(detached, *cloneWorkItem(item))
+		}
+	}
+	slices.SortFunc(detached, func(a, b model.WorkItem) int {
+		return cmp.Compare(a.ItemNumber, b.ItemNumber)
+	})
+	return detached, nil
+}
+
+func (m *mockWorkItemRepo) DetachCrossProjectLinksForProject(_ context.Context, projectID uuid.UUID) ([]model.DetachedSubItemLink, error) {
+	var links []model.DetachedSubItemLink
+	var children []*model.WorkItem
+	for _, item := range m.items {
+		if item.DeletedAt != nil || item.ParentID == nil {
+			continue
+		}
+		if m.isProjectDeleted(item.ProjectID) && item.ProjectID != projectID {
+			continue
+		}
+		parent, ok := m.items[*item.ParentID]
+		if !ok || parent.DeletedAt != nil {
+			continue
+		}
+		if m.isProjectDeleted(parent.ProjectID) && parent.ProjectID != projectID {
+			continue
+		}
+		if item.ProjectID == parent.ProjectID {
+			continue
+		}
+		if item.ProjectID != projectID && parent.ProjectID != projectID {
+			continue
+		}
+		children = append(children, item)
+	}
+	slices.SortFunc(children, func(a, b *model.WorkItem) int {
+		return cmp.Compare(a.ItemNumber, b.ItemNumber)
+	})
+	now := time.Now()
+	for _, c := range children {
+		p := m.items[*c.ParentID]
+		links = append(links, model.DetachedSubItemLink{
+			ChildID:         c.ID,
+			ChildDisplayID:  m.displayIDFor(c),
+			ChildTitle:      c.Title,
+			ParentID:        p.ID,
+			ParentDisplayID: m.displayIDFor(p),
+			ParentTitle:     p.Title,
+		})
+		c.ParentID = nil
+		c.ParentPosition = 0
+		c.UpdatedAt = now
+	}
+	return links, nil
 }
 
 func contains(slice []string, s string) bool {
@@ -1084,6 +1476,24 @@ func newTestWorkItemSetup() *testWorkItemSetup {
 	slaRepo := newMockSLARepo()
 	slaService := NewSLAService(slaRepo, projectRepo, memberRepo, workflowRepo)
 	store := newMockStorage()
+	itemRepo.projectDeletedFn = func(projectID uuid.UUID) bool {
+		_, err := projectRepo.GetByID(context.Background(), projectID)
+		return err != nil
+	}
+	itemRepo.statusCategoryFn = func(projectID uuid.UUID, itemType, status string) string {
+		var wfID uuid.UUID
+		if tw, err := typeWorkflowRepo.GetByProjectAndType(context.Background(), projectID, itemType); err == nil {
+			wfID = tw.WorkflowID
+		} else if proj, err := projectRepo.GetByID(context.Background(), projectID); err == nil && proj.DefaultWorkflowID != nil {
+			wfID = *proj.DefaultWorkflowID
+		}
+		if wfID != uuid.Nil {
+			if cat, err := workflowRepo.GetStatusCategory(context.Background(), wfID, status); err == nil {
+				return cat
+			}
+		}
+		return ""
+	}
 	svc := NewWorkItemService(
 		WithWorkItemRepos(itemRepo, eventRepo, commentRepo, relationRepo, attachRepo, timeEntryRepo, watcherRepo),
 		WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),

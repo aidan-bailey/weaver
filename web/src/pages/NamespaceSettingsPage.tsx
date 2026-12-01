@@ -237,8 +237,9 @@ export function NamespaceSettingsPage() {
     <div className={`${containerClass(true)} py-6`}>
       <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
         <AppSidebar />
-        <div className="flex-1 min-w-0 max-w-3xl space-y-6">
-          {/* Page Header */}
+        <div className="flex-1 min-w-0">
+          <div className="max-w-3xl mx-auto space-y-6">
+            {/* Page Header */}
           <div>
             <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('namespaces.settingsTitle')}</h2>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('namespaces.settingsDescription')}</p>
@@ -569,6 +570,7 @@ export function NamespaceSettingsPage() {
               </Button>
             </div>
           </Modal>
+          </div>
         </div>
       </div>
     </div>

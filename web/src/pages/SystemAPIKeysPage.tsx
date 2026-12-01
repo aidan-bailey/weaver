@@ -165,7 +165,7 @@ export function SystemAPIKeysPage() {
   }
 
   return (
-    <div className="max-w-3xl">
+    <div className="max-w-3xl mx-auto">
       <div className="mb-6">
         <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
           {t('admin.apiKeys.title')}

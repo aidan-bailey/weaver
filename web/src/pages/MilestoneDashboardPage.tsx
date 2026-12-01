@@ -178,7 +178,7 @@ export function MilestoneDashboardPage() {
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'summary'
 
   return (
-    <div className="max-w-4xl space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-1 text-sm text-gray-500 dark:text-gray-400">
         <Link to={p(`/projects/${projectKey}/milestones`)} className="hover:text-gray-700 dark:hover:text-gray-300">

@@ -485,7 +485,7 @@ export function ProjectSettingsPage() {
   )
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6">
       {/* Page Header */}
       <div>
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('projects.settings.title')}</h2>

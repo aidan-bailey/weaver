@@ -132,65 +132,69 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
 
   return (
     <>
-      {/* Desktop: inline layout */}
-      <div className="hidden lg:flex items-end gap-2">
+      {/* Desktop: content-sized wrapping layout */}
+      <div className="hidden lg:flex flex-wrap items-center gap-2" data-testid="desktop-filter-bar">
         {leadingContent && (
-          <div className="flex-1 min-w-0">{leadingContent}</div>
+          <div className="shrink-0">{leadingContent}</div>
         )}
         {savedSearchSelector && (
-          <div className="flex-1 min-w-0">{savedSearchSelector}</div>
+          <div className="shrink-0 max-w-[15rem]">{savedSearchSelector}</div>
         )}
         {!hideTypeFilter && (
-          <div className="flex-1 min-w-0">
+          <div className="shrink-0">
             <MultiSelect options={typeOptions} selected={filter.type ?? []} onChange={(v) => setArray('type', v)} placeholder={t('workitems.filters.allTypes')} />
           </div>
         )}
-        <div className="flex-1 min-w-0">
+        <div className="shrink-0">
           <MultiSelect options={priorityOptions} selected={filter.priority ?? []} onChange={(v) => setArray('priority', v)} placeholder={t('workitems.filters.allPriorities')} />
         </div>
-        <div className="flex-1 min-w-0">
+        <div className="shrink-0">
           <MultiSelect options={statusOptions} selected={filter.status ?? []} onChange={(v) => setArray('status', v)} placeholder={t('workitems.filters.allStatuses')} groupActions={statusGroupActions} />
         </div>
-        <div className="flex-1 min-w-0">
+        <div className="shrink-0">
           <MultiSelect options={assigneeOptions} selected={filter.assignee ?? []} onChange={(v) => setArray('assignee', v)} placeholder={t('workitems.filters.allAssignees')} searchable />
         </div>
         {milestones.length > 0 && (
-          <div className="flex-1 min-w-0">
+          <div className="shrink-0">
             <MultiSelect options={milestoneOptions} selected={filter.milestone ?? []} onChange={(v) => setArray('milestone', v)} placeholder={t('workitems.filters.allMilestones')} />
           </div>
         )}
         {repositories.length > 0 && (
-          <div className="flex-1 min-w-0">
+          <div className="shrink-0">
             <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
           </div>
         )}
-        {onSave && (
-          <Tooltip content={t('workitems.filters.save')}>
-            <button
-              onClick={onSave}
-              className="relative shrink-0 py-2.5 px-2.5 inline-flex items-center justify-center rounded-md border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-800"
-              aria-label={t('workitems.filters.save')}
-            >
-              <Save className="h-4 w-4" />
-              {hasActiveSearch && hasUnsavedChanges && (
-                <span className="absolute -top-1 -right-1 flex h-2 w-2 rounded-full bg-amber-500" />
-              )}
-            </button>
-          </Tooltip>
-        )}
-        {onClearFilters && (
-          <Tooltip content={t('workitems.filters.clearAll')}>
-            <button
-              onClick={onClearFilters}
-              className="shrink-0 py-2.5 px-2.5 inline-flex items-center justify-center rounded-md border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-800"
-              aria-label={t('workitems.filters.clearAll')}
-            >
-              <Eraser className="h-4 w-4" />
-            </button>
-          </Tooltip>
-        )}
-        {trailingContent && (
-          <div className="shrink-0">{trailingContent}</div>
+        {(onSave || onClearFilters || trailingContent) && (
+          <div className="ml-auto flex items-center gap-2 shrink-0">
+            {onSave && (
+              <Tooltip content={t('workitems.filters.save')}>
+                <button
+                  onClick={onSave}
+                  className="relative shrink-0 py-2.5 px-2.5 inline-flex items-center justify-center rounded-md border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  aria-label={t('workitems.filters.save')}
+                >
+                  <Save className="h-4 w-4" />
+                  {hasActiveSearch && hasUnsavedChanges && (
+                    <span className="absolute -top-1 -right-1 flex h-2 w-2 rounded-full bg-amber-500" />
+                  )}
+                </button>
+              </Tooltip>
+            )}
+            {onClearFilters && (
+              <Tooltip content={t('workitems.filters.clearAll')}>
+                <button
+                  onClick={onClearFilters}
+                  className="shrink-0 py-2.5 px-2.5 inline-flex items-center justify-center rounded-md border border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  aria-label={t('workitems.filters.clearAll')}
+                >
+                  <Eraser className="h-4 w-4" />
+                </button>
+              </Tooltip>
+            )}
+            {trailingContent && (
+              <div className="shrink-0">{trailingContent}</div>
+            )}
+          </div>
         )}
       </div>
 

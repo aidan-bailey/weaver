@@ -47,16 +47,18 @@ export function PreferencesPage() {
 
       <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
         <PreferencesSidebar />
-        <div className="flex-1 min-w-0 max-w-3xl">
-          <Routes>
-            <Route index element={<Navigate to="profile" replace />} />
-            <Route path="profile" element={<ProfilePage />} />
-            <Route path="general" element={<GeneralPage />} />
-            <Route path="appearance" element={<AppearancePage />} />
-            <Route path="notifications" element={<NotificationsPage />} />
-            <Route path="authentication" element={<AuthenticationPage />} />
-            <Route path="api-keys" element={<Navigate to="/preferences/authentication" replace />} />
-          </Routes>
+        <div className="flex-1 min-w-0">
+          <div className="max-w-3xl mx-auto">
+            <Routes>
+              <Route index element={<Navigate to="profile" replace />} />
+              <Route path="profile" element={<ProfilePage />} />
+              <Route path="general" element={<GeneralPage />} />
+              <Route path="appearance" element={<AppearancePage />} />
+              <Route path="notifications" element={<NotificationsPage />} />
+              <Route path="authentication" element={<AuthenticationPage />} />
+              <Route path="api-keys" element={<Navigate to="/preferences/authentication" replace />} />
+            </Routes>
+          </div>
         </div>
       </div>
     </div>

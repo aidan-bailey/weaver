@@ -49,7 +49,7 @@ export function QueueSettingsPage() {
 
   if (!queue) {
     return (
-      <div className="max-w-3xl">
+      <div className="max-w-3xl mx-auto">
         <p className="text-red-600 dark:text-red-400">{t('queues.notFound')}</p>
       </div>
     )
@@ -62,7 +62,7 @@ export function QueueSettingsPage() {
   ]
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6">
       <div className="flex items-center gap-3">
         <Link
           to={p(`/projects/${projectKey}/queues`)}

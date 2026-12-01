@@ -75,24 +75,33 @@ export function WorkItemDetailPage() {
   const { user } = useAuth()
   const updateMutation = useUpdateWorkItem(projectKey ?? '')
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
+  const currentDisplayId = projectKey && itemNumber ? `${projectKey}-${itemNumber}` : ''
   const { data: subItemsData } = useSubItems(projectKey ?? '', itemNumber)
   const fromCheckboxMutation = useCreateSubItemFromCheckbox(projectKey ?? '', itemNumber)
-  const [convertingLine, setConvertingLine] = useState<number | null>(null)
+  const { reset: resetFromCheckbox } = fromCheckboxMutation
+  const [convertingTarget, setConvertingTarget] = useState<{ displayId: string; line: number } | null>(null)
   const handleConvertCheckbox = useCallback(
     (lineNumber: number, expectedLine: string) => {
       if (fromCheckboxMutation.isPending) return
-      setConvertingLine(lineNumber)
+      const targetDisplayId = currentDisplayId
+      setConvertingTarget({ displayId: targetDisplayId, line: lineNumber })
       fromCheckboxMutation.mutate(
         { line_number: lineNumber, expected_line: expectedLine },
         {
           onSettled: () => {
-            setConvertingLine((prev) => (prev === lineNumber ? null : prev))
+            setConvertingTarget((prev) =>
+              prev && prev.displayId === targetDisplayId && prev.line === lineNumber ? null : prev,
+            )
           },
         },
       )
     },
-    [fromCheckboxMutation],
+    [fromCheckboxMutation, currentDisplayId],
   )
+
+  useEffect(() => {
+    resetFromCheckbox()
+  }, [currentDisplayId, resetFromCheckbox])
 
   // Inbox: find if this work item is in the user's inbox
   const { data: inboxData } = useInboxItems(
@@ -119,7 +128,6 @@ export function WorkItemDetailPage() {
   const readOnly = !canEdit
   const { enabled: loomEnabled } = useLoomSettings()
 
-  const currentDisplayId = projectKey && itemNumber ? `${projectKey}-${itemNumber}` : ''
   // Prefer the API-provided absolute URL (built from the instance's configured
   // base URL); fall back to the current origin when the API omits it.
   const itemUrl = item?.url || `${window.location.origin}${p(`/projects/${projectKey}/items/${itemNumber}`)}`
@@ -277,6 +285,13 @@ export function WorkItemDetailPage() {
       })
     }
   }, [uploadMut])
+
+  const startEditingDescription = useCallback(() => {
+    if (!item) return
+    resetFromCheckbox()
+    setDescDraft(item.description ?? '')
+    setEditingDesc(true)
+  }, [item, resetFromCheckbox])
 
   const { handlePaste: handleDescPaste, handleDrop: handleDescDrop, handleDragOver: handleDescDragOver } = usePasteUpload({
     projectKey: projectKey ?? '',
@@ -546,13 +561,13 @@ export function WorkItemDetailPage() {
             <div className="flex items-center gap-1 mb-1">
               <h3
                 className="text-sm font-medium text-gray-500 dark:text-gray-400 select-none"
-                onDoubleClick={readOnly ? undefined : () => { setDescDraft(item.description ?? ''); setEditingDesc(true) }}
+                onDoubleClick={readOnly ? undefined : startEditingDescription}
               >{t('workitems.detail.description')}</h3>
               <ConfirmCheck visible={descConfirmed} />
               {!readOnly && !editingDesc && (
                 <button
                   className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors opacity-0 group-hover/desc:opacity-100"
-                  onClick={() => { setDescDraft(item.description ?? ''); setEditingDesc(true) }}
+                  onClick={startEditingDescription}
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M11.5 2.5a1.5 1.5 0 012.121 2.121L6.5 11.743l-2.5.757.757-2.5L11.5 2.5z" />
@@ -607,7 +622,7 @@ export function WorkItemDetailPage() {
             ) : (
               <div
                 className="relative group/descbody border border-transparent hover:border-gray-300 dark:hover:border-gray-600 rounded p-2 min-h-[2rem]"
-                onDoubleClick={readOnly ? undefined : () => { setDescDraft(item.description ?? ''); setEditingDesc(true) }}
+                onDoubleClick={readOnly ? undefined : startEditingDescription}
               >
                 {item.description ? (
                   <DescriptionWithInlineComments
@@ -621,7 +636,7 @@ export function WorkItemDetailPage() {
                     onOpenThread={setOpenThreadRootId}
                     subItems={subItemsData?.data}
                     onConvertCheckbox={handleConvertCheckbox}
-                    convertingLine={convertingLine}
+                    convertingLine={convertingTarget?.displayId === currentDisplayId ? convertingTarget.line : null}
                     convertError={
                       fromCheckboxMutation.isError
                         ? getLocalizedError(fromCheckboxMutation.error, t, 'workitems.detail.updateError')

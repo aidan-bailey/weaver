@@ -164,16 +164,7 @@ test.describe('Source repositories', () => {
       await manageLink.click();
       await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/settings\\?tab=repositories$`));
 
-      // Assign a repository and verify the read-only list on the Repositories page.
-      await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
-      await page.goto(`/d/projects/${testProject.key}/repositories`);
-      await expect(page.getByRole('link', { name: repo.name })).toBeVisible({ timeout: 10000 });
-      await expect(page.getByText('git.example.test')).toBeVisible();
-      await expect(page.getByRole('link', { name: `Open ${repo.name} in a new tab` })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Assign', exact: true })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Unassign', exact: true })).toHaveCount(0);
-
-      // Regular project member sees linked repos with no 403s and no Manage link.
+      // Regular project member: create and verify empty state (no Manage link, no 403s).
       const created = await api.createUser(request, adminToken, memberEmail, `Repo Member ${uid}`);
       const tempLogin = await api.login(request, memberEmail, created.temporary_password);
       await api.changePassword(request, tempLogin.token, created.temporary_password, memberPassword);
@@ -197,13 +188,31 @@ test.describe('Source repositories', () => {
         const memberPage = await memberContext.newPage();
         const forbiddenResponses: string[] = [];
         memberPage.on('response', (res) => {
-          if (res.status() === 403 && res.url().includes('/repositories')) {
+          if (res.status() === 403 && res.url().includes('/api/')) {
             forbiddenResponses.push(res.url());
           }
         });
 
-        await memberPage.goto(`/d/projects/${testProject.key}/repositories`);
-        await expect(memberPage.getByRole('link', { name: repo.name })).toBeVisible({ timeout: 10000 });
+        await memberPage.goto(`/d/projects/${testProject.key}/`);
+        await dismissWelcomeModal(memberPage);
+        await memberPage.getByRole('link', { name: 'Repositories', exact: true }).click();
+        await expect(memberPage).toHaveURL(new RegExp(`/d/projects/${testProject.key}/repositories$`));
+        await expect(memberPage.getByText('No repositories are assigned to this project.')).toBeVisible({ timeout: 10000 });
+        await expect(memberPage.getByRole('link', { name: 'Manage', exact: true })).toHaveCount(0);
+
+        // Assign a repository and verify the read-only list for both owner and regular member.
+        await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+
+        await page.goto(`/d/projects/${testProject.key}/repositories`);
+        await expect(page.getByRole('link', { name: repo.name, exact: true })).toBeVisible({ timeout: 10000 });
+        await expect(page.getByText('git.example.test')).toBeVisible();
+        await expect(page.getByRole('link', { name: `Open ${repo.name} in a new tab`, exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Assign', exact: true })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: 'Unassign', exact: true })).toHaveCount(0);
+
+        await memberPage.reload();
+        await expect(memberPage.getByRole('link', { name: repo.name, exact: true })).toBeVisible({ timeout: 10000 });
+        await expect(memberPage.getByRole('link', { name: `Open ${repo.name} in a new tab`, exact: true })).toBeVisible();
         await expect(memberPage.getByRole('link', { name: 'Manage', exact: true })).toHaveCount(0);
         await expect(memberPage.getByRole('button', { name: 'Assign', exact: true })).toHaveCount(0);
         await expect(memberPage.getByRole('button', { name: 'Unassign', exact: true })).toHaveCount(0);

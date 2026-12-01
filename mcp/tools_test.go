@@ -239,3 +239,374 @@ func TestDeleteRelationNeedsAnIdentifier(t *testing.T) {
 		t.Fatalf("expected no API calls, listed=%d deleted=%v", srv.listed, srv.deleted)
 	}
 }
+
+type subItemTestServer struct {
+	*httptest.Server
+	listCalls    int
+	createBodies []map[string]any
+	reorderBody  []string
+	deletedIDs   []string
+	listQuery    string
+}
+
+func newSubItemTestServer(t *testing.T, projectKey string, itemNumber int, items []SubItemDetail, completed, total int) *subItemTestServer {
+	t.Helper()
+	ts := &subItemTestServer{}
+	base := "/api/v1/default/projects/" + projectKey + "/items/" + strconv.Itoa(itemNumber) + "/sub-items"
+	mux := http.NewServeMux()
+	mux.HandleFunc(base, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			ts.listCalls++
+			payload, err := json.Marshal(map[string]any{
+				"data": items,
+				"meta": map[string]int{
+					"total":     total,
+					"completed": completed,
+				},
+			})
+			if err != nil {
+				t.Fatalf("marshal sub-items: %v", err)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(payload)
+		case http.MethodPost:
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode POST body: %v", err)
+			}
+			ts.createBodies = append(ts.createBodies, body)
+			created := SubItemDetail{
+				ID:             "0198f1a0-9999-7000-8000-000000000009",
+				ProjectID:      "0198f1a0-0000-7000-8000-000000000001",
+				ProjectKey:     projectKey,
+				ItemNumber:     99,
+				DisplayID:      projectKey + "-99",
+				Type:           "task",
+				Title:          "Sub-item",
+				Status:         "open",
+				StatusCategory: "todo",
+				Priority:       "medium",
+			}
+			if title, ok := body["title"].(string); ok && title != "" {
+				created.Title = title
+			}
+			if childID, ok := body["child_display_id"].(string); ok && childID != "" {
+				created.DisplayID = childID
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusCreated)
+			}
+			writeData(t, w, created)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	mux.HandleFunc(base+"/reorder", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			OrderedIDs []string `json:"ordered_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode reorder body: %v", err)
+		}
+		ts.reorderBody = body.OrderedIDs
+		writeData(t, w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc(base+"/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ts.deletedIDs = append(ts.deletedIDs, strings.TrimPrefix(r.URL.Path, base+"/"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/api/v1/default/projects/"+projectKey+"/items", func(w http.ResponseWriter, r *http.Request) {
+		ts.listQuery = r.URL.RawQuery
+		writeData(t, w, []any{})
+	})
+	ts.Server = httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestListSubItemsTool(t *testing.T) {
+	items := []SubItemDetail{
+		{
+			ID:             "0198f1a0-2222-7000-8000-000000000002",
+			ProjectKey:     "TF",
+			ItemNumber:     2,
+			DisplayID:      "TF-2",
+			Type:           "task",
+			Title:          "First sub",
+			Status:         "done",
+			StatusCategory: "done",
+			Priority:       "high",
+			Position:       0,
+		},
+		{
+			ID:             "0198f1a0-3333-7000-8000-000000000003",
+			ProjectKey:     "TF",
+			ItemNumber:     3,
+			DisplayID:      "TF-3",
+			Type:           "bug",
+			Title:          "Second sub",
+			Status:         "open",
+			StatusCategory: "todo",
+			Priority:       "low",
+			Position:       1,
+		},
+	}
+	srv := newSubItemTestServer(t, "TF", 1, items, 1, 2)
+	useServerURL(t, srv.URL)
+
+	result, err := handleListSubItems(context.Background(), toolRequest(map[string]any{
+		"display_id": "TF-1",
+	}))
+	if err != nil {
+		t.Fatalf("handleListSubItems: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	if srv.listCalls != 1 {
+		t.Fatalf("expected 1 GET call, got %d", srv.listCalls)
+	}
+	text := resultText(t, result)
+	for _, want := range []string{"TF-2", "TF-3", "First sub", "Second sub", "done", "open", "high", "low", "1/2"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestCreateSubItemTool(t *testing.T) {
+	srv := newSubItemTestServer(t, "TF", 1, nil, 0, 0)
+	useServerURL(t, srv.URL)
+
+	result, err := handleCreateSubItem(context.Background(), toolRequest(map[string]any{
+		"display_id":  "TF-1",
+		"title":       "New child",
+		"type":        "task",
+		"project_key": "BE",
+		"priority":    "high",
+	}))
+	if err != nil {
+		t.Fatalf("handleCreateSubItem: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	if len(srv.createBodies) != 1 {
+		t.Fatalf("expected 1 POST call, got %d", len(srv.createBodies))
+	}
+	body := srv.createBodies[0]
+	if body["title"] != "New child" || body["type"] != "task" || body["project_key"] != "BE" || body["priority"] != "high" {
+		t.Fatalf("unexpected POST body: %#v", body)
+	}
+}
+
+func TestLinkSubItemTool(t *testing.T) {
+	srv := newSubItemTestServer(t, "TF", 1, nil, 0, 0)
+	useServerURL(t, srv.URL)
+
+	result, err := handleLinkSubItem(context.Background(), toolRequest(map[string]any{
+		"display_id":       "TF-1",
+		"child_display_id": "TF-5",
+		"replace_parent":   true,
+	}))
+	if err != nil {
+		t.Fatalf("handleLinkSubItem: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	if len(srv.createBodies) != 1 {
+		t.Fatalf("expected 1 POST call, got %d", len(srv.createBodies))
+	}
+	body := srv.createBodies[0]
+	if body["child_display_id"] != "TF-5" || body["replace_parent"] != true {
+		t.Fatalf("unexpected POST body: %#v", body)
+	}
+}
+
+func TestUnlinkSubItemTool(t *testing.T) {
+	items := []SubItemDetail{
+		{
+			ID:         "0198f1a0-5555-7000-8000-000000000005",
+			ProjectKey: "TF",
+			ItemNumber: 5,
+			DisplayID:  "TF-5",
+			Title:      "Child five",
+		},
+	}
+	srv := newSubItemTestServer(t, "TF", 1, items, 0, 1)
+	useServerURL(t, srv.URL)
+
+	result, err := handleUnlinkSubItem(context.Background(), toolRequest(map[string]any{
+		"display_id":       "TF-1",
+		"child_display_id": "TF-5",
+	}))
+	if err != nil {
+		t.Fatalf("handleUnlinkSubItem: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	if srv.listCalls != 1 {
+		t.Fatalf("expected 1 GET call to resolve child_display_id, got %d", srv.listCalls)
+	}
+	if len(srv.deletedIDs) != 1 || srv.deletedIDs[0] != "0198f1a0-5555-7000-8000-000000000005" {
+		t.Fatalf("deleted %v, want [0198f1a0-5555-7000-8000-000000000005]", srv.deletedIDs)
+	}
+}
+
+func TestReorderSubItemsTool(t *testing.T) {
+	items := []SubItemDetail{
+		{
+			ID:         "0198f1a0-2222-7000-8000-000000000002",
+			ProjectKey: "TF",
+			ItemNumber: 2,
+			DisplayID:  "TF-2",
+		},
+		{
+			ID:         "0198f1a0-3333-7000-8000-000000000003",
+			ProjectKey: "TF",
+			ItemNumber: 3,
+			DisplayID:  "TF-3",
+		},
+	}
+	srv := newSubItemTestServer(t, "TF", 1, items, 0, 2)
+	useServerURL(t, srv.URL)
+
+	result, err := handleReorderSubItems(context.Background(), toolRequest(map[string]any{
+		"display_id":          "TF-1",
+		"ordered_display_ids": []any{"TF-3", "TF-2"},
+	}))
+	if err != nil {
+		t.Fatalf("handleReorderSubItems: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	if len(srv.reorderBody) != 2 ||
+		srv.reorderBody[0] != "0198f1a0-3333-7000-8000-000000000003" ||
+		srv.reorderBody[1] != "0198f1a0-2222-7000-8000-000000000002" {
+		t.Fatalf("ordered_ids = %v", srv.reorderBody)
+	}
+}
+
+func TestListWorkItemsTool_HierarchyFilters(t *testing.T) {
+	srv := newSubItemTestServer(t, "TF", 1, nil, 0, 0)
+	useServerURL(t, srv.URL)
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{
+		"project":       "TF",
+		"parent":        "TF-1",
+		"has_parent":    true,
+		"has_sub_items": false,
+	}))
+	if err != nil {
+		t.Fatalf("handleListWorkItems: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	for _, want := range []string{"parent=TF-1", "has_parent=true", "has_sub_items=false"} {
+		if !strings.Contains(srv.listQuery, want) {
+			t.Errorf("query %q missing %q", srv.listQuery, want)
+		}
+	}
+}
+
+func TestFormatWorkItemWithClient_Hierarchy(t *testing.T) {
+	item := &WorkItem{
+		ID:         "0198f1a0-2222-7000-8000-000000000002",
+		ProjectKey: "TF",
+		ItemNumber: 2,
+		DisplayID:  "TF-2",
+		Type:       "task",
+		Title:      "Child task",
+		Status:     "in_progress",
+		Priority:   "high",
+		Parent: &ParentSummary{
+			ID:             "0198f1a0-1111-7000-8000-000000000001",
+			ProjectKey:     "TF",
+			ItemNumber:     1,
+			DisplayID:      "TF-1",
+			Title:          "Parent epic",
+			Status:         "open",
+			StatusCategory: "todo",
+		},
+		SubItemSummary: &SubItemSummary{
+			Total:     3,
+			Completed: 1,
+		},
+		CreatedAt: "2026-12-01T00:00:00Z",
+		UpdatedAt: "2026-12-01T00:00:00Z",
+	}
+
+	out := formatWorkItemWithClient(item, nil)
+	for _, want := range []string{"Parent**: TF-1 (Parent epic) [open]", "Sub-items**: 1/3 completed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("formatted output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestRelationToolsDirectToSubItemTools(t *testing.T) {
+	createSchema, _ := json.Marshal(createRelationTool())
+	if strings.Contains(string(createSchema), "parent_of") || strings.Contains(string(createSchema), "child_of") {
+		t.Errorf("create_relation still mentions parent_of/child_of: %s", createSchema)
+	}
+	if !strings.Contains(string(createSchema), "link_sub_item") {
+		t.Errorf("create_relation should direct callers to link_sub_item: %s", createSchema)
+	}
+
+	deleteSchema, _ := json.Marshal(deleteRelationTool())
+	if strings.Contains(string(deleteSchema), "parent_of") || strings.Contains(string(deleteSchema), "child_of") {
+		t.Errorf("delete_relation still mentions parent_of/child_of: %s", deleteSchema)
+	}
+	if !strings.Contains(string(deleteSchema), "unlink_sub_item") {
+		t.Errorf("delete_relation should direct callers to unlink_sub_item: %s", deleteSchema)
+	}
+}
+
+func TestSubItemToolsRejectUnknownChild(t *testing.T) {
+	items := []SubItemDetail{
+		{ID: "0198f1a0-2222-7000-8000-000000000002", DisplayID: "TF-2"},
+	}
+	srv := newSubItemTestServer(t, "TF", 1, items, 0, 1)
+	useServerURL(t, srv.URL)
+
+	res, err := handleUnlinkSubItem(context.Background(), toolRequest(map[string]any{
+		"display_id":       "TF-1",
+		"child_display_id": "TF-999",
+	}))
+	if err != nil {
+		t.Fatalf("handleUnlinkSubItem: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(t, res), "TF-999 is not a sub-item of TF-1") {
+		t.Fatalf("expected error for unknown child, got %v: %s", res.IsError, resultText(t, res))
+	}
+	if len(srv.deletedIDs) != 0 {
+		t.Fatalf("expected no DELETE calls, got %v", srv.deletedIDs)
+	}
+
+	res, err = handleReorderSubItems(context.Background(), toolRequest(map[string]any{
+		"display_id":          "TF-1",
+		"ordered_display_ids": []any{"TF-2", "TF-999"},
+	}))
+	if err != nil {
+		t.Fatalf("handleReorderSubItems: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(t, res), "TF-999 is not a sub-item of TF-1") {
+		t.Fatalf("expected error for unknown child in reorder, got %v: %s", res.IsError, resultText(t, res))
+	}
+	if srv.reorderBody != nil {
+		t.Fatalf("expected no PATCH calls, got %v", srv.reorderBody)
+	}
+}

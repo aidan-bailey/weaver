@@ -134,6 +134,9 @@ func listWorkItemsTool() mcp.Tool {
 		mcp.WithString("assignee", mcp.Description("Filter by assignee: 'me', 'unassigned', or user email")),
 		mcp.WithArray("milestone", mcp.WithStringItems(), mcp.Description("Filter by milestone UUIDs (from list_milestones). Use ['none'] for items with no milestone.")),
 		mcp.WithArray("repositories", mcp.WithStringItems(), mcp.Description("Filter by linked repository UUIDs (from list_project_repositories). Use ['none'] for items with no linked repository.")),
+		mcp.WithString("parent", mcp.Description("Filter by parent work item display ID (e.g. TF-1), parent UUID, or 'none' for top-level items with no parent")),
+		mcp.WithBoolean("has_parent", mcp.Description("Filter by whether items have a parent (true = sub-items only, false = top-level items only)")),
+		mcp.WithBoolean("has_sub_items", mcp.Description("Filter by whether items have sub-items (true/false)")),
 		mcp.WithString("search", mcp.Description("Full-text search query")),
 		mcp.WithNumber("limit", mcp.Description("Max results to return (default 20)")),
 	)
@@ -215,10 +218,10 @@ func listEventsTool() mcp.Tool {
 
 func createRelationTool() mcp.Tool {
 	return mcp.NewTool("create_relation",
-		mcp.WithDescription("Create a relation between two work items. Use after creating related work items to link them together."),
+		mcp.WithDescription("Create a relation between two work items. Use after creating related work items to link them together. For parent/child sub-items, use link_sub_item instead."),
 		mcp.WithString("display_id", mcp.Required(), mcp.Description("Source work item display ID, e.g. TF-141")),
 		mcp.WithString("target_display_id", mcp.Required(), mcp.Description("Target work item display ID, e.g. TF-143")),
-		mcp.WithString("relation_type", mcp.Required(), mcp.Description("Relation type: blocks, blocked_by, relates_to, duplicates, caused_by, parent_of, child_of")),
+		mcp.WithString("relation_type", mcp.Required(), mcp.Description("Relation type: blocks, blocked_by, relates_to, duplicates, caused_by (for parent/child hierarchy, use link_sub_item)")),
 	)
 }
 
@@ -374,8 +377,17 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		Assignee:     request.GetString("assignee", ""),
 		Milestones:   request.GetStringSlice("milestone", nil),
 		Repositories: request.GetStringSlice("repositories", nil),
+		Parent:       request.GetString("parent", ""),
 		Search:       request.GetString("search", ""),
 		Limit:        request.GetInt("limit", 20),
+	}
+	if _, ok := request.GetArguments()["has_parent"]; ok {
+		b := request.GetBool("has_parent", false)
+		params.HasParent = &b
+	}
+	if _, ok := request.GetArguments()["has_sub_items"]; ok {
+		b := request.GetBool("has_sub_items", false)
+		params.HasSubItems = &b
 	}
 
 	result, err := client.ListWorkItems(params)
@@ -390,12 +402,18 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Found %d work items (total: %d):\n\n", len(result.Items), result.Total)
 	for _, item := range result.Items {
-		labelStr := ""
+		var extra strings.Builder
 		if len(item.Labels) > 0 {
-			labelStr = fmt.Sprintf(", labels: %s", strings.Join(item.Labels, ", "))
+			fmt.Fprintf(&extra, ", labels: %s", strings.Join(item.Labels, ", "))
+		}
+		if item.Parent != nil {
+			fmt.Fprintf(&extra, ", parent: %s", item.Parent.DisplayID)
+		}
+		if item.SubItemSummary != nil && item.SubItemSummary.Total > 0 {
+			fmt.Fprintf(&extra, ", sub-items: %d/%d", item.SubItemSummary.Completed, item.SubItemSummary.Total)
 		}
 		fmt.Fprintf(&sb, "- **%s** [%s] %s (status: %s, priority: %s%s)\n",
-			item.DisplayID, item.Type, item.Title, item.Status, item.Priority, labelStr)
+			item.DisplayID, item.Type, item.Title, item.Status, item.Priority, extra.String())
 		if item.URL != "" {
 			fmt.Fprintf(&sb, "  %s\n", item.URL)
 		}
@@ -1145,11 +1163,11 @@ func deleteCommentTool() mcp.Tool {
 
 func deleteRelationTool() mcp.Tool {
 	return mcp.NewTool("delete_relation",
-		mcp.WithDescription("Delete a relation between work items. Identify the relation either by relation_id (from list_relations) or by the same target_display_id + relation_type triple create_relation was called with."),
+		mcp.WithDescription("Delete a relation between work items. Identify the relation either by relation_id (from list_relations) or by the same target_display_id + relation_type triple create_relation was called with. For parent/child sub-items, use unlink_sub_item instead."),
 		mcp.WithString("display_id", mcp.Required(), mcp.Description("Source work item display ID, e.g. TF-141")),
 		mcp.WithString("relation_id", mcp.Description("Relation UUID to delete (from list_relations). Omit when passing target_display_id and relation_type instead.")),
 		mcp.WithString("target_display_id", mcp.Description("Target work item display ID, e.g. TF-143. Use with relation_type instead of relation_id.")),
-		mcp.WithString("relation_type", mcp.Description("Relation type: blocks, blocked_by, relates_to, duplicates, caused_by, parent_of, child_of. Use with target_display_id instead of relation_id.")),
+		mcp.WithString("relation_type", mcp.Description("Relation type: blocks, blocked_by, relates_to, duplicates, caused_by (for parent/child hierarchy, use unlink_sub_item). Use with target_display_id instead of relation_id.")),
 	)
 }
 
@@ -2326,6 +2344,12 @@ func formatWorkItemWithClient(item *WorkItem, client *Client) string {
 	fmt.Fprintf(&sb, "- **Type**: %s\n", item.Type)
 	fmt.Fprintf(&sb, "- **Status**: %s\n", item.Status)
 	fmt.Fprintf(&sb, "- **Priority**: %s\n", item.Priority)
+	if item.Parent != nil {
+		fmt.Fprintf(&sb, "- **Parent**: %s (%s) [%s]\n", item.Parent.DisplayID, item.Parent.Title, item.Parent.Status)
+	}
+	if item.SubItemSummary != nil && item.SubItemSummary.Total > 0 {
+		fmt.Fprintf(&sb, "- **Sub-items**: %d/%d completed\n", item.SubItemSummary.Completed, item.SubItemSummary.Total)
+	}
 	if item.AssigneeID != nil {
 		fmt.Fprintf(&sb, "- **Assignee**: %s\n", *item.AssigneeID)
 	} else {
@@ -2442,4 +2466,241 @@ func handleListNamespaces(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallTo
 		fmt.Fprintf(&sb, "- **%s** — %s%s%s\n", ns.Slug, ns.DisplayName, defaultFlag, activeFlag)
 	}
 	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// --- Sub-item tools ---
+
+func listSubItemsTool() mcp.Tool {
+	return mcp.NewTool("list_sub_items",
+		mcp.WithDescription("List direct sub-items of a work item along with completion rollup counts."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Parent work item display ID, e.g. TF-141")),
+	)
+}
+
+func createSubItemTool() mcp.Tool {
+	return mcp.NewTool("create_sub_item",
+		mcp.WithDescription("Create a new work item directly as a sub-item of an existing parent work item."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Parent work item display ID, e.g. TF-141")),
+		mcp.WithString("title", mcp.Required(), mcp.Description("Sub-item title")),
+		mcp.WithString("type", mcp.Description("Work item type: task, ticket, bug, feedback, epic (default: task)")),
+		mcp.WithString("project_key", mcp.Description("Target project key if creating the sub-item in a different project within the same namespace")),
+		mcp.WithString("priority", mcp.Description("Priority: critical, high, medium, low (default: medium)")),
+		mcp.WithString("description", mcp.Description("Sub-item description (markdown supported)")),
+		mcp.WithString("assignee_id", mcp.Description("Assignee user UUID")),
+	)
+}
+
+func linkSubItemTool() mcp.Tool {
+	return mcp.NewTool("link_sub_item",
+		mcp.WithDescription("Link an existing work item as a sub-item of a parent work item."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Parent work item display ID, e.g. TF-141")),
+		mcp.WithString("child_display_id", mcp.Required(), mcp.Description("Existing child work item display ID, e.g. TF-142")),
+		mcp.WithBoolean("replace_parent", mcp.Description("If true, move the child from its current parent to this parent (default: false)")),
+	)
+}
+
+func unlinkSubItemTool() mcp.Tool {
+	return mcp.NewTool("unlink_sub_item",
+		mcp.WithDescription("Detach a sub-item from its parent work item (the sub-item itself is not deleted)."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Parent work item display ID, e.g. TF-141")),
+		mcp.WithString("child_display_id", mcp.Required(), mcp.Description("Sub-item display ID to detach, e.g. TF-142")),
+	)
+}
+
+func reorderSubItemsTool() mcp.Tool {
+	return mcp.NewTool("reorder_sub_items",
+		mcp.WithDescription("Reorder the direct sub-items of a parent work item."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Parent work item display ID, e.g. TF-141")),
+		mcp.WithArray("ordered_display_ids", mcp.Required(), mcp.WithStringItems(), mcp.Description("Ordered list of sub-item display IDs (e.g. ['TF-143', 'TF-142'])")),
+	)
+}
+
+func resolveSubItemIDs(client *Client, projectKey string, itemNumber int) (map[string]string, error) {
+	list, err := client.ListSubItems(projectKey, itemNumber)
+	if err != nil {
+		return nil, err
+	}
+	byDisplayID := make(map[string]string, len(list.Items))
+	for _, sub := range list.Items {
+		byDisplayID[strings.ToUpper(sub.DisplayID)] = sub.ID
+	}
+	return byDisplayID, nil
+}
+
+func handleListSubItems(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	list, err := client.ListSubItems(projectKey, itemNumber)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to list sub-items: %v", err)), nil
+	}
+
+	if len(list.Items) == 0 {
+		return mcp.NewToolResultText(fmt.Sprintf("No sub-items on %s", displayID)), nil
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Sub-items of %s (%d/%d completed):\n\n", displayID, list.Completed, list.Total)
+	for _, sub := range list.Items {
+		fmt.Fprintf(&sb, "- **%s** [%s] %s (status: %s, priority: %s",
+			sub.DisplayID, sub.Type, sub.Title, sub.Status, sub.Priority)
+		if sub.AssigneeDisplayName != nil && *sub.AssigneeDisplayName != "" {
+			fmt.Fprintf(&sb, ", assignee: %s", *sub.AssigneeDisplayName)
+		}
+		if sub.SubItemSummary != nil && sub.SubItemSummary.Total > 0 {
+			fmt.Fprintf(&sb, ", sub-items: %d/%d", sub.SubItemSummary.Completed, sub.SubItemSummary.Total)
+		}
+		sb.WriteString(")\n")
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+func handleCreateSubItem(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	title, err := request.RequireString("title")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	params := CreateSubItemParams{
+		Title:      title,
+		Type:       request.GetString("type", ""),
+		ProjectKey: request.GetString("project_key", ""),
+		Priority:   request.GetString("priority", ""),
+	}
+	if desc := request.GetString("description", ""); desc != "" {
+		params.Description = &desc
+	}
+	if assigneeID := request.GetString("assignee_id", ""); assigneeID != "" {
+		params.AssigneeID = &assigneeID
+	}
+
+	sub, err := client.CreateSubItem(projectKey, itemNumber, params)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to create sub-item: %v", err)), nil
+	}
+
+	return mcp.NewToolResultText(fmt.Sprintf("Created sub-item %s under %s: %s (status: %s, priority: %s)",
+		sub.DisplayID, displayID, sub.Title, sub.Status, sub.Priority)), nil
+}
+
+func handleLinkSubItem(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	childDisplayID, err := request.RequireString("child_display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	sub, err := client.LinkSubItem(projectKey, itemNumber, childDisplayID, request.GetBool("replace_parent", false))
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to link sub-item: %v", err)), nil
+	}
+
+	return mcp.NewToolResultText(fmt.Sprintf("Linked %s as sub-item of %s (%s)", sub.DisplayID, displayID, sub.Title)), nil
+}
+
+func handleUnlinkSubItem(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	childDisplayID, err := request.RequireString("child_display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	byDisplayID, err := resolveSubItemIDs(client, projectKey, itemNumber)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to list sub-items: %v", err)), nil
+	}
+	childID, ok := byDisplayID[strings.ToUpper(childDisplayID)]
+	if !ok {
+		return mcp.NewToolResultError(fmt.Sprintf("%s is not a sub-item of %s", childDisplayID, displayID)), nil
+	}
+
+	if err := client.UnlinkSubItem(projectKey, itemNumber, childID); err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to unlink sub-item: %v", err)), nil
+	}
+
+	return mcp.NewToolResultText(fmt.Sprintf("Unlinked sub-item %s from %s", childDisplayID, displayID)), nil
+}
+
+func handleReorderSubItems(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	orderedDisplayIDs := request.GetStringSlice("ordered_display_ids", nil)
+	if len(orderedDisplayIDs) == 0 {
+		return mcp.NewToolResultError("ordered_display_ids is required and must not be empty"), nil
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	byDisplayID, err := resolveSubItemIDs(client, projectKey, itemNumber)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to list sub-items: %v", err)), nil
+	}
+
+	orderedIDs := make([]string, 0, len(orderedDisplayIDs))
+	for _, did := range orderedDisplayIDs {
+		id, ok := byDisplayID[strings.ToUpper(did)]
+		if !ok {
+			return mcp.NewToolResultError(fmt.Sprintf("%s is not a sub-item of %s", did, displayID)), nil
+		}
+		orderedIDs = append(orderedIDs, id)
+	}
+
+	if err := client.ReorderSubItems(projectKey, itemNumber, orderedIDs); err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to reorder sub-items: %v", err)), nil
+	}
+
+	return mcp.NewToolResultText(fmt.Sprintf("Reordered %d sub-items on %s", len(orderedIDs), displayID)), nil
 }

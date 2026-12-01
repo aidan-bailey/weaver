@@ -34,6 +34,13 @@ func main() {
 	s.AddTool(createRelationTool(), handleCreateRelation)
 	s.AddTool(listRelationsTool(), handleListRelations)
 
+	// Sub-item tools
+	s.AddTool(listSubItemsTool(), handleListSubItems)
+	s.AddTool(createSubItemTool(), handleCreateSubItem)
+	s.AddTool(linkSubItemTool(), handleLinkSubItem)
+	s.AddTool(unlinkSubItemTool(), handleUnlinkSubItem)
+	s.AddTool(reorderSubItemsTool(), handleReorderSubItems)
+
 	// Source repository tools
 	s.AddTool(listProjectRepositoriesTool(), handleListProjectRepositories)
 	s.AddTool(linkRepositoryTool(), handleLinkRepository)

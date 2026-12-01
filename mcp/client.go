@@ -85,28 +85,68 @@ type Project struct {
 	UpdatedAt         string  `json:"updated_at"`
 }
 
+type ParentSummary struct {
+	ID             string `json:"id"`
+	ProjectKey     string `json:"project_key"`
+	ItemNumber     int    `json:"item_number"`
+	DisplayID      string `json:"display_id"`
+	Title          string `json:"title"`
+	Status         string `json:"status"`
+	StatusCategory string `json:"status_category"`
+}
+
+type SubItemSummary struct {
+	Total     int `json:"total"`
+	Completed int `json:"completed"`
+}
+
+type SubItemDetail struct {
+	ID                  string          `json:"id"`
+	ProjectID           string          `json:"project_id"`
+	ProjectKey          string          `json:"project_key"`
+	ItemNumber          int             `json:"item_number"`
+	DisplayID           string          `json:"display_id"`
+	Type                string          `json:"type"`
+	Title               string          `json:"title"`
+	Status              string          `json:"status"`
+	StatusCategory      string          `json:"status_category"`
+	Priority            string          `json:"priority"`
+	AssigneeID          *string         `json:"assignee_id,omitempty"`
+	AssigneeDisplayName *string         `json:"assignee_display_name,omitempty"`
+	Position            int             `json:"position"`
+	SubItemSummary      *SubItemSummary `json:"sub_item_summary,omitempty"`
+}
+
+type SubItemList struct {
+	Items     []SubItemDetail `json:"items"`
+	Total     int             `json:"total"`
+	Completed int             `json:"completed"`
+}
+
 type WorkItem struct {
-	ID          string   `json:"id"`
-	ProjectKey  string   `json:"project_key"`
-	ItemNumber  int      `json:"item_number"`
-	DisplayID   string   `json:"display_id"`
-	URL         string   `json:"url,omitempty"`
-	Type        string   `json:"type"`
-	Title       string   `json:"title"`
-	Description *string  `json:"description,omitempty"`
-	Status      string   `json:"status"`
-	Priority    string   `json:"priority"`
-	AssigneeID  *string  `json:"assignee_id,omitempty"`
-	ReporterID  string   `json:"reporter_id"`
-	QueueID     *string  `json:"queue_id,omitempty"`
-	MilestoneID *string  `json:"milestone_id,omitempty"`
-	Visibility  string   `json:"visibility"`
-	Labels      []string `json:"labels"`
-	Complexity  *int     `json:"complexity,omitempty"`
-	DueDate     *string  `json:"due_date,omitempty"`
-	ResolvedAt  *string  `json:"resolved_at,omitempty"`
-	CreatedAt   string   `json:"created_at"`
-	UpdatedAt   string   `json:"updated_at"`
+	ID             string          `json:"id"`
+	ProjectKey     string          `json:"project_key"`
+	ItemNumber     int             `json:"item_number"`
+	DisplayID      string          `json:"display_id"`
+	URL            string          `json:"url,omitempty"`
+	Type           string          `json:"type"`
+	Title          string          `json:"title"`
+	Description    *string         `json:"description,omitempty"`
+	Status         string          `json:"status"`
+	Priority       string          `json:"priority"`
+	AssigneeID     *string         `json:"assignee_id,omitempty"`
+	ReporterID     string          `json:"reporter_id"`
+	QueueID        *string         `json:"queue_id,omitempty"`
+	MilestoneID    *string         `json:"milestone_id,omitempty"`
+	Parent         *ParentSummary  `json:"parent,omitempty"`
+	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
+	Visibility     string          `json:"visibility"`
+	Labels         []string        `json:"labels"`
+	Complexity     *int            `json:"complexity,omitempty"`
+	DueDate        *string         `json:"due_date,omitempty"`
+	ResolvedAt     *string         `json:"resolved_at,omitempty"`
+	CreatedAt      string          `json:"created_at"`
+	UpdatedAt      string          `json:"updated_at"`
 }
 
 type WorkItemList struct {
@@ -309,6 +349,9 @@ type ListWorkItemsParams struct {
 	Assignee     string
 	Milestones   []string
 	Repositories []string
+	Parent       string
+	HasParent    *bool
+	HasSubItems  *bool
 	Search       string
 	Limit        int
 }
@@ -335,6 +378,15 @@ func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error
 	}
 	if len(params.Repositories) > 0 {
 		q.Set("repositories", strings.Join(params.Repositories, ","))
+	}
+	if params.Parent != "" {
+		q.Set("parent", params.Parent)
+	}
+	if params.HasParent != nil {
+		q.Set("has_parent", fmt.Sprintf("%t", *params.HasParent))
+	}
+	if params.HasSubItems != nil {
+		q.Set("has_sub_items", fmt.Sprintf("%t", *params.HasSubItems))
 	}
 	if params.Limit > 0 {
 		q.Set("limit", fmt.Sprintf("%d", params.Limit))
@@ -1351,4 +1403,80 @@ func (c *Client) ListProjectStatuses(projectKey string) ([]WorkflowStatus, error
 		return nil, fmt.Errorf("decode statuses: %w", err)
 	}
 	return statuses, nil
+}
+
+// --- Sub-item methods ---
+
+type CreateSubItemParams struct {
+	Title       string  `json:"title"`
+	Type        string  `json:"type,omitempty"`
+	ProjectKey  string  `json:"project_key,omitempty"`
+	Priority    string  `json:"priority,omitempty"`
+	Description *string `json:"description,omitempty"`
+	AssigneeID  *string `json:"assignee_id,omitempty"`
+}
+
+func (c *Client) ListSubItems(projectKey string, itemNumber int) (*SubItemList, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Data []SubItemDetail `json:"data"`
+		Meta struct {
+			Total     int `json:"total"`
+			Completed int `json:"completed"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("decode sub-items: %w", err)
+	}
+	return &SubItemList{
+		Items:     raw.Data,
+		Total:     raw.Meta.Total,
+		Completed: raw.Meta.Completed,
+	}, nil
+}
+
+func (c *Client) postSubItem(projectKey string, itemNumber int, body interface{}) (*SubItemDetail, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("POST", path, body)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var item SubItemDetail
+	if err := json.Unmarshal(resp.Data, &item); err != nil {
+		return nil, fmt.Errorf("decode sub-item: %w", err)
+	}
+	return &item, nil
+}
+
+func (c *Client) CreateSubItem(projectKey string, itemNumber int, params CreateSubItemParams) (*SubItemDetail, error) {
+	return c.postSubItem(projectKey, itemNumber, params)
+}
+
+func (c *Client) LinkSubItem(projectKey string, itemNumber int, childDisplayID string, replaceParent bool) (*SubItemDetail, error) {
+	return c.postSubItem(projectKey, itemNumber, map[string]interface{}{
+		"child_display_id": childDisplayID,
+		"replace_parent":   replaceParent,
+	})
+}
+
+func (c *Client) UnlinkSubItem(projectKey string, itemNumber int, childID string) error {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items/%s",
+		url.PathEscape(projectKey), itemNumber, url.PathEscape(childID))
+	_, err := c.doRequest("DELETE", path, nil)
+	return err
+}
+
+func (c *Client) ReorderSubItems(projectKey string, itemNumber int, orderedIDs []string) error {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items/reorder",
+		url.PathEscape(projectKey), itemNumber)
+	_, err := c.doRequest("PATCH", path, map[string][]string{"ordered_ids": orderedIDs})
+	return err
 }

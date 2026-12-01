@@ -5,6 +5,7 @@ import { ChevronDown, ChevronUp, Pencil, Trash2, Search, FolderSearch, ArrowUpDo
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
+import { shouldAlignDropdownRight } from '@/utils/dropdownAlign'
 import type { SavedSearch } from '@/api/savedSearches'
 
 type MobileMode = 'browse' | 'edit' | 'order'
@@ -34,6 +35,7 @@ export function SavedSearchSelector({
 }: SavedSearchSelectorProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const [alignRight, setAlignRight] = useState(false)
   const [filterText, setFilterText] = useState('')
   const [renaming, setRenaming] = useState<SavedSearch | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -252,7 +254,14 @@ export function SavedSearchSelector({
       ) : (
         <div className="relative" ref={dropdownRef}>
           <button
-            onClick={() => setOpen(!open)}
+            onClick={() => {
+              if (!open) {
+                const rect = dropdownRef.current?.getBoundingClientRect()
+                const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+                setAlignRight(!!rect && shouldAlignDropdownRight(rect.left, rect.width, 22 * rootPx, window.innerWidth))
+              }
+              setOpen(!open)
+            }}
             className={`flex items-center gap-1.5 px-3 py-2 w-full text-sm font-medium rounded-md border transition-colors ${
               activeSearch
                 ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700'
@@ -267,7 +276,7 @@ export function SavedSearchSelector({
           </button>
 
           {open && (
-            <div className="absolute left-0 top-full mt-1 w-[22rem] z-50 rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800">
+            <div className={`absolute ${alignRight ? 'right-0' : 'left-0'} top-full mt-1 w-[22rem] z-50 rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800`}>
               {desktopContent}
             </div>
           )}

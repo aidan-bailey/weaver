@@ -686,7 +686,8 @@ function InboxListPage() {
             onChange={setSelectedProjects}
             placeholder={t('inbox.allProjects')}
             searchable
-            dropdownWidthClass="left-0 min-w-[340px]"
+            dropdownWidthClass="min-w-[340px]"
+            minMenuWidth={340}
             renderOption={renderProjectOption}
           />
         </div>

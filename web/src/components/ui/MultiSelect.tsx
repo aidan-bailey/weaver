@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { shouldAlignDropdownRight } from '@/utils/dropdownAlign'
 
 export interface MultiSelectOption {
   value: string
@@ -21,10 +22,11 @@ interface MultiSelectProps {
   searchable?: boolean
   groupActions?: GroupAction[]
   dropdownWidthClass?: string
+  minMenuWidth?: number
   renderOption?: (option: MultiSelectOption) => React.ReactNode
 }
 
-export function MultiSelect({ options, selected, onChange, placeholder = 'All', className = '', searchable = false, groupActions, dropdownWidthClass, renderOption }: MultiSelectProps) {
+export function MultiSelect({ options, selected, onChange, placeholder = 'All', className = '', searchable = false, groupActions, dropdownWidthClass, minMenuWidth = 180, renderOption }: MultiSelectProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [alignRight, setAlignRight] = useState(false)
@@ -100,7 +102,7 @@ export function MultiSelect({ options, selected, onChange, placeholder = 'All', 
         onClick={() => {
           if (!open) {
             const rect = ref.current?.getBoundingClientRect()
-            setAlignRight(!!rect && rect.left + Math.max(rect.width, 180) > window.innerWidth)
+            setAlignRight(!!rect && shouldAlignDropdownRight(rect.left, rect.width, minMenuWidth, window.innerWidth))
           }
           setOpen(!open)
         }}
@@ -117,7 +119,7 @@ export function MultiSelect({ options, selected, onChange, placeholder = 'All', 
       </button>
 
       {open && (
-        <div className={`absolute z-20 mt-1 ${alignRight ? 'right-0' : 'left-0'} ${dropdownWidthClass ?? 'w-full'} min-w-[180px] rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg`}>
+        <div className={`absolute z-20 mt-1 ${alignRight ? 'right-0' : 'left-0'} ${dropdownWidthClass ?? 'w-full min-w-[180px]'} rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg`}>
           {searchable && (
             <div className="px-2 pt-2 pb-1">
               <input

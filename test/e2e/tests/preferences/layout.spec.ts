@@ -1,4 +1,5 @@
 import { test, expect } from '../../lib/fixtures';
+import * as api from '../../lib/api';
 
 async function attach(page: any, testInfo: any, name: string) {
   const screenshot = await page.screenshot();
@@ -88,34 +89,40 @@ test.describe('Layout Preferences', () => {
     expect(projectClassBack).not.toContain('max-w-7xl');
   });
 
-  test('centered layout preference persists across page navigation', async ({ page, testProject }, testInfo) => {
+  test('centered layout preference persists across navigation and fresh localStorage via API', async ({ page, request, testUser, testProject }, testInfo) => {
     await page.goto('/');
     await dismissWelcomeModal(page);
 
-    // Set centered layout
+    // Set centered layout and wait for the backend preference PUT to complete
     await page.goto('/preferences/appearance');
     await page.waitForLoadState('networkidle');
+    const savePromise = page.waitForResponse(
+      (res) => res.url().includes('/api/v1/user/preferences/layout') && res.request().method() === 'PUT' && res.ok(),
+    );
     await page.getByRole('button', { name: /Centered/i }).click();
+    await savePromise;
 
-    // Navigate to items page and reload
+    // Navigate to items page and clear localStorage key to prove backend preference still restores 'centered'
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.waitForLoadState('networkidle');
+    await page.evaluate(() => localStorage.removeItem('weaver_layout'));
     await page.reload();
     await page.waitForLoadState('networkidle');
 
-    // Should still be centered
+    // Should still be centered (synced from API)
     const projectContainer = page.locator('main > div').first();
-    const cls = await projectContainer.getAttribute('class');
-    expect(cls).toContain('max-w-7xl');
+    await expect(projectContainer).toHaveClass(/max-w-7xl/);
     await attach(page, testInfo, '01-centered-persists');
 
     // Reset back to expanded for other tests
-    await page.goto('/preferences/appearance');
-    await page.waitForLoadState('networkidle');
-    await page.getByRole('button', { name: /Expanded/i }).click();
+    await api.setPreference(request, testUser.token, 'layout', 'expanded');
   });
 
-  test('narrow pages are centered inside content pane in expanded mode', async ({ page, testProject }, testInfo) => {
+  test('narrow pages are centered inside content pane while TeamDetailPage stays flush-left', async ({ page, request, testUser, testProject }, testInfo) => {
+    const team = await api.createTeam(request, testUser.token, testProject.key, {
+      name: 'Platform Oncall',
+    });
+
     await page.setViewportSize({ width: 1680, height: 900 });
     await page.goto('/');
     await dismissWelcomeModal(page);
@@ -147,5 +154,26 @@ test.describe('Layout Preferences', () => {
       expect(noOverflow).toBe(true);
       await attach(page, testInfo, `01-${name}-centered-in-expanded`);
     }
+
+    // TeamDetailPage stays flush-left so its header, full-width tab bar, and On-Call calendar align
+    await page.goto(`/d/projects/${testProject.key}/teams/${team.id}`);
+    await page.waitForLoadState('networkidle');
+    const teamPane = page.locator('main > div > div > div.flex-1').first();
+    const teamHeader = teamPane.locator('div.max-w-3xl').first();
+    await expect(teamHeader).toBeVisible();
+    const teamPaneBox = await teamPane.boundingBox();
+    const teamHeaderBox = await teamHeader.boundingBox();
+    expect(teamPaneBox).not.toBeNull();
+    expect(teamHeaderBox).not.toBeNull();
+    expect(Math.abs(teamHeaderBox!.x - teamPaneBox!.x)).toBeLessThan(4);
+
+    // Narrow desktop width (1024px) fits centered narrow pages cleanly with no horizontal overflow
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.goto(`/d/projects/${testProject.key}/workflows`);
+    await page.waitForLoadState('networkidle');
+    const noOverflowNarrow = await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    );
+    expect(noOverflowNarrow).toBe(true);
   });
 });

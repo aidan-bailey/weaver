@@ -1477,6 +1477,9 @@ func (s *WorkItemService) CreateRelation(ctx context.Context, info *model.AuthIn
 	}
 
 	// Validate relation type
+	if input.RelationType == "parent_of" || input.RelationType == "child_of" {
+		return nil, model.NewKeyedError(model.ErrValidation, "relation_type_use_sub_items", "use sub-items endpoints for parent/child hierarchy", nil)
+	}
 	if !isValidRelationType(input.RelationType) {
 		return nil, fmt.Errorf("invalid relation type %q: %w", input.RelationType, model.ErrValidation)
 	}
@@ -2437,7 +2440,7 @@ func isValidSortField(s string) bool {
 func isValidRelationType(t string) bool {
 	switch t {
 	case model.RelationBlocks, model.RelationBlockedBy, model.RelationRelatesTo,
-		model.RelationDuplicates, model.RelationCausedBy, model.RelationParentOf, model.RelationChildOf:
+		model.RelationDuplicates, model.RelationCausedBy:
 		return true
 	}
 	return false

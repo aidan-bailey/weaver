@@ -13,13 +13,14 @@ const (
 
 // SavedSearchFilters holds the filter criteria persisted as JSONB.
 type SavedSearchFilters struct {
-	Search    string   `json:"q,omitempty"`
-	Type      []string `json:"type,omitempty"`
-	Status    []string `json:"status,omitempty"`
-	Priority  []string `json:"priority,omitempty"`
-	Assignee  []string `json:"assignee,omitempty"`
-	Milestone []string `json:"milestone,omitempty"`
+	Search       string   `json:"q,omitempty"`
+	Type         []string `json:"type,omitempty"`
+	Status       []string `json:"status,omitempty"`
+	Priority     []string `json:"priority,omitempty"`
+	Assignee     []string `json:"assignee,omitempty"`
+	Milestone    []string `json:"milestone,omitempty"`
 	Repositories []string `json:"repositories,omitempty"`
+	Hierarchy    []string `json:"hierarchy,omitempty"`
 }
 
 // SavedSearch represents a persisted filter+view configuration.

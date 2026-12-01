@@ -40,6 +40,4 @@ const (
 	RelationRelatesTo  = "relates_to"
 	RelationDuplicates = "duplicates"
 	RelationCausedBy   = "caused_by"
-	RelationParentOf   = "parent_of"
-	RelationChildOf    = "child_of"
 )

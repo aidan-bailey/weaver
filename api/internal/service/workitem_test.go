@@ -1932,6 +1932,37 @@ func TestCreateRelation_InvalidType(t *testing.T) {
 	}
 }
 
+func TestWorkItemService_CreateRelation_RejectsParentChild(t *testing.T) {
+	for _, relType := range []string{"parent_of", "child_of"} {
+		t.Run(relType, func(t *testing.T) {
+			s := newTestWorkItemSetup()
+			info := userAuthInfo()
+			setupProjectWithMember(t, s.projectRepo, s.memberRepo, info, model.ProjectRoleMember)
+
+			item1, err := s.svc.Create(context.Background(), info, "TEST", validCreateInput())
+			if err != nil {
+				t.Fatal(err)
+			}
+			item2, err := s.svc.Create(context.Background(), info, "TEST", validCreateInput())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = s.svc.CreateRelation(context.Background(), info, "TEST", item1.ItemNumber, CreateRelationInput{
+				TargetDisplayID: fmt.Sprintf("TEST-%d", item2.ItemNumber),
+				RelationType:    relType,
+			})
+			if !errors.Is(err, model.ErrValidation) {
+				t.Fatalf("expected ErrValidation, got %v", err)
+			}
+			key, _ := model.ErrorKey(err)
+			if key != "relation_type_use_sub_items" {
+				t.Fatalf("expected error key relation_type_use_sub_items, got %q", key)
+			}
+		})
+	}
+}
+
 func TestCreateRelation_SelfRelation(t *testing.T) {
 	s := newTestWorkItemSetup()
 	info := userAuthInfo()
@@ -2020,7 +2051,7 @@ func TestListRelations_IncludesStatusFields(t *testing.T) {
 
 	_, err = s.svc.CreateRelation(context.Background(), info, "TEST", item1.ItemNumber, CreateRelationInput{
 		TargetDisplayID: fmt.Sprintf("TEST-%d", item2.ItemNumber),
-		RelationType:    model.RelationParentOf,
+		RelationType:    model.RelationBlocks,
 	})
 	if err != nil {
 		t.Fatal(err)

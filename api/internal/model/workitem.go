@@ -40,7 +40,53 @@ const (
 	MaxWorkItemCustomFields   = 50
 	MaxWorkItemCustomFieldKey = 100
 	MaxSearchQueryLen         = 200
+	MaxSubItemDepth           = 8
 )
+
+// ParentSummary is a compact summary of a work item's parent.
+type ParentSummary struct {
+	ID             uuid.UUID `json:"id"`
+	ProjectKey     string    `json:"project_key"`
+	ItemNumber     int       `json:"item_number"`
+	DisplayID      string    `json:"display_id"`
+	Title          string    `json:"title"`
+	Status         string    `json:"status"`
+	StatusCategory string    `json:"status_category"`
+}
+
+// SubItemSummary holds rollup counts of a work item's direct sub-items.
+type SubItemSummary struct {
+	Total     int `json:"total"`
+	Completed int `json:"completed"`
+}
+
+// SubItemDetail represents a direct sub-item with status, assignee, and nested rollup info.
+type SubItemDetail struct {
+	ID                  uuid.UUID       `json:"id"`
+	ProjectID           uuid.UUID       `json:"project_id"`
+	ProjectKey          string          `json:"project_key"`
+	ItemNumber          int             `json:"item_number"`
+	DisplayID           string          `json:"display_id"`
+	Type                string          `json:"type"`
+	Title               string          `json:"title"`
+	Status              string          `json:"status"`
+	StatusCategory      string          `json:"status_category"`
+	Priority            string          `json:"priority"`
+	AssigneeID          *uuid.UUID      `json:"assignee_id,omitempty"`
+	AssigneeDisplayName *string         `json:"assignee_display_name,omitempty"`
+	Position            int             `json:"position"`
+	SubItemSummary      *SubItemSummary `json:"sub_item_summary,omitempty"`
+}
+
+// DetachedSubItemLink records a parent-child link severed during project deletion or namespace migration.
+type DetachedSubItemLink struct {
+	ChildID         uuid.UUID `json:"child_id"`
+	ChildDisplayID  string    `json:"child_display_id"`
+	ChildTitle      string    `json:"child_title"`
+	ParentID        uuid.UUID `json:"parent_id"`
+	ParentDisplayID string    `json:"parent_display_id"`
+	ParentTitle     string    `json:"parent_title"`
+}
 
 // WorkItem represents a task, ticket, bug, feedback item, or epic.
 type WorkItem struct {
@@ -49,6 +95,9 @@ type WorkItem struct {
 	QueueID         *uuid.UUID             `json:"queue_id,omitempty"`
 	MilestoneID     *uuid.UUID             `json:"milestone_id,omitempty"`
 	ParentID        *uuid.UUID             `json:"parent_id,omitempty"`
+	ParentPosition  int                    `json:"parent_position"`
+	Parent          *ParentSummary         `json:"parent,omitempty"`
+	SubItemSummary  *SubItemSummary        `json:"sub_item_summary,omitempty"`
 	ItemNumber      int                    `json:"item_number"`
 	DisplayID       string                 `json:"display_id"`
 	Type            string                 `json:"type"`
@@ -113,6 +162,8 @@ type WorkItemFilter struct {
 	Labels        []string   // filter items that contain ALL these labels
 	ParentID   *uuid.UUID // children of a specific parent
 	ParentNone bool       // true = top-level items only (parent_id IS NULL)
+	HasParent   *bool     // true = has parent; false = top-level only (parent_id IS NULL)
+	HasSubItems *bool     // true = has non-deleted direct sub-items; false = has none
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
 	Search     string     // full-text search query

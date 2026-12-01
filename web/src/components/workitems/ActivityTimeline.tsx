@@ -1,14 +1,17 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
+import { Link } from 'react-router-dom'
 import { useEvents } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { Spinner } from '@/components/ui/Spinner'
 import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
 import type { ProjectMember } from '@/api/projects'
 import { safeRepoHref } from '@/utils/sourceRepo'
+import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 
 /** Fields whose values are user UUIDs that should be resolved to display names */
 const userFields = new Set(['assignee_id', 'reporter_id'])
@@ -42,6 +45,11 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction): string {
   if (event.event_type === 'comment_deleted') return t('activity.deletedComment')
   if (event.event_type === 'repository_linked') return t('activity.linkedRepository')
   if (event.event_type === 'repository_unlinked') return t('activity.unlinkedRepository')
+  if (event.event_type === 'sub_item_added') return t('activity.subItemAdded')
+  if (event.event_type === 'sub_item_removed') return t('activity.subItemRemoved')
+  if (event.event_type === 'parent_set') return t('activity.parentSet')
+  if (event.event_type === 'parent_changed') return t('activity.parentChanged')
+  if (event.event_type === 'parent_removed') return t('activity.parentRemoved')
   if (event.field_name) {
     const field = fieldLabel(event.field_name, t)
     if (event.old_value && event.new_value) {
@@ -80,6 +88,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
               <CommentLink event={event} onClick={onCommentClick} t={t} />
               <AttachmentLink event={event} onClick={onAttachmentClick} />
               <RepositoryLink event={event} />
+              <SubItemLink event={event} />
             </div>
             <FieldChangeDiff event={event} members={members} t={t} onExpand={setDiffTarget} />
             <CommentPreview event={event} t={t} onExpand={setDiffTarget} />
@@ -522,4 +531,74 @@ function RepositoryLink({ event }: { event: WorkItemEvent }) {
       </a>
     </>
   )
+}
+
+function displayIdToPath(displayId: string, p: (path: string) => string): string {
+  const idx = displayId.lastIndexOf('-')
+  if (idx < 0) return '#'
+  return p(`/projects/${displayId.slice(0, idx)}/items/${displayId.slice(idx + 1)}`)
+}
+
+function DisplayIdBadge({ displayId, p }: { displayId: string; p: (path: string) => string }) {
+  const path = displayIdToPath(displayId, p)
+  return (
+    <Link
+      to={path}
+      {...middleClickProps(() => openInNewWindow(path))}
+      className="inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-mono font-semibold bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 dark:hover:bg-indigo-900/60 transition-colors"
+    >
+      {displayId}
+    </Link>
+  )
+}
+
+function SubItemLink({ event }: { event: WorkItemEvent }) {
+  const { p } = useNamespacePath()
+  const meta = event.metadata ?? {}
+
+  if (event.event_type === 'sub_item_added' || event.event_type === 'sub_item_removed') {
+    const displayId = meta.child_display_id as string | undefined
+    const title = meta.child_title as string | undefined
+    if (!displayId) return null
+    return (
+      <>
+        {' '}
+        <DisplayIdBadge displayId={displayId} p={p} />
+        {title && <span className="text-gray-600 dark:text-gray-300"> {title}</span>}
+      </>
+    )
+  }
+
+  if (event.event_type === 'parent_set' || event.event_type === 'parent_removed') {
+    const displayId = meta.parent_display_id as string | undefined
+    const title = meta.parent_title as string | undefined
+    if (!displayId) return null
+    return (
+      <>
+        {' '}
+        <DisplayIdBadge displayId={displayId} p={p} />
+        {title && <span className="text-gray-600 dark:text-gray-300"> {title}</span>}
+      </>
+    )
+  }
+
+  if (event.event_type === 'parent_changed') {
+    const oldDisplayId = meta.old_parent_display_id as string | undefined
+    const newDisplayId = meta.new_parent_display_id as string | undefined
+    const newTitle = meta.new_parent_title as string | undefined
+    if (!oldDisplayId && !newDisplayId) return null
+    return (
+      <>
+        {' '}
+        {oldDisplayId && <DisplayIdBadge displayId={oldDisplayId} p={p} />}
+        {oldDisplayId && newDisplayId && (
+          <span className="text-gray-400 dark:text-gray-500"> &rarr; </span>
+        )}
+        {newDisplayId && <DisplayIdBadge displayId={newDisplayId} p={p} />}
+        {newTitle && <span className="text-gray-600 dark:text-gray-300"> {newTitle}</span>}
+      </>
+    )
+  }
+
+  return null
 }

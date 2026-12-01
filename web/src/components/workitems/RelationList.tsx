@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { useRelations, useCreateRelation, useDeleteRelation } from '@/hooks/useWorkItems'
@@ -10,14 +10,12 @@ import { Spinner } from '@/components/ui/Spinner'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import type { Relation } from '@/api/workitems'
 
-const RELATION_TYPES = ['blocks', 'blocked_by', 'relates_to', 'duplicates', 'caused_by', 'parent_of', 'child_of']
+const RELATION_TYPES = ['blocks', 'blocked_by', 'relates_to', 'duplicates', 'caused_by']
 
 /** Maps a relation type to its inverse key for translation lookup */
 const INVERSE_TYPE_KEY: Record<string, string> = {
   blocks: 'blocked_by',
   blocked_by: 'blocks',
-  parent_of: 'child_of',
-  child_of: 'parent_of',
   relates_to: 'relates_to',
   duplicates: 'duplicated_by',
   caused_by: 'causes',
@@ -63,30 +61,6 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
         : t(`relations.types.${INVERSE_TYPE_KEY[r.relation_type] ?? r.relation_type}`),
     }
   }
-
-  /** Check if this relation represents a child (current item is parent) */
-  function isChildRelation(r: Relation) {
-    const isSource = r.source_display_id === currentDisplayId
-    return (isSource && r.relation_type === 'parent_of') || (!isSource && r.relation_type === 'child_of')
-  }
-
-  const { children, others } = useMemo(() => {
-    const childList: Relation[] = []
-    const otherList: Relation[] = []
-    for (const r of relations ?? []) {
-      if (isChildRelation(r)) {
-        childList.push(r)
-      } else {
-        otherList.push(r)
-      }
-    }
-    return { children: childList, others: otherList }
-  }, [relations, currentDisplayId])
-
-  const childrenCompleted = children.filter((r) => {
-    const linked = getLinkedInfo(r)
-    return isCompleted(linked.statusCategory)
-  }).length
 
   if (isLoading) return <Spinner size="sm" />
 
@@ -175,42 +149,9 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
         </div>
       )}
 
-      {/* Children section */}
-      {children.length > 0 && (
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <h4 className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400">
-              {t('relations.children')}
-            </h4>
-            <span className="text-xs text-gray-400 dark:text-gray-500">
-              {t('relations.childrenProgress', { completed: childrenCompleted, total: children.length })}
-            </span>
-          </div>
-          <div className="mb-2">
-            <div className="h-1.5 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-green-500 dark:bg-green-400 transition-all duration-300"
-                style={{ width: `${children.length > 0 ? (childrenCompleted / children.length) * 100 : 0}%` }}
-              />
-            </div>
-          </div>
-          <div className="space-y-1">
-            {children.map(renderRelationRow)}
-          </div>
-        </div>
-      )}
-
-      {/* Other relations section */}
-      {others.length > 0 && (
-        <div>
-          {children.length > 0 && (
-            <h4 className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400 mb-2">
-              {t('relations.otherRelations')}
-            </h4>
-          )}
-          <div className="space-y-1">
-            {others.map(renderRelationRow)}
-          </div>
+      {(relations ?? []).length > 0 && (
+        <div className="space-y-1">
+          {(relations ?? []).map(renderRelationRow)}
         </div>
       )}
     </div>

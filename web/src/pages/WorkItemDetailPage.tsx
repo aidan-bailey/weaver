@@ -4,7 +4,7 @@ import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
 import { Trans, useTranslation } from 'react-i18next'
-import { useWorkItem, useUpdateWorkItem, useDeleteWorkItem, useUploadAttachment, useAttachments, useRelations } from '@/hooks/useWorkItems'
+import { useWorkItem, useUpdateWorkItem, useDeleteWorkItem, useUploadAttachment, useAttachments } from '@/hooks/useWorkItems'
 import { useProject, useMembers, useTypeWorkflows } from '@/hooks/useProjects'
 import { useProjectWorkflow, useProjectWorkflows } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
@@ -12,6 +12,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { DetailSidebar } from '@/components/workitems/DetailSidebar'
+import { ParentBreadcrumb } from '@/components/workitems/ParentBreadcrumb'
+import { SubItemList } from '@/components/workitems/SubItemList'
 import { CommentList } from '@/components/workitems/CommentList'
 import { DescriptionWithInlineComments } from '@/components/workitems/DescriptionWithInlineComments'
 import { ActivityTimeline } from '@/components/workitems/ActivityTimeline'
@@ -42,6 +44,7 @@ import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useInboxItems } from '@/hooks/useInbox'
 import { useWatchers } from '@/hooks/useWorkItems'
 import { formatRelativeTime } from '@/utils/duration'
+import { getLocalizedError } from '@/utils/apiError'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 
@@ -57,7 +60,6 @@ export function WorkItemDetailPage() {
   const { data: item, isLoading } = useWorkItem(projectKey ?? '', itemNumber)
   const { statuses, transitionsMap } = useProjectWorkflow(projectKey ?? '', item?.type)
   const { data: project } = useProject(projectKey ?? '')
-  const { data: relations } = useRelations(projectKey ?? '', itemNumber)
   const { data: members } = useMembers(projectKey ?? '')
   const { data: typeWorkflows } = useTypeWorkflows(projectKey ?? '')
   const { data: allWorkflows } = useProjectWorkflows(projectKey ?? '')
@@ -95,21 +97,8 @@ export function WorkItemDetailPage() {
   // Prefer the API-provided absolute URL (built from the instance's configured
   // base URL); fall back to the current origin when the API omits it.
   const itemUrl = item?.url || `${window.location.origin}${p(`/projects/${projectKey}/items/${itemNumber}`)}`
-  const childrenRelations = useMemo(() => {
-    if (!relations) return []
-    return relations.filter((r) => {
-      const isSource = r.source_display_id === currentDisplayId
-      return (isSource && r.relation_type === 'parent_of') || (!isSource && r.relation_type === 'child_of')
-    })
-  }, [relations, currentDisplayId])
-  const childrenTotal = childrenRelations.length
-  const childrenCompleted = useMemo(() => {
-    return childrenRelations.filter((r) => {
-      const isSource = r.source_display_id === currentDisplayId
-      const category = isSource ? r.target_status_category : r.source_status_category
-      return category === 'done' || category === 'cancelled'
-    }).length
-  }, [childrenRelations, currentDisplayId])
+  const subItemsTotal = item?.sub_item_summary?.total ?? 0
+  const subItemsCompleted = item?.sub_item_summary?.completed ?? 0
 
   const [searchParams, setSearchParams] = useSearchParams()
   const initialTab = searchParams.get('tab') as Tab | null
@@ -344,6 +333,14 @@ export function WorkItemDetailPage() {
         <div className="flex-1 min-w-0 space-y-6">
           {/* Header */}
           <div>
+            {item.parent && (
+              <ParentBreadcrumb
+                parent={item.parent}
+                projectKey={projectKey ?? ''}
+                itemNumber={itemNumber}
+                readOnly={readOnly}
+              />
+            )}
             <div className="flex items-center gap-2 mb-1 group/header flex-wrap">
               <Tooltip content={copiedId ? t('common.copied') : t('common.clickToCopy')}>
                 <button
@@ -427,18 +424,22 @@ export function WorkItemDetailPage() {
                 <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1" />
                 <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1" />
               </span>
-              {childrenTotal > 0 && (
-                <span className="hidden lg:inline-flex items-center gap-2 ml-auto">
+              {subItemsTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={() => document.getElementById('sub-items-section')?.scrollIntoView({ behavior: 'smooth' })}
+                  className="hidden lg:inline-flex items-center gap-2 ml-auto hover:opacity-80 transition-opacity cursor-pointer"
+                >
                   <span className="text-xs text-gray-400 dark:text-gray-500">
-                    {t('relations.childrenProgress', { completed: childrenCompleted, total: childrenTotal })}
+                    {t('relations.childrenProgress', { completed: subItemsCompleted, total: subItemsTotal })}
                   </span>
                   <span className="inline-block w-24 h-1.5 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
                     <span
                       className="block h-full rounded-full bg-green-500 dark:bg-green-400 transition-all duration-300"
-                      style={{ width: `${(childrenCompleted / childrenTotal) * 100}%` }}
+                      style={{ width: `${(subItemsCompleted / subItemsTotal) * 100}%` }}
                     />
                   </span>
-                </span>
+                </button>
               )}
             </div>
 
@@ -465,16 +466,20 @@ export function WorkItemDetailPage() {
                 {formatRelativeTime(item.updated_at)}
               </span>
               {item.sla && <SLAIndicator sla={item.sla} />}
-              {childrenTotal > 0 && (
-                <span className="inline-flex items-center gap-2 shrink-0">
-                  <span>{t('relations.childrenProgress', { completed: childrenCompleted, total: childrenTotal })}</span>
+              {subItemsTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={() => document.getElementById('sub-items-section')?.scrollIntoView({ behavior: 'smooth' })}
+                  className="inline-flex items-center gap-2 shrink-0 hover:opacity-80 transition-opacity cursor-pointer"
+                >
+                  <span>{t('relations.childrenProgress', { completed: subItemsCompleted, total: subItemsTotal })}</span>
                   <span className="inline-block w-16 h-1.5 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
                     <span
                       className="block h-full rounded-full bg-green-500 dark:bg-green-400"
-                      style={{ width: `${(childrenCompleted / childrenTotal) * 100}%` }}
+                      style={{ width: `${(subItemsCompleted / subItemsTotal) * 100}%` }}
                     />
                   </span>
-                </span>
+                </button>
               )}
             </ScrollableRow>
 
@@ -596,6 +601,16 @@ export function WorkItemDetailPage() {
             )}
           </div>
 
+          {/* Sub-items */}
+          <SubItemList
+            key={currentDisplayId}
+            projectKey={projectKey ?? ''}
+            itemNumber={itemNumber}
+            parentPriority={item.priority}
+            readOnly={readOnly}
+            summary={item.sub_item_summary}
+          />
+
           {/* Tabs */}
           <div>
             <div className="border-b border-gray-200 dark:border-gray-700 mb-4 flex items-center justify-between">
@@ -655,6 +670,7 @@ export function WorkItemDetailPage() {
             onDelete={() => setShowDelete(true)}
             readOnly={readOnly}
             updateError={updateMutation.isError}
+            updateErrorMessage={updateMutation.isError ? getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError') : undefined}
           />
         </div>
       </div>
@@ -682,6 +698,8 @@ export function WorkItemDetailPage() {
           onUpdate={(input) => updateMutation.mutate({ itemNumber, input })}
           onDelete={() => { setShowProperties(false); setShowDelete(true) }}
           readOnly={readOnly}
+          updateError={updateMutation.isError}
+          updateErrorMessage={updateMutation.isError ? getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError') : undefined}
         />
       </Modal>
 

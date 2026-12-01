@@ -13,6 +13,7 @@ import type { ProjectMember, ProjectTypeWorkflow } from '@/api/projects'
 import type { Milestone } from '@/api/milestones'
 import { Megaphone, CalendarPlus, History, CheckCircle, Info, Lock, Unlock, Globe, AlertCircle } from 'lucide-react'
 import { formatRelativeTime } from '@/utils/duration'
+import { remainingSubItems } from '@/utils/subItems'
 
 interface DetailSidebarProps {
   item: WorkItem
@@ -29,6 +30,7 @@ interface DetailSidebarProps {
   onDelete?: () => void
   readOnly?: boolean
   updateError?: boolean
+  updateErrorMessage?: string
 }
 
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -60,7 +62,7 @@ function parseDurationString(input: string): number | null {
   return h * 3600 + m * 60
 }
 
-export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, onDelete, readOnly = false, updateError = false }: DetailSidebarProps) {
+export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, onDelete, readOnly = false, updateError = false, updateErrorMessage }: DetailSidebarProps) {
   const { t } = useTranslation()
   const [pendingType, setPendingType] = useState<string | null>(null)
   const [statusWarning, setStatusWarning] = useState(false)
@@ -68,6 +70,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   const [showVisibilityInfo, setShowVisibilityInfo] = useState(false)
   const [estimateError, setEstimateError] = useState<string | undefined>(undefined)
   const { data: timeData } = useTimeEntries(projectKey, itemNumber)
+  const incompleteCount = remainingSubItems(item.sub_item_summary)
 
   // Resolve statuses to show: either from pending type's workflow or current workflow
   let displayStatuses = statuses
@@ -127,8 +130,10 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
 
   return (
     <div className="space-y-4">
-      {updateError && (
-        <p className="text-xs text-red-600 dark:text-red-400">{t('workitems.detail.updateError')}</p>
+      {(updateErrorMessage || updateError) && (
+        <p className="text-xs text-red-600 dark:text-red-400">
+          {updateErrorMessage ?? t('workitems.detail.updateError')}
+        </p>
       )}
 
       <div className="space-y-2 pb-4 border-b border-gray-100 dark:border-gray-700">
@@ -238,13 +243,22 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
         >
           {pendingType && <option value="">{t('workitems.detail.selectStatus')}</option>}
           {statusOptions.map((ws) => (
-            <option key={ws.name} value={ws.name}>
+            <option
+              key={ws.name}
+              value={ws.name}
+              disabled={ws.category === 'done' && ws.name !== item.status && incompleteCount > 0}
+            >
               {t(`workitems.statuses.${ws.name}`, { defaultValue: ws.display_name ?? ws.name })}
             </option>
           ))}
         </Select>
         {statusWarning && (
           <p className="text-xs text-red-500 mt-1">{t('workitems.detail.statusIncompatible')}</p>
+        )}
+        {incompleteCount > 0 && (
+          <p className="text-xs text-amber-600 dark:text-amber-400 mt-1">
+            {t('subItems.incompleteHint', { count: incompleteCount })}
+          </p>
         )}
       </Field>
 

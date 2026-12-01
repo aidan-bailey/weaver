@@ -31,7 +31,7 @@ Give all project members a dedicated **Repositories** page in the project sideba
    - *Trade-off:* Gets cramped once full branch lists or filters are added.
 
 ## Decided Design
-- **Navigation (`web/src/utils/sidebarNav.ts`):** Add `{ to: `${base}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false }` to `projectNavItems` right before Settings (after Workflows). *(Placement is our call, confirmed with the user.)*
+- **Navigation (`web/src/utils/sidebarNav.ts`):** Add `{ to: `${base}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false }` to `projectNavItems` right under Milestones (before Queues). *(User-decided placement.)*
 - **Routing (`web/src/pages/ProjectDetailPage.tsx`):** Add `<Route path="repositories" element={<ProjectRepositoriesPage />} />` in the non-customer routes.
 - **Page (`web/src/pages/ProjectRepositoriesPage.tsx`):**
   - Uses `useProjectRepos(projectKey)` (accessible to all project members) and `useMembers(projectKey)` + `useAuth()` to compute `canManage` (`owner`, `admin`, or `global_role === 'admin'`).

@@ -59,6 +59,7 @@ On macOS, use [Colima](https://github.com/abiosoft/colima) as a lightweight Dock
 make setup     # install the toolchain from mise.toml, generate .env (via install.sh), configure git hooks
 make dev       # starts Postgres + MinIO + NATS + Mailpit + Ollama + API (hot-reload) + Vite + Worker
 make dev-seed  # idempotently populate sample namespaces, repositories, projects, and tasks
+./dev.sh       # all-in-one: starts services, builds API + web, seeds, runs dev servers, tears down on Ctrl+C
 ```
 
 `make dev-seed` accepts optional CLI flags via `SEED_ARGS`, for example:

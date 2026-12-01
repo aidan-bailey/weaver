@@ -41,10 +41,23 @@ export function rehypeSourcePos() {
   return (tree: HastNode) => walk(tree, false)
 }
 
+function hasTaskListItemClass(className: unknown): boolean {
+  if (Array.isArray(className)) return className.includes('task-list-item')
+  if (typeof className === 'string') return className.split(/\s+/).includes('task-list-item')
+  return false
+}
+
 function walk(node: HastNode, inCode: boolean): void {
   if (!node.children) return
   node.children = node.children.map((child) => {
     if (child.type === 'element') {
+      if (
+        child.tagName === 'li' &&
+        child.position &&
+        hasTaskListItemClass(child.properties?.className)
+      ) {
+        child.properties = { ...child.properties, dataSrcLine: child.position.start.line }
+      }
       walk(child, inCode || SKIP_TAGS.has(child.tagName ?? ''))
       return child
     }
@@ -91,7 +104,7 @@ function stampedAncestor(node: Node | null): HTMLElement | null {
   let el: HTMLElement | null =
     node instanceof HTMLElement ? node : (node?.parentElement ?? null)
   while (el) {
-    if (el.hasAttribute('data-src-line')) return el
+    if (el.hasAttribute('data-src-line') && el.hasAttribute('data-src-col')) return el
     el = el.parentElement
   }
   return null

@@ -4,7 +4,16 @@ import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { ConfirmCheck } from '@/components/ui/ConfirmCheck'
 import { useParams, useNavigate, useLocation, useSearchParams } from 'react-router-dom'
 import { Trans, useTranslation } from 'react-i18next'
-import { useWorkItem, useUpdateWorkItem, useDeleteWorkItem, useUploadAttachment, useAttachments } from '@/hooks/useWorkItems'
+import {
+  useWorkItem,
+  useUpdateWorkItem,
+  useDeleteWorkItem,
+  useUploadAttachment,
+  useAttachments,
+  useSubItems,
+  useCreateSubItemFromCheckbox,
+  useWatchers,
+} from '@/hooks/useWorkItems'
 import { useProject, useMembers, useTypeWorkflows } from '@/hooks/useProjects'
 import { useProjectWorkflow, useProjectWorkflows } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
@@ -42,7 +51,6 @@ import { AgentButton } from '@/components/agent/AgentButton'
 import { AgentTab } from '@/components/agent/AgentTab'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useInboxItems } from '@/hooks/useInbox'
-import { useWatchers } from '@/hooks/useWorkItems'
 import { formatRelativeTime } from '@/utils/duration'
 import { getLocalizedError } from '@/utils/apiError'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
@@ -67,6 +75,24 @@ export function WorkItemDetailPage() {
   const { user } = useAuth()
   const updateMutation = useUpdateWorkItem(projectKey ?? '')
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
+  const { data: subItemsData } = useSubItems(projectKey ?? '', itemNumber)
+  const fromCheckboxMutation = useCreateSubItemFromCheckbox(projectKey ?? '', itemNumber)
+  const [convertingLine, setConvertingLine] = useState<number | null>(null)
+  const handleConvertCheckbox = useCallback(
+    (lineNumber: number, expectedLine: string) => {
+      if (fromCheckboxMutation.isPending) return
+      setConvertingLine(lineNumber)
+      fromCheckboxMutation.mutate(
+        { line_number: lineNumber, expected_line: expectedLine },
+        {
+          onSettled: () => {
+            setConvertingLine((prev) => (prev === lineNumber ? null : prev))
+          },
+        },
+      )
+    },
+    [fromCheckboxMutation],
+  )
 
   // Inbox: find if this work item is in the user's inbox
   const { data: inboxData } = useInboxItems(
@@ -593,6 +619,14 @@ export function WorkItemDetailPage() {
                     onAttachmentLinkClick={handleAttachmentLinkClick}
                     openThreadRootId={openThreadRootId}
                     onOpenThread={setOpenThreadRootId}
+                    subItems={subItemsData?.data}
+                    onConvertCheckbox={handleConvertCheckbox}
+                    convertingLine={convertingLine}
+                    convertError={
+                      fromCheckboxMutation.isError
+                        ? getLocalizedError(fromCheckboxMutation.error, t, 'workitems.detail.updateError')
+                        : null
+                    }
                   />
                 ) : (
                   <span className="text-sm text-gray-400 dark:text-gray-500 italic">{t('workitems.detail.noDescription')}</span>

@@ -1,14 +1,33 @@
-import { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
-import Markdown from 'react-markdown'
+import {
+  Children,
+  isValidElement,
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+  useEffect,
+  useLayoutEffect,
+  type ReactNode,
+} from 'react'
+import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
+import { CheckCircle2, Circle, CircleDot, ListPlus, Loader2, XCircle } from 'lucide-react'
 import { getMarkdownComponents } from '@/components/ui/markdownComponents'
 import { useComments, useCreateInlineComment } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { usePreference } from '@/hooks/usePreferences'
 import { rehypeSourcePos, resolveSelection, findAnchorRange, findLineElement, type AnchorDraft } from '@/lib/inlineAnchor'
+import { classifyTaskListLine } from '@/utils/subItems'
+import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { InlineCommentComposer } from './InlineCommentComposer'
 import { InlineCommentThread } from './InlineCommentThread'
-import type { Comment } from '@/api/workitems'
+import { PriorityBadge } from './PriorityBadge'
+import { StatusBadge } from './StatusBadge'
+import type { Comment, SubItemDetail } from '@/api/workitems'
+import type { WorkflowStatus } from '@/api/workflows'
 
 interface DescriptionWithInlineCommentsProps {
   projectKey: string
@@ -21,6 +40,61 @@ interface DescriptionWithInlineCommentsProps {
    *  comments feed's "View" link can drive it too. */
   openThreadRootId?: string | null
   onOpenThread?: (rootId: string | null) => void
+  subItems?: SubItemDetail[]
+  onConvertCheckbox?: (lineNumber: number, expectedLine: string) => void
+  convertingLine?: number | null
+  convertError?: string | null
+}
+
+function buildSyntheticStatuses(status: string, category: string): WorkflowStatus[] {
+  return [
+    {
+      id: status,
+      name: status,
+      display_name: status,
+      category: (category as WorkflowStatus['category']) || 'todo',
+      position: 0,
+      color: null,
+    },
+  ]
+}
+
+function renderCompletionIcon(statusCategory: string) {
+  if (statusCategory === 'done') {
+    return <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400 shrink-0" aria-hidden="true" />
+  }
+  if (statusCategory === 'cancelled') {
+    return <XCircle className="h-4 w-4 text-gray-400 dark:text-gray-500 shrink-0" aria-hidden="true" />
+  }
+  if (statusCategory === 'in_progress') {
+    return <CircleDot className="h-4 w-4 text-blue-500 dark:text-blue-400 shrink-0" aria-hidden="true" />
+  }
+  return <Circle className="h-4 w-4 text-gray-400 dark:text-gray-500 shrink-0" aria-hidden="true" />
+}
+
+function splitTaskListChildren(children: ReactNode): {
+  inlineChildren: ReactNode[]
+  nestedLists: ReactNode[]
+} {
+  const inlineChildren: ReactNode[] = []
+  const nestedLists: ReactNode[] = []
+  for (const child of Children.toArray(children)) {
+    if (isValidElement(child) && (child.type === 'ul' || child.type === 'ol')) {
+      nestedLists.push(child)
+    } else {
+      inlineChildren.push(child)
+    }
+  }
+  return { inlineChildren, nestedLists }
+}
+
+function parseDisplayIdRef(displayId: string): { key: string; itemNumber: number } | null {
+  const dashIdx = displayId.lastIndexOf('-')
+  if (dashIdx <= 0) return null
+  const key = displayId.slice(0, dashIdx)
+  const itemNumber = Number(displayId.slice(dashIdx + 1))
+  if (!key || !Number.isInteger(itemNumber) || itemNumber <= 0) return null
+  return { key, itemNumber }
 }
 
 interface GutterMarker {
@@ -45,8 +119,15 @@ export function DescriptionWithInlineComments({
   onAttachmentLinkClick,
   openThreadRootId = null,
   onOpenThread,
+  subItems,
+  onConvertCheckbox,
+  convertingLine = null,
+  convertError = null,
 }: DescriptionWithInlineCommentsProps) {
   const { t } = useTranslation()
+  const { p } = useNamespacePath()
+  const { data: strikethroughPref } = usePreference<boolean>('strikethrough_completed')
+  const strikethroughEnabled = strikethroughPref ?? true
   const wrapperRef = useRef<HTMLDivElement>(null)
   const proseRef = useRef<HTMLDivElement>(null)
 
@@ -64,6 +145,191 @@ export function DescriptionWithInlineComments({
   const baseComponents = useMemo(
     () => getMarkdownComponents({ onImageClick, onAttachmentLinkClick }),
     [onImageClick, onAttachmentLinkClick],
+  )
+
+  const descriptionLines = useMemo(
+    () => description.replace(/\r\n/g, '\n').split('\n'),
+    [description],
+  )
+  const subItemByDisplayId = useMemo(
+    () => new Map((subItems ?? []).map((s) => [s.display_id, s])),
+    [subItems],
+  )
+
+  const markdownComponents = useMemo<Components>(
+    () => ({
+      ...baseComponents,
+      li: ({ className, children, ...props }) => {
+        const isTaskListItem =
+          typeof className === 'string' && className.split(/\s+/).includes('task-list-item')
+        const rawSrcLine = (props as Record<string, unknown>)['data-src-line']
+        const lineNum =
+          typeof rawSrcLine === 'number'
+            ? rawSrcLine
+            : typeof rawSrcLine === 'string'
+              ? Number(rawSrcLine)
+              : NaN
+
+        if (!isTaskListItem || !Number.isInteger(lineNum) || lineNum < 1) {
+          return (
+            <li className={className} {...props}>
+              {children}
+            </li>
+          )
+        }
+
+        const rawLine = descriptionLines[lineNum - 1] ?? ''
+        const classified = classifyTaskListLine(rawLine)
+        const { inlineChildren, nestedLists } = splitTaskListChildren(children)
+
+        if (classified.kind === 'sub_item_ref') {
+          const sub = subItemByDisplayId.get(classified.displayId)
+          if (sub) {
+            const childPath = p(`/projects/${sub.project_key}/items/${sub.item_number}`)
+            const isDone =
+              sub.status_category === 'done' || sub.status_category === 'cancelled'
+            const strikethrough = strikethroughEnabled && isDone
+
+            return (
+              <li className={className} {...props}>
+                <span
+                  data-testid="sub-item-inline-chip"
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  className="not-prose inline-flex items-center gap-1.5 flex-wrap align-middle rounded-md border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/70 px-2 py-0.5 text-sm my-0.5"
+                >
+                  {renderCompletionIcon(sub.status_category)}
+                  <Link
+                    to={childPath}
+                    {...middleClickProps(() => openInNewWindow(childPath))}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`inline-flex items-center rounded px-1.5 py-0.5 text-xs font-mono font-bold transition-colors shrink-0 ${
+                      isDone
+                        ? 'bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500'
+                        : 'bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-200 dark:hover:bg-indigo-900/60'
+                    }`}
+                  >
+                    {sub.display_id}
+                  </Link>
+                  <Link
+                    to={childPath}
+                    {...middleClickProps(() => openInNewWindow(childPath))}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`text-sm transition-colors ${
+                      strikethrough
+                        ? 'line-through text-gray-400 dark:text-gray-500'
+                        : isDone
+                          ? 'text-gray-400 dark:text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400'
+                          : 'text-gray-800 dark:text-gray-200 hover:text-indigo-600 dark:hover:text-indigo-400'
+                    }`}
+                  >
+                    {sub.title}
+                  </Link>
+                  <span className="shrink-0 inline-flex">
+                    <PriorityBadge priority={sub.priority} variant="list" />
+                  </span>
+                  <span className="shrink-0 inline-flex">
+                    <StatusBadge
+                      status={sub.status}
+                      statuses={buildSyntheticStatuses(sub.status, sub.status_category)}
+                    />
+                  </span>
+                </span>
+                {nestedLists}
+              </li>
+            )
+          }
+
+          const ref = parseDisplayIdRef(classified.displayId)
+          const refPath = ref ? p(`/projects/${ref.key}/items/${ref.itemNumber}`) : null
+          return (
+            <li className={className} {...props}>
+              <span
+                onDoubleClick={(e) => e.stopPropagation()}
+                className="not-prose inline-flex items-center gap-1.5 align-middle"
+              >
+                <input
+                  type="checkbox"
+                  disabled
+                  checked={classified.checked}
+                  readOnly
+                  className="rounded border-gray-300 dark:border-gray-600"
+                />
+                {refPath ? (
+                  <Link
+                    to={refPath}
+                    {...middleClickProps(() => openInNewWindow(refPath))}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`inline-flex items-center rounded px-1.5 py-0.5 text-xs font-mono font-bold bg-gray-100 dark:bg-gray-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-colors ${
+                      classified.checked && strikethroughEnabled ? 'line-through' : ''
+                    }`}
+                  >
+                    {classified.displayId}
+                  </Link>
+                ) : (
+                  <span className="font-mono text-xs">{classified.displayId}</span>
+                )}
+              </span>
+              {nestedLists}
+            </li>
+          )
+        }
+
+        if (classified.kind === 'unchecked' && !readOnly && onConvertCheckbox) {
+          const isConverting = convertingLine === lineNum
+          return (
+            <li
+              {...props}
+              className={className ? `${className} group/checkbox` : 'group/checkbox'}
+            >
+              {inlineChildren}
+              <button
+                type="button"
+                data-testid="convert-checkbox-btn"
+                aria-label={t('subItems.convertFromCheckbox')}
+                disabled={isConverting}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onConvertCheckbox(lineNum, rawLine)
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                className={`group/conv relative ml-1.5 inline-flex items-center justify-center w-5 h-5 rounded align-middle text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 dark:text-gray-500 dark:hover:text-indigo-400 dark:hover:bg-indigo-900/30 transition-opacity focus:opacity-100 disabled:opacity-50 ${
+                  isConverting
+                    ? 'opacity-100'
+                    : 'sm:opacity-0 sm:group-hover/checkbox:opacity-100'
+                }`}
+              >
+                {isConverting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/conv:opacity-100 transition-opacity z-20">
+                  {t('subItems.convertFromCheckbox')}
+                </span>
+              </button>
+              {nestedLists}
+            </li>
+          )
+        }
+
+        return (
+          <li className={className} {...props}>
+            {children}
+          </li>
+        )
+      },
+    }),
+    [
+      baseComponents,
+      convertingLine,
+      descriptionLines,
+      onConvertCheckbox,
+      p,
+      readOnly,
+      strikethroughEnabled,
+      subItemByDisplayId,
+      t,
+    ],
   )
 
   // Root inline comments (anchored, no parent) and a parent → replies index.
@@ -304,12 +570,21 @@ export function DescriptionWithInlineComments({
         ))}
       </div>
 
+      {convertError && (
+        <p
+          data-testid="convert-checkbox-error"
+          className={`text-xs text-red-600 dark:text-red-400 mb-1.5 ${hasInlineComments ? 'pl-9' : ''}`}
+        >
+          {convertError}
+        </p>
+      )}
+
       <div
         ref={proseRef}
         data-testid="description-body"
         className={`prose prose-sm dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 break-words ${hasInlineComments ? 'pl-9' : ''}`}
       >
-        <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSourcePos]} components={baseComponents}>
+        <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeSourcePos]} components={markdownComponents}>
           {description}
         </Markdown>
       </div>

@@ -175,6 +175,30 @@ func (f *srFakeLinks) ListByWorkItem(_ context.Context, itemID, projectID uuid.U
 	return out, nil
 }
 
+func (f *srFakeLinks) ListSummariesByWorkItems(_ context.Context, workItemIDs []uuid.UUID) (map[uuid.UUID][]model.WorkItemRepoSummary, error) {
+	wanted := make(map[uuid.UUID]bool, len(workItemIDs))
+	for _, id := range workItemIDs {
+		wanted[id] = true
+	}
+	out := make(map[uuid.UUID][]model.WorkItemRepoSummary)
+	for key := range f.links {
+		if !wanted[key[0]] {
+			continue
+		}
+		repo, ok := f.catalog.repos[key[1]]
+		if !ok || f.catalog.deleted[key[1]] {
+			continue
+		}
+		out[key[0]] = append(out[key[0]], model.WorkItemRepoSummary{
+			ID:       repo.ID,
+			Name:     repo.Name,
+			URL:      repo.URL,
+			Provider: repo.Provider,
+		})
+	}
+	return out, nil
+}
+
 type srFakeNamespaces struct{ bySlug map[string]*model.Namespace }
 
 func (f *srFakeNamespaces) GetBySlug(_ context.Context, slug string) (*model.Namespace, error) {

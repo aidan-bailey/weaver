@@ -99,6 +99,14 @@ type WorkItemSourceRepo struct {
 	LinkedAt time.Time
 }
 
+// WorkItemRepoSummary is a lightweight summary of a repository linked to a work item.
+type WorkItemRepoSummary struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	URL      string    `json:"url"`
+	Provider string    `json:"provider"`
+}
+
 // RepositorySyncEvent is the payload of EventRepositorySync. It carries only
 // the ID: the worker loads and decrypts the token itself, so no secret is
 // ever persisted in JetStream.

@@ -624,7 +624,12 @@ func (s *WorkItemService) List(ctx context.Context, info *model.AuthInfo, projec
 		filter.Order = "desc"
 	}
 
-	return s.items.List(ctx, project.ID, filter)
+	result, err := s.items.List(ctx, project.ID, filter)
+	if err != nil {
+		return nil, err
+	}
+	s.attachRepoSummaries(ctx, result.Items)
+	return result, nil
 }
 
 // Update modifies a work item, recording events for each field change.
@@ -2686,7 +2691,12 @@ func (s *WorkItemService) ListWatchedItems(ctx context.Context, info *model.Auth
 			return &model.WorkItemList{Items: []model.WorkItem{}}, nil
 		}
 		filter.ItemIDs = ids
-		return s.items.List(ctx, project.ID, filter)
+		result, err := s.items.List(ctx, project.ID, filter)
+		if err != nil {
+			return nil, err
+		}
+		s.attachRepoSummaries(ctx, result.Items)
+		return result, nil
 	}
 
 	// Multi-project or all-projects path
@@ -2730,7 +2740,32 @@ func (s *WorkItemService) ListWatchedItems(ctx context.Context, info *model.Auth
 
 	filter.ItemIDs = allIDs
 	filter.SkipProjectFilter = true
-	return s.items.List(ctx, uuid.Nil, filter)
+	result, err := s.items.List(ctx, uuid.Nil, filter)
+	if err != nil {
+		return nil, err
+	}
+	s.attachRepoSummaries(ctx, result.Items)
+	return result, nil
+}
+
+func (s *WorkItemService) attachRepoSummaries(ctx context.Context, items []model.WorkItem) {
+	if s.repoLinks == nil || len(items) == 0 {
+		return
+	}
+	ids := make([]uuid.UUID, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	byItem, err := s.repoLinks.ListSummariesByWorkItems(ctx, ids)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("failed to load work item repository summaries")
+		return
+	}
+	for i := range items {
+		if repos := byItem[items[i].ID]; len(repos) > 0 {
+			items[i].Repositories = repos
+		}
+	}
 }
 
 // ResolveProjectNamespaces returns namespace info for the given project keys.

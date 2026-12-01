@@ -76,9 +76,10 @@ type workItemResponse struct {
 	ReporterName     string                 `json:"reporter_name"`
 	QueueID          *uuid.UUID             `json:"queue_id,omitempty"`
 	MilestoneID      *uuid.UUID             `json:"milestone_id,omitempty"`
-	Visibility       string                 `json:"visibility"`
-	Labels           []string               `json:"labels"`
-	Complexity       *int                   `json:"complexity,omitempty"`
+	Visibility       string                     `json:"visibility"`
+	Labels           []string                   `json:"labels"`
+	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
+	Complexity       *int                       `json:"complexity,omitempty"`
 	CustomFields     map[string]interface{} `json:"custom_fields"`
 	DueDate          *string                `json:"due_date,omitempty"`
 	EstimatedSeconds *int                   `json:"estimated_seconds,omitempty"`
@@ -112,6 +113,7 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		MilestoneID:      item.MilestoneID,
 		Visibility:       item.Visibility,
 		Labels:           item.Labels,
+		Repositories:     item.Repositories,
 		Complexity:       item.Complexity,
 		CustomFields:     item.CustomFields,
 		EstimatedSeconds: item.EstimatedSeconds,

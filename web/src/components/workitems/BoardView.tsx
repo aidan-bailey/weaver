@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useUpdateWorkItem } from '@/hooks/useWorkItems'
 import { PriorityBadge } from './PriorityBadge'
+import { RepoTags } from './RepoTags'
 import { TypeBadge } from './TypeBadge'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -295,6 +296,7 @@ function BoardCard({
       {item.description && (
         <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{item.description}</p>
       )}
+      <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="mt-1.5 flex-wrap" />
       {!isCompleted && item.sla && (
         <div className="mt-1.5">
           <SLAIndicator sla={item.sla} compact />

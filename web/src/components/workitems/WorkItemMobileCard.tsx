@@ -1,6 +1,7 @@
 import { User, History } from 'lucide-react'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
+import { RepoTags } from '@/components/workitems/RepoTags'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { InboxButton } from '@/components/workitems/InboxButton'
@@ -71,6 +72,7 @@ export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, in
       {item.description && (
         <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{getDescriptionPreview(item.description)}</p>
       )}
+      <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="mt-1.5 flex-wrap" />
     </div>
   )
 }

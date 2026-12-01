@@ -22,6 +22,7 @@ import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { BoardView } from '@/components/workitems/BoardView'
+import { RepoTags } from '@/components/workitems/RepoTags'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -666,6 +667,7 @@ export function WorkItemListPage() {
                 )}
               </span>
             </Tooltip>
+            <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
               <span className={`${watchedItemIdSet.has(row.id) ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
                 <WatchButton projectKey={projectKey ?? ''} itemNumber={row.item_number} isWatching={watchedItemIdSet.has(row.id)} />

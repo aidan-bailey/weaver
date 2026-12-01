@@ -119,4 +119,27 @@ test.describe('Source repositories', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
   });
+
+  test('shows repo tags on the work items list and board', async ({ page, request, testUser, testProject }) => {
+    const repo = await registerRepo(request);
+    try {
+      await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+      await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Tagged item', type: 'task', repository_ids: [repo.id],
+      });
+
+      await page.goto(`/d/projects/${testProject.key}/items`);
+      await dismissWelcomeModal(page);
+      const table = page.getByRole('table');
+      await expect(table.getByText('Tagged item')).toBeVisible({ timeout: 10000 });
+      await expect(table.getByText(repo.name)).toBeVisible({ timeout: 10000 });
+
+      // Switch to board view and verify the repo tag is shown on the card.
+      await page.getByRole('button', { name: 'Board', exact: true }).click();
+      await expect(page.getByText('Tagged item')).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText(repo.name)).toBeVisible({ timeout: 10000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
 });

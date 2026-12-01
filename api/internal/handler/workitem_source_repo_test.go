@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -166,5 +167,33 @@ func TestListWorkItems_Handler_RepositoriesParam(t *testing.T) {
 	h.List(w, srRequest(http.MethodGet, "/?repositories=bogus", "", info, map[string]string{"projectKey": projectKey}))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("invalid param: %d", w.Code)
+	}
+}
+
+func TestListWorkItems_Handler_IncludesRepositories(t *testing.T) {
+	e := newSRItemHandlerEnv(t)
+
+	w := httptest.NewRecorder()
+	e.h.LinkRepository(w, srRequest(http.MethodPost, "/", `{"repository_id":"`+e.repo.ID.String()+`"}`, e.info, e.params("")))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("link: %d %s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	e.h.List(w, srRequest(http.MethodGet, "/", "", e.info, map[string]string{"projectKey": "TEST"}))
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data []struct {
+			ID           uuid.UUID                   `json:"id"`
+			Repositories []model.WorkItemRepoSummary `json:"repositories"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Data) != 1 || len(resp.Data[0].Repositories) != 1 || resp.Data[0].Repositories[0].Name != e.repo.Name {
+		t.Fatalf("expected linked repository in list response, got %+v", resp.Data)
 	}
 }

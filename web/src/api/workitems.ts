@@ -11,6 +11,13 @@ export interface SLAInfo {
   paused: boolean
 }
 
+export interface WorkItemRepoSummary {
+  id: string
+  name: string
+  url: string
+  provider: string
+}
+
 export interface WorkItem {
   id: string
   project_key: string
@@ -32,6 +39,7 @@ export interface WorkItem {
   milestone_id: string | null
   visibility: string
   labels: string[]
+  repositories?: WorkItemRepoSummary[]
   complexity: number | null
   custom_fields: Record<string, unknown>
   due_date: string | null

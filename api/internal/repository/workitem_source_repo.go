@@ -96,3 +96,32 @@ func (r *WorkItemSourceRepoRepository) ListByWorkItem(ctx context.Context, workI
 	}
 	return links, rows.Err()
 }
+
+// ListSummariesByWorkItems returns lightweight repository summaries grouped by
+// work item ID, excluding soft-deleted repositories, ordered by name.
+func (r *WorkItemSourceRepoRepository) ListSummariesByWorkItems(ctx context.Context, workItemIDs []uuid.UUID) (map[uuid.UUID][]model.WorkItemRepoSummary, error) {
+	if len(workItemIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT wsr.work_item_id, sr.id, sr.name, sr.url, sr.provider
+		 FROM work_item_source_repositories wsr
+		 JOIN source_repositories sr ON sr.id = wsr.source_repository_id AND sr.deleted_at IS NULL
+		 WHERE wsr.work_item_id = ANY($1)
+		 ORDER BY lower(sr.name)`, pq.Array(workItemIDs))
+	if err != nil {
+		return nil, fmt.Errorf("listing work item source repository summaries: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[uuid.UUID][]model.WorkItemRepoSummary)
+	for rows.Next() {
+		var itemID uuid.UUID
+		var s model.WorkItemRepoSummary
+		if err := rows.Scan(&itemID, &s.ID, &s.Name, &s.URL, &s.Provider); err != nil {
+			return nil, fmt.Errorf("scanning work item source repository summary: %w", err)
+		}
+		out[itemID] = append(out[itemID], s)
+	}
+	return out, rows.Err()
+}

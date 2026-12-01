@@ -17,6 +17,7 @@ type WorkItemSourceRepoRepository interface {
 	LinkMany(ctx context.Context, workItemID uuid.UUID, repoIDs []uuid.UUID, userID uuid.UUID) error
 	Unlink(ctx context.Context, workItemID, repoID uuid.UUID) error
 	ListByWorkItem(ctx context.Context, workItemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error)
+	ListSummariesByWorkItems(ctx context.Context, workItemIDs []uuid.UUID) (map[uuid.UUID][]model.WorkItemRepoSummary, error)
 }
 
 // WorkItemSourceRepoCatalog loads catalog repositories for link validation.

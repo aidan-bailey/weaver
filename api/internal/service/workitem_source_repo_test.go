@@ -64,6 +64,30 @@ func (f *srFakeLinks) ListByWorkItem(_ context.Context, itemID, projectID uuid.U
 	return out, nil
 }
 
+func (f *srFakeLinks) ListSummariesByWorkItems(_ context.Context, workItemIDs []uuid.UUID) (map[uuid.UUID][]model.WorkItemRepoSummary, error) {
+	wanted := make(map[uuid.UUID]bool, len(workItemIDs))
+	for _, id := range workItemIDs {
+		wanted[id] = true
+	}
+	out := make(map[uuid.UUID][]model.WorkItemRepoSummary)
+	for key := range f.links {
+		if !wanted[key[0]] {
+			continue
+		}
+		repo, ok := f.catalog.repos[key[1]]
+		if !ok || f.catalog.deleted[key[1]] {
+			continue
+		}
+		out[key[0]] = append(out[key[0]], model.WorkItemRepoSummary{
+			ID:       repo.ID,
+			Name:     repo.Name,
+			URL:      repo.URL,
+			Provider: repo.Provider,
+		})
+	}
+	return out, nil
+}
+
 type srItemEnv struct {
 	s           *testWorkItemSetup
 	catalog     *srFakeCatalog
@@ -225,5 +249,34 @@ func TestCreate_LinkFailureKeepsItem(t *testing.T) {
 	}
 	if n := countEvents(e.s.eventRepo.events[item.ID], model.WorkItemEventRepositoryLinked); n != 0 {
 		t.Fatalf("no link event may be recorded for a failed link, got %d", n)
+	}
+}
+
+func TestList_AttachesRepoSummaries(t *testing.T) {
+	e := newSRItemEnv(t)
+	input := validCreateInput()
+	input.RepositoryIDs = []uuid.UUID{e.repo.ID}
+	withRepo, err := e.s.svc.Create(context.Background(), e.owner, "TEST", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutRepo, err := e.s.svc.Create(context.Background(), e.owner, "TEST", validCreateInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := e.s.svc.List(context.Background(), e.owner, "TEST", &model.WorkItemFilter{})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	byID := make(map[uuid.UUID]model.WorkItem, len(list.Items))
+	for _, it := range list.Items {
+		byID[it.ID] = it
+	}
+	if got := byID[withRepo.ID].Repositories; len(got) != 1 || got[0].ID != e.repo.ID || got[0].Name != e.repo.Name {
+		t.Fatalf("expected repo summary on linked item, got %+v", got)
+	}
+	if got := byID[withoutRepo.ID].Repositories; len(got) != 0 {
+		t.Fatalf("expected no repo summaries on unlinked item, got %+v", got)
 	}
 }

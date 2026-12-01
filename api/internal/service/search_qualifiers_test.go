@@ -1,0 +1,403 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+type listSpyWorkItemRepo struct {
+	*mockWorkItemRepo
+	listCalls  int
+	lastFilter *model.WorkItemFilter
+}
+
+func (s *listSpyWorkItemRepo) List(ctx context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+	s.listCalls++
+	cp := *filter
+	if filter.HasParent != nil {
+		v := *filter.HasParent
+		cp.HasParent = &v
+	}
+	if filter.HasSubItems != nil {
+		v := *filter.HasSubItems
+		cp.HasSubItems = &v
+	}
+	if filter.ParentID != nil {
+		v := *filter.ParentID
+		cp.ParentID = &v
+	}
+	s.lastFilter = &cp
+
+	res, err := s.mockWorkItemRepo.List(ctx, projectID, filter)
+	if err != nil {
+		return nil, err
+	}
+
+	filtered := make([]model.WorkItem, 0, len(res.Items))
+	for _, it := range res.Items {
+		if filter.ParentNone && it.ParentID != nil {
+			continue
+		}
+		if !filter.ParentNone && filter.ParentID != nil {
+			if it.ParentID == nil || *it.ParentID != *filter.ParentID {
+				continue
+			}
+		}
+		filtered = append(filtered, it)
+	}
+	res.Items = filtered
+	res.Total = len(filtered)
+	return res, nil
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func TestParseSearchQualifiers(t *testing.T) {
+	tests := []struct {
+		name           string
+		raw            string
+		wantRemainder  string
+		wantParentID   string
+		wantHasParent  *bool
+		wantHasSubItem *bool
+	}{
+		{
+			name:           "plan example combined",
+			raw:            "has:sub-items parent:PROJ-12 oauth login",
+			wantRemainder:  "oauth login",
+			wantParentID:   "PROJ-12",
+			wantHasParent:  nil,
+			wantHasSubItem: boolPtr(true),
+		},
+		{
+			name:          "has:parent only",
+			raw:           "has:parent",
+			wantHasParent: boolPtr(true),
+		},
+		{
+			name:          "negated -has:parent",
+			raw:           "-has:parent",
+			wantHasParent: boolPtr(false),
+		},
+		{
+			name:           "has:sub-items only",
+			raw:            "has:sub-items",
+			wantHasSubItem: boolPtr(true),
+		},
+		{
+			name:           "negated -has:sub-items",
+			raw:            "-has:sub-items",
+			wantHasSubItem: boolPtr(false),
+		},
+		{
+			name:         "case-insensitive PARENT:proj-5 normalizes key uppercase",
+			raw:          "PARENT:proj-5",
+			wantParentID: "PROJ-5",
+		},
+		{
+			name:           "case-insensitive boolean qualifiers",
+			raw:            "HAS:PARENT -Has:Sub-Items",
+			wantHasParent:  boolPtr(true),
+			wantHasSubItem: boolPtr(false),
+		},
+		{
+			name:           "interleaved qualifiers and free text",
+			raw:            "oauth -has:parent login has:sub-items token",
+			wantRemainder:  "oauth login token",
+			wantHasParent:  boolPtr(false),
+			wantHasSubItem: boolPtr(true),
+		},
+		{
+			name:          "pure free text untouched",
+			raw:           "oauth login",
+			wantRemainder: "oauth login",
+		},
+		{
+			name:          "whitespace only",
+			raw:           "   \t  ",
+			wantRemainder: "",
+		},
+		{
+			name:          "bare parent colon without id stays in remainder",
+			raw:           "parent: oauth",
+			wantRemainder: "parent: oauth",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ParseSearchQualifiers(tc.raw)
+			if got.Remainder != tc.wantRemainder {
+				t.Errorf("Remainder = %q, want %q", got.Remainder, tc.wantRemainder)
+			}
+			if got.ParentDisplayID != tc.wantParentID {
+				t.Errorf("ParentDisplayID = %q, want %q", got.ParentDisplayID, tc.wantParentID)
+			}
+			if (got.HasParent == nil) != (tc.wantHasParent == nil) ||
+				(got.HasParent != nil && *got.HasParent != *tc.wantHasParent) {
+				t.Errorf("HasParent = %v, want %v", got.HasParent, tc.wantHasParent)
+			}
+			if (got.HasSubItems == nil) != (tc.wantHasSubItem == nil) ||
+				(got.HasSubItems != nil && *got.HasSubItems != *tc.wantHasSubItem) {
+				t.Errorf("HasSubItems = %v, want %v", got.HasSubItems, tc.wantHasSubItem)
+			}
+		})
+	}
+}
+
+func TestWorkItemServiceList_HierarchyQualifiers(t *testing.T) {
+	ctx := context.Background()
+	s := newTestWorkItemSetup()
+	spy := &listSpyWorkItemRepo{mockWorkItemRepo: s.itemRepo}
+	s.svc.items = spy
+
+	owner := userAuthInfo()
+	otherOwner := userAuthInfo()
+	admin := adminAuthInfo()
+	nsA := uuid.New()
+	nsB := uuid.New()
+
+	proj := setupNamedProjectInNamespace(t, s, "PROJ", &nsA, owner, model.ProjectRoleOwner)
+	siblingProj := setupNamedProjectInNamespace(t, s, "SIB", &nsA, otherOwner, model.ProjectRoleOwner)
+	_ = s.memberRepo.Add(ctx, &model.ProjectMember{
+		ID:        uuid.New(),
+		ProjectID: siblingProj.ID,
+		UserID:    owner.UserID,
+		Role:      model.ProjectRoleViewer,
+	})
+	hiddenProj := setupNamedProjectInNamespace(t, s, "HID", &nsA, otherOwner, model.ProjectRoleOwner)
+	_ = s.memberRepo.Add(ctx, &model.ProjectMember{
+		ID:        uuid.New(),
+		ProjectID: hiddenProj.ID,
+		UserID:    owner.UserID,
+		Role:      model.ProjectRoleCustomer,
+	})
+	otherNSProj := setupNamedProjectInNamespace(t, s, "OTHERNS", &nsB, owner, model.ProjectRoleOwner)
+
+	parent, err := s.svc.Create(ctx, owner, proj.Key, validCreateInput())
+	if err != nil {
+		t.Fatalf("create parent: %v", err)
+	}
+	child, err := s.svc.Create(ctx, owner, proj.Key, CreateWorkItemInput{
+		Type:     model.WorkItemTypeTask,
+		Title:    "Child item",
+		Priority: model.PriorityMedium,
+		ParentID: &parent.ID,
+	})
+	if err != nil {
+		t.Fatalf("create child: %v", err)
+	}
+	siblingParent, err := s.svc.Create(ctx, otherOwner, siblingProj.Key, validCreateInput())
+	if err != nil {
+		t.Fatalf("create sibling parent: %v", err)
+	}
+	siblingChild, err := s.svc.Create(ctx, admin, proj.Key, CreateWorkItemInput{
+		Type:     model.WorkItemTypeTask,
+		Title:    "Child of sibling",
+		Priority: model.PriorityMedium,
+		ParentID: &siblingParent.ID,
+	})
+	if err != nil {
+		t.Fatalf("create sibling child: %v", err)
+	}
+	if _, err := s.svc.Create(ctx, otherOwner, hiddenProj.Key, validCreateInput()); err != nil {
+		t.Fatalf("create hidden parent: %v", err)
+	}
+	if _, err := s.svc.Create(ctx, owner, otherNSProj.Key, validCreateInput()); err != nil {
+		t.Fatalf("create otherNS parent: %v", err)
+	}
+
+	t.Run("parent qualifier resolves within namespace and sets ParentID", func(t *testing.T) {
+		spy.listCalls = 0
+		origFilter := &model.WorkItemFilter{Search: fmt.Sprintf("parent:%s oauth", "proj-1")}
+		res, err := s.svc.List(ctx, owner, proj.Key, origFilter)
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if spy.listCalls != 1 {
+			t.Fatalf("expected 1 repo List call, got %d", spy.listCalls)
+		}
+		if spy.lastFilter.ParentID == nil || *spy.lastFilter.ParentID != parent.ID {
+			t.Fatalf("expected ParentID=%s, got %v", parent.ID, spy.lastFilter.ParentID)
+		}
+		if spy.lastFilter.Search != "oauth" {
+			t.Fatalf("expected Search='oauth', got %q", spy.lastFilter.Search)
+		}
+		if len(res.Items) != 1 || res.Items[0].ID != child.ID {
+			t.Fatalf("expected only child %s, got %+v", child.ID, res.Items)
+		}
+		if origFilter.ParentID != nil || origFilter.Search != "parent:proj-1 oauth" {
+			t.Fatalf("caller filter mutated unexpectedly: %+v", origFilter)
+		}
+	})
+
+	t.Run("cross-project parent in same namespace with read access resolves", func(t *testing.T) {
+		spy.listCalls = 0
+		res, err := s.svc.List(ctx, owner, proj.Key, &model.WorkItemFilter{
+			Search: fmt.Sprintf("parent:%s", siblingParent.DisplayID),
+		})
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if spy.listCalls != 1 || spy.lastFilter.ParentID == nil || *spy.lastFilter.ParentID != siblingParent.ID {
+			t.Fatalf("expected ParentID=%s, got %v", siblingParent.ID, spy.lastFilter.ParentID)
+		}
+		if len(res.Items) != 1 || res.Items[0].ID != siblingChild.ID {
+			t.Fatalf("expected sibling child %s, got %+v", siblingChild.ID, res.Items)
+		}
+	})
+
+	emptyCases := []struct {
+		name   string
+		filter *model.WorkItemFilter
+	}{
+		{
+			name:   "nonexistent project key returns empty without error",
+			filter: &model.WorkItemFilter{Search: "parent:NOPE-999"},
+		},
+		{
+			name:   "nonexistent item number returns empty without error",
+			filter: &model.WorkItemFilter{Search: "parent:PROJ-9999"},
+		},
+		{
+			name:   "malformed display id returns empty without error",
+			filter: &model.WorkItemFilter{Search: "parent:not-a-num"},
+		},
+		{
+			name:   "project in another namespace returns empty without error",
+			filter: &model.WorkItemFilter{Search: "parent:OTHERNS-1"},
+		},
+		{
+			name:   "unreadable project in same namespace returns empty without error",
+			filter: &model.WorkItemFilter{Search: "parent:HID-1"},
+		},
+		{
+			name:   "explicit ParentDisplayID invalid returns empty without error",
+			filter: &model.WorkItemFilter{ParentDisplayID: "OTHERNS-1"},
+		},
+	}
+
+	for _, tc := range emptyCases {
+		t.Run(tc.name, func(t *testing.T) {
+			spy.listCalls = 0
+			res, err := s.svc.List(ctx, owner, proj.Key, tc.filter)
+			if err != nil {
+				t.Fatalf("expected nil error, got %v", err)
+			}
+			if res == nil || res.Items == nil || len(res.Items) != 0 {
+				t.Fatalf("expected empty non-nil Items slice, got %+v", res)
+			}
+			if spy.listCalls != 0 {
+				t.Fatalf("expected repo List not to be called, got %d calls", spy.listCalls)
+			}
+		})
+	}
+
+	t.Run("explicit structured filter fields take precedence over qualifiers", func(t *testing.T) {
+		spy.listCalls = 0
+		_, err := s.svc.List(ctx, owner, proj.Key, &model.WorkItemFilter{
+			ParentNone:  true,
+			HasParent:   boolPtr(false),
+			HasSubItems: boolPtr(false),
+			Search:      "parent:NOPE-999 has:parent has:sub-items login",
+		})
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if spy.listCalls != 1 {
+			t.Fatalf("expected repo List to be called once, got %d", spy.listCalls)
+		}
+		if !spy.lastFilter.ParentNone || spy.lastFilter.ParentID != nil {
+			t.Fatalf("expected ParentNone=true and ParentID=nil, got %+v", spy.lastFilter)
+		}
+		if spy.lastFilter.HasParent == nil || *spy.lastFilter.HasParent {
+			t.Fatalf("expected HasParent=false, got %v", spy.lastFilter.HasParent)
+		}
+		if spy.lastFilter.HasSubItems == nil || *spy.lastFilter.HasSubItems {
+			t.Fatalf("expected HasSubItems=false, got %v", spy.lastFilter.HasSubItems)
+		}
+		if spy.lastFilter.Search != "login" {
+			t.Fatalf("expected Search='login', got %q", spy.lastFilter.Search)
+		}
+
+		// Explicit ParentID takes precedence over parent qualifier
+		spy.listCalls = 0
+		explicitID := child.ID
+		_, err = s.svc.List(ctx, owner, proj.Key, &model.WorkItemFilter{
+			ParentID: &explicitID,
+			Search:   "parent:NOPE-999 -has:parent",
+		})
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if spy.lastFilter.ParentID == nil || *spy.lastFilter.ParentID != explicitID {
+			t.Fatalf("expected explicit ParentID=%s, got %v", explicitID, spy.lastFilter.ParentID)
+		}
+		if spy.lastFilter.HasParent != nil {
+			t.Fatalf("expected explicit ParentID to supersede -has:parent, got HasParent=%v", spy.lastFilter.HasParent)
+		}
+
+		// Explicit ParentDisplayID takes precedence over parent qualifier
+		spy.listCalls = 0
+		_, err = s.svc.List(ctx, owner, proj.Key, &model.WorkItemFilter{
+			ParentDisplayID: "proj-1",
+			Search:          "parent:NOPE-999 has:sub-items",
+		})
+		if err != nil {
+			t.Fatalf("List failed: %v", err)
+		}
+		if spy.lastFilter.ParentID == nil || *spy.lastFilter.ParentID != parent.ID {
+			t.Fatalf("expected ParentID=%s, got %v", parent.ID, spy.lastFilter.ParentID)
+		}
+		if spy.lastFilter.HasSubItems == nil || !*spy.lastFilter.HasSubItems {
+			t.Fatalf("expected HasSubItems=true, got %v", spy.lastFilter.HasSubItems)
+		}
+	})
+
+	t.Run("boolean qualifiers propagate to repo filter", func(t *testing.T) {
+		for _, tc := range []struct {
+			search          string
+			wantHasParent   *bool
+			wantHasSubItems *bool
+		}{
+			{"has:parent", boolPtr(true), nil},
+			{"-has:parent", boolPtr(false), nil},
+			{"has:sub-items", nil, boolPtr(true)},
+			{"-has:sub-items", nil, boolPtr(false)},
+		} {
+			spy.listCalls = 0
+			if _, err := s.svc.List(ctx, owner, proj.Key, &model.WorkItemFilter{Search: tc.search}); err != nil {
+				t.Fatalf("List(%q) failed: %v", tc.search, err)
+			}
+			if spy.lastFilter.Search != "" {
+				t.Fatalf("List(%q): expected empty remainder, got %q", tc.search, spy.lastFilter.Search)
+			}
+			if (spy.lastFilter.HasParent == nil) != (tc.wantHasParent == nil) ||
+				(spy.lastFilter.HasParent != nil && *spy.lastFilter.HasParent != *tc.wantHasParent) {
+				t.Fatalf("List(%q): HasParent = %v, want %v", tc.search, spy.lastFilter.HasParent, tc.wantHasParent)
+			}
+			if (spy.lastFilter.HasSubItems == nil) != (tc.wantHasSubItems == nil) ||
+				(spy.lastFilter.HasSubItems != nil && *spy.lastFilter.HasSubItems != *tc.wantHasSubItems) {
+				t.Fatalf("List(%q): HasSubItems = %v, want %v", tc.search, spy.lastFilter.HasSubItems, tc.wantHasSubItems)
+			}
+		}
+	})
+
+	t.Run("nil filter handled safely", func(t *testing.T) {
+		spy.listCalls = 0
+		res, err := s.svc.List(ctx, owner, proj.Key, nil)
+		if err != nil {
+			t.Fatalf("List(nil) failed: %v", err)
+		}
+		if spy.listCalls != 1 || len(res.Items) == 0 {
+			t.Fatalf("expected items from List(nil), got %+v", res)
+		}
+	})
+}

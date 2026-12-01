@@ -160,10 +160,11 @@ type WorkItemFilter struct {
 	SourceRepoIDs  []uuid.UUID // filter by linked source repository (any of)
 	SourceRepoNone bool        // true = items with no linked (non-deleted) repository
 	Labels        []string   // filter items that contain ALL these labels
-	ParentID   *uuid.UUID // children of a specific parent
-	ParentNone bool       // true = top-level items only (parent_id IS NULL)
-	HasParent   *bool     // true = has parent; false = top-level only (parent_id IS NULL)
-	HasSubItems *bool     // true = has non-deleted direct sub-items; false = has none
+	ParentID        *uuid.UUID // children of a specific parent
+	ParentDisplayID string     // filter children of parent by display ID (resolved in service layer)
+	ParentNone      bool       // true = top-level items only (parent_id IS NULL)
+	HasParent       *bool      // true = has parent; false = top-level only (parent_id IS NULL)
+	HasSubItems     *bool      // true = has non-deleted direct sub-items; false = has none
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
 	Search     string     // full-text search query

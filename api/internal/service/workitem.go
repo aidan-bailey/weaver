@@ -653,32 +653,40 @@ func (s *WorkItemService) List(ctx context.Context, info *model.AuthInfo, projec
 		return nil, err
 	}
 
+	effective, ok, err := s.applyHierarchyFilter(ctx, info, project, filter)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
+	}
+
 	// Resolve "assignee=me" into AssigneeIDs
-	if filter.AssigneeMe {
-		filter.AssigneeIDs = append(filter.AssigneeIDs, info.UserID)
+	if effective.AssigneeMe {
+		effective.AssigneeIDs = append(effective.AssigneeIDs, info.UserID)
 	}
 
 	// Sanitize defaults
-	if filter.Limit <= 0 {
-		filter.Limit = 50
+	if effective.Limit <= 0 {
+		effective.Limit = 50
 	}
-	if filter.Limit > 100 {
-		filter.Limit = 100
+	if effective.Limit > 100 {
+		effective.Limit = 100
 	}
-	if filter.Sort == "" {
-		filter.Sort = "created_at"
+	if effective.Sort == "" {
+		effective.Sort = "created_at"
 	}
-	if !isValidSortField(filter.Sort) {
-		filter.Sort = "created_at"
+	if !isValidSortField(effective.Sort) {
+		effective.Sort = "created_at"
 	}
-	if filter.Order == "" {
-		filter.Order = "desc"
+	if effective.Order == "" {
+		effective.Order = "desc"
 	}
-	if filter.Order != "asc" && filter.Order != "desc" {
-		filter.Order = "desc"
+	if effective.Order != "asc" && effective.Order != "desc" {
+		effective.Order = "desc"
 	}
 
-	result, err := s.items.List(ctx, project.ID, filter)
+	result, err := s.items.List(ctx, project.ID, &effective)
 	if err != nil {
 		return nil, err
 	}

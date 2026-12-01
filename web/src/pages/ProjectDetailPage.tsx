@@ -13,6 +13,7 @@ import { ProjectOverviewPage } from './ProjectOverviewPage'
 import { ProjectWorkflowsPage } from './ProjectWorkflowsPage'
 import { MilestonesPage } from './MilestonesPage'
 import { MilestoneDashboardPage } from './MilestoneDashboardPage'
+import { ProjectRepositoriesPage } from './ProjectRepositoriesPage'
 import { QueuesPage } from './QueuesPage'
 import { QueueSettingsPage } from './QueueSettingsPage'
 import { TeamDetailPage } from './TeamDetailPage'
@@ -91,6 +92,7 @@ export function ProjectDetailPage() {
             <Route path="teams/:teamId" element={<TeamDetailPage />} />
             <Route path="milestones" element={<MilestonesPage />} />
             <Route path="milestones/:milestoneId" element={<MilestoneDashboardPage />} />
+            <Route path="repositories" element={<ProjectRepositoriesPage />} />
             <Route path="workflows" element={<ProjectWorkflowsPage />} />
             <Route path="settings" element={<ProjectSettingsPage />} />
           </Routes>

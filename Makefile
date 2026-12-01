@@ -1,4 +1,4 @@
-.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker up down logs logs-api migrate migrate-new test test-api test-mcp test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
+.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-mcp test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
 
 # Required environment variables (checked by sourcing .env)
 REQUIRED_VARS := POSTGRES_USER POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD JWT_SECRET DATABASE_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY
@@ -185,6 +185,11 @@ dev-web: check-tools-web ## Start frontend dev server (Vite on :5173, proxies /a
 
 dev-worker: check-env check-air dev-services ## Start worker with hot reload (air is installed by 'make setup')
 	set -a && . ./.env && set +a && cd api && air -c .air-worker.toml
+
+SEED_ARGS ?=
+
+dev-seed: check-env check-tools-api dev-services ## Seed dev database with sample namespaces, repositories, projects, and tasks
+	set -a && . ./.env && set +a && cd api && go run ./cmd/seed $(SEED_ARGS)
 
 # --- Docker ---
 

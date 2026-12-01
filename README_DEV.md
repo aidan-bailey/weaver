@@ -56,8 +56,16 @@ On macOS, use [Colima](https://github.com/abiosoft/colima) as a lightweight Dock
 ## Getting Started
 
 ```bash
-make setup   # install the toolchain from mise.toml, generate .env (via install.sh), configure git hooks
-make dev     # starts Postgres + MinIO + NATS + Mailpit + Ollama + API (hot-reload) + Vite + Worker
+make setup     # install the toolchain from mise.toml, generate .env (via install.sh), configure git hooks
+make dev       # starts Postgres + MinIO + NATS + Mailpit + Ollama + API (hot-reload) + Vite + Worker
+make dev-seed  # idempotently populate sample namespaces, repositories, projects, and tasks
+```
+
+`make dev-seed` accepts optional CLI flags via `SEED_ARGS`, for example:
+
+```bash
+make dev-seed SEED_ARGS="-tasks 20"
+make dev-seed SEED_ARGS="-namespaces 3 -projects 3 -only projects,tasks"
 ```
 
 `make setup` runs `./install.sh --manual-setup -y` automatically when `.env` is

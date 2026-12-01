@@ -259,7 +259,7 @@ export function SavedSearchSelector({
                 : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-400 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
           >
-            <span className="truncate">{buttonLabel}</span>
+            <span className="truncate whitespace-nowrap">{buttonLabel}</span>
             {hasUnsavedChanges && activeSearch && (
               <span className="flex h-2 w-2 rounded-full bg-amber-500 shrink-0" />
             )}

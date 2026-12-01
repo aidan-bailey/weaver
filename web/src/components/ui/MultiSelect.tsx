@@ -27,6 +27,7 @@ interface MultiSelectProps {
 export function MultiSelect({ options, selected, onChange, placeholder = 'All', className = '', searchable = false, groupActions, dropdownWidthClass, renderOption }: MultiSelectProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  const [alignRight, setAlignRight] = useState(false)
   const [search, setSearch] = useState('')
   const ref = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -96,9 +97,15 @@ export function MultiSelect({ options, selected, onChange, placeholder = 'All', 
         className={`flex items-center justify-between w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 px-3 py-2 text-sm shadow-sm hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 ${
           hasSelection ? 'text-gray-900 dark:text-gray-100' : 'text-gray-500 dark:text-gray-400'
         }`}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          if (!open) {
+            const rect = ref.current?.getBoundingClientRect()
+            setAlignRight(!!rect && rect.left + Math.max(rect.width, 180) > window.innerWidth)
+          }
+          setOpen(!open)
+        }}
       >
-        <span className="truncate">{placeholder}</span>
+        <span className="truncate whitespace-nowrap">{placeholder}</span>
         {selectionCount > 0 && (
           <span className="ml-1.5 inline-flex items-center justify-center h-4.5 min-w-4.5 px-1 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300 text-[11px] font-semibold leading-none">
             {selectionCount}
@@ -110,7 +117,7 @@ export function MultiSelect({ options, selected, onChange, placeholder = 'All', 
       </button>
 
       {open && (
-        <div className={`absolute z-20 mt-1 ${dropdownWidthClass ?? 'w-full'} min-w-[180px] rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg`}>
+        <div className={`absolute z-20 mt-1 ${alignRight ? 'right-0' : 'left-0'} ${dropdownWidthClass ?? 'w-full'} min-w-[180px] rounded-md border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-lg`}>
           {searchable && (
             <div className="px-2 pt-2 pb-1">
               <input

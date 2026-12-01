@@ -1,6 +1,67 @@
 import { api, nsPrefix } from './client'
+import { hierarchyToQueryParams, type SubItemSummary } from '@/utils/subItems'
+
+export type { SubItemSummary }
 
 // --- Types ---
+
+export interface ParentSummary {
+  id: string
+  project_key: string
+  item_number: number
+  display_id: string
+  title: string
+  status: string
+  status_category: string
+}
+
+export interface SubItemDetail {
+  id: string
+  project_id: string
+  project_key: string
+  item_number: number
+  display_id: string
+  type: string
+  title: string
+  status: string
+  status_category: string
+  priority: string
+  assignee_id?: string | null
+  assignee_display_name?: string | null
+  position: number
+  sub_item_summary?: SubItemSummary | null
+}
+
+export interface SubItemListResponse {
+  data: SubItemDetail[]
+  meta: SubItemSummary
+}
+
+export interface CreateSubItemInput {
+  title: string
+  type?: string
+  project_key?: string
+  priority?: string
+  description?: string
+  assignee_id?: string
+}
+
+export interface LinkSubItemInput {
+  child_display_id: string
+  replace_parent?: boolean
+}
+
+export interface CreateSubItemFromCheckboxInput {
+  line_number: number
+  expected_line: string
+  type?: string
+  project_key?: string
+}
+
+export interface CreateSubItemFromCheckboxResult {
+  sub_item: SubItemDetail
+  description: string
+}
 
 export interface SLAInfo {
   target_seconds: number
@@ -37,6 +98,9 @@ export interface WorkItem {
   reporter_name: string
   queue_id: string | null
   milestone_id: string | null
+  parent_id?: string | null
+  parent?: ParentSummary | null
+  sub_item_summary?: SubItemSummary | null
   visibility: string
   labels: string[]
   repositories?: WorkItemRepoSummary[]
@@ -67,6 +131,10 @@ export interface WorkItemFilter {
   milestone?: string[]
   repositories?: string[]
   label?: string
+  hierarchy?: string[]
+  parent?: string
+  has_parent?: boolean
+  has_sub_items?: boolean
   cursor?: string
   limit?: number
   sort?: string
@@ -228,6 +296,15 @@ interface DataResponse<T> {
   data: T
 }
 
+function appendHierarchyFilterParams(params: URLSearchParams, filter: WorkItemFilter) {
+  const hierarchyParams = hierarchyToQueryParams(filter.hierarchy)
+  const hasParent = filter.has_parent ?? hierarchyParams.has_parent
+  const hasSubItems = filter.has_sub_items ?? hierarchyParams.has_sub_items
+  if (filter.parent) params.set('parent', filter.parent)
+  if (hasParent !== undefined) params.set('has_parent', String(hasParent))
+  if (hasSubItems !== undefined) params.set('has_sub_items', String(hasSubItems))
+}
+
 export async function listWorkItems(projectKey: string, filter: WorkItemFilter = {}) {
   const params = new URLSearchParams()
   if (filter.q) params.set('q', filter.q)
@@ -239,6 +316,7 @@ export async function listWorkItems(projectKey: string, filter: WorkItemFilter =
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))
   if (filter.repositories?.length) params.set('repositories', filter.repositories.join(','))
   if (filter.label) params.set('label', filter.label)
+  appendHierarchyFilterParams(params, filter)
   if (filter.cursor) params.set('cursor', filter.cursor)
   if (filter.limit) params.set('limit', String(filter.limit))
   if (filter.sort) params.set('sort', filter.sort)
@@ -530,10 +608,60 @@ export async function listWatchedItems(projectKeys: string[], filter: WorkItemFi
   if (filter.priority?.length) params.set('priority', filter.priority.join(','))
   if (filter.assignee?.length) params.set('assignees', filter.assignee.join(','))
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))
+  appendHierarchyFilterParams(params, filter)
   if (filter.cursor) params.set('cursor', filter.cursor)
   if (filter.limit) params.set('limit', String(filter.limit))
   if (filter.sort) params.set('sort', filter.sort)
   if (filter.order) params.set('order', filter.order)
   const res = await api.get<WorkItemListResponse>('/user/watchlist', { params })
   return res.data
+}
+
+// --- Sub-Item Functions ---
+
+export async function listSubItems(projectKey: string, itemNumber: number) {
+  const res = await api.get<SubItemListResponse>(
+    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/sub-items`
+  )
+  return res.data
+}
+
+export async function createSubItem(projectKey: string, itemNumber: number, input: CreateSubItemInput) {
+  const res = await api.post<DataResponse<SubItemDetail>>(
+    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/sub-items`,
+    input
+  )
+  return res.data.data
+}
+
+export async function linkSubItem(projectKey: string, itemNumber: number, input: LinkSubItemInput) {
+  const res = await api.post<DataResponse<SubItemDetail>>(
+    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/sub-items`,
+    input
+  )
+  return res.data.data
+}
+
+export async function createSubItemFromCheckbox(
+  projectKey: string,
+  itemNumber: number,
+  input: CreateSubItemFromCheckboxInput
+) {
+  const res = await api.post<DataResponse<CreateSubItemFromCheckboxResult>>(
+    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/sub-items/from-checkbox`,
+    input
+  )
+  return res.data.data
+}
+
+export async function reorderSubItems(projectKey: string, itemNumber: number, orderedIds: string[]) {
+  const res = await api.patch<DataResponse<{ ok: boolean }>>(
+    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/sub-items/reorder`,
+    { ordered_ids: orderedIds }
+  )
+  return res.data.data
+}
+
+export async function unlinkSubItem(projectKey: string, itemNumber: number, childId: string) {
+  await api.delete(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/sub-items/${childId}`)
 }

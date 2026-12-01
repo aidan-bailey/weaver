@@ -37,6 +37,15 @@ import {
   listWatchedItemIDs,
   listWatchedItems,
   type WorkItemFilter as WIF,
+  listSubItems,
+  createSubItem,
+  linkSubItem,
+  createSubItemFromCheckbox,
+  reorderSubItems,
+  unlinkSubItem,
+  type CreateSubItemInput,
+  type LinkSubItemInput,
+  type CreateSubItemFromCheckboxInput,
 } from '@/api/workitems'
 
 export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, refetchInterval?: number) {
@@ -378,5 +387,77 @@ export function useWatchedItems(projectKeys: string[], filter: WIF = {}, refetch
     queryKey: ['watchedItems', 'list', projectKeys, filter],
     queryFn: () => listWatchedItems(projectKeys, filter),
     refetchInterval: refetchInterval || undefined,
+  })
+}
+
+// --- Sub-item hooks ---
+
+function invalidateSubItemQueries(
+  qc: ReturnType<typeof useQueryClient>,
+  projectKey: string,
+  itemNumber: number,
+) {
+  qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber] })
+  qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'sub-items'] })
+  qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'events'] })
+  qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
+}
+
+export function useSubItems(projectKey: string, itemNumber: number) {
+  return useQuery({
+    queryKey: ['projects', projectKey, 'items', itemNumber, 'sub-items'],
+    queryFn: () => listSubItems(projectKey, itemNumber),
+    enabled: !!projectKey && itemNumber > 0,
+  })
+}
+
+export function useCreateSubItem(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: CreateSubItemInput) => createSubItem(projectKey, itemNumber, input),
+    onSuccess: () => {
+      invalidateSubItemQueries(qc, projectKey, itemNumber)
+    },
+  })
+}
+
+export function useLinkSubItem(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: LinkSubItemInput) => linkSubItem(projectKey, itemNumber, input),
+    onSuccess: () => {
+      invalidateSubItemQueries(qc, projectKey, itemNumber)
+    },
+  })
+}
+
+export function useCreateSubItemFromCheckbox(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: CreateSubItemFromCheckboxInput) =>
+      createSubItemFromCheckbox(projectKey, itemNumber, input),
+    onSuccess: () => {
+      invalidateSubItemQueries(qc, projectKey, itemNumber)
+    },
+  })
+}
+
+export function useReorderSubItems(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (orderedIds: string[]) => reorderSubItems(projectKey, itemNumber, orderedIds),
+    onSuccess: () => {
+      invalidateSubItemQueries(qc, projectKey, itemNumber)
+    },
+  })
+}
+
+export function useUnlinkSubItem(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (childId: string) => unlinkSubItem(projectKey, itemNumber, childId),
+    onSuccess: () => {
+      invalidateSubItemQueries(qc, projectKey, itemNumber)
+    },
   })
 }

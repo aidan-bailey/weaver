@@ -10,6 +10,7 @@ export interface SavedSearchFilters {
   assignee?: string[]
   milestone?: string[]
   repositories?: string[]
+  hierarchy?: string[]
 }
 
 export interface SavedSearch {

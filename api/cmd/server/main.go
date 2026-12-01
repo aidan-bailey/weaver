@@ -180,6 +180,8 @@ func main() {
 	userSettingService := service.NewUserSettingService(userSettingRepo, projectRepo, projectMemberRepo)
 	systemSettingService := service.NewSystemSettingService(systemSettingRepo)
 	namespaceService := service.NewNamespaceService(namespaceRepo, namespaceMemberRepo, projectRepo, projectMemberRepo, userRepo, systemSettingRepo, userSettingRepo, inviteRepo)
+	projectService.SetSubItemDetacher(workItemService)
+	namespaceService.SetSubItemDetacher(workItemService)
 	adminRepo := repository.NewAdminRepository(db)
 	adminService := service.NewAdminService(userRepo, projectRepo, projectMemberRepo, adminRepo)
 	statsService := service.NewStatsService(statsRepo, projectRepo, projectMemberRepo)
@@ -718,6 +720,13 @@ func main() {
 									r.Get("/", items.ListRelations)
 									r.Post("/", items.CreateRelation)
 									r.Delete("/{relationId}", items.DeleteRelation)
+								})
+								r.Route("/"+handler.PathSubItems, func(r chi.Router) {
+									r.Get("/", items.ListSubItems)
+									r.Post("/", items.AddSubItem)
+									r.Post("/from-checkbox", items.CreateSubItemFromCheckbox)
+									r.Patch("/reorder", items.ReorderSubItems)
+									r.Delete("/{childId}", items.UnlinkSubItem)
 								})
 								r.Route("/"+handler.PathRepositories, func(r chi.Router) {
 									r.Get("/", items.ListRepositories)

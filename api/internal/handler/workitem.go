@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,9 @@ type workItemResponse struct {
 	ReporterName     string                 `json:"reporter_name"`
 	QueueID          *uuid.UUID             `json:"queue_id,omitempty"`
 	MilestoneID      *uuid.UUID             `json:"milestone_id,omitempty"`
+	ParentID         *uuid.UUID             `json:"parent_id,omitempty"`
+	Parent           *model.ParentSummary   `json:"parent,omitempty"`
+	SubItemSummary   *model.SubItemSummary  `json:"sub_item_summary,omitempty"`
 	Visibility       string                     `json:"visibility"`
 	Labels           []string                   `json:"labels"`
 	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
@@ -111,6 +115,9 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		ReporterName:     item.ReporterName,
 		QueueID:          item.QueueID,
 		MilestoneID:      item.MilestoneID,
+		ParentID:         item.ParentID,
+		Parent:           item.Parent,
+		SubItemSummary:   item.SubItemSummary,
 		Visibility:       item.Visibility,
 		Labels:           item.Labels,
 		Repositories:     item.Repositories,
@@ -369,14 +376,32 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("parent"); v != "" {
 		if v == "none" {
 			filter.ParentNone = true
-		} else {
-			id, err := uuid.Parse(v)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, CodeValidationError, "invalid parent parameter")
-				return
-			}
+		} else if id, err := uuid.Parse(v); err == nil {
 			filter.ParentID = &id
+		} else if displayIDPattern.MatchString(v) {
+			filter.ParentDisplayID = v
+		} else {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid parent parameter")
+			return
 		}
+	}
+
+	if v := q.Get("has_parent"); v != "" {
+		b, ok := parseBoolQueryParam(v)
+		if !ok {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid has_parent parameter")
+			return
+		}
+		filter.HasParent = &b
+	}
+
+	if v := q.Get("has_sub_items"); v != "" {
+		b, ok := parseBoolQueryParam(v)
+		if !ok {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid has_sub_items parameter")
+			return
+		}
+		filter.HasSubItems = &b
 	}
 
 	// Parse cursor
@@ -1401,6 +1426,19 @@ func (h *WorkItemHandler) UpdateAttachmentComment(w http.ResponseWriter, r *http
 	writeData(w, http.StatusOK, toAttachmentResponse(attachment, chi.URLParam(r, "namespace"), projectKey, itemNumber))
 }
 
+var displayIDPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*-[1-9][0-9]*$`)
+
+func parseBoolQueryParam(v string) (bool, bool) {
+	switch v {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 // handleWorkItemError maps service errors to HTTP responses.
 func handleWorkItemError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
 	if errors.Is(err, model.ErrNotFound) {
@@ -1424,7 +1462,7 @@ func handleWorkItemError(w http.ResponseWriter, r *http.Request, err error, logM
 		return
 	}
 	if errors.Is(err, model.ErrConflict) {
-		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
+		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
 		return
 	}
 

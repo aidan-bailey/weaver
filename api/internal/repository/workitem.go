@@ -52,11 +52,11 @@ func (r *WorkItemRepository) Create(ctx context.Context, item *model.WorkItem) e
 
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO work_items (
-			id, project_id, queue_id, milestone_id, parent_id, item_number, display_id, type, title, description,
+			id, project_id, queue_id, milestone_id, parent_id, parent_position, item_number, display_id, type, title, description,
 			status, priority, assignee_id, reporter_id, portal_contact_id, visibility,
 			labels, complexity, custom_fields, due_date, sla_target_at, estimated_seconds
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
-		item.ID, item.ProjectID, item.QueueID, item.MilestoneID, item.ParentID, item.ItemNumber, item.DisplayID,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+		item.ID, item.ProjectID, item.QueueID, item.MilestoneID, item.ParentID, item.ParentPosition, item.ItemNumber, item.DisplayID,
 		item.Type, item.Title, item.Description, item.Status, item.Priority,
 		item.AssigneeID, item.ReporterID, item.PortalContactID, item.Visibility,
 		pq.Array(item.Labels), item.Complexity, customFieldsJSON, item.DueDate, item.SLATargetAt, item.EstimatedSeconds)
@@ -79,7 +79,7 @@ func (r *WorkItemRepository) ListAllIDs(ctx context.Context, limit, offset int) 
 // workItemSelectColumns is the standard column list returned by scanWorkItem /
 // scanWorkItems. The qualifier `wi` must match the alias applied to the
 // work_items table in the surrounding query.
-const workItemSelectColumns = `wi.id, wi.project_id, wi.queue_id, wi.milestone_id, wi.parent_id, wi.item_number, wi.display_id,
+const workItemSelectColumns = `wi.id, wi.project_id, wi.queue_id, wi.milestone_id, wi.parent_id, wi.parent_position, wi.item_number, wi.display_id,
 	wi.type, wi.title, wi.description, wi.status, wi.priority,
 	wi.assignee_id, wi.reporter_id, wi.portal_contact_id, wi.visibility,
 	wi.labels, wi.complexity, wi.custom_fields, wi.due_date, wi.resolved_at, wi.sla_target_at, wi.estimated_seconds,
@@ -106,8 +106,8 @@ func (r *WorkItemRepository) GetByProjectAndNumber(ctx context.Context, projectI
 	return scanWorkItem(row)
 }
 
-// List returns work items matching the given filter with cursor-based pagination.
-func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+// buildWorkItemListFilter translates a WorkItemFilter into a parameterized queryBuilder.
+func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) *queryBuilder {
 	qb := &queryBuilder{argIndex: 0}
 
 	// Base condition
@@ -205,6 +205,30 @@ func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filt
 		qb.add("parent_id = ?", *filter.ParentID)
 	}
 
+	// HasParent filter: verify parent work item and its project are not soft-deleted.
+	if filter.HasParent != nil {
+		const activeParentExists = `EXISTS (SELECT 1 FROM work_items pw
+			JOIN projects pp ON pp.id = pw.project_id AND pp.deleted_at IS NULL
+			WHERE pw.id = wi.parent_id AND pw.deleted_at IS NULL)`
+		if *filter.HasParent {
+			qb.addRaw(activeParentExists)
+		} else {
+			qb.addRaw("NOT " + activeParentExists)
+		}
+	}
+
+	// HasSubItems filter: verify at least one child work item and its project are not soft-deleted.
+	if filter.HasSubItems != nil {
+		const activeChildExists = `EXISTS (SELECT 1 FROM work_items cw
+			JOIN projects cp ON cp.id = cw.project_id AND cp.deleted_at IS NULL
+			WHERE cw.parent_id = wi.id AND cw.deleted_at IS NULL)`
+		if *filter.HasSubItems {
+			qb.addRaw(activeChildExists)
+		} else {
+			qb.addRaw("NOT " + activeChildExists)
+		}
+	}
+
 	// Item IDs filter (for watchlist). Qualified because the outer query joins
 	// users, whose table also has an `id` column.
 	if len(filter.ItemIDs) > 0 {
@@ -215,6 +239,13 @@ func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filt
 	if filter.Search != "" {
 		qb.add("(search_vector @@ plainto_tsquery('english', ?) OR search_vector @@ plainto_tsquery('simple', ?))", filter.Search, filter.Search)
 	}
+
+	return qb
+}
+
+// List returns work items matching the given filter with cursor-based pagination.
+func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+	qb := buildWorkItemListFilter(projectID, filter)
 
 	whereClause := qb.whereClause()
 
@@ -329,13 +360,13 @@ func (r *WorkItemRepository) Update(ctx context.Context, item *model.WorkItem) e
 		`UPDATE work_items SET
 			title = $1, description = $2, status = $3, priority = $4,
 			assignee_id = $5, visibility = $6, labels = $7, complexity = $8, custom_fields = $9,
-			due_date = $10, type = $11, parent_id = $12,
-			queue_id = $13, milestone_id = $14, portal_contact_id = $15, resolved_at = $16,
-			sla_target_at = $17, estimated_seconds = $18, updated_at = now()
-		 WHERE id = $19 AND deleted_at IS NULL`,
+			due_date = $10, type = $11, parent_id = $12, parent_position = $13,
+			queue_id = $14, milestone_id = $15, portal_contact_id = $16, resolved_at = $17,
+			sla_target_at = $18, estimated_seconds = $19, updated_at = now()
+		 WHERE id = $20 AND deleted_at IS NULL`,
 		item.Title, item.Description, item.Status, item.Priority,
 		item.AssigneeID, item.Visibility, pq.Array(item.Labels), item.Complexity, customFieldsJSON,
-		item.DueDate, item.Type, item.ParentID,
+		item.DueDate, item.Type, item.ParentID, item.ParentPosition,
 		item.QueueID, item.MilestoneID, item.PortalContactID, item.ResolvedAt,
 		item.SLATargetAt, item.EstimatedSeconds, item.ID)
 	if err != nil {
@@ -405,7 +436,7 @@ type workItemScanCols struct {
 // order used by GetByID, List, and related queries.
 func (c *workItemScanCols) scanArgs(item *model.WorkItem) []interface{} {
 	return []interface{}{
-		&item.ID, &item.ProjectID, &c.queueID, &c.milestoneID, &c.parentID, &item.ItemNumber, &item.DisplayID,
+		&item.ID, &item.ProjectID, &c.queueID, &c.milestoneID, &c.parentID, &item.ParentPosition, &item.ItemNumber, &item.DisplayID,
 		&item.Type, &item.Title, &c.description, &item.Status, &item.Priority,
 		&c.assigneeID, &item.ReporterID, &c.portalContactID, &item.Visibility,
 		&c.labels, &c.complexity, &c.customFieldsRaw, &c.dueDate, &c.resolvedAt, &c.slaTargetAt, &c.estimatedSeconds,

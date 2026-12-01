@@ -5,6 +5,27 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+WITH_OLLAMA=0
+SEED_CLI_ARGS=()
+
+for arg in "$@"; do
+	case "$arg" in
+	--ollama)
+		WITH_OLLAMA=1
+		;;
+	-h | --help)
+		echo "Usage: ./dev.sh [--ollama] [seed flags...]"
+		echo ""
+		echo "Options:"
+		echo "  --ollama   Also start local Ollama + nomic-embed-text for semantic search"
+		exit 0
+		;;
+	*)
+		SEED_CLI_ARGS+=("$arg")
+		;;
+	esac
+done
+
 # Re-exec inside `nix develop` when mise is unavailable (e.g. NixOS).
 if ! command -v mise >/dev/null 2>&1 && [ -z "${IN_NIX_SHELL:-}" ] && command -v nix >/dev/null 2>&1; then
 	exec nix develop --command "$0" "$@"
@@ -62,9 +83,15 @@ set -a
 . ./.env
 set +a
 
-echo "==> Starting dev services (Postgres, MinIO, NATS, Mailpit, Ollama)..."
 SERVICES_STARTED=1
-docker compose --profile semantic-search up postgres minio minio-init nats mailpit ollama ollama-init -d
+if [ "$WITH_OLLAMA" -eq 1 ]; then
+	export OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
+	echo "==> Starting dev services (Postgres, MinIO, NATS, Mailpit, Ollama)..."
+	docker compose --profile semantic-search up postgres minio minio-init nats mailpit ollama ollama-init -d
+else
+	echo "==> Starting dev services (Postgres, MinIO, NATS, Mailpit)..."
+	docker compose up postgres minio minio-init nats mailpit -d
+fi
 
 echo "==> Waiting for PostgreSQL..."
 pg_ready=0
@@ -90,8 +117,8 @@ fi
 (cd web && npm run build)
 
 echo "==> Seeding dev database..."
-if [ "$#" -gt 0 ]; then
-	(cd api && go run ./cmd/seed "$@")
+if [ "${#SEED_CLI_ARGS[@]}" -gt 0 ]; then
+	(cd api && go run ./cmd/seed "${SEED_CLI_ARGS[@]}")
 elif [ -n "${SEED_ARGS:-}" ]; then
 	# shellcheck disable=SC2086
 	(cd api && go run ./cmd/seed ${SEED_ARGS})

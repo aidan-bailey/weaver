@@ -13,6 +13,7 @@ import (
 
 type mockWorkItemStore struct {
 	items       map[string][]model.WorkItem
+	members     map[string][]model.ProjectMemberWithUser
 	createCTXs  []uuid.UUID
 	updatePaths map[int][]string
 	listErr     error
@@ -39,6 +40,18 @@ func (m *mockWorkItemStore) Create(ctx context.Context, info *model.AuthInfo, pr
 	m.createCTXs = append(m.createCTXs, model.NamespaceIDFromContext(ctx))
 	if m.createErr != nil {
 		return nil, m.createErr
+	}
+	if input.AssigneeID != nil && m.members != nil {
+		role := ""
+		for _, member := range m.members[projectKey] {
+			if member.UserID == *input.AssigneeID {
+				role = member.Role
+				break
+			}
+		}
+		if role == "" || role == model.ProjectRoleViewer || role == model.ProjectRoleCustomer {
+			return nil, model.ErrValidation
+		}
 	}
 	num := len(m.items[projectKey]) + 1
 	var repos []model.WorkItemRepoSummary
@@ -99,14 +112,19 @@ func TestTasksStage_CreatesAndTransitionsItemsWithRepos(t *testing.T) {
 	ns := model.Namespace{ID: uuid.New(), Slug: "acme"}
 	repoID := uuid.New()
 	proj := model.Project{ID: uuid.New(), Name: "Core", Key: "CORE", NamespaceID: &ns.ID}
+	actor := testActor()
 
+	projStore := newMockProjectStore()
+	projStore.members[proj.Key] = []model.ProjectMemberWithUser{{
+		ProjectMember: model.ProjectMember{ID: uuid.New(), ProjectID: proj.ID, UserID: actor.UserID, Role: model.ProjectRoleOwner},
+		Email:         actor.Email,
+	}}
 	itemStore := newMockWorkItemStore()
-	stage := NewTasksStage(newMockNamespaceStore(ns), newMockProjectStore(), newMockSourceRepoStore(), itemStore)
+	stage := NewTasksStage(newMockNamespaceStore(ns), projStore, newMockSourceRepoStore(), itemStore)
 	if stage.Name() != "tasks" {
 		t.Fatalf("unexpected stage name %q", stage.Name())
 	}
 
-	actor := testActor()
 	opts := DefaultOptions()
 	opts.TasksPerProject = 8
 	state := &State{
@@ -271,5 +289,49 @@ func TestTasksStage_ErrorWrapping(t *testing.T) {
 	s1 := NewTasksStage(newMockNamespaceStore(ns), newMockProjectStore(), newMockSourceRepoStore(), &mockWorkItemStore{listErr: listBoom})
 	if err := s1.Run(context.Background(), state); !errors.Is(err, listBoom) {
 		t.Fatalf("expected wrapped listBoom, got %v", err)
+	}
+}
+
+func TestTasksStage_PreExistingProjectNonMemberActor(t *testing.T) {
+	ns := model.Namespace{ID: uuid.New(), Slug: "acme"}
+	proj := model.Project{ID: uuid.New(), Name: "User Owned", Key: "USER", NamespaceID: &ns.ID}
+	otherOwnerID := uuid.New()
+
+	projStore := newMockProjectStore()
+	projStore.byNamespace[ns.ID] = []model.Project{proj}
+	projStore.members[proj.Key] = []model.ProjectMemberWithUser{
+		{
+			ProjectMember: model.ProjectMember{
+				ID:        uuid.New(),
+				ProjectID: proj.ID,
+				UserID:    otherOwnerID,
+				Role:      model.ProjectRoleOwner,
+			},
+			Email: "owner@weaver.local",
+		},
+	}
+
+	itemStore := newMockWorkItemStore()
+	itemStore.members = projStore.members
+
+	stage := NewTasksStage(newMockNamespaceStore(ns), projStore, newMockSourceRepoStore(), itemStore)
+	opts := DefaultOptions()
+	opts.TasksPerProject = 4
+	state := &State{
+		Options:          opts,
+		Rand:             newTestRNG(42),
+		Actor:            testActor(), // admin not a member of proj
+		Projects:         []SeededProject{{Namespace: ns, Project: proj}},
+		ReposByNamespace: make(map[uuid.UUID][]model.SourceRepo),
+	}
+
+	if err := stage.Run(context.Background(), state); err != nil {
+		t.Fatalf("expected non-member admin actor to seed without validation error, got %v", err)
+	}
+	if len(state.WorkItems) != 4 {
+		t.Fatalf("expected 4 items created, got %d", len(state.WorkItems))
+	}
+	if state.WorkItems[0].AssigneeID == nil || *state.WorkItems[0].AssigneeID != otherOwnerID {
+		t.Fatalf("expected assignee fallback to project owner %s, got %v", otherOwnerID, state.WorkItems[0].AssigneeID)
 	}
 }

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,7 +36,8 @@ func (m *mockSeedUserLookup) ListAll(_ context.Context) ([]model.User, error) {
 }
 
 func TestParseFlags(t *testing.T) {
-	defaults, err := parseFlags(nil)
+	var usage bytes.Buffer
+	defaults, err := parseFlags(nil, &usage)
 	if err != nil {
 		t.Fatalf("parseFlags(nil) unexpected error: %v", err)
 	}
@@ -48,7 +52,7 @@ func TestParseFlags(t *testing.T) {
 		"-projects=2",
 		"-tasks=10",
 		"-only=namespaces,tasks",
-	})
+	}, &usage)
 	if err != nil {
 		t.Fatalf("parseFlags unexpected error: %v", err)
 	}
@@ -64,8 +68,29 @@ func TestParseFlags(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", opts, want)
 	}
 
-	if _, err := parseFlags([]string{"-unknown-flag"}); err == nil {
+	if _, err := parseFlags([]string{"-unknown-flag"}, &usage); err == nil {
 		t.Fatal("expected error for unknown flag")
+	}
+
+	// Help outputs usage text and returns flag.ErrHelp
+	var helpBuf bytes.Buffer
+	_, err = parseFlags([]string{"-h"}, &helpBuf)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("expected flag.ErrHelp for -h, got %v", err)
+	}
+	if !strings.Contains(helpBuf.String(), "-namespaces") || !strings.Contains(helpBuf.String(), "-only") {
+		t.Fatalf("expected usage text with flags, got %q", helpBuf.String())
+	}
+
+	// Invalid option counts, unknown stages, and stray positional arguments fail fast in parseFlags
+	for _, bad := range [][]string{
+		{"-tasks=-1"},
+		{"-only=bogus"},
+		{"tasks"},
+	} {
+		if _, err := parseFlags(bad, &usage); err == nil {
+			t.Fatalf("expected parseFlags(%v) to fail validation", bad)
+		}
 	}
 }
 

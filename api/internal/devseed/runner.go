@@ -137,22 +137,36 @@ func (r *Runner) Run(ctx context.Context, actor *model.AuthInfo, opts Options) (
 	return state, nil
 }
 
+// ValidateStageNames checks that every name in only is present in validNames.
+func ValidateStageNames(only []string, validNames []string) error {
+	if len(only) == 0 {
+		return nil
+	}
+	known := make(map[string]bool, len(validNames))
+	for _, name := range validNames {
+		known[name] = true
+	}
+	for _, name := range only {
+		if !known[name] {
+			return fmt.Errorf("unknown stage %q (valid stages: %s)", name, strings.Join(validNames, ", "))
+		}
+	}
+	return nil
+}
+
 func (r *Runner) selectStages(only []string) (map[string]bool, error) {
 	if len(only) == 0 {
 		return nil, nil
 	}
-	known := make(map[string]bool, len(r.stages))
 	names := make([]string, 0, len(r.stages))
 	for _, st := range r.stages {
-		known[st.Name()] = true
 		names = append(names, st.Name())
 	}
-
+	if err := ValidateStageNames(only, names); err != nil {
+		return nil, err
+	}
 	selected := make(map[string]bool, len(only))
 	for _, name := range only {
-		if !known[name] {
-			return nil, fmt.Errorf("unknown stage %q (valid stages: %s)", name, strings.Join(names, ", "))
-		}
 		selected[name] = true
 	}
 	return selected, nil

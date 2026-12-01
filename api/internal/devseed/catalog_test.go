@@ -65,8 +65,8 @@ func TestPickRepoSpecs_GenericURLs(t *testing.T) {
 
 	urls := make(map[string]bool, 6)
 	for _, r := range specs {
-		if !strings.HasPrefix(r.URL, "https://git.weaver.local/acme/") || !strings.HasSuffix(r.URL, ".git") {
-			t.Fatalf("unexpected generic repo URL %q", r.URL)
+		if !strings.HasPrefix(r.URL, "https://git.weaver.local/acme/") || strings.HasSuffix(r.URL, ".git") {
+			t.Fatalf("unexpected generic repo URL %q (expected normalized URL without .git)", r.URL)
 		}
 		if urls[r.URL] {
 			t.Fatalf("duplicate repo URL %q", r.URL)

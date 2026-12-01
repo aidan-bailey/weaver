@@ -3,12 +3,14 @@ package devseed
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
 type mockSourceRepoStore struct {
@@ -28,11 +30,18 @@ func newMockSourceRepoStore() *mockSourceRepoStore {
 	}
 }
 
-func (m *mockSourceRepoStore) ListNamespaceRepos(_ context.Context, _ *model.AuthInfo, slug string, _ bool) ([]model.SourceRepo, error) {
+func (m *mockSourceRepoStore) ListNamespaceRepos(_ context.Context, _ *model.AuthInfo, slug string, includeArchived bool) ([]model.SourceRepo, error) {
 	if m.listErr != nil {
 		return nil, m.listErr
 	}
-	return append([]model.SourceRepo(nil), m.byNamespace[slug]...), nil
+	var out []model.SourceRepo
+	for _, r := range m.byNamespace[slug] {
+		if !includeArchived && r.Archived != nil && *r.Archived {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 func (m *mockSourceRepoStore) CreateNamespaceRepo(_ context.Context, _ *model.AuthInfo, slug string, input service.CreateSourceRepoInput) (*model.SourceRepo, error) {
@@ -40,20 +49,24 @@ func (m *mockSourceRepoStore) CreateNamespaceRepo(_ context.Context, _ *model.Au
 	if m.createErr != nil {
 		return nil, m.createErr
 	}
+	normalized, provider, err := vcs.Normalize(input.URL)
+	if err != nil {
+		return nil, err
+	}
 	for _, existing := range m.byNamespace[slug] {
-		if existing.URL == input.URL {
+		if strings.EqualFold(existing.URL, normalized) {
 			return nil, model.ErrAlreadyExists
 		}
 	}
-	name := input.URL
+	name := vcs.DefaultName(normalized)
 	if input.Name != nil {
 		name = *input.Name
 	}
 	repo := model.SourceRepo{
 		ID:         uuid.New(),
 		Name:       name,
-		URL:        input.URL,
-		Provider:   model.SourceRepoProviderGeneric,
+		URL:        normalized,
+		Provider:   provider,
 		SyncStatus: model.SourceRepoSyncUnsupported,
 	}
 	m.byNamespace[slug] = append(m.byNamespace[slug], repo)
@@ -205,5 +218,52 @@ func TestRepositoriesStage_ErrorWrapping(t *testing.T) {
 	})
 	if err := stage2.Run(context.Background(), state); !errors.Is(err, createBoom) {
 		t.Fatalf("expected wrapped createBoom, got %v", err)
+	}
+}
+
+func TestRepositoriesStage_TopUpNormalizedAndArchived(t *testing.T) {
+	ns := model.Namespace{ID: uuid.New(), Slug: "acme"}
+	specs := PickRepoSpecs(newTestRNG(42), "acme", 2)
+	archived := true
+	norm0, _, _ := vcs.Normalize(specs[0].URL)
+	norm1, _, _ := vcs.Normalize(specs[1].URL)
+
+	repoStore := newMockSourceRepoStore()
+	repoStore.byNamespace["acme"] = []model.SourceRepo{
+		{
+			ID:          uuid.New(),
+			NamespaceID: ns.ID,
+			Name:        specs[0].Name,
+			URL:         norm0,
+			Provider:    model.SourceRepoProviderGeneric,
+			SyncStatus:  model.SourceRepoSyncUnsupported,
+		},
+		{
+			ID:          uuid.New(),
+			NamespaceID: ns.ID,
+			Name:        specs[1].Name,
+			URL:         norm1,
+			Archived:    &archived,
+			Provider:    model.SourceRepoProviderGeneric,
+			SyncStatus:  model.SourceRepoSyncUnsupported,
+		},
+	}
+
+	stage := NewRepositoriesStage(newMockNamespaceStore(ns), repoStore)
+	opts := DefaultOptions()
+	opts.ReposPerNamespace = 2
+	state := &State{
+		Options:          opts,
+		Rand:             newTestRNG(42),
+		Actor:            testActor(),
+		Namespaces:       []model.Namespace{ns},
+		ReposByNamespace: make(map[uuid.UUID][]model.SourceRepo),
+	}
+
+	if err := stage.Run(context.Background(), state); err != nil {
+		t.Fatalf("expected top-up with normalized + archived repos to succeed, got %v", err)
+	}
+	if len(state.ReposByNamespace[ns.ID]) != 2 {
+		t.Fatalf("expected 2 non-archived repos in state, got %d", len(state.ReposByNamespace[ns.ID]))
 	}
 }

@@ -2,12 +2,15 @@ package devseed
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/vcs"
 )
 
 // SourceRepoStore provides namespace repository catalog and project assignment operations.
@@ -55,7 +58,7 @@ func (s *RepositoriesStage) Run(ctx context.Context, state *State) error {
 	}
 
 	for _, ns := range namespaces {
-		existing, err := s.repos.ListNamespaceRepos(ctx, state.Actor, ns.Slug, false)
+		existing, err := s.repos.ListNamespaceRepos(ctx, state.Actor, ns.Slug, true)
 		if err != nil {
 			return fmt.Errorf("listing repositories for namespace %q: %w", ns.Slug, err)
 		}
@@ -63,8 +66,10 @@ func (s *RepositoriesStage) Run(ctx context.Context, state *State) error {
 		byURL := make(map[string]bool, len(existing))
 		nsRepos := make([]model.SourceRepo, 0, max(target, len(existing)))
 		for _, r := range existing {
-			byURL[r.URL] = true
-			nsRepos = append(nsRepos, r)
+			byURL[canonicalRepoURL(r.URL)] = true
+			if r.Archived == nil || !*r.Archived {
+				nsRepos = append(nsRepos, r)
+			}
 		}
 
 		if len(nsRepos) < target {
@@ -73,7 +78,8 @@ func (s *RepositoriesStage) Run(ctx context.Context, state *State) error {
 				if len(nsRepos) >= target {
 					break
 				}
-				if byURL[spec.URL] {
+				key := canonicalRepoURL(spec.URL)
+				if byURL[key] {
 					continue
 				}
 				name := spec.Name
@@ -82,9 +88,13 @@ func (s *RepositoriesStage) Run(ctx context.Context, state *State) error {
 					Name: &name,
 				})
 				if err != nil {
+					if errors.Is(err, model.ErrAlreadyExists) {
+						byURL[key] = true
+						continue
+					}
 					return fmt.Errorf("creating repository %q in namespace %q: %w", spec.URL, ns.Slug, err)
 				}
-				byURL[created.URL] = true
+				byURL[canonicalRepoURL(created.URL)] = true
 				nsRepos = append(nsRepos, *created)
 			}
 		}
@@ -93,4 +103,11 @@ func (s *RepositoriesStage) Run(ctx context.Context, state *State) error {
 	}
 
 	return nil
+}
+
+func canonicalRepoURL(raw string) string {
+	if norm, _, err := vcs.Normalize(raw); err == nil {
+		return strings.ToLower(norm)
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), ".git"))
 }

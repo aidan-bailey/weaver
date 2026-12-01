@@ -65,7 +65,8 @@ make dev-seed  # idempotently populate sample namespaces, repositories, projects
 
 ```bash
 make dev-seed SEED_ARGS="-tasks 20"
-make dev-seed SEED_ARGS="-namespaces 3 -projects 3 -only projects,tasks"
+make dev-seed SEED_ARGS="-namespaces 3 -projects 3"
+make dev-seed SEED_ARGS="-only projects,tasks -projects 3"
 ```
 
 `make setup` runs `./install.sh --manual-setup -y` automatically when `.env` is

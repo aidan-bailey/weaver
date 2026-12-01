@@ -31,10 +31,15 @@ type seedUserLookup interface {
 	ListAll(ctx context.Context) ([]model.User, error)
 }
 
-func parseFlags(args []string) (devseed.Options, error) {
+var validStageNames = []string{"namespaces", "repositories", "projects", "tasks"}
+
+func parseFlags(args []string, usageOut io.Writer) (devseed.Options, error) {
 	opts := devseed.DefaultOptions()
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	if usageOut == nil {
+		usageOut = io.Discard
+	}
+	fs.SetOutput(usageOut)
 
 	var onlyRaw string
 	fs.Int64Var(&opts.Seed, "seed", opts.Seed, "Deterministic PRNG seed")
@@ -42,12 +47,24 @@ func parseFlags(args []string) (devseed.Options, error) {
 	fs.IntVar(&opts.ReposPerNamespace, "repos", opts.ReposPerNamespace, "Number of repositories per namespace")
 	fs.IntVar(&opts.ProjectsPerNamespace, "projects", opts.ProjectsPerNamespace, "Number of projects per namespace")
 	fs.IntVar(&opts.TasksPerProject, "tasks", opts.TasksPerProject, "Number of tasks per project")
-	fs.StringVar(&onlyRaw, "only", "", "Comma-separated list of stages to run")
+	fs.StringVar(&onlyRaw, "only", "", "Comma-separated list of stages to run (namespaces,repositories,projects,tasks)")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return devseed.Options{}, err
+		}
 		return devseed.Options{}, fmt.Errorf("parsing flags: %w", err)
 	}
+	if fs.NArg() > 0 {
+		return devseed.Options{}, fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
 	opts.Only = devseed.ParseStageFilter(onlyRaw)
+	if err := opts.Validate(); err != nil {
+		return devseed.Options{}, err
+	}
+	if err := devseed.ValidateStageNames(opts.Only, validStageNames); err != nil {
+		return devseed.Options{}, err
+	}
 	return opts, nil
 }
 
@@ -104,8 +121,11 @@ func initEventPublisher(natsURL string) (service.EventPublisher, func()) {
 }
 
 func main() {
-	opts, err := parseFlags(os.Args[1:])
+	opts, err := parseFlags(os.Args[1:], os.Stderr)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(2)
 	}

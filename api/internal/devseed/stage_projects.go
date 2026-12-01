@@ -9,10 +9,11 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
-// ProjectStore provides project creation and listing operations.
+// ProjectStore provides project creation, listing, and member lookup operations.
 type ProjectStore interface {
 	Create(ctx context.Context, info *model.AuthInfo, name, key string, description *string, defaultWorkflowID *uuid.UUID) (*model.Project, error)
 	List(ctx context.Context, info *model.AuthInfo) ([]model.Project, error)
+	ListMembers(ctx context.Context, info *model.AuthInfo, projectKey string) ([]model.ProjectMemberWithUser, int, error)
 }
 
 // ProjectsStage seeds projects per namespace and assigns namespace repositories to them.

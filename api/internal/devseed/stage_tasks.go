@@ -64,6 +64,11 @@ func (s *TasksStage) Run(ctx context.Context, state *State) error {
 			return fmt.Errorf("listing work items for project %q: %w", sp.Project.Key, err)
 		}
 
+		assigneeID, err := s.resolveAssignee(nsCtx, state.Actor, sp.Project.Key)
+		if err != nil {
+			return err
+		}
+
 		for i := existing.Total; i < target; i++ {
 			spec := PickWorkItemSpec(state.Rand, sp.Project.Key, i)
 			desc := spec.Description
@@ -75,9 +80,9 @@ func (s *TasksStage) Run(ctx context.Context, state *State) error {
 				Labels:      spec.Labels,
 				Visibility:  model.VisibilityInternal,
 			}
-			if i%2 == 0 {
-				assignee := state.Actor.UserID
-				input.AssigneeID = &assignee
+			if i%2 == 0 && assigneeID != nil {
+				id := *assigneeID
+				input.AssigneeID = &id
 			}
 			if len(sp.RepoIDs) > 0 && i%2 == 0 {
 				input.RepositoryIDs = []uuid.UUID{sp.RepoIDs[i%len(sp.RepoIDs)]}
@@ -151,4 +156,29 @@ func (s *TasksStage) resolveProjects(ctx context.Context, state *State) ([]Seede
 		return nil, errors.New("no projects found to seed tasks; run the projects stage first")
 	}
 	return projects, nil
+}
+
+func (s *TasksStage) resolveAssignee(ctx context.Context, actor *model.AuthInfo, projectKey string) (*uuid.UUID, error) {
+	if s.projects == nil {
+		return nil, nil
+	}
+	members, _, err := s.projects.ListMembers(ctx, actor, projectKey)
+	if err != nil {
+		return nil, fmt.Errorf("listing members for project %q: %w", projectKey, err)
+	}
+	var fallback *uuid.UUID
+	for _, m := range members {
+		switch m.Role {
+		case model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember:
+			if m.UserID == actor.UserID {
+				id := m.UserID
+				return &id, nil
+			}
+			if fallback == nil {
+				id := m.UserID
+				fallback = &id
+			}
+		}
+	}
+	return fallback, nil
 }

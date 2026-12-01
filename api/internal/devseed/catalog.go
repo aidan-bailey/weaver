@@ -223,7 +223,7 @@ func PickRepoSpecs(rng *rand.Rand, nsSlug string, count int) []RepoSpec {
 
 		specs = append(specs, RepoSpec{
 			Name: name,
-			URL:  fmt.Sprintf("https://git.weaver.local/%s/%s.git", nsSlug, slug),
+			URL:  fmt.Sprintf("https://git.weaver.local/%s/%s", nsSlug, slug),
 		})
 	}
 	return specs

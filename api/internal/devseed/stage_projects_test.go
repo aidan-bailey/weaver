@@ -12,19 +12,22 @@ import (
 
 type mockProjectStore struct {
 	byNamespace map[uuid.UUID][]model.Project
+	members     map[string][]model.ProjectMemberWithUser
 	createCTXs  []uuid.UUID
 	createCalls int
 	listErr     error
 	createErr   error
+	membersErr  error
 }
 
 func newMockProjectStore() *mockProjectStore {
 	return &mockProjectStore{
 		byNamespace: make(map[uuid.UUID][]model.Project),
+		members:     make(map[string][]model.ProjectMemberWithUser),
 	}
 }
 
-func (m *mockProjectStore) Create(ctx context.Context, _ *model.AuthInfo, name, key string, description *string, defaultWorkflowID *uuid.UUID) (*model.Project, error) {
+func (m *mockProjectStore) Create(ctx context.Context, info *model.AuthInfo, name, key string, description *string, defaultWorkflowID *uuid.UUID) (*model.Project, error) {
 	m.createCalls++
 	nsID := model.NamespaceIDFromContext(ctx)
 	m.createCTXs = append(m.createCTXs, nsID)
@@ -49,7 +52,26 @@ func (m *mockProjectStore) Create(ctx context.Context, _ *model.AuthInfo, name, 
 		DefaultWorkflowID: defaultWorkflowID,
 	}
 	m.byNamespace[nsID] = append(m.byNamespace[nsID], p)
+	if info != nil {
+		m.members[key] = append(m.members[key], model.ProjectMemberWithUser{
+			ProjectMember: model.ProjectMember{
+				ID:        uuid.New(),
+				ProjectID: p.ID,
+				UserID:    info.UserID,
+				Role:      model.ProjectRoleOwner,
+			},
+			Email: info.Email,
+		})
+	}
 	return &p, nil
+}
+
+func (m *mockProjectStore) ListMembers(_ context.Context, _ *model.AuthInfo, projectKey string) ([]model.ProjectMemberWithUser, int, error) {
+	if m.membersErr != nil {
+		return nil, 0, m.membersErr
+	}
+	list := m.members[projectKey]
+	return append([]model.ProjectMemberWithUser(nil), list...), len(list), nil
 }
 
 func (m *mockProjectStore) List(ctx context.Context, _ *model.AuthInfo) ([]model.Project, error) {

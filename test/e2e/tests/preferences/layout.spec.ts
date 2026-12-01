@@ -18,93 +18,100 @@ async function dismissWelcomeModal(page: any) {
 }
 
 test.describe('Layout Preferences', () => {
-  test('switch between centered and expanded layout modes', async ({ page, testProject }, testInfo) => {
+  test('switch between expanded and centered layout modes', async ({ page, testProject }, testInfo) => {
     await page.goto('/');
     await dismissWelcomeModal(page);
 
-    // --- Default: Centered layout ---
+    // --- Default: Expanded layout ---
     await page.goto('/preferences/appearance');
     await page.waitForLoadState('networkidle');
 
-    // The Centered button should be selected by default
+    // Both layout buttons should be visible, with Expanded active by default
     const centeredBtn = page.getByRole('button', { name: /Centered/i });
     const expandedBtn = page.getByRole('button', { name: /Expanded/i });
     await expect(centeredBtn).toBeVisible();
     await expect(expandedBtn).toBeVisible();
-    await attach(page, testInfo, '01-appearance-centered-default');
-
-    // Nav bar should have max-w-7xl when centered
-    const navContent = page.locator('nav > div').first();
-    const navClassCentered = await navContent.getAttribute('class');
-    expect(navClassCentered).toContain('max-w-7xl');
-
-    // --- Switch to Expanded ---
-    await expandedBtn.click();
-    await attach(page, testInfo, '02-appearance-expanded-selected');
+    await attach(page, testInfo, '01-appearance-expanded-default');
 
     // Nav bar should NOT have max-w-7xl when expanded
-    const navClassExpanded = await navContent.getAttribute('class');
-    expect(navClassExpanded).not.toContain('max-w-7xl');
+    const navContent = page.locator('nav > div').first();
+    const navClassDefault = await navContent.getAttribute('class');
+    expect(navClassDefault).not.toContain('max-w-7xl');
 
-    // Check items page in expanded mode
+    // Check items page in default expanded mode
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.waitForLoadState('networkidle');
-    await attach(page, testInfo, '03-items-expanded');
+    await attach(page, testInfo, '02-items-expanded');
 
-    // The project detail container should not have max-w-7xl
     const projectContainer = page.locator('main > div').first();
     const projectClassExpanded = await projectContainer.getAttribute('class');
     expect(projectClassExpanded).not.toContain('max-w-7xl');
 
-    // Check inbox page in expanded mode
+    // Check inbox page in default expanded mode
     await page.goto('/user/inbox');
     await page.waitForLoadState('networkidle');
-    await attach(page, testInfo, '04-inbox-expanded');
+    await attach(page, testInfo, '03-inbox-expanded');
 
     const inboxContainer = page.locator('main > div').first();
     const inboxClassExpanded = await inboxContainer.getAttribute('class');
     expect(inboxClassExpanded).not.toContain('max-w-7xl');
 
-    // --- Switch back to Centered ---
+    // --- Switch to Centered ---
     await page.goto('/preferences/appearance');
     await page.waitForLoadState('networkidle');
     await centeredBtn.click();
-    await attach(page, testInfo, '05-appearance-centered-again');
+    await attach(page, testInfo, '04-appearance-centered-selected');
 
-    // Nav should be back to centered
-    const navClassBack = await navContent.getAttribute('class');
-    expect(navClassBack).toContain('max-w-7xl');
+    // Nav bar should have max-w-7xl when centered
+    const navClassCentered = await navContent.getAttribute('class');
+    expect(navClassCentered).toContain('max-w-7xl');
 
-    // Items page should be centered again
+    // Items page should be centered
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.waitForLoadState('networkidle');
     const projectClassCentered = await projectContainer.getAttribute('class');
     expect(projectClassCentered).toContain('max-w-7xl');
-    await attach(page, testInfo, '06-items-centered');
+    await attach(page, testInfo, '05-items-centered');
+
+    // --- Switch back to Expanded ---
+    await page.goto('/preferences/appearance');
+    await page.waitForLoadState('networkidle');
+    await expandedBtn.click();
+    await attach(page, testInfo, '06-appearance-expanded-again');
+
+    const navClassBack = await navContent.getAttribute('class');
+    expect(navClassBack).not.toContain('max-w-7xl');
+
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await page.waitForLoadState('networkidle');
+    const projectClassBack = await projectContainer.getAttribute('class');
+    expect(projectClassBack).not.toContain('max-w-7xl');
   });
 
-  test('layout persists across page navigation', async ({ page, testProject }, testInfo) => {
+  test('centered layout preference persists across page navigation', async ({ page, testProject }, testInfo) => {
     await page.goto('/');
     await dismissWelcomeModal(page);
 
-    // Set expanded layout
-    await page.goto('/preferences/appearance');
-    await page.waitForLoadState('networkidle');
-    await page.getByRole('button', { name: /Expanded/i }).click();
-
-    // Navigate to items page
-    await page.goto(`/d/projects/${testProject.key}/items`);
-    await page.waitForLoadState('networkidle');
-
-    // Should still be expanded
-    const projectContainer = page.locator('main > div').first();
-    const cls = await projectContainer.getAttribute('class');
-    expect(cls).not.toContain('max-w-7xl');
-    await attach(page, testInfo, '01-expanded-persists');
-
-    // Reset back to centered for other tests
+    // Set centered layout
     await page.goto('/preferences/appearance');
     await page.waitForLoadState('networkidle');
     await page.getByRole('button', { name: /Centered/i }).click();
+
+    // Navigate to items page and reload
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await page.waitForLoadState('networkidle');
+    await page.reload();
+    await page.waitForLoadState('networkidle');
+
+    // Should still be centered
+    const projectContainer = page.locator('main > div').first();
+    const cls = await projectContainer.getAttribute('class');
+    expect(cls).toContain('max-w-7xl');
+    await attach(page, testInfo, '01-centered-persists');
+
+    // Reset back to expanded for other tests
+    await page.goto('/preferences/appearance');
+    await page.waitForLoadState('networkidle');
+    await page.getByRole('button', { name: /Expanded/i }).click();
   });
 });

@@ -21,7 +21,7 @@ function isValidLayout(v: unknown): v is Layout {
 function getStoredLayout(): Layout {
   const stored = localStorage.getItem(LAYOUT_KEY)
   if (isValidLayout(stored)) return stored
-  return 'centered'
+  return 'expanded'
 }
 
 export function LayoutProvider({ children }: { children: ReactNode }) {

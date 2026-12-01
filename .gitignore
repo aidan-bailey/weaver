@@ -47,3 +47,6 @@ docker/data/
 # nix build output
 /result
 /result-*
+
+# Git worktrees
+.worktrees/

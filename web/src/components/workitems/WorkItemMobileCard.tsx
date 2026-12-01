@@ -8,6 +8,7 @@ import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { formatRelativeTime } from '@/utils/duration'
+import { middleClickProps } from '@/utils/middleClick'
 import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 
@@ -26,13 +27,15 @@ interface WorkItemMobileCardProps {
   isWatching: boolean
   isCompleted?: boolean
   onClick: () => void
+  onMiddleClick?: () => void
 }
 
-export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, onClick }: WorkItemMobileCardProps) {
+export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, onClick, onMiddleClick }: WorkItemMobileCardProps) {
   return (
     <div
       className="relative w-full text-left rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
       onClick={onClick}
+      {...middleClickProps(onMiddleClick)}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {

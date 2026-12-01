@@ -26,6 +26,7 @@ import { SLAIndicator } from '@/components/SLAIndicator'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { ArrowLeft, X, LayoutList, LayoutGrid } from 'lucide-react'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
+import { openInNewWindow } from '@/utils/middleClick'
 import type { WorkflowStatus } from '@/api/workflows'
 
 type ViewMode = 'list' | 'board'
@@ -205,6 +206,10 @@ export function QueueWorkItemsPage() {
   const navigateToItem = useCallback((item: WorkItem) => {
     navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
   }, [navigate, p, projectKey])
+
+  const openItemInNewWindow = useCallback((item: WorkItem) => {
+    openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
+  }, [p, projectKey])
 
   // Table columns (mirrors WorkItemListPage)
   const columns: Column<WorkItem>[] = [
@@ -444,6 +449,7 @@ export function QueueWorkItemsPage() {
               columns={columns}
               data={allItems}
               onRowClick={navigateToItem}
+              onRowMiddleClick={openItemInNewWindow}
               emptyMessage={t('queues.noItems')}
               sortBy={sort}
               sortOrder={order}
@@ -475,6 +481,7 @@ export function QueueWorkItemsPage() {
                     isWatching={false}
                     isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                     onClick={() => navigateToItem(item)}
+                    onMiddleClick={() => openItemInNewWindow(item)}
                   />
                 )
               })
@@ -507,6 +514,7 @@ export function QueueWorkItemsPage() {
           readOnly={readOnly}
           strikethroughCompleted={strikethroughEnabled}
           onItemClick={navigateToItem}
+          onItemMiddleClick={openItemInNewWindow}
         />
       )}
     </div>

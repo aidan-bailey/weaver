@@ -30,6 +30,7 @@ import { useWatchedItems, useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { listWatchedItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
+import { openInNewWindow } from '@/utils/middleClick'
 import type { WorkflowStatus } from '@/api/workflows'
 
 function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
@@ -520,6 +521,7 @@ export default function WatchlistPage() {
               columns={columns}
               data={allItems}
               onRowClick={(row) => { sessionStorage.setItem(activeRowStorageKey, row.id); navigate(itemUrl(row), { state: { from: 'watchlist' } }) }}
+              onRowMiddleClick={(row) => openInNewWindow(itemUrl(row))}
               emptyMessage={t('workitems.empty')}
               sortBy={sort}
               sortOrder={order}
@@ -549,6 +551,7 @@ export default function WatchlistPage() {
                   isWatching={watchedItemIdSet.has(item.id)}
                   isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                   onClick={() => { sessionStorage.setItem(activeRowStorageKey, item.id); navigate(itemUrl(item), { state: { from: 'watchlist' } }) }}
+                  onMiddleClick={() => openInNewWindow(itemUrl(item))}
                 />
               )
             })}

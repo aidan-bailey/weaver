@@ -33,6 +33,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useInboxItems } from '@/hooks/useInbox'
 import { useSavedSearches, useCreateSavedSearch, useUpdateSavedSearch, useDeleteSavedSearch } from '@/hooks/useSavedSearches'
 import { SavedSearchSelector } from '@/components/workitems/SavedSearchSelector'
+import { openInNewWindow } from '@/utils/middleClick'
 import { SaveSearchModal } from '@/components/workitems/SaveSearchModal'
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
@@ -905,6 +906,9 @@ export function WorkItemListPage() {
                 sessionStorage.setItem(filterStorageKey, currentParamsString())
                 navigate(p(`/projects/${projectKey}/items/${row.item_number}`))
               }}
+              onRowMiddleClick={(row) => {
+                openInNewWindow(p(`/projects/${projectKey}/items/${row.item_number}`))
+              }}
               emptyMessage={t('workitems.empty')}
               sortBy={sort}
               sortOrder={order}
@@ -941,6 +945,9 @@ export function WorkItemListPage() {
                       sessionStorage.setItem(filterStorageKey, currentParamsString())
                       navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
                     }}
+                    onMiddleClick={() => {
+                      openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
+                    }}
                   />
                 )
               })
@@ -974,6 +981,9 @@ export function WorkItemListPage() {
           onItemClick={(item) => {
             sessionStorage.setItem(filterStorageKey, currentParamsString())
             navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
+          }}
+          onItemMiddleClick={(item) => {
+            openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
           }}
         />
       )}

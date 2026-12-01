@@ -28,6 +28,7 @@ import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { useDebounce } from '@/hooks/useDebounce'
 import { listInboxItems, type InboxItem } from '@/api/inbox'
+import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { formatRelativeTime } from '@/utils/duration'
 import WatchlistPage from '@/pages/WatchlistPage'
 
@@ -58,6 +59,7 @@ interface InboxRowProps {
   onMoveUp: (item: InboxItem) => void
   onMoveDown: (item: InboxItem) => void
   onClick: (item: InboxItem) => void
+  onMiddleClick: (item: InboxItem) => void
   removedId: string | null
   reorderedId: string | null
   autoRemove: boolean
@@ -70,7 +72,7 @@ function getDescriptionPreview(description: string): string {
   return line.trim().replace(/^#+\s+/, '').replace(/[*_~`[\]]/g, '')
 }
 
-function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMoveUp, onMoveDown, onClick, removedId, reorderedId, autoRemove, columnWidths }: InboxRowProps) {
+function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMoveUp, onMoveDown, onClick, onMiddleClick, removedId, reorderedId, autoRemove, columnWidths }: InboxRowProps) {
   const { t } = useTranslation()
   const isRemoving = removedId === item.id
   const rowRef = useRef<HTMLTableRowElement>(null)
@@ -87,6 +89,7 @@ function InboxRow({ item, isCompleted, isFirst, isLast, isActive, onRemove, onMo
         ${isRemoving && autoRemove ? 'transition-all duration-300 opacity-0 -translate-y-2' : ''}
         ${isActive ? 'bg-indigo-50 dark:bg-indigo-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-800'} cursor-pointer`}
       onClick={() => onClick(item)}
+      {...middleClickProps(() => onMiddleClick(item))}
     >
       {/* Reorder arrows */}
       <td className={`w-10 px-1 py-3 ${isCompleted && !isRemoving ? 'opacity-40' : ''}`} onClick={(e) => e.stopPropagation()}>
@@ -173,12 +176,13 @@ interface InboxCardProps {
   onMoveUp: (item: InboxItem) => void
   onMoveDown: (item: InboxItem) => void
   onClick: (item: InboxItem) => void
+  onMiddleClick: (item: InboxItem) => void
   removedId: string | null
   reorderedId: string | null
   autoRemove: boolean
 }
 
-function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRemove, onMoveUp, onMoveDown, onClick, removedId, reorderedId, autoRemove }: InboxCardProps) {
+function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRemove, onMoveUp, onMoveDown, onClick, onMiddleClick, removedId, reorderedId, autoRemove }: InboxCardProps) {
   const { t } = useTranslation()
   const isRemoving = removedId === item.id
   const dimmed = isCompleted && !isRemoving
@@ -201,6 +205,7 @@ function InboxCard({ item, isCompleted, isFirst, isLast, isActive, editing, onRe
       <button
         className="flex-1 text-left min-w-0 p-3"
         onClick={() => onClick(item)}
+        {...middleClickProps(() => onMiddleClick(item))}
       >
         {/* Line 1: Display ID + badges */}
         <div className="flex items-center gap-2 overflow-x-auto scrollbar-none">
@@ -492,6 +497,10 @@ function InboxListPage() {
     sessionStorage.setItem(activeRowStorageKey, item.id)
     navigate(`/${toUrlSegment(item.namespace_slug)}/projects/${item.project_key}/items/${item.display_id.split('-')[1]}`, { state: { from: 'inbox' } })
   }, [navigate])
+
+  const handleMiddleClick = useCallback((item: InboxItem) => {
+    openInNewWindow(`/${toUrlSegment(item.namespace_slug)}/projects/${item.project_key}/items/${item.display_id.split('-')[1]}`)
+  }, [])
 
   // Reorder via arrow buttons — place item directly before/after neighbor
   const handleMoveUp = useCallback((item: InboxItem) => {
@@ -889,6 +898,7 @@ function InboxListPage() {
                     onMoveUp={handleMoveUp}
                     onMoveDown={handleMoveDown}
                     onClick={handleClick}
+                    onMiddleClick={handleMiddleClick}
                     removedId={removedId}
                     reorderedId={reorderedId}
                     autoRemove={autoRemove}
@@ -914,6 +924,7 @@ function InboxListPage() {
                 onMoveUp={handleMoveUp}
                 onMoveDown={handleMoveDown}
                 onClick={handleClick}
+                onMiddleClick={handleMiddleClick}
                 removedId={removedId}
                 reorderedId={reorderedId}
                 autoRemove={autoRemove}

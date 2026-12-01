@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { middleClickProps } from '@/utils/middleClick'
 
 export interface Column<T> {
   key: string
@@ -17,6 +18,7 @@ interface DataTableProps<T> {
   columns: Column<T>[]
   data: T[]
   onRowClick?: (row: T) => void
+  onRowMiddleClick?: (row: T) => void
   emptyMessage?: string
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
@@ -56,7 +58,7 @@ function SortIndicator({ active, direction }: { active: boolean; direction?: 'as
 }
 
 export function DataTable<T>({
-  columns, data, onRowClick, emptyMessage,
+  columns, data, onRowClick, onRowMiddleClick, emptyMessage,
   sortBy, sortOrder, onSort, activeRowIndex,
   resizable, columnWidths, onColumnResize, onColumnResetWidth,
   alwaysShowHeader,
@@ -192,6 +194,7 @@ export function DataTable<T>({
                 key={i}
                 ref={isActive ? activeRowRef : undefined}
                 onClick={() => onRowClick?.(row)}
+                {...middleClickProps(onRowMiddleClick ? () => onRowMiddleClick(row) : undefined)}
                 className={`group ${onRowClick ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800' : ''} ${isActive ? 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/50 dark:bg-indigo-900/20' : ''}`}
               >
                 {columns.map((col) => (

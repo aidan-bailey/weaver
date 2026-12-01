@@ -7,6 +7,7 @@ import { RepoTags } from './RepoTags'
 import { TypeBadge } from './TypeBadge'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { middleClickProps } from '@/utils/middleClick'
 import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 
@@ -23,11 +24,12 @@ interface BoardViewProps {
   statuses: WorkflowStatus[]
   transitionsMap?: Record<string, WorkflowTransition[]>
   onItemClick: (item: WorkItem) => void
+  onItemMiddleClick?: (item: WorkItem) => void
   readOnly?: boolean
   strikethroughCompleted?: boolean
 }
 
-export function BoardView({ projectKey, items, statuses, transitionsMap, onItemClick, readOnly = false, strikethroughCompleted = true }: BoardViewProps) {
+export function BoardView({ projectKey, items, statuses, transitionsMap, onItemClick, onItemMiddleClick, readOnly = false, strikethroughCompleted = true }: BoardViewProps) {
   const { t } = useTranslation()
   const updateMutation = useUpdateWorkItem(projectKey)
   const [draggedItem, setDraggedItem] = useState<DraggedItem | null>(null)
@@ -196,6 +198,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
                     readOnly={readOnly}
                     isCompleted={strikethroughCompleted && (status.category === 'done' || status.category === 'cancelled')}
                     onClick={() => onItemClick(item)}
+                    onMiddleClick={onItemMiddleClick ? () => onItemMiddleClick(item) : undefined}
                     onStatusChange={(newStatus) => {
                       updateMutation.mutate({ itemNumber: item.item_number, input: { status: newStatus } })
                     }}
@@ -224,6 +227,7 @@ function BoardCard({
   readOnly,
   isCompleted,
   onClick,
+  onMiddleClick,
   onStatusChange,
   onDragStart,
   onDragEnd,
@@ -235,6 +239,7 @@ function BoardCard({
   readOnly?: boolean
   isCompleted?: boolean
   onClick: () => void
+  onMiddleClick?: () => void
   onStatusChange: (status: string) => void
   onDragStart: () => void
   onDragEnd: () => void
@@ -248,6 +253,7 @@ function BoardCard({
       className={`bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-3 shadow-sm hover:shadow-md cursor-pointer relative ${isDragging ? 'opacity-50' : ''}`}
       draggable={!readOnly}
       onClick={onClick}
+      {...middleClickProps(onMiddleClick)}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move'
         e.dataTransfer.setData('text/plain', String(item.item_number))

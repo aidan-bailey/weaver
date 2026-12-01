@@ -27,6 +27,7 @@ import { useDebounce } from '@/hooks/useDebounce'
 import { usePreference } from '@/hooks/usePreferences'
 import { useLastProjectKey } from '@/hooks/useLastProjectKey'
 import { useNavigationCatalog } from '@/hooks/useNavigationCatalog'
+import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import {
   composePalette,
   entityRowId,
@@ -210,9 +211,8 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     [onClose, setActiveNamespace, guardedNavigate],
   )
 
-  const openResult = useCallback(
-    (result: SearchResult) => {
-      onClose()
+  const getResultPath = useCallback(
+    (result: SearchResult): string | null => {
       const key = result.project_key
       const num = result.item_number
 
@@ -228,45 +228,52 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
       switch (result.entity_type) {
         case 'work_item':
           if (key && num != null) {
-            navigate(prefix(isCustomerProject
+            return prefix(isCustomerProject
               ? `/projects/${key}/support/${num}`
-              : `/projects/${key}/items/${num}`))
+              : `/projects/${key}/items/${num}`)
           }
-          break
+          return null
         case 'comment':
           if (key && num != null) {
             // PortalTicketDetailPage manages tabs via state, not query params,
             // so for customer projects we simply open the ticket.
-            navigate(prefix(isCustomerProject
+            return prefix(isCustomerProject
               ? `/projects/${key}/support/${num}`
-              : `/projects/${key}/items/${num}?tab=comments&highlight=${result.entity_id}`))
+              : `/projects/${key}/items/${num}?tab=comments&highlight=${result.entity_id}`)
           }
-          break
+          return null
         case 'attachment':
           if (key && num != null) {
-            navigate(prefix(isCustomerProject
+            return prefix(isCustomerProject
               ? `/projects/${key}/support/${num}`
-              : `/projects/${key}/items/${num}?tab=attachments&highlight=${result.entity_id}`))
+              : `/projects/${key}/items/${num}?tab=attachments&highlight=${result.entity_id}`)
           }
-          break
+          return null
         case 'project':
-          if (key) navigate(prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}`))
-          break
+          return key ? prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}`) : null
         case 'milestone':
           // Customers have no access to milestones; fall back to support list.
-          if (key) navigate(prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/milestones`))
-          break
+          return key ? prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/milestones`) : null
         case 'queue':
           // Customers have no access to queues; fall back to support list.
-          if (key) navigate(prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/queues`))
-          break
+          return key ? prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/queues`) : null
         case 'team':
           // Customers have no access to teams; fall back to support list.
-          if (key) navigate(prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/teams/${result.entity_id}`))
-          break
+          return key ? prefix(isCustomerProject ? `/projects/${key}/support` : `/projects/${key}/teams/${result.entity_id}`) : null
+        default:
+          return null
       }
     },
-    [navigate, onClose, segment, customerProjectKeys],
+    [segment, customerProjectKeys],
+  )
+
+  const openResult = useCallback(
+    (result: SearchResult) => {
+      onClose()
+      const path = getResultPath(result)
+      if (path) navigate(path)
+    },
+    [navigate, onClose, getResultPath],
   )
 
   const openRow = useCallback(
@@ -341,12 +348,14 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
             const ItemIcon = entityIcon(result.entity_type)
             const isCompleted = strikethroughEnabled && result.entity_type === 'work_item' &&
               (result.status_category === 'done' || result.status_category === 'cancelled')
+            const resultPath = getResultPath(result)
             return (
               <button
                 key={id}
                 data-palette-item
                 data-search-item
                 onClick={() => openResult(result)}
+                {...middleClickProps(resultPath ? () => openInNewWindow(resultPath) : undefined)}
                 onMouseEnter={() => setSelectedIndex(index)}
                 className={rowClass(index)}
               >

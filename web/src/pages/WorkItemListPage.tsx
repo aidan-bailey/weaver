@@ -23,6 +23,7 @@ import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButt
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { BoardView } from '@/components/workitems/BoardView'
 import { RepoTags } from '@/components/workitems/RepoTags'
+import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -56,7 +57,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 }
 
 /** Filter keys synced to URL and persisted. */
-const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories'] as const
+const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy'] as const
 type FilterParam = typeof FILTER_PARAMS[number]
 
 type SavedFilter = Pick<WorkItemFilter, FilterParam>
@@ -73,7 +74,7 @@ interface ViewState {
 }
 
 function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories }
+  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy }
 }
 
 /** Check if URL has any filter/search/view params. */
@@ -379,6 +380,7 @@ export function WorkItemListPage() {
     if (ss.filters.assignee?.length) f.assignee = ss.filters.assignee
     if (ss.filters.milestone?.length) f.milestone = ss.filters.milestone
     if (ss.filters.repositories?.length) f.repositories = ss.filters.repositories
+    if (ss.filters.hierarchy?.length) f.hierarchy = ss.filters.hierarchy
 
     setFilter(f)
     setSearch(ss.filters.q ?? '')
@@ -668,6 +670,8 @@ export function WorkItemListPage() {
                 )}
               </span>
             </Tooltip>
+            <ParentChip parent={row.parent} isCompleted={done} />
+            <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
               <span className={`${watchedItemIdSet.has(row.id) ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
@@ -767,6 +771,7 @@ export function WorkItemListPage() {
         milestones={milestones ?? []}
         repositories={projectRepos ?? []}
         members={members ?? []}
+        showHierarchyFilter
         search={search}
         onSearchChange={handleSearchChange}
         sort={sort}

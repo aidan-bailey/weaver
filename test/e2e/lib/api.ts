@@ -2086,3 +2086,80 @@ export async function listNamespaceGitHubInstallations(
   if (!res.ok()) throw new Error(`List namespace installations failed (${res.status()}): ${await res.text()}`);
   return (await res.json()).data ?? [];
 }
+
+// --- Sub-items ---
+
+export interface SubItemSummary {
+  total: number;
+  completed: number;
+}
+
+export interface SubItemDetail {
+  id: string;
+  project_id: string;
+  project_key: string;
+  item_number: number;
+  display_id: string;
+  type: string;
+  title: string;
+  status: string;
+  status_category: string;
+  priority: string;
+  assignee_id?: string | null;
+  assignee_display_name?: string | null;
+  position: number;
+  sub_item_summary?: SubItemSummary | null;
+}
+
+export interface SubItemListResponse {
+  data: SubItemDetail[];
+  meta: SubItemSummary;
+}
+
+export async function listSubItems(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  namespace = 'default',
+): Promise<SubItemListResponse> {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/sub-items`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List sub-items failed (${res.status()}): ${await res.text()}`);
+  return await res.json();
+}
+
+export async function createSubItem(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  data: { title: string; type?: string; project_key?: string; priority?: string; description?: string; assignee_id?: string },
+  namespace = 'default',
+): Promise<SubItemDetail> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/sub-items`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  if (!res.ok()) throw new Error(`Create sub-item failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function linkSubItem(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  data: { child_display_id: string; replace_parent?: boolean },
+  namespace = 'default',
+): Promise<SubItemDetail> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/sub-items`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  if (!res.ok()) throw new Error(`Link sub-item failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}

@@ -38,14 +38,12 @@ test.describe('Children work items progress', () => {
       type: 'task',
     });
 
-    // Create parent_of relations
-    await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
-      target_display_id: child1.display_id,
-      relation_type: 'parent_of',
+    // Link sub-items
+    await api.linkSubItem(request, testUser.token, testProject.key, parent.item_number, {
+      child_display_id: child1.display_id,
     });
-    await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
-      target_display_id: child2.display_id,
-      relation_type: 'parent_of',
+    await api.linkSubItem(request, testUser.token, testProject.key, parent.item_number, {
+      child_display_id: child2.display_id,
     });
 
     // Complete one child
@@ -58,7 +56,7 @@ test.describe('Children work items progress', () => {
     await expect(page.getByText('1/2 completed').first()).toBeVisible({ timeout: 10000 });
   });
 
-  test('relations tab separates children from other relations', async ({ request, testUser, testProject, page }) => {
+  test('sub-items appear in Sub-items panel while other relations appear in Relations tab', async ({ request, testUser, testProject, page }) => {
     const parent = await api.createWorkItem(request, testUser.token, testProject.key, {
       title: 'Parent item',
       type: 'task',
@@ -72,10 +70,9 @@ test.describe('Children work items progress', () => {
       type: 'task',
     });
 
-    // Create parent_of + relates_to relations
-    await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
-      target_display_id: child.display_id,
-      relation_type: 'parent_of',
+    // Link sub-item + create relates_to relation
+    await api.linkSubItem(request, testUser.token, testProject.key, parent.item_number, {
+      child_display_id: child.display_id,
     });
     await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
       target_display_id: related.display_id,
@@ -85,21 +82,16 @@ test.describe('Children work items progress', () => {
     await page.goto(`/d/projects/${testProject.key}/items/${parent.item_number}`);
     await dismissWelcomeModal(page);
 
-    // Switch to Relations tab
+    // Sub-item appears in the Sub-items panel
+    const subItemsSection = page.locator('#sub-items-section');
+    await expect(subItemsSection.getByText(child.display_id)).toBeVisible({ timeout: 10000 });
+
+    // Switch to Relations tab — only relates_to relation is listed there
     await page.getByRole('button', { name: 'Relations', exact: true }).click();
-
-    // Verify Children section header is visible
-    await expect(page.getByText('Children')).toBeVisible({ timeout: 10000 });
-
-    // Verify Other Relations section header is visible
-    await expect(page.getByText('Other Relations')).toBeVisible();
-
-    // Verify both items are shown
-    await expect(page.getByText(child.display_id)).toBeVisible();
-    await expect(page.getByText(related.display_id)).toBeVisible();
+    await expect(page.getByText(related.display_id)).toBeVisible({ timeout: 10000 });
   });
 
-  test('completed children show done effect in relations tab', async ({ request, testUser, testProject, page }) => {
+  test('completed children show done effect in Sub-items panel', async ({ request, testUser, testProject, page }) => {
     const parent = await api.createWorkItem(request, testUser.token, testProject.key, {
       title: 'Parent for done effect',
       type: 'task',
@@ -113,13 +105,11 @@ test.describe('Children work items progress', () => {
       type: 'task',
     });
 
-    await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
-      target_display_id: openChild.display_id,
-      relation_type: 'parent_of',
+    await api.linkSubItem(request, testUser.token, testProject.key, parent.item_number, {
+      child_display_id: openChild.display_id,
     });
-    await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
-      target_display_id: doneChild.display_id,
-      relation_type: 'parent_of',
+    await api.linkSubItem(request, testUser.token, testProject.key, parent.item_number, {
+      child_display_id: doneChild.display_id,
     });
 
     // Complete one child
@@ -128,16 +118,15 @@ test.describe('Children work items progress', () => {
     await page.goto(`/d/projects/${testProject.key}/items/${parent.item_number}`);
     await dismissWelcomeModal(page);
 
-    // Switch to Relations tab
-    await page.getByRole('button', { name: 'Relations', exact: true }).click();
-    await expect(page.getByText(openChild.display_id)).toBeVisible({ timeout: 10000 });
+    const subItemsSection = page.locator('#sub-items-section');
+    await expect(subItemsSection.getByText(openChild.display_id)).toBeVisible({ timeout: 10000 });
 
     // Done child title should have line-through
-    const doneTitle = page.getByRole('link', { name: 'Done child task' });
+    const doneTitle = subItemsSection.getByRole('link', { name: 'Done child task' });
     await expect(doneTitle).toHaveCSS('text-decoration-line', 'line-through');
 
     // Open child title should NOT have line-through
-    const openTitle = page.getByRole('link', { name: 'Open child task' });
+    const openTitle = subItemsSection.getByRole('link', { name: 'Open child task' });
     await expect(openTitle).not.toHaveCSS('text-decoration-line', 'line-through');
   });
 
@@ -179,9 +168,8 @@ test.describe('Children work items progress', () => {
       type: 'task',
     });
 
-    await api.createRelation(request, testUser.token, testProject.key, parent.item_number, {
-      target_display_id: child.display_id,
-      relation_type: 'parent_of',
+    await api.linkSubItem(request, testUser.token, testProject.key, parent.item_number, {
+      child_display_id: child.display_id,
     });
 
     await completeWorkItem(request, testUser.token, testProject.key, child.item_number);

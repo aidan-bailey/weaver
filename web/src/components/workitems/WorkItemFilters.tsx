@@ -40,11 +40,13 @@ interface WorkItemFiltersProps {
   trailingContentMobileButton?: ReactNode
   /** Hide the Type filter dropdown (default: false) */
   hideTypeFilter?: boolean
+  /** Show the Hierarchy filter dropdown (default: false) */
+  showHierarchyFilter?: boolean
 }
 
 const closedCategories = new Set(['done', 'cancelled'])
 
-export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter }: WorkItemFiltersProps) {
+export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false }: WorkItemFiltersProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -84,7 +86,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     }))
   }
 
-  function setArray(key: 'type' | 'status' | 'priority' | 'assignee' | 'milestone' | 'repositories', values: string[]) {
+  function setArray(key: 'type' | 'status' | 'priority' | 'assignee' | 'milestone' | 'repositories' | 'hierarchy', values: string[]) {
     onFilterChange({ ...filter, [key]: values.length > 0 ? values : undefined, cursor: undefined })
   }
 
@@ -103,6 +105,12 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     ...repositories.map((r) => ({ value: r.id, label: r.name })),
   ]
 
+  const hierarchyOptions: MultiSelectOption[] = [
+    { value: 'top_level', label: t('workitems.filters.topLevelOnly') },
+    { value: 'sub_items', label: t('workitems.filters.subItemsOnly') },
+    { value: 'has_sub_items', label: t('workitems.filters.hasSubItems') },
+  ]
+
   const statusOptions = buildStatusOptions(statuses)
   const statusGroupActions: GroupAction[] = [
     { label: t('workitems.filters.statusGroupOpen'), values: statuses.filter((s) => !closedCategories.has(s.category)).map((s) => s.name) },
@@ -115,7 +123,8 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     (filter.status?.length ? 1 : 0) +
     (filter.assignee?.length ? 1 : 0) +
     (filter.milestone?.length ? 1 : 0) +
-    (filter.repositories?.length ? 1 : 0)
+    (filter.repositories?.length ? 1 : 0) +
+    (showHierarchyFilter && filter.hierarchy?.length ? 1 : 0)
 
   const sortOptions: { key: string; label: string }[] = [
     { key: 'created_at', label: t('workitems.sort.created') },
@@ -162,6 +171,11 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         {repositories.length > 0 && (
           <div className="shrink-0">
             <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
+          </div>
+        )}
+        {showHierarchyFilter && (
+          <div className="shrink-0">
+            <MultiSelect options={hierarchyOptions} selected={filter.hierarchy ?? []} onChange={(v) => setArray('hierarchy', v)} placeholder={t('workitems.filters.allHierarchy')} />
           </div>
         )}
         {(onSave || onClearFilters || trailingContent) && (
@@ -396,6 +410,12 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allRepositories')}</label>
               <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
+            </div>
+          )}
+          {showHierarchyFilter && (
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allHierarchy')}</label>
+              <MultiSelect options={hierarchyOptions} selected={filter.hierarchy ?? []} onChange={(v) => setArray('hierarchy', v)} placeholder={t('workitems.filters.allHierarchy')} />
             </div>
           )}
         </div>

@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useUpdateWorkItem } from '@/hooks/useWorkItems'
 import { PriorityBadge } from './PriorityBadge'
 import { RepoTags } from './RepoTags'
+import { ParentChip, SubItemRollup } from './SubItemBadges'
 import { TypeBadge } from './TypeBadge'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { getLocalizedError } from '@/utils/apiError'
 import { middleClickProps } from '@/utils/middleClick'
+import { hasIncompleteSubItems, remainingSubItems } from '@/utils/subItems'
 import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 
@@ -16,6 +19,7 @@ const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
 interface DraggedItem {
   itemNumber: number
   fromStatus: string
+  hasIncompleteSubItems: boolean
 }
 
 interface BoardViewProps {
@@ -58,8 +62,13 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
     if (!draggedItem || !transitionsMap) return false
     if (draggedItem.fromStatus === targetStatus) return false
     const allowed = transitionsMap[draggedItem.fromStatus]?.map((tr) => tr.to_status) ?? []
-    return allowed.includes(targetStatus)
-  }, [draggedItem, transitionsMap])
+    if (!allowed.includes(targetStatus)) return false
+    if (draggedItem.hasIncompleteSubItems) {
+      const targetCategory = statuses.find((s) => s.name === targetStatus)?.category
+      if (targetCategory === 'done') return false
+    }
+    return true
+  }, [draggedItem, transitionsMap, statuses])
 
   const handleColumnDragOver = useCallback((e: React.DragEvent, statusName: string) => {
     if (canDropOnStatus(statusName)) {
@@ -137,6 +146,22 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
 
   return (
     <div className="relative">
+      {updateMutation.isError && (
+        <div
+          role="alert"
+          className="mb-3 flex items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-300"
+        >
+          <span>{getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError')}</span>
+          <button
+            type="button"
+            onClick={() => updateMutation.reset()}
+            aria-label={t('common.close')}
+            className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
       {canScrollLeft && (
         <div className="absolute left-0 top-0 bottom-0 z-20 pointer-events-none" style={{ width: 0 }}>
           <button
@@ -202,7 +227,11 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
                     onStatusChange={(newStatus) => {
                       updateMutation.mutate({ itemNumber: item.item_number, input: { status: newStatus } })
                     }}
-                    onDragStart={() => setDraggedItem({ itemNumber: item.item_number, fromStatus: item.status })}
+                    onDragStart={() => setDraggedItem({
+                      itemNumber: item.item_number,
+                      fromStatus: item.status,
+                      hasIncompleteSubItems: hasIncompleteSubItems(item.sub_item_summary),
+                    })}
                     onDragEnd={() => {
                       setDraggedItem(null)
                       setHoveredColumn(null)
@@ -247,6 +276,7 @@ function BoardCard({
   const { t } = useTranslation()
   const [showMenu, setShowMenu] = useState(false)
   const allowed = transitionsMap?.[item.status]?.map((tr) => tr.to_status) ?? []
+  const incompleteCount = remainingSubItems(item.sub_item_summary)
 
   return (
     <div
@@ -279,12 +309,19 @@ function BoardCard({
               <div className="absolute right-0 top-5 z-10 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg py-1 min-w-[140px]">
                 {allowed.map((toStatus) => {
                   const ws = statuses.find((s) => s.name === toStatus)
-                  return (
+                  const blockedBySubItems = ws?.category === 'done' && incompleteCount > 0
+                  const optionButton = (
                     <button
-                      key={toStatus}
-                      className="block w-full text-left px-3 py-1.5 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700"
+                      type="button"
+                      disabled={blockedBySubItems}
+                      className={`block w-full text-left px-3 py-1.5 text-sm ${
+                        blockedBySubItems
+                          ? 'text-gray-400 dark:text-gray-500 cursor-not-allowed'
+                          : 'text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700'
+                      }`}
                       onClick={(e) => {
                         e.stopPropagation()
+                        if (blockedBySubItems) return
                         onStatusChange(toStatus)
                         setShowMenu(false)
                       }}
@@ -292,6 +329,18 @@ function BoardCard({
                       {t(`workitems.statuses.${toStatus}`, { defaultValue: ws?.display_name ?? toStatus })}
                     </button>
                   )
+                  if (blockedBySubItems) {
+                    return (
+                      <Tooltip
+                        key={toStatus}
+                        content={t('subItems.incompleteHint', { count: incompleteCount })}
+                        className="relative block w-full"
+                      >
+                        {optionButton}
+                      </Tooltip>
+                    )
+                  }
+                  return <div key={toStatus}>{optionButton}</div>
                 })}
               </div>
             )}
@@ -302,7 +351,13 @@ function BoardCard({
       {item.description && (
         <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{item.description}</p>
       )}
-      <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="mt-1.5 flex-wrap" />
+      {(item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
+        <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <ParentChip parent={item.parent} isCompleted={isCompleted} />
+          <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
+          <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />
+        </div>
+      )}
       {!isCompleted && item.sla && (
         <div className="mt-1.5">
           <SLAIndicator sla={item.sla} compact />

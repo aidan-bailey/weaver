@@ -401,3 +401,63 @@ func TestWorkItemServiceList_HierarchyQualifiers(t *testing.T) {
 		}
 	})
 }
+
+type nsAwareProjectRepo struct {
+	*mockProjectRepo
+}
+
+func (r *nsAwareProjectRepo) GetByKeyAndNamespace(_ context.Context, namespaceID uuid.UUID, key string) (*model.Project, error) {
+	for _, p := range r.projects {
+		if p.DeletedAt == nil && p.Key == key && p.NamespaceID != nil && *p.NamespaceID == namespaceID {
+			return p, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func TestWorkItemServiceList_HierarchyQualifiers_SharedKeyAcrossNamespaces(t *testing.T) {
+	ctx := context.Background()
+	s := newTestWorkItemSetup()
+	spy := &listSpyWorkItemRepo{mockWorkItemRepo: s.itemRepo}
+	s.svc.items = spy
+	s.svc.projects = &nsAwareProjectRepo{mockProjectRepo: s.projectRepo}
+
+	owner := userAuthInfo()
+	nsA := uuid.New()
+	nsB := uuid.New()
+
+	projA := setupNamedProjectInNamespace(t, s, "PROJ", &nsA, owner, model.ProjectRoleOwner)
+	sharedA := setupNamedProjectInNamespace(t, s, "SHARED", &nsA, owner, model.ProjectRoleOwner)
+	parentInSharedA, err := s.svc.Create(ctx, owner, sharedA.Key, validCreateInput())
+	if err != nil {
+		t.Fatalf("create parent in sharedA: %v", err)
+	}
+	childInProjA, err := s.svc.Create(ctx, owner, projA.Key, CreateWorkItemInput{
+		Type:     model.WorkItemTypeTask,
+		Title:    "Child linked to SHARED-1 in nsA",
+		Priority: model.PriorityMedium,
+		ParentID: &parentInSharedA.ID,
+	})
+	if err != nil {
+		t.Fatalf("create child in projA: %v", err)
+	}
+
+	// Register a second project with the same key "SHARED" in another namespace so
+	// un-scoped GetByKey("SHARED") resolves to nsB instead of nsA.
+	_ = setupNamedProjectInNamespace(t, s, "SHARED", &nsB, owner, model.ProjectRoleOwner)
+
+	// No namespace ID is set in ctx.
+	res, err := s.svc.List(ctx, owner, projA.Key, &model.WorkItemFilter{Search: "parent:SHARED-1"})
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if spy.listCalls != 1 {
+		t.Fatalf("expected 1 repo List call, got %d", spy.listCalls)
+	}
+	if spy.lastFilter.ParentID == nil || *spy.lastFilter.ParentID != parentInSharedA.ID {
+		t.Fatalf("expected ParentID=%s, got %v", parentInSharedA.ID, spy.lastFilter.ParentID)
+	}
+	if len(res.Items) != 1 || res.Items[0].ID != childInProjA.ID {
+		t.Fatalf("expected child %s, got %+v", childInProjA.ID, res.Items)
+	}
+}

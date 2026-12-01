@@ -120,7 +120,12 @@ func (s *WorkItemService) resolveParentDisplayID(
 		return nil, false, nil
 	}
 
-	parentProj, err := s.projects.GetByKey(ctx, parentKey)
+	var parentProj *model.Project
+	if project.NamespaceID != nil {
+		parentProj, err = s.projects.GetByKeyAndNamespace(ctx, *project.NamespaceID, parentKey)
+	} else {
+		parentProj, err = s.projects.GetByKey(ctx, parentKey)
+	}
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, false, nil

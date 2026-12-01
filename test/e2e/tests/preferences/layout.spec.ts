@@ -114,4 +114,38 @@ test.describe('Layout Preferences', () => {
     await page.waitForLoadState('networkidle');
     await page.getByRole('button', { name: /Expanded/i }).click();
   });
+
+  test('narrow pages are centered inside content pane in expanded mode', async ({ page, testProject }, testInfo) => {
+    await page.setViewportSize({ width: 1680, height: 900 });
+    await page.goto('/');
+    await dismissWelcomeModal(page);
+
+    for (const { name, path } of [
+      { name: 'workflows', path: `/d/projects/${testProject.key}/workflows` },
+      { name: 'appearance', path: '/preferences/appearance' },
+    ]) {
+      await page.goto(path);
+      await page.waitForLoadState('networkidle');
+
+      const pane = page.locator('main > div > div > div.flex-1').first();
+      const inner = pane.locator('> div.max-w-3xl').first();
+      await expect(inner).toBeVisible();
+
+      const paneBox = await pane.boundingBox();
+      const innerBox = await inner.boundingBox();
+      expect(paneBox).not.toBeNull();
+      expect(innerBox).not.toBeNull();
+
+      const leftGap = innerBox!.x - paneBox!.x;
+      const rightGap = (paneBox!.x + paneBox!.width) - (innerBox!.x + innerBox!.width);
+      expect(leftGap).toBeGreaterThan(40);
+      expect(Math.abs(leftGap - rightGap)).toBeLessThan(4);
+
+      const noOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      );
+      expect(noOverflow).toBe(true);
+      await attach(page, testInfo, `01-${name}-centered-in-expanded`);
+    }
+  });
 });

@@ -99,7 +99,7 @@ export function ProjectOverviewPage() {
   ]
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6">
       {/* Mobile top bar with navigation icons */}
       <nav className="flex sm:hidden overflow-x-auto">
         {navItems.map((item) => (

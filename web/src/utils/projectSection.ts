@@ -7,7 +7,7 @@
  * project-scoped, and the support view is only reachable for projects where
  * the user is a customer.
  */
-const SWITCHABLE_SECTIONS = ['items', 'queues', 'milestones', 'workflows', 'settings']
+const SWITCHABLE_SECTIONS = ['items', 'queues', 'milestones', 'repositories', 'workflows', 'settings']
 
 /**
  * Given the splat portion of `/:namespace/projects/:projectKey/*`, return the

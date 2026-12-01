@@ -104,6 +104,7 @@ export function projectNavItems(t: Translate, base: string, customerProject: boo
     { to: `${base}/`, label: t('sidebar.overview'), icon: LayoutDashboard, end: true },
     { to: `${base}/items`, label: t('sidebar.items'), icon: ClipboardList, end: false },
     { to: `${base}/milestones`, label: t('sidebar.milestones'), icon: Target, end: false },
+    { to: `${base}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false },
     { to: `${base}/queues`, label: t('sidebar.queues'), icon: SquareStack, end: false },
     { to: `${base}/workflows`, label: t('sidebar.workflows'), icon: Route, end: false },
     { to: `${base}/settings`, label: t('sidebar.settings'), icon: Settings, end: false },

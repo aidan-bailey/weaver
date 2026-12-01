@@ -69,12 +69,14 @@ describe('buildNavigationCatalog — active project', () => {
       'sidebar.overview',
       'sidebar.items',
       'sidebar.milestones',
+      'sidebar.repositories',
       'sidebar.queues',
       'sidebar.workflows',
       'sidebar.settings',
     ])
     expect(project[0].target).toEqual({ kind: 'route', to: '/d/projects/TF/' })
     expect(project[1].target).toEqual({ kind: 'route', to: '/d/projects/TF/items' })
+    expect(project[3].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
   })
 
   it('omits the project group entirely when no project is active', () => {

@@ -142,4 +142,80 @@ test.describe('Source repositories', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
   });
+
+  test('Repositories sidebar page is read-only for members and links admins to Settings', async ({ page, browser, request, testUser, testProject }) => {
+    const adminToken = getAdminToken();
+    const repo = await registerRepo(request);
+    const uid = randomUUID().slice(0, 8);
+    const memberEmail = `repo-member-${uid}@e2e.local`;
+    const memberPassword = 'TestPass123!';
+    let memberId: string | null = null;
+    try {
+      // Navigate from the project sidebar (Repositories is under Milestones).
+      await page.goto(`/d/projects/${testProject.key}/`);
+      await dismissWelcomeModal(page);
+      await page.getByRole('link', { name: 'Repositories', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/repositories$`));
+
+      // Empty state with Manage link for project owner.
+      await expect(page.getByText('No repositories are assigned to this project.')).toBeVisible({ timeout: 10000 });
+      const manageLink = page.getByRole('link', { name: 'Manage', exact: true }).first();
+      await expect(manageLink).toBeVisible();
+      await manageLink.click();
+      await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/settings\\?tab=repositories$`));
+
+      // Assign a repository and verify the read-only list on the Repositories page.
+      await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+      await page.goto(`/d/projects/${testProject.key}/repositories`);
+      await expect(page.getByRole('link', { name: repo.name })).toBeVisible({ timeout: 10000 });
+      await expect(page.getByText('git.example.test')).toBeVisible();
+      await expect(page.getByRole('link', { name: `Open ${repo.name} in a new tab` })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Assign', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Unassign', exact: true })).toHaveCount(0);
+
+      // Regular project member sees linked repos with no 403s and no Manage link.
+      const created = await api.createUser(request, adminToken, memberEmail, `Repo Member ${uid}`);
+      const tempLogin = await api.login(request, memberEmail, created.temporary_password);
+      await api.changePassword(request, tempLogin.token, created.temporary_password, memberPassword);
+      const memberLogin = await api.login(request, memberEmail, memberPassword);
+      memberId = memberLogin.user.id;
+      await api.setPreference(request, memberLogin.token, 'welcome_dismissed', true);
+      await api.addMember(request, testUser.token, testProject.key, memberId, 'member');
+
+      const memberContext = await browser.newContext({
+        storageState: {
+          cookies: [],
+          origins: [
+            {
+              origin: process.env.BASE_URL || 'http://localhost:5173',
+              localStorage: [{ name: 'weaver_token', value: memberLogin.token }],
+            },
+          ],
+        },
+      });
+      try {
+        const memberPage = await memberContext.newPage();
+        const forbiddenResponses: string[] = [];
+        memberPage.on('response', (res) => {
+          if (res.status() === 403 && res.url().includes('/repositories')) {
+            forbiddenResponses.push(res.url());
+          }
+        });
+
+        await memberPage.goto(`/d/projects/${testProject.key}/repositories`);
+        await expect(memberPage.getByRole('link', { name: repo.name })).toBeVisible({ timeout: 10000 });
+        await expect(memberPage.getByRole('link', { name: 'Manage', exact: true })).toHaveCount(0);
+        await expect(memberPage.getByRole('button', { name: 'Assign', exact: true })).toHaveCount(0);
+        await expect(memberPage.getByRole('button', { name: 'Unassign', exact: true })).toHaveCount(0);
+        expect(forbiddenResponses).toEqual([]);
+      } finally {
+        await memberContext.close();
+      }
+    } finally {
+      if (memberId) {
+        await api.deactivateUser(request, adminToken, memberId).catch(() => {});
+      }
+      await api.deleteNamespaceRepository(request, adminToken, 'default', repo.id);
+    }
+  });
 });

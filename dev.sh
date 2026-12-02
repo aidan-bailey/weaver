@@ -161,7 +161,7 @@ fi
 if [ "$WITH_ASSISTANT" -eq 1 ]; then
 	echo "    Assistant: ${ASSISTANT_URL}. Sign Claude Code in once (kept in a volume):"
 	echo "               docker compose exec assistant claude auth login"
-	echo "               then switch it on in System Settings -> Integrations -> AI assistant"
+	echo "               then switch it on in System Settings -> Features -> AI assistant"
 fi
 
 (

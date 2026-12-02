@@ -65,9 +65,11 @@ test.describe('AI assistant (admin)', () => {
     await setAssistantEnabled(request, getAdminToken(), false);
   });
 
-  test('the admin turns the assistant on and sees Claude Code signed in', async ({ page, request }) => {
+  test('the admin turns the assistant on under Features and sees Claude Code signed in', async ({ page, request }) => {
     await setAssistantEnabled(request, getAdminToken(), false);
     await page.goto('/admin/integrations');
+    await expect(page.getByTestId('assistant-card')).toHaveCount(0);
+    await page.goto('/admin/features');
     const card = page.getByTestId('assistant-card');
     const toggle = card.getByRole('switch', { name: 'Show the assistant panel', exact: true });
     await expect(toggle).toHaveAttribute('aria-checked', 'false', { timeout: 10000 });

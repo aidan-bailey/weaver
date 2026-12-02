@@ -3,6 +3,7 @@ import { FlaskConical } from 'lucide-react'
 import { usePublicSettings, useSetSystemSetting } from '@/hooks/useSystemSettings'
 import { Toggle } from '@/components/ui/Toggle'
 import { Spinner } from '@/components/ui/Spinner'
+import { AssistantCard } from '@/components/assistant/AssistantCard'
 
 export function SystemFeaturesPage() {
   const { t } = useTranslation()
@@ -114,6 +115,9 @@ export function SystemFeaturesPage() {
           />
         </div>
       </div>
+
+      {/* AI assistant: last, because feature specs find the switches above by position */}
+      <AssistantCard />
     </div>
   )
 }

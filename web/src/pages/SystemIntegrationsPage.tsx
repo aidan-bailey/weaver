@@ -8,7 +8,6 @@ import { Spinner } from '@/components/ui/Spinner'
 import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
 import { GitHubAppCard } from '@/components/githubApp/GitHubAppCard'
 import { LoomCard } from '@/components/loom/LoomCard'
-import { AssistantCard } from '@/components/assistant/AssistantCard'
 
 const PASSWORD_MASK = '••••••••'
 
@@ -268,8 +267,6 @@ export function SystemIntegrationsPage() {
       <GitHubAppCard />
 
       <LoomCard />
-
-      <AssistantCard />
     </div>
   )
 }

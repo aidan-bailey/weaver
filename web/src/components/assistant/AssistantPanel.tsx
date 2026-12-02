@@ -101,7 +101,7 @@ export function AssistantPanel(): ReactElement {
   return (
     <aside
       aria-label={t('assistant.title')}
-      className="fixed bottom-0 right-0 top-14 z-40 flex w-full flex-col border-l border-gray-200 bg-white shadow-xl sm:w-[420px] dark:border-gray-700 dark:bg-gray-900 lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100vh-3.5rem)] lg:w-[420px] lg:shrink-0 lg:self-start lg:shadow-none"
+      className="fixed bottom-0 right-0 top-14 z-40 flex w-full flex-col border-l border-gray-200 bg-white shadow-xl sm:w-[420px] dark:border-gray-700 dark:bg-gray-900 lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100dvh-3.5rem-1px)] lg:w-[420px] lg:shrink-0 lg:self-start lg:shadow-none"
       data-testid="assistant-panel"
     >
       <header className="flex items-center gap-2 border-b border-gray-200 px-4 py-2.5 dark:border-gray-700">

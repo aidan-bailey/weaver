@@ -165,6 +165,34 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByRole('button', { name: 'Load earlier messages', exact: true })).toHaveCount(0);
   });
 
+  test('the docked panel fits the screen and never scrolls sideways', async ({ page, request }) => {
+    await freshChat(request);
+    const key = projectKey();
+    await api.createProject(request, specAdmin().token, key, `Layout ${key}`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(`/d/projects/${key}/items`);
+    await expect(page.getByText('Powered by', { exact: false })).toBeVisible();
+    const extraHeight = () => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+    const closedExtra = await extraHeight();
+    await page.getByTestId('assistant-toggle').click();
+    const panel = page.getByTestId('assistant-panel');
+    await expect(panel).toBeVisible();
+
+    // A short page with the panel open is no taller than the screen: the footer and the input are in view.
+    const footer = page.getByText('Powered by', { exact: false });
+    await expect(footer).toBeInViewport({ ratio: 1 });
+    await expect(panel.getByTestId('assistant-input')).toBeInViewport({ ratio: 1 });
+    // The panel adds no height of its own to the page.
+    expect(await extraHeight()).toBeLessThanOrEqual(Math.max(closedExtra, 0));
+
+    await panel.getByTestId('assistant-input').fill('show me a table');
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(panel.getByText('Wide reply.', { exact: true })).toBeVisible({ timeout: 15000 });
+    const overflow = await panel.getByTestId('assistant-messages').evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+
   test('a non-admin never sees the assistant', async ({ browser, request }) => {
     await setAssistantEnabled(request, getAdminToken(), true);
     const suffix = randomUUID().slice(0, 8);

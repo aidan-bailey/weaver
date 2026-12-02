@@ -62,9 +62,19 @@ function useMarkdownComponents(): Components {
   )
 }
 
+// Replies wrap to the panel's width instead of scrolling sideways: any long
+// word or URL may break, code blocks wrap, and tables are fitted to the width
+// with their cells wrapping.
+const REPLY_CLASSES = [
+  'prose prose-sm dark:prose-invert max-w-none min-w-0 text-gray-900 dark:text-gray-100',
+  '[overflow-wrap:anywhere]',
+  'prose-pre:whitespace-pre-wrap prose-pre:[overflow-wrap:anywhere] prose-pre:overflow-x-hidden',
+  'prose-table:w-full prose-table:table-fixed prose-th:px-1 prose-td:px-1',
+].join(' ')
+
 function AssistantBubble({ text, components }: { text: string; components: Components }): ReactElement {
   return (
-    <div className="prose prose-sm dark:prose-invert max-w-none break-words text-gray-900 dark:text-gray-100" data-testid="assistant-reply">
+    <div className={REPLY_CLASSES} data-testid="assistant-reply">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {text}
       </ReactMarkdown>
@@ -110,7 +120,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
 
   const lastIndex = items.length - 1
   return (
-    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto px-4 py-3" data-testid="assistant-messages">
+    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-4 py-3" data-testid="assistant-messages">
       {onLoadOlder && (
         <div className="flex flex-col items-center gap-1">
           <button

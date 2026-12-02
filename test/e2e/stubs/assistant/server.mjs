@@ -16,6 +16,21 @@ const EPOCH = 'stub-epoch'
 const SESSION_ID = 'stub-session-1'
 const PREAMBLE_END = '[End page context]'
 const HEARTBEAT_MS = 15000
+// A reply wider than the panel: a many-column table with long cells, a long
+// code line and a long unbroken URL, for the layout spec.
+const WIDE_REPLY = [
+  'Wide reply.',
+  '',
+  '| Key | Name | Description | Owner | Status | Repository |',
+  '|---|---|---|---|---|---|',
+  '| TF | Taskforce | ' + 'a-very-long-description-without-spaces-'.repeat(4) + ' | someone@example.test | active | https://git.example.test/' + 'x'.repeat(80) + ' |',
+  '',
+  '```',
+  'const line = "' + 'y'.repeat(200) + '"',
+  '```',
+  '',
+  'https://weaver.example.test/' + 'z'.repeat(150),
+].join('\n')
 
 // user id → { seq, events, subs, proc, inFlight, pending }
 // proc is the stand-in for a running claude process: { key, email, approveAll, gone }.
@@ -106,6 +121,7 @@ async function playTurn(c, proc, record) {
   if (!alive()) return
   emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'get_work_item' })
   let reply = 'Stub reply.'
+  if (/table/i.test(userText)) reply = WIDE_REPLY
   if (/close/i.test(userText)) {
     const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done')
     if (outcome === 'cancelled' || !alive()) return

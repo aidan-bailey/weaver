@@ -92,6 +92,7 @@ export function KeyboardShortcutsModal({ open, onClose }: { open: boolean; onClo
       title: t('shortcuts.general'),
       shortcuts: [
         { keys: ['?'], label: t('shortcuts.general.showShortcuts') },
+        { keys: ['Ctrl', '.'], label: t('shortcuts.general.toggleAssistant') },
         { keys: ['Esc'], label: t('shortcuts.general.closeModal') },
       ],
     },

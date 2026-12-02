@@ -2,7 +2,7 @@ import { Outlet, useNavigate, useMatch } from 'react-router-dom'
 
 import { useTranslation } from 'react-i18next'
 import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
-import { Settings, UserCog, Menu, HelpCircle, Inbox, LogOut, Search, Home, Plus } from 'lucide-react'
+import { Settings, UserCog, Menu, HelpCircle, Inbox, LogOut, Search, Home, Plus, Sparkles } from 'lucide-react'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
@@ -28,8 +28,19 @@ import { PoweredByFooter } from '@/components/PoweredByFooter'
 import { AppSidebar } from '@/components/AppSidebar'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { projectSwitchSuffix } from '@/utils/projectSection'
+import { AssistantProvider } from '@/contexts/AssistantContext'
+import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { AssistantPanel } from '@/components/assistant/AssistantPanel'
 
 export function AppShell() {
+  return (
+    <AssistantProvider>
+      <AppShellContent />
+    </AssistantProvider>
+  )
+}
+
+function AppShellContent() {
   const { t } = useTranslation()
   const { brandName } = useBrand()
   const { containerClass } = useLayout()
@@ -150,6 +161,10 @@ export function AppShell() {
   useKeyboardShortcut({ key: '?' }, () => setShortcutsOpen(true))
   useKeyboardShortcut({ key: ',', ctrlKey: true }, () => guardedNavigate('/preferences'))
 
+  const { open: assistantOpen, toggle: toggleAssistant, available: assistantAvailable } = useAssistantPanel()
+  // Works from the assistant's own input too, so Ctrl+. also closes it.
+  useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, toggleAssistant, assistantAvailable)
+
   const handleLogout = () => {
     logout()
     navigate('/login')
@@ -230,6 +245,17 @@ export function AppShell() {
                       {inboxCount > 99 ? '99+' : inboxCount}
                     </span>
                   )}
+                </button>
+              )}
+              {assistantAvailable && (
+                <button
+                  onClick={toggleAssistant}
+                  className={`p-2 rounded-md ${assistantOpen ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
+                  aria-label={t('assistant.open')}
+                  aria-pressed={assistantOpen}
+                  data-testid="assistant-toggle"
+                >
+                  <Sparkles className="h-5 w-5" />
                 </button>
               )}
               {/* Namespace switcher — icon-only dropdown */}
@@ -364,9 +390,12 @@ export function AppShell() {
         </div>
       </nav>
       <AppSidebar mobileOnly projectKey={activeProjectKey} />
-      <main className="flex-1">
-        <Outlet />
-      </main>
+      <div className="flex flex-1 min-w-0">
+        <main className="flex-1 min-w-0">
+          <Outlet />
+        </main>
+        {assistantAvailable && assistantOpen && <AssistantPanel />}
+      </div>
       <PoweredByFooter />
       <ProjectSwitcherModal
         open={switcherOpen}

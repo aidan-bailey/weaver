@@ -45,6 +45,7 @@ import type { SavedSearch } from '@/api/savedSearches'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
+import { useAssistantPageExtras } from '@/hooks/useAssistantPanel'
 
 type ViewMode = 'list' | 'board'
 
@@ -217,6 +218,7 @@ export function WorkItemListPage() {
   const [sort, setSort] = useState(initialUrlRef.current.sort)
   const [order, setOrder] = useState<'asc' | 'desc'>(initialUrlRef.current.order)
   const [activeSearchId, setActiveSearchId] = useState<string | null>(null)
+  useAssistantPageExtras({ savedSearchId: activeSearchId })
   const [activeSearchSnapshot, setActiveSearchSnapshot] = useState<{ filter: SavedFilter; search: string; viewMode: ViewMode } | null>(null)
 
   // If no URL params, initialize from saved view state or defaults once data loads

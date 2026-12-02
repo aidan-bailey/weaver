@@ -1,0 +1,60 @@
+import type { ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ShieldQuestion } from 'lucide-react'
+import type { TranscriptItem } from '@/utils/assistantTranscript'
+
+interface ApprovalCardProps {
+  item: TranscriptItem
+  busy: boolean
+  onAnswer: (allow: boolean, forChat: boolean) => void
+}
+
+/** A change waiting for the user's approval, collapsed to its outcome once answered. */
+export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): ReactElement {
+  const { t } = useTranslation()
+  if (!item.pending) {
+    const outcome = item.outcome || 'cancelled'
+    const tone = outcome === 'allowed' ? 'text-green-700 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'
+    return (
+      <div className="flex items-center gap-1.5 text-xs" data-testid="assistant-approval-resolved">
+        <ShieldQuestion className="h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden />
+        <span className="truncate font-mono text-gray-500 dark:text-gray-400">{item.summary || item.tool}</span>
+        <span className={`shrink-0 font-medium ${tone}`}>· {t(`assistant.outcome.${outcome}`)}</span>
+      </div>
+    )
+  }
+  return (
+    <div
+      className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/60 dark:bg-amber-900/20"
+      data-testid="assistant-approval"
+    >
+      <p className="font-mono text-sm text-gray-900 dark:text-gray-100 break-words">{item.summary || item.tool}</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAnswer(true, false)}
+          className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+        >
+          {t('assistant.approve')}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAnswer(false, false)}
+          className="rounded-md border border-gray-300 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-100 disabled:opacity-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
+        >
+          {t('assistant.deny')}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onAnswer(true, true)}
+          className="rounded-md px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:text-indigo-300 dark:hover:bg-indigo-900/40"
+        >
+          {t('assistant.approveAll')}
+        </button>
+      </div>
+    </div>
+  )
+}

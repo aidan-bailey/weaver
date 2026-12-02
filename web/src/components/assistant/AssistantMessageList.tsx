@@ -1,0 +1,142 @@
+import { useEffect, useMemo, useRef } from 'react'
+import type { ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
+import ReactMarkdown from 'react-markdown'
+import type { Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { Spinner } from '@/components/ui/Spinner'
+import type { TranscriptItem } from '@/utils/assistantTranscript'
+import { ApprovalCard } from './ApprovalCard'
+import { ToolCard } from './ToolCard'
+
+const ERROR_CODES = new Set(['not_signed_in', 'usage_limit', 'claude_crashed', 'mcp_unavailable', 'turn_failed'])
+
+interface AssistantMessageListProps {
+  items: TranscriptItem[]
+  partial: string
+  turnInFlight: boolean
+  answering: boolean
+  onAnswer: (approvalId: string, allow: boolean, forChat: boolean) => void
+  onRetry: (() => void) | null
+}
+
+/** Same-origin links navigate inside the app; others open in a new tab. */
+function useMarkdownComponents(): Components {
+  const navigate = useNavigate()
+  return useMemo<Components>(
+    () => ({
+      a: ({ href, children }) => {
+        let url: URL | null = null
+        try {
+          url = href ? new URL(href, window.location.origin) : null
+        } catch {
+          url = null
+        }
+        if (url && url.origin === window.location.origin) {
+          const to = url.pathname + url.search + url.hash
+          return (
+            <a
+              href={to}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
+                e.preventDefault()
+                navigate(to)
+              }}
+            >
+              {children}
+            </a>
+          )
+        }
+        return (
+          <a href={href} target="_blank" rel="noopener noreferrer">
+            {children}
+          </a>
+        )
+      },
+    }),
+    [navigate],
+  )
+}
+
+function AssistantBubble({ text, components }: { text: string; components: Components }): ReactElement {
+  return (
+    <div className="prose prose-sm dark:prose-invert max-w-none break-words text-gray-900 dark:text-gray-100" data-testid="assistant-reply">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {text}
+      </ReactMarkdown>
+    </div>
+  )
+}
+
+/** The transcript, kept scrolled to the newest content unless the user scrolled up. */
+export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry }: AssistantMessageListProps): ReactElement {
+  const { t } = useTranslation()
+  const components = useMarkdownComponents()
+  const scroller = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
+
+  useEffect(() => {
+    const el = scroller.current
+    if (el && stick.current) el.scrollTop = el.scrollHeight
+  }, [items, partial, turnInFlight])
+
+  const onScroll = () => {
+    const el = scroller.current
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+  }
+
+  const lastIndex = items.length - 1
+  return (
+    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto px-4 py-3" data-testid="assistant-messages">
+      {items.length === 0 && !partial && !turnInFlight && (
+        <p className="pt-8 text-center text-sm text-gray-500 dark:text-gray-400">{t('assistant.empty')}</p>
+      )}
+      {items.map((item, i) => {
+        switch (item.role) {
+          case 'user':
+            return (
+              <div key={item.key} className="flex justify-end">
+                <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-indigo-600 px-3 py-2 text-sm text-white" data-testid="assistant-user-message">
+                  {item.text}
+                </div>
+              </div>
+            )
+          case 'assistant':
+            return <AssistantBubble key={item.key} text={item.text ?? ''} components={components} />
+          case 'tool':
+            return <ToolCard key={item.key} item={item} />
+          case 'approval':
+            return (
+              <ApprovalCard
+                key={item.key}
+                item={item}
+                busy={answering}
+                onAnswer={(allow, forChat) => item.approvalId && onAnswer(item.approvalId, allow, forChat)}
+              />
+            )
+          case 'error': {
+            const code = item.code && ERROR_CODES.has(item.code) ? item.code : 'turn_failed'
+            return (
+              <div key={item.key} className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-300" role="alert" data-testid="assistant-error">
+                {t(`assistant.errors.${code}`)}
+                {i === lastIndex && onRetry && (
+                  <button type="button" onClick={onRetry} className="ml-2 font-medium underline hover:no-underline">
+                    {t('assistant.retry')}
+                  </button>
+                )}
+              </div>
+            )
+          }
+        }
+      })}
+      {partial && <AssistantBubble text={partial} components={components} />}
+      {turnInFlight && !partial && (
+        <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+          <Spinner size="sm" />
+          {t('assistant.thinking')}
+        </div>
+      )}
+    </div>
+  )
+}

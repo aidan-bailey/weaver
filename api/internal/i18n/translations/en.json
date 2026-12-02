@@ -23,6 +23,7 @@
   "email.status_change.footer": "You received this email because you have status change notifications enabled for assigned items. You can change your notification preferences in your Weaver settings.",
   "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} is no longer blocked: {{title}}",
   "email.blockers_resolved.intro": "Its last open blocker, <strong>{{blockerDisplayID}}</strong> {{blockerTitle}}, was closed. This item is ready to start:",
+  "email.blockers_resolved.intro_hidden": "Its last open blocker was closed. This item is ready to start:",
   "email.blockers_resolved.cta": "View Work Item",
   "email.blockers_resolved.footer": "You received this email because you are assigned to or watching this item and have blocker notifications enabled. You can change your notification preferences in your Weaver settings.",
 

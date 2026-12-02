@@ -169,3 +169,44 @@ func TestUpdate_NoBlockersResolvedBetweenClosedCategories(t *testing.T) {
 		t.Fatalf("expected no event moving done -> cancelled, got %+v", events)
 	}
 }
+
+// A recipient who can read X's project but not the blocker's gets an event
+// that names no blocker; one who can read both gets the blocker's details.
+func TestUpdate_BlockersResolvedHidesBlockerFromNonReaders(t *testing.T) {
+	s := newBlockingNotifySetup(t)
+	blocker := createTestWorkItem(t, s.testWorkItemSetup, s.actor, s.project.Key)
+	otherProject := uuid.New()
+	reader, outsider := uuid.New(), uuid.New()
+	s.addMember(reader)
+	for _, u := range []uuid.UUID{reader, outsider} {
+		s.memberRepo.Add(context.Background(), &model.ProjectMember{ID: uuid.New(), ProjectID: otherProject, UserID: u, Role: model.ProjectRoleMember})
+	}
+	x := model.UnblockedItem{ID: uuid.New(), ProjectID: otherProject, ProjectKey: "OTHER", ItemNumber: 4, Title: "X"}
+	s.watch(x.ID, reader)
+	s.watch(x.ID, outsider)
+	s.unblocks(blocker, x)
+
+	s.setStatus(t, blocker, "done")
+
+	events := s.blockersResolvedEvents()
+	if len(events) != 2 {
+		t.Fatalf("expected one event per audience, got %d: %+v", len(events), events)
+	}
+	for _, evt := range events {
+		switch {
+		case slices.Equal(evt.RecipientIDs, []uuid.UUID{reader}):
+			if evt.BlockerDisplayID != blocker.DisplayID || evt.BlockerTitle != blocker.Title {
+				t.Errorf("reader's event should name the blocker: %+v", evt)
+			}
+		case slices.Equal(evt.RecipientIDs, []uuid.UUID{outsider}):
+			if evt.BlockerDisplayID != "" || evt.BlockerTitle != "" {
+				t.Errorf("outsider's event names the blocker: %+v", evt)
+			}
+		default:
+			t.Errorf("unexpected recipients %v", evt.RecipientIDs)
+		}
+		if evt.WorkItemID != x.ID || evt.ProjectKey != "OTHER" {
+			t.Errorf("event names the wrong item: %+v", evt)
+		}
+	}
+}

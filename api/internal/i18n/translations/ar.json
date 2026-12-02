@@ -23,6 +23,7 @@
   "email.status_change.footer": "لقد تلقيت هذا البريد الإلكتروني لأن إشعارات تغيير الحالة مفعّلة للعناصر المعيّنة. يمكنك تغيير تفضيلات الإشعارات في إعدادات Weaver.",
   "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} لم يعد محظورًا: {{title}}",
   "email.blockers_resolved.intro": "تم إغلاق آخر عائق مفتوح له، <strong>{{blockerDisplayID}}</strong> {{blockerTitle}}. هذا العنصر جاهز للبدء:",
+  "email.blockers_resolved.intro_hidden": "تم إغلاق آخر عائق مفتوح له. هذا العنصر جاهز للبدء:",
   "email.blockers_resolved.cta": "عرض عنصر العمل",
   "email.blockers_resolved.footer": "تلقيت هذا البريد لأنك مُسند إلى هذا العنصر أو تتابعه وقد فعّلت إشعارات العوائق. يمكنك تغيير تفضيلات الإشعارات في إعدادات Weaver.",
 

@@ -23,6 +23,7 @@
   "email.status_change.footer": "您收到此邮件是因为您已为分配的项目启用了状态更改通知。您可以在 Weaver 设置中更改通知偏好。",
   "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} 已不再被阻塞：{{title}}",
   "email.blockers_resolved.intro": "它最后一个未关闭的阻塞项 <strong>{{blockerDisplayID}}</strong> {{blockerTitle}} 已关闭。此项目可以开始了：",
+  "email.blockers_resolved.intro_hidden": "它最后一个未关闭的阻塞项已关闭。此项目可以开始了：",
   "email.blockers_resolved.cta": "查看工作项",
   "email.blockers_resolved.footer": "您收到此邮件是因为您是此项目的负责人或关注者，并启用了阻塞通知。您可以在 Weaver 设置中更改通知偏好。",
 

@@ -2647,25 +2647,55 @@ func (s *WorkItemService) publishBlockersResolved(ctx context.Context, actorID u
 			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", x.ID.String()).Msg("failed to resolve unblocked-item recipients")
 			continue
 		}
-		if len(recipients) == 0 {
+		readers, others, err := s.splitByProjectReadAccess(ctx, blocker.ProjectID, recipients)
+		if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", x.ID.String()).Msg("failed to check blocker visibility for recipients")
 			continue
 		}
-		evt := model.BlockersResolvedEvent{
-			WorkItemID:       x.ID,
-			ProjectKey:       x.ProjectKey,
-			ProjectID:        x.ProjectID,
-			ItemNumber:       x.ItemNumber,
-			Title:            x.Title,
-			BlockerDisplayID: blockerDisplayID,
-			BlockerTitle:     blocker.Title,
-			BlockerCategory:  newCategory,
-			ActorID:          actorID,
-			RecipientIDs:     recipients,
-		}
-		if err := s.publisher.Publish(model.SubjectBlockersResolved, evt); err != nil {
-			log.Ctx(ctx).Warn().Err(err).Msg("failed to publish blockers resolved notification")
+		// Only recipients who can read the blocker's project learn which item it was.
+		for _, group := range []struct {
+			ids         []uuid.UUID
+			nameBlocker bool
+		}{{readers, true}, {others, false}} {
+			if len(group.ids) == 0 {
+				continue
+			}
+			evt := model.BlockersResolvedEvent{
+				WorkItemID:      x.ID,
+				ProjectKey:      x.ProjectKey,
+				ProjectID:       x.ProjectID,
+				ItemNumber:      x.ItemNumber,
+				Title:           x.Title,
+				BlockerCategory: newCategory,
+				ActorID:         actorID,
+				RecipientIDs:    group.ids,
+			}
+			if group.nameBlocker {
+				evt.BlockerDisplayID = blockerDisplayID
+				evt.BlockerTitle = blocker.Title
+			}
+			if err := s.publisher.Publish(model.SubjectBlockersResolved, evt); err != nil {
+				log.Ctx(ctx).Warn().Err(err).Msg("failed to publish blockers resolved notification")
+			}
 		}
 	}
+}
+
+// splitByProjectReadAccess splits userIDs into those with a read role in
+// projectID and the rest, keeping their order.
+func (s *WorkItemService) splitByProjectReadAccess(ctx context.Context, projectID uuid.UUID, userIDs []uuid.UUID) (readers, others []uuid.UUID, err error) {
+	for _, userID := range userIDs {
+		member, err := s.members.GetByProjectAndUser(ctx, projectID, userID)
+		switch {
+		case err == nil && isReadRole(member.Role):
+			readers = append(readers, userID)
+		case err == nil || errors.Is(err, model.ErrNotFound):
+			others = append(others, userID)
+		default:
+			return nil, nil, fmt.Errorf("checking blocker project membership: %w", err)
+		}
+	}
+	return readers, others, nil
 }
 
 // blockersResolvedRecipients returns x's assignee and watchers, once each,

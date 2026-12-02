@@ -106,9 +106,14 @@ func (t *NotificationBlockersResolvedTask) isEnabled(ctx context.Context, userID
 }
 
 func blockersResolvedEmailHTML(lang string, evt model.BlockersResolvedEvent, itemURL string) string {
-	intro := i18n.T(lang, "email.blockers_resolved.intro",
-		"blockerDisplayID", html.EscapeString(evt.BlockerDisplayID),
-		"blockerTitle", html.EscapeString(evt.BlockerTitle))
+	// An event without a blocker went to recipients who can't read the
+	// blocker's project; their email must not name it.
+	intro := i18n.T(lang, "email.blockers_resolved.intro_hidden")
+	if evt.BlockerDisplayID != "" {
+		intro = i18n.T(lang, "email.blockers_resolved.intro",
+			"blockerDisplayID", html.EscapeString(evt.BlockerDisplayID),
+			"blockerTitle", html.EscapeString(evt.BlockerTitle))
+	}
 	content := fmt.Sprintf("<p>%s</p>\n  %s", intro, itemCard(evt.ProjectKey, evt.ItemNumber, html.EscapeString(evt.Title), ""))
 	return emailHTML(lang, "email.blockers_resolved.cta", itemURL, "email.blockers_resolved.footer", content)
 }

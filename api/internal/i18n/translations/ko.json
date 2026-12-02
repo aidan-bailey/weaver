@@ -23,6 +23,7 @@
   "email.status_change.footer": "할당된 항목의 상태 변경 알림이 활성화되어 있어 이 이메일을 받았습니다. Weaver 설정에서 알림 기본 설정을 변경할 수 있습니다.",
   "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} 차단이 해제되었습니다: {{title}}",
   "email.blockers_resolved.intro": "마지막으로 열려 있던 차단 항목 <strong>{{blockerDisplayID}}</strong> {{blockerTitle}}이(가) 닫혔습니다. 이 항목을 시작할 수 있습니다:",
+  "email.blockers_resolved.intro_hidden": "마지막으로 열려 있던 차단 항목이 닫혔습니다. 이 항목을 시작할 수 있습니다:",
   "email.blockers_resolved.cta": "작업 항목 보기",
   "email.blockers_resolved.footer": "이 항목의 담당자이거나 이 항목을 지켜보고 있으며 차단 알림을 켜 두었기 때문에 이 이메일을 받았습니다. 알림 설정은 Weaver 설정에서 변경할 수 있습니다.",
 

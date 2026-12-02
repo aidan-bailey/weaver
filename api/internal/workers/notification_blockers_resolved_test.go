@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -62,5 +63,32 @@ func TestBlockersResolved_InvalidPayloadIsDropped(t *testing.T) {
 	}
 	if len(sender.sent) != 0 {
 		t.Fatalf("expected no email, sent %d", len(sender.sent))
+	}
+}
+
+func TestBlockersResolved_HiddenBlockerIsNotNamed(t *testing.T) {
+	recipient, projectID := uuid.New(), uuid.New()
+	users := &mockUserRepo{users: map[uuid.UUID]*model.User{
+		recipient: {ID: recipient, Email: "r@example.com", DisplayName: "R"},
+	}}
+	sender := &mockEmailSender{}
+	task := NewNotificationBlockersResolvedTask(users, &mockUserSettingRepo{settings: map[string]*model.UserSetting{}}, sender, newTestURLBuilder(), zerolog.Nop())
+
+	payload, _ := json.Marshal(model.BlockersResolvedEvent{
+		WorkItemID: uuid.New(), ProjectKey: "TP", ProjectID: projectID, ItemNumber: 12, Title: "Ship it",
+		BlockerCategory: model.CategoryDone, ActorID: uuid.New(), RecipientIDs: []uuid.UUID{recipient},
+	})
+	if err := task.Execute(context.Background(), payload); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(sender.sent) != 1 {
+		t.Fatalf("expected 1 email, got %d", len(sender.sent))
+	}
+	body := sender.sent[0].body
+	if strings.Contains(body, "<strong></strong>") || strings.Contains(body, "blocker,") {
+		t.Fatalf("email for a hidden blocker still has the named-blocker sentence: %s", body)
+	}
+	if !strings.Contains(body, "Its last open blocker was closed.") {
+		t.Fatalf("email lacks the unnamed-blocker sentence: %s", body)
 	}
 }

@@ -1,0 +1,210 @@
+package assistant
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	clientTimeout = 10 * time.Second
+	maxBody       = 1 << 20
+)
+
+var (
+	// ErrRunnerUnreachable is a dial failure, a timeout or a 5xx.
+	ErrRunnerUnreachable = errors.New("the assistant runner is unreachable")
+	// ErrRunnerUnauthorized is the runner refusing the token.
+	ErrRunnerUnauthorized = errors.New("the assistant runner refused the token")
+	// ErrTurnInFlight is a turn sent before the previous one finished.
+	ErrTurnInFlight = errors.New("a turn is already in flight")
+	// ErrKeyRequired is a turn that needs a Weaver key to start a process.
+	ErrKeyRequired = errors.New("a weaver key is required to start the conversation")
+	// ErrNoConversation is a user the runner has nothing for.
+	ErrNoConversation = errors.New("the runner has no such conversation")
+	// ErrApprovalGone is an answer to an approval that is no longer pending.
+	ErrApprovalGone = errors.New("the approval is no longer pending")
+)
+
+// Client is the Weaver API's client for the assistant runner.
+type Client struct {
+	baseURL string
+	token   string
+	http    *http.Client
+	stream  *http.Client
+}
+
+// NewClient returns a Client for the runner at baseURL.
+func NewClient(baseURL, token string) *Client {
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		token:   token,
+		http:    &http.Client{Timeout: clientTimeout},
+		stream:  &http.Client{},
+	}
+}
+
+func convPath(user uuid.UUID, rest string) string {
+	return "/v1/conversations/" + user.String() + rest
+}
+
+func (c *Client) request(ctx context.Context, method, path string, body any) (*http.Request, error) {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("encoding runner request: %w", err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
+	if err != nil {
+		return nil, fmt.Errorf("building runner request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+// statusError maps a non-2xx response to a sentinel.
+func statusError(resp *http.Response) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		return ErrRunnerUnauthorized
+	}
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("%w: status %d", ErrRunnerUnreachable, resp.StatusCode)
+	}
+	var e struct {
+		Error string `json:"error"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&e)
+	switch e.Error {
+	case "turn_in_flight":
+		return ErrTurnInFlight
+	case "key_required":
+		return ErrKeyRequired
+	case "no_conversation":
+		return ErrNoConversation
+	case "approval_gone":
+		return ErrApprovalGone
+	}
+	return fmt.Errorf("the assistant runner answered %d %q", resp.StatusCode, e.Error)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, body, out any) error {
+	req, err := c.request(ctx, method, path, body)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRunnerUnreachable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return statusError(resp)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(out); err != nil {
+		return fmt.Errorf("decoding runner response: %w", err)
+	}
+	return nil
+}
+
+// Status reports Claude Code's state in the runner's container.
+func (c *Client) Status(ctx context.Context) (Status, error) {
+	var st Status
+	err := c.do(ctx, http.MethodGet, "/v1/status", nil, &st)
+	return st, err
+}
+
+// Live lists the runner's live conversations and its epoch.
+func (c *Client) Live(ctx context.Context) (LiveList, error) {
+	var l LiveList
+	err := c.do(ctx, http.MethodGet, "/v1/conversations", nil, &l)
+	return l, err
+}
+
+// SendTurn sends one user turn and returns the runner's epoch.
+func (c *Client) SendTurn(ctx context.Context, user uuid.UUID, req TurnRequest) (string, error) {
+	var acc TurnAccepted
+	if err := c.do(ctx, http.MethodPost, convPath(user, "/turns"), req, &acc); err != nil {
+		return "", err
+	}
+	return acc.Epoch, nil
+}
+
+// Answer answers one pending approval.
+func (c *Client) Answer(ctx context.Context, user uuid.UUID, approvalID string, a ApprovalAnswer) error {
+	return c.do(ctx, http.MethodPost, convPath(user, "/approvals/"+approvalID), a, nil)
+}
+
+// Stop ends the user's claude process; stopping none is not an error.
+func (c *Client) Stop(ctx context.Context, user uuid.UUID) error {
+	return c.do(ctx, http.MethodDelete, convPath(user, ""), nil, nil)
+}
+
+// Events streams the user's events after `after` to fn. It returns nil when
+// the runner ends the stream, fn's error when fn fails, and ctx's error when
+// ctx ends.
+func (c *Client) Events(ctx context.Context, user uuid.UUID, after int64, fn func(Event) error) error {
+	req, err := c.request(ctx, http.MethodGet, convPath(user, "/events?after="+strconv.FormatInt(after, 10)), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := c.stream.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("streaming runner events: %w", ctx.Err())
+		}
+		return fmt.Errorf("%w: %v", ErrRunnerUnreachable, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return statusError(resp)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+	var data strings.Builder
+	for sc.Scan() {
+		line := sc.Text()
+		switch {
+		case line == "":
+			if data.Len() == 0 {
+				continue
+			}
+			var ev Event
+			if err := json.Unmarshal([]byte(data.String()), &ev); err != nil {
+				return fmt.Errorf("decoding runner event: %w", err)
+			}
+			data.Reset()
+			if err := fn(ev); err != nil {
+				return err
+			}
+		case strings.HasPrefix(line, "data:"):
+			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+		}
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("streaming runner events: %w", ctx.Err())
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("%w: %v", ErrRunnerUnreachable, err)
+	}
+	return nil
+}

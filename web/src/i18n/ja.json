@@ -1846,5 +1846,12 @@
   "subItems.blockedCount_one": "{{count}} 件ブロック中",
   "subItems.blockedCount_other": "{{count}} 件ブロック中",
   "relations.blockedByHeading": "ブロック元",
-  "relations.createFailed": "リンクを追加できませんでした"
+  "relations.createFailed": "リンクを追加できませんでした",
+  "workitems.startBlocked.title": "ブロック中のアイテムを開始しますか？",
+  "workitems.startBlocked.body": "このアイテムはまだ次のアイテムにブロックされています:",
+  "workitems.startBlocked.hidden_one": "ほか、表示できないアイテム {{count}} 件",
+  "workitems.startBlocked.hidden_other": "ほか、表示できないアイテム {{count}} 件",
+  "workitems.startBlocked.bulkBody_one": "選択したアイテムのうち {{count}} 件がブロックされています。",
+  "workitems.startBlocked.bulkBody_other": "選択したアイテムのうち {{count}} 件がブロックされています。",
+  "workitems.startBlocked.continue": "続行"
 }

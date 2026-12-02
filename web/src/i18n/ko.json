@@ -1846,5 +1846,12 @@
   "subItems.blockedCount_one": "{{count}}개 차단됨",
   "subItems.blockedCount_other": "{{count}}개 차단됨",
   "relations.blockedByHeading": "차단한 항목",
-  "relations.createFailed": "링크를 추가할 수 없습니다"
+  "relations.createFailed": "링크를 추가할 수 없습니다",
+  "workitems.startBlocked.title": "차단된 항목을 시작할까요?",
+  "workitems.startBlocked.body": "이 항목은 아직 다음 항목에 의해 차단되어 있습니다:",
+  "workitems.startBlocked.hidden_one": "그리고 볼 수 없는 항목 {{count}}개",
+  "workitems.startBlocked.hidden_other": "그리고 볼 수 없는 항목 {{count}}개",
+  "workitems.startBlocked.bulkBody_one": "선택한 항목 중 {{count}}개가 차단되어 있습니다.",
+  "workitems.startBlocked.bulkBody_other": "선택한 항목 중 {{count}}개가 차단되어 있습니다.",
+  "workitems.startBlocked.continue": "계속"
 }

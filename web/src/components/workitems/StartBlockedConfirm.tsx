@@ -1,0 +1,92 @@
+import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { listBlockers } from '@/api/workitems'
+import { Button } from '@/components/ui/Button'
+import { Modal } from '@/components/ui/Modal'
+import { Spinner } from '@/components/ui/Spinner'
+
+interface ConfirmOptions {
+  projectKey: string
+  itemNumber: number
+  /** Set for a bulk change: how many of the selected items are blocked. */
+  count?: number
+}
+
+/**
+ * Asks before a blocked item moves into an in-progress status. `confirm`
+ * resolves true on Continue and false on Cancel or dismiss; render `dialog`
+ * once in the component that calls it.
+ */
+export function useStartBlockedConfirm(): {
+  confirm: (opts: ConfirmOptions) => Promise<boolean>
+  dialog: JSX.Element | null
+} {
+  const { t } = useTranslation()
+  const [pending, setPending] = useState<ConfirmOptions | null>(null)
+  const resolveRef = useRef<((ok: boolean) => void) | null>(null)
+
+  const confirm = useCallback((opts: ConfirmOptions) => {
+    resolveRef.current?.(false)
+    setPending(opts)
+    return new Promise<boolean>((resolve) => {
+      resolveRef.current = resolve
+    })
+  }, [])
+
+  const finish = useCallback((ok: boolean) => {
+    resolveRef.current?.(ok)
+    resolveRef.current = null
+    setPending(null)
+  }, [])
+
+  // A caller that unmounts mid-question gets a Cancel.
+  useEffect(() => () => resolveRef.current?.(false), [])
+
+  const single = pending != null && pending.count == null
+  const { data: blockers, isLoading } = useQuery({
+    queryKey: ['work-item-blockers', pending?.projectKey, pending?.itemNumber],
+    queryFn: () => listBlockers(pending!.projectKey, pending!.itemNumber),
+    enabled: single,
+    staleTime: 0,
+  })
+
+  const dialog = pending ? (
+    <Modal open onClose={() => finish(false)} title={t('workitems.startBlocked.title')}>
+      <div className="space-y-3 text-sm text-gray-600 dark:text-gray-300" data-testid="start-blocked-confirm">
+        {pending.count != null ? (
+          <p>{t('workitems.startBlocked.bulkBody', { count: pending.count })}</p>
+        ) : (
+          <>
+            <p>{t('workitems.startBlocked.body')}</p>
+            {isLoading ? (
+              <Spinner size="sm" />
+            ) : (
+              <ul className="space-y-1">
+                {(blockers?.blockers ?? []).map((b) => (
+                  <li key={b.display_id} className="flex gap-2 min-w-0">
+                    <span className="font-mono font-medium text-indigo-600 dark:text-indigo-400 shrink-0">{b.display_id}</span>
+                    <span className="truncate">{b.title}</span>
+                  </li>
+                ))}
+                {(blockers?.hidden_blockers ?? 0) > 0 && (
+                  <li className="text-gray-500 dark:text-gray-400">
+                    {t('workitems.startBlocked.hidden', { count: blockers!.hidden_blockers })}
+                  </li>
+                )}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+      <div className="mt-4 flex justify-end gap-3">
+        <Button variant="secondary" onClick={() => finish(false)}>
+          {t('common.cancel')}
+        </Button>
+        <Button onClick={() => finish(true)}>{t('workitems.startBlocked.continue')}</Button>
+      </div>
+    </Modal>
+  ) : null
+
+  return { confirm, dialog }
+}

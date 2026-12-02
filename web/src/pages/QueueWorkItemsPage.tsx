@@ -27,6 +27,8 @@ import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { ArrowLeft, X, LayoutList, LayoutGrid } from 'lucide-react'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import { openInNewWindow } from '@/utils/middleClick'
+import { countNeedingStartConfirm } from '@/utils/dependencies'
+import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import type { WorkflowStatus } from '@/api/workflows'
 
 type ViewMode = 'list' | 'board'
@@ -101,6 +103,7 @@ export function QueueWorkItemsPage() {
 
   const { data: result, isLoading } = useWorkItems(projectKey, activeFilter)
   const bulkMutation = useBulkUpdateWorkItems(projectKey)
+  const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
   const items = result?.data ?? []
 
   // Selection & bulk actions
@@ -155,8 +158,11 @@ export function QueueWorkItemsPage() {
     setBulkError(t('workitems.bulk.transitionError', { items: displayIds.join(', ') }))
   }
 
-  function handleBulkStatus(status: string) {
+  async function handleBulkStatus(status: string) {
     if (!status) return
+    const selectedItems = allItems.filter((i) => selected.has(i.item_number))
+    const blocked = countNeedingStartConfirm(selectedItems, allStatuses ?? statuses, status)
+    if (blocked > 0 && !(await confirmStartBlocked({ projectKey, itemNumber: 0, count: blocked }))) return
     setBulkError(null)
     const updates = Array.from(selected).map((itemNumber) => ({ itemNumber, input: { status } }))
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
@@ -318,6 +324,7 @@ export function QueueWorkItemsPage() {
 
   return (
     <div className="space-y-4">
+      {startBlockedDialog}
       {/* Header: back link + title + view toggle + search */}
       <div className="flex items-center gap-4">
         <Link

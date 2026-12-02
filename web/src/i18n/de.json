@@ -1846,5 +1846,12 @@
   "subItems.blockedCount_one": "{{count}} blockiert",
   "subItems.blockedCount_other": "{{count}} blockiert",
   "relations.blockedByHeading": "Blockiert durch",
-  "relations.createFailed": "Die Verknüpfung konnte nicht hinzugefügt werden"
+  "relations.createFailed": "Die Verknüpfung konnte nicht hinzugefügt werden",
+  "workitems.startBlocked.title": "Blockiertes Element starten?",
+  "workitems.startBlocked.body": "Dieses Element wird noch blockiert durch:",
+  "workitems.startBlocked.hidden_one": "und {{count}}, das Sie nicht sehen können",
+  "workitems.startBlocked.hidden_other": "und {{count}}, die Sie nicht sehen können",
+  "workitems.startBlocked.bulkBody_one": "{{count}} der ausgewählten Elemente ist blockiert.",
+  "workitems.startBlocked.bulkBody_other": "{{count}} der ausgewählten Elemente sind blockiert.",
+  "workitems.startBlocked.continue": "Fortfahren"
 }

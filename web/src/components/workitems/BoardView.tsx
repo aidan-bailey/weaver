@@ -6,7 +6,8 @@ import { PriorityBadge } from './PriorityBadge'
 import { RepoTags } from './RepoTags'
 import { ParentChip, SubItemRollup } from './SubItemBadges'
 import { BlockedBadge } from './BlockedBadge'
-import { isBlocked } from '@/utils/dependencies'
+import { isBlocked, needsStartConfirm, statusCategory } from '@/utils/dependencies'
+import { useStartBlockedConfirm } from './StartBlockedConfirm'
 import { TypeBadge } from './TypeBadge'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -22,6 +23,7 @@ interface DraggedItem {
   itemNumber: number
   fromStatus: string
   hasIncompleteSubItems: boolean
+  blockerSummary: WorkItem['blocker_summary']
 }
 
 interface BoardViewProps {
@@ -40,6 +42,20 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
   const updateMutation = useUpdateWorkItem(projectKey)
   const [draggedItem, setDraggedItem] = useState<DraggedItem | null>(null)
   const [hoveredColumn, setHoveredColumn] = useState<string | null>(null)
+  const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
+
+  /** Moves an item to `toStatus`, asking first when that starts a blocked item. */
+  const moveItem = useCallback(
+    async (itemNumber: number, fromStatus: string, blockerSummary: WorkItem['blocker_summary'], toStatus: string) => {
+      const from = statusCategory(statuses, fromStatus)
+      const to = statusCategory(statuses, toStatus)
+      if (needsStartConfirm({ blocker_summary: blockerSummary }, from, to) && !(await confirmStartBlocked({ projectKey, itemNumber }))) {
+        return
+      }
+      updateMutation.mutate({ itemNumber, input: { status: toStatus } })
+    },
+    [statuses, confirmStartBlocked, projectKey, updateMutation],
+  )
   const dragCounterRef = useRef(new Map<string, number>())
 
   const sortedStatuses = [...statuses].sort((a, b) => a.position - b.position)
@@ -103,9 +119,10 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
     dragCounterRef.current.clear()
     setHoveredColumn(null)
     if (!draggedItem || !canDropOnStatus(statusName)) return
-    updateMutation.mutate({ itemNumber: draggedItem.itemNumber, input: { status: statusName } })
     setDraggedItem(null)
-  }, [draggedItem, canDropOnStatus, updateMutation])
+    // Cancelling the confirm leaves the card where it was: nothing moved yet.
+    void moveItem(draggedItem.itemNumber, draggedItem.fromStatus, draggedItem.blockerSummary, statusName)
+  }, [draggedItem, canDropOnStatus, moveItem])
 
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
@@ -148,6 +165,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
 
   return (
     <div className="relative">
+      {startBlockedDialog}
       {updateMutation.isError && (
         <div
           role="alert"
@@ -227,12 +245,13 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
                     onClick={() => onItemClick(item)}
                     onMiddleClick={onItemMiddleClick ? () => onItemMiddleClick(item) : undefined}
                     onStatusChange={(newStatus) => {
-                      updateMutation.mutate({ itemNumber: item.item_number, input: { status: newStatus } })
+                      void moveItem(item.item_number, item.status, item.blocker_summary, newStatus)
                     }}
                     onDragStart={() => setDraggedItem({
                       itemNumber: item.item_number,
                       fromStatus: item.status,
                       hasIncompleteSubItems: hasIncompleteSubItems(item.sub_item_summary),
+                      blockerSummary: item.blocker_summary,
                     })}
                     onDragEnd={() => {
                       setDraggedItem(null)

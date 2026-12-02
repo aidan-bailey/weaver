@@ -1846,5 +1846,12 @@
   "subItems.blockedCount_one": "{{count}} 个已阻塞",
   "subItems.blockedCount_other": "{{count}} 个已阻塞",
   "relations.blockedByHeading": "被以下项阻塞",
-  "relations.createFailed": "无法添加关联"
+  "relations.createFailed": "无法添加关联",
+  "workitems.startBlocked.title": "要开始一个被阻塞的项吗？",
+  "workitems.startBlocked.body": "此项仍被以下项阻塞：",
+  "workitems.startBlocked.hidden_one": "以及 {{count}} 个您无法查看的项",
+  "workitems.startBlocked.hidden_other": "以及 {{count}} 个您无法查看的项",
+  "workitems.startBlocked.bulkBody_one": "所选项中有 {{count}} 个被阻塞。",
+  "workitems.startBlocked.bulkBody_other": "所选项中有 {{count}} 个被阻塞。",
+  "workitems.startBlocked.continue": "继续"
 }

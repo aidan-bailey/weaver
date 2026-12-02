@@ -1846,5 +1846,12 @@
   "subItems.blockedCount_one": "{{count}} bloqué",
   "subItems.blockedCount_other": "{{count}} bloqués",
   "relations.blockedByHeading": "Bloqué par",
-  "relations.createFailed": "Impossible d'ajouter le lien"
+  "relations.createFailed": "Impossible d'ajouter le lien",
+  "workitems.startBlocked.title": "Démarrer un élément bloqué ?",
+  "workitems.startBlocked.body": "Cet élément est toujours bloqué par :",
+  "workitems.startBlocked.hidden_one": "et {{count}} que vous ne pouvez pas voir",
+  "workitems.startBlocked.hidden_other": "et {{count}} que vous ne pouvez pas voir",
+  "workitems.startBlocked.bulkBody_one": "{{count}} des éléments sélectionnés est bloqué.",
+  "workitems.startBlocked.bulkBody_other": "{{count}} des éléments sélectionnés sont bloqués.",
+  "workitems.startBlocked.continue": "Continuer"
 }

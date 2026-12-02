@@ -398,6 +398,17 @@ export async function listRelations(projectKey: string, itemNumber: number) {
   return res.data.data
 }
 
+export interface BlockerList {
+  blockers: { display_id: string; title: string }[]
+  hidden_blockers: number
+}
+
+/** The item's open blockers the caller can read, plus a count of those it can't. */
+export async function listBlockers(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<BlockerList>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/blockers`)
+  return res.data.data
+}
+
 export async function createRelation(projectKey: string, itemNumber: number, targetDisplayId: string, relationType: string) {
   const res = await api.post<DataResponse<Relation>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/relations`, {
     target_display_id: targetDisplayId,

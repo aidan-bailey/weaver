@@ -47,7 +47,8 @@ import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workite
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useAssistantPageExtras } from '@/hooks/useAssistantPanel'
-import { parseDependency } from '@/utils/dependencies'
+import { countNeedingStartConfirm, parseDependency } from '@/utils/dependencies'
+import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 
 type ViewMode = 'list' | 'board'
 
@@ -500,6 +501,7 @@ export function WorkItemListPage() {
 
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
   const bulkMutation = useBulkUpdateWorkItems(projectKey ?? '')
+  const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
   const items = result?.data ?? []
 
   function toggleSelect(itemNumber: number) {
@@ -543,8 +545,12 @@ export function WorkItemListPage() {
     return allItems.find((i) => i.item_number === itemNumber)?.display_id
   }
 
-  function handleBulkStatus(status: string) {
+  async function handleBulkStatus(status: string) {
     if (!status) return
+    // One question for the whole change; Cancel leaves every item as it was.
+    const selectedItems = allItems.filter((i) => selected.has(i.item_number))
+    const blocked = countNeedingStartConfirm(selectedItems, allStatuses ?? statuses, status)
+    if (blocked > 0 && !(await confirmStartBlocked({ projectKey: projectKey ?? '', itemNumber: 0, count: blocked }))) return
     setBulkError(null)
     const updates = Array.from(selected).map((itemNumber) => ({
       itemNumber,
@@ -757,6 +763,7 @@ export function WorkItemListPage() {
 
   return (
     <div className="space-y-4">
+      {startBlockedDialog}
       <div className="flex items-center gap-4">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
           <span className="lg:hidden">{t('workitems.titleShort')}</span>

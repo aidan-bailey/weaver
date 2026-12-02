@@ -15,6 +15,8 @@ import type { Milestone } from '@/api/milestones'
 import { Megaphone, CalendarPlus, History, CheckCircle, Info, Lock, Unlock, Globe, AlertCircle } from 'lucide-react'
 import { formatRelativeTime } from '@/utils/duration'
 import { remainingSubItems } from '@/utils/subItems'
+import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
+import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 
 interface DetailSidebarProps {
   item: WorkItem
@@ -84,6 +86,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   }
 
   const currentWs = displayStatuses.find((s) => s.name === item.status)
+  const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
 
   function handleTypeChange(newType: string) {
     if (newType === item.type) return
@@ -108,8 +111,11 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
     onUpdate({ type: newType })
   }
 
-  function handleStatusChange(newStatus: string) {
+  async function handleStatusChange(newStatus: string) {
     if (!newStatus) return
+    const from = statusCategory(statuses, item.status)
+    const to = statusCategory(displayStatuses, newStatus)
+    if (needsStartConfirm(item, from, to) && !(await confirmStartBlocked({ projectKey, itemNumber }))) return
     if (pendingType) {
       // Submit both type and status together
       onUpdate({ type: pendingType, status: newStatus })
@@ -131,6 +137,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
 
   return (
     <div className="space-y-4">
+      {startBlockedDialog}
       {(updateErrorMessage || updateError) && (
         <p className="text-xs text-red-600 dark:text-red-400">
           {updateErrorMessage ?? t('workitems.detail.updateError')}

@@ -1846,5 +1846,12 @@
   "subItems.blockedCount_one": "{{count}} محظور",
   "subItems.blockedCount_other": "{{count}} محظورة",
   "relations.blockedByHeading": "محظور بواسطة",
-  "relations.createFailed": "تعذّرت إضافة الرابط"
+  "relations.createFailed": "تعذّرت إضافة الرابط",
+  "workitems.startBlocked.title": "هل تريد بدء عنصر محظور؟",
+  "workitems.startBlocked.body": "لا يزال هذا العنصر محظورًا بواسطة:",
+  "workitems.startBlocked.hidden_one": "و{{count}} لا يمكنك رؤيته",
+  "workitems.startBlocked.hidden_other": "و{{count}} لا يمكنك رؤيتها",
+  "workitems.startBlocked.bulkBody_one": "{{count}} من العناصر المحددة محظور.",
+  "workitems.startBlocked.bulkBody_other": "{{count}} من العناصر المحددة محظورة.",
+  "workitems.startBlocked.continue": "متابعة"
 }

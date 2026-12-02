@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { hasPendingSync, syncErrorI18nKey, selectableRepos, safeRepoHref, repoHost } from './sourceRepo'
+import { hasPendingSync, syncErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
 
 describe('hasPendingSync', () => {
   it('is true only while some repository waits for a sync', () => {
@@ -47,5 +47,26 @@ describe('repoHost', () => {
   it('returns the host, or empty for an unparseable URL', () => {
     expect(repoHost('https://git.example.com:8443/team/repo')).toBe('git.example.com:8443')
     expect(repoHost('not a url')).toBe('')
+  })
+})
+
+describe('diffRepoSelection', () => {
+  it('splits a change into the ids to link and to unlink', () => {
+    expect(diffRepoSelection(['a', 'b'], ['b', 'c'])).toEqual({ link: ['c'], unlink: ['a'] })
+  })
+
+  it('is empty when nothing changed, and handles select-all and clear', () => {
+    expect(diffRepoSelection(['a'], ['a'])).toEqual({ link: [], unlink: [] })
+    expect(diffRepoSelection([], ['a', 'b'])).toEqual({ link: ['a', 'b'], unlink: [] })
+    expect(diffRepoSelection(['a', 'b'], [])).toEqual({ link: [], unlink: ['a', 'b'] })
+  })
+})
+
+describe('itemRepoOptions', () => {
+  it('merges assigned and linked repositories once, sorted by name', () => {
+    const shared = { id: '1', name: 'beta/api' }
+    const unassigned = { id: '2', name: 'alpha/web' }
+    const other = { id: '3', name: 'gamma/cli' }
+    expect(itemRepoOptions([shared, other], [shared, unassigned]).map((r) => r.id)).toEqual(['2', '1', '3'])
   })
 })

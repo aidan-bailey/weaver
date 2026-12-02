@@ -37,3 +37,24 @@ export function repoHost(url: string): string {
     return ''
   }
 }
+
+/** The ids to link and unlink to turn the `current` selection into `next`. */
+export function diffRepoSelection(current: string[], next: string[]): { link: string[]; unlink: string[] } {
+  const before = new Set(current)
+  const after = new Set(next)
+  return {
+    link: next.filter((id) => !before.has(id)),
+    unlink: current.filter((id) => !after.has(id)),
+  }
+}
+
+/**
+ * The options of an item's repository select: the project's assigned repositories
+ * plus any linked ones the project no longer holds, so every link stays visible
+ * and removable. Sorted by name.
+ */
+export function itemRepoOptions<T extends Pick<SourceRepo, 'id' | 'name'>>(assigned: T[], linked: T[]): T[] {
+  const byId = new Map<string, T>()
+  for (const r of [...assigned, ...linked]) byId.set(r.id, r)
+  return selectableRepos([...byId.values()], [])
+}

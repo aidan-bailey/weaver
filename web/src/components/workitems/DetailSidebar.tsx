@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { UserPicker } from '@/components/ui/UserPicker'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Modal } from '@/components/ui/Modal'
+import { RepositorySelect } from '@/components/workitems/RepositorySelect'
 import type { WorkItem, UpdateWorkItemInput } from '@/api/workitems'
 import { useTimeEntries } from '@/hooks/useWorkItems'
 import type { WorkflowStatus, Workflow } from '@/api/workflows'
@@ -386,6 +387,8 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
           }}
         />
       </Field>
+
+      <RepositorySelect projectKey={projectKey} itemNumber={itemNumber} readOnly={readOnly} />
 
       {!readOnly && onDelete && (
         <div className="border-t border-gray-100 dark:border-gray-700 pt-4">

@@ -48,7 +48,7 @@ func BuildPreamble(pc *model.AssistantPageContext, r PreambleRefs) string {
 		lines = append(lines, "Page: "+page)
 	}
 	if ss := r.SavedSearch; ss != nil {
-		line := fmt.Sprintf("Saved search: %q", ss.Name)
+		line := fmt.Sprintf("Saved search: %q", cleanText(ss.Name, preambleMaxValueLen))
 		if f := savedSearchFilterText(ss.Filters); f != "" {
 			line += " (" + f + ")"
 		}
@@ -122,7 +122,9 @@ func savedSearchFilterText(f model.SavedSearchFilters) string {
 	return filterText(m)
 }
 
-// cleanText removes control characters (newlines included) and cuts s to max runes.
+// cleanText removes control characters (newlines included), turns square
+// brackets into parentheses so no value can open or close the page-context
+// block, and cuts s to max runes.
 func cleanText(s string, max int) string {
 	var b strings.Builder
 	n := 0
@@ -132,6 +134,12 @@ func cleanText(s string, max int) string {
 		}
 		if n == max {
 			break
+		}
+		switch r {
+		case '[':
+			r = '('
+		case ']':
+			r = ')'
 		}
 		b.WriteRune(r)
 		n++

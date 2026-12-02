@@ -140,6 +140,30 @@ test.describe('AI assistant (admin)', () => {
     expect(turns[1].resume_session_id).toBe('');
   });
 
+  test('a long conversation loads its earlier messages', async ({ page, request }) => {
+    await freshChat(request);
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    // Each stub turn stores three messages (yours, a tool card, the reply): 18 turns pass one page of 50.
+    for (let i = 1; i <= 18; i++) {
+      const res = await request.post(`${BASE_URL}/api/v1/assistant/conversation/messages`, { headers, data: { text: `message ${i}` } });
+      expect(res.status()).toBe(201);
+      await expect
+        .poll(async () => (await (await request.get(`${BASE_URL}/api/v1/assistant/conversation`, { headers })).json()).data.turn_in_flight, { timeout: 10000 })
+        .toBe(false);
+    }
+
+    await page.goto('/admin/integrations');
+    await page.getByTestId('assistant-toggle').click();
+    const panel = page.getByTestId('assistant-panel');
+    await expect(panel.getByTestId('assistant-user-message').last()).toHaveText('message 18', { timeout: 10000 });
+    await expect(panel.getByTestId('assistant-user-message').filter({ hasText: /^message 1$/ })).toHaveCount(0);
+
+    await panel.getByRole('button', { name: 'Load earlier messages', exact: true }).click();
+    await expect(panel.getByTestId('assistant-user-message').first()).toHaveText('message 1', { timeout: 10000 });
+    await expect(panel.getByTestId('assistant-user-message')).toHaveCount(18);
+    await expect(panel.getByRole('button', { name: 'Load earlier messages', exact: true })).toHaveCount(0);
+  });
+
   test('a non-admin never sees the assistant', async ({ browser, request }) => {
     await setAssistantEnabled(request, getAdminToken(), true);
     const suffix = randomUUID().slice(0, 8);

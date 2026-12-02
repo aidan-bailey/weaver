@@ -1266,6 +1266,7 @@
   "assistant.newChatConfirm": "助手仍在回复。要停止它并开始新对话吗？",
   "assistant.empty": "询问有关项目和工作项的问题，或请求修改。",
   "assistant.loadFailed": "无法加载对话。",
+  "assistant.loadOlder": "加载更早的消息",
   "assistant.sendFailed": "无法发送消息。",
   "loom.title": "Loom",
   "loom.description": "从工作事项启动 loom 代理会话。通过 API 和 worker 的 LOOM_* 环境变量配置。",

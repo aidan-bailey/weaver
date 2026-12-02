@@ -1266,6 +1266,7 @@
   "assistant.newChatConfirm": "O assistente ainda está respondendo. Começar uma nova conversa e interrompê-lo?",
   "assistant.empty": "Pergunte sobre seus projetos e itens de trabalho, ou peça uma alteração.",
   "assistant.loadFailed": "Não foi possível carregar a conversa.",
+  "assistant.loadOlder": "Carregar mensagens anteriores",
   "assistant.sendFailed": "Não foi possível enviar a mensagem.",
   "loom.title": "Loom",
   "loom.description": "Inicie sessões de agente do loom a partir de itens de trabalho. Configurado pelas variáveis de ambiente LOOM_* da API e do worker.",

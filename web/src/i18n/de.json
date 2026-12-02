@@ -1266,6 +1266,7 @@
   "assistant.newChatConfirm": "Der Assistent antwortet noch. Neuen Chat beginnen und die Antwort abbrechen?",
   "assistant.empty": "Fragen zu Projekten und Work Items stellen oder um eine Änderung bitten.",
   "assistant.loadFailed": "Die Unterhaltung konnte nicht geladen werden.",
+  "assistant.loadOlder": "Ältere Nachrichten laden",
   "assistant.sendFailed": "Die Nachricht konnte nicht gesendet werden.",
   "loom.title": "Loom",
   "loom.description": "Loom-Agentensitzungen aus Arbeitselementen starten. Eingerichtet über die LOOM_*-Umgebungsvariablen von API und Worker.",

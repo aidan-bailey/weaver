@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantConversationView, AssistantEvent } from '@/api/assistantTypes'
-import { addOptimisticUser, applyAssistantEvent, transcriptFromView } from './assistantTranscript'
+import { addOptimisticUser, applyAssistantEvent, prependOlder, transcriptFromView } from './assistantTranscript'
 
 const view: AssistantConversationView = {
   messages: [
@@ -69,5 +69,46 @@ describe('transcript', () => {
     const s = addOptimisticUser(transcriptFromView({ ...view, turn_in_flight: false }), 'close this')
     expect(s.turnInFlight).toBe(true)
     expect(s.items.at(-1)).toMatchObject({ role: 'user', text: 'close this' })
+  })
+})
+
+describe('older pages', () => {
+  const page = (ids: string[], cursor?: string): AssistantConversationView => ({
+    messages: ids.map((id) => ({ id, role: 'user', content: { text: id }, created_at: '2026-12-02T10:00:00Z' })),
+    turn_in_flight: false,
+    partial_text: '',
+    pending_approvals: [],
+    last_seq: 9,
+    next_cursor: cursor,
+  })
+
+  it('keeps the cursor to the older messages from the view', () => {
+    expect(transcriptFromView(page(['m3', 'm4'], 'm3')).olderCursor).toBe('m3')
+    expect(transcriptFromView(page(['m3', 'm4'])).olderCursor).toBeUndefined()
+  })
+
+  it('puts an older page before the transcript and moves the cursor on', () => {
+    let s = transcriptFromView(page(['m3', 'm4'], 'm3'))
+    s = applyAssistantEvent(s, ev({ seq: 10, type: 'text_done', text: 'live' }))
+    s = prependOlder(s, page(['m1', 'm2'], 'm1'))
+    expect(s.items.map((i) => i.text)).toEqual(['m1', 'm2', 'm3', 'm4', 'live'])
+    expect(s.olderCursor).toBe('m1')
+    expect(s.lastSeq).toBe(10)
+    s = prependOlder(s, page(['m0']))
+    expect(s.items[0].text).toBe('m0')
+    expect(s.olderCursor).toBeUndefined()
+  })
+
+  it('skips messages it already has', () => {
+    const s = prependOlder(transcriptFromView(page(['m2', 'm3'], 'm2')), page(['m1', 'm2']))
+    expect(s.items.map((i) => i.key)).toEqual(['m1', 'm2', 'm3'])
+  })
+
+  it('never offers an old approval as answerable', () => {
+    const older: AssistantConversationView = {
+      ...page([]),
+      messages: [{ id: 'a', role: 'approval', content: { approval_id: 'x', tool: 't', summary: 's', outcome: '' }, created_at: '' }],
+    }
+    expect(prependOlder(transcriptFromView(page(['m2'])), older).items[0]).toMatchObject({ pending: false })
   })
 })

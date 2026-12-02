@@ -28,7 +28,7 @@ export function AssistantPanel(): ReactElement {
   const { setOpen, extras } = useAssistantPanel()
   const location = useLocation()
   const status = useAssistantStatus(true)
-  const { state, setState, error: loadError, reload } = useAssistantConversation(true)
+  const { state, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true)
   const send = useSendAssistantMessage()
   const answer = useAnswerAssistantApproval()
   const newChat = useNewAssistantChat()
@@ -149,6 +149,8 @@ export function AssistantPanel(): ReactElement {
           answering={answer.isPending}
           onAnswer={(id, allow, forChat) => void doAnswer(id, allow, forChat)}
           onRetry={lastUserText && !turnInFlight ? () => void doSend(lastUserText) : null}
+          onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
+          olderStatus={olderStatus}
         />
       ) : loadError ? (
         <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>

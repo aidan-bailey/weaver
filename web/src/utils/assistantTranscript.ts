@@ -20,6 +20,8 @@ export interface TranscriptState {
   lastSeq: number
   /** tool_started summaries by tool_use_id, until tool_finished. */
   toolSummaries?: Record<string, string>
+  /** The cursor for the messages before the first item, when there are more. */
+  olderCursor?: string
 }
 
 function itemFromMessage(m: AssistantMessage): TranscriptItem {
@@ -47,7 +49,30 @@ export function transcriptFromView(v: AssistantConversationView): TranscriptStat
     // waits on (the process ended) is not answerable.
     if (item.role === 'approval' && item.pending) item.pending = pendingIds.has(item.approvalId)
   }
-  return { items, partial: v.partial_text, turnInFlight: v.turn_in_flight, lastSeq: v.last_seq, toolSummaries: {} }
+  return {
+    items,
+    partial: v.partial_text,
+    turnInFlight: v.turn_in_flight,
+    lastSeq: v.last_seq,
+    toolSummaries: {},
+    olderCursor: v.next_cursor,
+  }
+}
+
+/**
+ * Puts an older page (GET /assistant/conversation?before=<olderCursor>) before
+ * the transcript. Its approvals are never answerable: any approval still
+ * waiting is in the newest page.
+ */
+export function prependOlder(s: TranscriptState, v: AssistantConversationView): TranscriptState {
+  const have = new Set(s.items.map((i) => i.key))
+  const older = v.messages
+    .filter((m) => !have.has(m.id))
+    .map((m) => {
+      const item = itemFromMessage(m)
+      return item.role === 'approval' ? { ...item, pending: false } : item
+    })
+  return { ...s, items: [...older, ...s.items], olderCursor: v.next_cursor }
 }
 
 /** Applies one streamed event; events at or before lastSeq are ignored. */

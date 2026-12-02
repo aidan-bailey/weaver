@@ -9,7 +9,7 @@ import {
   streamAssistantEvents,
 } from '@/api/assistant'
 import type { AssistantPageContext } from '@/api/assistantTypes'
-import { applyAssistantEvent, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
+import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
 
 /** Pause before reconnecting after a failed load or stream. */
 const RETRY_MS = 2000
@@ -76,7 +76,24 @@ export function useAssistantConversation(open: boolean) {
 
   /** Reloads the transcript and reconnects (after a new chat). */
   const reload = useCallback(() => setGeneration((g) => g + 1), [])
-  return { state, setState, error, reload }
+
+  const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const olderCursor = state?.olderCursor
+  /** Loads the page of messages before the first one shown. */
+  const loadOlder = useCallback(async () => {
+    if (!olderCursor) return
+    setOlderStatus('loading')
+    try {
+      const v = await getAssistantConversation(olderCursor)
+      // A reload in between replaced the transcript; its cursor is its own.
+      setState((s) => (s && s.olderCursor === olderCursor ? prependOlder(s, v) : s))
+      setOlderStatus('idle')
+    } catch {
+      setOlderStatus('failed')
+    }
+  }, [olderCursor])
+
+  return { state, setState, error, reload, loadOlder, olderStatus }
 }
 
 export function useSendAssistantMessage() {

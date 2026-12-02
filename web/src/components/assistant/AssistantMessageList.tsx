@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -19,6 +19,9 @@ interface AssistantMessageListProps {
   answering: boolean
   onAnswer: (approvalId: string, allow: boolean, forChat: boolean) => void
   onRetry: (() => void) | null
+  /** Loads the messages before the first one; null when there are none. */
+  onLoadOlder: (() => void) | null
+  olderStatus: 'idle' | 'loading' | 'failed'
 }
 
 /** Same-origin links navigate inside the app; others open in a new tab. */
@@ -70,7 +73,7 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
   const components = useMarkdownComponents()
   const scroller = useRef<HTMLDivElement>(null)
@@ -86,9 +89,41 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
   }
 
+  // Older messages go in above what the user is reading: keep it in place.
+  const anchor = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (el && anchor.current !== null) {
+      el.scrollTop = el.scrollHeight - anchor.current
+      anchor.current = null
+    }
+  }, [items])
+  const loadOlder = () => {
+    const el = scroller.current
+    if (!onLoadOlder) return
+    if (el) {
+      anchor.current = el.scrollHeight - el.scrollTop
+      stick.current = false
+    }
+    onLoadOlder()
+  }
+
   const lastIndex = items.length - 1
   return (
     <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto px-4 py-3" data-testid="assistant-messages">
+      {onLoadOlder && (
+        <div className="flex flex-col items-center gap-1">
+          <button
+            type="button"
+            onClick={loadOlder}
+            disabled={olderStatus === 'loading'}
+            className="text-xs font-medium text-indigo-600 hover:underline disabled:opacity-50 dark:text-indigo-400"
+          >
+            {t('assistant.loadOlder')}
+          </button>
+          {olderStatus === 'failed' && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{t('assistant.loadFailed')}</p>}
+        </div>
+      )}
       {items.length === 0 && !partial && !turnInFlight && (
         <p className="pt-8 text-center text-sm text-gray-500 dark:text-gray-400">{t('assistant.empty')}</p>
       )}

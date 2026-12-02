@@ -1266,6 +1266,7 @@
   "assistant.newChatConfirm": "어시스턴트가 아직 응답 중입니다. 중지하고 새 채팅을 시작할까요?",
   "assistant.empty": "프로젝트와 작업 항목에 대해 묻거나 변경을 요청하세요.",
   "assistant.loadFailed": "대화를 불러오지 못했습니다.",
+  "assistant.loadOlder": "이전 메시지 불러오기",
   "assistant.sendFailed": "메시지를 보내지 못했습니다.",
   "loom.title": "Loom",
   "loom.description": "작업 항목에서 loom 에이전트 세션을 시작합니다. API와 워커의 LOOM_* 환경 변수로 설정합니다.",

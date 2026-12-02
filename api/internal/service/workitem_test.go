@@ -239,6 +239,8 @@ type mockWorkItemRepo struct {
 	projectDeletedFn   func(projectID uuid.UUID) bool
 	countIncompleteFn  func(itemID uuid.UUID) (int, error)
 	beforeCheckboxTxFn func()
+	creates            int // calls to Create
+	createErrOn        int // when > 0, the createErrOn-th Create (from 1) fails
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -299,6 +301,10 @@ func itoa(i int) string {
 }
 
 func (m *mockWorkItemRepo) Create(_ context.Context, item *model.WorkItem) error {
+	m.creates++
+	if m.createErrOn > 0 && m.creates == m.createErrOn {
+		return errors.New("insert failed")
+	}
 	m.counters[item.ProjectID]++
 	item.ItemNumber = m.counters[item.ProjectID]
 	if key, ok := m.projectKeys[item.ProjectID]; ok {
@@ -1002,6 +1008,7 @@ func (m *mockRevisionRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUI
 type mockRelationRepo struct {
 	relations map[uuid.UUID]*model.WorkItemRelation
 	itemRepo  *mockWorkItemRepo
+	createErr error
 }
 
 func newMockRelationRepo(itemRepo *mockWorkItemRepo) *mockRelationRepo {
@@ -1009,6 +1016,9 @@ func newMockRelationRepo(itemRepo *mockWorkItemRepo) *mockRelationRepo {
 }
 
 func (m *mockRelationRepo) Create(_ context.Context, rel *model.WorkItemRelation) error {
+	if m.createErr != nil {
+		return m.createErr
+	}
 	rel.CreatedAt = time.Now()
 	// Check unique constraint
 	for _, existing := range m.relations {

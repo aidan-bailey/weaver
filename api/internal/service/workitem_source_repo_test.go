@@ -16,6 +16,9 @@ type srFakeLinks struct {
 	assignments *srFakeAssignments
 	links       map[[2]uuid.UUID]model.WorkItemSourceRepo // {workItemID, repoID}
 	linkManyErr error
+	linkErr     error // returned by Link (not by LinkMany)
+	unlinks     int   // calls to Unlink
+	unlinkErrOn int   // when > 0, the unlinkErrOn-th Unlink (from 1) fails
 }
 
 func newSRFakeLinks(c *srFakeCatalog, a *srFakeAssignments) *srFakeLinks {
@@ -23,25 +26,36 @@ func newSRFakeLinks(c *srFakeCatalog, a *srFakeAssignments) *srFakeLinks {
 }
 
 func (f *srFakeLinks) Link(_ context.Context, itemID, repoID, userID uuid.UUID) (bool, error) {
-	key := [2]uuid.UUID{itemID, repoID}
-	if _, ok := f.links[key]; ok {
-		return false, nil
+	if f.linkErr != nil {
+		return false, f.linkErr
 	}
-	f.links[key] = model.WorkItemSourceRepo{LinkedBy: userID, LinkedAt: time.Now().UTC()}
-	return true, nil
+	return f.insert(itemID, repoID, userID), nil
 }
 
-func (f *srFakeLinks) LinkMany(ctx context.Context, itemID uuid.UUID, repoIDs []uuid.UUID, userID uuid.UUID) error {
+func (f *srFakeLinks) insert(itemID, repoID, userID uuid.UUID) bool {
+	key := [2]uuid.UUID{itemID, repoID}
+	if _, ok := f.links[key]; ok {
+		return false
+	}
+	f.links[key] = model.WorkItemSourceRepo{LinkedBy: userID, LinkedAt: time.Now().UTC()}
+	return true
+}
+
+func (f *srFakeLinks) LinkMany(_ context.Context, itemID uuid.UUID, repoIDs []uuid.UUID, userID uuid.UUID) error {
 	if f.linkManyErr != nil {
 		return f.linkManyErr
 	}
 	for _, id := range repoIDs {
-		f.Link(ctx, itemID, id, userID)
+		f.insert(itemID, id, userID)
 	}
 	return nil
 }
 
 func (f *srFakeLinks) Unlink(_ context.Context, itemID, repoID uuid.UUID) error {
+	f.unlinks++
+	if f.unlinkErrOn > 0 && f.unlinks == f.unlinkErrOn {
+		return errors.New("unlink failed")
+	}
 	key := [2]uuid.UUID{itemID, repoID}
 	if _, ok := f.links[key]; !ok {
 		return model.ErrNotFound

@@ -1,0 +1,53 @@
+package model
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Roles of an assistant transcript message.
+const (
+	AssistantRoleUser      = "user"
+	AssistantRoleAssistant = "assistant"
+	AssistantRoleTool      = "tool"
+	AssistantRoleApproval  = "approval"
+	AssistantRoleError     = "error"
+)
+
+// AssistantConversation is a user's one running assistant conversation.
+type AssistantConversation struct {
+	UserID          uuid.UUID
+	ClaudeSessionID *string
+	APIKeyID        *uuid.UUID
+	RunnerEpoch     *string
+	LastSeq         int64
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+// AssistantMessage is one transcript entry. Content by role: user and
+// assistant {"text"}; tool {"tool","summary","is_error"}; approval
+// {"approval_id","tool","summary","outcome"} (outcome "" while pending);
+// error {"code"}.
+type AssistantMessage struct {
+	ID        uuid.UUID       `json:"id"`
+	UserID    uuid.UUID       `json:"-"`
+	Role      string          `json:"role"`
+	Content   json.RawMessage `json:"content"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+// AssistantPageContext is what the panel says the user is looking at.
+type AssistantPageContext struct {
+	Namespace     string              `json:"namespace,omitempty"`
+	ProjectKey    string              `json:"project_key,omitempty"`
+	Page          string              `json:"page,omitempty"` // overview|items|item|board|milestones|milestone|queues|queue|settings|other
+	ItemNumber    int                 `json:"item_number,omitempty"`
+	MilestoneID   string              `json:"milestone_id,omitempty"`
+	QueueID       string              `json:"queue_id,omitempty"`
+	SavedSearchID string              `json:"saved_search_id,omitempty"`
+	Filters       map[string][]string `json:"filters,omitempty"`
+	Path          string              `json:"path,omitempty"`
+}

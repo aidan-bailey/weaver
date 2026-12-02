@@ -43,6 +43,8 @@ const (
 	SettingFeatureSemanticSearch = "feature_semantic_search"
 	SettingOllamaAvailable      = "ollama_available"
 	SettingNamespacesEnabled     = "namespaces_enabled"
+	// SettingAssistantEnabled turns the AI assistant panel on (with ASSISTANT_URL set).
+	SettingAssistantEnabled = "assistant_enabled"
 )
 
 // SMTPEncryption constants for the Encryption field of SMTPConfig.

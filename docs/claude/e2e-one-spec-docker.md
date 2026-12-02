@@ -26,6 +26,8 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 
 ## Traps
 
+- **`make test-e2e` always uses the compose project `weaver-e2e` and starts with `down -v`.** Two worktrees running it at once tear down each other's stack mid-suite. Under loom, submit it with `--lock weaver-e2e` so runs take turns; the per-spec stack above, under its own project name, needs no lock.
+
 - **The build copies the worktree as it is.** `docker/Dockerfile.web` runs `tsc -b`, so an unfinished edit anywhere in `web/` fails the build of an API-only spec. Get `npm run typecheck` green first.
 - **Start `worker`.** Without it, events never run: notifications, emails and repository syncs never happen.
 - **Mount `.auth`.** `setup` writes the admin token to `/e2e/.auth/admin.json`; each `compose run --rm` is a new container, so without the mount the next project finds no token.

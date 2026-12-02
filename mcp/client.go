@@ -98,6 +98,19 @@ type ParentSummary struct {
 type SubItemSummary struct {
 	Total     int `json:"total"`
 	Completed int `json:"completed"`
+	Blocked   int `json:"blocked"`
+}
+
+// BlockerSummary counts a work item's open blockers.
+type BlockerSummary struct {
+	Open int `json:"open"`
+}
+
+// WorkItemWarning is advice the API returns alongside a successful update.
+type WorkItemWarning struct {
+	Code           string   `json:"code"`
+	Blockers       []string `json:"blockers"`
+	HiddenBlockers int      `json:"hidden_blockers"`
 }
 
 type SubItemDetail struct {
@@ -124,29 +137,31 @@ type SubItemList struct {
 }
 
 type WorkItem struct {
-	ID             string          `json:"id"`
-	ProjectKey     string          `json:"project_key"`
-	ItemNumber     int             `json:"item_number"`
-	DisplayID      string          `json:"display_id"`
-	URL            string          `json:"url,omitempty"`
-	Type           string          `json:"type"`
-	Title          string          `json:"title"`
-	Description    *string         `json:"description,omitempty"`
-	Status         string          `json:"status"`
-	Priority       string          `json:"priority"`
-	AssigneeID     *string         `json:"assignee_id,omitempty"`
-	ReporterID     string          `json:"reporter_id"`
-	QueueID        *string         `json:"queue_id,omitempty"`
-	MilestoneID    *string         `json:"milestone_id,omitempty"`
-	Parent         *ParentSummary  `json:"parent,omitempty"`
-	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
-	Visibility     string          `json:"visibility"`
-	Labels         []string        `json:"labels"`
-	Complexity     *int            `json:"complexity,omitempty"`
-	DueDate        *string         `json:"due_date,omitempty"`
-	ResolvedAt     *string         `json:"resolved_at,omitempty"`
-	CreatedAt      string          `json:"created_at"`
-	UpdatedAt      string          `json:"updated_at"`
+	ID             string            `json:"id"`
+	ProjectKey     string            `json:"project_key"`
+	ItemNumber     int               `json:"item_number"`
+	DisplayID      string            `json:"display_id"`
+	URL            string            `json:"url,omitempty"`
+	Type           string            `json:"type"`
+	Title          string            `json:"title"`
+	Description    *string           `json:"description,omitempty"`
+	Status         string            `json:"status"`
+	Priority       string            `json:"priority"`
+	AssigneeID     *string           `json:"assignee_id,omitempty"`
+	ReporterID     string            `json:"reporter_id"`
+	QueueID        *string           `json:"queue_id,omitempty"`
+	MilestoneID    *string           `json:"milestone_id,omitempty"`
+	Parent         *ParentSummary    `json:"parent,omitempty"`
+	SubItemSummary *SubItemSummary   `json:"sub_item_summary,omitempty"`
+	BlockerSummary *BlockerSummary   `json:"blocker_summary,omitempty"`
+	Warnings       []WorkItemWarning `json:"warnings,omitempty"` // PATCH responses only
+	Visibility     string            `json:"visibility"`
+	Labels         []string          `json:"labels"`
+	Complexity     *int              `json:"complexity,omitempty"`
+	DueDate        *string           `json:"due_date,omitempty"`
+	ResolvedAt     *string           `json:"resolved_at,omitempty"`
+	CreatedAt      string            `json:"created_at"`
+	UpdatedAt      string            `json:"updated_at"`
 }
 
 type WorkItemList struct {
@@ -352,6 +367,7 @@ type ListWorkItemsParams struct {
 	Parent       string
 	HasParent    *bool
 	HasSubItems  *bool
+	Dependency   string // "blocked" or "ready"
 	Search       string
 	Limit        int
 }
@@ -384,6 +400,9 @@ func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error
 	}
 	if params.HasParent != nil {
 		q.Set("has_parent", fmt.Sprintf("%t", *params.HasParent))
+	}
+	if params.Dependency != "" {
+		q.Set("dependency", params.Dependency)
 	}
 	if params.HasSubItems != nil {
 		q.Set("has_sub_items", fmt.Sprintf("%t", *params.HasSubItems))

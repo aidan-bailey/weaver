@@ -137,6 +137,7 @@ func listWorkItemsTool() mcp.Tool {
 		mcp.WithString("parent", mcp.Description("Filter by parent work item display ID (e.g. TF-1), parent UUID, or 'none' for top-level items with no parent")),
 		mcp.WithBoolean("has_parent", mcp.Description("Filter by whether items have a parent (true = sub-items only, false = top-level items only)")),
 		mcp.WithBoolean("has_sub_items", mcp.Description("Filter by whether items have sub-items (true/false)")),
+		mcp.WithString("dependency", mcp.Description("Filter by dependencies: 'blocked' (open items with an open blocker) or 'ready' (to-do items with no open blocker)")),
 		mcp.WithString("search", mcp.Description("Full-text search query")),
 		mcp.WithNumber("limit", mcp.Description("Max results to return (default 20)")),
 	)
@@ -218,7 +219,7 @@ func listEventsTool() mcp.Tool {
 
 func createRelationTool() mcp.Tool {
 	return mcp.NewTool("create_relation",
-		mcp.WithDescription("Create a relation between two work items. Use after creating related work items to link them together. For parent/child sub-items, use link_sub_item instead."),
+		mcp.WithDescription("Create a relation between two work items. Use after creating related work items to link them together. For parent/child sub-items, use link_sub_item instead. A blocks/blocked_by link that already exists in either direction, or that would create a dependency cycle, is rejected; the target may be in another project of the same namespace."),
 		mcp.WithString("display_id", mcp.Required(), mcp.Description("Source work item display ID, e.g. TF-141")),
 		mcp.WithString("target_display_id", mcp.Required(), mcp.Description("Target work item display ID, e.g. TF-143")),
 		mcp.WithString("relation_type", mcp.Required(), mcp.Description("Relation type: blocks, blocked_by, relates_to, duplicates, caused_by (for parent/child hierarchy, use link_sub_item)")),
@@ -379,6 +380,7 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		Repositories: request.GetStringSlice("repositories", nil),
 		Parent:       request.GetString("parent", ""),
 		Search:       request.GetString("search", ""),
+		Dependency:   request.GetString("dependency", ""),
 		Limit:        request.GetInt("limit", 20),
 	}
 	if val, ok := request.GetArguments()["has_parent"]; ok && val != nil {
@@ -411,9 +413,16 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		}
 		if item.SubItemSummary != nil && item.SubItemSummary.Total > 0 {
 			fmt.Fprintf(&extra, ", sub-items: %d/%d", item.SubItemSummary.Completed, item.SubItemSummary.Total)
+			if item.SubItemSummary.Blocked > 0 {
+				fmt.Fprintf(&extra, " (%d blocked)", item.SubItemSummary.Blocked)
+			}
 		}
-		fmt.Fprintf(&sb, "- **%s** [%s] %s (status: %s, priority: %s%s)\n",
-			item.DisplayID, item.Type, item.Title, item.Status, item.Priority, extra.String())
+		blocked := ""
+		if item.BlockerSummary != nil && item.BlockerSummary.Open > 0 {
+			blocked = " [blocked]"
+		}
+		fmt.Fprintf(&sb, "- **%s** [%s] %s%s (status: %s, priority: %s%s)\n",
+			item.DisplayID, item.Type, item.Title, blocked, item.Status, item.Priority, extra.String())
 		if item.URL != "" {
 			fmt.Fprintf(&sb, "  %s\n", item.URL)
 		}
@@ -544,7 +553,32 @@ func handleUpdateWorkItem(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to update work item: %v", err)), nil
 	}
 
-	return mcp.NewToolResultText(fmt.Sprintf("Updated %s\n\n%s", item.DisplayID, formatWorkItemWithClient(item, client))), nil
+	text := fmt.Sprintf("Updated %s\n\n%s", item.DisplayID, formatWorkItemWithClient(item, client))
+	for _, w := range item.Warnings {
+		text += "\n" + formatWorkItemWarning(w)
+	}
+	return mcp.NewToolResultText(text), nil
+}
+
+// formatWorkItemWarning renders an update warning for the agent.
+func formatWorkItemWarning(w WorkItemWarning) string {
+	if w.Code != "blocked_item_started" {
+		return "Warning: " + w.Code
+	}
+	parts := append([]string{}, w.Blockers...)
+	hidden := ""
+	if w.HiddenBlockers > 0 {
+		hidden = fmt.Sprintf(" (+%d you can't see)", w.HiddenBlockers)
+	}
+	return fmt.Sprintf("Warning: this item has open blockers: %s%s", strings.Join(parts, ", "), hidden)
+}
+
+// pluralItems renders "1 open item" or "N open items".
+func pluralItems(n int) string {
+	if n == 1 {
+		return "1 open item"
+	}
+	return fmt.Sprintf("%d open items", n)
 }
 
 func commentVisibility(internal bool) string {
@@ -2348,7 +2382,14 @@ func formatWorkItemWithClient(item *WorkItem, client *Client) string {
 		fmt.Fprintf(&sb, "- **Parent**: %s (%s) [%s]\n", item.Parent.DisplayID, item.Parent.Title, item.Parent.Status)
 	}
 	if item.SubItemSummary != nil && item.SubItemSummary.Total > 0 {
-		fmt.Fprintf(&sb, "- **Sub-items**: %d/%d completed\n", item.SubItemSummary.Completed, item.SubItemSummary.Total)
+		fmt.Fprintf(&sb, "- **Sub-items**: %d/%d completed", item.SubItemSummary.Completed, item.SubItemSummary.Total)
+		if item.SubItemSummary.Blocked > 0 {
+			fmt.Fprintf(&sb, ", %d blocked", item.SubItemSummary.Blocked)
+		}
+		sb.WriteString("\n")
+	}
+	if item.BlockerSummary != nil && item.BlockerSummary.Open > 0 {
+		fmt.Fprintf(&sb, "- **Dependencies**: Blocked by %s\n", pluralItems(item.BlockerSummary.Open))
 	}
 	if item.AssigneeID != nil {
 		fmt.Fprintf(&sb, "- **Assignee**: %s\n", *item.AssigneeID)

@@ -814,6 +814,7 @@
   "assistant.empty": "Ask about your projects and work items, or ask for a change.",
   "assistant.loadFailed": "The conversation could not be loaded.",
   "assistant.loadOlder": "Load earlier messages",
+  "assistant.resize": "Resize the assistant panel",
   "assistant.sendFailed": "The message could not be sent.",
   "loom.title": "Loom",
   "loom.description": "Start loom agent sessions from work items. Set up with the LOOM_* environment variables on the API and the worker.",

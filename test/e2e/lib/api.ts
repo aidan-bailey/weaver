@@ -702,6 +702,16 @@ export async function setPreference(
   if (!res.ok()) throw new Error(`Set preference failed (${res.status()}): ${await res.text()}`);
 }
 
+/** A user preference's value, or undefined when the user has never set it. */
+export async function getPreference(request: APIRequestContext, token: string, key: string): Promise<unknown> {
+  const res = await request.get(`${BASE_URL}/api/v1/user/preferences/${key}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status() === 404) return undefined;
+  if (!res.ok()) throw new Error(`Get preference failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data?.value;
+}
+
 // --- SMTP Config ---
 
 export interface SMTPConfig {

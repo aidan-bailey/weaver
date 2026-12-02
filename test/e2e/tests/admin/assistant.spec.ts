@@ -41,6 +41,7 @@ async function freshChat(request: APIRequestContext): Promise<number> {
   });
   if (!res.ok()) throw new Error(`New chat failed (${res.status()}): ${await res.text()}`);
   await api.setPreference(request, specAdmin().token, 'assistant_open', false);
+  await api.setPreference(request, specAdmin().token, 'assistant_width', 420);
   return (await adminTurns(request)).length;
 }
 
@@ -192,6 +193,51 @@ test.describe('AI assistant (admin)', () => {
     const overflow = await panel.getByTestId('assistant-messages').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test('the admin drags the panel wider, keeps the width after a reload, and resets it with a double-click', async ({ page, request }) => {
+    await freshChat(request);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/admin/integrations');
+    await page.getByTestId('assistant-toggle').click();
+    const panel = page.getByTestId('assistant-panel');
+    const handle = page.getByRole('separator', { name: 'Resize the assistant panel', exact: true });
+    const panelWidth = async () => (await panel.boundingBox())!.width;
+    await expect(handle).toBeVisible();
+    expect(await panelWidth()).toBeCloseTo(420, 0);
+
+    // Dragging the left edge 200px to the left widens the panel by 200px.
+    const box = (await handle.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 - 100, y, { steps: 5 });
+    await page.mouse.move(box.x + box.width / 2 - 200, y, { steps: 5 });
+    await page.mouse.up();
+    expect(await panelWidth()).toBeCloseTo(620, 0);
+    // Dragging far past the limit stops at 60% of the window.
+    const wide = (await handle.boundingBox())!;
+    await page.mouse.move(wide.x + wide.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(10, y, { steps: 5 });
+    await page.mouse.up();
+    expect(await panelWidth()).toBeCloseTo(768, 0);
+    // The page beside it never scrolls sideways.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    // The width is the admin's preference, so it survives a reload.
+    await expect.poll(async () => api.getPreference(request, specAdmin().token, 'assistant_width')).toBe(768);
+    await page.reload();
+    await expect(panel).toBeVisible();
+    await expect.poll(panelWidth).toBeCloseTo(768, 0);
+
+    // The arrow keys resize it too, and a double-click puts it back.
+    await handle.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(panelWidth).toBeCloseTo(752, 0);
+    await handle.dblclick();
+    await expect.poll(panelWidth).toBeCloseTo(420, 0);
+    await expect.poll(async () => api.getPreference(request, specAdmin().token, 'assistant_width')).toBe(420);
   });
 
   test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {

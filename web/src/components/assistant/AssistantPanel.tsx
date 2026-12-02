@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { CSSProperties, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { Plus, Sparkles, X } from 'lucide-react'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import {
   useAnswerAssistantApproval,
   useAssistantConversation,
@@ -15,12 +16,15 @@ import {
 } from '@/hooks/useAssistant'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import { addOptimisticUser } from '@/utils/assistantTranscript'
+import { ASSISTANT_DEFAULT_WIDTH, clampAssistantWidth } from '@/utils/assistantWidth'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
+import { AssistantResizeHandle } from './AssistantResizeHandle'
 import { ContextChip } from './ContextChip'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
+const WIDTH_PREF = 'assistant_width'
 
 /** The docked assistant chat: a column at lg and up, an overlay below. */
 export function AssistantPanel(): ReactElement {
@@ -34,6 +38,17 @@ export function AssistantPanel(): ReactElement {
   const newChat = useNewAssistantChat()
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmNew, setConfirmNew] = useState(false)
+
+  // The width follows the user like the open state; while dragging, the local
+  // value leads so the panel tracks the pointer without waiting on the API.
+  const { data: widthPref } = usePreference<number>(WIDTH_PREF)
+  const { mutate: savePref } = useSetPreference()
+  const [localWidth, setLocalWidth] = useState<number | null>(null)
+  const width = clampAssistantWidth(localWidth ?? widthPref ?? ASSISTANT_DEFAULT_WIDTH, window.innerWidth)
+  const saveWidth = (w: number) => {
+    setLocalWidth(w)
+    savePref({ key: WIDTH_PREF, value: w })
+  }
 
   const pc = useMemo(
     () => pageContextFromLocation(location.pathname, location.search, extras),
@@ -101,9 +116,11 @@ export function AssistantPanel(): ReactElement {
   return (
     <aside
       aria-label={t('assistant.title')}
-      className="fixed bottom-0 right-0 top-14 z-40 flex w-full flex-col border-l border-gray-200 bg-white shadow-xl sm:w-[420px] dark:border-gray-700 dark:bg-gray-900 lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100dvh-3.5rem-1px)] lg:w-[420px] lg:shrink-0 lg:self-start lg:shadow-none"
+      className="fixed bottom-0 right-0 top-14 z-40 flex w-full flex-col border-l border-gray-200 bg-white shadow-xl sm:w-(--assistant-w) sm:max-w-[max(60vw,420px)] dark:border-gray-700 dark:bg-gray-900 lg:sticky lg:top-0 lg:z-auto lg:h-[calc(100dvh-3.5rem-1px)] lg:shrink-0 lg:self-start lg:shadow-none"
+      style={{ '--assistant-w': `${width}px` } as CSSProperties}
       data-testid="assistant-panel"
     >
+      <AssistantResizeHandle width={width} onResize={setLocalWidth} onCommit={saveWidth} onReset={() => saveWidth(ASSISTANT_DEFAULT_WIDTH)} />
       <header className="flex items-center gap-2 border-b border-gray-200 px-4 py-2.5 dark:border-gray-700">
         <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden />
         <h2 className="flex-1 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('assistant.title')}</h2>
@@ -143,7 +160,6 @@ export function AssistantPanel(): ReactElement {
 
       {state ? (
         <AssistantMessageList
-          webUrl={status.data?.web_url}
           items={state.items}
           partial={state.partial}
           turnInFlight={turnInFlight}
@@ -152,6 +168,7 @@ export function AssistantPanel(): ReactElement {
           onRetry={lastUserText && !turnInFlight ? () => void doSend(lastUserText) : null}
           onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
           olderStatus={olderStatus}
+          webUrl={status.data?.web_url}
         />
       ) : loadError ? (
         <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>

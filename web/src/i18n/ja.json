@@ -1268,6 +1268,7 @@
   "assistant.empty": "プロジェクトや作業項目について質問するか、変更を依頼してください。",
   "assistant.loadFailed": "会話を読み込めませんでした。",
   "assistant.loadOlder": "以前のメッセージを読み込む",
+  "assistant.resize": "アシスタントパネルのサイズを変更",
   "assistant.sendFailed": "メッセージを送信できませんでした。",
   "loom.title": "Loom",
   "loom.description": "作業アイテムから loom のエージェントセッションを開始します。API とワーカーの LOOM_* 環境変数で設定します。",

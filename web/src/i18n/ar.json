@@ -1268,6 +1268,7 @@
   "assistant.empty": "اسأل عن مشاريعك وعناصر العمل، أو اطلب تغييرًا.",
   "assistant.loadFailed": "تعذّر تحميل المحادثة.",
   "assistant.loadOlder": "تحميل الرسائل السابقة",
+  "assistant.resize": "تغيير حجم لوحة المساعد",
   "assistant.sendFailed": "تعذّر إرسال الرسالة.",
   "loom.title": "Loom",
   "loom.description": "ابدأ جلسات وكيل loom من عناصر العمل. يُضبط عبر متغيرات البيئة LOOM_* في الواجهة البرمجية والعامل.",

@@ -1268,6 +1268,7 @@
   "assistant.empty": "Posez une question sur vos projets et éléments de travail, ou demandez une modification.",
   "assistant.loadFailed": "Impossible de charger la conversation.",
   "assistant.loadOlder": "Charger les messages précédents",
+  "assistant.resize": "Redimensionner le panneau de l'assistant",
   "assistant.sendFailed": "Impossible d'envoyer le message.",
   "loom.title": "Loom",
   "loom.description": "Lancez des sessions d'agent loom depuis les éléments de travail. Configuré par les variables d'environnement LOOM_* de l'API et du worker.",

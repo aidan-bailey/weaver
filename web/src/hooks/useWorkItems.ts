@@ -15,6 +15,7 @@ import {
   type CreateInlineCommentInput,
   listRelations,
   createRelation,
+  splitWorkItem,
   deleteRelation,
   listEvents,
   listAttachments,
@@ -46,6 +47,7 @@ import {
   type CreateSubItemInput,
   type LinkSubItemInput,
   type CreateSubItemFromCheckboxInput,
+  type SplitItemInput,
 } from '@/api/workitems'
 
 export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, refetchInterval?: number) {
@@ -225,6 +227,17 @@ export function useCreateRelation(projectKey: string, itemNumber: number) {
       createRelation(projectKey, itemNumber, targetDisplayId, relationType),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'relations'] })
+    },
+  })
+}
+
+/** useSplitWorkItem splits the item; it refreshes the project's items, which covers this item's relations, repositories and agent session. */
+export function useSplitWorkItem(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (items: SplitItemInput[]) => splitWorkItem(projectKey, itemNumber, items),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
     },
   })
 }

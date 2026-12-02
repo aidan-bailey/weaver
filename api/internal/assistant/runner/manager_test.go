@@ -1,0 +1,565 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
+)
+
+// TestMain doubles as the fake claude: the manager starts the test binary
+// with GO_WANT_FAKE_CLAUDE=1 and claude's argv.
+func TestMain(m *testing.M) {
+	if os.Getenv("GO_WANT_FAKE_CLAUDE") == "1" {
+		fakeClaude()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func argAfter(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func fakeClaude() {
+	args := os.Args[1:]
+	cwd, _ := os.Getwd()
+	if p := os.Getenv("FAKE_CLAUDE_LOG"); p != "" {
+		b, _ := json.Marshal(map[string]any{"args": args, "cwd": cwd})
+		f, _ := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		_, _ = f.Write(append(b, '\n'))
+		_ = f.Close()
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if b, err := os.ReadFile(argAfter(args, "--mcp-config")); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+	appr := cfg.MCPServers["assistant"].Env
+	session := "fake-session"
+	if r := argAfter(args, "--resume"); r != "" {
+		session = r
+	}
+	out := bufio.NewWriter(os.Stdout)
+	emit := func(s string) { _, _ = out.WriteString(s + "\n"); _ = out.Flush() }
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var msg struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		}
+		_ = json.Unmarshal(sc.Bytes(), &msg)
+		text := msg.Message.Content
+		emit(`{"type":"system","subtype":"init","session_id":"` + session + `"}`)
+		switch {
+		case strings.Contains(text, "crash"):
+			os.Exit(1)
+		case strings.Contains(text, "write"):
+			input := json.RawMessage(`{"display_id":"TF-1","status":"Done"}`)
+			emit(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_w","name":"mcp__weaver__update_work_item","input":` + string(input) + `}]}}`)
+			conv, _ := uuid.Parse(appr["ASSISTANT_CONVERSATION"])
+			resp, err := requestApproval(context.Background(), appr["ASSISTANT_APPROVAL_SOCKET"],
+				approvalRequest{Conversation: conv, ToolName: "mcp__weaver__update_work_item", Input: input})
+			allowed := err == nil && resp.Allow
+			emit(fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_w","is_error":%t,"content":"x"}]}}`, !allowed))
+			emit(`{"type":"assistant","message":{"content":[{"type":"text","text":"wrote"}]}}`)
+		case strings.Contains(text, "slow"):
+			time.Sleep(300 * time.Millisecond)
+			emit(`{"type":"assistant","message":{"content":[{"type":"text","text":"slow"}]}}`)
+		default:
+			emit(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello"}}}`)
+			emit(`{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}`)
+		}
+		emit(`{"type":"result","subtype":"success","is_error":false,"result":"ok"}`)
+	}
+	os.Exit(0)
+}
+
+type harness struct {
+	m    *Manager
+	cfg  Config
+	log  string
+	user uuid.UUID
+}
+
+func newHarness(t *testing.T, mut func(*Config)) *harness {
+	t.Helper()
+	t.Setenv("GO_WANT_FAKE_CLAUDE", "1")
+	logPath := filepath.Join(t.TempDir(), "fake.log")
+	t.Setenv("FAKE_CLAUDE_LOG", logPath)
+	sockDir, err := os.MkdirTemp("", "as")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	cfg := Config{
+		ClaudePath: os.Args[0], WeaverMCPPath: "weaver-mcp", WeaverURL: "http://api:8080", SelfPath: "assistant",
+		WorkRoot: t.TempDir(), ApprovalSocket: filepath.Join(sockDir, "a.sock"),
+		IdleTimeout: time.Hour, ApprovalTimeout: time.Hour, BufferTurns: 2,
+	}
+	if mut != nil {
+		mut(&cfg)
+	}
+	m := NewManager(cfg)
+	ln, err := net.Listen("unix", cfg.ApprovalSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: NewApprovalSocketHandler(m)}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		m.Shutdown(ctx)
+		_ = srv.Shutdown(ctx)
+	})
+	return &harness{m: m, cfg: cfg, log: logPath, user: uuid.New()}
+}
+
+func (h *harness) send(t *testing.T, text, resume string) {
+	t.Helper()
+	err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{
+		Text: text, SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Namespace: "acme", ResumeSessionID: resume,
+	})
+	if err != nil {
+		t.Fatalf("send %q: %v", text, err)
+	}
+}
+
+func (h *harness) starts(t *testing.T) []struct {
+	Args []string `json:"args"`
+	Cwd  string   `json:"cwd"`
+} {
+	t.Helper()
+	var out []struct {
+		Args []string `json:"args"`
+		Cwd  string   `json:"cwd"`
+	}
+	b, _ := os.ReadFile(h.log)
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if l == "" {
+			continue
+		}
+		var s struct {
+			Args []string `json:"args"`
+			Cwd  string   `json:"cwd"`
+		}
+		if err := json.Unmarshal([]byte(l), &s); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+type recorder struct {
+	mu     sync.Mutex
+	evs    []assistant.Event
+	cancel func()
+}
+
+func (h *harness) record(t *testing.T, after int64) *recorder {
+	t.Helper()
+	backlog, live, cancel, err := h.m.Subscribe(context.Background(), h.user, after)
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	r := &recorder{evs: backlog, cancel: cancel}
+	go func() {
+		for e := range live {
+			r.mu.Lock()
+			r.evs = append(r.evs, e)
+			r.mu.Unlock()
+		}
+	}()
+	t.Cleanup(cancel)
+	return r
+}
+
+func (r *recorder) snapshot() []assistant.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.evs)
+}
+
+func count(evs []assistant.Event, typ assistant.EventType) int {
+	n := 0
+	for _, e := range evs {
+		if e.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *recorder) waitFor(t *testing.T, typ assistant.EventType, n int) []assistant.Event {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if evs := r.snapshot(); count(evs, typ) >= n {
+			return evs
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d %s; got %v", n, typ, types(r.snapshot()))
+	return nil
+}
+
+func lastOf(evs []assistant.Event, typ assistant.EventType) assistant.Event {
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Type == typ {
+			return evs[i]
+		}
+	}
+	return assistant.Event{}
+}
+
+func TestManager_TextTurn(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "hello", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	want := []assistant.EventType{assistant.EventSession, assistant.EventTextDelta, assistant.EventTextDone, assistant.EventTurnDone}
+	if got := types(evs); !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	for i := 1; i < len(evs); i++ {
+		if evs[i].Seq <= evs[i-1].Seq {
+			t.Fatalf("seq not increasing: %d then %d", evs[i-1].Seq, evs[i].Seq)
+		}
+		if evs[i].At.IsZero() {
+			t.Fatal("event without timestamp")
+		}
+	}
+	st := h.starts(t)
+	if len(st) != 1 {
+		t.Fatalf("want one process start, got %d", len(st))
+	}
+	if st[0].Cwd != filepath.Join(h.cfg.WorkRoot, h.user.String()) {
+		t.Fatalf("cwd %q", st[0].Cwd)
+	}
+	wantArgs := ClaudeArgs(ProcessSpec{
+		MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.user.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
+	})
+	if !slices.Equal(st[0].Args, wantArgs) {
+		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
+	}
+}
+
+func TestManager_TurnInFlight(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "slow", "")
+	err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "again", WeaverAPIKey: "k"})
+	if !errors.Is(err, ErrTurnInFlight) {
+		t.Fatalf("got %v, want ErrTurnInFlight", err)
+	}
+}
+
+func TestManager_KeyRequired(t *testing.T) {
+	h := newHarness(t, nil)
+	err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "hello"})
+	if !errors.Is(err, ErrKeyRequired) {
+		t.Fatalf("got %v, want ErrKeyRequired", err)
+	}
+	if len(h.starts(t)) != 0 {
+		t.Fatal("no process may start without a key")
+	}
+}
+
+func TestManager_SecondTurnReusesProcess(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "one", "")
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	if err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "two"}); err != nil {
+		t.Fatalf("second turn on a live process needs no key: %v", err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	if n := len(h.starts(t)); n != 1 {
+		t.Fatalf("process starts %d, want 1", n)
+	}
+}
+
+func TestManager_ResumeAfterIdle(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.IdleTimeout = 50 * time.Millisecond })
+	h.send(t, "one", "")
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventProcessExited, 1)
+	if live := h.m.Live(); len(live.Conversations) != 0 {
+		t.Fatalf("idle process still live: %+v", live)
+	}
+	h.send(t, "two", "s1")
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	st := h.starts(t)
+	if len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+	a := st[1].Args
+	if a[len(a)-2] != "--resume" || a[len(a)-1] != "s1" {
+		t.Fatalf("second start argv %q", a)
+	}
+}
+
+func startWrite(t *testing.T, h *harness) (*recorder, assistant.Event) {
+	t.Helper()
+	h.send(t, "write it", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventApprovalRequested, 1)
+	req := lastOf(evs, assistant.EventApprovalRequested)
+	if req.ApprovalID == "" || req.Tool != "update_work_item" || req.Summary != "update_work_item TF-1: status → Done" {
+		t.Fatalf("approval_requested %+v", req)
+	}
+	return r, req
+}
+
+func TestManager_ApprovalAllow(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	if res := lastOf(evs, assistant.EventApprovalResolved); res.Outcome != assistant.OutcomeAllowed || res.ApprovalID != req.ApprovalID {
+		t.Fatalf("resolved %+v", res)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
+		t.Fatal("allowed tool reported as error")
+	}
+}
+
+func TestManager_ApprovalDeny(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: false}); err != nil {
+		t.Fatal(err)
+	}
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	if res := lastOf(evs, assistant.EventApprovalResolved); res.Outcome != assistant.OutcomeDenied {
+		t.Fatalf("resolved %+v", res)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); !fin.IsError {
+		t.Fatal("denied tool should finish as an error")
+	}
+}
+
+func TestManager_ApprovalTimeout(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.ApprovalTimeout = 50 * time.Millisecond })
+	h.send(t, "write it", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	if res := lastOf(evs, assistant.EventApprovalResolved); res.Outcome != assistant.OutcomeTimedOut {
+		t.Fatalf("resolved %+v", res)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); !fin.IsError {
+		t.Fatal("timed-out approval must deny the tool")
+	}
+}
+
+func TestManager_ApproveAllForChat(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	h.send(t, "write again", "")
+	evs := r.waitFor(t, assistant.EventTurnDone, 2)
+	if n := count(evs, assistant.EventApprovalRequested); n != 1 {
+		t.Fatalf("approve-all should skip the second request; got %d requests", n)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
+		t.Fatal("approve-all should allow the second write")
+	}
+}
+
+func TestManager_ApproveAllClearedOnRestart(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	if err := h.m.Stop(context.Background(), h.user); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventProcessExited, 1)
+	h.send(t, "write again", "fake-session")
+	r.waitFor(t, assistant.EventApprovalRequested, 2)
+}
+
+func TestManager_ApprovalGone(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: false}); !errors.Is(err, ErrApprovalGone) {
+		t.Fatalf("second answer: %v, want ErrApprovalGone", err)
+	}
+	if err := h.m.Answer(context.Background(), h.user, "nope", assistant.ApprovalAnswer{}); !errors.Is(err, ErrApprovalGone) {
+		t.Fatalf("unknown id: %v", err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+}
+
+func TestManager_StopCancelsApproval(t *testing.T) {
+	h := newHarness(t, nil)
+	r, _ := startWrite(t, h)
+	if err := h.m.Stop(context.Background(), h.user); err != nil {
+		t.Fatal(err)
+	}
+	evs := r.waitFor(t, assistant.EventProcessExited, 1)
+	if res := lastOf(evs, assistant.EventApprovalResolved); res.Outcome != assistant.OutcomeCancelled {
+		t.Fatalf("resolved %+v", res)
+	}
+	if err := h.m.Stop(context.Background(), h.user); err != nil {
+		t.Fatalf("stop is idempotent: %v", err)
+	}
+}
+
+func TestManager_IdleNotDuringApproval(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.IdleTimeout = 50 * time.Millisecond })
+	r, req := startWrite(t, h)
+	time.Sleep(200 * time.Millisecond)
+	if live := h.m.Live(); len(live.Conversations) != 1 || !live.Conversations[0].TurnInFlight {
+		t.Fatalf("process must stay live while an approval is pending: %+v", live)
+	}
+	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventProcessExited, 1)
+}
+
+func TestManager_Crash(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "crash now", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventProcessExited, 1)
+	n := len(evs)
+	if n < 3 || evs[n-3].Type != assistant.EventError || evs[n-3].Code != assistant.ErrCodeClaudeCrashed ||
+		evs[n-2].Type != assistant.EventTurnDone {
+		t.Fatalf("crash events %v", types(evs))
+	}
+	if err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "after", WeaverAPIKey: "k"}); err != nil {
+		t.Fatalf("a crash must not leave the turn in flight: %v", err)
+	}
+}
+
+func TestManager_SubscribeBacklog(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "one", "")
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	h.send(t, "two", "")
+	all := r.waitFor(t, assistant.EventTurnDone, 2)
+	k := all[2].Seq
+	backlog, _, cancel, err := h.m.Subscribe(context.Background(), h.user, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	var want []int64
+	for _, e := range all {
+		if e.Seq > k {
+			want = append(want, e.Seq)
+		}
+	}
+	var got []int64
+	for _, e := range backlog {
+		got = append(got, e.Seq)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("backlog seqs %v, want %v", got, want)
+	}
+}
+
+func TestManager_BufferKeepsLastTurns(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.BufferTurns = 1 })
+	h.send(t, "one", "")
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	h.send(t, "two", "")
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	backlog, _, cancel, err := h.m.Subscribe(context.Background(), h.user, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if n := count(backlog, assistant.EventTurnDone); n != 1 {
+		t.Fatalf("buffer of one turn holds %d turns", n)
+	}
+}
+
+func TestManager_NoConversation(t *testing.T) {
+	h := newHarness(t, nil)
+	if _, _, _, err := h.m.Subscribe(context.Background(), h.user, 0); !errors.Is(err, ErrNoConversation) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestManager_MCPConfigPerms(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "hello", "")
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	path := filepath.Join(h.cfg.WorkRoot, h.user.String(), ".assistant", "mcp.json")
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mcp config mode %v", fi.Mode().Perm())
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), "wvk_key") {
+		t.Fatal("config should carry the key")
+	}
+	if err := h.m.Stop(context.Background(), h.user); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventProcessExited, 1)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config must be removed after exit: %v", err)
+	}
+}
+
+func TestManager_LiveAndEpoch(t *testing.T) {
+	h := newHarness(t, nil)
+	if h.m.Epoch() == "" {
+		t.Fatal("empty epoch")
+	}
+	h.send(t, "hello", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	live := h.m.Live()
+	if live.Epoch != h.m.Epoch() || len(live.Conversations) != 1 {
+		t.Fatalf("live %+v", live)
+	}
+	c := live.Conversations[0]
+	if c.UserID != h.user || c.LastSeq != evs[len(evs)-1].Seq || c.TurnInFlight {
+		t.Fatalf("live conversation %+v", c)
+	}
+}

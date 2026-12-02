@@ -172,6 +172,29 @@ test.describe('Blocking dependencies in the UI', () => {
     await expect(rollup).toContainText('1 blocked');
   });
 
+  test('adding and removing a blocker updates the badge without a reload', async ({ request, testUser, testProject, page }) => {
+    const a = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Live blocker A', type: 'task' });
+    const b = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Live blocked B', type: 'task' });
+
+    await page.goto(`/d/projects/${testProject.key}/items/${b.item_number}`);
+    await dismissWelcomeModal(page);
+    await expect(page.getByRole('heading', { name: 'Live blocked B' }).first()).toBeVisible({ timeout: 10000 });
+    await expect(badge(page)).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Relations', exact: true }).click();
+    await page.getByPlaceholder(/search/i).fill(a.display_id);
+    await page.getByRole('option').filter({ hasText: a.display_id }).first().click();
+    await page.locator('select').filter({ has: page.locator('option[value="caused_by"]') }).selectOption('blocked_by');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+
+    await expect(page.getByTestId('relations-blocked-by')).toBeVisible({ timeout: 10000 });
+    await expect(badge(page).first()).toHaveText('Blocked', { timeout: 10000 });
+
+    await page.getByTestId('relations-blocked-by').getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByTestId('relations-blocked-by')).toHaveCount(0, { timeout: 10000 });
+    await expect(badge(page)).toHaveCount(0, { timeout: 10000 });
+  });
+
   test('cross-project link from picker', async ({ request, testUser, testProject, page }) => {
     const otherKey = `F${randomUUID().slice(0, 4).toUpperCase()}`;
     await api.createProject(request, testUser.token, otherKey, `E2E Other ${otherKey}`);

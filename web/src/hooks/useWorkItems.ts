@@ -218,14 +218,21 @@ export function useRelations(projectKey: string, itemNumber: number) {
   })
 }
 
+/**
+ * Refetches every project's item queries (lists, details, relations). A
+ * blocking link changes `blocker_summary` on items on both sides, and the
+ * other side may be in another project.
+ */
+function invalidateAllItemQueries(qc: ReturnType<typeof useQueryClient>) {
+  return qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === 'projects' && q.queryKey[2] === 'items' })
+}
+
 export function useCreateRelation(projectKey: string, itemNumber: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ targetDisplayId, relationType }: { targetDisplayId: string; relationType: string }) =>
       createRelation(projectKey, itemNumber, targetDisplayId, relationType),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'relations'] })
-    },
+    onSuccess: () => invalidateAllItemQueries(qc),
   })
 }
 
@@ -233,9 +240,7 @@ export function useDeleteRelation(projectKey: string, itemNumber: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (relationId: string) => deleteRelation(projectKey, itemNumber, relationId),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'relations'] })
-    },
+    onSuccess: () => invalidateAllItemQueries(qc),
   })
 }
 

@@ -23,13 +23,15 @@ type NotificationPreferences struct {
 	StatusChangesIntermediate bool `json:"status_changes_intermediate"`
 	StatusChangesFinal        bool `json:"status_changes_final"`
 	SLABreach                 bool `json:"sla_breach"`
+	BlockersResolved          bool `json:"blockers_resolved"`
 }
 
 // DefaultNotificationPreferences returns the default notification settings.
 func DefaultNotificationPreferences() NotificationPreferences {
 	return NotificationPreferences{
-		AssignedToMe: true,
-		SLABreach:    true,
+		AssignedToMe:     true,
+		SLABreach:        true,
+		BlockersResolved: true,
 	}
 }
 
@@ -78,6 +80,27 @@ type StatusChangeEvent struct {
 	OldStatus  string    `json:"old_status"`
 	NewStatus  string    `json:"new_status"`
 	Category   string    `json:"category"` // "in_progress", "done", "cancelled"
+}
+
+// SubjectBlockersResolved is the event a work item's last open blocker closing
+// publishes, and the name its worker task registers under.
+const SubjectBlockersResolved = "notification.blockers_resolved"
+
+// BlockersResolvedEvent is published, once per newly unblocked item, when a
+// user moves a blocker into done or cancelled and the item it blocked has no
+// open blocker left. RecipientIDs are the item's assignee and watchers who are
+// members of its project, without the actor.
+type BlockersResolvedEvent struct {
+	WorkItemID       uuid.UUID   `json:"work_item_id"`
+	ProjectKey       string      `json:"project_key"`
+	ProjectID        uuid.UUID   `json:"project_id"`
+	ItemNumber       int         `json:"item_number"`
+	Title            string      `json:"title"`
+	BlockerDisplayID string      `json:"blocker_display_id"`
+	BlockerTitle     string      `json:"blocker_title"`
+	BlockerCategory  string      `json:"blocker_category"` // "done" or "cancelled"
+	ActorID          uuid.UUID   `json:"actor_id"`
+	RecipientIDs     []uuid.UUID `json:"recipient_ids"`
 }
 
 // MemberAddedEvent is published when a user is added to a project.

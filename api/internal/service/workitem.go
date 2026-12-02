@@ -1196,6 +1196,11 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 		s.publishStatusChange(ctx, project.Key, project.ID, item, info.UserID, statusOld, statusNew, statusCategory)
 	}
 
+	// Tell the people on any item this one was the last open blocker of.
+	if statusNew != "" && isClosedCategory(statusCategory) && !isClosedCategory(statusOldCategory) {
+		s.publishBlockersResolved(ctx, info.UserID, item, fmt.Sprintf("%s-%d", project.Key, item.ItemNumber), statusCategory)
+	}
+
 	// Publish embed.index event for semantic search (reindex on update)
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, item.ID, &project.ID)
 
@@ -2616,6 +2621,87 @@ func (s *WorkItemService) publishCommentOnAssigned(_ context.Context, projectKey
 	if err := s.publisher.Publish("notification.comment_assigned", evt); err != nil {
 		log.Ctx(context.Background()).Warn().Err(err).Msg("failed to publish comment on assigned notification")
 	}
+}
+
+func isClosedCategory(category string) bool {
+	return category == model.CategoryDone || category == model.CategoryCancelled
+}
+
+// publishBlockersResolved publishes one blockers_resolved event for each open
+// item that blocker blocked and that now has no open blocker. Recipients are
+// each item's assignee and watchers who can read its project, without the
+// actor; an item left with none publishes nothing. Best-effort: failures are
+// logged, never returned.
+func (s *WorkItemService) publishBlockersResolved(ctx context.Context, actorID uuid.UUID, blocker *model.WorkItem, blockerDisplayID, newCategory string) {
+	if s.publisher == nil {
+		return
+	}
+	unblocked, err := s.relations.ListUnblockedBy(ctx, blocker.ID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("work_item_id", blocker.ID.String()).Msg("failed to list items unblocked by status change")
+		return
+	}
+	for _, x := range unblocked {
+		recipients, err := s.blockersResolvedRecipients(ctx, actorID, x)
+		if err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", x.ID.String()).Msg("failed to resolve unblocked-item recipients")
+			continue
+		}
+		if len(recipients) == 0 {
+			continue
+		}
+		evt := model.BlockersResolvedEvent{
+			WorkItemID:       x.ID,
+			ProjectKey:       x.ProjectKey,
+			ProjectID:        x.ProjectID,
+			ItemNumber:       x.ItemNumber,
+			Title:            x.Title,
+			BlockerDisplayID: blockerDisplayID,
+			BlockerTitle:     blocker.Title,
+			BlockerCategory:  newCategory,
+			ActorID:          actorID,
+			RecipientIDs:     recipients,
+		}
+		if err := s.publisher.Publish(model.SubjectBlockersResolved, evt); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Msg("failed to publish blockers resolved notification")
+		}
+	}
+}
+
+// blockersResolvedRecipients returns x's assignee and watchers, once each,
+// without the actor or anyone who can't read x's project.
+func (s *WorkItemService) blockersResolvedRecipients(ctx context.Context, actorID uuid.UUID, x model.UnblockedItem) ([]uuid.UUID, error) {
+	candidates := []uuid.UUID{}
+	if x.AssigneeID != nil {
+		candidates = append(candidates, *x.AssigneeID)
+	}
+	watchers, err := s.watchers.ListByWorkItem(ctx, x.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing watchers: %w", err)
+	}
+	for _, w := range watchers {
+		candidates = append(candidates, w.UserID)
+	}
+
+	seen := map[uuid.UUID]bool{actorID: true}
+	var recipients []uuid.UUID
+	for _, userID := range candidates {
+		if seen[userID] {
+			continue
+		}
+		seen[userID] = true
+		member, err := s.members.GetByProjectAndUser(ctx, x.ProjectID, userID)
+		if err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				continue
+			}
+			return nil, fmt.Errorf("checking project membership: %w", err)
+		}
+		if isReadRole(member.Role) {
+			recipients = append(recipients, userID)
+		}
+	}
+	return recipients, nil
 }
 
 // publishStatusChange publishes a status-change notification event (best-effort).

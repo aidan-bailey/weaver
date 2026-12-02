@@ -21,6 +21,10 @@
   "email.status_change.status": "الحالة: <strong>{{oldStatus}}</strong> \u2192 <strong>{{newStatus}}</strong>",
   "email.status_change.cta": "عرض عنصر العمل",
   "email.status_change.footer": "لقد تلقيت هذا البريد الإلكتروني لأن إشعارات تغيير الحالة مفعّلة للعناصر المعيّنة. يمكنك تغيير تفضيلات الإشعارات في إعدادات Weaver.",
+  "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} لم يعد محظورًا: {{title}}",
+  "email.blockers_resolved.intro": "تم إغلاق آخر عائق مفتوح له، <strong>{{blockerDisplayID}}</strong> {{blockerTitle}}. هذا العنصر جاهز للبدء:",
+  "email.blockers_resolved.cta": "عرض عنصر العمل",
+  "email.blockers_resolved.footer": "تلقيت هذا البريد لأنك مُسند إلى هذا العنصر أو تتابعه وقد فعّلت إشعارات العوائق. يمكنك تغيير تفضيلات الإشعارات في إعدادات Weaver.",
 
   "email.comment_assigned.subject": "[{{projectKey}}] تعليق جديد على #{{itemNumber}}: {{title}}",
   "email.comment_assigned.intro": "قام <strong>{{commenterName}}</strong> بالتعليق على عنصر عمل معيّن لك:",

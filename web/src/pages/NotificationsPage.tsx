@@ -4,28 +4,7 @@ import { ChevronDown, ChevronRight, Check } from 'lucide-react'
 import { useProjects } from '@/hooks/useProjects'
 import { useUserSetting, useSetUserSetting, useGlobalPreference, useSetGlobalPreference } from '@/hooks/useUserSettings'
 import { Spinner } from '@/components/ui/Spinner'
-
-interface NotificationPreferences {
-  assigned_to_me: boolean
-  any_update_on_watched: boolean
-  new_item_created: boolean
-  comments_on_assigned: boolean
-  comments_on_watched: boolean
-  status_changes_intermediate: boolean
-  status_changes_final: boolean
-  sla_breach: boolean
-}
-
-const defaultPreferences: NotificationPreferences = {
-  assigned_to_me: true,
-  any_update_on_watched: false,
-  new_item_created: false,
-  comments_on_assigned: false,
-  comments_on_watched: false,
-  status_changes_intermediate: false,
-  status_changes_final: false,
-  sla_breach: true,
-}
+import { type NotificationPreferences, withNotificationDefaults } from '@/utils/notificationPreferences'
 
 interface GlobalNotificationPreferences {
   added_to_project: boolean
@@ -51,6 +30,7 @@ const notificationOptions: NotificationOption[] = [
   { key: 'status_changes_intermediate', labelKey: 'preferences.notifications.statusChangesIntermediate', descKey: 'preferences.notifications.statusChangesIntermediateDesc', enabled: true },
   { key: 'status_changes_final', labelKey: 'preferences.notifications.statusChangesFinal', descKey: 'preferences.notifications.statusChangesFinalDesc', enabled: true },
   { key: 'sla_breach', labelKey: 'preferences.notifications.slaBreach', descKey: 'preferences.notifications.slaBreachDesc', enabled: true },
+  { key: 'blockers_resolved', labelKey: 'preferences.notifications.blockersResolved', descKey: 'preferences.notifications.blockersResolvedDesc', enabled: true },
 ]
 
 interface GlobalNotificationOption {
@@ -215,7 +195,7 @@ function ProjectNotificationCard({
   const { mutate: setSetting } = useSetUserSetting(projectKey)
   const [savedId, setSavedId] = useState<string | null>(null)
 
-  const currentPrefs: NotificationPreferences = prefs ?? defaultPreferences
+  const currentPrefs: NotificationPreferences = withNotificationDefaults(prefs)
 
   function handleToggle(optionKey: keyof NotificationPreferences) {
     const updated = { ...currentPrefs, [optionKey]: !currentPrefs[optionKey] }

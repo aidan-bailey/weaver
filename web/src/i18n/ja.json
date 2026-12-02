@@ -789,6 +789,8 @@
   "preferences.notifications.perProjectSection": "プロジェクト別通知",
   "preferences.notifications.slaBreach": "SLA違反",
   "preferences.notifications.slaBreachDesc": "作業項目がSLAの閾値に近づいた、または超過した際にメール通知を受信します",
+  "preferences.notifications.blockersResolved": "ブロッカーの解消",
+  "preferences.notifications.blockersResolvedDesc": "担当またはウォッチしている作業項目の最後の未解決ブロッカーがクローズされたとき",
   "preferences.notifications.statusChangesFinal": "最終ステータス変更",
   "preferences.notifications.statusChangesFinalDesc": "割り当てられた作業項目がクローズまたはキャンセルされたとき",
   "preferences.notifications.statusChangesIntermediate": "中間ステータス変更",

@@ -789,6 +789,8 @@
   "preferences.notifications.perProjectSection": "프로젝트별 알림",
   "preferences.notifications.slaBreach": "SLA 위반",
   "preferences.notifications.slaBreachDesc": "작업 항목이 SLA 임계값에 도달하거나 초과할 때 이메일 알림을 받습니다",
+  "preferences.notifications.blockersResolved": "차단 해제",
+  "preferences.notifications.blockersResolvedDesc": "담당하거나 지켜보는 작업 항목의 마지막 열린 차단 항목이 닫힐 때",
   "preferences.notifications.statusChangesFinal": "최종 상태 변경",
   "preferences.notifications.statusChangesFinalDesc": "할당된 작업 항목이 종료 또는 취소되었을 때",
   "preferences.notifications.statusChangesIntermediate": "중간 상태 변경",

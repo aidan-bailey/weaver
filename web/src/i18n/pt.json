@@ -789,6 +789,8 @@
   "preferences.notifications.perProjectSection": "Notificações por projeto",
   "preferences.notifications.slaBreach": "Violação de SLA",
   "preferences.notifications.slaBreachDesc": "Receber notificações por e-mail quando itens de trabalho se aproximam ou excedem os limites de SLA",
+  "preferences.notifications.blockersResolved": "Bloqueios resolvidos",
+  "preferences.notifications.blockersResolvedDesc": "Quando o último bloqueio aberto de um item de trabalho atribuído a você ou que você acompanha é fechado",
   "preferences.notifications.statusChangesFinal": "Mudanças de status finais",
   "preferences.notifications.statusChangesFinalDesc": "Quando um item de trabalho atribuído a você é fechado ou cancelado",
   "preferences.notifications.statusChangesIntermediate": "Mudanças de status intermediárias",

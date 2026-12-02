@@ -168,6 +168,11 @@ func main() {
 	)
 	dispatcher.Register(notifyStatusChange)
 
+	notifyBlockersResolved := workers.NewNotificationBlockersResolvedTask(
+		userRepo, userSettingRepo, emailSender, urlBuilder, log.Logger,
+	)
+	dispatcher.Register(notifyBlockersResolved)
+
 	notifyMemberAdded := workers.NewNotificationMemberAddedTask(
 		userRepo, userSettingRepo, emailSender, urlBuilder, log.Logger,
 	)

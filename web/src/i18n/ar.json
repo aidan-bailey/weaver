@@ -789,6 +789,8 @@
   "preferences.notifications.perProjectSection": "إشعارات كل مشروع",
   "preferences.notifications.slaBreach": "انتهاك اتفاقية مستوى الخدمة",
   "preferences.notifications.slaBreachDesc": "تلقي إشعارات بالبريد الإلكتروني عندما تقترب عناصر العمل من تجاوز حدود اتفاقية مستوى الخدمة أو تتجاوزها",
+  "preferences.notifications.blockersResolved": "حل العوائق",
+  "preferences.notifications.blockersResolvedDesc": "عند إغلاق آخر عائق مفتوح لعنصر عمل مُسند إليك أو تتابعه",
   "preferences.notifications.statusChangesFinal": "تغييرات الحالة النهائية",
   "preferences.notifications.statusChangesFinalDesc": "عند إغلاق أو إلغاء عنصر عمل معين لك",
   "preferences.notifications.statusChangesIntermediate": "تغييرات الحالة الوسيطة",

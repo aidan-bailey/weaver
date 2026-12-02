@@ -789,6 +789,8 @@
   "preferences.notifications.perProjectSection": "Projektspezifische Benachrichtigungen",
   "preferences.notifications.slaBreach": "SLA-Verletzung",
   "preferences.notifications.slaBreachDesc": "E-Mail-Benachrichtigungen erhalten, wenn Arbeitselemente SLA-Schwellenwerte erreichen oder überschreiten",
+  "preferences.notifications.blockersResolved": "Blocker aufgelöst",
+  "preferences.notifications.blockersResolvedDesc": "Wenn der letzte offene Blocker eines Arbeitselements, dem Sie zugewiesen sind oder das Sie beobachten, geschlossen wird",
   "preferences.notifications.statusChangesFinal": "Endgültige Statusänderungen",
   "preferences.notifications.statusChangesFinalDesc": "Wenn ein Ihnen zugewiesenes Arbeitselement geschlossen oder abgebrochen wird",
   "preferences.notifications.statusChangesIntermediate": "Zwischenstatus-Änderungen",

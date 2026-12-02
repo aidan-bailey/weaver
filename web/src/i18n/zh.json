@@ -789,6 +789,8 @@
   "preferences.notifications.perProjectSection": "按项目通知",
   "preferences.notifications.slaBreach": "SLA违反",
   "preferences.notifications.slaBreachDesc": "当工作项接近或超过SLA阈值时接收邮件通知",
+  "preferences.notifications.blockersResolved": "阻塞已解除",
+  "preferences.notifications.blockersResolvedDesc": "当您负责或关注的工作项的最后一个未关闭阻塞项被关闭时",
   "preferences.notifications.statusChangesFinal": "最终状态变更",
   "preferences.notifications.statusChangesFinalDesc": "当分配给您的工作项被关闭或取消时",
   "preferences.notifications.statusChangesIntermediate": "中间状态变更",

@@ -21,6 +21,10 @@
   "email.status_change.status": "ステータス: <strong>{{oldStatus}}</strong> \u2192 <strong>{{newStatus}}</strong>",
   "email.status_change.cta": "作業項目を表示",
   "email.status_change.footer": "このメールは、割り当てられた項目のステータス変更通知が有効になっているために送信されました。通知設定はWeaverの設定で変更できます。",
+  "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} のブロックが解除されました: {{title}}",
+  "email.blockers_resolved.intro": "最後の未解決のブロッカー <strong>{{blockerDisplayID}}</strong> {{blockerTitle}} がクローズされました。この項目は開始できます:",
+  "email.blockers_resolved.cta": "作業項目を表示",
+  "email.blockers_resolved.footer": "この項目の担当者またはウォッチャーで、ブロッカー通知を有効にしているため、このメールが送信されました。通知設定は Weaver の設定で変更できます。",
 
   "email.comment_assigned.subject": "[{{projectKey}}] #{{itemNumber}} に新しいコメント: {{title}}",
   "email.comment_assigned.intro": "<strong>{{commenterName}}</strong> があなたに割り当てられた作業項目にコメントしました:",

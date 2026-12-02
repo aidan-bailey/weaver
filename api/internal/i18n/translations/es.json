@@ -21,6 +21,10 @@
   "email.status_change.status": "Estado: <strong>{{oldStatus}}</strong> \u2192 <strong>{{newStatus}}</strong>",
   "email.status_change.cta": "Ver Elemento de Trabajo",
   "email.status_change.footer": "Recibiste este correo porque tienes las notificaciones de cambio de estado activadas para elementos asignados. Puedes cambiar tus preferencias de notificación en la configuración de Weaver.",
+  "email.blockers_resolved.subject": "[{{projectKey}}] #{{itemNumber}} ya no está bloqueado: {{title}}",
+  "email.blockers_resolved.intro": "Su último bloqueo abierto, <strong>{{blockerDisplayID}}</strong> {{blockerTitle}}, se cerró. Este elemento está listo para empezar:",
+  "email.blockers_resolved.cta": "Ver elemento de trabajo",
+  "email.blockers_resolved.footer": "Recibe este correo porque está asignado a este elemento o lo sigue y tiene activadas las notificaciones de bloqueos. Puede cambiar sus preferencias de notificación en la configuración de Weaver.",
 
   "email.comment_assigned.subject": "[{{projectKey}}] Nuevo comentario en #{{itemNumber}}: {{title}}",
   "email.comment_assigned.intro": "<strong>{{commenterName}}</strong> comentó en un elemento de trabajo asignado a ti:",

@@ -27,4 +27,5 @@ const (
 	PathDescriptionRevisions = "description-revisions"
 	PathRepositories     = "repositories"
 	PathAgentSession     = "agent-session"
+	PathAssistant        = "assistant"
 )

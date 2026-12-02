@@ -277,3 +277,26 @@ func TestSystemSettingUpsert(t *testing.T) {
 		t.Fatalf("expected value \"Brand2\", got %s", string(setting.Value))
 	}
 }
+
+func TestSystemSettingService_OnChange(t *testing.T) {
+	svc, _ := newTestSystemSettingService()
+	var gotKey string
+	var gotValue json.RawMessage
+	svc.SetOnChange(func(_ context.Context, key string, value json.RawMessage) {
+		gotKey, gotValue = key, value
+	})
+	if _, err := svc.Set(context.Background(), adminInfo(), model.SettingAssistantEnabled, json.RawMessage(`false`)); err != nil {
+		t.Fatal(err)
+	}
+	if gotKey != model.SettingAssistantEnabled || string(gotValue) != "false" {
+		t.Fatalf("hook got %q %s", gotKey, gotValue)
+	}
+	// A rejected Set does not call the hook.
+	gotKey = ""
+	if _, err := svc.Set(context.Background(), &model.AuthInfo{GlobalRole: model.RoleUser}, model.SettingAssistantEnabled, json.RawMessage(`true`)); err == nil {
+		t.Fatal("non-admin Set should fail")
+	}
+	if gotKey != "" {
+		t.Fatal("hook called for a rejected Set")
+	}
+}

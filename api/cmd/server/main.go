@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"golang.org/x/time/rate"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/config"
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
@@ -313,6 +314,44 @@ func main() {
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
 
+	// AI assistant (optional): the admins' chat panel, backed by the assistant runner.
+	assistantCfg, err := config.LoadAssistant(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid assistant configuration")
+	}
+	assistantDeps := service.AssistantDeps{
+		Repo:          repository.NewAssistantRepository(db),
+		Settings:      systemSettingRepo,
+		KeyMinter:     authService,
+		KeyRevoker:    apiKeyRepo,
+		SavedSearches: savedSearchRepo,
+		Projects:      projectRepo,
+		Users:         userRepo,
+		BaseURL:       cfg.BaseURL,
+	}
+	if assistantCfg != nil {
+		// Set Runner only when configured: a nil *assistant.Client in the
+		// interface would not be nil.
+		assistantDeps.Runner = assistant.NewClient(assistantCfg.URL, assistantCfg.Token)
+		log.Info().Str("url", assistantCfg.URL).Msg("AI assistant configured")
+	}
+	assistantService := service.NewAssistantService(assistantDeps)
+	defer assistantService.Close()
+	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
+		var on bool
+		if key != model.SettingAssistantEnabled || (json.Unmarshal(value, &on) == nil && on) {
+			return
+		}
+		// Switched off: stop every process and revoke its key, off the request.
+		go func() {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if err := assistantService.StopAll(stopCtx); err != nil {
+				log.Error().Err(err).Msg("stopping the AI assistant")
+			}
+		}()
+	})
+
 	// Initialize email sender
 	emailSender := email.NewSender(encryptor, systemSettingRepo)
 
@@ -395,7 +434,9 @@ func main() {
 	if loomCfg != nil {
 		systemSettings.SetLoomWebURL(loomCfg.WebURL)
 	}
+	systemSettings.SetAssistantAvailable(assistantService.Available)
 	agentSessions := handler.NewAgentSessionHandler(agentSessionService)
+	assistantHandler := handler.NewAssistantHandler(assistantService, 15*time.Second)
 	admin := handler.NewAdminHandler(adminService)
 	sla := handler.NewSLAHandler(slaService)
 	escalations := handler.NewEscalationHandler(escalationService)
@@ -789,6 +830,12 @@ func main() {
 				})
 			})
 
+			// AI assistant panel (system admins only)
+			r.Route("/"+handler.PathAssistant, func(r chi.Router) {
+				r.Use(middleware.RequireAdmin)
+				assistantHandler.Routes(r)
+			})
+
 			// Admin routes (requires admin role)
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
@@ -868,6 +915,12 @@ func main() {
 	go func() {
 		log.Info().Str("addr", srv.Addr).Msg("http server listening")
 		errCh <- srv.ListenAndServe()
+	}()
+	// Follow the conversations the runner kept alive across an API restart.
+	go func() {
+		if err := assistantService.ResumeConsumers(ctx); err != nil {
+			log.Error().Err(err).Msg("resuming AI assistant conversations")
+		}
 	}()
 
 	select {

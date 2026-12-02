@@ -592,3 +592,24 @@ func TestSystemSettingGetPublicHandler_LoomEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemSettingHandler_PublicAssistantAvailable(t *testing.T) {
+	for name, fn := range map[string]func(context.Context) bool{
+		"available": func(context.Context) bool { return true },
+		"nil":       nil,
+	} {
+		h, _ := systemSettingTestSetup(t)
+		if fn != nil {
+			h.SetAssistantAvailable(fn)
+		}
+		w := httptest.NewRecorder()
+		h.GetPublic(w, httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil))
+		var resp map[string]map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := resp["data"]["assistant_available"], fn != nil; got != want {
+			t.Fatalf("%s: assistant_available = %v, want %v", name, got, want)
+		}
+	}
+}

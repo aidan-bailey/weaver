@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 
+	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/config"
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
@@ -338,6 +339,27 @@ func main() {
 			Fn:       agentSessions.Sync,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+	}
+
+	// AI assistant (optional): revoke the keys of conversations whose process
+	// is gone, and stop everything while the setting is off.
+	assistantCfg, err := config.LoadAssistant(os.Getenv, os.ReadFile)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid assistant configuration")
+	}
+	if assistantCfg != nil {
+		assistantService := service.NewAssistantService(service.AssistantDeps{
+			Repo:       repository.NewAssistantRepository(db),
+			Runner:     assistant.NewClient(assistantCfg.URL, assistantCfg.Token),
+			Settings:   systemSettingRepo,
+			KeyRevoker: repository.NewAPIKeyRepository(db),
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "assistant.sweep",
+			Interval: 60 * time.Second,
+			Fn:       assistantService.Sweep,
+		})
+		log.Info().Str("url", assistantCfg.URL).Msg("AI assistant sweep configured")
 	}
 
 	// Run backfill if requested (before starting periodic tasks)

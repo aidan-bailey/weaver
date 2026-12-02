@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -23,6 +24,7 @@ type SystemSettingHandler struct {
 	maxUploadSize int64
 	loomEnabled   bool
 	loomWebURL    string
+	assistantOn   func(ctx context.Context) bool
 }
 
 // NewSystemSettingHandler creates a new SystemSettingHandler. maxUploadSize is
@@ -34,6 +36,12 @@ func NewSystemSettingHandler(settings *service.SystemSettingService, encryptor *
 
 // SetLoomEnabled makes GetPublic report whether the loom integration is configured.
 func (h *SystemSettingHandler) SetLoomEnabled(on bool) { h.loomEnabled = on }
+
+// SetAssistantAvailable makes GetPublic report assistant_available from fn
+// (configured and switched on).
+func (h *SystemSettingHandler) SetAssistantAvailable(fn func(ctx context.Context) bool) {
+	h.assistantOn = fn
+}
 
 // SetLoomWebURL makes GetPublic report loom's web app origin (LOOM_WEB_URL), "" when unset.
 func (h *SystemSettingHandler) SetLoomWebURL(url string) { h.loomWebURL = url }
@@ -155,6 +163,7 @@ func (h *SystemSettingHandler) GetPublic(w http.ResponseWriter, r *http.Request)
 	settings["loom_enabled"] = json.RawMessage(strconv.FormatBool(h.loomEnabled))
 	webURL, _ := json.Marshal(h.loomWebURL)
 	settings["loom_web_url"] = json.RawMessage(webURL)
+	settings["assistant_available"] = json.RawMessage(strconv.FormatBool(h.assistantOn != nil && h.assistantOn(r.Context())))
 
 	writeData(w, http.StatusOK, settings)
 }

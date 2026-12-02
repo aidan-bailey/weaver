@@ -19,6 +19,10 @@ func (rw *responseWriter) WriteHeader(code int) {
 	rw.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap lets http.ResponseController reach the underlying writer's Flush and
+// SetWriteDeadline, which streaming handlers (SSE) need.
+func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
+
 // Logging logs each HTTP request with method, path, status, and duration.
 // It also injects the logger into the request context for downstream use via log.Ctx(ctx).
 func Logging(logger zerolog.Logger) func(http.Handler) http.Handler {

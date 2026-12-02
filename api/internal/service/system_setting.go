@@ -23,6 +23,7 @@ type SystemSettingService struct {
 	settings      SystemSettingRepositoryInterface
 	publisher     EventPublisher
 	onBrandChange func(ctx context.Context, name string) error
+	onChange      func(ctx context.Context, key string, value json.RawMessage)
 }
 
 // NewSystemSettingService creates a new SystemSettingService.
@@ -33,6 +34,11 @@ func NewSystemSettingService(settings SystemSettingRepositoryInterface) *SystemS
 // SetPublisher configures the event publisher for backfill events.
 func (s *SystemSettingService) SetPublisher(p EventPublisher) {
 	s.publisher = p
+}
+
+// SetOnChange configures a callback invoked after every successful Set.
+func (s *SystemSettingService) SetOnChange(fn func(ctx context.Context, key string, value json.RawMessage)) {
+	s.onChange = fn
 }
 
 // SetBrandChangeHandler configures a callback invoked when brand_name is updated.
@@ -88,6 +94,10 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	log.Ctx(ctx).Info().
 		Str("key", key).
 		Msg("system setting saved")
+
+	if s.onChange != nil {
+		s.onChange(ctx, key, value)
+	}
 
 	// Trigger backfill when semantic search is enabled
 	if key == model.SettingFeatureSemanticSearch && s.publisher != nil {

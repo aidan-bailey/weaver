@@ -11,7 +11,7 @@ import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 export function SystemRepositoriesPage() {
   const { t } = useTranslation()
   return (
-    <div className="space-y-6">
+    <div className="max-w-3xl mx-auto space-y-6">
       <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('repositories.title')}</h2>
       <RepositoryCatalog slug="default" canManage description={t('repositories.systemDescription')} />
     </div>

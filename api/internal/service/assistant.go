@@ -42,6 +42,8 @@ type AssistantRepo interface {
 	GetConversation(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
 	EnsureConversation(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
 	SetAPIKey(ctx context.Context, userID uuid.UUID, keyID *uuid.UUID) error
+	// ClearAPIKey clears api_key_id only while it still holds keyID.
+	ClearAPIKey(ctx context.Context, userID, keyID uuid.UUID) error
 	SetSession(ctx context.Context, userID uuid.UUID, sessionID string) error
 	SetProgress(ctx context.Context, userID uuid.UUID, epoch string, lastSeq int64) error
 	ListWithKeys(ctx context.Context) ([]model.AssistantConversation, error)
@@ -436,7 +438,7 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, text 
 			log.Ctx(ctx).Error().Err(err).Msg("recording assistant progress")
 		}
 	}
-	s.startConsumer(user, newEpoch)
+	s.startConsumer(user, newEpoch, minted != nil)
 
 	m := &model.AssistantMessage{UserID: user, Role: model.AssistantRoleUser, Content: mustJSON(map[string]any{"text": text})}
 	if err := s.repo.AppendMessage(ctx, m); err != nil {
@@ -473,7 +475,9 @@ func (s *AssistantService) mintKey(ctx context.Context, user uuid.UUID) (uuid.UU
 	return key.ID, secret, nil
 }
 
-// revoke deletes keyID (if any) and clears the conversation's api_key_id.
+// revoke deletes keyID (if any) and clears the conversation's api_key_id if
+// it still names keyID: a caller acting on an older read (the worker's sweep
+// runs in another process) must not forget a newer key a Send recorded.
 func (s *AssistantService) revoke(ctx context.Context, user uuid.UUID, keyID *uuid.UUID) {
 	if keyID == nil {
 		return
@@ -481,7 +485,7 @@ func (s *AssistantService) revoke(ctx context.Context, user uuid.UUID, keyID *uu
 	if err := s.revoker.DeleteByID(ctx, *keyID); err != nil && !errors.Is(err, model.ErrNotFound) {
 		log.Ctx(ctx).Error().Err(err).Str("key_id", keyID.String()).Msg("revoking assistant key")
 	}
-	if err := s.repo.SetAPIKey(ctx, user, nil); err != nil {
+	if err := s.repo.ClearAPIKey(ctx, user, *keyID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("clearing assistant key")
 	}
 }
@@ -568,7 +572,7 @@ func (s *AssistantService) ResumeConsumers(ctx context.Context) error {
 		st := s.state(lc.UserID)
 		st.turnInFlight, st.lastSeq, st.epoch = lc.TurnInFlight, c.LastSeq, live.Epoch
 		s.mu.Unlock()
-		s.startConsumer(lc.UserID, false)
+		s.startConsumer(lc.UserID, false, false)
 	}
 	rows, err := s.repo.ListWithKeys(ctx)
 	if err != nil {
@@ -642,13 +646,18 @@ func isLive(l assistant.LiveList, user uuid.UUID) bool {
 }
 
 // startConsumer starts the user's background consumer from the state's epoch
-// and lastSeq. With one running it asks it to keep reading, or, with replace
-// (a new epoch, whose old stream is dead), cancels it and starts afresh.
-func (s *AssistantService) startConsumer(user uuid.UUID, replace bool) {
+// and lastSeq. With one running it keeps it, asking it to read past a
+// process exit when newProcess (this Send started a process whose events
+// follow the old one's), or, with replace (a new epoch, whose old stream is
+// dead), cancels it and starts afresh. A turn on the same live process sets
+// no restart, so that process's exit still revokes its key.
+func (s *AssistantService) startConsumer(user uuid.UUID, replace, newProcess bool) {
 	s.mu.Lock()
 	st := s.state(user)
 	if st.consumer != nil && !replace {
-		st.restart = true
+		if newProcess {
+			st.restart = true
+		}
 		s.mu.Unlock()
 		return
 	}

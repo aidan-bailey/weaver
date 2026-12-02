@@ -64,6 +64,14 @@ func (r *ahtRepo) SetAPIKey(_ context.Context, u uuid.UUID, k *uuid.UUID) error 
 	return r.set(u, func(c *model.AssistantConversation) { c.APIKeyID = k })
 }
 
+func (r *ahtRepo) ClearAPIKey(_ context.Context, u, k uuid.UUID) error {
+	return r.set(u, func(c *model.AssistantConversation) {
+		if c.APIKeyID != nil && *c.APIKeyID == k {
+			c.APIKeyID = nil
+		}
+	})
+}
+
 func (r *ahtRepo) SetSession(_ context.Context, u uuid.UUID, s string) error {
 	return r.set(u, func(c *model.AssistantConversation) { c.ClaudeSessionID = &s })
 }

@@ -62,6 +62,14 @@ func (r *asvRepo) SetAPIKey(_ context.Context, u uuid.UUID, k *uuid.UUID) error 
 	return r.with(u, func(c *model.AssistantConversation) { c.APIKeyID = k })
 }
 
+func (r *asvRepo) ClearAPIKey(_ context.Context, u, k uuid.UUID) error {
+	return r.with(u, func(c *model.AssistantConversation) {
+		if c.APIKeyID != nil && *c.APIKeyID == k {
+			c.APIKeyID = nil
+		}
+	})
+}
+
 func (r *asvRepo) SetSession(_ context.Context, u uuid.UUID, s string) error {
 	return r.with(u, func(c *model.AssistantConversation) { c.ClaudeSessionID = &s })
 }
@@ -668,6 +676,31 @@ func TestAssistant_ProcessExitRevokes(t *testing.T) {
 	eventually(t, "api_key_id cleared", func() bool { return e.repo.conv(e.admin.UserID).APIKeyID == nil })
 }
 
+// A second turn on the same live process must not stop the exit's cleanup:
+// when the process idles out, its key is revoked without waiting for a sweep.
+func TestAssistant_ProcessExitRevokesAfterTwoTurns(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, "one", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.finishTurn(t, 1)
+	e.runner.mu.Lock()
+	e.runner.after = 1
+	e.runner.mu.Unlock()
+	if _, err := e.svc.Send(ctx, e.admin, "two", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.finishTurn(t, 2)
+	if minted, _ := e.keys.counts(); minted != 1 {
+		t.Fatalf("minted %d keys for one process", minted)
+	}
+	e.runner.setLive(e.admin.UserID, false)
+	e.emit(assistant.Event{Seq: 3, Type: assistant.EventProcessExited})
+	eventually(t, "key revoked", func() bool { _, r := e.keys.counts(); return r == 1 })
+	eventually(t, "api_key_id cleared", func() bool { return e.repo.conv(e.admin.UserID).APIKeyID == nil })
+}
+
 // A Send right after an idle exit gets a new key that the exit's cleanup must
 // not revoke, and its events must still be consumed.
 func TestAssistant_SendAfterProcessExit(t *testing.T) {
@@ -1129,4 +1162,26 @@ func TestAssistant_ContextValidation(t *testing.T) {
 func errKey(err error) string {
 	k, _ := model.ErrorKey(err)
 	return k
+}
+
+// Revoking a stale key (a sweep's or StopAll's snapshot, read before a Send
+// replaced the key) must leave the row's newer key recorded, or no later
+// revocation could find it.
+func TestAssistant_RevokeStaleKeyKeepsNewer(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	u := e.admin.UserID
+	if _, err := e.repo.EnsureConversation(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	stale, fresh := uuid.New(), uuid.New()
+	_ = e.repo.SetAPIKey(ctx, u, &fresh)
+	e.svc.revoke(ctx, u, &stale)
+	if c := e.repo.conv(u); c.APIKeyID == nil || *c.APIKeyID != fresh {
+		t.Fatalf("stored key %v, want %v", c.APIKeyID, fresh)
+	}
+	e.svc.revoke(ctx, u, &fresh)
+	if c := e.repo.conv(u); c.APIKeyID != nil {
+		t.Fatalf("stored key %v after revoking it", c.APIKeyID)
+	}
 }

@@ -79,6 +79,14 @@ func (r *AssistantRepository) SetAPIKey(ctx context.Context, userID uuid.UUID, k
 		`UPDATE assistant_conversations SET api_key_id = $2, updated_at = now() WHERE user_id = $1`, userID, keyID)
 }
 
+// ClearAPIKey clears the recorded key only while it is still keyID, so a
+// revocation based on an older read cannot drop a newer key.
+func (r *AssistantRepository) ClearAPIKey(ctx context.Context, userID, keyID uuid.UUID) error {
+	return r.update(ctx, "clearing assistant key",
+		`UPDATE assistant_conversations SET api_key_id = NULL, updated_at = now() WHERE user_id = $1 AND api_key_id = $2`,
+		userID, keyID)
+}
+
 // SetSession records the Claude session to resume.
 func (r *AssistantRepository) SetSession(ctx context.Context, userID uuid.UUID, sessionID string) error {
 	return r.update(ctx, "recording assistant session",

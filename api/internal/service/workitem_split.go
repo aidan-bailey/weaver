@@ -68,6 +68,7 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 	}
 
 	displayID := fmt.Sprintf("%s-%d", project.Key, item.ItemNumber)
+	assignee, complexity, parent := s.splitCopyable(ctx, info, project, item)
 	inputs := make([]CreateWorkItemInput, len(entries))
 	for i, e := range entries {
 		name := repoDisplayName(repos[i])
@@ -84,10 +85,10 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 			Title:         title,
 			Description:   &desc,
 			Priority:      item.Priority,
-			AssigneeID:    item.AssigneeID,
+			AssigneeID:    assignee,
 			Labels:        append([]string(nil), item.Labels...),
-			Complexity:    item.Complexity,
-			ParentID:      item.ParentID,
+			Complexity:    complexity,
+			ParentID:      parent,
 			QueueID:       item.QueueID,
 			MilestoneID:   item.MilestoneID,
 			Visibility:    item.Visibility,
@@ -96,14 +97,18 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 		}
 	}
 
+	// From here on the split finishes or is undone whatever the client does:
+	// a cancelled request would otherwise stop it between a committed insert
+	// and the step that records its undo.
+	ctx = context.WithoutCancel(ctx)
+
 	// undo holds one compensating step per completed write, run in reverse
-	// on failure, with a context that outlives a cancelled request.
+	// on failure.
 	var undo []func(context.Context) error
 	fail := func(cause error) error {
-		uctx := context.WithoutCancel(ctx)
 		clean := true
 		for i := len(undo) - 1; i >= 0; i-- {
-			if err := undo[i](uctx); err != nil {
+			if err := undo[i](ctx); err != nil {
 				clean = false
 				log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Int("step", i).
 					Msg("undoing a failed work item split")
@@ -158,6 +163,35 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 
 	s.attachRepoSummaries(ctx, created)
 	return created, nil
+}
+
+// splitCopyable returns the original's assignee, complexity and parent to copy
+// onto the split items, dropping each one the create path would now refuse:
+// an assignee who left the project or became a viewer or customer, a
+// complexity the project no longer allows, and a parent in a project where
+// the caller can't add items. Splitting is the only way past the start block,
+// so a stale field must not stop it.
+func (s *WorkItemService) splitCopyable(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem) (*uuid.UUID, *int, *uuid.UUID) {
+	assignee := item.AssigneeID
+	if assignee != nil {
+		m, err := s.members.GetByProjectAndUser(ctx, project.ID, *assignee)
+		if err != nil || m.Role == model.ProjectRoleViewer || m.Role == model.ProjectRoleCustomer {
+			assignee = nil
+		}
+	}
+	complexity := item.Complexity
+	if complexity != nil && validateComplexity(*complexity, project.AllowedComplexityValues) != nil {
+		complexity = nil
+	}
+	parent := item.ParentID
+	if parent != nil {
+		p, err := s.items.GetByID(ctx, *parent)
+		if err != nil || (p.ProjectID != project.ID && s.requireRole(ctx, info, p.ProjectID,
+			model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember) != nil) {
+			parent = nil
+		}
+	}
+	return assignee, complexity, parent
 }
 
 // splitRepos checks entries against the item's links and returns each entry's

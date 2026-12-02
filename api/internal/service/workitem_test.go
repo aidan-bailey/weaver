@@ -239,8 +239,10 @@ type mockWorkItemRepo struct {
 	projectDeletedFn   func(projectID uuid.UUID) bool
 	countIncompleteFn  func(itemID uuid.UUID) (int, error)
 	beforeCheckboxTxFn func()
-	creates            int // calls to Create
-	createErrOn        int // when > 0, the createErrOn-th Create (from 1) fails
+	creates            int    // calls to Create
+	createErrOn        int    // when > 0, the createErrOn-th Create (from 1) fails
+	afterCreate        func() // when set, runs after each successful Create
+	honorCtx           bool   // when set, GetByProjectAndNumber fails on a cancelled context
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -316,6 +318,9 @@ func (m *mockWorkItemRepo) Create(_ context.Context, item *model.WorkItem) error
 	cp := cloneWorkItem(item)
 	m.items[item.ID] = cp
 	m.byProjectNum[itemKey(item.ProjectID, item.ItemNumber)] = cp
+	if m.afterCreate != nil {
+		m.afterCreate()
+	}
 	return nil
 }
 
@@ -327,7 +332,10 @@ func (m *mockWorkItemRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 	return cloneWorkItem(item), nil
 }
 
-func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error) {
+func (m *mockWorkItemRepo) GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error) {
+	if m.honorCtx && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	key := itemKey(projectID, itemNumber)
 	item, ok := m.byProjectNum[key]
 	if !ok || item.DeletedAt != nil {

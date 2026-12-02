@@ -329,3 +329,74 @@ func TestRepoDisplayName(t *testing.T) {
 		}
 	}
 }
+
+// A client that disconnects mid-split must not leave items behind: the writes
+// run to completion (or are undone) whatever the request context does.
+func TestSplit_FinishesAfterClientCancels(t *testing.T) {
+	e := newSplitEnv(t, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.s.itemRepo.afterCreate = cancel
+	e.s.itemRepo.honorCtx = true
+	items, err := e.s.svc.Split(ctx, e.owner, "TEST", e.original.ItemNumber, e.entries())
+	if err != nil {
+		t.Fatalf("Split after cancel: %v", err)
+	}
+	if len(items) != 2 || e.originalLinks(t) != 0 || len(e.s.relationRepo.relations) != 2 {
+		t.Fatalf("items %d, original links %d, relations %d", len(items), e.originalLinks(t), len(e.s.relationRepo.relations))
+	}
+}
+
+// Fields the create path re-checks are dropped when they no longer hold,
+// rather than failing the split: it is the only way past the start block.
+func TestSplit_DropsStaleAssignee(t *testing.T) {
+	e := newSplitEnv(t, 2)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.s.itemRepo.items[e.original.ID].AssigneeID = &viewer.UserID
+	items, err := e.s.svc.Split(context.Background(), e.owner, "TEST", e.original.ItemNumber, e.entries())
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	for _, it := range items {
+		if it.AssigneeID != nil {
+			t.Errorf("%d kept assignee %s", it.ItemNumber, *it.AssigneeID)
+		}
+	}
+}
+
+func TestSplit_DropsDisallowedComplexity(t *testing.T) {
+	e := newSplitEnv(t, 2)
+	seven := 7
+	e.s.itemRepo.items[e.original.ID].Complexity = &seven
+	e.project.AllowedComplexityValues = []int{1, 2, 3}
+	items, err := e.s.svc.Split(context.Background(), e.owner, "TEST", e.original.ItemNumber, e.entries())
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	for _, it := range items {
+		if it.Complexity != nil {
+			t.Errorf("%d kept complexity %d", it.ItemNumber, *it.Complexity)
+		}
+	}
+}
+
+func TestSplit_DropsParentCallerCannotWrite(t *testing.T) {
+	ctx := context.Background()
+	e := newSplitEnv(t, 2)
+	other := &model.Project{ID: uuid.New(), Key: "OTHER", Name: "Other", NamespaceID: e.project.NamespaceID}
+	e.s.projectRepo.Create(ctx, other)
+	parent := &model.WorkItem{ID: uuid.New(), ProjectID: other.ID, Type: "epic", Title: "Elsewhere", Status: "open"}
+	if err := e.s.itemRepo.Create(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	e.s.itemRepo.items[e.original.ID].ParentID = &parent.ID
+	items, err := e.s.svc.Split(ctx, e.owner, "TEST", e.original.ItemNumber, e.entries())
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	for _, it := range items {
+		if p := e.s.itemRepo.items[it.ID].ParentID; p != nil {
+			t.Errorf("%d kept parent %s in a project the caller can't write to", it.ItemNumber, *p)
+		}
+	}
+}

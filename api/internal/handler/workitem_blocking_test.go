@@ -196,3 +196,70 @@ func TestCreateRelation_Handler_RelatesToNeedsReadAccess(t *testing.T) {
 		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+// --- Blocked state on read ---
+
+// getJSON sends a GET to the handler method with chi params and decodes the body.
+func (env *workItemTestEnv) getJSON(t *testing.T, fn http.HandlerFunc, target string, params map[string]string) map[string]interface{} {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	ctx = model.ContextWithAuthInfo(ctx, env.info)
+	w := httptest.NewRecorder()
+	fn(w, req.WithContext(ctx))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET %s: expected 200, got %d: %s", target, w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	return resp
+}
+
+func TestListWorkItems_Handler_BlockerSummary(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	blocked := env.addItem(t, env.projectID, "blocked")
+	env.addItem(t, env.projectID, "free")
+	env.itemRepo.blockerSummaries = map[uuid.UUID]model.BlockerSummary{blocked.ID: {Open: 2}}
+
+	resp := env.getJSON(t, env.handler.List, "/api/v1/default/projects/TEST/items", map[string]string{"projectKey": "TEST"})
+	byTitle := map[string]map[string]interface{}{}
+	for _, d := range resp["data"].([]interface{}) {
+		item := d.(map[string]interface{})
+		byTitle[item["title"].(string)] = item
+	}
+	for title, want := range map[string]float64{"blocked": 2, "free": 0} {
+		summary, ok := byTitle[title]["blocker_summary"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("%s: blocker_summary missing: %v", title, byTitle[title])
+		}
+		if summary["open"] != want {
+			t.Fatalf("%s: expected blocker_summary.open %v, got %v", title, want, summary["open"])
+		}
+	}
+}
+
+func TestGetWorkItem_Handler_SubItemSummaryBlocked(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	parent := env.addItem(t, env.projectID, "epic")
+	env.itemRepo.blockedChildren = map[uuid.UUID]bool{}
+	for i := 0; i < 3; i++ {
+		child := env.addItem(t, env.projectID, "child")
+		env.itemRepo.items[child.ID].ParentID = &parent.ID
+		if i < 2 {
+			env.itemRepo.blockedChildren[child.ID] = true
+		}
+	}
+
+	resp := env.getJSON(t, env.handler.Get, "/api/v1/default/projects/TEST/items/1",
+		map[string]string{"projectKey": "TEST", "itemNumber": strconv.Itoa(parent.ItemNumber)})
+	summary := resp["data"].(map[string]interface{})["sub_item_summary"].(map[string]interface{})
+	if summary["total"] != float64(3) || summary["completed"] != float64(0) || summary["blocked"] != float64(2) {
+		t.Fatalf("expected sub_item_summary {total:3 completed:0 blocked:2}, got %v", summary)
+	}
+}

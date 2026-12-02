@@ -233,6 +233,7 @@ func (m *mockWorkflowRepo) IsInUse(_ context.Context, _ uuid.UUID) (bool, error)
 
 type mockWorkItemRepo struct {
 	blockerSummaries map[uuid.UUID]model.BlockerSummary
+	blockedChildren  map[uuid.UUID]bool // child IDs GetSubItemSummaries counts as blocked
 	items        map[uuid.UUID]*model.WorkItem
 	byProjectNum map[string]*model.WorkItem
 	counters     map[uuid.UUID]int
@@ -472,6 +473,9 @@ func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uu
 		cat := m.statusCategory(item.Status)
 		if cat == model.CategoryDone || cat == model.CategoryCancelled {
 			s.Completed++
+		}
+		if m.blockedChildren[item.ID] {
+			s.Blocked++
 		}
 		out[*item.ParentID] = s
 	}

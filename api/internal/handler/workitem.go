@@ -80,6 +80,7 @@ type workItemResponse struct {
 	ParentID         *uuid.UUID             `json:"parent_id,omitempty"`
 	Parent           *model.ParentSummary   `json:"parent,omitempty"`
 	SubItemSummary   *model.SubItemSummary  `json:"sub_item_summary,omitempty"`
+	BlockerSummary   model.BlockerSummary   `json:"blocker_summary"`
 	Visibility       string                     `json:"visibility"`
 	Labels           []string                   `json:"labels"`
 	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
@@ -118,6 +119,7 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		ParentID:         item.ParentID,
 		Parent:           item.Parent,
 		SubItemSummary:   item.SubItemSummary,
+		BlockerSummary:   item.BlockerSummary,
 		Visibility:       item.Visibility,
 		Labels:           item.Labels,
 		Repositories:     item.Repositories,

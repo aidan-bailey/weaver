@@ -688,6 +688,64 @@ func (m *mockWorkItemRepo) DetachCrossProjectLinksForProject(_ context.Context, 
 	return links, nil
 }
 
+func (m *mockWorkItemRepo) CreateWithParentDescriptionUpdate(
+	ctx context.Context,
+	child *model.WorkItem,
+	parentID uuid.UUID,
+	expectedOldDesc *string,
+	rewriteFn func(displayID string) (string, error),
+) (string, error) {
+	parent, ok := m.items[parentID]
+	if !ok || parent.DeletedAt != nil {
+		return "", model.ErrNotFound
+	}
+
+	expectedStr := ""
+	if expectedOldDesc != nil {
+		expectedStr = *expectedOldDesc
+	}
+	currentStr := ""
+	if parent.Description != nil {
+		currentStr = *parent.Description
+	}
+	if currentStr != expectedStr {
+		return "", model.NewKeyedError(model.ErrConflict, "description_changed",
+			"description has changed since it was loaded", nil)
+	}
+
+	nextPos, err := m.NextSubItemPosition(ctx, parentID)
+	if err != nil {
+		return "", err
+	}
+
+	nextNum := m.counters[child.ProjectID] + 1
+	displayID := ""
+	if key, ok := m.projectKeys[child.ProjectID]; ok {
+		displayID = fmt.Sprintf("%s-%d", key, nextNum)
+	}
+
+	newDesc, err := rewriteFn(displayID)
+	if err != nil {
+		return "", err
+	}
+
+	child.ParentPosition = nextPos
+	child.ItemNumber = nextNum
+	child.DisplayID = displayID
+	m.counters[child.ProjectID] = nextNum
+	now := time.Now()
+	child.CreatedAt = now
+	child.UpdatedAt = now
+	cp := *child
+	m.items[child.ID] = &cp
+	m.byProjectNum[wiKey(child.ProjectID, child.ItemNumber)] = &cp
+
+	descCopy := newDesc
+	parent.Description = &descCopy
+	parent.UpdatedAt = now
+	return newDesc, nil
+}
+
 func strContains(slice []string, s string) bool {
 	for _, v := range slice {
 		if v == s {

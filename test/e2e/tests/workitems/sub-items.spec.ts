@@ -67,7 +67,14 @@ test.describe('Sub-items', () => {
     await expect(parentRow.getByTestId('sub-item-rollup')).toHaveText('0/2');
 
     const childRow = table.locator('tr', { hasText: 'Sub-item alpha' });
-    await expect(childRow.getByTestId('parent-chip')).toHaveText(`↳ ${parent.display_id}`);
+    const listParentChip = childRow.getByTestId('parent-chip');
+    await expect(listParentChip).toHaveText(`↳ ${parent.display_id}`);
+
+    // Clicking the parent chip navigates directly to the parent, not the child
+    await listParentChip.click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items/${parent.item_number}$`), { timeout: 10000 });
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await expect(table).toBeVisible({ timeout: 10000 });
 
     // Switch to Board view and verify rollup pill and parent chip on cards
     await page.getByRole('button', { name: 'Board', exact: true }).click();
@@ -163,7 +170,11 @@ test.describe('Sub-items', () => {
     const reviewCard = page.locator('[draggable="true"]', { hasText: 'Gated review parent' });
     await expect(reviewCard).toBeVisible({ timeout: 10000 });
     await reviewCard.getByRole('button', { name: '…' }).click();
-    await expect(reviewCard.getByRole('button', { name: 'Done', exact: true })).toBeDisabled();
+    const disabledDoneBtn = reviewCard.getByRole('button', { name: 'Done', exact: true });
+    await expect(disabledDoneBtn).toBeDisabled();
+    // Clicking the disabled Done option must not bubble and navigate off the board
+    await disabledDoneBtn.click({ force: true });
+    await expect(page).toHaveURL(/view=board/);
 
     // Check DetailSidebar on parentCancellable: cancelled remains selectable
     await page.goto(`/d/projects/${testProject.key}/items/${parentCancellable.item_number}`);
@@ -333,8 +344,12 @@ test.describe('Sub-items', () => {
     await saveDialog.getByRole('button', { name: 'Save Search', exact: true }).click();
     await expect(saveDialog).not.toBeVisible({ timeout: 5000 });
 
-    // Clear filters, reload page, re-select Saved Search and verify hierarchy filter persists
+    // Clear filters, wait for debounced view state persistence, reload page, and re-select Saved Search
+    const clearStateResp = page.waitForResponse(
+      (res) => res.url().includes('workitem_view_state') && res.request().method() === 'PUT' && res.ok(),
+    );
     await page.locator('button[aria-label="Clear all filters"]').first().click();
+    await clearStateResp;
     await expect(table.getByText('Standalone task')).toBeVisible({ timeout: 10000 });
     await expect(table.getByText('Nested sub-item')).toBeVisible();
 

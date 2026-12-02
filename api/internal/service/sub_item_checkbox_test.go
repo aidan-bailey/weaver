@@ -291,3 +291,47 @@ func TestWorkItemService_CreateSubItemFromCheckbox_TargetProjectAndPermissions(t
 		t.Fatalf("expected rewritten description %q, got %q", "- [ ] "+res.SubItem.DisplayID, res.Description)
 	}
 }
+
+func TestWorkItemService_CreateSubItemFromCheckbox_ConcurrentDescriptionConflict(t *testing.T) {
+	ctx := context.Background()
+	s := newTestWorkItemSetup()
+	owner := userAuthInfo()
+	nsID := uuid.New()
+	proj := setupNamedProjectInNamespace(t, s, "RACE", &nsID, owner, model.ProjectRoleOwner)
+
+	desc := "- [ ] Race checkbox"
+	parent, err := s.svc.Create(ctx, owner, proj.Key, CreateWorkItemInput{
+		Type:        model.WorkItemTypeEpic,
+		Title:       "Parent",
+		Description: &desc,
+	})
+	if err != nil {
+		t.Fatalf("creating parent: %v", err)
+	}
+
+	counterBefore := s.itemRepo.counters[proj.ID]
+	// Simulate another request mutating parent.Description after the initial read
+	// and right before the transactional FOR UPDATE check runs.
+	s.itemRepo.beforeCheckboxTxFn = func() {
+		mutated := "- [ ] RACE-99"
+		s.itemRepo.items[parent.ID].Description = &mutated
+	}
+	defer func() { s.itemRepo.beforeCheckboxTxFn = nil }()
+
+	_, err = s.svc.CreateSubItemFromCheckbox(ctx, owner, proj.Key, parent.ItemNumber, CreateSubItemFromCheckboxInput{
+		LineNumber:   1,
+		ExpectedLine: "- [ ] Race checkbox",
+	})
+	assertKeyedError(t, err, model.ErrConflict, "description_changed", nil)
+
+	subs, err := s.itemRepo.ListSubItems(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("listing sub-items: %v", err)
+	}
+	if len(subs) != 0 {
+		t.Fatalf("expected 0 sub-items after concurrent conflict, got %d", len(subs))
+	}
+	if s.itemRepo.counters[proj.ID] != counterBefore {
+		t.Fatalf("expected item counter to remain %d on conflict, got %d", counterBefore, s.itemRepo.counters[proj.ID])
+	}
+}

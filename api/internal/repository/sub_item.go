@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -486,4 +487,102 @@ func (r *WorkItemRepository) DetachCrossProjectLinksForProject(ctx context.Conte
 		return nil, fmt.Errorf("committing cross-project detach transaction: %w", err)
 	}
 	return links, nil
+}
+
+// CreateWithParentDescriptionUpdate atomically locks the parent work item row,
+// verifies its description still matches expectedOldDesc, assigns the next
+// sub-item position and sequential item number, rewrites the parent description
+// via rewriteFn, inserts the new child work item, and updates the parent's
+// description in a single database transaction.
+func (r *WorkItemRepository) CreateWithParentDescriptionUpdate(
+	ctx context.Context,
+	child *model.WorkItem,
+	parentID uuid.UUID,
+	expectedOldDesc *string,
+	rewriteFn func(displayID string) (string, error),
+) (string, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("beginning checkbox promotion transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var currentDesc sql.NullString
+	err = tx.QueryRowContext(ctx,
+		`SELECT description FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		parentID).Scan(&currentDesc)
+	if err == sql.ErrNoRows {
+		return "", model.ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("locking parent work item: %w", err)
+	}
+
+	expectedStr := ""
+	if expectedOldDesc != nil {
+		expectedStr = *expectedOldDesc
+	}
+	currentStr := ""
+	if currentDesc.Valid {
+		currentStr = currentDesc.String
+	}
+	if currentStr != expectedStr {
+		return "", model.NewKeyedError(model.ErrConflict, "description_changed",
+			"description has changed since it was loaded", nil)
+	}
+
+	var nextPos int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(parent_position), -1) + 1
+		 FROM work_items
+		 WHERE parent_id = $1 AND deleted_at IS NULL`,
+		parentID).Scan(&nextPos); err != nil {
+		return "", fmt.Errorf("computing next sub-item position: %w", err)
+	}
+	child.ParentPosition = nextPos
+
+	var itemNumber int
+	var projectKey string
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE projects SET item_counter = item_counter + 1 WHERE id = $1 RETURNING item_counter, key`,
+		child.ProjectID).Scan(&itemNumber, &projectKey); err != nil {
+		return "", fmt.Errorf("incrementing item counter: %w", err)
+	}
+	child.ItemNumber = itemNumber
+	child.DisplayID = fmt.Sprintf("%s-%d", projectKey, itemNumber)
+
+	newDesc, err := rewriteFn(child.DisplayID)
+	if err != nil {
+		return "", err
+	}
+
+	customFieldsJSON, err := json.Marshal(child.CustomFields)
+	if err != nil {
+		return "", fmt.Errorf("marshaling custom fields: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO work_items (
+			id, project_id, queue_id, milestone_id, parent_id, parent_position, item_number, display_id, type, title, description,
+			status, priority, assignee_id, reporter_id, portal_contact_id, visibility,
+			labels, complexity, custom_fields, due_date, sla_target_at, estimated_seconds
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+		child.ID, child.ProjectID, child.QueueID, child.MilestoneID, child.ParentID, child.ParentPosition, child.ItemNumber, child.DisplayID,
+		child.Type, child.Title, child.Description, child.Status, child.Priority,
+		child.AssigneeID, child.ReporterID, child.PortalContactID, child.Visibility,
+		pq.Array(child.Labels), child.Complexity, customFieldsJSON, child.DueDate, child.SLATargetAt, child.EstimatedSeconds); err != nil {
+		return "", fmt.Errorf("inserting sub-item: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE work_items SET description = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL`,
+		parentID, newDesc); err != nil {
+		return "", fmt.Errorf("updating parent description: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("committing checkbox promotion transaction: %w", err)
+	}
+
+	return newDesc, nil
 }

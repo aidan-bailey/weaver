@@ -36,6 +36,7 @@ type WorkItemRepository interface {
 	ReorderSubItems(ctx context.Context, parentID uuid.UUID, orderedIDs []uuid.UUID) error
 	DetachDirectChildren(ctx context.Context, parentID uuid.UUID) ([]model.WorkItem, error)
 	DetachCrossProjectLinksForProject(ctx context.Context, projectID uuid.UUID) ([]model.DetachedSubItemLink, error)
+	CreateWithParentDescriptionUpdate(ctx context.Context, child *model.WorkItem, parentID uuid.UUID, expectedOldDesc *string, rewriteFn func(displayID string) (string, error)) (string, error)
 }
 
 // WorkItemEventRepository defines persistence operations for work item events.
@@ -375,6 +376,18 @@ func (s *WorkItemService) SetEmbedCache(cache *FeatureFlagCache) { s.embedCache 
 
 // Create creates a new work item in the given project.
 func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, projectKey string, input CreateWorkItemInput) (*model.WorkItem, error) {
+	return s.createWorkItem(ctx, info, projectKey, input, func(item *model.WorkItem) error {
+		return s.items.Create(ctx, item)
+	})
+}
+
+func (s *WorkItemService) createWorkItem(
+	ctx context.Context,
+	info *model.AuthInfo,
+	projectKey string,
+	input CreateWorkItemInput,
+	persistFn func(*model.WorkItem) error,
+) (*model.WorkItem, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
 		return nil, err
@@ -564,7 +577,7 @@ func (s *WorkItemService) Create(ctx context.Context, info *model.AuthInfo, proj
 		SLATargetAt:    slaTargetAt,
 	}
 
-	if err := s.items.Create(ctx, item); err != nil {
+	if err := persistFn(item); err != nil {
 		return nil, fmt.Errorf("creating work item: %w", err)
 	}
 
@@ -2965,8 +2978,7 @@ func parseDisplayID(displayID string) (string, int, error) {
 	}
 	key := displayID[:idx]
 	numStr := displayID[idx+1:]
-	var num int
-	_, err := fmt.Sscanf(numStr, "%d", &num)
+	num, err := strconv.Atoi(numStr)
 	if err != nil || num <= 0 {
 		return "", 0, fmt.Errorf("invalid item number in display ID")
 	}

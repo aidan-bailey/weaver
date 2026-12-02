@@ -520,6 +520,69 @@ func TestListWorkItemsTool_HierarchyFilters(t *testing.T) {
 			t.Errorf("query %q missing %q", srv.listQuery, want)
 		}
 	}
+
+	// Explicit null values must be treated as unset, not false.
+	srv.listQuery = ""
+	result, err = handleListWorkItems(context.Background(), toolRequest(map[string]any{
+		"project":       "TF",
+		"has_parent":    nil,
+		"has_sub_items": nil,
+	}))
+	if err != nil {
+		t.Fatalf("handleListWorkItems(null): %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("unexpected error result: %s", resultText(t, result))
+	}
+	for _, forbidden := range []string{"has_parent=", "has_sub_items="} {
+		if strings.Contains(srv.listQuery, forbidden) {
+			t.Errorf("null boolean should be omitted, got query %q", srv.listQuery)
+		}
+	}
+
+	// Verify parent and sub-item summary formatting in list_work_items output.
+	formatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/user/namespaces":
+			writeData(t, w, []map[string]any{{"slug": "default", "is_default": true}})
+		case "/api/v1/default/projects":
+			writeData(t, w, []map[string]any{{"key": "TF", "name": "Test"}})
+		case "/api/v1/default/projects/TF/items":
+			writeData(t, w, []WorkItem{{
+				ID:         "0198f1a0-2222-7000-8000-000000000002",
+				ProjectKey: "TF",
+				ItemNumber: 2,
+				DisplayID:  "TF-2",
+				Type:       "task",
+				Title:      "Child with kids",
+				Status:     "in_progress",
+				Priority:   "medium",
+				Parent: &ParentSummary{
+					ID:         "0198f1a0-1111-7000-8000-000000000001",
+					ProjectKey: "TF",
+					ItemNumber: 1,
+					DisplayID:  "TF-1",
+					Title:      "Parent",
+				},
+				SubItemSummary: &SubItemSummary{Total: 3, Completed: 1},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(formatSrv.Close)
+	useServerURL(t, formatSrv.URL)
+
+	res, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{"project": "TF"}))
+	if err != nil {
+		t.Fatalf("handleListWorkItems(format): %v", err)
+	}
+	text := resultText(t, res)
+	for _, want := range []string{"parent: TF-1", "sub-items: 1/3"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("list output missing %q:\n%s", want, text)
+		}
+	}
 }
 
 func TestFormatWorkItemWithClient_Hierarchy(t *testing.T) {

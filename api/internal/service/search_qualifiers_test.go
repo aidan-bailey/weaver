@@ -271,6 +271,10 @@ func TestWorkItemServiceList_HierarchyQualifiers(t *testing.T) {
 			filter: &model.WorkItemFilter{Search: "parent:not-a-num"},
 		},
 		{
+			name:   "display id with trailing non-digits returns empty without error",
+			filter: &model.WorkItemFilter{Search: "parent:PROJ-1abc"},
+		},
+		{
 			name:   "project in another namespace returns empty without error",
 			filter: &model.WorkItemFilter{Search: "parent:OTHERNS-1"},
 		},

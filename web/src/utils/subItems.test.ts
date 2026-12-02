@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   classifyTaskListLine,
+  formatBulkUpdateErrors,
   hierarchyToQueryParams,
   hasIncompleteSubItems,
   remainingSubItems,
@@ -104,5 +105,72 @@ describe('hasIncompleteSubItems & remainingSubItems', () => {
 
     expect(hasIncompleteSubItems({ total: 3, completed: 3 })).toBe(false)
     expect(remainingSubItems({ total: 3, completed: 3 })).toBe(0)
+  })
+})
+
+describe('formatBulkUpdateErrors', () => {
+  const t = (key: string, params?: Record<string, unknown>) => {
+    if (key === 'errors.sub_items_incomplete') {
+      return `Cannot complete this item while ${params?.count} sub-item(s) remain open.`
+    }
+    if (key === 'workitems.bulk.transitionError') {
+      return `Invalid status transition for: ${params?.items}`
+    }
+    return key
+  }
+
+  it('surfaces localized sub_items_incomplete message instead of generic transition error', () => {
+    const msg = formatBulkUpdateErrors(
+      [
+        {
+          itemNumber: 1,
+          displayId: 'PROJ-1',
+          message: 'cannot complete',
+          error: {
+            response: {
+              data: {
+                error: {
+                  error_key: 'sub_items_incomplete',
+                  params: { count: '2' },
+                },
+              },
+            },
+          },
+        },
+      ],
+      (n) => `PROJ-${n}`,
+      t,
+    )
+    expect(msg).toBe('PROJ-1: Cannot complete this item while 2 sub-item(s) remain open.')
+  })
+
+  it('falls back to transitionError for unkeyed failures and separates mixed batches', () => {
+    const msg = formatBulkUpdateErrors(
+      [
+        {
+          itemNumber: 1,
+          message: 'incomplete',
+          error: {
+            response: {
+              data: {
+                error: {
+                  error_key: 'sub_items_incomplete',
+                  params: { count: '1' },
+                },
+              },
+            },
+          },
+        },
+        {
+          itemNumber: 2,
+          message: 'invalid transition',
+        },
+      ],
+      (n) => `PROJ-${n}`,
+      t,
+    )
+    expect(msg).toBe(
+      'PROJ-1: Cannot complete this item while 1 sub-item(s) remain open. Invalid status transition for: PROJ-2',
+    )
   })
 })

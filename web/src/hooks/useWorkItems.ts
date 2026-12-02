@@ -103,23 +103,31 @@ export function useDeleteWorkItem(projectKey: string) {
   })
 }
 
+export interface BulkUpdateFailure {
+  itemNumber: number
+  displayId?: string
+  message: string
+  error?: unknown
+}
+
 export interface BulkUpdateResult {
   succeeded: number
-  failed: { itemNumber: number; message: string }[]
+  failed: BulkUpdateFailure[]
 }
 
 export function useBulkUpdateWorkItems(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (updates: { itemNumber: number; input: UpdateWorkItemInput }[]): Promise<BulkUpdateResult> => {
+    mutationFn: async (updates: { itemNumber: number; displayId?: string; input: UpdateWorkItemInput }[]): Promise<BulkUpdateResult> => {
       const result: BulkUpdateResult = { succeeded: 0, failed: [] }
-      for (const { itemNumber, input } of updates) {
+      for (const { itemNumber, displayId, input } of updates) {
         try {
           await updateWorkItem(projectKey, itemNumber, input)
           result.succeeded++
         } catch (err) {
-          const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Unknown error'
-          result.failed.push({ itemNumber, message: msg })
+          const data = (err as { response?: { data?: { error?: { message?: string }; message?: string } } })?.response?.data
+          const msg = data?.error?.message ?? data?.message ?? 'Unknown error'
+          result.failed.push({ itemNumber, displayId, message: msg, error: err })
         }
       }
       return result

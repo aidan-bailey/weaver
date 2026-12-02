@@ -113,37 +113,51 @@ func (s *WorkItemService) CreateSubItemFromCheckbox(
 		return nil, err
 	}
 
-	created, err := s.CreateSubItem(ctx, info, projectKey, itemNumber, CreateSubItemInput{
-		Title:      title,
-		Type:       input.Type,
-		ProjectKey: input.ProjectKey,
+	targetKey := parentProject.Key
+	if input.ProjectKey != "" {
+		targetKey = input.ProjectKey
+	}
+
+	itemType := input.Type
+	if itemType == "" {
+		itemType = model.WorkItemTypeTask
+	}
+
+	priority := parent.Priority
+	if priority == "" {
+		priority = model.PriorityMedium
+	}
+
+	var newDesc string
+	createdItem, err := s.createWorkItem(ctx, info, targetKey, CreateWorkItemInput{
+		Type:     itemType,
+		Title:    title,
+		Priority: priority,
+		ParentID: &parent.ID,
+	}, func(item *model.WorkItem) error {
+		rewritten, txErr := s.items.CreateWithParentDescriptionUpdate(
+			ctx,
+			item,
+			parent.ID,
+			parent.Description,
+			func(displayID string) (string, error) {
+				_, updatedDesc, parseErr := ParseAndRewriteCheckboxLine(oldDesc, input.LineNumber, input.ExpectedLine, displayID)
+				return updatedDesc, parseErr
+			},
+		)
+		if txErr != nil {
+			return txErr
+		}
+		newDesc = rewritten
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	displayID := created.DisplayID
-	if displayID == "" {
-		targetKey := parentProject.Key
-		if input.ProjectKey != "" {
-			targetKey = input.ProjectKey
-		}
-		if created.ProjectKey != "" {
-			targetKey = created.ProjectKey
-		}
-		if targetKey != "" && created.ItemNumber > 0 {
-			displayID = fmt.Sprintf("%s-%d", targetKey, created.ItemNumber)
-		}
-	}
-
-	_, newDesc, err := ParseAndRewriteCheckboxLine(oldDesc, input.LineNumber, input.ExpectedLine, displayID)
+	detail, err := s.getSubItemDetail(ctx, parent.ID, createdItem.ID)
 	if err != nil {
 		return nil, err
-	}
-
-	parent.Description = &newDesc
-	if err := s.items.Update(ctx, parent); err != nil {
-		return nil, fmt.Errorf("updating parent description: %w", err)
 	}
 
 	if err := s.recordDescriptionRevision(ctx, parent.ID, info, newDesc); err != nil {
@@ -155,7 +169,7 @@ func (s *WorkItemService) CreateSubItemFromCheckbox(
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, parent.ID, &parentProject.ID)
 
 	return &CheckboxSubItemResult{
-		SubItem:     created,
+		SubItem:     detail,
 		Description: newDesc,
 	}, nil
 }

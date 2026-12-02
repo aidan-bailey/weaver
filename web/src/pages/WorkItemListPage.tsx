@@ -24,6 +24,7 @@ import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { BoardView } from '@/components/workitems/BoardView'
 import { RepoTags } from '@/components/workitems/RepoTags'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
+import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -517,18 +518,30 @@ export function WorkItemListPage() {
     }
     // Keep only failed items selected
     setSelected(new Set(result.failed.map((f) => f.itemNumber)))
-    // Build display IDs for failed items
-    const displayIds = result.failed.map((f) => {
-      const item = allItems.find((i) => i.item_number === f.itemNumber)
-      return item?.display_id ?? `#${f.itemNumber}`
-    })
-    setBulkError(t('workitems.bulk.transitionError', { items: displayIds.join(', ') }))
+    setBulkError(
+      formatBulkUpdateErrors(
+        result.failed,
+        (itemNumber) => {
+          const item = allItems.find((i) => i.item_number === itemNumber)
+          return item?.display_id ?? `#${itemNumber}`
+        },
+        (key, params) => t(key, params),
+      ),
+    )
+  }
+
+  function resolveSelectedDisplayId(itemNumber: number): string | undefined {
+    return allItems.find((i) => i.item_number === itemNumber)?.display_id
   }
 
   function handleBulkStatus(status: string) {
     if (!status) return
     setBulkError(null)
-    const updates = Array.from(selected).map((itemNumber) => ({ itemNumber, input: { status } }))
+    const updates = Array.from(selected).map((itemNumber) => ({
+      itemNumber,
+      displayId: resolveSelectedDisplayId(itemNumber),
+      input: { status },
+    }))
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
 
@@ -536,7 +549,11 @@ export function WorkItemListPage() {
     if (!value) return
     setBulkError(null)
     const input = value === 'unassign' ? { assignee_id: null } : { assignee_id: value }
-    const updates = Array.from(selected).map((itemNumber) => ({ itemNumber, input }))
+    const updates = Array.from(selected).map((itemNumber) => ({
+      itemNumber,
+      displayId: resolveSelectedDisplayId(itemNumber),
+      input,
+    }))
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
 
@@ -544,7 +561,11 @@ export function WorkItemListPage() {
     if (!value) return
     setBulkError(null)
     const input = value === 'none' ? { milestone_id: null } : { milestone_id: value }
-    const updates = Array.from(selected).map((itemNumber) => ({ itemNumber, input }))
+    const updates = Array.from(selected).map((itemNumber) => ({
+      itemNumber,
+      displayId: resolveSelectedDisplayId(itemNumber),
+      input,
+    }))
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
 

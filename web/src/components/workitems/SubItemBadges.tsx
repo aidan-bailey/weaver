@@ -1,7 +1,9 @@
 import { ListTree } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import type { ParentSummary, SubItemSummary } from '@/api/workitems'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
 
 interface ParentChipProps {
   parent?: ParentSummary | null
@@ -9,18 +11,28 @@ interface ParentChipProps {
   className?: string
 }
 
-/** Compact chip showing a work item's direct parent display ID. */
+/** Compact clickable chip linking to a work item's direct parent. */
 export function ParentChip({ parent, isCompleted = false, className = '' }: ParentChipProps) {
+  const { p } = useNamespacePath()
   if (!parent) return null
 
+  const parentPath = p(`/projects/${parent.project_key}/items/${parent.item_number}`)
+
   return (
-    <Tooltip content={`${parent.display_id} · ${parent.title}`} className="relative inline-flex shrink-0">
-      <span
+    <Tooltip content={`${parent.display_id}: ${parent.title}`} className="relative inline-flex shrink-0">
+      <Link
+        to={parentPath}
         data-testid="parent-chip"
-        className={`inline-flex items-center rounded px-1.5 py-0.5 text-xs font-mono bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 shrink-0 ${isCompleted ? 'opacity-40' : ''} ${className}`}
+        onClick={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onAuxClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.stopPropagation()
+        }}
+        className={`inline-flex items-center rounded px-1.5 py-0.5 text-xs font-mono bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline shrink-0 transition-colors ${isCompleted ? 'opacity-40' : ''} ${className}`}
       >
         {'\u21B3'} {parent.display_id}
-      </span>
+      </Link>
     </Tooltip>
   )
 }

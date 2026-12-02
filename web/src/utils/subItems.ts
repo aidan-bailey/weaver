@@ -80,3 +80,61 @@ export function remainingSubItems(summary?: SubItemSummary | null): number {
 export function hasIncompleteSubItems(summary?: SubItemSummary | null): boolean {
   return remainingSubItems(summary) > 0
 }
+
+export interface BulkUpdateErrorItem {
+  itemNumber: number
+  displayId?: string
+  message: string
+  error?: unknown
+}
+
+interface APIErrorShape {
+  response?: {
+    data?: {
+      error?: {
+        error_key?: string
+        params?: Record<string, string>
+        message?: string
+      }
+    }
+  }
+}
+
+/**
+ * Formats failed bulk work-item update entries into a localized error message.
+ * Keyed API errors (such as `sub_items_incomplete`) are rendered using their
+ * localized `errors.<error_key>` translation so they are never masked behind
+ * the generic invalid-transition message.
+ */
+export function formatBulkUpdateErrors(
+  failed: BulkUpdateErrorItem[],
+  resolveDisplayId: (itemNumber: number) => string,
+  t: (key: string, params?: Record<string, unknown>) => string,
+): string {
+  const genericIds: string[] = []
+  const keyedMessages: string[] = []
+
+  for (const entry of failed) {
+    const label = entry.displayId ?? resolveDisplayId(entry.itemNumber)
+    const apiErr = (entry.error as APIErrorShape | undefined)?.response?.data?.error
+    const errorKey = apiErr?.error_key
+    if (errorKey) {
+      const i18nKey = `errors.${errorKey}`
+      const translated = t(i18nKey, apiErr.params ?? {})
+      if (translated !== i18nKey) {
+        keyedMessages.push(`${label}: ${translated}`)
+        continue
+      }
+    }
+    genericIds.push(label)
+  }
+
+  const parts: string[] = []
+  if (keyedMessages.length > 0) {
+    parts.push(...keyedMessages)
+  }
+  if (genericIds.length > 0) {
+    parts.push(t('workitems.bulk.transitionError', { items: genericIds.join(', ') }))
+  }
+  return parts.join(' ')
+}

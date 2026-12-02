@@ -236,8 +236,9 @@ type mockWorkItemRepo struct {
 	counters          map[uuid.UUID]int          // project item counters
 	projectKeys       map[uuid.UUID]string       // projectID -> project key
 	statusCategoryFn  func(projectID uuid.UUID, itemType, status string) string
-	projectDeletedFn  func(projectID uuid.UUID) bool
-	countIncompleteFn func(itemID uuid.UUID) (int, error)
+	projectDeletedFn   func(projectID uuid.UUID) bool
+	countIncompleteFn  func(itemID uuid.UUID) (int, error)
+	beforeCheckboxTxFn func()
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -747,6 +748,68 @@ func (m *mockWorkItemRepo) DetachCrossProjectLinksForProject(_ context.Context, 
 		c.UpdatedAt = now
 	}
 	return links, nil
+}
+
+func (m *mockWorkItemRepo) CreateWithParentDescriptionUpdate(
+	ctx context.Context,
+	child *model.WorkItem,
+	parentID uuid.UUID,
+	expectedOldDesc *string,
+	rewriteFn func(displayID string) (string, error),
+) (string, error) {
+	if m.beforeCheckboxTxFn != nil {
+		m.beforeCheckboxTxFn()
+	}
+
+	parent, ok := m.items[parentID]
+	if !ok || parent.DeletedAt != nil {
+		return "", model.ErrNotFound
+	}
+
+	expectedStr := ""
+	if expectedOldDesc != nil {
+		expectedStr = *expectedOldDesc
+	}
+	currentStr := ""
+	if parent.Description != nil {
+		currentStr = *parent.Description
+	}
+	if currentStr != expectedStr {
+		return "", model.NewKeyedError(model.ErrConflict, "description_changed",
+			"description has changed since it was loaded", nil)
+	}
+
+	nextPos, err := m.NextSubItemPosition(ctx, parentID)
+	if err != nil {
+		return "", err
+	}
+
+	nextNum := m.counters[child.ProjectID] + 1
+	displayID := ""
+	if key, ok := m.projectKeys[child.ProjectID]; ok {
+		displayID = fmt.Sprintf("%s-%d", key, nextNum)
+	}
+
+	newDesc, err := rewriteFn(displayID)
+	if err != nil {
+		return "", err
+	}
+
+	child.ParentPosition = nextPos
+	child.ItemNumber = nextNum
+	child.DisplayID = displayID
+	m.counters[child.ProjectID] = nextNum
+	now := time.Now()
+	child.CreatedAt = now
+	child.UpdatedAt = now
+	cp := cloneWorkItem(child)
+	m.items[child.ID] = cp
+	m.byProjectNum[itemKey(child.ProjectID, child.ItemNumber)] = cp
+
+	descCopy := newDesc
+	parent.Description = &descCopy
+	parent.UpdatedAt = now
+	return newDesc, nil
 }
 
 func contains(slice []string, s string) bool {

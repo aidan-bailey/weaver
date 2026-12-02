@@ -381,11 +381,11 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		Search:       request.GetString("search", ""),
 		Limit:        request.GetInt("limit", 20),
 	}
-	if _, ok := request.GetArguments()["has_parent"]; ok {
+	if val, ok := request.GetArguments()["has_parent"]; ok && val != nil {
 		b := request.GetBool("has_parent", false)
 		params.HasParent = &b
 	}
-	if _, ok := request.GetArguments()["has_sub_items"]; ok {
+	if val, ok := request.GetArguments()["has_sub_items"]; ok && val != nil {
 		b := request.GetBool("has_sub_items", false)
 		params.HasSubItems = &b
 	}

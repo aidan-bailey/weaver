@@ -296,7 +296,7 @@ function BoardCard({
         <span className={isCompleted ? 'opacity-40' : ''}><TypeBadge type={item.type} /></span>
         <span className={isCompleted ? 'opacity-40' : ''}><PriorityBadge priority={item.priority} /></span>
         {allowed.length > 0 && !readOnly && (
-          <div className="relative ml-auto">
+          <div className="relative ml-auto" onClick={(e) => e.stopPropagation()}>
             <Tooltip content={t('workitems.view.moveTo')}>
               <button
                 className="text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300 text-xs px-1"
@@ -306,7 +306,10 @@ function BoardCard({
               </button>
             </Tooltip>
             {showMenu && (
-              <div className="absolute right-0 top-5 z-10 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg py-1 min-w-[140px]">
+              <div
+                className="absolute right-0 top-5 z-10 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-md shadow-lg py-1 min-w-[140px]"
+                onClick={(e) => e.stopPropagation()}
+              >
                 {allowed.map((toStatus) => {
                   const ws = statuses.find((s) => s.name === toStatus)
                   const blockedBySubItems = ws?.category === 'done' && incompleteCount > 0

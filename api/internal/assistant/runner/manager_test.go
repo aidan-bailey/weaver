@@ -42,6 +42,18 @@ func argAfter(args []string, flag string) string {
 
 func fakeClaude() {
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("2.1.334 (Claude Code)")
+		os.Exit(0)
+	}
+	if len(args) == 2 && args[0] == "auth" && args[1] == "status" {
+		b, _ := os.ReadFile(os.Getenv("FAKE_AUTH_FILE"))
+		_, _ = os.Stdout.Write(b)
+		if strings.Contains(string(b), `"loggedIn": true`) {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
 	cwd, _ := os.Getwd()
 	if p := os.Getenv("FAKE_CLAUDE_LOG"); p != "" {
 		b, _ := json.Marshal(map[string]any{"args": args, "cwd": cwd})

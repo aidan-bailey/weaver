@@ -1,0 +1,197 @@
+package runner
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
+)
+
+const maxTurnBody = 1 << 20
+
+type runnerServer struct {
+	m         *Manager
+	token     string
+	heartbeat time.Duration
+	status    func(context.Context) assistant.Status
+}
+
+// NewServer serves the runner's HTTP API to the Weaver API, every route
+// behind the bearer token.
+func NewServer(m *Manager, token string, heartbeat time.Duration, status func(context.Context) assistant.Status) http.Handler {
+	s := &runnerServer{m: m, token: token, heartbeat: heartbeat, status: status}
+	r := chi.NewRouter()
+	r.Use(s.auth)
+	r.Get("/v1/status", s.getStatus)
+	r.Get("/v1/conversations", s.live)
+	r.Route("/v1/conversations/{user}", func(r chi.Router) {
+		r.Post("/turns", s.turn)
+		r.Get("/events", s.events)
+		r.Post("/approvals/{approval}", s.answer)
+		r.Delete("/", s.stop)
+	})
+	return r
+}
+
+func (s *runnerServer) auth(next http.Handler) http.Handler {
+	want := []byte("Bearer " + s.token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := []byte(r.Header.Get("Authorization"))
+		if s.token == "" || subtle.ConstantTimeCompare(got, want) != 1 {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]string{"error": code})
+}
+
+func userParam(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	u, err := uuid.Parse(chi.URLParam(r, "user"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_user")
+		return uuid.Nil, false
+	}
+	return u, true
+}
+
+func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.status(r.Context()))
+}
+
+func (s *runnerServer) live(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.m.Live())
+}
+
+func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
+	user, ok := userParam(w, r)
+	if !ok {
+		return
+	}
+	var req assistant.TurnRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxTurnBody)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_body")
+		return
+	}
+	switch err := s.m.Send(r.Context(), user, req); {
+	case errors.Is(err, ErrTurnInFlight):
+		writeJSONError(w, http.StatusConflict, "turn_in_flight")
+	case errors.Is(err, ErrKeyRequired):
+		writeJSONError(w, http.StatusConflict, "key_required")
+	case err != nil:
+		log.Ctx(r.Context()).Error().Err(err).Msg("starting an assistant turn")
+		writeJSONError(w, http.StatusInternalServerError, "internal")
+	default:
+		writeJSON(w, http.StatusAccepted, assistant.TurnAccepted{Epoch: s.m.Epoch()})
+	}
+}
+
+func writeEvent(w io.Writer, ev assistant.Event) error {
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return fmt.Errorf("encoding event: %w", err)
+	}
+	_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Type, b)
+	return err
+}
+
+func (s *runnerServer) events(w http.ResponseWriter, r *http.Request) {
+	user, ok := userParam(w, r)
+	if !ok {
+		return
+	}
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+	backlog, live, cancel, err := s.m.Subscribe(r.Context(), user, after)
+	if errors.Is(err, ErrNoConversation) {
+		writeJSONError(w, http.StatusNotFound, "no_conversation")
+		return
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	defer cancel()
+	rc := http.NewResponseController(w)
+	// The stream outlives the server's WriteTimeout; heartbeats keep proxies open.
+	_ = rc.SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	for _, ev := range backlog {
+		if writeEvent(w, ev) != nil {
+			return
+		}
+	}
+	_ = rc.Flush()
+	tick := time.NewTicker(s.heartbeat)
+	defer tick.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, open := <-live:
+			if !open || writeEvent(w, ev) != nil {
+				return
+			}
+		case <-tick.C:
+			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				return
+			}
+		}
+		if rc.Flush() != nil {
+			return
+		}
+	}
+}
+
+func (s *runnerServer) answer(w http.ResponseWriter, r *http.Request) {
+	user, ok := userParam(w, r)
+	if !ok {
+		return
+	}
+	var a assistant.ApprovalAnswer
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&a); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad_body")
+		return
+	}
+	if err := s.m.Answer(r.Context(), user, chi.URLParam(r, "approval"), a); err != nil {
+		writeJSONError(w, http.StatusConflict, "approval_gone")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *runnerServer) stop(w http.ResponseWriter, r *http.Request) {
+	user, ok := userParam(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.m.Stop(ctx, user); err != nil {
+		log.Ctx(r.Context()).Warn().Err(err).Msg("stopping an assistant conversation")
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

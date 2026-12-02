@@ -212,17 +212,17 @@ logs-api: ## Tail API logs
 	docker compose logs -f api
 
 GHCR_REPO := ghcr.io/aidan-bailey/weaver
-PUSH_IMAGES := api web worker
+PUSH_IMAGES := api web worker assistant
 
 push: check-toolchain ## Push images to GHCR (usage: RELEASE_VERSION=0.2.0 make push)
 	@echo ""
 	@if [ -z "$(RELEASE_VERSION)" ]; then \
 		printf "$(CYAN)## Pushing images as latest...$(RESET)\n"; \
-		IMAGE_TAG=latest docker compose build api web worker; \
-		IMAGE_TAG=latest docker compose push api web worker; \
+		IMAGE_TAG=latest docker compose build $(PUSH_IMAGES); \
+		IMAGE_TAG=latest docker compose push $(PUSH_IMAGES); \
 	else \
 		printf "$(CYAN)## Pushing images as $(RELEASE_VERSION) + latest...$(RESET)\n"; \
-		IMAGE_TAG=latest docker compose build api web worker; \
+		IMAGE_TAG=latest docker compose build $(PUSH_IMAGES); \
 		for img in $(PUSH_IMAGES); do \
 			docker tag $(GHCR_REPO)/$$img:latest $(GHCR_REPO)/$$img:$(RELEASE_VERSION); \
 			docker push $(GHCR_REPO)/$$img:$(RELEASE_VERSION); \

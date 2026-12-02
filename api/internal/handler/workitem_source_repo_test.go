@@ -16,10 +16,13 @@ import (
 )
 
 type srItemHandlerEnv struct {
-	h          *WorkItemHandler
-	info       *model.AuthInfo
-	repo       *model.SourceRepo
-	itemNumber int
+	h           *WorkItemHandler
+	info        *model.AuthInfo
+	repo        *model.SourceRepo
+	itemNumber  int
+	catalog     *srFakeCatalog
+	assignments *srFakeAssignments
+	project     *model.Project
 }
 
 // newSRItemHandlerEnv wires source repositories into the work item handler's
@@ -39,7 +42,7 @@ func newSRItemHandlerEnv(t *testing.T) *srItemHandlerEnv {
 	nsID := uuid.New()
 	project.NamespaceID = &nsID
 
-	e := &srItemHandlerEnv{h: h, info: info}
+	e := &srItemHandlerEnv{h: h, info: info, catalog: catalog, assignments: assignments, project: project}
 	e.repo = &model.SourceRepo{ID: uuid.New(), NamespaceID: nsID, Name: "acme/api", URL: "https://github.com/acme/api",
 		Provider: model.SourceRepoProviderGitHub, SyncStatus: model.SourceRepoSyncOK}
 	catalog.Create(context.Background(), e.repo)

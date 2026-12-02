@@ -176,7 +176,7 @@ type ashEnv struct {
 	repo    model.SourceRepo
 }
 
-func newASHEnv(t *testing.T, withLoom bool) *ashEnv {
+func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	t.Helper()
 	ns := &model.Namespace{ID: uuid.New(), Slug: "acme"}
 	project := &model.Project{ID: uuid.New(), Key: "PROJ", NamespaceID: &ns.ID}
@@ -189,9 +189,13 @@ func newASHEnv(t *testing.T, withLoom bool) *ashEnv {
 		nsRoles: ashNSMembers{roles: map[uuid.UUID]string{}},
 		repo:    model.SourceRepo{ID: uuid.New(), NamespaceID: ns.ID, Name: "weaver", LoomWorkspace: &ws},
 	}
+	links := []model.WorkItemSourceRepo{{SourceRepo: e.repo}}
+	for _, r := range extra {
+		links = append(links, model.WorkItemSourceRepo{SourceRepo: r})
+	}
 	deps := service.AgentSessionDeps{
 		Sessions: &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}, Projects: ashProjects{project},
-		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{[]model.WorkItemSourceRepo{{SourceRepo: e.repo}}},
+		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{links},
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
 		KeyMinter: ashKeys{}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
 		AgentWeaverURL: "http://localhost:8080", AgentMCPCommand: "weaver-mcp", BaseURL: "http://weaver.test",
@@ -389,5 +393,17 @@ func TestSystemSettingHandler_PublicLoomEnabled(t *testing.T) {
 	h.SetLoomEnabled(true)
 	if !h.loomEnabled {
 		t.Fatal("SetLoomEnabled(true) must enable it")
+	}
+}
+
+func TestAgentSessionHandler_StartMultipleRepos(t *testing.T) {
+	ws := "weaver"
+	e := newASHEnv(t, true, model.SourceRepo{ID: uuid.New(), Name: "web", LoomWorkspace: &ws})
+	w := e.serve(http.MethodPost, ashBase, `{}`, e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if key := ashErrorKey(t, w); key != "agent_multiple_repos" {
+		t.Fatalf("error key %q", key)
 	}
 }

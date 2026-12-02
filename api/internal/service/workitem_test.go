@@ -240,6 +240,10 @@ type mockWorkItemRepo struct {
 	projectDeletedFn   func(projectID uuid.UUID) bool
 	countIncompleteFn  func(itemID uuid.UUID) (int, error)
 	beforeCheckboxTxFn func()
+	creates            int    // calls to Create
+	createErrOn        int    // when > 0, the createErrOn-th Create (from 1) fails
+	afterCreate        func() // when set, runs after each successful Create
+	honorCtx           bool   // when set, GetByProjectAndNumber fails on a cancelled context
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -300,6 +304,10 @@ func itoa(i int) string {
 }
 
 func (m *mockWorkItemRepo) Create(_ context.Context, item *model.WorkItem) error {
+	m.creates++
+	if m.createErrOn > 0 && m.creates == m.createErrOn {
+		return errors.New("insert failed")
+	}
 	m.counters[item.ProjectID]++
 	item.ItemNumber = m.counters[item.ProjectID]
 	if key, ok := m.projectKeys[item.ProjectID]; ok {
@@ -311,6 +319,9 @@ func (m *mockWorkItemRepo) Create(_ context.Context, item *model.WorkItem) error
 	cp := cloneWorkItem(item)
 	m.items[item.ID] = cp
 	m.byProjectNum[itemKey(item.ProjectID, item.ItemNumber)] = cp
+	if m.afterCreate != nil {
+		m.afterCreate()
+	}
 	return nil
 }
 
@@ -322,7 +333,10 @@ func (m *mockWorkItemRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 	return cloneWorkItem(item), nil
 }
 
-func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error) {
+func (m *mockWorkItemRepo) GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error) {
+	if m.honorCtx && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	key := itemKey(projectID, itemNumber)
 	item, ok := m.byProjectNum[key]
 	if !ok || item.DeletedAt != nil {
@@ -1013,6 +1027,7 @@ func (m *mockRevisionRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUI
 type mockRelationRepo struct {
 	relations         map[uuid.UUID]*model.WorkItemRelation
 	itemRepo          *mockWorkItemRepo
+	createErr         error
 	pathExists        bool
 	pathDepthExceeded bool
 	openBlockers      map[uuid.UUID][]model.BlockerRef
@@ -1024,6 +1039,9 @@ func newMockRelationRepo(itemRepo *mockWorkItemRepo) *mockRelationRepo {
 }
 
 func (m *mockRelationRepo) Create(_ context.Context, rel *model.WorkItemRelation) error {
+	if m.createErr != nil {
+		return m.createErr
+	}
 	rel.CreatedAt = time.Now()
 	// Check unique constraint
 	for _, existing := range m.relations {

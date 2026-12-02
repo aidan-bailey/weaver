@@ -757,6 +757,7 @@ func main() {
 									r.Get("/", items.ListDescriptionRevisions)
 									r.Get("/{revId}", items.GetDescriptionRevision)
 								})
+								r.Post("/"+handler.PathSplit, items.Split)
 								r.Route("/"+handler.PathRelations, func(r chi.Router) {
 									r.Get("/", items.ListRelations)
 									r.Post("/", items.CreateRelation)

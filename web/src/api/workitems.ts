@@ -417,6 +417,18 @@ export async function createRelation(projectKey: string, itemNumber: number, tar
   return res.data.data
 }
 
+/** One item of a split: the linked repository it takes, and an optional title. */
+export interface SplitItemInput {
+  source_repository_id: string
+  title?: string
+}
+
+/** splitWorkItem splits an item into one new item per linked repository, each blocking it. */
+export async function splitWorkItem(projectKey: string, itemNumber: number, items: SplitItemInput[]): Promise<WorkItem[]> {
+  const res = await api.post<DataResponse<{ items: WorkItem[] }>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/split`, { items })
+  return res.data.data.items
+}
+
 export async function deleteRelation(projectKey: string, itemNumber: number, relationId: string) {
   await api.delete(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/relations/${relationId}`)
 }

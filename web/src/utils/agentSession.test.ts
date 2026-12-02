@@ -10,6 +10,9 @@ import {
   agentPollMs,
   agentRepoChoices,
   canReply,
+  agentStartBlocked,
+  defaultSplitTitle,
+  repoDisplayName,
   isLive,
   loomSessionUrl,
 } from './agentSession'
@@ -103,5 +106,40 @@ describe('loomSessionUrl', () => {
   it('has no link without a web URL or a session', () => {
     expect(loomSessionUrl('', 7)).toBe('')
     expect(loomSessionUrl('http://x', null)).toBe('')
+  })
+})
+
+describe('agentStartBlocked', () => {
+  it('blocks a start with more than one linked repository, whatever their workspaces', () => {
+    expect(agentStartBlocked([])).toBe(false)
+    expect(agentStartBlocked([repo('a', 'weaver')])).toBe(false)
+    expect(agentStartBlocked([repo('a', 'weaver'), repo('b', 'weaver')])).toBe(true)
+    expect(agentStartBlocked([repo('a', 'weaver'), repo('b', null)])).toBe(true)
+  })
+})
+
+describe('repoDisplayName', () => {
+  it('prefers a non-empty full name', () => {
+    expect(repoDisplayName({ name: 'api', full_name: null })).toBe('api')
+    expect(repoDisplayName({ name: 'api', full_name: '' })).toBe('api')
+    expect(repoDisplayName({ name: 'api', full_name: 'acme/api' })).toBe('acme/api')
+  })
+})
+
+describe('defaultSplitTitle', () => {
+  const bytes = (s: string) => new TextEncoder().encode(s).length
+  it('appends the repository', () => {
+    expect(defaultSplitTitle('Fix it', 'acme/api')).toBe('Fix it (acme/api)')
+  })
+  it('cuts a long title to 500 bytes, keeping the suffix', () => {
+    const t = defaultSplitTitle('a'.repeat(498), 'acme/api')
+    expect(bytes(t)).toBe(500)
+    expect(t.endsWith(' (acme/api)')).toBe(true)
+  })
+  it('never splits a multibyte character', () => {
+    const t = defaultSplitTitle('é'.repeat(300), 'acme/api')
+    expect(bytes(t)).toBeLessThanOrEqual(500)
+    expect(new TextDecoder().decode(new TextEncoder().encode(t))).not.toContain('�')
+    expect(t.endsWith(' (acme/api)')).toBe(true)
   })
 })

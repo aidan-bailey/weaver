@@ -67,3 +67,32 @@ export function loomSessionUrl(webUrl: string, loomSessionId: number | null): st
   if (webUrl === '' || loomSessionId === null) return ''
   return `${webUrl.replace(/\/+$/, '')}/#/s/${loomSessionId}`
 }
+
+/** agentStartBlocked: an agent works in one repository, so an item linked to more than one can't start one. */
+export function agentStartBlocked(repos: WorkItemRepo[]): boolean {
+  return repos.length > 1
+}
+
+/** repoDisplayName is a repository's full name when set, else its name. */
+export function repoDisplayName(r: { name: string; full_name: string | null }): string {
+  return r.full_name ? r.full_name : r.name
+}
+
+/** The work item title limit in UTF-8 bytes (the API's model.MaxWorkItemTitleLen). */
+export const MAX_TITLE_BYTES = 500
+
+/**
+ * defaultSplitTitle is a split item's default title, "<title> (<repo>)", cutting the title (never
+ * the suffix) by whole characters to fit MAX_TITLE_BYTES. It matches the API's splitTitle.
+ */
+export function defaultSplitTitle(title: string, repoName: string): string {
+  const enc = new TextEncoder()
+  const suffix = ` (${repoName})`
+  const room = MAX_TITLE_BYTES - enc.encode(suffix).length
+  const chars = Array.from(title)
+  let size = enc.encode(title).length
+  while (chars.length > 0 && size > room) {
+    size -= enc.encode(chars.pop()!).length
+  }
+  return chars.join('') + suffix
+}

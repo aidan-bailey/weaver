@@ -431,7 +431,7 @@ export async function listRelations(
   token: string,
   projectKey: string,
   itemNumber: number,
-): Promise<Array<{ id: string; source_display_id: string; target_display_id: string; relation_type: string }>> {
+): Promise<{ id: string; source_display_id: string; target_display_id: string; relation_type: string }[]> {
   const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/relations`, {
     headers: { Authorization: `Bearer ${token}` },
   });

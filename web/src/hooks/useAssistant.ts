@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   answerAssistantApproval,
   getAssistantConversation,
@@ -9,6 +9,7 @@ import {
   streamAssistantEvents,
 } from '@/api/assistant'
 import type { AssistantPageContext } from '@/api/assistantTypes'
+import { assistantEventChangesData } from '@/utils/assistantRefresh'
 import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
 
 /** Pause before reconnecting after a failed load or stream. */
@@ -45,6 +46,7 @@ export function useAssistantConversation(open: boolean) {
   const [state, setState] = useState<TranscriptState | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [generation, setGeneration] = useState(0)
+  const qc = useQueryClient()
 
   useEffect(() => {
     if (!open) return
@@ -60,7 +62,14 @@ export function useAssistantConversation(open: boolean) {
           setError(null)
           await streamAssistantEvents(
             loaded.lastSeq,
-            (e) => setState((s) => (s ? applyAssistantEvent(s, e) : s)),
+            (e) => {
+              setState((s) => (s ? applyAssistantEvent(s, e) : s))
+              // The assistant edits Weaver through the API, behind React
+              // Query's back: refetch what the open pages show.
+              if (assistantEventChangesData(e)) {
+                void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'assistant' })
+              }
+            },
             ctrl.signal,
           )
         } catch (err) {
@@ -72,7 +81,7 @@ export function useAssistantConversation(open: boolean) {
       }
     })()
     return () => ctrl.abort()
-  }, [open, generation])
+  }, [open, generation, qc])
 
   /** Reloads the transcript and reconnects (after a new chat). */
   const reload = useCallback(() => setGeneration((g) => g + 1), [])

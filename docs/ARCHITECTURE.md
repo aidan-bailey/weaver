@@ -101,6 +101,11 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   30-day backstop expiry) and stores its ID, then asks loom to create the session with the
   prompt (`agent_prompt.tmpl`) and an `mcp_servers` entry carrying the key. Each step's failure
   undoes the ones before it.
+- A start needs exactly one linked repository (`agent_multiple_repos` otherwise): a session works
+  in one repository's worktree. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
+  `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,
+  each blocking the original and taking its repository link; a failed step undoes the earlier
+  ones (no transaction).
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and

@@ -1474,6 +1474,10 @@ func handleWorkItemError(w http.ResponseWriter, r *http.Request, err error, logM
 		writeErrorFromService(w, http.StatusConflict, CodeStatusIncompatible, err)
 		return
 	}
+	if errors.Is(err, model.ErrUnprocessable) {
+		writeErrorFromService(w, http.StatusUnprocessableEntity, CodeValidationError, err)
+		return
+	}
 	if errors.Is(err, model.ErrValidation) {
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 		return

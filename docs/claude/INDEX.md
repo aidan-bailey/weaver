@@ -17,7 +17,7 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`adding-a-page.md`](adding-a-page.md) | Adding a page, a sidebar entry or a sidebar section; a page missing from the Cmd/Ctrl+K palette, or one that 403s from it |
 | [`adding-a-work-item-filter.md`](adding-a-work-item-filter.md) | Adding a filter to the work item list; a filter that a saved search or a reload drops |
 | [`worktree-dev-stack.md`](worktree-dev-stack.md) | Starting dev services or running migrations from a git worktree; a main checkout whose database a branch migrated |
-| [`e2e-dev-server.md`](e2e-dev-server.md) | Running Playwright specs against `make dev` instead of the containerized stack; 429s or SPA-shell failures in E2E |
+| [`e2e-dev-server.md`](e2e-dev-server.md) | Running Playwright specs against `make dev` instead of the containerized stack; 429s or SPA-shell failures in E2E; `make test-e2e` runs that kill each other across worktrees, or an admin failure that skips the main suite |
 | [`e2e-one-spec-docker.md`](e2e-one-spec-docker.md) | Proving a new SQL query or filter against the real API; running one spec in the Docker stack instead of the whole suite |
 | [`adding-an-enforce-test.md`](adding-an-enforce-test.md) | A rule a `CLAUDE.md` states was broken a second time |
 | [`auditing-claude-md-currency.md`](auditing-claude-md-currency.md) | After a refactor, a deletion, a long merge, or monthly: checking the docs still tell the truth |

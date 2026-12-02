@@ -6,8 +6,9 @@ import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { useItemRepos } from '@/hooks/useRepositories'
 import { useStartAgentSession } from '@/hooks/useAgentSession'
-import { agentRepoChoices } from '@/utils/agentSession'
+import { agentRepoChoices, agentStartBlocked, repoDisplayName } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { SplitWorkItemModal } from './SplitWorkItemModal'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
 
 interface StartAgentModalProps {
@@ -27,6 +28,8 @@ export function StartAgentModal({ projectKey, itemNumber, displayId, onClose, on
   const [instructions, setInstructions] = useState('')
   const [error, setError] = useState('')
   const start = useStartAgentSession(projectKey, itemNumber)
+  const [splitting, setSplitting] = useState(false)
+  const blocked = agentStartBlocked(repos ?? [])
 
   function submit(e: FormEvent) {
     e.preventDefault()
@@ -34,6 +37,32 @@ export function StartAgentModal({ projectKey, itemNumber, displayId, onClose, on
     start.mutate(
       { source_repository_id: selected || undefined, instructions: instructions.trim() || undefined },
       { onSuccess: onStarted, onError: (err) => setError(getLocalizedError(err, t, 'agent.startFailed')) },
+    )
+  }
+
+  if (splitting) {
+    return <SplitWorkItemModal projectKey={projectKey} itemNumber={itemNumber} displayId={displayId} onClose={onClose} />
+  }
+
+  if (blocked) {
+    // An agent works in one repository: offer to split the item instead.
+    const count = repos!.length
+    return (
+      <Modal open onClose={onClose} title={t('agent.startTitle', { displayId })}>
+        <div className="space-y-4">
+          <p className="text-sm text-gray-700 dark:text-gray-300">{t('agent.multiRepoExplain', { count })}</p>
+          <ul className="list-disc space-y-1 pl-5 text-sm text-gray-700 dark:text-gray-300">
+            {repos!.map((r) => (
+              <li key={r.id} className="font-mono text-xs">{repoDisplayName(r)}</li>
+            ))}
+          </ul>
+          <p className={`text-sm ${MUTED}`}>{t('agent.multiRepoSplitHint')}</p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+            <Button type="button" onClick={() => setSplitting(true)}>{t('agent.splitInto', { count })}</Button>
+          </div>
+        </div>
+      </Modal>
     )
   }
 

@@ -200,6 +200,12 @@ func errAgentRepoNotLinked() error {
 	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_not_linked", "pick a repository linked to this work item", nil)
 }
 
+func errAgentMultipleRepos(n int) error {
+	return model.NewKeyedError(model.ErrUnprocessable, "agent_multiple_repos",
+		"this work item is linked to more than one repository; split it into one work item per repository",
+		map[string]string{"count": fmt.Sprint(n)})
+}
+
 func errAgentRepoNoWorkspace() error {
 	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_no_workspace", "the repository has no loom workspace", nil)
 }
@@ -274,8 +280,8 @@ func (s *AgentSessionService) itemFor(ctx context.Context, info *model.AuthInfo,
 
 // --- start ---
 
-// StartAgentInput is a start request: the repository (optional when the item
-// has exactly one linked repository with a loom workspace) and the Start
+// StartAgentInput is a start request: the repository (optional; the item must
+// have exactly one linked repository, with a loom workspace) and the Start
 // dialog's extra instructions.
 type StartAgentInput struct {
 	SourceRepositoryID *uuid.UUID
@@ -392,40 +398,26 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	return row, nil
 }
 
-// pickRepo returns the repository to run in: the given linked repository, or
-// the item's only linked repository with a loom workspace.
+// pickRepo returns the repository to run in: the item's only linked
+// repository, which must have a loom workspace and, when id is set, be id. An
+// item linked to more than one repository is refused: a session works in one
+// repository, so such an item is split into one item per repository first.
 func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
 	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("listing work item repositories: %w", err)
 	}
-	hasWorkspace := func(r *model.SourceRepo) bool { return r.LoomWorkspace != nil && *r.LoomWorkspace != "" }
-	if id != nil {
-		for i := range links {
-			if links[i].ID == *id {
-				repo := links[i].SourceRepo
-				if !hasWorkspace(&repo) {
-					return nil, errAgentRepoNoWorkspace()
-				}
-				return &repo, nil
-			}
-		}
+	if len(links) > 1 {
+		return nil, errAgentMultipleRepos(len(links))
+	}
+	if len(links) == 0 || (id != nil && links[0].ID != *id) {
 		return nil, errAgentRepoNotLinked()
 	}
-	var found []model.SourceRepo
-	for i := range links {
-		if hasWorkspace(&links[i].SourceRepo) {
-			found = append(found, links[i].SourceRepo)
-		}
-	}
-	switch {
-	case len(found) == 1:
-		return &found[0], nil
-	case len(found) == 0 && len(links) == 1:
+	repo := links[0].SourceRepo
+	if repo.LoomWorkspace == nil || *repo.LoomWorkspace == "" {
 		return nil, errAgentRepoNoWorkspace()
-	default:
-		return nil, errAgentRepoNotLinked()
 	}
+	return &repo, nil
 }
 
 // agentUser returns the bot user, which must exist, be active and be an

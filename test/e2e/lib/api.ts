@@ -195,7 +195,16 @@ export async function getWorkItem(
   token: string,
   projectKey: string,
   itemNumber: number,
-): Promise<{ id: string; display_id: string; item_number: number; title: string; status: string; description: string | null }> {
+): Promise<{
+  id: string;
+  display_id: string;
+  item_number: number;
+  title: string;
+  status: string;
+  description: string | null;
+  blocker_summary: { open: number };
+  sub_item_summary?: { total: number; completed: number; blocked: number } | null;
+}> {
   const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -415,6 +424,48 @@ export async function createRelation(
   if (!res.ok()) throw new Error(`Create relation failed (${res.status()}): ${await res.text()}`);
   const body = await res.json();
   return body.data;
+}
+
+/** POST a relation and return the status and body rather than throwing on an error status. */
+export async function tryCreateRelation(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  data: { target_display_id: string; relation_type: string },
+): Promise<{ status: number; body: any }> {
+  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/relations`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  return { status: res.status(), body: await res.json().catch(() => null) };
+}
+
+/** PATCH a work item and return the status and body (updateWorkItem discards the body). */
+export async function patchWorkItem(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  data: Record<string, unknown>,
+): Promise<{ status: number; body: any }> {
+  const res = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  return { status: res.status(), body: await res.json().catch(() => null) };
+}
+
+export async function deleteWorkItem(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Delete work item failed (${res.status()}): ${await res.text()}`);
 }
 
 // --- Inbox ---
@@ -1496,7 +1547,7 @@ export async function listWorkItems(
   token: string,
   projectKey: string,
   params?: Record<string, string>,
-): Promise<{ data: Array<{ id: string; display_id: string; item_number: number; title: string; sla_target_at: string | null; sla?: { remaining_seconds: number; status: string } }>; meta: { cursor: string; has_more: boolean; total: number } }> {
+): Promise<{ data: Array<{ id: string; display_id: string; item_number: number; title: string; sla_target_at: string | null; sla?: { remaining_seconds: number; status: string }; blocker_summary?: { open: number } }>; meta: { cursor: string; has_more: boolean; total: number } }> {
   const qs = params ? '?' + new URLSearchParams(params).toString() : '';
   const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items${qs}`, {
     headers: { Authorization: `Bearer ${token}` },

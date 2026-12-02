@@ -78,7 +78,7 @@ Validation, in order. Each failure is a keyed error and nothing is written:
 6. Each title, when given, passes `validateWorkItemTitle`. An empty or blank title is replaced by the default title (below) before validation.
 
 Each new item is built from the original:
-- **Copied:** type, priority, visibility, assignee, milestone, queue, labels, complexity, custom fields, and the original's parent (so the parts are siblings under the same parent, if any).
+- **Copied:** type, priority, visibility, assignee, milestone, queue, labels, complexity, custom fields, and the original's parent (so the parts are siblings under the same parent, if any). A copied field the create path would now refuse is dropped instead of failing the split (found in the final review): an assignee who left the project or became a viewer or customer, a complexity the project no longer allows, and a parent in another project where the caller can't add items.
 - **Not copied:** status (the new item gets its type's initial status, as any create does), due date, watchers, attachments, comments, time entries, sub-items.
 - **Title:** the request's title, or by default `<original title> (<repo>)`, where `<repo>` is the repository's `full_name` if set, else its `name`. If the default would exceed the title length limit (counted in bytes, as `validateWorkItemTitle` does), the original title is truncated to fit, at a rune boundary, keeping the suffix.
 - **Description:** a first line `Split from <DISPLAY-ID> for <repo>.`, a blank line, then the original description if it has one. If the result would exceed the description limit (in bytes), the original description is truncated to fit, at a rune boundary.
@@ -93,6 +93,8 @@ Compensation, if any step fails:
 - Undo what came before it in reverse: re-link the repositories already unlinked from the original, delete the relations already created, soft-delete the items already created (through the normal delete path, so their events and index entries behave as for any delete).
 - If the undo succeeds, return the original error, wrapped with context.
 - If an undo step fails, log it with `log.Ctx(ctx)` and the IDs involved, and return `ErrConflict` with key `work_item_split_incomplete`, so the user knows the item may be partly split and can check its relations and repositories.
+
+Once validation passes, the writes and their undo run on a context the client can't cancel (`context.WithoutCancel`), so a disconnect can't stop the split between a committed insert and the step that records its undo.
 
 No transaction: the services don't share one today, and creating an item goes through events and indexing that a rollback wouldn't undo either.
 

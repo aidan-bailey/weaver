@@ -89,10 +89,10 @@ set -a
 set +a
 
 if [ "$WITH_ASSISTANT" -eq 1 ]; then
-	# The API runs on the host, so it reaches the runner on its published port
-	# (docker-compose.override.yml), and the runner reaches the API through
-	# host.docker.internal. The API and the container share ASSISTANT_TOKEN:
-	# compose passes the exported value to the container.
+	# The API runs on the host and the assistant container shares the host's
+	# network (docker-compose.override.yml), so each reaches the other on
+	# localhost. The API and the container share ASSISTANT_TOKEN: compose
+	# passes the exported value to the container.
 	export ASSISTANT_URL="http://localhost:${ASSISTANT_PORT:-7431}"
 	if [ -z "${ASSISTANT_TOKEN:-}" ] && [ -n "${ASSISTANT_TOKEN_FILE:-}" ]; then
 		ASSISTANT_TOKEN=$(tr -d '[:space:]' <"$ASSISTANT_TOKEN_FILE")

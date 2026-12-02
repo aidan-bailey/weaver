@@ -238,7 +238,7 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
 
    Use `ASSISTANT_TOKEN`, not `ASSISTANT_TOKEN_FILE`: Compose passes the same value to the API and the container, and the container reads only `ASSISTANT_TOKEN`.
 
-   With the API outside Compose, publish the container's port 7431 to the host, set `ASSISTANT_URL=http://localhost:7431`, and set the container's `WEAVER_URL` to the API as the container reaches it.
+   With the API outside Compose, run the container with host networking (as `docker-compose.override.yml` does for development), set `ASSISTANT_URL=http://localhost:7431`, and set the container's `WEAVER_URL` to `http://localhost:<API port>`. Over a Docker bridge instead, a host firewall that drops bridge traffic to the host's ports makes every Weaver call from the assistant time out.
 3. **Sign Claude Code in** once: `docker compose exec assistant claude auth login`. The login lives in the `assistant_claude` volume. Don't put a Claude credential (such as `CLAUDE_CODE_OAUTH_TOKEN`) in `.env`: the API and worker load all of `.env`, and Weaver must never hold one.
 4. **Turn it on** in **System Settings → Integrations → AI assistant**: the card shows the runner reachable, Claude Code signed in, and the model and effort in use. The ✦ button (or **Ctrl+.**) then opens the panel.
 

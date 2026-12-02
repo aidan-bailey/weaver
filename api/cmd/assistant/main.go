@@ -75,12 +75,17 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("locating the assistant binary: %w", err)
 	}
+	models, err := runner.LoadModelSettings(os.Getenv)
+	if err != nil {
+		return err
+	}
 	claudePath := env("CLAUDE_PATH", "claude")
 	socket := env("ASSISTANT_APPROVAL_SOCKET", "/tmp/assistant-approve.sock")
 	m := runner.NewManager(runner.Config{
 		ClaudePath: claudePath, WeaverMCPPath: env("WEAVER_MCP_PATH", "weaver-mcp"), WeaverURL: weaverURL,
 		SelfPath: self, WorkRoot: env("ASSISTANT_WORK_ROOT", "/home/assistant/work"), ApprovalSocket: socket,
 		IdleTimeout: 15 * time.Minute, ApprovalTimeout: 10 * time.Minute, BufferTurns: 2,
+		Model: models.Model, Effort: models.Effort,
 	})
 
 	_ = os.Remove(socket)
@@ -106,7 +111,7 @@ func serve(ctx context.Context) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- api.ListenAndServe() }()
-	log.Info().Str("addr", api.Addr).Msg("assistant runner listening")
+	log.Info().Str("addr", api.Addr).Str("model", models.Model).Str("effort", models.Effort).Msg("assistant runner listening")
 
 	select {
 	case err := <-errc:

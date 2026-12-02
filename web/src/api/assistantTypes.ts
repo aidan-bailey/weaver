@@ -70,6 +70,9 @@ export interface AssistantStatusView {
   signed_in: boolean
   version?: string
   error?: string
+  /** What the runner starts Claude Code with (ASSISTANT_MODEL, ASSISTANT_EFFORT). */
+  model?: string
+  effort?: string
 }
 
 export type AssistantPage =

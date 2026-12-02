@@ -86,11 +86,14 @@ type ApprovalAnswer struct {
 	ForChat bool `json:"for_chat"`
 }
 
-// Status is Claude Code's state in the runner's container.
+// Status is Claude Code's state in the runner's container, and the model and
+// effort the runner starts it with.
 type Status struct {
 	SignedIn bool   `json:"signed_in"`
 	Version  string `json:"version"`
 	Error    string `json:"error,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 }
 
 // LiveConversation is one user with a running claude process.

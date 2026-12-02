@@ -76,7 +76,9 @@ func userParam(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 }
 
 func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.status(r.Context()))
+	st := s.status(r.Context())
+	st.Model, st.Effort = s.m.cfg.Model, s.m.cfg.Effort
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (s *runnerServer) live(w http.ResponseWriter, _ *http.Request) {

@@ -1263,6 +1263,7 @@
   "assistant.signedIn": "Claude Code connecté",
   "assistant.signedOut": "Claude Code non connecté",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "Modèle : {{model}} · effort {{effort}}",
   "assistant.newChatConfirm": "L'assistant répond encore. Commencer une nouvelle conversation et l'arrêter ?",
   "assistant.empty": "Posez une question sur vos projets et éléments de travail, ou demandez une modification.",
   "assistant.loadFailed": "Impossible de charger la conversation.",

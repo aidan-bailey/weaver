@@ -46,6 +46,11 @@ export function AssistantCard(): ReactElement {
             {st.reachable &&
               (st.signed_in ? <Badge color="green">{t('assistant.signedIn')}</Badge> : <Badge color="yellow">{t('assistant.signedOut')}</Badge>)}
             {st.version && <span className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.version', { version: st.version })}</span>}
+            {st.model && (
+              <span className="text-xs text-gray-500 dark:text-gray-400" data-testid="assistant-model">
+                {t('assistant.model', { model: st.model, effort: st.effort ?? '' })}
+              </span>
+            )}
           </div>
           {st.reachable && !st.signed_in && (
             <code className="block select-all rounded bg-gray-100 px-2 py-1 font-mono text-xs text-gray-800 dark:bg-gray-800 dark:text-gray-200">{SIGN_IN_COMMAND}</code>

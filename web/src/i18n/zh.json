@@ -1263,6 +1263,7 @@
   "assistant.signedIn": "Claude Code 已登录",
   "assistant.signedOut": "Claude Code 未登录",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "模型：{{model}} · 推理强度 {{effort}}",
   "assistant.newChatConfirm": "助手仍在回复。要停止它并开始新对话吗？",
   "assistant.empty": "询问有关项目和工作项的问题，或请求修改。",
   "assistant.loadFailed": "无法加载对话。",

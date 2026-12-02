@@ -177,7 +177,7 @@ func newAsvRunner() *asvRunner {
 }
 
 func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
-	return assistant.Status{SignedIn: true, Version: "2.1.334"}, nil
+	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium"}, nil
 }
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
@@ -474,7 +474,8 @@ func TestAssistant_Unavailable(t *testing.T) {
 func TestAssistant_Status(t *testing.T) {
 	e := newAsvEnv(t)
 	st, err := e.svc.Status(context.Background(), e.admin)
-	if err != nil || !st.Configured || !st.Enabled || !st.Reachable || !st.SignedIn || st.Version != "2.1.334" {
+	if err != nil || !st.Configured || !st.Enabled || !st.Reachable || !st.SignedIn || st.Version != "2.1.334" ||
+		st.Model != "opus" || st.Effort != "medium" {
 		t.Fatalf("%+v %v", st, err)
 	}
 }

@@ -119,8 +119,9 @@ Weaver's MCP server. It runs in the `assistant` container (Compose profile `assi
 Claude credentials.
 
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
-  process per user (stream-json in and out, stopped after 15 idle minutes) and is the only code
-  that parses Claude's `stream-json`. Everything above it speaks `assistant.Event`
+  process per user (stream-json in and out, stopped after 15 idle minutes, started with
+  `--model`/`--effort` from `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`) and is
+  the only code that parses Claude's `stream-json`. Everything above it speaks `assistant.Event`
   (`api/internal/assistant/types.go`): session, text, tool, approval, turn and error events,
   numbered per conversation within one runner epoch.
 - Reads (`assistant.ReadOnlyTools`) run freely. Any other tool goes through

@@ -1263,6 +1263,7 @@
   "assistant.signedIn": "Claude Code 로그인됨",
   "assistant.signedOut": "Claude Code 로그인 안 됨",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "모델: {{model}} · 노력 {{effort}}",
   "assistant.newChatConfirm": "어시스턴트가 아직 응답 중입니다. 중지하고 새 채팅을 시작할까요?",
   "assistant.empty": "프로젝트와 작업 항목에 대해 묻거나 변경을 요청하세요.",
   "assistant.loadFailed": "대화를 불러오지 못했습니다.",

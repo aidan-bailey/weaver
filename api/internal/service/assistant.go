@@ -220,6 +220,10 @@ type AssistantStatusView struct {
 	SignedIn   bool   `json:"signed_in"`
 	Version    string `json:"version,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// Model and Effort are what the runner starts Claude Code with
+	// (ASSISTANT_MODEL, ASSISTANT_EFFORT on the assistant container).
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
 }
 
 // Status reports the assistant's state. Unlike the other methods it answers
@@ -238,6 +242,7 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 		return v, nil
 	}
 	v.Reachable, v.SignedIn, v.Version, v.Error = true, st.SignedIn, st.Version, st.Error
+	v.Model, v.Effort = st.Model, st.Effort
 	return v, nil
 }
 

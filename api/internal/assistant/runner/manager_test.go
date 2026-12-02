@@ -128,6 +128,7 @@ func newHarness(t *testing.T, mut func(*Config)) *harness {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
 	cfg := Config{
+		Model: "opus", Effort: "medium",
 		ClaudePath: os.Args[0], WeaverMCPPath: "weaver-mcp", WeaverURL: "http://api:8080", SelfPath: "assistant",
 		WorkRoot: t.TempDir(), ApprovalSocket: filepath.Join(sockDir, "a.sock"),
 		IdleTimeout: time.Hour, ApprovalTimeout: time.Hour, BufferTurns: 2,
@@ -275,6 +276,7 @@ func TestManager_TextTurn(t *testing.T) {
 	}
 	wantArgs := ClaudeArgs(ProcessSpec{
 		MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.user.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
+		Model: "opus", Effort: "medium",
 	})
 	if !slices.Equal(st[0].Args, wantArgs) {
 		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)

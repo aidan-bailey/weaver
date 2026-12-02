@@ -196,7 +196,9 @@ const server = http.createServer(async (req, res) => {
     if (!path.startsWith('/v1/')) return send(res, 404, { error: 'not_found' })
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unauthorized' })
 
-    if (req.method === 'GET' && path === '/v1/status') return send(res, 200, { signed_in: true, version: 'stub' })
+    if (req.method === 'GET' && path === '/v1/status') {
+      return send(res, 200, { signed_in: true, version: 'stub', model: process.env.ASSISTANT_MODEL || 'opus', effort: process.env.ASSISTANT_EFFORT || 'medium' })
+    }
     if (req.method === 'GET' && path === '/v1/conversations') {
       const live = [...convs.entries()]
         .filter(([, c]) => c.proc)

@@ -1263,6 +1263,7 @@
   "assistant.signedIn": "Claude Code con sesión iniciada",
   "assistant.signedOut": "Claude Code sin sesión iniciada",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "Modelo: {{model}} · esfuerzo {{effort}}",
   "assistant.newChatConfirm": "El asistente sigue respondiendo. ¿Empezar un nuevo chat y detenerlo?",
   "assistant.empty": "Pregunte sobre sus proyectos y elementos de trabajo, o pida un cambio.",
   "assistant.loadFailed": "No se pudo cargar la conversación.",

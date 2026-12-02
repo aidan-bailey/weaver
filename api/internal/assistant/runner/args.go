@@ -8,6 +8,8 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -27,6 +29,47 @@ type ProcessSpec struct {
 	MCPConfigPath   string
 	SystemPrompt    string
 	ResumeSessionID string
+	// Model and Effort become --model and --effort; empty leaves Claude Code's default.
+	Model, Effort string
+}
+
+// The model and effort the runner uses when ASSISTANT_MODEL and
+// ASSISTANT_EFFORT are unset.
+const (
+	DefaultModel  = "opus"
+	DefaultEffort = "medium"
+)
+
+// efforts are the --effort levels the runner accepts (Claude Code's, less
+// ultracode, which turns on multi-agent workflows).
+var efforts = []string{"low", "medium", "high", "xhigh", "max"}
+
+// modelName is a model alias or ID: opus, sonnet[1m], claude-opus-5-5.
+var modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$`)
+
+// ModelSettings is the model and effort every claude process starts with.
+type ModelSettings struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+}
+
+// LoadModelSettings reads ASSISTANT_MODEL and ASSISTANT_EFFORT through get,
+// defaulting to DefaultModel and DefaultEffort.
+func LoadModelSettings(get func(string) string) (ModelSettings, error) {
+	ms := ModelSettings{Model: strings.TrimSpace(get("ASSISTANT_MODEL")), Effort: strings.ToLower(strings.TrimSpace(get("ASSISTANT_EFFORT")))}
+	if ms.Model == "" {
+		ms.Model = DefaultModel
+	}
+	if ms.Effort == "" {
+		ms.Effort = DefaultEffort
+	}
+	if !modelName.MatchString(ms.Model) {
+		return ModelSettings{}, fmt.Errorf("ASSISTANT_MODEL %q is not a model alias or ID", ms.Model)
+	}
+	if !slices.Contains(efforts, ms.Effort) {
+		return ModelSettings{}, fmt.Errorf("ASSISTANT_EFFORT %q must be one of %s", ms.Effort, strings.Join(efforts, ", "))
+	}
+	return ms, nil
 }
 
 func weaverTools(names []string) string {
@@ -46,6 +89,12 @@ func ClaudeArgs(s ProcessSpec) []string {
 		"--disallowedTools", weaverTools(assistant.DisallowedTools),
 		"--permission-prompt-tool", approvalTool,
 		"--append-system-prompt", s.SystemPrompt,
+	}
+	if s.Model != "" {
+		args = append(args, "--model", s.Model)
+	}
+	if s.Effort != "" {
+		args = append(args, "--effort", s.Effort)
 	}
 	if s.ResumeSessionID != "" {
 		args = append(args, "--resume", s.ResumeSessionID)

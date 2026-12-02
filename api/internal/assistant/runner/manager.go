@@ -35,6 +35,8 @@ const subscriberBuffer = 64
 // Config configures a Manager.
 type Config struct {
 	ClaudePath, WeaverMCPPath, WeaverURL, SelfPath string
+	// Model and Effort go to every claude process as --model and --effort.
+	Model, Effort string
 	// WorkRoot holds one directory per user, the claude process's cwd; it is
 	// stable so a process resumed later finds its session.
 	WorkRoot        string
@@ -196,6 +198,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 	// The process outlives the request that started it, so it is not bound to ctx.
 	cmd := exec.Command(m.cfg.ClaudePath, ClaudeArgs(ProcessSpec{
 		MCPConfigPath: cfgPath, SystemPrompt: req.SystemPrompt, ResumeSessionID: req.ResumeSessionID,
+		Model: m.cfg.Model, Effort: m.cfg.Effort,
 	})...)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()

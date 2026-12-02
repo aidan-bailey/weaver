@@ -1263,6 +1263,7 @@
   "assistant.signedIn": "تم تسجيل الدخول إلى Claude Code",
   "assistant.signedOut": "لم يُسجَّل الدخول إلى Claude Code",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "النموذج: {{model}} · الجهد {{effort}}",
   "assistant.newChatConfirm": "ما زال المساعد يرد. هل تريد إيقافه وبدء محادثة جديدة؟",
   "assistant.empty": "اسأل عن مشاريعك وعناصر العمل، أو اطلب تغييرًا.",
   "assistant.loadFailed": "تعذّر تحميل المحادثة.",

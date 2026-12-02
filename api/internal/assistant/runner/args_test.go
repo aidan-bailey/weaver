@@ -44,6 +44,49 @@ func TestClaudeArgs_Resume(t *testing.T) {
 	}
 }
 
+func TestClaudeArgs_ModelAndEffort(t *testing.T) {
+	got := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", Model: "opus", Effort: "medium", ResumeSessionID: "sess-1"})
+	i := slices.Index(got, "--model")
+	if i < 0 || i+1 >= len(got) || got[i+1] != "opus" {
+		t.Fatalf("want --model opus, got %q", got)
+	}
+	j := slices.Index(got, "--effort")
+	if j < 0 || j+1 >= len(got) || got[j+1] != "medium" {
+		t.Fatalf("want --effort medium, got %q", got)
+	}
+	if n := len(got); got[n-2] != "--resume" {
+		t.Fatalf("--resume must stay last, got %q", got)
+	}
+	if bare := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json"}); slices.Contains(bare, "--model") || slices.Contains(bare, "--effort") {
+		t.Fatalf("no model or effort set, got %q", bare)
+	}
+}
+
+func TestModelSettings(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	ms, err := LoadModelSettings(env(nil))
+	if err != nil || ms.Model != "opus" || ms.Effort != "medium" {
+		t.Fatalf("defaults: %+v, %v", ms, err)
+	}
+	ms, err = LoadModelSettings(env(map[string]string{"ASSISTANT_MODEL": " claude-sonnet-5-5 ", "ASSISTANT_EFFORT": "HIGH"}))
+	if err != nil || ms.Model != "claude-sonnet-5-5" || ms.Effort != "high" {
+		t.Fatalf("set: %+v, %v", ms, err)
+	}
+	if ms, err = LoadModelSettings(env(map[string]string{"ASSISTANT_MODEL": "opus[1m]"})); err != nil || ms.Model != "opus[1m]" {
+		t.Fatalf("bracketed alias: %+v, %v", ms, err)
+	}
+	for _, bad := range []map[string]string{
+		{"ASSISTANT_EFFORT": "ultracode"},
+		{"ASSISTANT_EFFORT": "extreme"},
+		{"ASSISTANT_MODEL": "--dangerously-skip-permissions"},
+		{"ASSISTANT_MODEL": "opus sonnet"},
+	} {
+		if _, err := LoadModelSettings(env(bad)); err == nil {
+			t.Errorf("%v: want an error", bad)
+		}
+	}
+}
+
 func TestReadOnlyAndDisallowedLists(t *testing.T) {
 	for _, d := range []string{"login", "logout", "download_attachment", "upload_attachment"} {
 		if !slices.Contains(assistant.DisallowedTools, d) {

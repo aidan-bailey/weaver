@@ -195,6 +195,9 @@ services:
     environment:
       - ASSISTANT_TOKEN=${ASSISTANT_TOKEN:-}
       - WEAVER_URL=http://api:8080
+      # Empty means the runner's defaults: opus at medium effort.
+      - ASSISTANT_MODEL=${ASSISTANT_MODEL:-}
+      - ASSISTANT_EFFORT=${ASSISTANT_EFFORT:-}
     volumes:
       - assistant_claude:/home/assistant/.claude
       - assistant_work:/home/assistant/work

@@ -125,7 +125,7 @@ func TestServer_StatusAndLive(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
 	var st assistant.Status
 	_ = json.NewDecoder(do(t, srv, "GET", "/v1/status", testToken, "").Body).Decode(&st)
-	if !st.SignedIn || st.Version != "9.9.9" {
+	if !st.SignedIn || st.Version != "9.9.9" || st.Model != "opus" || st.Effort != "medium" {
 		t.Fatalf("status %+v", st)
 	}
 	var live assistant.LiveList

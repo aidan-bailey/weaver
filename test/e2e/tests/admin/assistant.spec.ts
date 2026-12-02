@@ -75,6 +75,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(card.getByText('Runner reachable', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(card.getByText('Claude Code signed in', { exact: true })).toBeVisible();
     await expect(card.getByText('Claude Code stub', { exact: true })).toBeVisible();
+    await expect(card.getByTestId('assistant-model')).toHaveText('Model: opus · effort medium');
     await expect(page.getByTestId('assistant-toggle')).toBeVisible({ timeout: 10000 });
   });
 

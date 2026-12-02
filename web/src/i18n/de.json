@@ -1263,6 +1263,7 @@
   "assistant.signedIn": "Claude Code angemeldet",
   "assistant.signedOut": "Claude Code nicht angemeldet",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "Modell: {{model}} · Aufwand {{effort}}",
   "assistant.newChatConfirm": "Der Assistent antwortet noch. Neuen Chat beginnen und die Antwort abbrechen?",
   "assistant.empty": "Fragen zu Projekten und Work Items stellen oder um eine Änderung bitten.",
   "assistant.loadFailed": "Die Unterhaltung konnte nicht geladen werden.",

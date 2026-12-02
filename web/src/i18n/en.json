@@ -809,6 +809,7 @@
   "assistant.signedIn": "Claude Code signed in",
   "assistant.signedOut": "Claude Code not signed in",
   "assistant.version": "Claude Code {{version}}",
+  "assistant.model": "Model: {{model}} · effort {{effort}}",
   "assistant.newChatConfirm": "The assistant is still answering. Start a new chat and stop it?",
   "assistant.empty": "Ask about your projects and work items, or ask for a change.",
   "assistant.loadFailed": "The conversation could not be loaded.",

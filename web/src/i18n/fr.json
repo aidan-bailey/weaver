@@ -399,6 +399,7 @@
   "errors.agent_session_active": "Cet élément a déjà une session d'agent active.",
   "errors.agent_session_ask_closed": "Cette question n'est plus ouverte : {{message}}",
   "errors.agent_repo_not_linked": "Choisissez un dépôt lié à cet élément.",
+  "errors.agent_multiple_repos": "Un agent travaille dans un seul dépôt, et cet élément est lié à {{count}}. Divisez-le en un élément de travail par dépôt.",
   "errors.agent_repo_no_workspace": "Ce dépôt n'a pas d'espace de travail loom.",
   "errors.agent_instructions_too_long": "Les instructions supplémentaires sont trop longues ({{max}} octets au maximum).",
   "errors.agent_user_missing": "L'utilisateur agent n'existe pas ou est inactif.",

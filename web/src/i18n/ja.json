@@ -399,6 +399,7 @@
   "errors.agent_session_active": "このアイテムには既にアクティブなエージェントセッションがあります。",
   "errors.agent_session_ask_closed": "その質問はもう受け付けていません: {{message}}",
   "errors.agent_repo_not_linked": "このアイテムにリンクされたリポジトリを選んでください。",
+  "errors.agent_multiple_repos": "エージェントは 1 つのリポジトリで作業しますが、このアイテムは {{count}} 個にリンクされています。リポジトリごとに 1 つのアイテムに分割してください。",
   "errors.agent_repo_no_workspace": "そのリポジトリには loom ワークスペースがありません。",
   "errors.agent_instructions_too_long": "追加の指示が長すぎます（最大 {{max}} バイト）。",
   "errors.agent_user_missing": "エージェントユーザーが存在しないか、無効になっています。",

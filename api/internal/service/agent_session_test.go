@@ -456,17 +456,28 @@ func TestAgentStart_RepositoryChoice(t *testing.T) {
 		t.Errorf("single link without workspace, no id: %v", err)
 	}
 
-	e = newASEnv(t)
-	second := e.repo
-	second.ID = uuid.New()
-	e.links.links = append(e.links.links, model.WorkItemSourceRepo{SourceRepo: second})
-	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
-	if asKey(err) != "agent_repo_not_linked" {
-		t.Errorf("two candidates, no id: %v", err)
-	}
-	row, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &second.ID})
-	if err != nil || *row.SourceRepositoryID != second.ID {
-		t.Errorf("two candidates, explicit id: %+v, %v", row, err)
+}
+
+func TestAgentStart_MultipleRepos(t *testing.T) {
+	ctx := context.Background()
+	for _, secondHasWorkspace := range []bool{false, true} {
+		e := newASEnv(t)
+		second := e.repo
+		second.ID = uuid.New()
+		if !secondHasWorkspace {
+			second.LoomWorkspace = nil
+		}
+		e.links.links = append(e.links.links, model.WorkItemSourceRepo{SourceRepo: second, Assigned: true})
+		for _, in := range []StartAgentInput{{}, {SourceRepositoryID: &e.repo.ID}} {
+			_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, in)
+			_, params := model.ErrorKey(err)
+			if asKey(err) != "agent_multiple_repos" || !errors.Is(err, model.ErrUnprocessable) || params["count"] != "2" {
+				t.Errorf("workspace=%v id=%v: %v %v", secondHasWorkspace, in.SourceRepositoryID != nil, err, params)
+			}
+		}
+		if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+			t.Fatalf("a refused start must write nothing: rows %d keys %d creates %d", len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
+		}
 	}
 }
 

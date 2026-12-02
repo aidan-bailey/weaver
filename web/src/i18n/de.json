@@ -399,6 +399,7 @@
   "errors.agent_session_active": "Dieses Element hat bereits eine aktive Agentensitzung.",
   "errors.agent_session_ask_closed": "Diese Frage ist nicht mehr offen: {{message}}",
   "errors.agent_repo_not_linked": "Wähle ein Repository, das mit diesem Element verknüpft ist.",
+  "errors.agent_multiple_repos": "Ein Agent arbeitet in einem Repository, dieses Element ist aber mit {{count}} verknüpft. Teile es in ein Element pro Repository auf.",
   "errors.agent_repo_no_workspace": "Dieses Repository hat keinen Loom-Arbeitsbereich.",
   "errors.agent_instructions_too_long": "Die zusätzlichen Anweisungen sind zu lang (höchstens {{max}} Bytes).",
   "errors.agent_user_missing": "Der Agentenbenutzer existiert nicht oder ist inaktiv.",

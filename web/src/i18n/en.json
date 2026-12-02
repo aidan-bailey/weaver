@@ -75,6 +75,7 @@
   "errors.agent_session_active": "This item already has an active agent session.",
   "errors.agent_session_ask_closed": "That question is no longer open: {{message}}",
   "errors.agent_repo_not_linked": "Pick a repository linked to this item.",
+  "errors.agent_multiple_repos": "An agent works in one repository, and this item is linked to {{count}}. Split it into one work item per repository.",
   "errors.agent_repo_no_workspace": "That repository has no loom workspace.",
   "errors.agent_instructions_too_long": "The extra instructions are too long (at most {{max}} bytes).",
   "errors.agent_user_missing": "The agent user doesn't exist or is inactive.",

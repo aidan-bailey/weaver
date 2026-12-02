@@ -399,6 +399,7 @@
   "errors.agent_session_active": "此事项已有一个活动的代理会话。",
   "errors.agent_session_ask_closed": "该问题已不再开放：{{message}}",
   "errors.agent_repo_not_linked": "请选择与此事项关联的仓库。",
+  "errors.agent_multiple_repos": "代理只在一个仓库中工作，而此事项关联了 {{count}} 个仓库。请将其拆分为每个仓库一个工作事项。",
   "errors.agent_repo_no_workspace": "该仓库没有 loom 工作区。",
   "errors.agent_instructions_too_long": "附加说明过长（最多 {{max}} 字节）。",
   "errors.agent_user_missing": "代理用户不存在或已停用。",

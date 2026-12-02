@@ -399,6 +399,7 @@
   "errors.agent_session_active": "لهذا العنصر جلسة وكيل نشطة بالفعل.",
   "errors.agent_session_ask_closed": "لم يعد هذا السؤال مفتوحًا: {{message}}",
   "errors.agent_repo_not_linked": "اختر مستودعًا مرتبطًا بهذا العنصر.",
+  "errors.agent_multiple_repos": "يعمل الوكيل في مستودع واحد، وهذا العنصر مرتبط بـ {{count}}. قسّمه إلى عنصر عمل لكل مستودع.",
   "errors.agent_repo_no_workspace": "لا توجد مساحة عمل loom لهذا المستودع.",
   "errors.agent_instructions_too_long": "التعليمات الإضافية طويلة جدًا (بحد أقصى {{max}} بايت).",
   "errors.agent_user_missing": "مستخدم الوكيل غير موجود أو غير نشط.",

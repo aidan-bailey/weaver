@@ -399,6 +399,7 @@
   "errors.agent_session_active": "Este elemento ya tiene una sesión de agente activa.",
   "errors.agent_session_ask_closed": "Esa pregunta ya no está abierta: {{message}}",
   "errors.agent_repo_not_linked": "Elige un repositorio vinculado a este elemento.",
+  "errors.agent_multiple_repos": "Un agente trabaja en un solo repositorio y este elemento está vinculado a {{count}}. Divídelo en un elemento de trabajo por repositorio.",
   "errors.agent_repo_no_workspace": "Ese repositorio no tiene un espacio de trabajo de loom.",
   "errors.agent_instructions_too_long": "Las instrucciones adicionales son demasiado largas (como máximo {{max}} bytes).",
   "errors.agent_user_missing": "El usuario agente no existe o está inactivo.",

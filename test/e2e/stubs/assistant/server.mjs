@@ -1,0 +1,220 @@
+// A minimal stand-in for the AI assistant's runner (api/cmd/assistant, served by
+// api/internal/assistant/runner/server.go) in the E2E stack. Dependency-free on
+// purpose. It checks the bearer token and answers the runner API with a fixed
+// epoch, playing one scripted turn per message instead of running Claude Code:
+//   session → text_delta "Looking" → tool_started/tool_finished get_work_item,
+//   then it calls GET /api/v1/auth/me with the conversation's Weaver key and
+//   records whose key it is. A message containing "close" asks for approval of
+//   update_work_item and waits; otherwise it replies "Stub reply.". turn_done ends it.
+// GET /__stub/turns (no auth) returns what Weaver sent; POST /__stub/reset forgets it.
+import http from 'node:http'
+
+const PORT = Number(process.env.PORT || 7431)
+const TOKEN = process.env.ASSISTANT_TOKEN || 'e2e-assistant-token'
+const WEAVER_URL = (process.env.WEAVER_URL || 'http://api:8080').replace(/\/$/, '')
+const EPOCH = 'stub-epoch'
+const SESSION_ID = 'stub-session-1'
+const PREAMBLE_END = '[End page context]'
+const HEARTBEAT_MS = 15000
+
+// user id → { seq, events, subs, proc, inFlight, pending }
+// proc is the stand-in for a running claude process: { key, email, approveAll, gone }.
+const convs = new Map()
+let turns = []
+let nextApproval = 1
+let nextToolUse = 1
+
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = ''
+    req.on('data', (chunk) => (data += chunk))
+    req.on('end', () => {
+      if (data === '') return resolve(undefined)
+      try {
+        resolve(JSON.parse(data))
+      } catch (err) {
+        reject(err)
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function conv(user) {
+  let c = convs.get(user)
+  if (!c) {
+    c = { seq: 0, events: [], subs: new Set(), proc: null, inFlight: false, pending: new Map() }
+    convs.set(user, c)
+  }
+  return c
+}
+
+function frame(ev) {
+  return `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`
+}
+
+function emit(c, ev) {
+  c.seq++
+  const full = { seq: c.seq, at: new Date().toISOString(), ...ev }
+  c.events.push(full)
+  for (const res of c.subs) res.write(frame(full))
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 20))
+
+async function keyEmail(key) {
+  try {
+    const res = await fetch(`${WEAVER_URL}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${key}` } })
+    if (!res.ok) return `error ${res.status}`
+    const body = await res.json()
+    return body.data?.email ?? ''
+  } catch (err) {
+    return `error ${err.message}`
+  }
+}
+
+// askApproval resolves to 'allowed', 'denied' or 'cancelled'.
+function askApproval(c, proc, tool, summary) {
+  if (proc.approveAll) return Promise.resolve('allowed')
+  const id = `ap-${nextApproval++}`
+  return new Promise((resolve) => {
+    c.pending.set(id, resolve)
+    emit(c, { type: 'approval_requested', approval_id: id, tool, summary })
+  }).then((outcome) => {
+    if (outcome !== 'cancelled') emit(c, { type: 'approval_resolved', approval_id: id, outcome })
+    return outcome
+  })
+}
+
+async function playTurn(c, proc, record) {
+  const text = record.text
+  const userText = text.includes(PREAMBLE_END) ? text.slice(text.indexOf(PREAMBLE_END) + PREAMBLE_END.length) : text
+  const alive = () => c.proc === proc && !proc.gone
+  await tick()
+  if (!alive()) return
+  emit(c, { type: 'session', session_id: SESSION_ID })
+  emit(c, { type: 'text_delta', text: 'Looking' })
+  const toolUse = `tu-${nextToolUse++}`
+  emit(c, { type: 'tool_started', tool_use_id: toolUse, tool: 'get_work_item', summary: 'get_work_item' })
+  if (!proc.email) proc.email = await keyEmail(proc.key)
+  record.key_email = proc.email
+  if (!alive()) return
+  emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'get_work_item' })
+  let reply = 'Stub reply.'
+  if (/close/i.test(userText)) {
+    const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done')
+    if (outcome === 'cancelled' || !alive()) return
+    reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
+  }
+  emit(c, { type: 'text_done', text: reply })
+  c.inFlight = false
+  emit(c, { type: 'turn_done' })
+}
+
+async function turn(res, user, body) {
+  if (!body || typeof body.text !== 'string') return send(res, 400, { error: 'bad_body' })
+  const c = conv(user)
+  if (c.inFlight) return send(res, 409, { error: 'turn_in_flight' })
+  if (!c.proc) {
+    if (!body.weaver_api_key) return send(res, 409, { error: 'key_required' })
+    c.proc = { key: body.weaver_api_key, email: '', approveAll: false, gone: false }
+  }
+  const record = {
+    user_id: user,
+    text: body.text,
+    system_prompt: body.system_prompt ?? '',
+    namespace: body.namespace ?? '',
+    resume_session_id: body.resume_session_id ?? '',
+    key_email: '',
+  }
+  turns.push(record)
+  c.inFlight = true
+  const after = c.seq
+  send(res, 202, { epoch: EPOCH, after })
+  playTurn(c, c.proc, record)
+}
+
+function events(req, res, user, url) {
+  const c = convs.get(user)
+  if (!c || (!c.proc && c.events.length === 0)) return send(res, 404, { error: 'no_conversation' })
+  const after = Number(url.searchParams.get('after') || 0)
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
+  for (const ev of c.events) if (ev.seq > after) res.write(frame(ev))
+  c.subs.add(res)
+  const ping = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS)
+  req.on('close', () => {
+    clearInterval(ping)
+    c.subs.delete(res)
+  })
+}
+
+function answer(res, user, id, body) {
+  const c = convs.get(user)
+  const resolve = c?.pending.get(id)
+  if (!resolve) return send(res, 409, { error: 'approval_gone' })
+  c.pending.delete(id)
+  if (body?.allow && body?.for_chat && c.proc) c.proc.approveAll = true
+  resolve(body?.allow ? 'allowed' : 'denied')
+  res.writeHead(204)
+  res.end()
+}
+
+// stop ends the user's "process" the way the runner does: open approvals are
+// cancelled, then process_exited.
+function stop(res, user) {
+  const c = convs.get(user)
+  if (c?.proc) {
+    c.proc.gone = true
+    for (const [id, resolve] of c.pending) {
+      emit(c, { type: 'approval_resolved', approval_id: id, outcome: 'cancelled' })
+      resolve('cancelled')
+    }
+    c.pending.clear()
+    c.proc = null
+    c.inFlight = false
+    emit(c, { type: 'process_exited' })
+  }
+  res.writeHead(204)
+  res.end()
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://localhost:${PORT}`)
+  const path = url.pathname
+  try {
+    if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true })
+    if (req.method === 'GET' && path === '/__stub/turns') return send(res, 200, turns)
+    if (req.method === 'POST' && path === '/__stub/reset') {
+      turns = []
+      return send(res, 200, { ok: true })
+    }
+    if (!path.startsWith('/v1/')) return send(res, 404, { error: 'not_found' })
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unauthorized' })
+
+    if (req.method === 'GET' && path === '/v1/status') return send(res, 200, { signed_in: true, version: 'stub' })
+    if (req.method === 'GET' && path === '/v1/conversations') {
+      const live = [...convs.entries()]
+        .filter(([, c]) => c.proc)
+        .map(([user_id, c]) => ({ user_id, last_seq: c.seq, turn_in_flight: c.inFlight }))
+      return send(res, 200, { epoch: EPOCH, conversations: live })
+    }
+    const m = path.match(/^\/v1\/conversations\/([0-9a-f-]{36})(\/.*)?$/)
+    if (!m) return send(res, 404, { error: 'not_found' })
+    const [, user, rest = ''] = m
+    if (req.method === 'POST' && rest === '/turns') return turn(res, user, await readBody(req))
+    if (req.method === 'GET' && rest === '/events') return events(req, res, user, url)
+    const ap = rest.match(/^\/approvals\/([^/]+)$/)
+    if (req.method === 'POST' && ap) return answer(res, user, decodeURIComponent(ap[1]), await readBody(req))
+    if (req.method === 'DELETE' && (rest === '' || rest === '/')) return stop(res, user)
+    return send(res, 404, { error: 'not_found' })
+  } catch (err) {
+    send(res, 400, { error: 'bad_body', detail: String(err) })
+  }
+})
+
+server.listen(PORT, () => console.log(`assistant stub listening on :${PORT}`))

@@ -93,6 +93,23 @@ services:
       retries: 15
     restart: "no"
 
+  assistant-stub:
+    # Stands in for the AI assistant's runner (test/e2e/stubs/assistant/server.mjs).
+    image: node:22-alpine
+    command: ["node", "/stub/server.mjs"]
+    environment:
+      PORT: "7431"
+      ASSISTANT_TOKEN: "e2e-assistant-token"
+      WEAVER_URL: "http://api:8080"
+    volumes:
+      - ./test/e2e/stubs/assistant:/stub:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:7431/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: "no"
+
   api:
     build:
       context: ./api
@@ -107,6 +124,8 @@ services:
       github-stub:
         condition: service_healthy
       loom-stub:
+        condition: service_healthy
+      assistant-stub:
         condition: service_healthy
     environment:
       API_PORT: "8080"
@@ -134,6 +153,8 @@ services:
       LOOM_AGENT_USER: "loom-agent@e2e.test"
       LOOM_AGENT_WEAVER_URL: "http://api:8080"
       LOOM_WEB_URL: "http://loom.localhost:7420"
+      ASSISTANT_URL: "http://assistant-stub:7431"
+      ASSISTANT_TOKEN: "e2e-assistant-token"
     volumes:
       - github-app-key:/keys:ro
     healthcheck:
@@ -157,6 +178,8 @@ services:
         condition: service_healthy
       loom-stub:
         condition: service_healthy
+      assistant-stub:
+        condition: service_healthy
     environment:
       DATABASE_URL: "postgres://e2euser:e2epass@postgres:5432/e2edb?sslmode=disable"
       JWT_SECRET: "e2e-test-jwt-secret-at-least-32-chars-long"
@@ -176,6 +199,8 @@ services:
       LOOM_TOKEN: "e2e-loom-token"
       LOOM_AGENT_USER: "loom-agent@e2e.test"
       LOOM_AGENT_WEAVER_URL: "http://api:8080"
+      ASSISTANT_URL: "http://assistant-stub:7431"
+      ASSISTANT_TOKEN: "e2e-assistant-token"
     volumes:
       - github-app-key:/keys:ro
     restart: "no"
@@ -204,12 +229,15 @@ services:
         condition: service_healthy
       loom-stub:
         condition: service_healthy
+      assistant-stub:
+        condition: service_healthy
     environment:
       BASE_URL: "http://web:80"
       ADMIN_EMAIL: "admin@e2e.test"
       ADMIN_PASSWORD: "E2eAdminPass123!"
       MAILPIT_URL: "http://mailpit:8025"
       LOOM_STUB_URL: "http://loom-stub:7421"
+      ASSISTANT_STUB_URL: "http://assistant-stub:7431"
     volumes:
       - ./test/e2e/test-results:/e2e/test-results
       - ./test/e2e/playwright-report:/e2e/playwright-report

@@ -39,6 +39,15 @@ async function dismissWelcomeModal(page: any) {
 }
 
 /** Navigate to integrations page and wait for SMTP config to load */
+// The Integrations page holds other cards with switches (the AI assistant's), so
+// find the SMTP card's own.
+function smtpToggle(page: any) {
+  return page
+    .locator('div.rounded-lg')
+    .filter({ hasText: 'Configure outbound email delivery and optional IMAP integration.' })
+    .getByRole('switch');
+}
+
 async function gotoIntegrations(page: any) {
   await page.goto('/admin/integrations');
   await page.waitForLoadState('networkidle');
@@ -64,7 +73,7 @@ test.describe('SMTP Configuration', () => {
     await expect(page.getByRole('heading', { name: 'SMTP' })).toBeVisible();
 
     // Toggle is off (config was reset to disabled)
-    const toggle = page.getByRole('switch');
+    const toggle = smtpToggle(page);
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     // Fields should be visible
@@ -80,7 +89,7 @@ test.describe('SMTP Configuration', () => {
     await gotoIntegrations(page);
 
     // Enable SMTP
-    await page.getByRole('switch').click();
+    await smtpToggle(page).click();
 
     // Fill in SMTP fields
     await page.getByLabel('SMTP Host').fill('smtp.example.com');
@@ -135,7 +144,7 @@ test.describe('SMTP Configuration', () => {
     await expect(page.getByLabel('From Name')).toHaveValue('Weaver');
 
     // Toggle should be on
-    await expect(page.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+    await expect(smtpToggle(page)).toHaveAttribute('aria-checked', 'true');
     await attach(page, testInfo, '01-loaded-config');
   });
 
@@ -203,7 +212,7 @@ test.describe('SMTP Configuration', () => {
     await gotoIntegrations(page);
 
     // SMTP is off by default — verify fields are not interactive
-    const toggle = page.getByRole('switch');
+    const toggle = smtpToggle(page);
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
 
     // Enable SMTP
@@ -225,7 +234,7 @@ test.describe('SMTP Configuration', () => {
     await gotoIntegrations(page);
 
     // Enable SMTP and fill required fields
-    await page.getByRole('switch').click();
+    await smtpToggle(page).click();
     await page.getByLabel('SMTP Host').fill('smtp.example.com');
     await page.getByLabel('SMTP Port').fill('465');
     await page.getByLabel('Username').fill('user@example.com');

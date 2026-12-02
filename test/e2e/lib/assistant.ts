@@ -1,0 +1,56 @@
+import type { APIRequestContext } from '@playwright/test';
+import * as api from './api';
+
+// The assistant runner stub (test/e2e/stubs/assistant/server.mjs) and the API's
+// ASSISTANT_* settings in docker-compose.e2e.yml.
+export const ASSISTANT_STUB_URL = process.env.ASSISTANT_STUB_URL || 'http://localhost:7431';
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+/** One turn the stub received, with the email of the Weaver key it acted with. */
+export interface StubTurn {
+  user_id: string;
+  text: string;
+  system_prompt: string;
+  namespace: string;
+  resume_session_id: string;
+  key_email: string;
+}
+
+/** What Weaver sent the stub, turn by turn, since the last reset. */
+export async function stubTurns(request: APIRequestContext): Promise<StubTurn[]> {
+  const res = await request.get(`${ASSISTANT_STUB_URL}/__stub/turns`);
+  if (!res.ok()) throw new Error(`Assistant stub turns failed (${res.status()})`);
+  return res.json();
+}
+
+/** Forgets the stub's recorded turns (its conversations stay). */
+export async function resetStub(request: APIRequestContext): Promise<void> {
+  const res = await request.post(`${ASSISTANT_STUB_URL}/__stub/reset`);
+  if (!res.ok()) throw new Error(`Assistant stub reset failed (${res.status()})`);
+}
+
+/** Turns the assistant panel on or off for the instance. */
+export async function setAssistantEnabled(request: APIRequestContext, adminToken: string, on: boolean): Promise<void> {
+  await api.setSystemSetting(request, adminToken, 'assistant_enabled', on);
+}
+
+const PASSWORD = 'TestPass123!';
+
+/**
+ * A fresh system admin for the assistant spec. The assistant keeps one
+ * conversation and the panel's open state per user, so the spec never shares
+ * them with the setup admin that the other admin specs drive in parallel.
+ */
+export async function createAssistantAdmin(request: APIRequestContext, adminToken: string, email: string, displayName: string) {
+  const created = await api.createUser(request, adminToken, email, displayName);
+  const temp = await api.login(request, email, created.temporary_password);
+  await api.changePassword(request, temp.token, created.temporary_password, PASSWORD);
+  const res = await request.patch(`${BASE_URL}/api/v1/admin/users/${created.user.id}`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: { global_role: 'admin' },
+  });
+  if (!res.ok()) throw new Error(`Promote user failed (${res.status()}): ${await res.text()}`);
+  const final = await api.login(request, email, PASSWORD);
+  await api.setPreference(request, final.token, 'welcome_dismissed', true);
+  return { id: final.user.id, email, token: final.token };
+}

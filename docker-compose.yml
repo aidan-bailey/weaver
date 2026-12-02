@@ -179,8 +179,9 @@ services:
 
   # AI assistant (optional, profile "assistant"): Claude Code with Weaver's MCP
   # server, driven by the assistant runner. Sign Claude Code in once with
-  # `docker compose exec assistant claude auth login`, or set
-  # CLAUDE_CODE_OAUTH_TOKEN. No published port: only the API talks to it.
+  # `docker compose exec assistant claude auth login`; the login stays in the
+  # assistant_claude volume. No Claude credential goes in .env: the api and
+  # worker load all of .env. No published port: only the API talks to it.
   assistant:
     image: ghcr.io/aidan-bailey/weaver/assistant:${IMAGE_TAG:-latest}
     profiles: ["assistant"]
@@ -194,7 +195,6 @@ services:
     environment:
       - ASSISTANT_TOKEN=${ASSISTANT_TOKEN:-}
       - WEAVER_URL=http://api:8080
-      - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}
     volumes:
       - assistant_claude:/home/assistant/.claude
       - assistant_work:/home/assistant/work

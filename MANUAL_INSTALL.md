@@ -232,10 +232,12 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
    | Variable | Value |
    |---|---|
    | `ASSISTANT_URL` | `http://assistant:7431` |
-   | `ASSISTANT_TOKEN` or `ASSISTANT_TOKEN_FILE` | A long random secret, e.g. `openssl rand -hex 32` |
+   | `ASSISTANT_TOKEN` | A long random secret, e.g. `openssl rand -hex 32` |
+
+   Use `ASSISTANT_TOKEN`, not `ASSISTANT_TOKEN_FILE`: Compose passes the same value to the API and the container, and the container reads only `ASSISTANT_TOKEN`.
 
    With the API outside Compose, publish the container's port 7431 to the host, set `ASSISTANT_URL=http://localhost:7431`, and set the container's `WEAVER_URL` to the API as the container reaches it.
-3. **Sign Claude Code in** once: `docker compose exec assistant claude auth login`, or set `CLAUDE_CODE_OAUTH_TOKEN` in `.env` from `claude setup-token`. The login lives in the `assistant_claude` volume.
+3. **Sign Claude Code in** once: `docker compose exec assistant claude auth login`. The login lives in the `assistant_claude` volume. Don't put a Claude credential (such as `CLAUDE_CODE_OAUTH_TOKEN`) in `.env`: the API and worker load all of `.env`, and Weaver must never hold one.
 4. **Turn it on** in **System Settings → Integrations → AI assistant**: the card shows the runner reachable and Claude Code signed in. The ✦ button (or **Ctrl+.**) then opens the panel.
 
 Each conversation's Claude Code process gets its own Weaver API key for the admin, revoked when the process stops (and expiring after 24 hours at the latest). Turning the setting off stops every running conversation.

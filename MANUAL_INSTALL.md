@@ -221,3 +221,21 @@ With [loom](https://github.com/aidan-bailey/loom) running on the same machine, m
 6. Check **System Settings → Integrations → Loom**: loom reachable, the agent user active.
 
 Each session gets its own key for the agent user, revoked when the session ends (and expiring after 30 days at the latest). Deleting a work item ends its session in Weaver; the loom session keeps running without Weaver access.
+
+## 10. AI assistant (optional)
+
+A chat panel for **system admins** that reads and changes Weaver through its MCP tools. It runs Claude Code in its own `assistant` container, signed in to the operator's Claude account; Weaver never sees or stores Claude credentials. Subscription sign-in is for the admin's own use, so the panel is admin-only. Reads run freely; every change shows an **Approve / Deny** card first.
+
+1. **Start the container** with the Compose profile: add `COMPOSE_PROFILES=assistant` to `.env` (or run `docker compose --profile assistant up -d`).
+2. **Give the API and the container the same token** in `.env`:
+
+   | Variable | Value |
+   |---|---|
+   | `ASSISTANT_URL` | `http://assistant:7431` |
+   | `ASSISTANT_TOKEN` or `ASSISTANT_TOKEN_FILE` | A long random secret, e.g. `openssl rand -hex 32` |
+
+   With the API outside Compose, publish the container's port 7431 to the host, set `ASSISTANT_URL=http://localhost:7431`, and set the container's `WEAVER_URL` to the API as the container reaches it.
+3. **Sign Claude Code in** once: `docker compose exec assistant claude auth login`, or set `CLAUDE_CODE_OAUTH_TOKEN` in `.env` from `claude setup-token`. The login lives in the `assistant_claude` volume.
+4. **Turn it on** in **System Settings → Integrations → AI assistant**: the card shows the runner reachable and Claude Code signed in. The ✦ button (or **Ctrl+.**) then opens the panel.
+
+Each conversation's Claude Code process gets its own Weaver API key for the admin, revoked when the process stops (and expiring after 24 hours at the latest). Turning the setting off stops every running conversation.

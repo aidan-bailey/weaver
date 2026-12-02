@@ -10,6 +10,7 @@ The Go module `github.com/aidan-bailey/weaver`: the HTTP API (`api/cmd/server`) 
 - **Define an interface in the package that consumes it: `service` declares the repository interfaces and `repository` implements them.** A provider-side interface couples the layers and leaves `service` tests unable to mock without importing `repository`. **Convention** — service tests that need a database.
 - **Inject dependencies through constructors: no global state, and no `init()` outside `main`.** A package-level value is shared by every parallel test, so `-race` runs pass or fail by order. **Convention** — flaky tests and hidden coupling.
 - **Publish an event only under a name some `Task` in `api/internal/workers/` returns from `Name()`, registered with `dispatcher.Register(...)` in `api/cmd/worker/main.go`.** Nothing at compile time links the `Publish("<name>", evt)` string to `Name()`, so a typo or a missing registration drops the event silently. **Convention** — guide: [`docs/claude/adding-an-event.md`](../docs/claude/adding-an-event.md).
+- **Parse Claude Code's `stream-json` only in `api/internal/assistant/runner`, and change `assistant.Event` (`api/internal/assistant/types.go`) together with `web/src/api/assistantTypes.ts` and `test/e2e/stubs/assistant/server.mjs`.** The API and the assistant panel depend on Weaver's event set, not Claude's, and nothing compiles across the three. **Convention** — a Claude Code upgrade, or an event field renamed on one side, that breaks the panel at runtime.
 
 ### Errors
 

@@ -110,6 +110,32 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.
 
+### AI assistant
+
+Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
+setting): a right-hand chat panel for system admins only, backed by headless Claude Code with
+Weaver's MCP server. It runs in the `assistant` container (Compose profile `assistant`,
+`docker/Dockerfile.assistant`), signed in to the operator's Claude account; Weaver never holds
+Claude credentials.
+
+- The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
+  process per user (stream-json in and out, stopped after 15 idle minutes) and is the only code
+  that parses Claude's `stream-json`. Everything above it speaks `assistant.Event`
+  (`api/internal/assistant/types.go`): session, text, tool, approval, turn and error events,
+  numbered per conversation within one runner epoch.
+- Reads (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
+  `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
+  runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
+  the panel's answer.
+- `AssistantService` (`api/internal/service/assistant.go`) mints the user a 24 h read+write key
+  per process, runs a background consumer per live user that stores messages in
+  `assistant_messages` and progress in `assistant_conversations`, and fans events to the
+  browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
+  processes the runner no longer has.
+- The panel sends the current page as context; `BuildPreamble`
+  (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
+  bracketed preamble ahead of the user's text.
+
 ### Identity and data patterns
 
 - URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.

@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 WITH_OLLAMA=0
+WITH_ASSISTANT=0
 SEED_CLI_ARGS=()
 
 for arg in "$@"; do
@@ -13,11 +14,15 @@ for arg in "$@"; do
 	--ollama)
 		WITH_OLLAMA=1
 		;;
+	--assistant)
+		WITH_ASSISTANT=1
+		;;
 	-h | --help)
-		echo "Usage: ./dev.sh [--ollama] [seed flags...]"
+		echo "Usage: ./dev.sh [--ollama] [--assistant] [seed flags...]"
 		echo ""
 		echo "Options:"
-		echo "  --ollama   Also start local Ollama + nomic-embed-text for semantic search"
+		echo "  --ollama      Also start local Ollama + nomic-embed-text for semantic search"
+		echo "  --assistant   Also start the AI assistant container (Claude Code runner)"
 		exit 0
 		;;
 	*)
@@ -61,7 +66,7 @@ cleanup() {
 	fi
 
 	if [ "$SERVICES_STARTED" -eq 1 ]; then
-		docker compose --profile semantic-search down
+		docker compose --profile semantic-search --profile assistant down
 	fi
 	echo "==> Dev environment stopped."
 }
@@ -83,6 +88,22 @@ set -a
 . ./.env
 set +a
 
+if [ "$WITH_ASSISTANT" -eq 1 ]; then
+	# The API runs on the host, so it reaches the runner on its published port
+	# (docker-compose.override.yml), and the runner reaches the API through
+	# host.docker.internal. The API and the container share ASSISTANT_TOKEN:
+	# compose passes the exported value to the container.
+	export ASSISTANT_URL="http://localhost:${ASSISTANT_PORT:-7431}"
+	if [ -z "${ASSISTANT_TOKEN:-}" ] && [ -n "${ASSISTANT_TOKEN_FILE:-}" ]; then
+		ASSISTANT_TOKEN=$(tr -d '[:space:]' <"$ASSISTANT_TOKEN_FILE")
+	fi
+	if [ -z "${ASSISTANT_TOKEN:-}" ]; then
+		ASSISTANT_TOKEN=$(openssl rand -hex 32)
+	fi
+	export ASSISTANT_TOKEN
+	unset ASSISTANT_TOKEN_FILE
+fi
+
 SERVICES_STARTED=1
 if [ "$WITH_OLLAMA" -eq 1 ]; then
 	export OLLAMA_URL="${OLLAMA_URL:-http://localhost:11434}"
@@ -91,6 +112,10 @@ if [ "$WITH_OLLAMA" -eq 1 ]; then
 else
 	echo "==> Starting dev services (Postgres, MinIO, NATS, Mailpit)..."
 	docker compose up postgres minio minio-init nats mailpit -d
+fi
+if [ "$WITH_ASSISTANT" -eq 1 ]; then
+	echo "==> Starting the AI assistant container..."
+	docker compose --profile assistant up assistant -d --build
 fi
 
 echo "==> Waiting for PostgreSQL..."
@@ -132,6 +157,11 @@ echo "    API:     http://localhost:${API_PORT:-8080}"
 echo "    Mailpit: http://localhost:${MAILPIT_UI_PORT:-8025}"
 if [ -n "${ADMIN_EMAIL:-}" ]; then
 	echo "    Admin:   ${ADMIN_EMAIL}"
+fi
+if [ "$WITH_ASSISTANT" -eq 1 ]; then
+	echo "    Assistant: ${ASSISTANT_URL}. Sign Claude Code in once (kept in a volume):"
+	echo "               docker compose exec assistant claude auth login"
+	echo "               then switch it on in System Settings -> Integrations -> AI assistant"
 fi
 
 (

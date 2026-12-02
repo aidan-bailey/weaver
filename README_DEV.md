@@ -61,6 +61,7 @@ make dev       # starts Postgres + MinIO + NATS + Mailpit + Ollama + API (hot-re
 make dev-seed  # idempotently populate sample namespaces, repositories, projects, and tasks
 ./dev.sh            # all-in-one: starts services, builds API + web, seeds, runs dev servers, tears down on Ctrl+C
 ./dev.sh --ollama   # same, plus local Ollama (nomic-embed-text) for semantic search
+./dev.sh --assistant  # same, plus the AI assistant container; sign in once with `docker compose exec assistant claude auth login`
 ```
 
 `make dev-seed` accepts optional CLI flags via `SEED_ARGS`, for example:

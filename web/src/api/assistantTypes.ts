@@ -1,0 +1,97 @@
+// Wire types of the AI assistant API (api/internal/assistant and
+// api/internal/service/assistant.go). Kept free of '@/api/client' so pure
+// modules and their unit tests can import them.
+
+export type AssistantEventType =
+  | 'session'
+  | 'text_delta'
+  | 'text_done'
+  | 'tool_started'
+  | 'tool_finished'
+  | 'approval_requested'
+  | 'approval_resolved'
+  | 'turn_done'
+  | 'error'
+  | 'process_exited'
+
+/** 'allowed' | 'denied' | 'timed_out' | 'cancelled' */
+export type AssistantOutcome = string
+
+/** 'not_signed_in' | 'usage_limit' | 'claude_crashed' | 'mcp_unavailable' | 'turn_failed' */
+export type AssistantErrorCode = string
+
+export interface AssistantEvent {
+  seq: number
+  type: AssistantEventType
+  at: string
+  session_id?: string
+  text?: string
+  tool_use_id?: string
+  tool?: string
+  summary?: string
+  is_error?: boolean
+  approval_id?: string
+  outcome?: AssistantOutcome
+  code?: AssistantErrorCode
+}
+
+export type AssistantRole = 'user' | 'assistant' | 'tool' | 'approval' | 'error'
+
+export interface AssistantMessageContent {
+  text?: string
+  tool?: string
+  summary?: string
+  is_error?: boolean
+  approval_id?: string
+  outcome?: AssistantOutcome
+  code?: AssistantErrorCode
+}
+
+export interface AssistantMessage {
+  id: string
+  role: AssistantRole
+  content: AssistantMessageContent
+  created_at: string
+}
+
+export interface AssistantConversationView {
+  messages: AssistantMessage[]
+  next_cursor?: string
+  turn_in_flight: boolean
+  partial_text: string
+  pending_approvals: AssistantEvent[]
+  last_seq: number
+}
+
+export interface AssistantStatusView {
+  configured: boolean
+  enabled: boolean
+  reachable: boolean
+  signed_in: boolean
+  version?: string
+  error?: string
+}
+
+export type AssistantPage =
+  | 'overview'
+  | 'items'
+  | 'item'
+  | 'board'
+  | 'milestones'
+  | 'milestone'
+  | 'queues'
+  | 'queue'
+  | 'settings'
+  | 'other'
+
+export interface AssistantPageContext {
+  namespace?: string
+  project_key?: string
+  page?: AssistantPage
+  item_number?: number
+  milestone_id?: string
+  queue_id?: string
+  saved_search_id?: string
+  filters?: Record<string, string[]>
+  path?: string
+}

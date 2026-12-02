@@ -1,0 +1,104 @@
+import type { AssistantConversationView, AssistantEvent, AssistantMessage } from '@/api/assistantTypes'
+
+export interface TranscriptItem {
+  key: string
+  role: 'user' | 'assistant' | 'tool' | 'approval' | 'error'
+  text?: string
+  tool?: string
+  summary?: string
+  isError?: boolean
+  approvalId?: string
+  outcome?: string
+  code?: string
+  pending?: boolean
+}
+
+export interface TranscriptState {
+  items: TranscriptItem[]
+  partial: string
+  turnInFlight: boolean
+  lastSeq: number
+  /** tool_started summaries by tool_use_id, until tool_finished. */
+  toolSummaries?: Record<string, string>
+}
+
+function itemFromMessage(m: AssistantMessage): TranscriptItem {
+  const c = m.content
+  const base: TranscriptItem = { key: m.id, role: m.role }
+  switch (m.role) {
+    case 'user':
+    case 'assistant':
+      return { ...base, text: c.text ?? '' }
+    case 'tool':
+      return { ...base, tool: c.tool, summary: c.summary, isError: c.is_error === true }
+    case 'approval':
+      return { ...base, approvalId: c.approval_id, tool: c.tool, summary: c.summary, outcome: c.outcome ?? '', pending: !c.outcome }
+    case 'error':
+      return { ...base, code: c.code }
+  }
+}
+
+/** The transcript as GET /assistant/conversation returns it. */
+export function transcriptFromView(v: AssistantConversationView): TranscriptState {
+  const items = v.messages.map(itemFromMessage)
+  const pendingIds = new Set(v.pending_approvals.map((p) => p.approval_id))
+  for (const item of items) {
+    // An approval whose outcome is still empty but that the runner no longer
+    // waits on (the process ended) is not answerable.
+    if (item.role === 'approval' && item.pending) item.pending = pendingIds.has(item.approvalId)
+  }
+  return { items, partial: v.partial_text, turnInFlight: v.turn_in_flight, lastSeq: v.last_seq, toolSummaries: {} }
+}
+
+/** Applies one streamed event; events at or before lastSeq are ignored. */
+export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): TranscriptState {
+  if (e.seq <= s.lastSeq) return s
+  const next: TranscriptState = { ...s, lastSeq: e.seq }
+  const key = `ev-${e.seq}`
+  switch (e.type) {
+    case 'text_delta':
+      next.partial = s.partial + (e.text ?? '')
+      break
+    case 'text_done':
+      next.partial = ''
+      next.items = [...s.items, { key, role: 'assistant', text: e.text ?? '' }]
+      break
+    case 'tool_started':
+      if (e.tool_use_id) next.toolSummaries = { ...s.toolSummaries, [e.tool_use_id]: e.summary ?? '' }
+      break
+    case 'tool_finished': {
+      const summaries = { ...s.toolSummaries }
+      const summary = e.tool_use_id ? summaries[e.tool_use_id] : undefined
+      if (e.tool_use_id) delete summaries[e.tool_use_id]
+      next.toolSummaries = summaries
+      next.items = [...s.items, { key, role: 'tool', tool: e.tool, summary, isError: e.is_error === true }]
+      break
+    }
+    case 'approval_requested':
+      next.items = [...s.items, { key, role: 'approval', approvalId: e.approval_id, tool: e.tool, summary: e.summary, outcome: '', pending: true }]
+      break
+    case 'approval_resolved':
+      next.items = s.items.map((i) =>
+        i.role === 'approval' && i.approvalId === e.approval_id ? { ...i, outcome: e.outcome ?? '', pending: false } : i,
+      )
+      break
+    case 'error':
+      next.items = [...s.items, { key, role: 'error', code: e.code }]
+      break
+    case 'turn_done':
+    case 'process_exited':
+      next.turnInFlight = false
+      next.partial = ''
+      next.items = s.items.map((i) => (i.role === 'approval' && i.pending ? { ...i, pending: false } : i))
+      break
+  }
+  return next
+}
+
+let optimisticId = 0
+
+/** Shows the user's message at once and marks the turn in flight. */
+export function addOptimisticUser(s: TranscriptState, text: string): TranscriptState {
+  optimisticId += 1
+  return { ...s, turnInFlight: true, items: [...s.items, { key: `local-${optimisticId}`, role: 'user', text }] }
+}

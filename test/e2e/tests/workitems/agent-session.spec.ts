@@ -85,6 +85,76 @@ test.describe('Agent sessions', () => {
     }
   });
 
+  test('a multi-repo item is blocked, splits into one item per repo, and a part starts an agent', async ({ page, request, testUser, testProject }) => {
+    const { repo, item: first } = await setUp(request, testUser, testProject);
+    const adminToken = getAdminToken();
+    const suffix = randomUUID().slice(0, 8);
+    const web = await api.createNamespaceRepository(request, adminToken, 'default', {
+      url: `https://git.example.test/e2e/agent-web-${suffix}`,
+      name: `agent-web-${suffix}`,
+    });
+    try {
+      await api.updateNamespaceRepository(request, adminToken, 'default', web.id, { loom_workspace: LOOM_WORKSPACE });
+      await api.assignProjectRepository(request, testUser.token, testProject.key, web.id);
+      const item = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Rework the login flow', type: 'task', repository_ids: [repo.id, web.id],
+      });
+      const displayId = `${testProject.key}-${item.item_number}`;
+      expect(first.item_number).not.toBe(item.item_number);
+
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('heading', { name: `Start an agent on ${displayId}`, exact: true })).toBeVisible();
+
+      // Blocked: the dialog explains why and lists both repositories instead of the picker.
+      await expect(dialog.getByText('this item is linked to 2')).toBeVisible();
+      await expect(dialog.getByText(repo.name, { exact: true })).toBeVisible();
+      await expect(dialog.getByText(web.name, { exact: true })).toBeVisible();
+      await expect(dialog.getByRole('combobox', { name: 'Repository', exact: true })).toHaveCount(0);
+
+      // Split, renaming the first part.
+      await dialog.getByRole('button', { name: 'Split into 2 items', exact: true }).click();
+      await expect(dialog.getByRole('heading', { name: `Split ${displayId}`, exact: true })).toBeVisible();
+      const firstTitle = dialog.getByLabel(`Title for ${repo.name}`, { exact: true });
+      await expect(firstTitle).toHaveValue(`Rework the login flow (${repo.name})`);
+      await firstTitle.fill('API part');
+      await dialog.getByRole('button', { name: 'Split', exact: true }).click();
+      await expect(dialog.getByText('Created 2 items:')).toBeVisible({ timeout: 15000 });
+      const links = dialog.getByRole('link');
+      await expect(links).toHaveCount(2);
+
+      // The original keeps no repository and is blocked by both parts, each with one repository.
+      expect(await api.listWorkItemRepositories(request, testUser.token, testProject.key, item.item_number)).toEqual([]);
+      const relations = await api.listRelations(request, testUser.token, testProject.key, item.item_number);
+      expect(relations).toHaveLength(2);
+      const parts = relations.map((r) => {
+        expect(r.relation_type).toBe('blocks');
+        expect(r.target_display_id).toBe(displayId);
+        return Number(r.source_display_id.slice(r.source_display_id.lastIndexOf('-') + 1));
+      });
+      for (const n of parts) {
+        expect(await api.listWorkItemRepositories(request, testUser.token, testProject.key, n)).toHaveLength(1);
+      }
+
+      // Open the first part and start its agent.
+      const partId = (await links.first().textContent())!.trim();
+      await links.first().click();
+      await expect(dialog).not.toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/items/${partId.slice(partId.lastIndexOf('-') + 1)}$`));
+      await expect(page.getByText('API part').first()).toBeVisible();
+      await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
+      const start = page.getByRole('dialog');
+      await expect(start.getByRole('combobox', { name: 'Repository', exact: true })).toHaveValue(repo.id);
+      await start.getByRole('button', { name: 'Start agent', exact: true }).click();
+      await expect(start).not.toBeVisible({ timeout: 15000 });
+      await expect.poll(async () => (await stubSessions(request)).some((s) => s.created.title.startsWith(`[${partId}]`)), { timeout: 15000 }).toBe(true);
+    } finally {
+      await api.deleteNamespaceRepository(request, adminToken, 'default', web.id);
+      await api.deleteNamespaceRepository(request, adminToken, 'default', repo.id);
+    }
+  });
+
   test('a viewer sees no Start button', async ({ browser, request, testUser, testProject }) => {
     const { repo, item } = await setUp(request, testUser, testProject);
     const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');

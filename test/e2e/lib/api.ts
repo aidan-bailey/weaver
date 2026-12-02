@@ -417,6 +417,20 @@ export async function createRelation(
   return body.data;
 }
 
+export async function listRelations(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+): Promise<{ id: string; source_display_id: string; target_display_id: string; relation_type: string }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/relations`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List relations failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
 // --- Inbox ---
 
 export async function addToInbox(

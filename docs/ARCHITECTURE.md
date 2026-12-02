@@ -137,6 +137,31 @@ Claude credentials.
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
   bracketed preamble ahead of the user's text.
 
+### Blocking dependencies
+
+`blocks` and `blocked_by` relations are two spellings of one edge, kept apart from the
+sub-item hierarchy: they never change a parent, a child or a progress rollup. Migration
+`000068_blocking_views` adds two views that every blocking query reads:
+
+- `blocking_edges` (`blocker_id`, `blocked_id`) puts both spellings in one shape. Creating a
+  link refuses one whose edge already exists in either spelling (`relation_already_exists`).
+- `work_item_categories` gives each item that is not soft-deleted, in a project that is not,
+  its status category through the project's type workflow, falling back to the default
+  workflow. Joining it is what drops deleted blockers and items.
+
+Blocked state is computed on read, never stored. An *open* item is one whose category is not
+`done` or `cancelled`; an item is *blocked* when it is open and has an open blocker, and *ready*
+when it is in `todo` with none. `blocker_summary.open` and `sub_item_summary.blocked` are filled
+in batches by `enrichWorkItemsWithHierarchy` (`api/internal/service/sub_item.go`), and the list
+filter `dependency=blocked|ready` (`is:blocked` / `is:ready` in search) runs the same tests in
+SQL. Creating a blocking link walks the existing edges with a recursive CTE and rejects a link
+that would close a loop (`relation_cycle`) or whose chain passes `model.MaxBlockingPathDepth`
+(`relation_chain_too_deep`); links are allowed across projects in the same namespace. A PATCH
+that moves a blocked item into `in_progress` succeeds with a `blocked_item_started` warning.
+When a status change closes an item's last open blocker, the service publishes
+`notification.blockers_resolved`, which emails the assignee and watchers who keep that
+preference on.
+
 ### Identity and data patterns
 
 - URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.

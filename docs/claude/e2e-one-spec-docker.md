@@ -1,0 +1,36 @@
+# Running one E2E spec in the Docker stack
+
+**Symptom:** you need a spec's result against the real API and Postgres (a new SQL query, a view, a filter), and `make test-e2e` runs every spec, or a targeted run reports `N did not run` after unrelated `admin` failures.
+
+**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin`.
+
+**Rule:** prove a new query with a spec under `test/e2e/tests/`, and iterate on it with the procedure below; finish with the full `make test-e2e`.
+
+## Procedure
+
+The E2E compose file publishes no host ports, so a stack under its own project name runs beside another session's.
+
+```bash
+C="docker compose -f docker-compose.e2e.yml -p weaver-e2e-<you>"
+$C build
+$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub
+mkdir -p /tmp/e2e-auth && chmod 777 /tmp/e2e-auth
+R="$C run --rm --no-deps -v /tmp/e2e-auth:/e2e/.auth playwright"
+$R --project=setup
+$R --project=chromium-setup --no-deps
+$R --project=chromium --no-deps tests/workitems/<spec>.spec.ts
+$C down -v --rmi local --remove-orphans
+```
+
+Run it through `loom job run`; the build takes a few minutes, each spec run seconds.
+
+## Traps
+
+- **The build copies the worktree as it is.** `docker/Dockerfile.web` runs `tsc -b`, so an unfinished edit anywhere in `web/` fails the build of an API-only spec. Get `npm run typecheck` green first.
+- **Start `worker`.** Without it, events never run: notifications, emails and repository syncs never happen.
+- **Mount `.auth`.** `setup` writes the admin token to `/e2e/.auth/admin.json`; each `compose run --rm` is a new container, so without the mount the next project finds no token.
+- **`--no-deps` skips `admin`, and with it the global settings `admin` specs leave behind.** A spec that relies on one passes in the full suite and fails here, or the reverse.
+
+## What the gates won't tell you
+
+A green targeted run says nothing about specs that run beside it in parallel; `make test-e2e` is still the gate.

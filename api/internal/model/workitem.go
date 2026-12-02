@@ -54,6 +54,18 @@ type ParentSummary struct {
 	StatusCategory string    `json:"status_category"`
 }
 
+// WarningBlockedItemStarted is the code of the warning returned when an update
+// moves a work item with open blockers into an in-progress status.
+const WarningBlockedItemStarted = "blocked_item_started"
+
+// WorkItemWarning is advice returned alongside a successful update. It never
+// stops the update.
+type WorkItemWarning struct {
+	Code           string   `json:"code"`
+	Blockers       []string `json:"blockers"`        // display IDs of open blockers the caller can read
+	HiddenBlockers int      `json:"hidden_blockers"` // open blockers in projects the caller can't read
+}
+
 // SubItemSummary holds rollup counts of a work item's direct sub-items.
 type SubItemSummary struct {
 	Total     int `json:"total"`

@@ -762,6 +762,7 @@ func main() {
 									r.Post("/", items.CreateRelation)
 									r.Delete("/{relationId}", items.DeleteRelation)
 								})
+								r.Get("/"+handler.PathBlockers, items.ListBlockers)
 								r.Route("/"+handler.PathSubItems, func(r chi.Router) {
 									r.Get("/", items.ListSubItems)
 									r.Post("/", items.AddSubItem)

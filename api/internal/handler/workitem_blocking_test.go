@@ -263,3 +263,164 @@ func TestGetWorkItem_Handler_SubItemSummaryBlocked(t *testing.T) {
 		t.Fatalf("expected sub_item_summary {total:3 completed:0 blocked:2}, got %v", summary)
 	}
 }
+
+// --- Start warning ---
+
+// withWorkflow gives TEST a default workflow with two in-progress statuses
+// and every transition allowed.
+func (env *workItemTestEnv) withWorkflow(t *testing.T) {
+	t.Helper()
+	statuses := []model.WorkflowStatus{
+		{Name: "open", DisplayName: "Open", Category: model.CategoryTodo, Position: 0},
+		{Name: "in_progress", DisplayName: "In Progress", Category: model.CategoryInProgress, Position: 1},
+		{Name: "review", DisplayName: "Review", Category: model.CategoryInProgress, Position: 2},
+		{Name: "done", DisplayName: "Done", Category: model.CategoryDone, Position: 3},
+	}
+	var transitions []model.WorkflowTransition
+	for _, from := range statuses {
+		for _, to := range statuses {
+			if from.Name != to.Name {
+				transitions = append(transitions, model.WorkflowTransition{FromStatus: from.Name, ToStatus: to.Name})
+			}
+		}
+	}
+	wf := &model.Workflow{ID: uuid.New(), Name: "Flow", IsDefault: true, Statuses: statuses, Transitions: transitions}
+	env.workflowRepo.Create(context.Background(), wf)
+	project, err := env.projectRepo.GetByKey(context.Background(), env.projectKey)
+	if err != nil {
+		t.Fatalf("getting project: %v", err)
+	}
+	project.DefaultWorkflowID = &wf.ID
+	env.projectRepo.Update(context.Background(), project)
+}
+
+// patchItem sends PATCH .../items/{itemNumber} and decodes the response.
+func (env *workItemTestEnv) patchItem(t *testing.T, itemNumber int, body string) map[string]interface{} {
+	t.Helper()
+	num := strconv.Itoa(itemNumber)
+	req := httptest.NewRequest(http.MethodPatch, "/api/v1/default/projects/TEST/items/"+num, bytes.NewBufferString(body))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", "TEST")
+	rctx.URLParams.Add("itemNumber", num)
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	ctx = model.ContextWithAuthInfo(ctx, env.info)
+	w := httptest.NewRecorder()
+	env.handler.Update(w, req.WithContext(ctx))
+	if w.Code != http.StatusOK {
+		t.Fatalf("PATCH: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	return resp["data"].(map[string]interface{})
+}
+
+func (env *workItemTestEnv) blockedBy(item *model.WorkItem, refs ...model.BlockerRef) {
+	if env.relationRepo.openBlockers == nil {
+		env.relationRepo.openBlockers = map[uuid.UUID][]model.BlockerRef{}
+	}
+	env.relationRepo.openBlockers[item.ID] = refs
+}
+
+func TestUpdateWorkItem_Handler_WarnsWhenStartingBlocked(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	item := env.addItem(t, env.projectID, "blocked")
+	env.blockedBy(item, model.BlockerRef{ID: uuid.New(), ProjectID: env.projectID, DisplayID: "TEST-9", Title: "blocker"})
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+	if data["status"] != "in_progress" {
+		t.Fatalf("status not changed: %v", data["status"])
+	}
+	got, _ := json.Marshal(data["warnings"])
+	if want := `[{"blockers":["TEST-9"],"code":"blocked_item_started","hidden_blockers":0}]`; string(got) != want {
+		t.Fatalf("warnings = %s, want %s", got, want)
+	}
+}
+
+func TestUpdateWorkItem_Handler_WarningHidesUnreadableBlocker(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	hidden := env.addProject(t, "HIDE", "", nil)
+	item := env.addItem(t, env.projectID, "blocked")
+	env.blockedBy(item, model.BlockerRef{ID: uuid.New(), ProjectID: hidden.ID, DisplayID: "HIDE-1", Title: "secret"})
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+	got, _ := json.Marshal(data["warnings"])
+	if want := `[{"blockers":[],"code":"blocked_item_started","hidden_blockers":1}]`; string(got) != want {
+		t.Fatalf("warnings = %s, want %s", got, want)
+	}
+}
+
+func TestUpdateWorkItem_Handler_NoWarningBetweenInProgressStatuses(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	item := env.addItem(t, env.projectID, "blocked")
+	env.itemRepo.items[item.ID].Status = "in_progress"
+	env.blockedBy(item, model.BlockerRef{ID: uuid.New(), ProjectID: env.projectID, DisplayID: "TEST-9"})
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"review"}`)
+	if _, ok := data["warnings"]; ok {
+		t.Fatalf("expected no warnings, got %v", data["warnings"])
+	}
+}
+
+func TestUpdateWorkItem_Handler_NoWarningWhenUnblocked(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	item := env.addItem(t, env.projectID, "free")
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+	if _, ok := data["warnings"]; ok {
+		t.Fatalf("expected no warnings, got %v", data["warnings"])
+	}
+}
+
+func TestUpdateWorkItem_Handler_WarnsWithOtherFields(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	item := env.addItem(t, env.projectID, "blocked")
+	env.blockedBy(item, model.BlockerRef{ID: uuid.New(), ProjectID: env.projectID, DisplayID: "TEST-9"})
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress","title":"renamed"}`)
+	if data["title"] != "renamed" {
+		t.Fatalf("title not changed: %v", data["title"])
+	}
+	if ws, ok := data["warnings"].([]interface{}); !ok || len(ws) != 1 {
+		t.Fatalf("expected one warning, got %v", data["warnings"])
+	}
+}
+
+func TestListBlockers_Handler_SplitsReadable(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	hidden := env.addProject(t, "HIDE", "", nil)
+	item := env.addItem(t, env.projectID, "blocked")
+	env.blockedBy(item,
+		model.BlockerRef{ID: uuid.New(), ProjectID: env.projectID, DisplayID: "TEST-9", Title: "visible blocker"},
+		model.BlockerRef{ID: uuid.New(), ProjectID: hidden.ID, DisplayID: "HIDE-1", Title: "secret"},
+	)
+
+	params := map[string]string{"projectKey": "TEST", "itemNumber": strconv.Itoa(item.ItemNumber)}
+	resp := env.getJSON(t, env.handler.ListBlockers, "/api/v1/default/projects/TEST/items/1/blockers", params)
+	got, _ := json.Marshal(resp["data"])
+	if want := `{"blockers":[{"display_id":"TEST-9","title":"visible blocker"}],"hidden_blockers":1}`; string(got) != want {
+		t.Fatalf("data = %s, want %s", got, want)
+	}
+
+	// A caller outside the project gets 404, as GET on the item does.
+	outsider := *env.info
+	outsider.UserID = uuid.New()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/items/1/blockers", nil)
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	ctx = model.ContextWithAuthInfo(ctx, &outsider)
+	w := httptest.NewRecorder()
+	env.handler.ListBlockers(w, req.WithContext(ctx))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("outsider: expected 404, got %d: %s", w.Code, w.Body.String())
+	}
+}

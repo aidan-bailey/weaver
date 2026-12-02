@@ -656,7 +656,7 @@ func (h *WorkItemHandler) Update(w http.ResponseWriter, r *http.Request) {
 		input.CustomFields = cf
 	}
 
-	item, err := h.items.Update(r.Context(), info, projectKey, itemNumber, input)
+	item, warnings, err := h.items.UpdateWithWarnings(r.Context(), info, projectKey, itemNumber, input)
 	if err != nil {
 		handleWorkItemError(w, r, err, "failed to update work item")
 		return
@@ -666,7 +666,14 @@ func (h *WorkItemHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if slaMap := h.sla.ComputeSLAForItems(r.Context(), projectKey, []model.WorkItem{*item}); slaMap != nil {
 		resp.SLA = slaMap[item.ID]
 	}
-	writeData(w, http.StatusOK, resp)
+	writeData(w, http.StatusOK, updateWorkItemResponse{workItemResponse: resp, Warnings: warnings})
+}
+
+// updateWorkItemResponse is the PATCH response: the item plus any warnings
+// about the change, which never stop it.
+type updateWorkItemResponse struct {
+	workItemResponse
+	Warnings []model.WorkItemWarning `json:"warnings,omitempty"`
 }
 
 // Delete handles DELETE /api/v1/projects/{projectKey}/items/{itemNumber}
@@ -2093,4 +2100,44 @@ func safeContentDisposition(filename string) string {
 		safe = "download"
 	}
 	return mime.FormatMediaType("attachment", map[string]string{"filename": safe})
+}
+
+type blockerRefResponse struct {
+	DisplayID string `json:"display_id"`
+	Title     string `json:"title"`
+}
+
+type listBlockersResponse struct {
+	Blockers       []blockerRefResponse `json:"blockers"`
+	HiddenBlockers int                  `json:"hidden_blockers"`
+}
+
+// ListBlockers handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/blockers.
+// It lists the item's open blockers the caller can read and counts the rest,
+// so a client can name blockers without revealing items in hidden projects.
+func (h *WorkItemHandler) ListBlockers(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	projectKey := chi.URLParam(r, "projectKey")
+	itemNumber, err := strconv.Atoi(chi.URLParam(r, "itemNumber"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid item number")
+		return
+	}
+
+	readable, hidden, err := h.items.ListReadableOpenBlockers(r.Context(), info, projectKey, itemNumber)
+	if err != nil {
+		handleWorkItemError(w, r, err, "failed to list blockers")
+		return
+	}
+
+	resp := listBlockersResponse{Blockers: make([]blockerRefResponse, len(readable)), HiddenBlockers: hidden}
+	for i, b := range readable {
+		resp.Blockers[i] = blockerRefResponse{DisplayID: b.DisplayID, Title: b.Title}
+	}
+	writeData(w, http.StatusOK, resp)
 }

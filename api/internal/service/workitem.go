@@ -722,19 +722,27 @@ func (s *WorkItemService) List(ctx context.Context, info *model.AuthInfo, projec
 
 // Update modifies a work item, recording events for each field change.
 func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, input UpdateWorkItemInput) (*model.WorkItem, error) {
+	item, _, err := s.UpdateWithWarnings(ctx, info, projectKey, itemNumber, input)
+	return item, err
+}
+
+// UpdateWithWarnings is Update, also returning advice about the change: a
+// blocked_item_started warning when the update moves an item with open
+// blockers into an in-progress status. Warnings never stop the update.
+func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, input UpdateWorkItemInput) (*model.WorkItem, []model.WorkItemWarning, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if err := s.requireRole(ctx, info, project.ID,
 		model.ProjectRoleOwner, model.ProjectRoleAdmin, model.ProjectRoleMember); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Track field changes for watcher notifications
@@ -743,14 +751,15 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	}
 	var watcherChanges []fieldChange
 	var statusOld, statusNew, statusCategory string // for status change notification
+	var statusOldCategory string                     // category before the status change
 
 	// Apply changes and record events
 	if input.Title != nil && *input.Title != item.Title {
 		if strings.TrimSpace(*input.Title) == "" {
-			return nil, fmt.Errorf("title cannot be empty: %w", model.ErrValidation)
+			return nil, nil, fmt.Errorf("title cannot be empty: %w", model.ErrValidation)
 		}
 		if err := validateWorkItemTitle(*input.Title); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		s.recordFieldChange(ctx, item.ID, info, "title", item.Title, *input.Title)
 		watcherChanges = append(watcherChanges, fieldChange{"title", item.Title, *input.Title})
@@ -760,7 +769,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	descriptionChanged := false
 	if input.Description != nil {
 		if err := validateWorkItemDescription(input.Description); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		oldDesc := ""
 		if item.Description != nil {
@@ -778,7 +787,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	typeChanged := false
 	if input.Type != nil && *input.Type != item.Type {
 		if !isValidWorkItemType(*input.Type) {
-			return nil, fmt.Errorf("invalid work item type %q: %w", *input.Type, model.ErrValidation)
+			return nil, nil, fmt.Errorf("invalid work item type %q: %w", *input.Type, model.ErrValidation)
 		}
 
 		// Check if current status is valid in the new type's workflow.
@@ -799,7 +808,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 			if !statusExists {
 				initialStatus, err := s.workflows.GetInitialStatus(ctx, newWfID)
 				if err != nil {
-					return nil, fmt.Errorf("getting initial status for workflow: %w", err)
+					return nil, nil, fmt.Errorf("getting initial status for workflow: %w", err)
 				}
 				log.Ctx(ctx).Info().
 					Str("old_status", effectiveStatus).
@@ -811,10 +820,10 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 				if newCategory == model.CategoryDone {
 					incomplete, err := s.items.CountIncompleteDescendants(ctx, item.ID)
 					if err != nil {
-						return nil, fmt.Errorf("counting incomplete sub-items: %w", err)
+						return nil, nil, fmt.Errorf("counting incomplete sub-items: %w", err)
 					}
 					if incomplete > 0 {
-						return nil, model.NewKeyedError(
+						return nil, nil, model.NewKeyedError(
 							model.ErrConflict,
 							"sub_items_incomplete",
 							fmt.Sprintf("cannot complete item while %d sub-item(s) remain open", incomplete),
@@ -852,10 +861,10 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 			if !typeChanged {
 				valid, err := s.workflows.ValidateTransition(ctx, wfID, item.Status, *input.Status)
 				if err != nil {
-					return nil, fmt.Errorf("validating transition: %w", err)
+					return nil, nil, fmt.Errorf("validating transition: %w", err)
 				}
 				if !valid {
-					return nil, fmt.Errorf("transition from %q to %q is not allowed in this workflow: %w",
+					return nil, nil, fmt.Errorf("transition from %q to %q is not allowed in this workflow: %w",
 						item.Status, *input.Status, model.ErrInvalidTransition)
 				}
 			}
@@ -863,14 +872,15 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 			// Manage resolved_at based on status category
 			newCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, *input.Status)
 			oldCategory, _ := s.workflows.GetStatusCategory(ctx, wfID, item.Status)
+			statusOldCategory = oldCategory
 
 			if newCategory == model.CategoryDone {
 				incomplete, err := s.items.CountIncompleteDescendants(ctx, item.ID)
 				if err != nil {
-					return nil, fmt.Errorf("counting incomplete sub-items: %w", err)
+					return nil, nil, fmt.Errorf("counting incomplete sub-items: %w", err)
 				}
 				if incomplete > 0 {
-					return nil, model.NewKeyedError(
+					return nil, nil, model.NewKeyedError(
 						model.ErrConflict,
 						"sub_items_incomplete",
 						fmt.Sprintf("cannot complete item while %d sub-item(s) remain open", incomplete),
@@ -935,7 +945,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	priorityChanged := false
 	if input.Priority != nil && *input.Priority != item.Priority {
 		if !isValidPriority(*input.Priority) {
-			return nil, fmt.Errorf("invalid priority %q: %w", *input.Priority, model.ErrValidation)
+			return nil, nil, fmt.Errorf("invalid priority %q: %w", *input.Priority, model.ErrValidation)
 		}
 		s.recordFieldChange(ctx, item.ID, info, "priority", item.Priority, *input.Priority)
 		watcherChanges = append(watcherChanges, fieldChange{"priority", item.Priority, *input.Priority})
@@ -968,10 +978,10 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 			// Validate assignee is a project member and not a viewer or customer
 			member, err := s.members.GetByProjectAndUser(ctx, project.ID, *input.AssigneeID)
 			if err != nil {
-				return nil, fmt.Errorf("assignee must be a project member: %w", model.ErrValidation)
+				return nil, nil, fmt.Errorf("assignee must be a project member: %w", model.ErrValidation)
 			}
 			if member.Role == model.ProjectRoleViewer || member.Role == model.ProjectRoleCustomer {
-				return nil, fmt.Errorf("viewers and customers cannot be assigned to work items: %w", model.ErrValidation)
+				return nil, nil, fmt.Errorf("viewers and customers cannot be assigned to work items: %w", model.ErrValidation)
 			}
 			s.recordEvent(ctx, item.ID, info, "assigned", strPtr("assignee_id"), strPtr(oldAssignee), strPtr(newAssignee))
 			watcherChanges = append(watcherChanges, fieldChange{"assignee", oldAssignee, newAssignee})
@@ -982,7 +992,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 
 	if input.Labels != nil {
 		if err := validateWorkItemLabels(*input.Labels); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		oldLabels := strings.Join(item.Labels, ",")
 		newLabels := strings.Join(*input.Labels, ",")
@@ -1006,7 +1016,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		newVal := strconv.Itoa(*input.Complexity)
 		if oldVal != newVal {
 			if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			s.recordFieldChange(ctx, item.ID, info, "complexity", oldVal, newVal)
 			item.Complexity = input.Complexity
@@ -1015,7 +1025,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 
 	if input.Visibility != nil && *input.Visibility != item.Visibility {
 		if !isValidVisibility(*input.Visibility) {
-			return nil, fmt.Errorf("invalid visibility %q: %w", *input.Visibility, model.ErrValidation)
+			return nil, nil, fmt.Errorf("invalid visibility %q: %w", *input.Visibility, model.ErrValidation)
 		}
 		s.recordFieldChange(ctx, item.ID, info, "visibility", item.Visibility, *input.Visibility)
 		item.Visibility = *input.Visibility
@@ -1063,15 +1073,15 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		if item.ParentID == nil || *item.ParentID != *input.ParentID {
 			newParent, err := s.items.GetByID(ctx, *input.ParentID)
 			if err != nil {
-				return nil, fmt.Errorf("resolving parent work item: %w", err)
+				return nil, nil, fmt.Errorf("resolving parent work item: %w", err)
 			}
 			newParentProj, err := s.projects.GetByID(ctx, newParent.ProjectID)
 			if err != nil {
-				return nil, fmt.Errorf("resolving parent project: %w", err)
+				return nil, nil, fmt.Errorf("resolving parent project: %w", err)
 			}
 			oldParent, oldParentProj, nextPos, err := s.validateParentAttachment(ctx, info, newParentProj, newParent, project, item, true, false)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			item.ParentID = &newParent.ID
 			item.ParentPosition = nextPos
@@ -1088,10 +1098,10 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		// Validate queue belongs to this project
 		q, err := s.queues.GetByID(ctx, *input.QueueID)
 		if err != nil {
-			return nil, fmt.Errorf("queue not found: %w", model.ErrValidation)
+			return nil, nil, fmt.Errorf("queue not found: %w", model.ErrValidation)
 		}
 		if q.ProjectID != project.ID {
-			return nil, fmt.Errorf("queue does not belong to this project: %w", model.ErrValidation)
+			return nil, nil, fmt.Errorf("queue does not belong to this project: %w", model.ErrValidation)
 		}
 		item.QueueID = input.QueueID
 	}
@@ -1105,10 +1115,10 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		// Validate milestone belongs to this project
 		m, err := s.milestones.GetByID(ctx, *input.MilestoneID)
 		if err != nil {
-			return nil, fmt.Errorf("milestone not found: %w", model.ErrValidation)
+			return nil, nil, fmt.Errorf("milestone not found: %w", model.ErrValidation)
 		}
 		if m.ProjectID != project.ID {
-			return nil, fmt.Errorf("milestone does not belong to this project: %w", model.ErrValidation)
+			return nil, nil, fmt.Errorf("milestone does not belong to this project: %w", model.ErrValidation)
 		}
 		oldMilestone := ""
 		if item.MilestoneID != nil {
@@ -1122,7 +1132,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 
 	if input.CustomFields != nil {
 		if err := validateWorkItemCustomFields(input.CustomFields); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		item.CustomFields = input.CustomFields
 	}
@@ -1134,7 +1144,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 		}
 	} else if input.EstimatedSeconds != nil {
 		if *input.EstimatedSeconds <= 0 {
-			return nil, fmt.Errorf("estimated_seconds must be positive: %w", model.ErrValidation)
+			return nil, nil, fmt.Errorf("estimated_seconds must be positive: %w", model.ErrValidation)
 		}
 		oldVal := ""
 		if item.EstimatedSeconds != nil {
@@ -1148,7 +1158,7 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	}
 
 	if err := s.items.Update(ctx, item); err != nil {
-		return nil, fmt.Errorf("updating work item: %w", err)
+		return nil, nil, fmt.Errorf("updating work item: %w", err)
 	}
 
 	if clearedOldParent != nil {
@@ -1192,11 +1202,18 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 	// Re-fetch to get updated timestamp
 	updated, err := s.items.GetByProjectAndNumber(ctx, project.ID, item.ItemNumber)
 	if err != nil {
-		return nil, fmt.Errorf("fetching updated work item: %w", err)
+		return nil, nil, fmt.Errorf("fetching updated work item: %w", err)
 	}
 	enriched := []model.WorkItem{*updated}
 	s.enrichWorkItemsWithHierarchy(ctx, info, enriched)
-	return &enriched[0], nil
+
+	var warnings []model.WorkItemWarning
+	if statusNew != "" && statusCategory == model.CategoryInProgress && statusOldCategory != model.CategoryInProgress {
+		if w := s.blockedStartWarning(ctx, info, item.ID); w != nil {
+			warnings = append(warnings, *w)
+		}
+	}
+	return &enriched[0], warnings, nil
 }
 
 // Delete soft-deletes a work item.
@@ -1816,6 +1833,71 @@ func (s *WorkItemService) checkBlockingLink(ctx context.Context, relationType st
 			"this dependency chain is too long to check for loops", map[string]string{"max": strconv.Itoa(model.MaxBlockingPathDepth)})
 	}
 	return nil
+}
+
+// blockedStartWarning returns the blocked_item_started warning for itemID, or
+// nil when it has no open blocker. A lookup failure is logged and yields nil:
+// a warning must never fail the update it describes.
+func (s *WorkItemService) blockedStartWarning(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID) *model.WorkItemWarning {
+	readable, hidden, err := s.splitReadableBlockers(ctx, info, itemID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("work_item_id", itemID.String()).Msg("failed to load open blockers for start warning")
+		return nil
+	}
+	if len(readable) == 0 && hidden == 0 {
+		return nil
+	}
+	ids := make([]string, len(readable))
+	for i, b := range readable {
+		ids[i] = b.DisplayID
+	}
+	return &model.WorkItemWarning{Code: model.WarningBlockedItemStarted, Blockers: ids, HiddenBlockers: hidden}
+}
+
+// splitReadableBlockers returns itemID's open blockers that info can read,
+// and how many others there are.
+func (s *WorkItemService) splitReadableBlockers(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID) ([]model.BlockerRef, int, error) {
+	blockers, err := s.relations.ListOpenBlockers(ctx, itemID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("listing open blockers: %w", err)
+	}
+	readable := make([]model.BlockerRef, 0, len(blockers))
+	hidden := 0
+	canRead := map[uuid.UUID]bool{}
+	for _, b := range blockers {
+		ok, seen := canRead[b.ProjectID]
+		if !seen {
+			ok, err = s.hasReadAccess(ctx, info, b.ProjectID)
+			if err != nil {
+				return nil, 0, fmt.Errorf("checking blocker project access: %w", err)
+			}
+			canRead[b.ProjectID] = ok
+		}
+		if ok {
+			readable = append(readable, b)
+		} else {
+			hidden++
+		}
+	}
+	return readable, hidden, nil
+}
+
+// ListReadableOpenBlockers returns the open blockers of an item that the caller
+// can read, and how many open blockers sit in projects they can't. The caller
+// must be a member of the item's project, as for Get.
+func (s *WorkItemService) ListReadableOpenBlockers(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) ([]model.BlockerRef, int, error) {
+	project, err := s.projects.GetByKey(ctx, projectKey)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.requireMembership(ctx, info, project.ID); err != nil {
+		return nil, 0, err
+	}
+	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.splitReadableBlockers(ctx, info, item.ID)
 }
 
 // ListRelations returns all relations for a work item, enriched with display IDs.

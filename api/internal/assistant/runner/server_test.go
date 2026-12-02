@@ -143,8 +143,8 @@ func TestServer_TurnAndEvents(t *testing.T) {
 	}
 	var acc assistant.TurnAccepted
 	_ = json.NewDecoder(resp.Body).Decode(&acc)
-	if acc.Epoch != h.m.Epoch() {
-		t.Fatalf("epoch %q", acc.Epoch)
+	if acc.Epoch != h.m.Epoch() || acc.After != 0 {
+		t.Fatalf("accepted %+v", acc)
 	}
 	stream := do(t, srv, "GET", "/v1/conversations/"+h.user.String()+"/events?after=0", testToken, "")
 	if stream.StatusCode != http.StatusOK || !strings.HasPrefix(stream.Header.Get("Content-Type"), "text/event-stream") {

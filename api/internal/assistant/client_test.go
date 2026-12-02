@@ -73,12 +73,12 @@ func TestClient_SendTurn(t *testing.T) {
 			jsonError(w, http.StatusConflict, "key_required")
 		default:
 			w.WriteHeader(http.StatusAccepted)
-			_, _ = io.WriteString(w, `{"epoch":"e2"}`)
+			_, _ = io.WriteString(w, `{"epoch":"e2","after":41}`)
 		}
 	})
-	epoch, err := c.SendTurn(context.Background(), u, TurnRequest{Text: "hi", WeaverAPIKey: "k"})
-	if err != nil || epoch != "e2" {
-		t.Fatalf("%q %v", epoch, err)
+	acc, err := c.SendTurn(context.Background(), u, TurnRequest{Text: "hi", WeaverAPIKey: "k"})
+	if err != nil || acc.Epoch != "e2" || acc.After != 41 {
+		t.Fatalf("%+v %v", acc, err)
 	}
 	if _, err := c.SendTurn(context.Background(), u, TurnRequest{Text: "busy"}); !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("busy: %v", err)

@@ -93,7 +93,8 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_body")
 		return
 	}
-	switch err := s.m.Send(r.Context(), user, req); {
+	after, err := s.m.Send(r.Context(), user, req)
+	switch {
 	case errors.Is(err, ErrTurnInFlight):
 		writeJSONError(w, http.StatusConflict, "turn_in_flight")
 	case errors.Is(err, ErrKeyRequired):
@@ -102,7 +103,7 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		log.Ctx(r.Context()).Error().Err(err).Msg("starting an assistant turn")
 		writeJSONError(w, http.StatusInternalServerError, "internal")
 	default:
-		writeJSON(w, http.StatusAccepted, assistant.TurnAccepted{Epoch: s.m.Epoch()})
+		writeJSON(w, http.StatusAccepted, assistant.TurnAccepted{Epoch: s.m.Epoch(), After: after})
 	}
 }
 

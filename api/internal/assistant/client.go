@@ -139,13 +139,12 @@ func (c *Client) Live(ctx context.Context) (LiveList, error) {
 	return l, err
 }
 
-// SendTurn sends one user turn and returns the runner's epoch.
-func (c *Client) SendTurn(ctx context.Context, user uuid.UUID, req TurnRequest) (string, error) {
+// SendTurn sends one user turn and returns the runner's epoch and where the
+// turn's events start.
+func (c *Client) SendTurn(ctx context.Context, user uuid.UUID, req TurnRequest) (TurnAccepted, error) {
 	var acc TurnAccepted
-	if err := c.do(ctx, http.MethodPost, convPath(user, "/turns"), req, &acc); err != nil {
-		return "", err
-	}
-	return acc.Epoch, nil
+	err := c.do(ctx, http.MethodPost, convPath(user, "/turns"), req, &acc)
+	return acc, err
 }
 
 // Answer answers one pending approval.

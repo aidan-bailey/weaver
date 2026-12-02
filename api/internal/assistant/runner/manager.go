@@ -138,20 +138,20 @@ func (m *Manager) startTurn(c *conversation) {
 }
 
 // Send delivers one user turn, starting the user's process when none runs.
-func (m *Manager) Send(ctx context.Context, user uuid.UUID, req assistant.TurnRequest) error {
+func (m *Manager) Send(ctx context.Context, user uuid.UUID, req assistant.TurnRequest) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.conv(user)
 	if c.inFlight {
-		return ErrTurnInFlight
+		return 0, ErrTurnInFlight
 	}
 	if c.proc == nil {
 		if req.WeaverAPIKey == "" {
-			return ErrKeyRequired
+			return 0, ErrKeyRequired
 		}
 		p, err := m.start(ctx, c, req)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		c.proc = p
 	}
@@ -160,13 +160,14 @@ func (m *Manager) Send(ctx context.Context, user uuid.UUID, req assistant.TurnRe
 		c.idle = nil
 	}
 	c.inFlight = true
+	after := c.seq
 	m.startTurn(c)
 	if _, err := c.proc.stdin.Write(UserLine(req.Text)); err != nil {
 		c.inFlight = false
 		_ = c.proc.cmd.Process.Kill()
-		return fmt.Errorf("writing the turn to claude: %w", err)
+		return 0, fmt.Errorf("writing the turn to claude: %w", err)
 	}
-	return nil
+	return after, nil
 }
 
 // start launches claude for c. Caller holds m.mu.

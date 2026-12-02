@@ -72,9 +72,11 @@ type TurnRequest struct {
 }
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event
-// sequence numbers belong to.
+// sequence numbers belong to, and the sequence number after which the turn's
+// events start (a consumer starting fresh reads from there).
 type TurnAccepted struct {
 	Epoch string `json:"epoch"`
+	After int64  `json:"after"`
 }
 
 // ApprovalAnswer answers one approval request; ForChat with Allow approves

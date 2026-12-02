@@ -153,7 +153,7 @@ func newHarness(t *testing.T, mut func(*Config)) *harness {
 
 func (h *harness) send(t *testing.T, text, resume string) {
 	t.Helper()
-	err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{
+	_, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{
 		Text: text, SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Namespace: "acme", ResumeSessionID: resume,
 	})
 	if err != nil {
@@ -284,7 +284,7 @@ func TestManager_TextTurn(t *testing.T) {
 func TestManager_TurnInFlight(t *testing.T) {
 	h := newHarness(t, nil)
 	h.send(t, "slow", "")
-	err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "again", WeaverAPIKey: "k"})
+	_, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "again", WeaverAPIKey: "k"})
 	if !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("got %v, want ErrTurnInFlight", err)
 	}
@@ -292,7 +292,7 @@ func TestManager_TurnInFlight(t *testing.T) {
 
 func TestManager_KeyRequired(t *testing.T) {
 	h := newHarness(t, nil)
-	err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "hello"})
+	_, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "hello"})
 	if !errors.Is(err, ErrKeyRequired) {
 		t.Fatalf("got %v, want ErrKeyRequired", err)
 	}
@@ -305,11 +305,19 @@ func TestManager_SecondTurnReusesProcess(t *testing.T) {
 	h := newHarness(t, nil)
 	h.send(t, "one", "")
 	r := h.record(t, 0)
-	r.waitFor(t, assistant.EventTurnDone, 1)
-	if err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "two"}); err != nil {
+	first := r.waitFor(t, assistant.EventTurnDone, 1)
+	after, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "two"})
+	if err != nil {
 		t.Fatalf("second turn on a live process needs no key: %v", err)
 	}
-	r.waitFor(t, assistant.EventTurnDone, 2)
+	if want := first[len(first)-1].Seq; after != want {
+		t.Fatalf("second turn's after = %d, want %d (the last event of turn one)", after, want)
+	}
+	for _, ev := range r.waitFor(t, assistant.EventTurnDone, 2)[len(first):] {
+		if ev.Seq <= after {
+			t.Fatalf("turn two event %+v is not after %d", ev, after)
+		}
+	}
 	if n := len(h.starts(t)); n != 1 {
 		t.Fatalf("process starts %d, want 1", n)
 	}
@@ -475,7 +483,7 @@ func TestManager_Crash(t *testing.T) {
 		evs[n-2].Type != assistant.EventTurnDone {
 		t.Fatalf("crash events %v", types(evs))
 	}
-	if err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "after", WeaverAPIKey: "k"}); err != nil {
+	if _, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "after", WeaverAPIKey: "k"}); err != nil {
 		t.Fatalf("a crash must not leave the turn in flight: %v", err)
 	}
 }

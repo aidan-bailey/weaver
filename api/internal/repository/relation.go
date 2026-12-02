@@ -82,10 +82,17 @@ func (r *WorkItemRelationRepository) ListByWorkItem(ctx context.Context, workIte
 	return relations, rows.Err()
 }
 
-// ListByWorkItemWithDetails returns all relations with display info for both sides.
+// ListByWorkItemWithDetails returns all relations with display info for both
+// sides, leaving out any whose other side, or its project, is soft-deleted.
 func (r *WorkItemRelationRepository) ListByWorkItemWithDetails(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelationWithDetails, error) {
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT r.id, r.source_id, r.target_id, r.relation_type, r.created_by, r.created_at,
+	rows, err := r.db.QueryContext(ctx, relationsWithDetailsQuery, workItemID)
+	if err != nil {
+		return nil, fmt.Errorf("querying relations with details: %w", err)
+	}
+	return scanRelationsWithDetails(rows)
+}
+
+const relationsWithDetailsQuery = `SELECT r.id, r.source_id, r.target_id, r.relation_type, r.created_by, r.created_at,
 		        sp.key, sw.item_number, sw.title, sw.status, COALESCE(sws.category, ''), sw.priority,
 		        tp.key, tw.item_number, tw.title, tw.status, COALESCE(tws.category, ''), tw.priority
 		 FROM work_item_relations r
@@ -97,11 +104,12 @@ func (r *WorkItemRelationRepository) ListByWorkItemWithDetails(ctx context.Conte
 		 JOIN projects tp ON tp.id = tw.project_id
 		 LEFT JOIN project_type_workflows tptw ON tptw.project_id = tp.id AND tptw.work_item_type = tw.type
 		 LEFT JOIN workflow_statuses tws ON tws.workflow_id = COALESCE(tptw.workflow_id, tp.default_workflow_id) AND tws.name = tw.status
-		 WHERE r.source_id = $1 OR r.target_id = $1
-		 ORDER BY r.created_at ASC`, workItemID)
-	if err != nil {
-		return nil, fmt.Errorf("querying relations with details: %w", err)
-	}
+		 WHERE (r.source_id = $1 OR r.target_id = $1)
+		   AND sw.deleted_at IS NULL AND tw.deleted_at IS NULL
+		   AND sp.deleted_at IS NULL AND tp.deleted_at IS NULL
+		 ORDER BY r.created_at ASC`
+
+func scanRelationsWithDetails(rows *sql.Rows) ([]model.WorkItemRelationWithDetails, error) {
 	defer rows.Close()
 
 	var relations []model.WorkItemRelationWithDetails

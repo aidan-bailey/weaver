@@ -172,6 +172,24 @@ test.describe('Blocking dependencies against the real API', () => {
     expect(await g.filtered('blocked')).toEqual([]);
   });
 
+  test('deleted blockers leave the relation list', async ({ request, testUser, testProject }) => {
+    const g = new Graph(request, testUser.token, testProject.key);
+    const otherKey = `G${randomUUID().slice(0, 4).toUpperCase()}`;
+    await api.createProject(request, testUser.token, otherKey, `E2E Doomed ${otherKey}`);
+    const [a, b, keep] = [await g.item('A'), await g.item('B'), await g.item('Keep')];
+    const elsewhere = await g.item('In a deleted project', otherKey);
+    await g.link(a, 'blocks', b);
+    await g.link(b, 'blocked_by', elsewhere);
+    await g.link(keep, 'blocks', b);
+
+    await api.deleteWorkItem(request, testUser.token, testProject.key, a.item_number);
+    await api.deleteProject(request, testUser.token, otherKey);
+
+    const rels = await api.listRelations(request, testUser.token, testProject.key, b.item_number);
+    const others = rels.map((r) => (r.source_display_id === b.display_id ? r.target_display_id : r.source_display_id));
+    expect(others).toEqual([keep.display_id]);
+  });
+
   test('cycle across spellings is rejected', async ({ request, testUser, testProject }) => {
     const g = new Graph(request, testUser.token, testProject.key);
     const [a, b, f] = [await g.item('A'), await g.item('B'), await g.item('F')];

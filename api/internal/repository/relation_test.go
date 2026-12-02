@@ -48,6 +48,12 @@ func TestBlockingQueries_ReadTheViews(t *testing.T) {
 		t.Error("blockingPath: must walk every edge whatever the items' status")
 	}
 
+	for _, want := range []string{"sw.deleted_at IS NULL", "tw.deleted_at IS NULL", "sp.deleted_at IS NULL", "tp.deleted_at IS NULL"} {
+		if !strings.Contains(relationsWithDetailsQuery, want) {
+			t.Errorf("relationsWithDetails: missing %q, so deleted blockers show on the item page", want)
+		}
+	}
+
 	// The progress rollup must not change: total and completed keep their
 	// exact expressions.
 	for _, want := range []string{

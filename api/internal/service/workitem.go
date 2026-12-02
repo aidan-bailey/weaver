@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -1690,19 +1691,37 @@ func (s *WorkItemService) CreateRelation(ctx context.Context, info *model.AuthIn
 		return nil, fmt.Errorf("invalid target_display_id %q: %w", input.TargetDisplayID, model.ErrValidation)
 	}
 
+	// A target in another namespace, or in a project the caller can't read,
+	// gets the same error as a missing one so its existence isn't revealed.
+	errTargetNotFound := fmt.Errorf("target work item not found: %w", model.ErrValidation)
+
 	targetProject, err := s.projects.GetByKey(ctx, targetKey)
 	if err != nil {
-		return nil, fmt.Errorf("target project not found: %w", model.ErrValidation)
+		return nil, errTargetNotFound
+	}
+	if !projectsInSameNamespace(project, targetProject) {
+		return nil, errTargetNotFound
+	}
+	canRead, err := s.hasReadAccess(ctx, info, targetProject.ID)
+	if err != nil {
+		return nil, fmt.Errorf("checking target project access: %w", err)
+	}
+	if !canRead {
+		return nil, errTargetNotFound
 	}
 
 	targetItem, err := s.items.GetByProjectAndNumber(ctx, targetProject.ID, targetNumber)
 	if err != nil {
-		return nil, fmt.Errorf("target work item not found: %w", model.ErrValidation)
+		return nil, errTargetNotFound
 	}
 
 	// Prevent self-relation
 	if sourceItem.ID == targetItem.ID {
 		return nil, fmt.Errorf("cannot create relation to self: %w", model.ErrValidation)
+	}
+
+	if err := s.checkBlockingLink(ctx, input.RelationType, sourceItem.ID, targetItem.ID); err != nil {
+		return nil, err
 	}
 
 	relation := &model.WorkItemRelation{
@@ -1714,6 +1733,9 @@ func (s *WorkItemService) CreateRelation(ctx context.Context, info *model.AuthIn
 	}
 
 	if err := s.relations.Create(ctx, relation); err != nil {
+		if errors.Is(err, model.ErrConflict) {
+			return nil, errRelationExists
+		}
 		return nil, fmt.Errorf("creating relation: %w", err)
 	}
 
@@ -1754,6 +1776,46 @@ func (s *WorkItemService) CreateRelation(ctx context.Context, info *model.AuthIn
 		TargetStatusCategory: targetCategory,
 		TargetPriority:       targetItem.Priority,
 	}, nil
+}
+
+var errRelationExists = model.NewKeyedError(model.ErrConflict, "relation_already_exists", "this link already exists", nil)
+
+// checkBlockingLink rejects a blocks/blocked_by link between source and target
+// that already exists in either spelling or would close a dependency cycle.
+// Other relation types pass unchecked.
+func (s *WorkItemService) checkBlockingLink(ctx context.Context, relationType string, sourceID, targetID uuid.UUID) error {
+	var blocker, blocked uuid.UUID
+	switch relationType {
+	case model.RelationBlocks:
+		blocker, blocked = sourceID, targetID
+	case model.RelationBlockedBy:
+		blocker, blocked = targetID, sourceID
+	default:
+		return nil
+	}
+
+	exists, err := s.relations.BlockingEdgeExists(ctx, blocker, blocked)
+	if err != nil {
+		return fmt.Errorf("checking existing blocking link: %w", err)
+	}
+	if exists {
+		return errRelationExists
+	}
+
+	// The new edge blocker -> blocked closes a cycle if blocker is already
+	// reachable from blocked.
+	found, depthExceeded, err := s.relations.BlockingPathExists(ctx, blocked, blocker, model.MaxBlockingPathDepth)
+	if err != nil {
+		return fmt.Errorf("checking for a dependency cycle: %w", err)
+	}
+	if found {
+		return model.NewKeyedError(model.ErrValidation, "relation_cycle", "this link would create a dependency loop", nil)
+	}
+	if depthExceeded {
+		return model.NewKeyedError(model.ErrValidation, "relation_chain_too_deep",
+			"this dependency chain is too long to check for loops", map[string]string{"max": strconv.Itoa(model.MaxBlockingPathDepth)})
+	}
+	return nil
 }
 
 // ListRelations returns all relations for a work item, enriched with display IDs.

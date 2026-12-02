@@ -894,6 +894,12 @@ func newMockRelationRepo() *mockRelationRepo {
 
 func (m *mockRelationRepo) Create(_ context.Context, rel *model.WorkItemRelation) error {
 	rel.CreatedAt = time.Now()
+	// Mirror the table's UNIQUE (source_id, target_id, relation_type).
+	for _, existing := range m.relations {
+		if existing.SourceID == rel.SourceID && existing.TargetID == rel.TargetID && existing.RelationType == rel.RelationType {
+			return fmt.Errorf("inserting work item relation: %w", model.ErrConflict)
+		}
+	}
 	m.relations[rel.ID] = rel
 	return nil
 }
@@ -1507,6 +1513,28 @@ func workItemTestSetupWithItemRepo(t *testing.T, itemRepo *mockWorkItemRepo) (*W
 // caller-owned item repo.
 func workItemTestSetupWithItemRepoParts(t *testing.T, itemRepo *mockWorkItemRepo) (*WorkItemHandler, *model.AuthInfo, string, *mockWorkflowRepo, *mockProjectRepo) {
 	t.Helper()
+	env := newWorkItemTestEnv(t, itemRepo)
+	return env.handler, env.info, env.projectKey, env.workflowRepo, env.projectRepo
+}
+
+// workItemTestEnv is the work item handler over in-memory repos, with every
+// repo exposed for tests that arrange or inspect state below the service.
+type workItemTestEnv struct {
+	handler      *WorkItemHandler
+	info         *model.AuthInfo
+	projectKey   string
+	projectID    uuid.UUID
+	itemRepo     *mockWorkItemRepo
+	relationRepo *mockRelationRepo
+	projectRepo  *mockProjectRepo
+	memberRepo   *mockProjectMemberRepo
+	workflowRepo *mockWorkflowRepo
+	watcherRepo  *mockWatcherRepo
+}
+
+// newWorkItemTestEnv builds a handler whose user owns project TEST.
+func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestEnv {
+	t.Helper()
 
 	projectRepo := newMockProjectRepo()
 	memberRepo := newMockProjectMemberRepo()
@@ -1549,7 +1577,18 @@ func workItemTestSetupWithItemRepoParts(t *testing.T, itemRepo *mockWorkItemRepo
 		Role:      model.ProjectRoleOwner,
 	})
 
-	return h, info, "TEST", workflowRepo, projectRepo
+	return &workItemTestEnv{
+		handler:      h,
+		info:         info,
+		projectKey:   "TEST",
+		projectID:    project.ID,
+		itemRepo:     itemRepo,
+		relationRepo: relationRepo,
+		projectRepo:  projectRepo,
+		memberRepo:   memberRepo,
+		workflowRepo: workflowRepo,
+		watcherRepo:  watcherRepo,
+	}
 }
 
 // workItemTestSetupWithWorkflow is workItemTestSetup plus a project default

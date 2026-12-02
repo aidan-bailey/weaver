@@ -1830,5 +1830,8 @@
   "errors.checkbox_invalid_line": "Diese Zeile ist kein nicht abgehaktes Aufgabenlistenelement.",
   "errors.checkbox_already_sub_item": "Dieses Kontrollkästchen ist bereits mit einem Unterelement verknüpft.",
   "errors.description_changed": "Die Beschreibung wurde seit dem Laden geändert. Bitte aktualisieren Sie und versuchen Sie es erneut.",
-  "errors.relation_type_use_sub_items": "Verwenden Sie für die Eltern-Kind-Hierarchie den Abschnitt „Unterelemente“ statt der Beziehungen."
+  "errors.relation_type_use_sub_items": "Verwenden Sie für die Eltern-Kind-Hierarchie den Abschnitt „Unterelemente“ statt der Beziehungen.",
+  "errors.relation_cycle": "Diese Verknüpfung würde eine Abhängigkeitsschleife erzeugen.",
+  "errors.relation_chain_too_deep": "Diese Abhängigkeitskette ist zu lang, um sie auf Schleifen zu prüfen (mehr als {{max}} Verknüpfungen).",
+  "errors.relation_already_exists": "Diese Elemente sind bereits auf diese Weise verknüpft."
 }

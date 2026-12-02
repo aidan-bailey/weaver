@@ -1830,5 +1830,8 @@
   "errors.checkbox_invalid_line": "この行は未チェックのタスクリスト項目ではありません。",
   "errors.checkbox_already_sub_item": "このチェックボックスはすでにサブアイテムにリンクされています。",
   "errors.description_changed": "読み込み後に説明が変更されました。更新してからやり直してください。",
-  "errors.relation_type_use_sub_items": "親子階層には関連ではなくサブアイテムセクションを使用してください。"
+  "errors.relation_type_use_sub_items": "親子階層には関連ではなくサブアイテムセクションを使用してください。",
+  "errors.relation_cycle": "このリンクを作成すると依存関係がループします。",
+  "errors.relation_chain_too_deep": "この依存関係の連鎖は長すぎるため、ループを確認できません（{{max}} 件を超えています）。",
+  "errors.relation_already_exists": "これらの項目はすでにこの方法でリンクされています。"
 }

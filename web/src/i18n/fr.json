@@ -1830,5 +1830,8 @@
   "errors.checkbox_invalid_line": "Cette ligne n'est pas un élément de liste de tâches non coché.",
   "errors.checkbox_already_sub_item": "Cette case est déjà liée à un sous-élément.",
   "errors.description_changed": "La description a changé depuis son chargement. Actualisez et réessayez.",
-  "errors.relation_type_use_sub_items": "Utilisez la section Sous-éléments plutôt que les relations pour la hiérarchie parent/enfant."
+  "errors.relation_type_use_sub_items": "Utilisez la section Sous-éléments plutôt que les relations pour la hiérarchie parent/enfant.",
+  "errors.relation_cycle": "Ce lien créerait une boucle de dépendances.",
+  "errors.relation_chain_too_deep": "Cette chaîne de dépendances est trop longue pour vérifier l'absence de boucle (plus de {{max}} liens).",
+  "errors.relation_already_exists": "Ces éléments sont déjà liés de cette façon."
 }

@@ -1830,5 +1830,8 @@
   "errors.checkbox_invalid_line": "هذا السطر ليس عنصر قائمة مهام غير محدد.",
   "errors.checkbox_already_sub_item": "مربع الاختيار هذا مرتبط بالفعل بعنصر فرعي.",
   "errors.description_changed": "تغيّر الوصف منذ تحميله. حدّث الصفحة وحاول مجدداً.",
-  "errors.relation_type_use_sub_items": "استخدم قسم العناصر الفرعية بدلاً من العلاقات لتحديد التسلسل الهرمي بين الأصل والفرع."
+  "errors.relation_type_use_sub_items": "استخدم قسم العناصر الفرعية بدلاً من العلاقات لتحديد التسلسل الهرمي بين الأصل والفرع.",
+  "errors.relation_cycle": "سيؤدي هذا الرابط إلى إنشاء حلقة تبعيات.",
+  "errors.relation_chain_too_deep": "سلسلة التبعيات هذه أطول من أن يُتحقق من خلوها من الحلقات (أكثر من {{max}} رابط).",
+  "errors.relation_already_exists": "هذه العناصر مرتبطة بهذه الطريقة بالفعل."
 }

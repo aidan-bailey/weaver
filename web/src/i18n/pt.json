@@ -1830,5 +1830,8 @@
   "errors.checkbox_invalid_line": "Esta linha não é um item de lista de tarefas desmarcado.",
   "errors.checkbox_already_sub_item": "Esta caixa de seleção já está vinculada a um subitem.",
   "errors.description_changed": "A descrição foi alterada desde que foi carregada. Atualize e tente novamente.",
-  "errors.relation_type_use_sub_items": "Use a seção de subitens em vez de relações para a hierarquia pai/filho."
+  "errors.relation_type_use_sub_items": "Use a seção de subitens em vez de relações para a hierarquia pai/filho.",
+  "errors.relation_cycle": "Este vínculo criaria um ciclo de dependências.",
+  "errors.relation_chain_too_deep": "Esta cadeia de dependências é longa demais para verificar ciclos (mais de {{max}} vínculos).",
+  "errors.relation_already_exists": "Estes itens já estão vinculados desta forma."
 }

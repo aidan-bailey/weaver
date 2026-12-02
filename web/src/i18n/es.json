@@ -1830,5 +1830,8 @@
   "errors.checkbox_invalid_line": "Esta línea no es un elemento de lista de tareas sin marcar.",
   "errors.checkbox_already_sub_item": "Esta casilla ya está vinculada a un subelemento.",
   "errors.description_changed": "La descripción ha cambiado desde que se cargó. Actualiza e inténtalo de nuevo.",
-  "errors.relation_type_use_sub_items": "Usa la sección de subelementos en lugar de relaciones para la jerarquía padre/hijo."
+  "errors.relation_type_use_sub_items": "Usa la sección de subelementos en lugar de relaciones para la jerarquía padre/hijo.",
+  "errors.relation_cycle": "Este vínculo crearía un ciclo de dependencias.",
+  "errors.relation_chain_too_deep": "Esta cadena de dependencias es demasiado larga para comprobar si hay ciclos (más de {{max}} vínculos).",
+  "errors.relation_already_exists": "Estos elementos ya están vinculados de esta forma."
 }

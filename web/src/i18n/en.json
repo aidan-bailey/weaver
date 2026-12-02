@@ -102,6 +102,9 @@
   "errors.checkbox_already_sub_item": "This checkbox is already linked to a sub-item.",
   "errors.description_changed": "The description has changed since it was loaded. Refresh and try again.",
   "errors.relation_type_use_sub_items": "Use the Sub-items section instead of relations for parent/child hierarchy.",
+  "errors.relation_cycle": "This link would create a dependency loop.",
+  "errors.relation_chain_too_deep": "This dependency chain is too long to check for loops (more than {{max}} links).",
+  "errors.relation_already_exists": "These items are already linked this way.",
 
   "brand.name": "Weaver",
 

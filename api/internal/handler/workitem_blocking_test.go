@@ -424,3 +424,52 @@ func TestListBlockers_Handler_SplitsReadable(t *testing.T) {
 		t.Fatalf("outsider: expected 404, got %d: %s", w.Code, w.Body.String())
 	}
 }
+
+// --- Dependency filter ---
+
+func (env *workItemTestEnv) listStatus(t *testing.T, query string) int {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/items?"+query, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", "TEST")
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	ctx = model.ContextWithAuthInfo(ctx, env.info)
+	w := httptest.NewRecorder()
+	env.handler.List(w, req.WithContext(ctx))
+	return w.Code
+}
+
+func TestListWorkItems_Handler_DependencyParam(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+
+	for _, v := range []string{"blocked", "ready"} {
+		if code := env.listStatus(t, "dependency="+v); code != http.StatusOK {
+			t.Fatalf("dependency=%s: expected 200, got %d", v, code)
+		}
+		if got := env.itemRepo.lastFilter.Dependency; got != v {
+			t.Fatalf("dependency=%s reached the repository as %q", v, got)
+		}
+	}
+	if code := env.listStatus(t, "dependency=bogus"); code != http.StatusBadRequest {
+		t.Fatalf("dependency=bogus: expected 400, got %d", code)
+	}
+}
+
+func TestListWorkItems_Handler_DependencyQualifier(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+
+	if code := env.listStatus(t, "q=is%3Ablocked+fix"); code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if f := env.itemRepo.lastFilter; f.Dependency != "blocked" || f.Search != "fix" {
+		t.Fatalf("is:blocked should set Dependency and leave the rest as search; got %q / %q", f.Dependency, f.Search)
+	}
+
+	// An explicit param wins over a qualifier in the search text.
+	if code := env.listStatus(t, "dependency=ready&q=is%3Ablocked"); code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	if got := env.itemRepo.lastFilter.Dependency; got != "ready" {
+		t.Fatalf("explicit dependency=ready should win, got %q", got)
+	}
+}

@@ -465,3 +465,16 @@ func TestWorkItemServiceList_HierarchyQualifiers_SharedKeyAcrossNamespaces(t *te
 		t.Fatalf("expected child %s, got %+v", childInProjA.ID, res.Items)
 	}
 }
+
+func TestParseSearchQualifiers_Dependency(t *testing.T) {
+	for raw, want := range map[string]ParsedSearchQuery{
+		"is:blocked fix": {Remainder: "fix", Dependency: model.DependencyBlocked},
+		"IS:READY":       {Dependency: model.DependencyReady},
+		"is:open later":  {Remainder: "is:open later"},
+	} {
+		got := ParseSearchQualifiers(raw)
+		if got.Dependency != want.Dependency || got.Remainder != want.Remainder {
+			t.Errorf("%q: got dependency %q remainder %q, want %q / %q", raw, got.Dependency, got.Remainder, want.Dependency, want.Remainder)
+		}
+	}
+}

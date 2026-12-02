@@ -135,3 +135,35 @@ func TestWorkItemSelectColumnsMatchesScanArgs(t *testing.T) {
 		t.Fatalf("expected wi.parent_position in workItemSelectColumns")
 	}
 }
+
+func TestBuildWorkItemListFilter_Dependency(t *testing.T) {
+	projectID := uuid.New()
+
+	t.Run("blocked", func(t *testing.T) {
+		where := buildWorkItemListFilter(projectID, &model.WorkItemFilter{Dependency: model.DependencyBlocked}).whereClause()
+		for _, want := range []string{"blocking_edges", "be.blocked_id = wi.id", "NOT IN ('done', 'cancelled')", "sc.work_item_id = wi.id"} {
+			if !strings.Contains(where, want) {
+				t.Fatalf("expected %q in %q", want, where)
+			}
+		}
+		if strings.Contains(where, "NOT EXISTS") {
+			t.Fatalf("blocked must not negate the open-blocker check: %q", where)
+		}
+	})
+
+	t.Run("ready", func(t *testing.T) {
+		where := buildWorkItemListFilter(projectID, &model.WorkItemFilter{Dependency: model.DependencyReady}).whereClause()
+		for _, want := range []string{"sc.category = 'todo'", "NOT EXISTS (SELECT 1 FROM blocking_edges"} {
+			if !strings.Contains(where, want) {
+				t.Fatalf("expected %q in %q", want, where)
+			}
+		}
+	})
+
+	t.Run("unset", func(t *testing.T) {
+		where := buildWorkItemListFilter(projectID, &model.WorkItemFilter{}).whereClause()
+		if strings.Contains(where, "blocking_edges") {
+			t.Fatalf("no dependency filter expected in %q", where)
+		}
+	})
+}

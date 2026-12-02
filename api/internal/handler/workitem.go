@@ -406,6 +406,14 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 		filter.HasSubItems = &b
 	}
 
+	if v := q.Get("dependency"); v != "" {
+		if !model.IsValidDependency(v) {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid dependency parameter: use blocked or ready")
+			return
+		}
+		filter.Dependency = v
+	}
+
 	// Parse cursor
 	if v := q.Get("cursor"); v != "" {
 		id, err := uuid.Parse(v)

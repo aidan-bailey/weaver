@@ -18,10 +18,12 @@ type ParsedSearchQuery struct {
 	ParentDisplayID string
 	HasParent       *bool
 	HasSubItems     *bool
+	Dependency      string // model.DependencyBlocked or model.DependencyReady, from is:blocked / is:ready
 }
 
-// ParseSearchQualifiers extracts hierarchy search qualifiers (`parent:<id>`,
-// `has:parent`, `-has:parent`, `has:sub-items`, `-has:sub-items`) from raw,
+// ParseSearchQualifiers extracts hierarchy and dependency search qualifiers
+// (`parent:<id>`, `has:parent`, `-has:parent`, `has:sub-items`, `-has:sub-items`,
+// `is:blocked`, `is:ready`) from raw,
 // normalizing any parent display ID to uppercase and joining remaining tokens
 // with single spaces.
 func ParseSearchQualifiers(raw string) ParsedSearchQuery {
@@ -47,6 +49,10 @@ func ParseSearchQualifiers(raw string) ParsedSearchQuery {
 		case lower == "-has:sub-items":
 			v := false
 			parsed.HasSubItems = &v
+		case lower == "is:blocked":
+			parsed.Dependency = model.DependencyBlocked
+		case lower == "is:ready":
+			parsed.Dependency = model.DependencyReady
 		case strings.HasPrefix(lower, "parent:") && len(tok) > len("parent:"):
 			parsed.ParentDisplayID = strings.ToUpper(tok[len("parent:"):])
 		default:
@@ -82,6 +88,10 @@ func (s *WorkItemService) applyHierarchyFilter(
 
 	if effective.HasSubItems == nil && parsed.HasSubItems != nil {
 		effective.HasSubItems = parsed.HasSubItems
+	}
+
+	if effective.Dependency == "" {
+		effective.Dependency = parsed.Dependency
 	}
 
 	hasExplicitParent := effective.ParentNone || effective.ParentID != nil || strings.TrimSpace(effective.ParentDisplayID) != ""

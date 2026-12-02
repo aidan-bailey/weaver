@@ -229,6 +229,20 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 		}
 	}
 
+	// Dependency filter: blocked = the item is open and has an open blocker;
+	// ready = the item is in a todo status and has no open blocker. Both link
+	// spellings come through the blocking_edges view.
+	switch filter.Dependency {
+	case model.DependencyBlocked:
+		qb.addRaw(`EXISTS (SELECT 1 FROM work_item_categories sc
+			WHERE sc.work_item_id = wi.id AND sc.category NOT IN ('done', 'cancelled'))`)
+		qb.addRaw(openBlockerExistsSQL)
+	case model.DependencyReady:
+		qb.addRaw(`EXISTS (SELECT 1 FROM work_item_categories sc
+			WHERE sc.work_item_id = wi.id AND sc.category = 'todo')`)
+		qb.addRaw("NOT " + openBlockerExistsSQL)
+	}
+
 	// Item IDs filter (for watchlist). Qualified because the outer query joins
 	// users, whose table also has an `id` column.
 	if len(filter.ItemIDs) > 0 {

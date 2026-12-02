@@ -54,6 +54,19 @@ type ParentSummary struct {
 	StatusCategory string    `json:"status_category"`
 }
 
+// Values of WorkItemFilter.Dependency.
+const (
+	// DependencyBlocked matches open items with at least one open blocker.
+	DependencyBlocked = "blocked"
+	// DependencyReady matches items in a todo status with no open blocker.
+	DependencyReady = "ready"
+)
+
+// IsValidDependency reports whether v is a WorkItemFilter.Dependency value.
+func IsValidDependency(v string) bool {
+	return v == DependencyBlocked || v == DependencyReady
+}
+
 // WarningBlockedItemStarted is the code of the warning returned when an update
 // moves a work item with open blockers into an in-progress status.
 const WarningBlockedItemStarted = "blocked_item_started"
@@ -181,6 +194,7 @@ type WorkItemFilter struct {
 	ParentNone      bool       // true = top-level items only (parent_id IS NULL)
 	HasParent       *bool      // true = has parent; false = top-level only (parent_id IS NULL)
 	HasSubItems     *bool      // true = has non-deleted direct sub-items; false = has none
+	Dependency      string     // "", DependencyBlocked or DependencyReady
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
 	Search     string     // full-text search query

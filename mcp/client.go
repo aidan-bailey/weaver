@@ -703,6 +703,7 @@ func (c *Client) ListRelations(projectKey string, itemNumber int) ([]Relation, e
 type SourceRepo struct {
 	ID            string  `json:"id"`
 	Name          string  `json:"name"`
+	FullName      *string `json:"full_name,omitempty"`
 	URL           string  `json:"url"`
 	Provider      string  `json:"provider"`
 	Description   *string `json:"description"`
@@ -745,6 +746,52 @@ func (c *Client) LinkItemRepo(projectKey string, itemNumber int, repoID string) 
 		return nil, fmt.Errorf("decode repository: %w", err)
 	}
 	return &repo, nil
+}
+
+// ListItemRepos lists the repositories linked to a work item.
+func (c *Client) ListItemRepos(projectKey string, itemNumber int) ([]SourceRepo, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/repositories", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var repos []SourceRepo
+	if err := json.Unmarshal(resp.Data, &repos); err != nil {
+		return nil, fmt.Errorf("decode repositories: %w", err)
+	}
+	return repos, nil
+}
+
+// SplitItemInput is one item of a split: the linked repository it takes and an
+// optional title (the API's default is "<title> (<repo>)").
+type SplitItemInput struct {
+	SourceRepositoryID string `json:"source_repository_id"`
+	Title              string `json:"title,omitempty"`
+}
+
+// SplitWorkItem splits a work item into one new item per linked repository,
+// each blocking the original. items must list every linked repository once.
+func (c *Client) SplitWorkItem(projectKey string, itemNumber int, items []SplitItemInput) ([]WorkItem, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/split", url.PathEscape(projectKey), itemNumber)
+	data, err := c.doRequest("POST", path, map[string]any{"items": items})
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var out struct {
+		Items []WorkItem `json:"items"`
+	}
+	if err := json.Unmarshal(resp.Data, &out); err != nil {
+		return nil, fmt.Errorf("decode split items: %w", err)
+	}
+	return out.Items, nil
 }
 
 func (c *Client) UnlinkItemRepo(projectKey string, itemNumber int, repoID string) error {

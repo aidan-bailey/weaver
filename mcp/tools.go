@@ -872,6 +872,70 @@ func unlinkRepositoryTool() mcp.Tool {
 	)
 }
 
+func splitWorkItemTool() mcp.Tool {
+	return mcp.NewTool("split_work_item",
+		mcp.WithDescription("Split a work item linked to several repositories into one work item per repository. Each new item blocks the original and takes its repository, so each can start its own agent session; the original keeps no repository. Every linked repository gets an item."),
+		mcp.WithString("display_id", mcp.Required(), mcp.Description("Work item display ID, e.g. TF-141")),
+		mcp.WithObject("titles", mcp.Description("Optional titles for the new items, keyed by repository name or full name. A repository left out gets the default title \"<original title> (<repository>)\".")),
+	)
+}
+
+func handleSplitWorkItem(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	displayID, err := request.RequireString("display_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	titles := map[string]string{}
+	if raw, ok := request.GetArguments()["titles"].(map[string]any); ok {
+		for k, v := range raw {
+			if s, ok := v.(string); ok {
+				titles[k] = s
+			}
+		}
+	}
+
+	client, projectKey, itemNumber, prompt, err := getClientForDisplayID(displayID)
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	if prompt != "" {
+		return mcp.NewToolResultText(prompt), nil
+	}
+
+	repos, err := client.ListItemRepos(projectKey, itemNumber)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to list the item's repositories: %v", err)), nil
+	}
+	inputs := make([]SplitItemInput, len(repos))
+	names := make([]string, len(repos))
+	for i, r := range repos {
+		names[i] = r.Name
+		if r.FullName != nil && *r.FullName != "" {
+			names[i] = *r.FullName
+		}
+		title, ok := titles[r.Name]
+		if !ok && r.FullName != nil {
+			title = titles[*r.FullName]
+		}
+		inputs[i] = SplitItemInput{SourceRepositoryID: r.ID, Title: title}
+	}
+
+	items, err := client.SplitWorkItem(projectKey, itemNumber, inputs)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to split %s: %v", displayID, err)), nil
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Split %s into %d items, each blocking it:\n", displayID, len(items))
+	for i, it := range items {
+		repo := ""
+		if i < len(names) {
+			repo = names[i]
+		}
+		fmt.Fprintf(&sb, "- %s  %s  (%s)\n", it.DisplayID, it.Title, repo)
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
 func handleListProjectRepositories(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	client, err := getClient()
 	if err != nil {

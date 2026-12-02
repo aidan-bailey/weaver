@@ -45,6 +45,7 @@ func main() {
 	s.AddTool(listProjectRepositoriesTool(), handleListProjectRepositories)
 	s.AddTool(linkRepositoryTool(), handleLinkRepository)
 	s.AddTool(unlinkRepositoryTool(), handleUnlinkRepository)
+	s.AddTool(splitWorkItemTool(), handleSplitWorkItem)
 
 	// Attachment tools
 	s.AddTool(listAttachmentsTool(), handleListAttachments)

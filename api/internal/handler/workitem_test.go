@@ -234,11 +234,11 @@ func (m *mockWorkflowRepo) IsInUse(_ context.Context, _ uuid.UUID) (bool, error)
 type mockWorkItemRepo struct {
 	blockerSummaries map[uuid.UUID]model.BlockerSummary
 	blockedChildren  map[uuid.UUID]bool // child IDs GetSubItemSummaries counts as blocked
-	items        map[uuid.UUID]*model.WorkItem
-	byProjectNum map[string]*model.WorkItem
-	counters     map[uuid.UUID]int
-	projectKeys  map[uuid.UUID]string
-	lastFilter   *model.WorkItemFilter
+	items            map[uuid.UUID]*model.WorkItem
+	byProjectNum     map[string]*model.WorkItem
+	counters         map[uuid.UUID]int
+	projectKeys      map[uuid.UUID]string
+	lastFilter       *model.WorkItemFilter
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {

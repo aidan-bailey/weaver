@@ -1944,5 +1944,12 @@
   "portal.changedField": "changed {{field}}",
   "portal.errorTitleRequired": "Title is required.",
   "portal.errorQueueRequired": "Please select a queue.",
-  "portal.errorCreateFailed": "Failed to create ticket."
+  "portal.errorCreateFailed": "Failed to create ticket.",
+  "workitems.blocked.badge": "Blocked",
+  "workitems.blocked.tooltip_one": "Blocked by {{count}} open item",
+  "workitems.blocked.tooltip_other": "Blocked by {{count}} open items",
+  "subItems.blockedCount_one": "{{count}} blocked",
+  "subItems.blockedCount_other": "{{count}} blocked",
+  "relations.blockedByHeading": "Blocked by",
+  "relations.createFailed": "Could not add the link"
 }

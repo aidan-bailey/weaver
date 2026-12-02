@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "Utilisez la section Sous-éléments plutôt que les relations pour la hiérarchie parent/enfant.",
   "errors.relation_cycle": "Ce lien créerait une boucle de dépendances.",
   "errors.relation_chain_too_deep": "Cette chaîne de dépendances est trop longue pour vérifier l'absence de boucle (plus de {{max}} liens).",
-  "errors.relation_already_exists": "Ces éléments sont déjà liés de cette façon."
+  "errors.relation_already_exists": "Ces éléments sont déjà liés de cette façon.",
+  "workitems.blocked.badge": "Bloqué",
+  "workitems.blocked.tooltip_one": "Bloqué par {{count}} élément ouvert",
+  "workitems.blocked.tooltip_other": "Bloqué par {{count}} éléments ouverts",
+  "subItems.blockedCount_one": "{{count}} bloqué",
+  "subItems.blockedCount_other": "{{count}} bloqués",
+  "relations.blockedByHeading": "Bloqué par",
+  "relations.createFailed": "Impossible d'ajouter le lien"
 }

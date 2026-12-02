@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "استخدم قسم العناصر الفرعية بدلاً من العلاقات لتحديد التسلسل الهرمي بين الأصل والفرع.",
   "errors.relation_cycle": "سيؤدي هذا الرابط إلى إنشاء حلقة تبعيات.",
   "errors.relation_chain_too_deep": "سلسلة التبعيات هذه أطول من أن يُتحقق من خلوها من الحلقات (أكثر من {{max}} رابط).",
-  "errors.relation_already_exists": "هذه العناصر مرتبطة بهذه الطريقة بالفعل."
+  "errors.relation_already_exists": "هذه العناصر مرتبطة بهذه الطريقة بالفعل.",
+  "workitems.blocked.badge": "محظور",
+  "workitems.blocked.tooltip_one": "محظور بواسطة {{count}} عنصر مفتوح",
+  "workitems.blocked.tooltip_other": "محظور بواسطة {{count}} عناصر مفتوحة",
+  "subItems.blockedCount_one": "{{count}} محظور",
+  "subItems.blockedCount_other": "{{count}} محظورة",
+  "relations.blockedByHeading": "محظور بواسطة",
+  "relations.createFailed": "تعذّرت إضافة الرابط"
 }

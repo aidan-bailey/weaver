@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "상위/하위 계층에는 관계 대신 하위 항목 섹션을 사용하세요.",
   "errors.relation_cycle": "이 링크를 만들면 종속성 순환이 생깁니다.",
   "errors.relation_chain_too_deep": "이 종속성 체인은 너무 길어서 순환 여부를 확인할 수 없습니다({{max}}개 링크 초과).",
-  "errors.relation_already_exists": "이 항목들은 이미 이 방식으로 연결되어 있습니다."
+  "errors.relation_already_exists": "이 항목들은 이미 이 방식으로 연결되어 있습니다.",
+  "workitems.blocked.badge": "차단됨",
+  "workitems.blocked.tooltip_one": "열린 항목 {{count}}개에 의해 차단됨",
+  "workitems.blocked.tooltip_other": "열린 항목 {{count}}개에 의해 차단됨",
+  "subItems.blockedCount_one": "{{count}}개 차단됨",
+  "subItems.blockedCount_other": "{{count}}개 차단됨",
+  "relations.blockedByHeading": "차단한 항목",
+  "relations.createFailed": "링크를 추가할 수 없습니다"
 }

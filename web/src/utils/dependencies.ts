@@ -38,3 +38,53 @@ export function needsStartConfirm(
 export function parseDependency(v: string | null | undefined): Dependency | undefined {
   return v === 'blocked' || v === 'ready' ? v : undefined
 }
+
+/** The fields of a relation that say which side blocks which, and whether each side is open. */
+export interface BlockingRelation {
+  source_display_id: string
+  target_display_id: string
+  relation_type: string
+  source_status_category: string
+  target_status_category: string
+}
+
+function isOpenCategory(category: string): boolean {
+  return category !== 'done' && category !== 'cancelled'
+}
+
+/** Whether the item on the other side of `r` blocks `current`, in either spelling. */
+export function blocksItem(r: BlockingRelation, current: string): boolean {
+  if (r.relation_type === 'blocks') return r.target_display_id === current
+  if (r.relation_type === 'blocked_by') return r.source_display_id === current
+  return false
+}
+
+/** Splits `current`'s relations into its open blockers and everything else, each keeping its order. */
+export function groupRelations<R extends BlockingRelation>(
+  relations: R[],
+  current: string,
+): { openBlockers: R[]; others: R[] } {
+  const openBlockers: R[] = []
+  const others: R[] = []
+  for (const r of relations) {
+    const otherCategory = r.source_display_id === current ? r.target_status_category : r.source_status_category
+    if (blocksItem(r, current) && isOpenCategory(otherCategory)) openBlockers.push(r)
+    else others.push(r)
+  }
+  return { openBlockers, others }
+}
+
+/** The category of the status named `name`, or '' when `statuses` doesn't hold it. */
+export function statusCategory(statuses: { name: string; category: string }[] | undefined, name: string): string {
+  return statuses?.find((s) => s.name === name)?.category ?? ''
+}
+
+/** How many of `items` would need the start confirm if each moved to `toStatus`. */
+export function countNeedingStartConfirm(
+  items: { status: string; blocker_summary?: BlockerSummary | null }[],
+  statuses: { name: string; category: string }[] | undefined,
+  toStatus: string,
+): number {
+  const to = statusCategory(statuses, toStatus)
+  return items.filter((item) => needsStartConfirm(item, statusCategory(statuses, item.status), to)).length
+}

@@ -27,6 +27,7 @@ import { CommentList } from '@/components/workitems/CommentList'
 import { DescriptionWithInlineComments } from '@/components/workitems/DescriptionWithInlineComments'
 import { ActivityTimeline } from '@/components/workitems/ActivityTimeline'
 import { RelationList } from '@/components/workitems/RelationList'
+import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { RepositoryList } from '@/components/workitems/RepositoryList'
 import { AttachmentList } from '@/components/workitems/AttachmentList'
 import { TimeEntryList } from '@/components/workitems/TimeEntryList'
@@ -411,6 +412,7 @@ export function WorkItemDetailPage() {
               <TypeBadge type={item.type} />
               <StatusBadge status={item.status} statuses={statuses} />
               <PriorityBadge priority={item.priority} />
+              <BlockedBadge summary={item.blocker_summary} />
               <span className="hidden lg:inline-flex">
                 <Tooltip content={t('workitems.form.assignee')}>
                   <span className="inline-flex items-center gap-1 text-xs text-gray-400 dark:text-gray-500">

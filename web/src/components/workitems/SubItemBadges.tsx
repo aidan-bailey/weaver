@@ -43,7 +43,10 @@ interface SubItemRollupProps {
   className?: string
 }
 
-/** Compact rollup pill showing completed/total sub-items when total > 0. */
+/**
+ * Compact rollup pill showing completed/total sub-items when total > 0, plus
+ * how many are blocked. Blocked children never change the progress numbers.
+ */
 export function SubItemRollup({ summary, isCompleted = false, className = '' }: SubItemRollupProps) {
   const { t } = useTranslation()
   if (!summary || summary.total <= 0) return null
@@ -62,6 +65,12 @@ export function SubItemRollup({ summary, isCompleted = false, className = '' }: 
       >
         <ListTree className="h-3 w-3" aria-hidden="true" />
         {summary.completed}/{summary.total}
+        {(summary.blocked ?? 0) > 0 && (
+          <span data-testid="sub-item-rollup-blocked" className="text-red-600 dark:text-red-400">
+            {' · '}
+            {t('subItems.blockedCount', { count: summary.blocked })}
+          </span>
+        )}
       </span>
     </Tooltip>
   )

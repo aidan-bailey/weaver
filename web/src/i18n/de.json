@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "Verwenden Sie für die Eltern-Kind-Hierarchie den Abschnitt „Unterelemente“ statt der Beziehungen.",
   "errors.relation_cycle": "Diese Verknüpfung würde eine Abhängigkeitsschleife erzeugen.",
   "errors.relation_chain_too_deep": "Diese Abhängigkeitskette ist zu lang, um sie auf Schleifen zu prüfen (mehr als {{max}} Verknüpfungen).",
-  "errors.relation_already_exists": "Diese Elemente sind bereits auf diese Weise verknüpft."
+  "errors.relation_already_exists": "Diese Elemente sind bereits auf diese Weise verknüpft.",
+  "workitems.blocked.badge": "Blockiert",
+  "workitems.blocked.tooltip_one": "Blockiert durch {{count}} offenes Element",
+  "workitems.blocked.tooltip_other": "Blockiert durch {{count}} offene Elemente",
+  "subItems.blockedCount_one": "{{count}} blockiert",
+  "subItems.blockedCount_other": "{{count}} blockiert",
+  "relations.blockedByHeading": "Blockiert durch",
+  "relations.createFailed": "Die Verknüpfung konnte nicht hinzugefügt werden"
 }

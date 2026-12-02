@@ -24,6 +24,7 @@ import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { BoardView } from '@/components/workitems/BoardView'
 import { RepoTags } from '@/components/workitems/RepoTags'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
+import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -699,6 +700,7 @@ export function WorkItemListPage() {
                 )}
               </span>
             </Tooltip>
+            <BlockedBadge summary={row.blocker_summary} />
             <ParentChip parent={row.parent} isCompleted={done} />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />

@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "親子階層には関連ではなくサブアイテムセクションを使用してください。",
   "errors.relation_cycle": "このリンクを作成すると依存関係がループします。",
   "errors.relation_chain_too_deep": "この依存関係の連鎖は長すぎるため、ループを確認できません（{{max}} 件を超えています）。",
-  "errors.relation_already_exists": "これらの項目はすでにこの方法でリンクされています。"
+  "errors.relation_already_exists": "これらの項目はすでにこの方法でリンクされています。",
+  "workitems.blocked.badge": "ブロック中",
+  "workitems.blocked.tooltip_one": "{{count}} 件の未完了アイテムにブロックされています",
+  "workitems.blocked.tooltip_other": "{{count}} 件の未完了アイテムにブロックされています",
+  "subItems.blockedCount_one": "{{count}} 件ブロック中",
+  "subItems.blockedCount_other": "{{count}} 件ブロック中",
+  "relations.blockedByHeading": "ブロック元",
+  "relations.createFailed": "リンクを追加できませんでした"
 }

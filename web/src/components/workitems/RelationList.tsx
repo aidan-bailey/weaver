@@ -9,6 +9,8 @@ import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import type { Relation } from '@/api/workitems'
+import { getLocalizedError } from '@/utils/apiError'
+import { groupRelations } from '@/utils/dependencies'
 
 const RELATION_TYPES = ['blocks', 'blocked_by', 'relates_to', 'duplicates', 'caused_by']
 
@@ -63,6 +65,8 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
   }
 
   if (isLoading) return <Spinner size="sm" />
+
+  const { openBlockers, others } = groupRelations(relations ?? [], currentDisplayId)
 
   function renderRelationRow(r: Relation) {
     const linked = getLinkedInfo(r)
@@ -119,10 +123,12 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
         <div className="flex flex-col sm:flex-row sm:items-center gap-2 pb-3 border-b border-gray-100 dark:border-gray-700">
           <div className="sm:flex-1">
             <WorkItemPicker
-              projectKey={projectKey}
-              excludeItemNumber={itemNumber}
+              excludeDisplayId={currentDisplayId}
               value={targetId}
-              onChange={setTargetId}
+              onChange={(v) => {
+                setTargetId(v)
+                createMutation.reset()
+              }}
               onSelect={setTargetId}
             />
           </div>
@@ -149,9 +155,24 @@ export function RelationList({ projectKey, itemNumber, readOnly = false }: Relat
         </div>
       )}
 
-      {(relations ?? []).length > 0 && (
+      {createMutation.isError && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {getLocalizedError(createMutation.error, t, 'relations.createFailed')}
+        </p>
+      )}
+
+      {openBlockers.length > 0 && (
+        <div className="space-y-1" data-testid="relations-blocked-by">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-red-600 dark:text-red-400">
+            {t('relations.blockedByHeading')}
+          </h4>
+          {openBlockers.map(renderRelationRow)}
+        </div>
+      )}
+
+      {others.length > 0 && (
         <div className="space-y-1">
-          {(relations ?? []).map(renderRelationRow)}
+          {others.map(renderRelationRow)}
         </div>
       )}
     </div>

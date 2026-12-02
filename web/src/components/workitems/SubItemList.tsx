@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { unifiedSearch, type SearchResult } from '@/api/search'
+import { unifiedSearch } from '@/api/search'
 import type { SubItemDetail, SubItemSummary } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import { Button } from '@/components/ui/Button'
@@ -38,6 +38,7 @@ import {
 } from '@/hooks/useWorkItems'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
+import { linkableWorkItems } from '@/utils/workItemSearch'
 
 const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic'] as const
 const DISPLAY_ID_RE = /^[A-Z][A-Z0-9_]*-\d+$/i
@@ -48,12 +49,6 @@ interface SubItemListProps {
   parentPriority?: string
   readOnly?: boolean
   summary?: SubItemSummary | null
-}
-
-function parseWorkItemTitle(result: SearchResult): string {
-  const s = result.snippet
-  const m = s.match(/^\[(\w+)]\s*(.*)/)
-  return (m ? m[2] : s).split('\n')[0]
 }
 
 function getErrorParentParam(err: unknown): string | undefined {
@@ -165,18 +160,9 @@ export function SubItemList({
 
   const linkResults = useMemo(() => {
     if (!linkSearchEnabled || !linkSearchData) return []
-    const currentNs = activeNamespace?.slug
-    return (linkSearchData.fts.results ?? []).filter((r) => {
-      if (r.entity_type !== 'work_item' || !r.project_key || r.item_number == null) {
-        return false
-      }
-      if (currentNs && (r.namespace_slug || 'default') !== currentNs) {
-        return false
-      }
-      const displayId = `${r.project_key}-${r.item_number}`
-      if (displayId === currentDisplayId) return false
-      if (existingChildDisplayIds.has(displayId)) return false
-      return true
+    return linkableWorkItems(linkSearchData.fts.results ?? [], {
+      namespace: activeNamespace?.slug,
+      exclude: new Set([currentDisplayId, ...existingChildDisplayIds]),
     })
   }, [linkSearchEnabled, linkSearchData, activeNamespace?.slug, currentDisplayId, existingChildDisplayIds])
 
@@ -333,10 +319,7 @@ export function SubItemList({
       }
       if (e.key === 'Enter' && activeHighlightIndex >= 0 && activeHighlightIndex < linkResults.length) {
         e.preventDefault()
-        const hit = linkResults[activeHighlightIndex]
-        if (hit.project_key && hit.item_number != null) {
-          submitLink(`${hit.project_key}-${hit.item_number}`)
-        }
+        submitLink(linkResults[activeHighlightIndex].displayId)
         return
       }
     }
@@ -347,10 +330,7 @@ export function SubItemList({
       if (DISPLAY_ID_RE.test(trimmed)) {
         submitLink(trimmed)
       } else if (linkResults.length > 0) {
-        const hit = linkResults[0]
-        if (hit.project_key && hit.item_number != null) {
-          submitLink(`${hit.project_key}-${hit.item_number}`)
-        }
+        submitLink(linkResults[0].displayId)
       }
     }
   }
@@ -566,11 +546,10 @@ export function SubItemList({
                     ) : linkResults.length > 0 ? (
                       <ul ref={linkListRef} className="max-h-48 overflow-auto py-1" role="listbox">
                         {linkResults.map((result, idx) => {
-                          const displayId = `${result.project_key}-${result.item_number}`
-                          const title = parseWorkItemTitle(result)
+                          const { displayId, title } = result
                           return (
                             <li
-                              key={`${result.entity_type}-${result.entity_id}`}
+                              key={`work_item-${result.id}`}
                               role="option"
                               aria-selected={idx === activeHighlightIndex}
                             >

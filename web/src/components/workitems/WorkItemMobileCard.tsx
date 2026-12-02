@@ -3,6 +3,8 @@ import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { RepoTags } from '@/components/workitems/RepoTags'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
+import { BlockedBadge } from '@/components/workitems/BlockedBadge'
+import { isBlocked } from '@/utils/dependencies'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { InboxButton } from '@/components/workitems/InboxButton'
@@ -76,8 +78,9 @@ export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, in
       {item.description && (
         <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{getDescriptionPreview(item.description)}</p>
       )}
-      {(item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
+      {(isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <BlockedBadge summary={item.blocker_summary} />
           <ParentChip parent={item.parent} isCompleted={isCompleted} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
           <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />

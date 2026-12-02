@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "Usa la sección de subelementos en lugar de relaciones para la jerarquía padre/hijo.",
   "errors.relation_cycle": "Este vínculo crearía un ciclo de dependencias.",
   "errors.relation_chain_too_deep": "Esta cadena de dependencias es demasiado larga para comprobar si hay ciclos (más de {{max}} vínculos).",
-  "errors.relation_already_exists": "Estos elementos ya están vinculados de esta forma."
+  "errors.relation_already_exists": "Estos elementos ya están vinculados de esta forma.",
+  "workitems.blocked.badge": "Bloqueado",
+  "workitems.blocked.tooltip_one": "Bloqueado por {{count}} elemento abierto",
+  "workitems.blocked.tooltip_other": "Bloqueado por {{count}} elementos abiertos",
+  "subItems.blockedCount_one": "{{count}} bloqueado",
+  "subItems.blockedCount_other": "{{count}} bloqueados",
+  "relations.blockedByHeading": "Bloqueado por",
+  "relations.createFailed": "No se pudo añadir el vínculo"
 }

@@ -5,6 +5,8 @@ import { useUpdateWorkItem } from '@/hooks/useWorkItems'
 import { PriorityBadge } from './PriorityBadge'
 import { RepoTags } from './RepoTags'
 import { ParentChip, SubItemRollup } from './SubItemBadges'
+import { BlockedBadge } from './BlockedBadge'
+import { isBlocked } from '@/utils/dependencies'
 import { TypeBadge } from './TypeBadge'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -354,8 +356,9 @@ function BoardCard({
       {item.description && (
         <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{item.description}</p>
       )}
-      {(item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
+      {(isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <BlockedBadge summary={item.blocker_summary} />
           <ParentChip parent={item.parent} isCompleted={isCompleted} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
           <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />

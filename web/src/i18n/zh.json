@@ -1839,5 +1839,12 @@
   "errors.relation_type_use_sub_items": "请使用“子工作项”部分而非关联关系来管理父子层级。",
   "errors.relation_cycle": "此链接会造成依赖循环。",
   "errors.relation_chain_too_deep": "此依赖链过长，无法检查是否存在循环（超过 {{max}} 个链接）。",
-  "errors.relation_already_exists": "这些项目已以此方式关联。"
+  "errors.relation_already_exists": "这些项目已以此方式关联。",
+  "workitems.blocked.badge": "已阻塞",
+  "workitems.blocked.tooltip_one": "被 {{count}} 个未完成项阻塞",
+  "workitems.blocked.tooltip_other": "被 {{count}} 个未完成项阻塞",
+  "subItems.blockedCount_one": "{{count}} 个已阻塞",
+  "subItems.blockedCount_other": "{{count}} 个已阻塞",
+  "relations.blockedByHeading": "被以下项阻塞",
+  "relations.createFailed": "无法添加关联"
 }

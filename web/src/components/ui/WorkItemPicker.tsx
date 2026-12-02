@@ -1,12 +1,16 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { useWorkItems } from '@/hooks/useWorkItems'
+import { unifiedSearch } from '@/api/search'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDebounce } from '@/hooks/useDebounce'
 import { Spinner } from '@/components/ui/Spinner'
+import { linkableWorkItems } from '@/utils/workItemSearch'
 
+/** Searches work items in every project of the active namespace. */
 interface WorkItemPickerProps {
-  projectKey: string
-  excludeItemNumber?: number
+  /** The current item's display ID, left out of the results. */
+  excludeDisplayId?: string
   value: string
   onChange: (value: string) => void
   onSelect: (displayId: string) => void
@@ -14,8 +18,7 @@ interface WorkItemPickerProps {
 }
 
 export function WorkItemPicker({
-  projectKey,
-  excludeItemNumber,
+  excludeDisplayId,
   value,
   onChange,
   onSelect,
@@ -28,22 +31,29 @@ export function WorkItemPicker({
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
 
-  const debouncedSearch = useDebounce(value, 300)
+  const { activeNamespace } = useNamespaceContext()
+  const debouncedSearch = useDebounce(value, 300).trim()
   const shouldSearch = open && debouncedSearch.length >= 2
 
-  const { data, isFetching } = useWorkItems(
-    projectKey,
-    shouldSearch ? { q: debouncedSearch, limit: 10 } : { limit: 0 },
+  const { data, isFetching } = useQuery({
+    queryKey: ['work-item-picker-search', activeNamespace?.slug ?? 'default', debouncedSearch],
+    queryFn: ({ signal }) => unifiedSearch(debouncedSearch, { entityTypes: ['work_item'], limit: 10, signal }),
+    enabled: shouldSearch,
+  })
+
+  const items = useMemo(
+    () =>
+      shouldSearch && data
+        ? linkableWorkItems(data.fts.results ?? [], {
+            namespace: activeNamespace?.slug,
+            exclude: new Set(excludeDisplayId ? [excludeDisplayId] : []),
+          })
+        : [],
+    [shouldSearch, data, activeNamespace?.slug, excludeDisplayId],
   )
 
-  const items = shouldSearch
-    ? (data?.data ?? []).filter((item) => item.item_number !== excludeItemNumber)
-    : []
-
-  // Reset highlight when items change
-  useEffect(() => {
-    setHighlightIndex(-1)
-  }, [items.length, debouncedSearch])
+  // A highlight left over from a longer result list points past its end.
+  const activeIndex = highlightIndex < items.length ? highlightIndex : -1
 
   // Scroll highlighted item into view
   useEffect(() => {
@@ -78,8 +88,8 @@ export function WorkItemPicker({
         break
       case 'Enter':
         e.preventDefault()
-        if (highlightIndex >= 0 && highlightIndex < items.length) {
-          onSelect(items[highlightIndex].display_id)
+        if (activeIndex >= 0) {
+          onSelect(items[activeIndex].displayId)
           setOpen(false)
         }
         break
@@ -98,6 +108,7 @@ export function WorkItemPicker({
         value={value}
         onChange={(e) => {
           onChange(e.target.value)
+          setHighlightIndex(-1)
           if (!open) setOpen(true)
         }}
         onFocus={() => setOpen(true)}
@@ -113,18 +124,18 @@ export function WorkItemPicker({
           ) : items.length > 0 ? (
             <ul ref={listRef} className="max-h-48 overflow-auto py-1" role="listbox">
               {items.map((item, idx) => (
-                <li key={item.id} role="option" aria-selected={idx === highlightIndex}>
+                <li key={item.id} role="option" aria-selected={idx === activeIndex}>
                   <button
                     type="button"
-                    className={`w-full text-left px-3 py-2 text-sm ${idx === highlightIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                    className={`w-full text-left px-3 py-2 text-sm ${idx === activeIndex ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                     onClick={() => {
-                      onSelect(item.display_id)
+                      onSelect(item.displayId)
                       setOpen(false)
                     }}
                     onMouseEnter={() => setHighlightIndex(idx)}
                   >
                     <span className="font-mono font-medium text-indigo-600 dark:text-indigo-400">
-                      {item.display_id}
+                      {item.displayId}
                     </span>
                     <span className="ml-2 text-gray-700 dark:text-gray-300 truncate">
                       {item.title}

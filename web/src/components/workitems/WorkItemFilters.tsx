@@ -6,6 +6,8 @@ import { Input } from '@/components/ui/Input'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Modal } from '@/components/ui/Modal'
 import { MultiSelect, type MultiSelectOption, type GroupAction } from '@/components/ui/MultiSelect'
+import { Select } from '@/components/ui/Select'
+import { parseDependency } from '@/utils/dependencies'
 import type { WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import type { Milestone } from '@/api/milestones'
@@ -42,11 +44,13 @@ interface WorkItemFiltersProps {
   hideTypeFilter?: boolean
   /** Show the Hierarchy filter dropdown (default: false) */
   showHierarchyFilter?: boolean
+  /** Show the Dependencies (blocked / ready) filter (default: false) */
+  showDependencyFilter?: boolean
 }
 
 const closedCategories = new Set(['done', 'cancelled'])
 
-export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false }: WorkItemFiltersProps) {
+export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false }: WorkItemFiltersProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -124,7 +128,24 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     (filter.assignee?.length ? 1 : 0) +
     (filter.milestone?.length ? 1 : 0) +
     (filter.repositories?.length ? 1 : 0) +
-    (showHierarchyFilter && filter.hierarchy?.length ? 1 : 0)
+    (showHierarchyFilter && filter.hierarchy?.length ? 1 : 0) +
+    (showDependencyFilter && filter.dependency ? 1 : 0)
+
+  function dependencySelect(id: string) {
+    return (
+      <Select
+        id={id}
+        aria-label={t('workitems.filters.dependency')}
+        value={filter.dependency ?? ''}
+        onChange={(e) => onFilterChange({ ...filter, dependency: parseDependency(e.target.value), cursor: undefined })}
+        className="py-1.5"
+      >
+        <option value="">{t('workitems.filters.dependencyAll')}</option>
+        <option value="blocked">{t('workitems.filters.dependencyBlocked')}</option>
+        <option value="ready">{t('workitems.filters.dependencyReady')}</option>
+      </Select>
+    )
+  }
 
   const sortOptions: { key: string; label: string }[] = [
     { key: 'created_at', label: t('workitems.sort.created') },
@@ -177,6 +198,9 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
           <div className="shrink-0">
             <MultiSelect options={hierarchyOptions} selected={filter.hierarchy ?? []} onChange={(v) => setArray('hierarchy', v)} placeholder={t('workitems.filters.allHierarchy')} />
           </div>
+        )}
+        {showDependencyFilter && (
+          <div className="shrink-0">{dependencySelect('dependency-filter')}</div>
         )}
         {(onSave || onClearFilters || trailingContent) && (
           <div className="ml-auto flex items-center gap-2 shrink-0">
@@ -416,6 +440,12 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allHierarchy')}</label>
               <MultiSelect options={hierarchyOptions} selected={filter.hierarchy ?? []} onChange={(v) => setArray('hierarchy', v)} placeholder={t('workitems.filters.allHierarchy')} />
+            </div>
+          )}
+          {showDependencyFilter && (
+            <div>
+              <label htmlFor="dependency-filter-mobile" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.dependency')}</label>
+              {dependencySelect('dependency-filter-mobile')}
             </div>
           )}
         </div>

@@ -2,6 +2,8 @@
 export interface SubItemSummary {
   total: number
   completed: number
+  /** Direct sub-items that are open and have an open blocker. */
+  blocked?: number
 }
 
 export type TaskListLineClassification =

@@ -1,7 +1,8 @@
 import { api, nsPrefix } from './client'
 import { hierarchyToQueryParams, type SubItemSummary } from '@/utils/subItems'
+import type { BlockerSummary, Dependency, WorkItemWarning } from '@/utils/dependencies'
 
-export type { SubItemSummary }
+export type { SubItemSummary, BlockerSummary, Dependency, WorkItemWarning }
 
 // --- Types ---
 
@@ -101,6 +102,7 @@ export interface WorkItem {
   parent_id?: string | null
   parent?: ParentSummary | null
   sub_item_summary?: SubItemSummary | null
+  blocker_summary?: BlockerSummary
   visibility: string
   labels: string[]
   repositories?: WorkItemRepoSummary[]
@@ -135,6 +137,7 @@ export interface WorkItemFilter {
   parent?: string
   has_parent?: boolean
   has_sub_items?: boolean
+  dependency?: Dependency
   cursor?: string
   limit?: number
   sort?: string
@@ -316,6 +319,7 @@ export async function listWorkItems(projectKey: string, filter: WorkItemFilter =
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))
   if (filter.repositories?.length) params.set('repositories', filter.repositories.join(','))
   if (filter.label) params.set('label', filter.label)
+  if (filter.dependency) params.set('dependency', filter.dependency)
   appendHierarchyFilterParams(params, filter)
   if (filter.cursor) params.set('cursor', filter.cursor)
   if (filter.limit) params.set('limit', String(filter.limit))

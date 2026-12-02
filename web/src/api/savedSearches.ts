@@ -11,6 +11,7 @@ export interface SavedSearchFilters {
   milestone?: string[]
   repositories?: string[]
   hierarchy?: string[]
+  dependency?: string
 }
 
 export interface SavedSearch {

@@ -46,6 +46,7 @@ import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workite
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useAssistantPageExtras } from '@/hooks/useAssistantPanel'
+import { parseDependency } from '@/utils/dependencies'
 
 type ViewMode = 'list' | 'board'
 
@@ -62,7 +63,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy'] as const
 type FilterParam = typeof FILTER_PARAMS[number]
 
-type SavedFilter = Pick<WorkItemFilter, FilterParam>
+type SavedFilter = Pick<WorkItemFilter, FilterParam | 'dependency'>
 
 /** Full view state persisted to user settings — survives navigation. */
 interface ViewState {
@@ -76,7 +77,7 @@ interface ViewState {
 }
 
 function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy }
+  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, dependency: f.dependency }
 }
 
 /** Check if URL has any filter/search/view params. */
@@ -84,7 +85,7 @@ function urlHasFilterParams(sp: URLSearchParams): boolean {
   for (const key of FILTER_PARAMS) {
     if (sp.has(key)) return true
   }
-  return sp.has('q') || sp.has('view') || sp.has('sort')
+  return sp.has('dependency') || sp.has('q') || sp.has('view') || sp.has('sort')
 }
 
 /** Parse filter state from URL search params. */
@@ -94,6 +95,8 @@ function parseUrlFilter(sp: URLSearchParams): SavedFilter {
     const val = sp.get(key)
     if (val) filter[key] = val.split(',')
   }
+  const dependency = parseDependency(sp.get('dependency'))
+  if (dependency) filter.dependency = dependency
   return filter
 }
 
@@ -104,6 +107,7 @@ function buildUrlParams(filter: WorkItemFilter, search: string, view: ViewMode, 
     const val = filter[key]
     if (val?.length) sp.set(key, val.join(','))
   }
+  if (filter.dependency) sp.set('dependency', filter.dependency)
   if (search) sp.set('q', search)
   if (view !== 'list') sp.set('view', view)
   if (sort !== 'created_at' || order !== 'desc') {
@@ -384,6 +388,8 @@ export function WorkItemListPage() {
     if (ss.filters.milestone?.length) f.milestone = ss.filters.milestone
     if (ss.filters.repositories?.length) f.repositories = ss.filters.repositories
     if (ss.filters.hierarchy?.length) f.hierarchy = ss.filters.hierarchy
+    const dependency = parseDependency(ss.filters.dependency)
+    if (dependency) f.dependency = dependency
 
     setFilter(f)
     setSearch(ss.filters.q ?? '')
@@ -795,6 +801,7 @@ export function WorkItemListPage() {
         repositories={projectRepos ?? []}
         members={members ?? []}
         showHierarchyFilter
+        showDependencyFilter
         search={search}
         onSearchChange={handleSearchChange}
         sort={sort}

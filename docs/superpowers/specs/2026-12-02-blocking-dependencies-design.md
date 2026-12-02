@@ -63,8 +63,9 @@ These would count as a failure even if every feature works:
   (source → target) is the edge *source blocks target*. Each row of type
   `blocked_by` (source → target) is the edge *target blocks source*. The two
   spellings are one concept.
-- **Open item.** The item's status category is `todo` or `in_progress`, and it
-  is not soft-deleted (`work_items.deleted_at IS NULL`, in a project whose
+- **Open item.** The item's status category is not `done` or `cancelled`
+  (an item whose status is missing from its workflow, with category `''`, counts
+  as open), and it is not soft-deleted (`work_items.deleted_at IS NULL`, in a project whose
   `deleted_at IS NULL`). Categories are `todo`, `in_progress`, `done` and
   `cancelled` (`api/internal/model/workflow.go`).
 - **Open blocker** of item X: an open item B with a blocking edge B blocks X.
@@ -215,24 +216,28 @@ target-access check, which applies to every type.
   - X is open, and
   - X now has no other open blocker.
 
-  This covers `WorkItemService.Update` and any bulk status path that doesn't
-  call it, so the builder audits the bulk update path. Status changes the
+  This is `WorkItemService.Update`. The web app's bulk update sends one PATCH per
+  item, so it goes through `Update` too. Status changes the
   system makes (workflow edits that remap statuses, restoring a deleted item)
   publish nothing.
   The event goes next to `publishStatusChange`, following
   `docs/claude/adding-an-event.md`: a model struct, a
   `workers/notification_*.go` task, `dispatcher.Register` in
   `api/cmd/worker/main.go`, and a test that pins the shared name.
-- The worker emails X's assignee and X's watchers once each. It skips the
-  actor, and anyone who cannot read X's project.
+- The service works out the recipients when it publishes: X's assignee and X's
+  watchers, once each, without the actor or anyone who isn't a member of X's
+  project. It puts their user IDs in the event. The worker checks each
+  recipient's preference for X's project and sends the email.
 - The notification is gated by a new per-project toggle in
   `NotificationPreferences`, for example `blockers_resolved`. It is **on for
   every user, existing ones included, until they turn it off** (owner's
   decision).
-  Existing users' saved `user_settings` JSON has no such key, and a plain `bool`
-  would decode it as false. So the stored form must treat a missing key as on:
-  a `*bool` with nil meaning on, or defaults merged before decoding. The
-  settings API returns `true` for a missing key.
+  The workers already decode saved preferences on top of
+  `model.DefaultNotificationPreferences()`, so a key missing from a user's saved
+  JSON keeps its default. A plain `bool` set to `true` in that function is enough.
+  The new worker also treats a user with no saved row as enabled, unlike the
+  opt-in workers. The web settings page's `defaultPreferences` gains the key as
+  `true`.
   It needs no migration, and it appears in the notification settings UI next to
   the other toggles.
 - No notification fires when a blocker is deleted or a link is removed. Those

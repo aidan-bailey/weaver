@@ -7,6 +7,7 @@ import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Spinner } from '@/components/ui/Spinner'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
+import { inAppPath } from '@/utils/assistantLinks'
 import { ApprovalCard } from './ApprovalCard'
 import { ToolCard } from './ToolCard'
 
@@ -22,22 +23,21 @@ interface AssistantMessageListProps {
   /** Loads the messages before the first one; null when there are none. */
   onLoadOlder: (() => void) | null
   olderStatus: 'idle' | 'loading' | 'failed'
+  /** Weaver's configured web URL (BASE_URL): links on it open in the app too. */
+  webUrl?: string
 }
 
-/** Same-origin links navigate inside the app; others open in a new tab. */
-function useMarkdownComponents(): Components {
+/**
+ * Links into Weaver (on this origin, or on its configured web URL, which the
+ * assistant builds links from) navigate inside the app; others open in a new tab.
+ */
+function useMarkdownComponents(webUrl?: string): Components {
   const navigate = useNavigate()
   return useMemo<Components>(
     () => ({
       a: ({ href, children }) => {
-        let url: URL | null = null
-        try {
-          url = href ? new URL(href, window.location.origin) : null
-        } catch {
-          url = null
-        }
-        if (url && url.origin === window.location.origin) {
-          const to = url.pathname + url.search + url.hash
+        const to = inAppPath(href, window.location.origin, webUrl)
+        if (to !== null) {
           return (
             <a
               href={to}
@@ -58,7 +58,7 @@ function useMarkdownComponents(): Components {
         )
       },
     }),
-    [navigate],
+    [navigate, webUrl],
   )
 }
 
@@ -83,9 +83,9 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, webUrl }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
-  const components = useMarkdownComponents()
+  const components = useMarkdownComponents(webUrl)
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
 

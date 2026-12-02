@@ -15,6 +15,7 @@ const WEAVER_URL = (process.env.WEAVER_URL || 'http://api:8080').replace(/\/$/, 
 const EPOCH = 'stub-epoch'
 const SESSION_ID = 'stub-session-1'
 const PREAMBLE_END = '[End page context]'
+const WEB_URL = (process.env.WEAVER_WEB_URL || 'http://web:80').replace(/\/$/, '')
 const HEARTBEAT_MS = 15000
 // A reply wider than the panel: a many-column table with long cells, a long
 // code line and a long unbroken URL, for the layout spec.
@@ -122,6 +123,9 @@ async function playTurn(c, proc, record) {
   emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'get_work_item' })
   let reply = 'Stub reply.'
   if (/table/i.test(userText)) reply = WIDE_REPLY
+  // "link /some/path" replies with a link to that path on Weaver's web URL, as the agent builds them.
+  const link = userText.match(/link (\/\S+)/)
+  if (link) reply = `Here it is: [the item](${WEB_URL}${link[1]})`
   if (/close/i.test(userText)) {
     const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done')
     if (outcome === 'cancelled' || !alive()) return

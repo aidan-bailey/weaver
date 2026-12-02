@@ -143,6 +143,7 @@ export function AssistantPanel(): ReactElement {
 
       {state ? (
         <AssistantMessageList
+          webUrl={status.data?.web_url}
           items={state.items}
           partial={state.partial}
           turnInFlight={turnInFlight}

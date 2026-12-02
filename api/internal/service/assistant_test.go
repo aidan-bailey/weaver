@@ -475,7 +475,7 @@ func TestAssistant_Status(t *testing.T) {
 	e := newAsvEnv(t)
 	st, err := e.svc.Status(context.Background(), e.admin)
 	if err != nil || !st.Configured || !st.Enabled || !st.Reachable || !st.SignedIn || st.Version != "2.1.334" ||
-		st.Model != "opus" || st.Effort != "medium" {
+		st.Model != "opus" || st.Effort != "medium" || st.WebURL != "https://weaver.example" {
 		t.Fatalf("%+v %v", st, err)
 	}
 }

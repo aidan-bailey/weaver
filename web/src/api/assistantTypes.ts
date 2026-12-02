@@ -73,6 +73,8 @@ export interface AssistantStatusView {
   /** What the runner starts Claude Code with (ASSISTANT_MODEL, ASSISTANT_EFFORT). */
   model?: string
   effort?: string
+  /** Weaver's configured BASE_URL, which the assistant's links are built from. */
+  web_url?: string
 }
 
 export type AssistantPage =

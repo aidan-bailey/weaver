@@ -224,6 +224,9 @@ type AssistantStatusView struct {
 	// (ASSISTANT_MODEL, ASSISTANT_EFFORT on the assistant container).
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
+	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
+	// the panel opens links on it in the app, on whatever origin it runs.
+	WebURL string `json:"web_url,omitempty"`
 }
 
 // Status reports the assistant's state. Unlike the other methods it answers
@@ -232,7 +235,7 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 	if err := requireAdmin(info); err != nil {
 		return AssistantStatusView{}, err
 	}
-	v := AssistantStatusView{Configured: s.Configured(), Enabled: s.enabled(ctx)}
+	v := AssistantStatusView{Configured: s.Configured(), Enabled: s.enabled(ctx), WebURL: s.baseURL}
 	if !v.Configured {
 		return v, nil
 	}

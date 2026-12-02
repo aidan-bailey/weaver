@@ -101,6 +101,8 @@ services:
       PORT: "7431"
       ASSISTANT_TOKEN: "e2e-assistant-token"
       WEAVER_URL: "http://api:8080"
+      # The API's BASE_URL, which the stub's links are built on.
+      WEAVER_WEB_URL: "http://web:80"
     volumes:
       - ./test/e2e/stubs/assistant:/stub:ro
     healthcheck:
@@ -211,6 +213,11 @@ services:
       dockerfile: docker/Dockerfile.web
     # No host port: the E2E stack is fully internal. Playwright reaches the
     # frontend over the Compose network at http://web:80 (see playwright BASE_URL).
+    # web-alt is a second origin for the same app, for links built on BASE_URL.
+    networks:
+      default:
+        aliases:
+          - web-alt
     depends_on:
       api:
         condition: service_healthy

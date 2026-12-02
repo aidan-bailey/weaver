@@ -169,7 +169,8 @@ test.describe('AI assistant (admin)', () => {
     await freshChat(request);
     const key = projectKey();
     await api.createProject(request, specAdmin().token, key, `Layout ${key}`);
-    await page.setViewportSize({ width: 1280, height: 720 });
+    // Tall enough for the sidebar with namespaces on, which system-projects.spec turns on while this runs.
+    await page.setViewportSize({ width: 1280, height: 1000 });
     await page.goto(`/d/projects/${key}/items`);
     await expect(page.getByText('Powered by', { exact: false })).toBeVisible();
     const extraHeight = () => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
@@ -191,6 +192,34 @@ test.describe('AI assistant (admin)', () => {
     const overflow = await panel.getByTestId('assistant-messages').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {
+    await freshChat(request);
+    const key = projectKey();
+    await api.createProject(request, specAdmin().token, key, `Links ${key}`);
+    const item = await api.createWorkItem(request, specAdmin().token, key, { title: 'Linked', type: 'task' });
+    // The app on a second origin: the agent's links are built on BASE_URL (http://web:80), as in dev,
+    // where the app runs on Vite's port and BASE_URL names another.
+    const alt = BASE_URL.replace('//web', '//web-alt');
+    const context = await browser.newContext({
+      baseURL: alt,
+      storageState: { cookies: [], origins: [{ origin: alt, localStorage: [{ name: 'weaver_token', value: specAdmin().token }] }] },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`${alt}/admin/integrations`);
+      await page.getByTestId('assistant-toggle').click();
+      const panel = page.getByTestId('assistant-panel');
+      const path = `/d/projects/${key}/items/${item.item_number}`;
+      await panel.getByTestId('assistant-input').fill(`link ${path}`);
+      await panel.getByRole('button', { name: 'Send', exact: true }).click();
+      await panel.getByRole('link', { name: 'the item', exact: true }).click();
+      await expect(page).toHaveURL(`${alt}${path}`);
+      expect(context.pages()).toHaveLength(1);
+    } finally {
+      await context.close();
+    }
   });
 
   test('a non-admin never sees the assistant', async ({ browser, request }) => {

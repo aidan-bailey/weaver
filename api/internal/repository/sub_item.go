@@ -123,6 +123,68 @@ func (r *WorkItemRepository) ListSubItems(ctx context.Context, parentID uuid.UUI
 	return items, nil
 }
 
+// openBlockerExistsSQL is true when the work item aliased wi has an open
+// blocker, in either link spelling.
+const openBlockerExistsSQL = `EXISTS (SELECT 1 FROM blocking_edges be
+	JOIN work_item_categories bc ON bc.work_item_id = be.blocker_id
+	WHERE be.blocked_id = wi.id AND bc.category NOT IN ('done', 'cancelled'))`
+
+// subItemSummariesQuery counts each parent's direct sub-items: total, completed
+// (done or cancelled) and blocked (open with an open blocker). Blocked never
+// feeds total or completed.
+const subItemSummariesQuery = `SELECT wi.parent_id,
+	        COUNT(*)::int,
+	        COUNT(*) FILTER (WHERE ws.category IN ('done', 'cancelled'))::int,
+	        COUNT(*) FILTER (WHERE COALESCE(ws.category, '') NOT IN ('done', 'cancelled')
+	                           AND ` + openBlockerExistsSQL + `)::int
+	 FROM work_items wi
+	 JOIN projects p ON p.id = wi.project_id AND p.deleted_at IS NULL
+	 LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = wi.type
+	 LEFT JOIN workflow_statuses ws ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id) AND ws.name = wi.status
+	 WHERE wi.parent_id = ANY($1) AND wi.deleted_at IS NULL
+	 GROUP BY wi.parent_id`
+
+// blockerSummariesQuery counts the distinct open blockers of each given item
+// that is itself open; other items get no row.
+const blockerSummariesQuery = `SELECT c.work_item_id, COUNT(DISTINCT be.blocker_id)::int
+	 FROM work_item_categories c
+	 JOIN blocking_edges be ON be.blocked_id = c.work_item_id
+	 JOIN work_item_categories bc ON bc.work_item_id = be.blocker_id
+	 WHERE c.work_item_id = ANY($1)
+	   AND c.category NOT IN ('done', 'cancelled')
+	   AND bc.category NOT IN ('done', 'cancelled')
+	 GROUP BY c.work_item_id`
+
+// GetBlockerSummaries returns open-blocker counts keyed by item ID. Items that
+// are done, cancelled, deleted or unblocked are absent from the map.
+func (r *WorkItemRepository) GetBlockerSummaries(ctx context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]model.BlockerSummary, error) {
+	summaries := make(map[uuid.UUID]model.BlockerSummary)
+	if len(itemIDs) == 0 {
+		return summaries, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, blockerSummariesQuery, pq.Array(itemIDs))
+	if err != nil {
+		return nil, fmt.Errorf("querying blocker summaries: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			itemID  uuid.UUID
+			summary model.BlockerSummary
+		)
+		if err := rows.Scan(&itemID, &summary.Open); err != nil {
+			return nil, fmt.Errorf("scanning blocker summary: %w", err)
+		}
+		summaries[itemID] = summary
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating blocker summaries: %w", err)
+	}
+	return summaries, nil
+}
+
 // GetSubItemSummaries returns direct sub-item rollup counts (total and completed,
 // where completion is defined by workflow status category 'done' or 'cancelled')
 // keyed by parent ID.
@@ -132,16 +194,7 @@ func (r *WorkItemRepository) GetSubItemSummaries(ctx context.Context, parentIDs 
 		return summaries, nil
 	}
 
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT wi.parent_id,
-		        COUNT(*)::int,
-		        COUNT(*) FILTER (WHERE ws.category IN ('done', 'cancelled'))::int
-		 FROM work_items wi
-		 JOIN projects p ON p.id = wi.project_id AND p.deleted_at IS NULL
-		 LEFT JOIN project_type_workflows ptw ON ptw.project_id = p.id AND ptw.work_item_type = wi.type
-		 LEFT JOIN workflow_statuses ws ON ws.workflow_id = COALESCE(ptw.workflow_id, p.default_workflow_id) AND ws.name = wi.status
-		 WHERE wi.parent_id = ANY($1) AND wi.deleted_at IS NULL
-		 GROUP BY wi.parent_id`, pq.Array(parentIDs))
+	rows, err := r.db.QueryContext(ctx, subItemSummariesQuery, pq.Array(parentIDs))
 	if err != nil {
 		return nil, fmt.Errorf("querying sub-item summaries: %w", err)
 	}
@@ -152,7 +205,7 @@ func (r *WorkItemRepository) GetSubItemSummaries(ctx context.Context, parentIDs 
 			parentID uuid.UUID
 			summary  model.SubItemSummary
 		)
-		if err := rows.Scan(&parentID, &summary.Total, &summary.Completed); err != nil {
+		if err := rows.Scan(&parentID, &summary.Total, &summary.Completed, &summary.Blocked); err != nil {
 			return nil, fmt.Errorf("scanning sub-item summary: %w", err)
 		}
 		summaries[parentID] = summary

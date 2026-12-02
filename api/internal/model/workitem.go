@@ -58,6 +58,9 @@ type ParentSummary struct {
 type SubItemSummary struct {
 	Total     int `json:"total"`
 	Completed int `json:"completed"`
+	// Blocked counts direct sub-items that are open and have an open blocker.
+	// It never affects Total or Completed.
+	Blocked int `json:"blocked"`
 }
 
 // SubItemDetail represents a direct sub-item with status, assignee, and nested rollup info.
@@ -98,6 +101,7 @@ type WorkItem struct {
 	ParentPosition  int                    `json:"parent_position"`
 	Parent          *ParentSummary         `json:"parent,omitempty"`
 	SubItemSummary  *SubItemSummary        `json:"sub_item_summary,omitempty"`
+	BlockerSummary  BlockerSummary         `json:"blocker_summary"`
 	ItemNumber      int                    `json:"item_number"`
 	DisplayID       string                 `json:"display_id"`
 	Type            string                 `json:"type"`

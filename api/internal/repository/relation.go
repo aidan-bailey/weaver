@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -27,6 +29,10 @@ func (r *WorkItemRelationRepository) Create(ctx context.Context, relation *model
 		 VALUES ($1, $2, $3, $4, $5)`,
 		relation.ID, relation.SourceID, relation.TargetID, relation.RelationType, relation.CreatedBy)
 	if err != nil {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+			return fmt.Errorf("inserting work item relation: %w", model.ErrConflict)
+		}
 		return fmt.Errorf("inserting work item relation: %w", err)
 	}
 	return nil
@@ -134,4 +140,113 @@ func (r *WorkItemRelationRepository) Delete(ctx context.Context, id uuid.UUID) e
 	}
 
 	return nil
+}
+
+// blockingEdgeExistsQuery reports whether $1 blocks $2, in either spelling.
+const blockingEdgeExistsQuery = `SELECT EXISTS (
+	SELECT 1 FROM blocking_edges WHERE blocker_id = $1 AND blocked_id = $2)`
+
+// blockingPathExistsQuery walks blocker -> blocked edges from $1, whatever the
+// items' status, up to depth $3. UNION (not UNION ALL) collapses repeated
+// (node, depth) rows, and the depth bound stops a cycle already in the data.
+// It returns whether $2 was reached, and whether a node at depth $3 still has
+// an edge to a node the walk hasn't already seen at a lower depth.
+const blockingPathExistsQuery = `WITH RECURSIVE reach(node, depth) AS (
+	    SELECT $1::uuid, 0
+	  UNION
+	    SELECT be.blocked_id, r.depth + 1
+	      FROM reach r
+	      JOIN blocking_edges be ON be.blocker_id = r.node
+	     WHERE r.depth < $3
+	)
+	SELECT
+	  EXISTS (SELECT 1 FROM reach WHERE node = $2::uuid),
+	  EXISTS (SELECT 1 FROM reach r
+	            JOIN blocking_edges be ON be.blocker_id = r.node
+	           WHERE r.depth = $3
+	             AND NOT EXISTS (SELECT 1 FROM reach r2
+	                              WHERE r2.node = be.blocked_id AND r2.depth < $3))`
+
+// listOpenBlockersQuery returns the open items that block $1.
+const listOpenBlockersQuery = `SELECT DISTINCT wi.id, wi.project_id, wi.display_id, wi.title
+	 FROM blocking_edges be
+	 JOIN work_item_categories bc ON bc.work_item_id = be.blocker_id
+	 JOIN work_items wi ON wi.id = be.blocker_id
+	 WHERE be.blocked_id = $1 AND bc.category NOT IN ('done', 'cancelled')
+	 ORDER BY wi.display_id`
+
+// listUnblockedByQuery returns the open items $1 blocks that have no open
+// blocker left. Run it after $1 has closed.
+const listUnblockedByQuery = `SELECT DISTINCT wi.id, wi.project_id, p.key, wi.item_number, wi.title, wi.assignee_id
+	 FROM blocking_edges bx
+	 JOIN work_item_categories c ON c.work_item_id = bx.blocked_id
+	 JOIN work_items wi ON wi.id = bx.blocked_id
+	 JOIN projects p ON p.id = wi.project_id
+	 WHERE bx.blocker_id = $1
+	   AND c.category NOT IN ('done', 'cancelled')
+	   AND NOT ` + openBlockerExistsSQL + `
+	 ORDER BY p.key, wi.item_number`
+
+// BlockingEdgeExists reports whether blockerID blocks blockedID, in either spelling.
+func (r *WorkItemRelationRepository) BlockingEdgeExists(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, blockingEdgeExistsQuery, blockerID, blockedID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking blocking edge: %w", err)
+	}
+	return exists, nil
+}
+
+// BlockingPathExists reports whether toID is reachable from fromID along
+// blocker -> blocked edges, and whether the walk hit maxDepth with edges left.
+func (r *WorkItemRelationRepository) BlockingPathExists(ctx context.Context, fromID, toID uuid.UUID, maxDepth int) (bool, bool, error) {
+	var found, depthExceeded bool
+	if err := r.db.QueryRowContext(ctx, blockingPathExistsQuery, fromID, toID, maxDepth).Scan(&found, &depthExceeded); err != nil {
+		return false, false, fmt.Errorf("walking blocking path: %w", err)
+	}
+	return found, depthExceeded, nil
+}
+
+// ListOpenBlockers returns the open items that block blockedID, ordered by display ID.
+func (r *WorkItemRelationRepository) ListOpenBlockers(ctx context.Context, blockedID uuid.UUID) ([]model.BlockerRef, error) {
+	rows, err := r.db.QueryContext(ctx, listOpenBlockersQuery, blockedID)
+	if err != nil {
+		return nil, fmt.Errorf("querying open blockers: %w", err)
+	}
+	defer rows.Close()
+
+	var blockers []model.BlockerRef
+	for rows.Next() {
+		var b model.BlockerRef
+		if err := rows.Scan(&b.ID, &b.ProjectID, &b.DisplayID, &b.Title); err != nil {
+			return nil, fmt.Errorf("scanning open blocker: %w", err)
+		}
+		blockers = append(blockers, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating open blockers: %w", err)
+	}
+	return blockers, nil
+}
+
+// ListUnblockedBy returns the open items blockerID blocks that have no open
+// blocker left.
+func (r *WorkItemRelationRepository) ListUnblockedBy(ctx context.Context, blockerID uuid.UUID) ([]model.UnblockedItem, error) {
+	rows, err := r.db.QueryContext(ctx, listUnblockedByQuery, blockerID)
+	if err != nil {
+		return nil, fmt.Errorf("querying unblocked items: %w", err)
+	}
+	defer rows.Close()
+
+	var items []model.UnblockedItem
+	for rows.Next() {
+		var it model.UnblockedItem
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ProjectKey, &it.ItemNumber, &it.Title, &it.AssigneeID); err != nil {
+			return nil, fmt.Errorf("scanning unblocked item: %w", err)
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating unblocked items: %w", err)
+	}
+	return items, nil
 }

@@ -231,6 +231,7 @@ func (m *mockWorkflowRepo) IsInUse(_ context.Context, _ uuid.UUID) (bool, error)
 // --- Mock work item repository ---
 
 type mockWorkItemRepo struct {
+	blockerSummaries map[uuid.UUID]model.BlockerSummary
 	items             map[uuid.UUID]*model.WorkItem
 	byProjectNum      map[string]*model.WorkItem // key: "projectID:itemNumber"
 	counters          map[uuid.UUID]int          // project item counters
@@ -470,6 +471,16 @@ func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID)
 		}
 	}
 	return items, nil
+}
+
+func (m *mockWorkItemRepo) GetBlockerSummaries(_ context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]model.BlockerSummary, error) {
+	out := make(map[uuid.UUID]model.BlockerSummary)
+	for _, id := range itemIDs {
+		if s, ok := m.blockerSummaries[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
 }
 
 func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uuid.UUID) (map[uuid.UUID]model.SubItemSummary, error) {
@@ -1000,8 +1011,12 @@ func (m *mockRevisionRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUI
 // --- Mock relation repository ---
 
 type mockRelationRepo struct {
-	relations map[uuid.UUID]*model.WorkItemRelation
-	itemRepo  *mockWorkItemRepo
+	relations         map[uuid.UUID]*model.WorkItemRelation
+	itemRepo          *mockWorkItemRepo
+	pathExists        bool
+	pathDepthExceeded bool
+	openBlockers      map[uuid.UUID][]model.BlockerRef
+	unblockedBy       map[uuid.UUID][]model.UnblockedItem
 }
 
 func newMockRelationRepo(itemRepo *mockWorkItemRepo) *mockRelationRepo {
@@ -1073,6 +1088,38 @@ func (m *mockRelationRepo) Delete(_ context.Context, id uuid.UUID) error {
 	}
 	delete(m.relations, id)
 	return nil
+}
+
+// blockingPair returns (blocker, blocked) for a blocking relation, ok=false otherwise.
+func blockingPair(rel *model.WorkItemRelation) (uuid.UUID, uuid.UUID, bool) {
+	switch rel.RelationType {
+	case model.RelationBlocks:
+		return rel.SourceID, rel.TargetID, true
+	case model.RelationBlockedBy:
+		return rel.TargetID, rel.SourceID, true
+	}
+	return uuid.Nil, uuid.Nil, false
+}
+
+func (m *mockRelationRepo) BlockingEdgeExists(_ context.Context, blockerID, blockedID uuid.UUID) (bool, error) {
+	for _, rel := range m.relations {
+		if b, d, ok := blockingPair(rel); ok && b == blockerID && d == blockedID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *mockRelationRepo) BlockingPathExists(_ context.Context, _, _ uuid.UUID, _ int) (bool, bool, error) {
+	return m.pathExists, m.pathDepthExceeded, nil
+}
+
+func (m *mockRelationRepo) ListOpenBlockers(_ context.Context, blockedID uuid.UUID) ([]model.BlockerRef, error) {
+	return m.openBlockers[blockedID], nil
+}
+
+func (m *mockRelationRepo) ListUnblockedBy(_ context.Context, blockerID uuid.UUID) ([]model.UnblockedItem, error) {
+	return m.unblockedBy[blockerID], nil
 }
 
 // --- Mock queue repository ---

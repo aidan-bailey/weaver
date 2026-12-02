@@ -27,6 +27,7 @@ type WorkItemRepository interface {
 	TouchUpdatedAt(ctx context.Context, id uuid.UUID) error
 	ListSubItems(ctx context.Context, parentID uuid.UUID) ([]model.SubItemDetail, error)
 	GetSubItemSummaries(ctx context.Context, parentIDs []uuid.UUID) (map[uuid.UUID]model.SubItemSummary, error)
+	GetBlockerSummaries(ctx context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]model.BlockerSummary, error)
 	GetParentSummaries(ctx context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error)
 	GetAncestorChain(ctx context.Context, itemID uuid.UUID) ([]uuid.UUID, error)
 	GetMaxDescendantDepth(ctx context.Context, itemID uuid.UUID) (int, error)
@@ -72,6 +73,16 @@ type WorkItemRelationRepository interface {
 	ListByWorkItem(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelation, error)
 	ListByWorkItemWithDetails(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelationWithDetails, error)
 	Delete(ctx context.Context, id uuid.UUID) error
+	// BlockingEdgeExists reports whether blockerID blocks blockedID, in either spelling.
+	BlockingEdgeExists(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error)
+	// BlockingPathExists reports whether toID is reachable from fromID along
+	// blocker -> blocked edges, whatever the items' status, and whether the walk
+	// hit maxDepth with edges still left to follow.
+	BlockingPathExists(ctx context.Context, fromID, toID uuid.UUID, maxDepth int) (found, depthExceeded bool, err error)
+	// ListOpenBlockers returns the open items that block blockedID.
+	ListOpenBlockers(ctx context.Context, blockedID uuid.UUID) ([]model.BlockerRef, error)
+	// ListUnblockedBy returns the open items blockerID blocks that have no open blocker left.
+	ListUnblockedBy(ctx context.Context, blockerID uuid.UUID) ([]model.UnblockedItem, error)
 }
 
 // AttachmentRepository defines persistence operations for attachments.

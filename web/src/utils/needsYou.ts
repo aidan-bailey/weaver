@@ -32,8 +32,9 @@ export function stillWaiting(view: AgentSessionView | null | undefined): boolean
 /** What an expanded Feed entry shows below its header. */
 export type EntryBody = 'loading' | 'unreachable' | 'readOnly' | 'asks' | 'reply'
 
-export function entryBody(view: AgentSessionView | null | undefined, canAnswer: boolean): EntryBody {
-  if (!view) return 'loading'
+/** entryBody picks what an entry shows: with no view yet, 'loading', or 'unreachable' once the read `failed`. */
+export function entryBody(view: AgentSessionView | null | undefined, canAnswer: boolean, failed = false): EntryBody {
+  if (!view) return failed ? 'unreachable' : 'loading'
   if (!view.loom) return 'unreachable'
   if (!canAnswer) return 'readOnly'
   if ((view.loom.asks ?? []).length > 0) return 'asks'

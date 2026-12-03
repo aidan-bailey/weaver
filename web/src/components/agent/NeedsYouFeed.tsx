@@ -1,13 +1,15 @@
-import { useEffect, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
+import { Check } from 'lucide-react'
 import type { NeedsYouSession } from '@/api/agentSessions'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { NEEDS_YOU_KEY, useAgentSession, useLoomSettings, useNeedsYou, useSendAgentReply } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatDuration } from '@/utils/duration'
+import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
 import { APPROVE_TEXT, entryBody, entryReason, itemAgentTabPath, stillWaiting } from '@/utils/needsYou'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { NeedsYou } from './NeedsYou'
@@ -15,9 +17,12 @@ import { ReplyBox } from './ReplyBox'
 
 const MUTED_TEXT = 'text-xs text-gray-500 dark:text-gray-400'
 
-/** waitedFor is how long the session has waited, as a bare duration ("5m", "1h 30m"). */
+const SAVED_MS = 2000
+
+/** waitedFor is how long the session has waited, as a bare duration ("5m", "1h 30m"), "< 1m" under a minute. */
 function waitedFor(since: string): string {
-  return formatDuration(Math.max(0, Math.floor((Date.now() - new Date(since).getTime()) / 1000)))
+  const seconds = Math.floor((Date.now() - new Date(since).getTime()) / 1000)
+  return seconds < 60 ? '< 1m' : formatDuration(seconds)
 }
 
 /**
@@ -27,27 +32,39 @@ function waitedFor(since: string): string {
 export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactElement | null {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
-  const { data: view } = useAgentSession(row.project_key, row.item_number, {
+  const { data: view, isError: readFailed } = useAgentSession(row.project_key, row.item_number, {
     enabled: true,
     tabOpen: true,
     namespace: row.namespace_slug,
+    // Poll even before a first read lands, so an entry whose first read failed recovers.
+    refetchMs: AGENT_POLL_OPEN_MS,
   })
   const send = useSendAgentReply(row.project_key, row.item_number, row.namespace_slug)
+  const [approved, setApproved] = useState(false)
+  const approvedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const waiting = stillWaiting(view)
 
   useEffect(() => {
     if (!waiting) void queryClient.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
   }, [waiting, queryClient])
 
+  useEffect(() => () => clearTimeout(approvedTimer.current), [])
+
   if (!waiting) return null
 
   const path = itemAgentTabPath(row.namespace_slug, row.project_key, row.item_number)
   const since = view?.loom?.since
-  const body = entryBody(view, row.can_answer)
+  const body = entryBody(view, row.can_answer, readFailed)
   const reason = entryReason(row, view?.loom ?? null)
 
   function approve() {
-    send.mutate(APPROVE_TEXT)
+    send.mutate(APPROVE_TEXT, {
+      onSuccess: () => {
+        setApproved(true)
+        clearTimeout(approvedTimer.current)
+        approvedTimer.current = setTimeout(() => setApproved(false), SAVED_MS)
+      },
+    })
   }
 
   return (
@@ -108,10 +125,11 @@ export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactEleme
         <>
           {reason !== '' && <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>}
           <div className="flex flex-col gap-2">
-            <div>
-              <Button size="sm" disabled={send.isPending} onClick={approve}>
+            <div className="flex items-center gap-2">
+              <Button size="sm" disabled={send.isPending || approved} onClick={approve}>
                 {t('feed.needsYou.approve')}
               </Button>
+              {approved && <Check className="h-4 w-4 text-green-600 dark:text-green-400" aria-hidden="true" />}
             </div>
             {send.isError && (
               <p className="text-sm text-red-600 dark:text-red-400">
@@ -155,12 +173,19 @@ export function NeedsYouFeed(): ReactElement | null {
         <div className="flex items-center justify-center py-8">
           <Spinner />
         </div>
+      ) : rows && rows.length > 0 ? (
+        <>
+          {error && (
+            <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'feed.needsYou.failed')}</p>
+          )}
+          {rows.map((row) => (
+            <NeedsYouFeedEntry key={row.id} row={row} />
+          ))}
+        </>
       ) : error ? (
         <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'feed.needsYou.failed')}</p>
-      ) : !rows || rows.length === 0 ? (
-        <p className="text-sm text-gray-500 dark:text-gray-400">{t('feed.needsYou.empty')}</p>
       ) : (
-        rows.map((row) => <NeedsYouFeedEntry key={row.id} row={row} />)
+        <p className="text-sm text-gray-500 dark:text-gray-400">{t('feed.needsYou.empty')}</p>
       )}
     </section>
   )

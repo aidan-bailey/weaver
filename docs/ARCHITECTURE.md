@@ -166,7 +166,9 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   to them, in projects where they hold a read role, across namespaces. It never calls loom. The
   Feed polls it every 30 s and the nav badge shares the query. Each Feed entry reads its item's
   session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
-  and `Answer` don't store state.
+  and `Answer` don't store state. While namespaces are disabled, sessions in non-default
+  namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
+  namespaces are re-enabled.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

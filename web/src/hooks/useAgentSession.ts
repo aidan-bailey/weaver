@@ -34,17 +34,17 @@ export function useLoomSettings(): { enabled: boolean; webUrl: string } {
   }
 }
 
-/** The item's agent session; polled fast while the Agent tab is open, slowly otherwise. */
+/** The item's agent session; polled fast while the Agent tab is open, slowly otherwise, or every `refetchMs` when set. */
 export function useAgentSession(
   projectKey: string,
   itemNumber: number,
-  opts: { enabled: boolean; tabOpen: boolean; namespace?: string },
+  opts: { enabled: boolean; tabOpen: boolean; namespace?: string; refetchMs?: number },
 ) {
   return useQuery({
     queryKey: agentSessionQueryKey(projectKey, itemNumber, opts.namespace),
     queryFn: () => getAgentSession(projectKey, itemNumber, opts.namespace),
     enabled: opts.enabled && !!projectKey && itemNumber > 0,
-    refetchInterval: (query) => agentPollMs(query.state.data, opts.tabOpen),
+    refetchInterval: (query) => opts.refetchMs ?? agentPollMs(query.state.data, opts.tabOpen),
   })
 }
 

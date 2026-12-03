@@ -74,6 +74,15 @@ describe('entryBody', () => {
   it('is loading without a view', () => {
     expect(entryBody(undefined, true)).toBe('loading')
   })
+  it('is unreachable without a view once the read failed', () => {
+    expect(entryBody(undefined, true, true)).toBe('unreachable')
+  })
+  it('is loading without a view when the read has not failed', () => {
+    expect(entryBody(undefined, true, false)).toBe('loading')
+  })
+  it('ignores a failed read when a view is present', () => {
+    expect(entryBody(view({ loom: loomSession({ asks: null }) }), true, true)).toBe('reply')
+  })
   it('is unreachable when loom could not be read', () => {
     expect(entryBody(view({ loom: null }), true)).toBe('unreachable')
   })

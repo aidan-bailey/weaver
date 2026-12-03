@@ -1910,8 +1910,8 @@
   "feed.needsYou.title": "待你处理",
   "feed.needsYou.empty": "没有代理在等你。",
   "feed.needsYou.waiting": "已等待 {{when}}",
-  "feed.needsYou.unreachable": "目前无法连接 loom;这是最后已知的状态。",
-  "feed.needsYou.readOnly": "你可以查看此会话,但无法回复。",
+  "feed.needsYou.unreachable": "目前无法连接 loom；这是最后已知的状态。",
+  "feed.needsYou.readOnly": "你可以查看此会话，但无法回复。",
   "feed.needsYou.approve": "批准",
   "feed.needsYou.openSession": "打开会话",
   "feed.needsYou.failed": "无法加载等待你的代理。"

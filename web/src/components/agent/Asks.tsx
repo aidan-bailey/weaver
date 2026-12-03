@@ -151,7 +151,7 @@ function PermissionAsk({ ask, busy, onAllow, onDeny }: { ask: Ask; busy: boolean
             {g.label}
           </Button>
         ))}
-        <Button size="sm" variant="danger" disabled={busy} onClick={onDeny}>
+        <Button size="sm" variant={plan ? 'secondary' : 'danger'} disabled={busy} onClick={onDeny}>
           {plan ? t('agent.ask.requestChanges') : t('agent.ask.deny')}
         </Button>
       </div>

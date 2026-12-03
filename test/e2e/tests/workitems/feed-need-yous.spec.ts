@@ -72,7 +72,8 @@ test.describe('Feed Need yous', () => {
       await entry.getByText('Small fix').click();
       await entry.getByRole('button', { name: 'Answer' }).click();
       await expect(entries).toHaveCount(0, { timeout: 20000 });
-      await expect(feedLink).not.toContainText('1', { timeout: 45000 });
+      // Short of the 30 s list poll, so it proves the list refreshes when the entry hides.
+      await expect(feedLink).not.toContainText('1', { timeout: 10000 });
 
       // A session that finishes waits for approval, as Done.
       const finished = await request.post(`${sessionUrl(assigned.item_number)}/send`, { headers, data: { text: '[e2e] finish' } });
@@ -89,8 +90,9 @@ test.describe('Feed Need yous', () => {
       // Approve sends "Approve" to the session; the stub stays done, so the entry stays.
       await entry.getByRole('button', { name: 'Approve' }).click();
       await expect.poll(async () => {
-        const session = (await stubSessions(request)).find((s) => s.replies.includes('Approve'));
-        return session !== undefined;
+        // The session Weaver started for this item is titled "[<display ID>] <item title>".
+        const session = (await stubSessions(request)).find((s) => s.title.startsWith(`[${displayId}]`));
+        return session?.replies.includes('Approve') ?? false;
       }, { timeout: 15000 }).toBe(true);
       await expect(entries).toHaveCount(1);
 

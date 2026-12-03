@@ -59,13 +59,25 @@ export function GlobalItemsPage() {
   }
 
   // The search box keeps its own text and writes it to the URL once typing pauses.
+  // A `q` that changes any other way (a namespace switch, back or forward, Clear)
+  // replaces the text and drops a pending write; a `q` this box wrote is left alone.
   const [search, setSearch] = useState(params.q)
   const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const writtenQ = useRef(params.q)
   useEffect(() => () => clearTimeout(searchTimer.current), [])
+  useEffect(() => {
+    if (params.q === writtenQ.current) return
+    writtenQ.current = params.q
+    clearTimeout(searchTimer.current)
+    setSearch(params.q)
+  }, [params.q])
   function handleSearchChange(value: string) {
     setSearch(value)
     clearTimeout(searchTimer.current)
-    searchTimer.current = setTimeout(() => updateParams((p) => ({ ...p, q: value })), SEARCH_DEBOUNCE_MS)
+    searchTimer.current = setTimeout(() => {
+      writtenQ.current = value
+      updateParams((p) => ({ ...p, q: value }))
+    }, SEARCH_DEBOUNCE_MS)
   }
 
   const itemsQuery = useGlobalItems(scope, toGlobalItemFilter(params))
@@ -121,6 +133,7 @@ export function GlobalItemsPage() {
 
   function handleClearFilters() {
     clearTimeout(searchTimer.current)
+    writtenQ.current = ''
     setSearch('')
     updateParams((p) => ({ ...p, namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [], label: '', q: '' }))
   }

@@ -37,7 +37,7 @@ type RepoCodeMirrors interface {
 // RepoCodeReader reads a repository's bare git mirror (gitmirror.Reader).
 type RepoCodeReader interface {
 	Exists(repoID uuid.UUID) bool
-	Branches(ctx context.Context, repoID uuid.UUID) ([]model.CodeBranch, string, error)
+	Refs(ctx context.Context, repoID uuid.UUID) (model.CodeRefList, error)
 	Resolve(ctx context.Context, repoID uuid.UUID, ref string) (model.CodeRef, error)
 	Tree(ctx context.Context, repoID uuid.UUID, commit, path string, recursive bool) (model.CodeTree, error)
 	File(ctx context.Context, repoID uuid.UUID, commit, path string, rng model.CodeFileRange) (model.CodeFile, error)
@@ -76,10 +76,13 @@ func NewRepoCodeService(d RepoCodeDeps) *RepoCodeService {
 	}
 }
 
-// RepoCodeBranches is a repository's branches as of the last mirror sync.
+// RepoCodeBranches is a repository's branches and tags as of the last mirror
+// sync. Truncated is set when the mirror has more refs than were listed.
 type RepoCodeBranches struct {
 	DefaultBranch string
 	Branches      []model.CodeBranch
+	Tags          []model.CodeBranch
+	Truncated     bool
 	SyncedAt      *time.Time
 }
 
@@ -90,17 +93,24 @@ type RepoCodeAt struct {
 	SyncedAt    *time.Time
 }
 
-// Branches lists the branches of a repository's mirror and its default branch.
+// Branches lists the branches and tags of a repository's mirror and its default
+// branch.
 func (s *RepoCodeService) Branches(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (*RepoCodeBranches, error) {
 	syncedAt, err := s.ready(ctx, info, repoID)
 	if err != nil {
 		return nil, err
 	}
-	branches, def, err := s.reader.Branches(ctx, repoID)
+	refs, err := s.reader.Refs(ctx, repoID)
 	if err != nil {
-		return nil, mapRepoCodeError(fmt.Errorf("listing mirror branches: %w", err))
+		return nil, mapRepoCodeError(fmt.Errorf("listing mirror refs: %w", err))
 	}
-	return &RepoCodeBranches{DefaultBranch: def, Branches: branches, SyncedAt: syncedAt}, nil
+	return &RepoCodeBranches{
+		DefaultBranch: refs.DefaultBranch,
+		Branches:      refs.Branches,
+		Tags:          refs.Tags,
+		Truncated:     refs.Truncated,
+		SyncedAt:      syncedAt,
+	}, nil
 }
 
 // Tree lists a directory of the repository at ref ("" is the default branch).

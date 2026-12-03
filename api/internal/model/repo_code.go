@@ -17,6 +17,15 @@ type CodeBranch struct {
 	Commit string
 }
 
+// CodeRefList is a mirror's branches and tags, sorted by name, and its
+// default branch. Truncated is set when either list hit its output cap.
+type CodeRefList struct {
+	DefaultBranch string
+	Branches      []CodeBranch
+	Tags          []CodeBranch
+	Truncated     bool
+}
+
 // CodeRef is a branch or tag read from a mirror, resolved to a commit.
 type CodeRef struct {
 	Name   string // the branch or tag read

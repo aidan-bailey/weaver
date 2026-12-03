@@ -42,6 +42,8 @@ type repoCodeBranchJSON struct {
 type repoCodeBranchesResponse struct {
 	DefaultBranch string               `json:"default_branch"`
 	Branches      []repoCodeBranchJSON `json:"branches"`
+	Tags          []repoCodeBranchJSON `json:"tags"`
+	Truncated     bool                 `json:"truncated"`
 	SyncedAt      *string              `json:"synced_at"`
 }
 
@@ -162,9 +164,15 @@ func (h *RepoCodeHandler) Branches(w http.ResponseWriter, r *http.Request) {
 	for _, b := range res.Branches {
 		branches = append(branches, repoCodeBranchJSON{Name: b.Name, Commit: b.Commit})
 	}
+	tags := make([]repoCodeBranchJSON, 0, len(res.Tags))
+	for _, t := range res.Tags {
+		tags = append(tags, repoCodeBranchJSON{Name: t.Name, Commit: t.Commit})
+	}
 	writeData(w, http.StatusOK, repoCodeBranchesResponse{
 		DefaultBranch: res.DefaultBranch,
 		Branches:      branches,
+		Tags:          tags,
+		Truncated:     res.Truncated,
 		SyncedAt:      repoCodeTime(res.SyncedAt),
 	})
 }

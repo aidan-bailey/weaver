@@ -58,6 +58,8 @@ type rcReader struct {
 	exists bool
 
 	branches      []model.CodeBranch
+	tags          []model.CodeBranch
+	truncated     bool
 	defaultBranch string
 	resolved      model.CodeRef
 
@@ -71,9 +73,9 @@ type rcReader struct {
 
 func (f *rcReader) Exists(uuid.UUID) bool { return f.exists }
 
-func (f *rcReader) Branches(context.Context, uuid.UUID) ([]model.CodeBranch, string, error) {
+func (f *rcReader) Refs(context.Context, uuid.UUID) (model.CodeRefList, error) {
 	f.calls++
-	return f.branches, f.defaultBranch, f.err
+	return model.CodeRefList{DefaultBranch: f.defaultBranch, Branches: f.branches, Tags: f.tags, Truncated: f.truncated}, f.err
 }
 
 func (f *rcReader) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.CodeRef, error) {
@@ -126,6 +128,8 @@ func newRCFixture() *rcFixture {
 		exists:        true,
 		defaultBranch: "main",
 		branches:      []model.CodeBranch{{Name: "main", Commit: "c1"}},
+		tags:          []model.CodeBranch{{Name: "v1", Commit: "t1"}},
+		truncated:     true,
 		resolved:      model.CodeRef{Name: "main", Commit: "0123456789abcdef0123456789abcdef01234567"},
 	}
 	f.user = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
@@ -364,6 +368,12 @@ func TestRepoCode_BranchesResult(t *testing.T) {
 	}
 	if got.DefaultBranch != "main" || len(got.Branches) != 1 || got.Branches[0].Name != "main" {
 		t.Errorf("got %+v", got)
+	}
+	if len(got.Tags) != 1 || got.Tags[0].Name != "v1" || got.Tags[0].Commit != "t1" {
+		t.Errorf("Tags = %+v, want v1", got.Tags)
+	}
+	if got.Truncated != f.reader.truncated {
+		t.Errorf("Truncated = %v, want %v", got.Truncated, f.reader.truncated)
 	}
 	if got.SyncedAt == nil || !got.SyncedAt.Equal(f.synced) {
 		t.Errorf("SyncedAt = %v, want %v", got.SyncedAt, f.synced)

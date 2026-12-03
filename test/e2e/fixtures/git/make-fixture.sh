@@ -12,8 +12,11 @@ git init --quiet --initial-branch=main
 git -c user.name=E2E -c user.email=e2e@example.test commit --quiet --allow-empty -m first
 git tag v1
 git branch feature
-echo "mirrored by Weaver" > README.md
-git add README.md
+mkdir src docs
+printf 'package main\n\nfunc main() {}\n' > src/hello.go
+printf '# Guide\n' > docs/guide.md
+printf 'mirrored by Weaver\n\nSee [the source](src).\n' > README.md
+git add README.md src docs
 git -c user.name=E2E -c user.email=e2e@example.test commit --quiet -m second
 git clone --quiet --bare /tmp/work "$out"
 cd "$out"

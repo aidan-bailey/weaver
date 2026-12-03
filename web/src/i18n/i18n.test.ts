@@ -37,6 +37,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'sidebar.support',
   'workitems.filters.allRepositories', // de: the loanword "Repository"
   'repositories.url', // de: the loanword "Repository"
+  'repositories.code.branches', // de, fr, pt: git's own word "Branches"
+  'repositories.code.tags', // de, pt: git's own word "Tags"
 
   // Placeholder examples (emails, domains, format strings)
   'repositories.urlPlaceholder',

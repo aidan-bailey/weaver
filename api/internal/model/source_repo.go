@@ -63,9 +63,12 @@ type SourceRepo struct {
 	// AuthSource is one of SourceRepoAuth*, set by SourceRepoService on the
 	// repositories it returns; empty where it was not computed.
 	AuthSource string
-	CreatedBy  uuid.UUID
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// Mirror is the repository's mirror status, set by SourceRepoService on
+	// catalog and project responses; nil where it was not computed.
+	Mirror    *SourceRepoMirror
+	CreatedBy uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // HasToken reports whether an access token is stored for the repository.

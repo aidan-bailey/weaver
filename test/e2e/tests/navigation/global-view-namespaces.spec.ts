@@ -2,12 +2,14 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { createAssistantAdmin } from '../../lib/assistant';
 
 /**
  * The global cross-namespace view (`/d/items`, `/<ns>/items`). The new SQL (the
  * project scope and the cross-project item list) only runs against a real
  * database here, so this carries the security-relevant cases: removing a member,
- * the same project key in two namespaces, and a customer's projects staying out.
+ * the same project key in two namespaces, a customer's projects staying out,
+ * and an admin's `hide_non_member_projects` preference.
  *
  * Every test builds two namespaces of its own, each holding a project with the
  * SAME key, so the badges, links and picker are told apart by namespace and a
@@ -237,6 +239,58 @@ test.describe('Global view', () => {
     const titles = ((await res.json()).data as Array<{ title: string }>).map((i) => i.title);
     expect(titles).toContain(world.a.itemTitle);
     expect(titles).not.toContain(world.b.itemTitle);
+  });
+
+  test('an admin sees projects they are not a member of unless hide_non_member_projects is on', async ({ page, request }) => {
+    const adminToken = getAdminToken();
+    await addItem(request, adminToken, world, world.a);
+    await addItem(request, adminToken, world, world.b);
+
+    // The preference is per user, so this runs as an admin of its own rather
+    // than the setup admin the other admin specs drive in parallel. The world's
+    // projects belong to the setup admin: this admin is a member of neither.
+    const suffix = randomUUID().slice(0, 8);
+    const admin = await createAssistantAdmin(request, adminToken, `e2e-gv-admin-${suffix}@test.local`, `Global Admin ${suffix}`);
+    try {
+      await page.addInitScript((token) => localStorage.setItem('weaver_token', token), admin.token);
+
+      // The list request is the barrier: asserting "no row" on a table that is
+      // still loading would pass whatever the endpoint returned.
+      const itemsResponse = () =>
+        page.waitForResponse((r) => r.request().method() === 'GET' && /\/api\/v1\/items(\?|$)/.test(r.url()));
+      const titlesOf = async (res: Awaited<ReturnType<typeof itemsResponse>>) => {
+        expect(res.ok()).toBe(true);
+        return ((await res.json()).data as Array<{ title: string }>).map((i) => i.title);
+      };
+
+      // Preference off (the default): every project is in the global view.
+      // Narrowed to this world's namespaces, so other specs' items never crowd a page.
+      let pending = itemsResponse();
+      await page.goto(`/d/items?namespace=${world.a.slug},${world.b.slug}`);
+      expect(await titlesOf(await pending)).toEqual(expect.arrayContaining([world.a.itemTitle, world.b.itemTitle]));
+      await expect(row(page, world.a.itemTitle)).toBeVisible();
+      await expect(row(page, world.b.itemTitle)).toBeVisible();
+
+      // Preference on: only the projects they are a member of, so neither.
+      await api.setPreference(request, admin.token, 'hide_non_member_projects', true);
+      pending = itemsResponse();
+      await page.reload();
+      const titles = await titlesOf(await pending);
+      expect(titles).not.toContain(world.a.itemTitle);
+      expect(titles).not.toContain(world.b.itemTitle);
+      await expect(page.getByRole('heading', { name: /Items/ })).toBeVisible();
+      await expect(row(page, world.a.itemTitle)).toHaveCount(0);
+      await expect(row(page, world.b.itemTitle)).toHaveCount(0);
+
+      // Turning it off again brings them back.
+      await api.setPreference(request, admin.token, 'hide_non_member_projects', false);
+      pending = itemsResponse();
+      await page.reload();
+      expect(await titlesOf(await pending)).toContain(world.a.itemTitle);
+      await expect(row(page, world.a.itemTitle)).toBeVisible();
+    } finally {
+      await api.deactivateUser(request, adminToken, admin.id).catch(() => {});
+    }
   });
 
   test('new item from the global view asks for a project and creates in its namespace', async ({ page, request, testUser }) => {

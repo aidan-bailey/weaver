@@ -617,9 +617,9 @@ export async function removeWatcher(projectKey: string, itemNumber: number, user
   await api.delete(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/watchers/${userId}`)
 }
 
-export async function toggleWatch(projectKey: string, itemNumber: number) {
+export async function toggleWatch(projectKey: string, itemNumber: number, namespaceSlug?: string) {
   const res = await api.post<DataResponse<ToggleWatchResponse>>(
-    `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/watch`
+    `${nsPrefix(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}/watch`
   )
   return res.data.data
 }

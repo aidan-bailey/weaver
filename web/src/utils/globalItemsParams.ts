@@ -97,6 +97,7 @@ export function toGlobalItemFilter(params: GlobalItemsParams): GlobalItemFilter 
     status_category: categories.length ? categories : undefined,
     sort: params.sort,
     order: params.order,
+    limit: params.view === 'board' ? 200 : 50,
   }
 }
 

@@ -7,13 +7,15 @@ import { Tooltip } from '@/components/ui/Tooltip'
 interface WatchButtonProps {
   projectKey: string
   itemNumber: number
+  /** The item's namespace, when it is not the current one (the global pages). */
+  namespaceSlug?: string
   isWatching: boolean
   className?: string
 }
 
-export function WatchButton({ projectKey, itemNumber, isWatching, className = '' }: WatchButtonProps) {
+export function WatchButton({ projectKey, itemNumber, namespaceSlug, isWatching, className = '' }: WatchButtonProps) {
   const { t } = useTranslation()
-  const toggleMutation = useToggleWatch(projectKey, itemNumber)
+  const toggleMutation = useToggleWatch(projectKey, itemNumber, namespaceSlug)
   const [saved, setSaved] = useState(false)
 
   const handleClick = (e: React.MouseEvent) => {

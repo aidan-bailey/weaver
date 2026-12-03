@@ -39,6 +39,7 @@ import { useInboxItems } from '@/hooks/useInbox'
 import { useSavedSearches, useCreateSavedSearch, useUpdateSavedSearch, useDeleteSavedSearch } from '@/hooks/useSavedSearches'
 import { SavedSearchSelector } from '@/components/workitems/SavedSearchSelector'
 import { openInNewWindow } from '@/utils/middleClick'
+import { descriptionPreview } from '@/utils/workItemBoard'
 import { SaveSearchModal } from '@/components/workitems/SaveSearchModal'
 import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
@@ -146,12 +147,6 @@ function WorkItemSearchBar({ search, onSearchChange }: { search: string; onSearc
       )}
     </div>
   )
-}
-
-function getDescriptionPreview(description: string): string {
-  const line = description.split('\n').find(l => l.trim() !== '')
-  if (!line) return ''
-  return line.trim().replace(/^#+\s+/, '').replace(/[*_~`[\]]/g, '')
 }
 
 export function WorkItemListPage() {
@@ -705,7 +700,7 @@ export function WorkItemListPage() {
               <span className={`truncate block ${!done && row.description ? 'text-gray-400 dark:text-gray-500' : ''}`}>
                 <span className={done ? 'line-through text-gray-400 dark:text-gray-500' : 'font-medium text-gray-900 dark:text-gray-100'}>{row.title}</span>
                 {row.description && !done && (
-                  <span className="font-normal text-xs"> – {getDescriptionPreview(row.description)}</span>
+                  <span className="font-normal text-xs"> – {descriptionPreview(row.description)}</span>
                 )}
               </span>
             </Tooltip>

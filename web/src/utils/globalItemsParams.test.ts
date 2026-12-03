@@ -59,6 +59,11 @@ describe('toGlobalItemFilter', () => {
     expect(f.status_category).toEqual(['todo'])
   })
 
+  it('asks for a bigger page on the board than in the list', () => {
+    expect(toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('view=board'))).limit).toBe(200)
+    expect(toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('view=list'))).limit).toBe(50)
+  })
+
   it('leaves unset fields undefined', () => {
     const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams()))
     expect(f).toMatchObject({ q: undefined, type: undefined, status_category: undefined, label: undefined })

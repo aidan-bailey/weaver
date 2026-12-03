@@ -562,6 +562,27 @@ func (h *PortalHandler) verifyTicketOwnership(r *http.Request, info *model.AuthI
 	return item, nil
 }
 
+// verifyAttachmentUploader checks the attachment is on the ticket and was uploaded
+// by the authenticated customer. The service lets a project owner/admin modify any
+// attachment, and portalElevatedInfo passes that check, so without this a customer
+// could delete or re-comment staff attachments on their own ticket.
+func (h *PortalHandler) verifyAttachmentUploader(r *http.Request, info *model.AuthInfo, projectKey string, itemNumber int, attachmentID uuid.UUID) error {
+	attachments, err := h.workItems.ListAttachments(r.Context(), portalElevatedInfo(info), projectKey, itemNumber)
+	if err != nil {
+		return fmt.Errorf("listing attachments: %w", err)
+	}
+	for i := range attachments {
+		if attachments[i].ID != attachmentID {
+			continue
+		}
+		if attachments[i].UploaderID != info.UserID {
+			return model.ErrForbidden
+		}
+		return nil
+	}
+	return model.ErrNotFound
+}
+
 // ListAttachments handles GET /api/v1/portal/{namespace}/projects/{projectKey}/tickets/{itemNumber}/attachments
 func (h *PortalHandler) ListAttachments(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
@@ -716,6 +737,11 @@ func (h *PortalHandler) DeleteAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if err := h.verifyAttachmentUploader(r, info, projectKey, itemNumber, attachmentID); err != nil {
+		handlePortalError(w, r, err, "failed to verify attachment uploader")
+		return
+	}
+
 	if err := h.workItems.DeleteAttachment(r.Context(), portalElevatedInfo(info), projectKey, itemNumber, attachmentID); err != nil {
 		handlePortalError(w, r, err, "failed to delete attachment")
 		return
@@ -746,6 +772,11 @@ func (h *PortalHandler) UpdateAttachmentComment(w http.ResponseWriter, r *http.R
 
 	if _, err := h.verifyTicketOwnership(r, info, projectKey, itemNumber); err != nil {
 		handlePortalError(w, r, err, "failed to verify ticket ownership")
+		return
+	}
+
+	if err := h.verifyAttachmentUploader(r, info, projectKey, itemNumber, attachmentID); err != nil {
+		handlePortalError(w, r, err, "failed to verify attachment uploader")
 		return
 	}
 

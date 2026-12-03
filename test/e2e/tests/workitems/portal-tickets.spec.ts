@@ -250,6 +250,39 @@ test.describe('Portal tickets — comments and attachments', () => {
     await expect(attachments.first()).toContainText('alpha.txt');
   });
 
+  test('customer can edit and delete only their own attachments', async ({ page, request, testUser, testProject }) => {
+    const adminToken = getAdminToken();
+    await ensurePublicQueue(request, testUser.token, testProject.key);
+    const customer = await createCustomerUser(request, adminToken, testProject.key, testUser.token);
+
+    const ticket = await api.createPortalTicket(request, customer.token, testProject.key, {
+      title: 'Attachment ownership test',
+    });
+    await api.uploadPortalAttachment(request, customer.token, testProject.key, ticket.item_number, 'customer-own.txt', Buffer.from('mine'), 'text/plain');
+    const staffAttachment = await api.uploadAttachment(request, testUser.token, testProject.key, ticket.item_number, 'staff-report.txt', Buffer.from('staff'), 'text/plain');
+
+    await loginAs(page, page.context(), customer.email, customer.password);
+    await page.waitForURL(/\/projects/, { timeout: 15000 });
+    await page.goto(`/d/projects/${testProject.key}/support`);
+    await page.getByText('Attachment ownership test').first().click();
+    await page.waitForURL(/\/support\/\d+/);
+    await page.getByRole('button', { name: /Attachments/ }).click();
+
+    const row = (filename: string) =>
+      page.locator('div.flex.items-start.border-b', { has: page.getByRole('button', { name: filename, exact: true }) });
+    const ownRow = row('customer-own.txt');
+    const staffRow = row('staff-report.txt');
+
+    await expect(ownRow).toBeVisible({ timeout: 10000 });
+    await expect(staffRow).toBeVisible();
+    await expect(ownRow.getByRole('button', { name: 'Edit description', exact: true })).toBeVisible();
+    await expect(ownRow.getByRole('button', { name: 'Delete', exact: true })).toBeVisible();
+    await expect(staffRow.getByRole('button', { name: 'Edit description', exact: true })).toHaveCount(0);
+    await expect(staffRow.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
+
+    // The API refuses a customer's delete of a staff upload even when called directly.
+    expect(await api.deletePortalAttachment(request, customer.token, testProject.key, ticket.item_number, staffAttachment.id)).toBe(403);
+  });
 });
 
 test.describe('Portal tickets — hide completed and auto-refresh', () => {

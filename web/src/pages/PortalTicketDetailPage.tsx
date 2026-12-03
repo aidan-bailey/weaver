@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { useAuth } from '@/contexts/AuthContext'
 import { usePortalTicket, usePortalComments, useAddPortalComment, useUpdatePortalTicket, usePortalAttachments, useUploadPortalAttachment, useUpdatePortalAttachmentComment, useDeletePortalAttachment } from '@/hooks/usePortal'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
@@ -23,6 +24,7 @@ type Tab = 'comments' | 'attachments'
 export function PortalTicketDetailPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const { namespace = 'default', projectKey = '', itemNumber } = useParams<{
     namespace: string
     projectKey: string
@@ -135,6 +137,11 @@ export function PortalTicketDetailPage() {
   function handleDragLeave(e: React.DragEvent) {
     e.preventDefault()
     setDragging(false)
+  }
+
+  // The API only lets a customer edit or delete attachments they uploaded themselves.
+  function isOwnUpload(a: PortalAttachment) {
+    return user != null && a.uploader_id === user.id
   }
 
   function toAttachment(a: PortalAttachment): Attachment {
@@ -457,9 +464,9 @@ export function PortalTicketDetailPage() {
                   </div>
                 ) : a.comment ? (
                   <p
-                    className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-default"
+                    className={`text-xs text-gray-500 dark:text-gray-400 mt-0.5 rounded ${isOwnUpload(a) ? 'hover:bg-gray-100 dark:hover:bg-gray-700 cursor-default' : ''}`}
                     onDoubleClick={() => {
-                      {
+                      if (isOwnUpload(a)) {
                         setEditingCommentId(a.id)
                         setEditCommentDraft(a.comment)
                       }
@@ -473,14 +480,17 @@ export function PortalTicketDetailPage() {
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                <Tooltip content={t('attachments.editDescription')}>
-                  <button
-                    className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                    onClick={() => { setEditingCommentId(a.id); setEditCommentDraft(a.comment ?? '') }}
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                </Tooltip>
+                {isOwnUpload(a) && (
+                  <Tooltip content={t('attachments.editDescription')}>
+                    <button
+                      className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      aria-label={t('attachments.editDescription')}
+                      onClick={() => { setEditingCommentId(a.id); setEditCommentDraft(a.comment ?? '') }}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </button>
+                  </Tooltip>
+                )}
                 <Tooltip content={t('preview.download')}>
                   <button
                     className="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
@@ -491,16 +501,19 @@ export function PortalTicketDetailPage() {
                     </svg>
                   </button>
                 </Tooltip>
-                <Tooltip content={t('common.delete')}>
-                  <button
-                    className="p-1 text-red-400 hover:text-red-600 dark:hover:text-red-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                    onClick={() => setDeleteTarget(a)}
-                  >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 4h10M6 4V3a1 1 0 011-1h2a1 1 0 011 1v1m2 0v9a1 1 0 01-1 1H5a1 1 0 01-1-1V4h8zM7 7v4M9 7v4" />
-                    </svg>
-                  </button>
-                </Tooltip>
+                {isOwnUpload(a) && (
+                  <Tooltip content={t('common.delete')}>
+                    <button
+                      className="p-1 text-red-400 hover:text-red-600 dark:hover:text-red-300 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
+                      aria-label={t('common.delete')}
+                      onClick={() => setDeleteTarget(a)}
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 4h10M6 4V3a1 1 0 011-1h2a1 1 0 011 1v1m2 0v9a1 1 0 01-1 1H5a1 1 0 01-1-1V4h8zM7 7v4M9 7v4" />
+                      </svg>
+                    </button>
+                  </Tooltip>
+                )}
               </div>
             </div>
           ))}

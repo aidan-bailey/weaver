@@ -1945,6 +1945,20 @@ export async function uploadPortalAttachment(
   return body.data;
 }
 
+/** Delete an attachment through the portal API and return the response status, without throwing on failure. */
+export async function deletePortalAttachment(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  attachmentId: string,
+): Promise<number> {
+  const res = await request.delete(`${BASE_URL}/api/v1/portal/default/projects/${projectKey}/tickets/${itemNumber}/attachments/${attachmentId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.status();
+}
+
 // --- Project list & delete ---
 
 export async function listProjects(

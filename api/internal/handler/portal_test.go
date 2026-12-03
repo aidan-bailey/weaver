@@ -24,6 +24,8 @@ type portalTestSetup struct {
 	queueID    uuid.UUID
 	// Internal user for ownership-check tests
 	otherInfo *model.AuthInfo
+	// Attachment repo, for seeding attachments uploaded by other users
+	attachRepo *mockAttachmentRepo
 }
 
 func newPortalTestSetup(t *testing.T) *portalTestSetup {
@@ -117,6 +119,7 @@ func newPortalTestSetup(t *testing.T) *portalTestSetup {
 		projectID:  project.ID,
 		queueID:    publicQueue.ID,
 		otherInfo:  otherInfo,
+		attachRepo: attachRepo,
 	}
 }
 
@@ -485,5 +488,123 @@ func TestPortalHandler_ListComments_NotOwner(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// createPortalTicketWithAttachments creates a ticket as the customer and seeds
+// two attachments on it: one the customer uploaded and one a staff member
+// (otherInfo) uploaded. It returns the item number and both attachment IDs.
+func createPortalTicketWithAttachments(t *testing.T, s *portalTestSetup) (itemNumber string, customerAttID, staffAttID uuid.UUID) {
+	t.Helper()
+
+	body := fmt.Sprintf(`{"title":"Ticket With Files","queue_id":"%s"}`, s.queueID)
+	req, _ := portalRequest(http.MethodPost, "/api/v1/portal/default/projects/TEST/tickets", body, s.projectKey, s.info)
+	w := httptest.NewRecorder()
+	s.portal.CreateTicket(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create ticket: expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var createResp struct {
+		Data struct {
+			ID         uuid.UUID `json:"id"`
+			ItemNumber int       `json:"item_number"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &createResp); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+
+	customerAttID, staffAttID = uuid.New(), uuid.New()
+	ctx := context.Background()
+	s.attachRepo.Create(ctx, &model.Attachment{
+		ID: customerAttID, WorkItemID: createResp.Data.ID, UploaderID: s.info.UserID,
+		Filename: "mine.txt", Comment: "customer note",
+	})
+	s.attachRepo.Create(ctx, &model.Attachment{
+		ID: staffAttID, WorkItemID: createResp.Data.ID, UploaderID: s.otherInfo.UserID,
+		Filename: "staff.txt", Comment: "staff note",
+	})
+
+	return fmt.Sprint(createResp.Data.ItemNumber), customerAttID, staffAttID
+}
+
+func portalAttachmentRequest(s *portalTestSetup, method, itemNumber string, attachmentID uuid.UUID, body string) *http.Request {
+	path := "/api/v1/portal/default/projects/TEST/tickets/" + itemNumber + "/attachments/" + attachmentID.String()
+	req, rctx := portalRequest(method, path, body, s.projectKey, s.info)
+	rctx.URLParams.Add("itemNumber", itemNumber)
+	rctx.URLParams.Add("attachmentId", attachmentID.String())
+	return req
+}
+
+func TestPortalHandler_DeleteAttachment_OwnUpload(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, customerAttID, _ := createPortalTicketWithAttachments(t, s)
+
+	w := httptest.NewRecorder()
+	s.portal.DeleteAttachment(w, portalAttachmentRequest(s, http.MethodDelete, itemNumber, customerAttID, ""))
+
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := s.attachRepo.attachments[customerAttID]; ok {
+		t.Fatal("expected the customer's attachment to be deleted")
+	}
+}
+
+func TestPortalHandler_DeleteAttachment_StaffUploadForbidden(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, _, staffAttID := createPortalTicketWithAttachments(t, s)
+
+	w := httptest.NewRecorder()
+	s.portal.DeleteAttachment(w, portalAttachmentRequest(s, http.MethodDelete, itemNumber, staffAttID, ""))
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := s.attachRepo.attachments[staffAttID]; !ok {
+		t.Fatal("staff attachment was deleted by a portal customer")
+	}
+}
+
+func TestPortalHandler_DeleteAttachment_UnknownAttachment(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, _, _ := createPortalTicketWithAttachments(t, s)
+
+	w := httptest.NewRecorder()
+	s.portal.DeleteAttachment(w, portalAttachmentRequest(s, http.MethodDelete, itemNumber, uuid.New(), ""))
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPortalHandler_UpdateAttachmentComment_OwnUpload(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, customerAttID, _ := createPortalTicketWithAttachments(t, s)
+
+	w := httptest.NewRecorder()
+	s.portal.UpdateAttachmentComment(w, portalAttachmentRequest(s, http.MethodPatch, itemNumber, customerAttID, `{"comment":"updated"}`))
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := s.attachRepo.attachments[customerAttID].Comment; got != "updated" {
+		t.Fatalf("expected comment 'updated', got %q", got)
+	}
+}
+
+func TestPortalHandler_UpdateAttachmentComment_StaffUploadForbidden(t *testing.T) {
+	s := newPortalTestSetup(t)
+	itemNumber, _, staffAttID := createPortalTicketWithAttachments(t, s)
+
+	w := httptest.NewRecorder()
+	s.portal.UpdateAttachmentComment(w, portalAttachmentRequest(s, http.MethodPatch, itemNumber, staffAttID, `{"comment":"hijacked"}`))
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := s.attachRepo.attachments[staffAttID].Comment; got != "staff note" {
+		t.Fatalf("staff attachment comment changed to %q", got)
 	}
 }

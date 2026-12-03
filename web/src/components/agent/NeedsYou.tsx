@@ -6,7 +6,7 @@ import { Asks } from './Asks'
 import { ATTENTION, MONO_BLOCK } from './styles'
 
 /** NeedsYou is the box over a waiting session's conversation: why it waits and its asks. */
-export function NeedsYou({ projectKey, itemNumber, session }: { projectKey: string; itemNumber: number; session: Session }): ReactElement {
+export function NeedsYou({ projectKey, itemNumber, namespace, session }: { projectKey: string; itemNumber: number; namespace?: string; session: Session }): ReactElement {
   const { t } = useTranslation()
   const asks = session.asks ?? []
   const reason =
@@ -20,7 +20,7 @@ export function NeedsYou({ projectKey, itemNumber, session }: { projectKey: stri
       <div className="text-xs font-semibold">{t('agent.needsYou.title')}</div>
       <div className="text-sm">{reason}</div>
       {session.wait.detail !== '' && asks.length === 0 && <pre className={MONO_BLOCK}>{session.wait.detail}</pre>}
-      <Asks projectKey={projectKey} itemNumber={itemNumber} asks={asks} />
+      <Asks projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} asks={asks} />
       {session.remote_url !== '' && (
         <a href={session.remote_url} target="_blank" rel="noopener noreferrer" className="text-sm underline">
           {t('agent.needsYou.openInClaude')}

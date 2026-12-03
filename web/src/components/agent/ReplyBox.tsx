@@ -10,11 +10,11 @@ import { MAX_MESSAGE_BYTES, utf8Length } from '@/utils/loomAsks'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
 
 /** ReplyBox sends a reply to the session; Ctrl/Cmd+Enter sends too. */
-export function ReplyBox({ projectKey, itemNumber, session }: { projectKey: string; itemNumber: number; session: Session }): ReactElement | null {
+export function ReplyBox({ projectKey, itemNumber, namespace, session }: { projectKey: string; itemNumber: number; namespace?: string; session: Session }): ReactElement | null {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const [error, setError] = useState('')
-  const send = useSendAgentReply(projectKey, itemNumber)
+  const send = useSendAgentReply(projectKey, itemNumber, namespace)
   if (!canReply(session)) {
     return session.group === 'paused' ? <p className={`text-xs ${MUTED}`}>{t('agent.reply.paused')}</p> : null
   }

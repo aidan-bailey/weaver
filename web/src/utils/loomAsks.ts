@@ -93,3 +93,8 @@ export function allowBody(ask: Ask, suggestion: number): AnswerBody {
 export function suggestionPersists(ask: Ask, suggestion: number): boolean {
   return suggestion > 0 && ask.suggestions?.[suggestion - 1]?.persists === true
 }
+
+/** isPlanApproval: a permission ask that Claude's plan mode raises to approve a plan (the ExitPlanMode tool). */
+export function isPlanApproval(ask: Ask): boolean {
+  return ask.kind === 'permission' && ask.tool === 'ExitPlanMode'
+}

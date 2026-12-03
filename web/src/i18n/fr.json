@@ -1244,6 +1244,7 @@
   "repositories.loomWorkspaceHint": "Les sessions d'agent de ce dépôt s'exécutent dans cet espace de travail loom.",
   "repositories.loomWorkspaceUnavailable": "Impossible de charger les espaces de travail de loom.",
   "agent.start": "Lancer un agent",
+  "agent.assignToStart": "Assignez-vous cet élément pour démarrer un agent.",
   "agent.startTitle": "Lancer un agent sur {{displayId}}",
   "agent.multiRepoExplain": "Un agent travaille dans un seul dépôt, et cet élément est lié à {{count}} :",
   "agent.multiRepoSplitHint": "Divisez-le en un élément de travail par dépôt. Chaque nouvel élément bloque celui-ci, et chacun peut lancer son propre agent.",

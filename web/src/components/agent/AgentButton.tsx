@@ -14,12 +14,14 @@ interface AgentButtonProps {
   displayId: string
   /** The user may start a session (project owner, admin or member). */
   canStart: boolean
+  /** The user is the item's assignee, which starting a session also needs. */
+  isAssignee: boolean
   /** Opens the item's Agent tab. */
   onOpen: () => void
 }
 
 /** The header's agent control: Start agent, or a live session's status badge. */
-export function AgentButton({ projectKey, itemNumber, displayId, canStart, onOpen }: AgentButtonProps): ReactElement | null {
+export function AgentButton({ projectKey, itemNumber, displayId, canStart, isAssignee, onOpen }: AgentButtonProps): ReactElement | null {
   const { t } = useTranslation()
   const { enabled } = useLoomSettings()
   const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false })
@@ -36,6 +38,7 @@ export function AgentButton({ projectKey, itemNumber, displayId, canStart, onOpe
     )
   }
   if (!canStart) return null
+  if (!isAssignee) return <span className="text-xs text-gray-500 dark:text-gray-400">{t('agent.assignToStart')}</span>
   return (
     <>
       <Button size="sm" variant="secondary" onClick={() => setStarting(true)}>

@@ -793,6 +793,7 @@
   "repositories.loomWorkspaceHint": "Agent sessions for this repository run in this loom workspace.",
   "repositories.loomWorkspaceUnavailable": "Couldn't load loom's workspaces.",
   "agent.start": "Start agent",
+  "agent.assignToStart": "Assign this item to yourself to start an agent.",
   "agent.startTitle": "Start an agent on {{displayId}}",
   "agent.multiRepoExplain": "An agent works in one repository, and this item is linked to {{count}}:",
   "agent.multiRepoSplitHint": "Split it into one work item per repository. Each new item blocks this one, and each can start its own agent.",

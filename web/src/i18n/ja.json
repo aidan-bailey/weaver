@@ -1244,6 +1244,7 @@
   "repositories.loomWorkspaceHint": "このリポジトリのエージェントセッションは、この loom ワークスペースで実行されます。",
   "repositories.loomWorkspaceUnavailable": "loom のワークスペースを読み込めませんでした。",
   "agent.start": "エージェントを開始",
+  "agent.assignToStart": "エージェントを開始するには、このアイテムを自分に割り当ててください。",
   "agent.startTitle": "{{displayId}} でエージェントを開始",
   "agent.multiRepoExplain": "エージェントは 1 つのリポジトリで作業しますが、このアイテムは {{count}} 個にリンクされています:",
   "agent.multiRepoSplitHint": "リポジトリごとに 1 つのアイテムに分割してください。新しいアイテムはそれぞれこのアイテムをブロックし、それぞれ独自のエージェントを開始できます。",

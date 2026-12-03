@@ -1244,6 +1244,7 @@
   "repositories.loomWorkspaceHint": "تعمل جلسات الوكيل لهذا المستودع في مساحة عمل loom هذه.",
   "repositories.loomWorkspaceUnavailable": "تعذّر تحميل مساحات عمل loom.",
   "agent.start": "بدء وكيل",
+  "agent.assignToStart": "عيّن هذا العنصر لنفسك لتشغيل وكيل.",
   "agent.startTitle": "بدء وكيل على {{displayId}}",
   "agent.multiRepoExplain": "يعمل الوكيل في مستودع واحد، وهذا العنصر مرتبط بـ {{count}}:",
   "agent.multiRepoSplitHint": "قسّمه إلى عنصر عمل لكل مستودع. كل عنصر جديد يحظر هذا العنصر، ويمكن لكل منها بدء وكيله الخاص.",

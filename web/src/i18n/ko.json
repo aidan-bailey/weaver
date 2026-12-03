@@ -1244,6 +1244,7 @@
   "repositories.loomWorkspaceHint": "이 저장소의 에이전트 세션은 이 loom 작업 공간에서 실행됩니다.",
   "repositories.loomWorkspaceUnavailable": "loom의 작업 공간을 불러올 수 없습니다.",
   "agent.start": "에이전트 시작",
+  "agent.assignToStart": "에이전트를 시작하려면 이 항목을 자신에게 할당하세요.",
   "agent.startTitle": "{{displayId}}에서 에이전트 시작",
   "agent.multiRepoExplain": "에이전트는 하나의 저장소에서 작업하지만 이 항목은 {{count}}개에 연결되어 있습니다:",
   "agent.multiRepoSplitHint": "저장소마다 하나의 작업 항목으로 분할하세요. 새 항목은 각각 이 항목을 차단하며, 각자 에이전트를 시작할 수 있습니다.",

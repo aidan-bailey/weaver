@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -93,6 +94,47 @@ func TestLoomSessionColumns_IncludeClose(t *testing.T) {
 	} {
 		if !strings.Contains(loomSessionColumns, want) {
 			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+// The close-state writers run only against Postgres. This pins their guards:
+// none touches an ended row, and all but FailClose need the close still
+// requested, so a stale caller cannot revive or rewind a finished close.
+func TestCloseWriters_GuardEndedAndRequested(t *testing.T) {
+	src, err := os.ReadFile("loom_session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	for _, fn := range []string{"SetCloseStep", "SetCloseError", "SetCloseSkipJobs", "FailClose", "SetArchived"} {
+		start := strings.Index(text, "func (r *LoomSessionRepository) "+fn+"(")
+		if start < 0 {
+			t.Fatalf("%s not found", fn)
+		}
+		body := text[start:]
+		if end := strings.Index(body[1:], "\n}\n"); end >= 0 {
+			body = body[:end+1]
+		}
+		if !strings.Contains(body, "ended_at IS NULL") {
+			t.Errorf("%s does not guard on ended_at IS NULL", fn)
+		}
+		if fn != "FailClose" && !strings.Contains(body, "close_requested_at IS NOT NULL") {
+			t.Errorf("%s does not guard on close_requested_at IS NOT NULL", fn)
+		}
+	}
+}
+
+// EndGone decides the final step in SQL from the stored archived_at.
+func TestEndGoneQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"close_step = CASE WHEN archived_at IS NOT NULL THEN 'closed' ELSE 'failed' END",
+		"close_error = CASE WHEN archived_at IS NOT NULL THEN NULL ELSE 'agent_session_gone' END",
+		"api_key_id = NULL",
+		"WHERE id = $1 AND ended_at IS NULL",
+	} {
+		if !strings.Contains(endGoneQuery, want) {
+			t.Errorf("endGoneQuery lacks %q", want)
 		}
 	}
 }

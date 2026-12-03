@@ -111,6 +111,7 @@ func (f *ashSessions) SetArchived(context.Context, uuid.UUID, *string, *int64, t
 func (f *ashSessions) EndClose(context.Context, uuid.UUID, string, *string, time.Time) error {
 	return nil
 }
+func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error { return nil }
 func (f *ashSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
 	if r, ok := f.rows[id]; ok && r.WorkItemID == itemID {
 		cp := *r

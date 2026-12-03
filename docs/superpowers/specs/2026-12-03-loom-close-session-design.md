@@ -59,7 +59,7 @@ Builds on `docs/superpowers/specs/2026-11-30-loom-integration-design.md`, whose 
   - `GET …/turns?of=<conv>[&agent=<agent>][&before=<n>]` → loom's `Turns`
     (`turns`, `earlier: number|null`, …); page with `before=<earlier>` until `earlier` is null.
     400 when `of` isn't a lowercase UUID, 409 for no such conversation.
-  - `GET …/chats/archive` → `application/zip`; 504 means retry after ≥30 s; 409 means no chats.
+  - `GET …/chats/archive` → `application/zip`; 504 means retry after ≥30 s; 409 means loom couldn't export the archive (it answers 409 for any export failure, so it does not mean "no chats").
   - `POST …/kill`. Every step is idempotent.
 - Pause does not stop loom jobs or flow agents already running; they can write `sdk-cli`
   conversations after the copy. Weaver waits for the session's live jobs to end before copying,
@@ -81,8 +81,8 @@ Builds on `docs/superpowers/specs/2026-11-30-loom-integration-design.md`, whose 
 only (cheapest, but nothing readable in Weaver); rendered turns only (loses tool outputs and raw
 subagent transcripts that the turn view doesn't show).
 
-**What runs the close.** Picked: *a step machine on the worker's existing 30 s `loom.sync` tick*.
-Close only marks the row; each tick advances it one or more steps and records the step reached.
+**What runs the close.** Picked: *a step machine on the worker's 30 s `loom.close` tick* (its own periodic task beside `loom.sync`,
+so a slow copy never delays the refresh). Close only marks the row; each tick advances it one or more steps and records the step reached.
 Survives restarts, every step is retry-safe as loom's contract allows, and the zip's "retry after
 30 s" falls out of the tick. Costs ~1–3 minutes per close. Rejected: an event-driven worker task
 (events fire once, so a mid-way failure needs its own retry path); a goroutine in the API server
@@ -177,14 +177,14 @@ steps until one must wait, then stores the step reached:
    granularity after a transient failure); else page turns to the start, write the file, upsert its
    row. 409 on `Chats` → terminal `loom_chats_unreadable`. All chats stored → `archiving`.
 4. **archiving**: `ChatsArchive` into storage as `chats.zip`, then set `archive_zip_key`/`bytes`.
-   `ErrArchiveBusy` → stay (the next tick is ≥30 s later). 409 (no chats) → no zip. Set
-   `archived_at` → `killing`.
+   `ErrArchiveBusy` → stay (the next tick is ≥30 s later). 409 (loom couldn't export) → no zip only when this close stored no chats; with chats stored it
+   is `loom_archive_unreadable`: stay and retry, never kill. Set `archived_at` → `killing`.
 5. **killing**: `Kill`; `ErrNotFound` counts as done; `ErrNotFinished` → stay. Then `end(row)`
    (revokes the key, sets `ended_at`) and `close_step = closed`.
 
 **Transient errors** (`ErrUnreachable`, `ErrUnauthorized`, `ErrNotFinished`, `ErrArchiveBusy`, a
-storage or database error): store the key in `close_error`, keep the step, retry next tick. The
-existing `Sync` "stop on unreachable" path stops close processing too.
+storage or database error): store the key in `close_error`, keep the step, retry next tick. `AdvanceCloses`
+stops on an unreachable or unauthorized loom the same way `Sync` does.
 
 **Terminal failure** (`loom_chats_unreadable`): `close_step = failed`, `close_error` set,
 `close_requested_at` cleared. The row is an ordinary active session again (paused in loom): sync

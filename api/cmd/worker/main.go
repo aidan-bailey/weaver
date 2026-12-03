@@ -351,8 +351,8 @@ func main() {
 		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")
 	}
 
-	// Loom agent sessions (optional): refresh their state, end gone ones and
-	// revoke their keys.
+	// Loom agent sessions (optional): refresh their state, end gone ones, revoke
+	// their keys, and advance the closes.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid loom configuration")
@@ -377,6 +377,13 @@ func main() {
 			Name:     "loom.sync",
 			Interval: 30 * time.Second,
 			Fn:       agentSessions.Sync,
+		})
+		// Closes run as their own task: one can spend minutes copying chats,
+		// and must not hold up the refresh above.
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.close",
+			Interval: 30 * time.Second,
+			Fn:       agentSessions.AdvanceCloses,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
 	}

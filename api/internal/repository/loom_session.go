@@ -179,23 +179,30 @@ func (r *LoomSessionRepository) RequestClose(ctx context.Context, id, by uuid.UU
 	return nil
 }
 
+// The close-state writers below change nothing, and report no error, on a row
+// that has ended (or, except FailClose, is no longer closing): the caller read
+// the row earlier, and a close that ended or failed meanwhile must stay so.
+
 // SetCloseStep moves a closing session to `step` and clears close_error.
 func (r *LoomSessionRepository) SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error {
 	return r.exec(ctx, "setting loom session close step",
-		`UPDATE loom_sessions SET close_step = $2, close_error = NULL, updated_at = $3 WHERE id = $1`,
+		`UPDATE loom_sessions SET close_step = $2, close_error = NULL, updated_at = $3
+		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`,
 		id, step, at.UTC())
 }
 
 // SetCloseError records the error key of a failed close attempt at `at`.
 func (r *LoomSessionRepository) SetCloseError(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
 	return r.exec(ctx, "recording loom session close error",
-		`UPDATE loom_sessions SET close_error = $2, updated_at = $3 WHERE id = $1`, id, key, at.UTC())
+		`UPDATE loom_sessions SET close_error = $2, updated_at = $3
+		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`, id, key, at.UTC())
 }
 
 // SetCloseSkipJobs makes the waiting_jobs step stop waiting ("Copy now").
 func (r *LoomSessionRepository) SetCloseSkipJobs(ctx context.Context, id uuid.UUID, at time.Time) error {
 	return r.exec(ctx, "setting loom session close skip-jobs",
-		`UPDATE loom_sessions SET close_skip_jobs = true, updated_at = $2 WHERE id = $1`, id, at.UTC())
+		`UPDATE loom_sessions SET close_skip_jobs = true, updated_at = $2
+		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`, id, at.UTC())
 }
 
 // FailClose ends a close for good: step failed, error key stored, and the
@@ -204,7 +211,7 @@ func (r *LoomSessionRepository) FailClose(ctx context.Context, id uuid.UUID, key
 	return r.exec(ctx, "failing loom session close",
 		`UPDATE loom_sessions
 		 SET close_step = $2, close_error = $3, close_requested_at = NULL, updated_at = $4
-		 WHERE id = $1`, id, model.LoomCloseStepFailed, key, at.UTC())
+		 WHERE id = $1 AND ended_at IS NULL`, id, model.LoomCloseStepFailed, key, at.UTC())
 }
 
 // SetArchived records the stored zip (nil when none) and archived_at, moves
@@ -214,7 +221,8 @@ func (r *LoomSessionRepository) SetArchived(ctx context.Context, id uuid.UUID, z
 		`UPDATE loom_sessions
 		 SET archive_zip_key = $2, archive_zip_bytes = $3, archived_at = $4, close_step = $5,
 		     close_error = NULL, updated_at = $4
-		 WHERE id = $1`, id, zipKey, zipBytes, at.UTC(), model.LoomCloseStepKilling)
+		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`,
+		id, zipKey, zipBytes, at.UTC(), model.LoomCloseStepKilling)
 }
 
 // EndClose ends the session at `at` as the close's last act: it forgets the
@@ -224,6 +232,23 @@ func (r *LoomSessionRepository) EndClose(ctx context.Context, id uuid.UUID, step
 		`UPDATE loom_sessions
 		 SET ended_at = $2, api_key_id = NULL, close_step = $3, close_error = $4, updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`, id, at.UTC(), step, closeErr)
+}
+
+// endGoneQuery ends a closing session loom no longer has, deciding the final
+// step from the stored archived_at, not from the caller's possibly stale view:
+// closed when the chats were already archived, failed (agent_session_gone)
+// when not.
+const endGoneQuery = `UPDATE loom_sessions
+	SET ended_at = $2, api_key_id = NULL,
+	    close_step = CASE WHEN archived_at IS NOT NULL THEN 'closed' ELSE 'failed' END,
+	    close_error = CASE WHEN archived_at IS NOT NULL THEN NULL ELSE 'agent_session_gone' END,
+	    updated_at = now()
+	WHERE id = $1 AND ended_at IS NULL`
+
+// EndGone ends the session at `at` because loom no longer has it (see
+// endGoneQuery). It changes nothing on an ended row.
+func (r *LoomSessionRepository) EndGone(ctx context.Context, id uuid.UUID, at time.Time) error {
+	return r.exec(ctx, "ending gone loom session", endGoneQuery, id, at.UTC())
 }
 
 // Delete removes a row (an abandoned start).

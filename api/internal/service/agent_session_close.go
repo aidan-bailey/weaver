@@ -28,10 +28,11 @@ const (
 
 // Close error keys stored in close_error.
 const (
-	closeErrChatsUnreadable = "loom_chats_unreadable"
-	closeErrArchiveBusy     = "loom_archive_busy"
-	closeErrStorageFailed   = "archive_storage_failed"
-	closeErrLoomRejected    = "loom_rejected"
+	closeErrChatsUnreadable   = "loom_chats_unreadable"
+	closeErrArchiveBusy       = "loom_archive_busy"
+	closeErrArchiveUnreadable = "loom_archive_unreadable"
+	closeErrStorageFailed     = "archive_storage_failed"
+	closeErrLoomRejected      = "loom_rejected"
 )
 
 // archiveKey is the object key of a file in a closed session's archive.
@@ -50,10 +51,10 @@ func agentChatKey(rowID uuid.UUID, conv, agent string) string {
 // --- Close and Copy now ---
 
 // Close starts closing the work item's active session: Weaver pauses it in
-// loom, copies its chats into storage and kills it, one step per sync run. A
-// session already closing is returned as it is; one whose last close failed
-// is an ordinary active session, so Close on it is the retry. Requires
-// project owner/admin/member.
+// loom, copies its chats into storage and kills it, step by step in the
+// worker's loom.close task. A session already closing is returned as it is;
+// one whose last close failed is an ordinary active session, so Close on it
+// is the retry. Requires project owner/admin/member.
 func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
 	if err != nil {
@@ -77,7 +78,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 }
 
 // CopyNow stops a closing session waiting for its loom jobs: the close goes
-// on to copy the chats at the next sync run. A close past that step is
+// on to copy the chats at the next loom.close run. A close past that step is
 // returned as it is. Requires project owner/admin/member.
 func (s *AgentSessionService) CopyNow(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
 	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
@@ -98,14 +99,6 @@ func (s *AgentSessionService) CopyNow(ctx context.Context, info *model.AuthInfo,
 
 // --- the step machine ---
 
-// refreshedSession is a closing row with the loom Session object and state
-// phase one of Sync just read.
-type refreshedSession struct {
-	row   *model.LoomSession
-	raw   json.RawMessage
-	state loom.SessionState
-}
-
 // closeRun is one advanceClose call's working state.
 type closeRun struct {
 	row      *model.LoomSession
@@ -114,24 +107,57 @@ type closeRun struct {
 	deadline time.Time // no new chat is started at or after it
 }
 
-// advanceClosing runs the step machine of each refreshed closing row, in
-// order, until agentCloseBudget has elapsed; what is left waits for the next
-// run.
-func (s *AgentSessionService) advanceClosing(ctx context.Context, closing []refreshedSession) {
+// AdvanceCloses advances every closing session through its steps (the
+// worker's loom.close task), in order, until agentCloseBudget has elapsed;
+// what is left waits for the next run. It reads each session from loom
+// itself: a session loom no longer has ends through closeGone, and when loom
+// is unreachable or refuses the token the remaining closes record the error
+// and the run stops.
+func (s *AgentSessionService) AdvanceCloses(ctx context.Context) error {
+	if !s.Enabled() {
+		return nil
+	}
+	rows, err := s.sessions.ListActive(ctx)
+	if err != nil {
+		return fmt.Errorf("listing active agent sessions: %w", err)
+	}
+	var closing []*model.LoomSession
+	for i := range rows {
+		if rows[i].Closing() && rows[i].LoomSessionID != nil {
+			closing = append(closing, &rows[i])
+		}
+	}
 	if len(closing) == 0 {
-		return
+		return nil
 	}
 	if s.chats == nil || s.storage == nil {
 		log.Ctx(ctx).Error().Msg("agent sessions are closing but archive storage is not configured")
-		return
+		return nil
 	}
 	deadline := s.now().Add(agentCloseBudget)
-	for _, c := range closing {
+	for i, row := range closing {
 		if !s.now().Before(deadline) {
-			return
+			return nil
 		}
-		s.advanceClose(ctx, c.row, c.raw, c.state, deadline)
+		raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
+		switch {
+		case err == nil:
+		case errors.Is(err, loom.ErrNotFound):
+			if gerr := s.closeGone(ctx, row); gerr != nil {
+				log.Ctx(ctx).Error().Err(gerr).Str("loom_session_row", row.ID.String()).Msg("ending a gone closing agent session")
+			}
+			continue
+		default:
+			key := syncErrorKey(err)
+			log.Ctx(ctx).Warn().Err(err).Msg("closing agent sessions stopped: loom could not be read")
+			for _, rest := range closing[i:] {
+				s.closeStay(ctx, rest, key)
+			}
+			return nil
+		}
+		s.advanceClose(ctx, row, raw, st, deadline)
 	}
+	return nil
 }
 
 // advanceClose runs the row's close steps until one must wait, storing each
@@ -196,6 +222,11 @@ func atRest(status string) bool {
 }
 
 func (s *AgentSessionService) closeWaitingJobs(ctx context.Context, r *closeRun) bool {
+	if !atRest(r.st.Status) {
+		// Resumed in loom since it was paused: pause it again first.
+		s.moveTo(ctx, r.row, model.LoomCloseStepPausing)
+		return false
+	}
 	if r.st.LiveJobs > 0 && !r.row.CloseSkipJobs {
 		return s.closeWait(ctx, r.row)
 	}
@@ -215,6 +246,10 @@ type chatFile struct {
 }
 
 func (s *AgentSessionService) closeCopying(ctx context.Context, r *closeRun) bool {
+	if !atRest(r.st.Status) {
+		s.moveTo(ctx, r.row, model.LoomCloseStepPausing)
+		return false
+	}
 	id := *r.row.LoomSessionID
 	chats, err := s.loom.Chats(ctx, id)
 	if err != nil {
@@ -336,7 +371,17 @@ func (s *AgentSessionService) closeArchiving(ctx context.Context, r *closeRun) b
 	case errors.Is(err, loom.ErrArchiveBusy):
 		return s.closeStay(ctx, row, closeErrArchiveBusy)
 	case errors.As(err, &rej) && rej.Status == 409:
-		// loom has no chats to zip.
+		// loom answers 409 for any export failure, so it means "no chats to
+		// zip" only when this close copied none; otherwise it is a failure
+		// to retry, and the session is kept.
+		stored, lerr := s.chats.ListBySession(ctx, row.ID)
+		if lerr != nil {
+			return s.closeStoreFailure(ctx, row, fmt.Errorf("listing the copied chats: %w", lerr))
+		}
+		if len(stored) > 0 {
+			log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).Msg("closing an agent session: loom could not export the chat archive")
+			return s.closeStay(ctx, row, closeErrArchiveUnreadable)
+		}
 		return s.setArchived(ctx, row, nil, nil)
 	default:
 		return s.closeLoomFailure(ctx, row, err)
@@ -380,6 +425,13 @@ func (s *AgentSessionService) setArchived(ctx context.Context, row *model.LoomSe
 }
 
 func (s *AgentSessionService) closeKilling(ctx context.Context, r *closeRun) bool {
+	if r.row.ArchivedAt == nil {
+		// Unreachable by the step order; never kill a session whose chats
+		// may not be stored.
+		log.Ctx(ctx).Error().Str("loom_session_row", r.row.ID.String()).Msg("closing an agent session reached killing without an archive; going back to archiving")
+		s.moveTo(ctx, r.row, model.LoomCloseStepArchiving)
+		return false
+	}
 	err := s.loom.Kill(ctx, *r.row.LoomSessionID)
 	switch {
 	case err == nil, errors.Is(err, loom.ErrNotFound):
@@ -395,13 +447,27 @@ func (s *AgentSessionService) closeKilling(ctx context.Context, r *closeRun) boo
 }
 
 // closeGone ends a closing session loom no longer has: closed when its chats
-// were already stored, failed (keeping the chats copied so far) when not.
+// were already stored, failed (keeping the chats copied so far) when not. The
+// store decides which from its own archived_at; the row is mirrored from its
+// own view, which may be a step behind.
 func (s *AgentSessionService) closeGone(ctx context.Context, row *model.LoomSession) error {
-	if row.ArchivedAt != nil {
-		return s.endClose(ctx, row, model.LoomCloseStepClosed, nil)
+	if row.EndedAt != nil {
+		return nil
 	}
-	key := "agent_session_gone"
-	return s.endClose(ctx, row, model.LoomCloseStepFailed, &key)
+	if row.APIKeyID != nil {
+		s.revoke(ctx, *row.APIKeyID)
+	}
+	at := s.now().UTC()
+	if err := s.sessions.EndGone(ctx, row.ID, at); err != nil {
+		return fmt.Errorf("ending gone agent session: %w", err)
+	}
+	step, closeErr := model.LoomCloseStepClosed, (*string)(nil)
+	if row.ArchivedAt == nil {
+		key := "agent_session_gone"
+		step, closeErr = model.LoomCloseStepFailed, &key
+	}
+	row.EndedAt, row.APIKeyID, row.CloseStep, row.CloseError = &at, nil, &step, closeErr
+	return nil
 }
 
 // endClose ends the row as the close's last act: it revokes the key and

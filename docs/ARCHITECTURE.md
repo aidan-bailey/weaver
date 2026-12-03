@@ -185,7 +185,7 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
   namespaces are re-enabled.
 - Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
-  `api/internal/service/agent_session_close.go`) only marks the row; `loom.sync` then moves it
+  `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
   through the `close_step` machine (`pausing`, `waiting_jobs`, `copying`, `archiving`, `killing`,
   then `closed`, or `failed` with a `close_error`), as far as loom allows in one run: it pauses
   the session, waits for its running jobs (or until the user chooses Copy now), copies every

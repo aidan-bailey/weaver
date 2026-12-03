@@ -31,6 +31,8 @@ type asFakeSessions struct {
 	needsYouUser                     uuid.UUID // the user NeedsYouForUser was last asked about
 	requestCloseCalls                int
 	setCloseStepErr                  error
+	requestCloseErr                  error
+	setSkipJobsErr                   error
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -135,6 +137,9 @@ func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, err
 }
 func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
 	f.requestCloseCalls++
+	if f.requestCloseErr != nil {
+		return f.requestCloseErr
+	}
 	r := f.rows[id]
 	if r == nil || r.EndedAt != nil {
 		return model.ErrNotFound
@@ -155,6 +160,9 @@ func (f *asFakeSessions) SetCloseError(_ context.Context, id uuid.UUID, key stri
 	return nil
 }
 func (f *asFakeSessions) SetCloseSkipJobs(_ context.Context, id uuid.UUID, _ time.Time) error {
+	if f.setSkipJobsErr != nil {
+		return f.setSkipJobsErr
+	}
 	f.rows[id].CloseSkipJobs = true
 	return nil
 }
@@ -175,6 +183,19 @@ func (f *asFakeSessions) EndClose(_ context.Context, id uuid.UUID, step string, 
 	if r.EndedAt == nil {
 		r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, closeErr
 	}
+	return nil
+}
+func (f *asFakeSessions) EndGone(_ context.Context, id uuid.UUID, at time.Time) error {
+	r := f.rows[id]
+	if r.EndedAt != nil {
+		return nil
+	}
+	step, closeErr := model.LoomCloseStepFailed, "agent_session_gone"
+	var errp *string = &closeErr
+	if r.ArchivedAt != nil {
+		step, errp = model.LoomCloseStepClosed, nil
+	}
+	r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, errp
 	return nil
 }
 func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
@@ -321,6 +342,7 @@ type asFakeLoom struct {
 	archiveSize int64
 	archiveErr  error
 	killErr     error
+	turnsErr    error
 }
 
 func (f *asFakeLoom) called(name string) int {
@@ -387,6 +409,9 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 func (f *asFakeLoom) ChatTurns(_ context.Context, _ int64, of, agent, before string) (loom.ChatPage, error) {
 	f.calls = append(f.calls, "turns")
 	f.turnsCalls = append(f.turnsCalls, of+"|"+agent+"|"+before)
+	if f.turnsErr != nil {
+		return loom.ChatPage{}, f.turnsErr
+	}
 	if f.onTurns != nil {
 		f.onTurns()
 	}
@@ -407,10 +432,15 @@ func (f *asFakeLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64,
 }
 
 type asFakeChats struct {
-	rows []model.LoomSessionChat
+	rows      []model.LoomSessionChat
+	upsertErr error
+	listErr   error
 }
 
 func (f *asFakeChats) Upsert(_ context.Context, c *model.LoomSessionChat) error {
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
 	for i, r := range f.rows {
 		if r.LoomSessionRowID == c.LoomSessionRowID && r.Kind == c.Kind && r.LoomChatID == c.LoomChatID {
 			c.ID = r.ID
@@ -423,6 +453,9 @@ func (f *asFakeChats) Upsert(_ context.Context, c *model.LoomSessionChat) error 
 	return nil
 }
 func (f *asFakeChats) ListBySession(_ context.Context, rowID uuid.UUID) ([]model.LoomSessionChat, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	var out []model.LoomSessionChat
 	for _, r := range f.rows {
 		if r.LoomSessionRowID == rowID {

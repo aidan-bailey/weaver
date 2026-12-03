@@ -27,7 +27,7 @@ const (
 	agentStaleStart = 5 * time.Minute
 	// agentMaxInstructions caps the Start dialog's extra instructions, in bytes.
 	agentMaxInstructions = 8 << 10
-	// agentCloseBudget is how long one sync run spends advancing closes
+	// agentCloseBudget is how long one loom.close run spends advancing closes
 	// before it leaves the rest, and the chats still to copy, to the next run.
 	agentCloseBudget = 2 * time.Minute
 )
@@ -59,6 +59,7 @@ type AgentSessionRepository interface {
 	FailClose(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetArchived(ctx context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error
 	EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error
+	EndGone(ctx context.Context, id uuid.UUID, at time.Time) error
 	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
 	ListArchivedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
 }
@@ -860,11 +861,11 @@ func (s *AgentSessionService) AdminStatus(ctx context.Context, info *model.AuthI
 // --- sync ---
 
 // Sync refreshes every active session from loom (the worker's loom.sync
-// task), then advances the sessions that are closing. A session loom no
-// longer has is ended (a closing one through closeGone); a row still waiting
-// for loom's ID after agentStaleStart is given up. When loom is unreachable or
-// refuses the token, every remaining row records the error and the run stops
-// before any close advances.
+// task). A session loom no longer has is ended (a closing one through
+// closeGone); a row still waiting for loom's ID after agentStaleStart is given
+// up. When loom is unreachable or refuses the token, every remaining row
+// records the error and the run stops. Closes advance in AdvanceCloses, so a
+// slow close never delays this refresh.
 func (s *AgentSessionService) Sync(ctx context.Context) error {
 	if !s.Enabled() {
 		return nil
@@ -874,7 +875,6 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 		return fmt.Errorf("listing active agent sessions: %w", err)
 	}
 	now := s.now().UTC()
-	var closing []refreshedSession
 	for i := range rows {
 		row := &rows[i]
 		if row.LoomSessionID == nil {
@@ -885,13 +885,10 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 			}
 			continue
 		}
-		raw, st, err := s.loom.Session(ctx, *row.LoomSessionID)
+		_, st, err := s.loom.Session(ctx, *row.LoomSessionID)
 		switch {
 		case err == nil:
 			s.applyState(ctx, row, st)
-			if row.Closing() {
-				closing = append(closing, refreshedSession{row: row, raw: raw, state: st})
-			}
 		case errors.Is(err, loom.ErrNotFound):
 			if err := s.endGone(ctx, row); err != nil {
 				log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("ending a gone agent session")
@@ -910,6 +907,5 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 			return nil
 		}
 	}
-	s.advanceClosing(ctx, closing)
 	return nil
 }

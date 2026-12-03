@@ -214,12 +214,15 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
   through the `close_step` machine (`wrapping_up`, `pausing`, `waiting_jobs`, `copying`,
   `archiving`, `killing`, then `closed`, or `failed` with a `close_error`), as far as loom allows
-  in one run: it first wraps the session up (waits for loom `status` `Ready`, finds or creates the
-  project's `Minors` milestone, sends the agent one message asking it to post its "Rulings I made"
-  as a comment and file each deferred minor in Minors related to the item, then waits until loom
-  reports `Ready` with a newer `since`, or 10 minutes from the close request, or the user's Skip
-  wrap-up at `…/agent-session/close/skip-wrap-up`; `close_wrap_up_sent_at` and
-  `close_wrap_up_since` keep the message from being sent twice), pauses
+  in one run. The first step, `wrapping_up`, waits out a turn the agent is running (loom `status`
+  `Running` or `Loading`), finds or creates the project's `Minors` milestone, sends the agent one
+  message asking it to post its "Rulings I made" as a comment and file each deferred minor in
+  Minors related to the item, then waits until that turn finishes (loom reports `Ready` with a
+  newer `since`); `close_wrap_up_sent_at` and `close_wrap_up_since` keep the message from being
+  sent twice. The step also ends when the 10-minute timeout from the close request passes, when the user chooses
+  Skip wrap-up (`…/agent-session/close/skip-wrap-up`), when the session is paused in loom or has no
+  agent to ask (including one waiting on a person before the message is sent), when less than 2
+  minutes of the timeout remain to send it, or when the work item is gone. The close then pauses
   the session, waits for its running jobs (or until the user chooses Copy now), copies every
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
   and kills the loom session. Each step is safe to re-run. The files live in object storage under

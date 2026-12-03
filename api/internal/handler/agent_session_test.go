@@ -849,6 +849,27 @@ func TestAgentSessionHandler_SkipWrapUp(t *testing.T) {
 	}
 }
 
+func TestAgentSessionHandler_SkipWrapUpPastTheStepIsANoOp(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	if w := e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	for _, row := range e.sessions.rows {
+		step := model.LoomCloseStepPausing
+		row.CloseStep = &step
+	}
+
+	w := e.serve(http.MethodPost, ashBase+"/close/skip-wrap-up", "", member)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusAccepted || view.Session["close_skip_wrap_up"] != false || view.Session["close_step"] != "pausing" {
+		t.Fatalf("skip-wrap-up past the step: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestAgentSessionHandler_SendWhileClosing409(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.startAgent(t)

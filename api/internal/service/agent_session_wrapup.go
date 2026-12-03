@@ -19,6 +19,11 @@ const (
 	// wrap-up turn. It leaves room for an agent filing several items.
 	agentWrapUpTimeout = 10 * time.Minute
 
+	// agentWrapUpMinWindow is the least time the agent needs for its wrap-up
+	// turn: a message that could not be answered before agentWrapUpTimeout is
+	// not sent.
+	agentWrapUpMinWindow = 2 * time.Minute
+
 	// The milestone the wrap-up asks the agent to file deferred minors in.
 	minorsMilestoneName        = "Minors"
 	minorsMilestoneDescription = "Small follow-ups deferred from agent sessions."
@@ -35,8 +40,10 @@ const (
 // closeWrappingUp asks the agent, once, to record its rulings and deferred
 // minors, and waits for that turn to end. It hands the close to pausing when
 // the wrap-up is skipped, timed out, already sent by an earlier close, or
-// finished, and when there is no agent to ask. It never tests for completion
-// in the run that sent the message: a fresh read could only be stale.
+// finished; when there is no agent to ask; when the agent waits on a person
+// before the message is sent; and when too little time is left to send it. It
+// never tests for completion in the run that sent the message: a fresh read
+// could only be stale.
 func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) bool {
 	row := r.row
 	now := s.now().UTC()
@@ -61,11 +68,17 @@ func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) 
 
 	switch r.st.Status {
 	case loomStatusReady:
+		if !now.Before(row.CloseRequestedAt.Add(agentWrapUpTimeout - agentWrapUpMinWindow)) {
+			return s.wrapUpDone(ctx, row, "too late to wrap up")
+		}
 		return s.sendWrapUp(ctx, r)
-	case loomStatusRunning, loomStatusLoading, loomStatusPrompting:
-		// Busy or waiting on a person: a message sent now would queue behind
-		// that turn.
+	case loomStatusRunning, loomStatusLoading:
+		// Busy: a message sent now would queue behind that turn.
 		return s.closeWait(ctx, row)
+	case loomStatusPrompting:
+		// Waiting on a person, who may take longer than the wrap-up has: do
+		// not hold the close for a message that could not be answered.
+		return s.wrapUpDone(ctx, row, "waiting on a person")
 	default:
 		return s.wrapUpDone(ctx, row, "no agent to wrap up")
 	}

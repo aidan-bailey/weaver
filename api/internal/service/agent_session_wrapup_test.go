@@ -104,7 +104,7 @@ func TestAgentWrapUp_HappyPath(t *testing.T) {
 }
 
 func TestAgentWrapUp_BusyAtCloseWaitsThenSends(t *testing.T) {
-	for _, status := range []string{"Running", "Prompting", "Loading"} {
+	for _, status := range []string{"Running", "Loading"} {
 		t.Run(status, func(t *testing.T) {
 			e := newASEnv(t)
 			row := e.wrapUpRow(t, status, wrapUpSince)
@@ -122,6 +122,38 @@ func TestAgentWrapUp_BusyAtCloseWaitsThenSends(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAgentWrapUp_PromptingBeforeSendMovesOn(t *testing.T) {
+	e := newASEnv(t)
+	e.store.putErr = func(string) error { return errors.New("down") } // stop the close after pausing
+	e.wrapUpRow(t, "Prompting", wrapUpSince)
+	e.advance(t)
+	if !e.movedOn() || len(e.loom.sent) != 0 {
+		t.Errorf("steps %v sent %d, want moved on with nothing sent", e.sessions.steps, len(e.loom.sent))
+	}
+}
+
+func TestAgentWrapUp_TooLateToSendMovesOn(t *testing.T) {
+	t.Run("at the minimum window", func(t *testing.T) {
+		e := newASEnv(t)
+		e.store.putErr = func(string) error { return errors.New("down") }
+		e.wrapUpRow(t, "Ready", wrapUpSince)
+		e.now = e.now.Add(agentWrapUpTimeout - agentWrapUpMinWindow)
+		e.advance(t)
+		if !e.movedOn() || len(e.loom.sent) != 0 {
+			t.Errorf("steps %v sent %d, want moved on with nothing sent", e.sessions.steps, len(e.loom.sent))
+		}
+	})
+	t.Run("a second before it", func(t *testing.T) {
+		e := newASEnv(t)
+		row := e.wrapUpRow(t, "Ready", wrapUpSince)
+		e.now = e.now.Add(agentWrapUpTimeout - agentWrapUpMinWindow - time.Second)
+		e.advance(t)
+		if len(e.loom.sent) != 1 || e.movedOn() || strVal(row.CloseStep) != "wrapping_up" {
+			t.Errorf("sent %d step %s steps %v, want one send and no move", len(e.loom.sent), strVal(row.CloseStep), e.sessions.steps)
+		}
+	})
 }
 
 func TestAgentWrapUp_WaitsWhileTheTurnRuns(t *testing.T) {

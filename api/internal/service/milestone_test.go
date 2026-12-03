@@ -722,6 +722,21 @@ func TestMilestoneEnsureNamed_ConflictWithNoMatch(t *testing.T) {
 	}
 }
 
+func TestMilestoneEnsureNamed_CreateAndRelistBothFail(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	listBoom := errors.New("db down")
+	repo.createErr = fmt.Errorf("inserting milestone: %w", model.ErrConflict)
+	repo.onCreateFail = func() { repo.listErr = listBoom } // the first list succeeded; the re-list fails
+
+	_, err := svc.EnsureNamed(context.Background(), uuid.New(), "Minors", "desc")
+	if !errors.Is(err, model.ErrConflict) {
+		t.Errorf("expected the create error (ErrConflict) in %v", err)
+	}
+	if !errors.Is(err, listBoom) {
+		t.Errorf("expected the re-list error in %v", err)
+	}
+}
+
 func TestMilestoneEnsureNamed_ListError(t *testing.T) {
 	svc, repo := newEnsureNamedService()
 	boom := errors.New("db down")

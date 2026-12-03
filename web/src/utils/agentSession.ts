@@ -57,14 +57,20 @@ export function isCloseFailed(s: AgentSession | null | undefined): boolean {
 }
 
 /**
- * closeStepKey is the i18n key of the close step's progress text: wrapping_up splits on whether
- * Weaver has sent the agent its wrap-up message yet.
+ * closeStepKey is the i18n key of the close step's progress text. wrapping_up splits on what is
+ * being waited for: a skip in progress; the agent's busy turn, then Weaver asking it (the message
+ * is not sent yet, or was sent by an earlier close, and so is sent again); or, once this close has
+ * sent it, the agent's turn, or a question the agent waits on a person to answer (loomStatus).
  */
-export function closeStepKey(session: AgentSession): string {
-  if (session.close_step === 'wrapping_up') {
-    return session.close_wrap_up_sent_at ? 'agent.close.step.wrapping_up_waiting' : 'agent.close.step.wrapping_up_asking'
+export function closeStepKey(session: AgentSession, loomStatus?: Session['status']): string {
+  if (session.close_step !== 'wrapping_up') return `agent.close.step.${session.close_step}`
+  if (session.close_skip_wrap_up) return 'agent.close.step.wrapping_up_skipping'
+  const sent = session.close_wrap_up_sent_at
+  const sentByThisClose = !!sent && !!session.close_requested_at && new Date(sent) >= new Date(session.close_requested_at)
+  if (!sentByThisClose) {
+    return loomStatus === 'Running' || loomStatus === 'Loading' ? 'agent.close.step.wrapping_up_busy' : 'agent.close.step.wrapping_up_asking'
   }
-  return `agent.close.step.${session.close_step}`
+  return loomStatus === 'Prompting' ? 'agent.close.step.wrapping_up_prompting' : 'agent.close.step.wrapping_up_waiting'
 }
 
 /** liveJobCount is the number of loom jobs of the session still held, queued or running. */

@@ -152,9 +152,9 @@ type AgentWrapUpProjects interface {
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
-// Loom, KeyRevoker, Chats, Storage, Milestones, WrapUpItems, WrapUpProjects
-// and Now. A close without Milestones, WrapUpItems or WrapUpProjects skips the
-// wrap-up rather than block.
+// Chats, Storage, Loom, KeyRevoker, Milestones, WrapUpItems and WrapUpProjects;
+// Now defaults to time.Now. A close without Milestones, WrapUpItems or
+// WrapUpProjects skips the wrap-up rather than block.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository

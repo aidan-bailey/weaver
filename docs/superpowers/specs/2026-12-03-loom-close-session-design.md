@@ -102,7 +102,7 @@ Rejected: turns as `jsonb` rows (multi-MB blobs in the database and its backups)
 |---|---|---|
 | `close_requested_at` | `TIMESTAMPTZ NULL` | Set by Close, cleared when a close fails for good. Non-null with `ended_at IS NULL` means closing, and is the only condition under which the step machine runs. |
 | `close_requested_by` | `UUID NULL REFERENCES users ON DELETE SET NULL` | Who closed it. |
-| `close_step` | `TEXT NULL` | `pausing`, `waiting_jobs`, `copying`, `archiving`, `killing`, `closed`, or `failed`. |
+| `close_step` | `TEXT NULL` | `wrapping_up` (see [the wrap-up design](2026-12-03-agent-session-wrap-up-design.md)), `pausing`, `waiting_jobs`, `copying`, `archiving`, `killing`, `closed`, or `failed`. |
 | `close_error` | `TEXT NULL` | Error key of the last failed attempt (transient or terminal). |
 | `close_skip_jobs` | `BOOLEAN NOT NULL DEFAULT false` | Set by *Copy now*: `waiting_jobs` stops waiting. Cleared by Close/Retry. |
 | `archive_zip_key` | `TEXT NULL` | Object key of the zip; null when loom had no chats or none was fetched. |
@@ -153,7 +153,8 @@ Add, each mapping errors like the existing calls:
 ### 5.3 Service (`AgentSessionService`)
 
 **`Close(ctx, info, projectKey, itemNumber)`**: write roles. Requires the integration on and an
-active row with a loom ID. Sets `close_requested_at`, `close_requested_by`, `close_step = pausing`,
+active row with a loom ID. Sets `close_requested_at`, `close_requested_by`, `close_step = wrapping_up`
+(the first step; [the wrap-up design](2026-12-03-agent-session-wrap-up-design.md) adds it, and it hands on to `pausing`),
 clears `close_error` and `close_skip_jobs`. Idempotent: a row already closing returns as-is. A row
 whose last close `failed` is an ordinary active row again, so Close on it is the Retry. Returns the
 view, like `Get`.
@@ -166,6 +167,8 @@ view, like `Get`.
 `close_requested_at` set and `ended_at IS NULL`, after the state refresh of all rows. Each call runs
 steps until one must wait, then stores the step reached:
 
+0. **wrapping_up**: asks the agent to record its rulings and deferred minors, then hands on to `pausing`;
+   the steps below are numbered as before (see [the wrap-up design](2026-12-03-agent-session-wrap-up-design.md)).
 1. **pausing**: if `status` is `Paused` or `Recoverable` → `waiting_jobs`. Else `Pause`. Success,
    `ErrNotFinished`, or any 409 → stay; the next tick re-reads the status. (A 409 here is a session
    still `Loading`, `Prompting` or otherwise not pausable *yet*; loom's status, not the 409, decides.

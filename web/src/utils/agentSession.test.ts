@@ -231,14 +231,44 @@ describe('agentBadge closing', () => {
 })
 
 describe('closeStepKey', () => {
-  it('asks while the wrap-up message is not sent', () => {
-    expect(closeStepKey(row({ close_step: 'wrapping_up', close_wrap_up_sent_at: null }))).toBe('agent.close.step.wrapping_up_asking')
+  const CLOSE = '2026-12-03T10:00:00Z'
+  const wrapping = (over: Partial<AgentSession> = {}) => row({ close_step: 'wrapping_up', close_requested_at: CLOSE, ...over })
+  const sentAfterClose = { close_wrap_up_sent_at: '2026-12-03T10:00:30Z' }
+
+  it('asks while the wrap-up message is not sent and the agent is idle', () => {
+    expect(closeStepKey(wrapping())).toBe('agent.close.step.wrapping_up_asking')
+    expect(closeStepKey(wrapping(), 'Ready')).toBe('agent.close.step.wrapping_up_asking')
   })
-  it('waits once the wrap-up message is sent', () => {
-    expect(closeStepKey(row({ close_step: 'wrapping_up', close_wrap_up_sent_at: '2026-12-03T00:00:00Z' }))).toBe('agent.close.step.wrapping_up_waiting')
+  it('says the agent is busy while the message is not sent and its turn runs or loads', () => {
+    expect(closeStepKey(wrapping(), 'Running')).toBe('agent.close.step.wrapping_up_busy')
+    expect(closeStepKey(wrapping(), 'Loading')).toBe('agent.close.step.wrapping_up_busy')
+  })
+  it('asks, not busy, when the agent waits on a person before the send', () => {
+    expect(closeStepKey(wrapping(), 'Prompting')).toBe('agent.close.step.wrapping_up_asking')
+  })
+  it('waits once this close has sent the message', () => {
+    expect(closeStepKey(wrapping(sentAfterClose))).toBe('agent.close.step.wrapping_up_waiting')
+    expect(closeStepKey(wrapping(sentAfterClose), 'Running')).toBe('agent.close.step.wrapping_up_waiting')
+    expect(closeStepKey(wrapping({ close_wrap_up_sent_at: CLOSE }), 'Ready')).toBe('agent.close.step.wrapping_up_waiting')
+  })
+  it('says the agent waits on a person after the send', () => {
+    expect(closeStepKey(wrapping(sentAfterClose), 'Prompting')).toBe('agent.close.step.wrapping_up_prompting')
+  })
+  it('asks again on a retry: a send before this close was requested does not count', () => {
+    const retry = wrapping({ close_wrap_up_sent_at: '2026-12-03T09:00:00Z' })
+    expect(closeStepKey(retry)).toBe('agent.close.step.wrapping_up_asking')
+    expect(closeStepKey(retry, 'Ready')).toBe('agent.close.step.wrapping_up_asking')
+    expect(closeStepKey(retry, 'Running')).toBe('agent.close.step.wrapping_up_busy')
+    expect(closeStepKey(retry, 'Prompting')).toBe('agent.close.step.wrapping_up_asking')
+  })
+  it('says the wrap-up is being skipped, whatever else holds', () => {
+    expect(closeStepKey(wrapping({ close_skip_wrap_up: true }))).toBe('agent.close.step.wrapping_up_skipping')
+    expect(closeStepKey(wrapping({ close_skip_wrap_up: true, ...sentAfterClose }), 'Prompting')).toBe('agent.close.step.wrapping_up_skipping')
+    expect(closeStepKey(wrapping({ close_skip_wrap_up: true }), 'Running')).toBe('agent.close.step.wrapping_up_skipping')
   })
   it('is the step itself otherwise', () => {
     expect(closeStepKey(row({ close_step: 'copying' }))).toBe('agent.close.step.copying')
+    expect(closeStepKey(row({ close_step: 'pausing' }), 'Prompting')).toBe('agent.close.step.pausing')
   })
 })
 

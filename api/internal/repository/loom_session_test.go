@@ -62,3 +62,37 @@ func TestNeedsYouForUserQuery_Shape(t *testing.T) {
 		}
 	}
 }
+
+// listArchivedForItemQuery runs only against Postgres. This pins what the
+// archive list relies on: the item's ended sessions, only those that stored a
+// zip or at least one chat, newest first.
+func TestListArchivedForItemQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"work_item_id = $1",
+		"ended_at IS NOT NULL",
+		"archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM loom_session_chats c WHERE c.loom_session_row_id = loom_sessions.id)",
+		"ORDER BY created_at DESC",
+	} {
+		if !strings.Contains(listArchivedForItemQuery, want) {
+			t.Errorf("listArchivedForItemQuery lacks %q", want)
+		}
+	}
+}
+
+// A session being closed is already on its way out, so the Feed leaves it out.
+func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
+	if want := "ls.close_requested_at IS NULL"; !strings.Contains(needsYouForUserQuery, want) {
+		t.Errorf("needsYouForUserQuery lacks %q", want)
+	}
+}
+
+func TestLoomSessionColumns_IncludeClose(t *testing.T) {
+	for _, want := range []string{
+		"close_requested_at", "close_requested_by", "close_step", "close_error",
+		"close_skip_jobs", "archive_zip_key", "archive_zip_bytes", "archived_at",
+	} {
+		if !strings.Contains(loomSessionColumns, want) {
+			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}

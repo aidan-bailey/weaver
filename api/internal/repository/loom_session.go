@@ -26,19 +26,21 @@ func NewLoomSessionRepository(db *sql.DB) *LoomSessionRepository {
 
 const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title,
 	started_by, api_key_id, status, session_group, verdict, wait_reason, synced_at, sync_error, ended_at,
-	created_at, updated_at`
+	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
+	archive_zip_key, archive_zip_bytes, archived_at, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
 }
 
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
-	var srcRepo, startedBy, keyID uuid.NullUUID
-	var loomID sql.NullInt64
-	var group, verdict, wait, syncErr sql.NullString
-	var synced, ended sql.NullTime
+	var srcRepo, startedBy, keyID, closeBy uuid.NullUUID
+	var loomID, zipBytes sql.NullInt64
+	var group, verdict, wait, syncErr, closeStep, closeErr, zipKey sql.NullString
+	var synced, ended, closeAt, archived sql.NullTime
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
+		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &zipKey, &zipBytes, &archived,
 		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
@@ -65,6 +67,23 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	if ended.Valid {
 		t := ended.Time.UTC()
 		r.EndedAt = &t
+	}
+	if closeAt.Valid {
+		t := closeAt.Time.UTC()
+		r.CloseRequestedAt = &t
+	}
+	if closeBy.Valid {
+		r.CloseRequestedBy = &closeBy.UUID
+	}
+	r.CloseStep = sourceRepoNullString(closeStep)
+	r.CloseError = sourceRepoNullString(closeErr)
+	r.ArchiveZipKey = sourceRepoNullString(zipKey)
+	if zipBytes.Valid {
+		r.ArchiveZipBytes = &zipBytes.Int64
+	}
+	if archived.Valid {
+		t := archived.Time.UTC()
+		r.ArchivedAt = &t
 	}
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.UpdatedAt = r.UpdatedAt.UTC()
@@ -137,6 +156,76 @@ func (r *LoomSessionRepository) End(ctx context.Context, id uuid.UUID, at time.T
 		 WHERE id = $1 AND ended_at IS NULL`, id, at.UTC())
 }
 
+// RequestClose marks the session as closing from `at`, starting at the
+// pausing step with no error and the skip-jobs flag cleared. It returns
+// model.ErrNotFound when the row is absent or already ended.
+func (r *LoomSessionRepository) RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE loom_sessions
+		 SET close_requested_at = $2, close_requested_by = $3, close_step = $4, close_error = NULL,
+		     close_skip_jobs = false, updated_at = now()
+		 WHERE id = $1 AND ended_at IS NULL`,
+		id, at.UTC(), by, model.LoomCloseStepPausing)
+	if err != nil {
+		return fmt.Errorf("requesting loom session close: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("requesting loom session close: %w", err)
+	}
+	if n == 0 {
+		return model.ErrNotFound
+	}
+	return nil
+}
+
+// SetCloseStep moves a closing session to `step` and clears close_error.
+func (r *LoomSessionRepository) SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error {
+	return r.exec(ctx, "setting loom session close step",
+		`UPDATE loom_sessions SET close_step = $2, close_error = NULL, updated_at = $3 WHERE id = $1`,
+		id, step, at.UTC())
+}
+
+// SetCloseError records the error key of a failed close attempt at `at`.
+func (r *LoomSessionRepository) SetCloseError(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	return r.exec(ctx, "recording loom session close error",
+		`UPDATE loom_sessions SET close_error = $2, updated_at = $3 WHERE id = $1`, id, key, at.UTC())
+}
+
+// SetCloseSkipJobs makes the waiting_jobs step stop waiting ("Copy now").
+func (r *LoomSessionRepository) SetCloseSkipJobs(ctx context.Context, id uuid.UUID, at time.Time) error {
+	return r.exec(ctx, "setting loom session close skip-jobs",
+		`UPDATE loom_sessions SET close_skip_jobs = true, updated_at = $2 WHERE id = $1`, id, at.UTC())
+}
+
+// FailClose ends a close for good: step failed, error key stored, and the
+// request cleared so the session is no longer closing.
+func (r *LoomSessionRepository) FailClose(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	return r.exec(ctx, "failing loom session close",
+		`UPDATE loom_sessions
+		 SET close_step = $2, close_error = $3, close_requested_at = NULL, updated_at = $4
+		 WHERE id = $1`, id, model.LoomCloseStepFailed, key, at.UTC())
+}
+
+// SetArchived records the stored zip (nil when none) and archived_at, moves
+// the close to the killing step and clears close_error.
+func (r *LoomSessionRepository) SetArchived(ctx context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error {
+	return r.exec(ctx, "recording loom session archive",
+		`UPDATE loom_sessions
+		 SET archive_zip_key = $2, archive_zip_bytes = $3, archived_at = $4, close_step = $5,
+		     close_error = NULL, updated_at = $4
+		 WHERE id = $1`, id, zipKey, zipBytes, at.UTC(), model.LoomCloseStepKilling)
+}
+
+// EndClose ends the session at `at` as the close's last act: it forgets the
+// key, stores the final step and error, and changes nothing on an ended row.
+func (r *LoomSessionRepository) EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error {
+	return r.exec(ctx, "ending closed loom session",
+		`UPDATE loom_sessions
+		 SET ended_at = $2, api_key_id = NULL, close_step = $3, close_error = $4, updated_at = now()
+		 WHERE id = $1 AND ended_at IS NULL`, id, at.UTC(), step, closeErr)
+}
+
 // Delete removes a row (an abandoned start).
 func (r *LoomSessionRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return r.exec(ctx, "deleting loom session", `DELETE FROM loom_sessions WHERE id = $1`, id)
@@ -156,6 +245,52 @@ func (r *LoomSessionRepository) LatestForItem(ctx context.Context, workItemID uu
 		return nil, fmt.Errorf("loading loom session: %w", err)
 	}
 	return &s, nil
+}
+
+// GetForItem returns the session with the given ID on the work item;
+// model.ErrNotFound when it is absent or belongs to another item.
+func (r *LoomSessionRepository) GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error) {
+	var s model.LoomSession
+	err := scanLoomSession(r.db.QueryRowContext(ctx,
+		`SELECT `+loomSessionColumns+` FROM loom_sessions WHERE id = $1 AND work_item_id = $2`,
+		id, workItemID), &s)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading loom session: %w", err)
+	}
+	return &s, nil
+}
+
+// listArchivedForItemQuery lists the item's ended sessions that kept an
+// archive (a stored zip, or at least one copied chat), newest first.
+const listArchivedForItemQuery = `SELECT ` + loomSessionColumns + `
+	FROM loom_sessions
+	WHERE work_item_id = $1 AND ended_at IS NOT NULL
+	  AND (archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM loom_session_chats c WHERE c.loom_session_row_id = loom_sessions.id))
+	ORDER BY created_at DESC`
+
+// ListArchivedForItem returns the work item's sessions with an archive (see
+// listArchivedForItemQuery), newest first.
+func (r *LoomSessionRepository) ListArchivedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, listArchivedForItemQuery, workItemID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the item's archived loom sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.LoomSession
+	for rows.Next() {
+		var s model.LoomSession
+		if err := scanLoomSession(rows, &s); err != nil {
+			return nil, fmt.Errorf("scanning loom session: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the item's archived loom sessions: %w", err)
+	}
+	return out, nil
 }
 
 // ListActive returns every session not yet ended, oldest first.
@@ -275,7 +410,7 @@ func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID 
 // left out, and so are projects the user is not a member of (a role that can
 // read is required, as the Agents page requires). The repository join keeps
 // the row when the repository was soft-deleted. Needs-you sessions come
-// first, then newest first.
+// first, then newest first. Sessions being closed are left out.
 var needsYouForUserQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name,
 	p.key, p.name, ns.slug, ns.display_name, pm.role
 	FROM loom_sessions ls
@@ -284,7 +419,7 @@ var needsYouForUserQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_n
 	JOIN namespaces ns ON ns.id = p.namespace_id
 	JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
 	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
-	WHERE ls.ended_at IS NULL AND w.assignee_id = $1
+	WHERE ls.ended_at IS NULL AND ls.close_requested_at IS NULL AND w.assignee_id = $1
 	  AND w.deleted_at IS NULL AND p.deleted_at IS NULL
 	  AND pm.role IN ('owner', 'admin', 'member', 'viewer')
 	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))

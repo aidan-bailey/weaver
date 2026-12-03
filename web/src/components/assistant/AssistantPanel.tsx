@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
@@ -53,6 +53,12 @@ export function AssistantPanel(): ReactElement {
   // The draft's first message is on screen from the send until its real tab
   // takes over, and only on the draft of the item it was sent from.
   const [draftPending, setDraftPending] = useState<{ item: string; text: string } | null>(null)
+  // It dies with the draft: once the real tab took over (or the draft went
+  // away), a later draft of the same item must not show it again.
+  const hasPending = draftPending !== null
+  useEffect(() => {
+    if (!draft && hasPending) setDraftPending(null)
+  }, [draft, hasPending])
   const pendingText = draft && draftPending?.item === itemKey(draft) ? draftPending.text : null
   const state = useMemo(
     () => (loadedState && pendingText !== null ? addOptimisticUser(loadedState, pendingText) : loadedState),

@@ -746,6 +746,33 @@ func TestListWorkItems_NoProjectPassesActiveNamespace(t *testing.T) {
 	}
 }
 
+func TestListWorkItems_NoProjectUsesConfiguredNamespace(t *testing.T) {
+	srv := useGlobalItemsServer(t, "")
+	t.Setenv("WEAVER_NAMESPACE", "personal")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleListWorkItems: %v %s", err, resultText(t, result))
+	}
+	if len(srv.requests) != 1 || !strings.HasPrefix(srv.requests[0], "/api/v1/items?") ||
+		!strings.Contains(srv.requests[0], "namespace=personal") {
+		t.Fatalf("requests = %v, want GET /api/v1/items with namespace=personal from WEAVER_NAMESPACE", srv.requests)
+	}
+}
+
+func TestListWorkItems_SetNamespaceOverridesConfiguredNamespace(t *testing.T) {
+	srv := useGlobalItemsServer(t, "default")
+	t.Setenv("WEAVER_NAMESPACE", "personal")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleListWorkItems: %v %s", err, resultText(t, result))
+	}
+	if len(srv.requests) != 1 || strings.Contains(srv.requests[0], "namespace=") {
+		t.Fatalf("requests = %v, want the global view when set_namespace chose default", srv.requests)
+	}
+}
+
 func TestListWorkItems_NoProjectStatusAndParentRejected(t *testing.T) {
 	for name, args := range map[string]map[string]any{
 		"status": {"status": []string{"open"}},

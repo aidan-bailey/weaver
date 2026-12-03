@@ -379,7 +379,6 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 
 	params := ListWorkItemsParams{
 		Project:          project,
-		Namespace:        activeNamespace,
 		StatusCategories: categories,
 		Statuses:         statuses,
 		Priorities:       request.GetStringSlice("priority", nil),

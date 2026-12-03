@@ -364,7 +364,6 @@ func (c *Client) GetProject(key string) (*Project, error) {
 
 type ListWorkItemsParams struct {
 	Project          string // empty lists across every project the user can reach
-	Namespace        string // narrows a no-project list to one namespace; "" and "default" do not narrow
 	Statuses         []string
 	StatusCategories []string // no-project lists only; Statuses are per-workflow
 	Priorities       []string
@@ -424,8 +423,11 @@ func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error
 		if len(params.StatusCategories) > 0 {
 			q.Set("status_category", strings.Join(params.StatusCategories, ","))
 		}
-		if params.Namespace != "" && params.Namespace != "default" {
-			q.Set("namespace", params.Namespace)
+		// Narrow to the namespace nsPrefix resolves for project routes:
+		// the set_namespace override, else WEAVER_NAMESPACE, else the
+		// saved credentials'. The default namespace is the global view.
+		if c.namespace != "" && c.namespace != "default" {
+			q.Set("namespace", c.namespace)
 		}
 		path = "/api/v1/items"
 	} else {

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { oauthCallback } from '@/api/auth'
 import { Spinner } from '@/components/ui/Spinner'
+import { isSafeRedirectPath } from '@/utils/safeRedirect'
 
 export function OAuthCallbackPage() {
   const { t } = useTranslation()
@@ -31,7 +32,7 @@ export function OAuthCallbackPage() {
         loginWithToken(token, user)
         const next = sessionStorage.getItem('weaver_oauth_next')
         sessionStorage.removeItem('weaver_oauth_next')
-        if (next && next.startsWith('/') && !next.startsWith('//')) {
+        if (isSafeRedirectPath(next)) {
           navigate(next, { replace: true })
           return
         }

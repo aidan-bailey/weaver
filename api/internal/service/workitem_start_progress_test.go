@@ -154,3 +154,35 @@ func TestStartProgress_UnknownItem(t *testing.T) {
 		t.Fatalf("got %v, want not found", err)
 	}
 }
+
+// categoryErrWorkflows fails GetStatusCategory with err.
+type categoryErrWorkflows struct {
+	*mockWorkflowRepo
+	err error
+}
+
+func (c *categoryErrWorkflows) GetStatusCategory(context.Context, uuid.UUID, string) (string, error) {
+	return "", c.err
+}
+
+func TestStartProgress_CategoryLookupError(t *testing.T) {
+	s, info, _ := setupStartProgress(t)
+	item := createProgressItem(t, s, info, "open")
+	boom := errors.New("db down")
+	s.svc.workflows = &categoryErrWorkflows{mockWorkflowRepo: s.workflowRepo, err: boom}
+
+	if _, err := s.svc.StartProgress(context.Background(), info, "TEST", item.ItemNumber); !errors.Is(err, boom) {
+		t.Fatalf("got %v; a failed category lookup must be returned so the caller logs it", err)
+	}
+}
+
+func TestStartProgress_StatusNotInWorkflow(t *testing.T) {
+	s, info, _ := setupStartProgress(t)
+	item := createProgressItem(t, s, info, "open")
+	s.svc.workflows = &categoryErrWorkflows{mockWorkflowRepo: s.workflowRepo, err: model.ErrNotFound}
+
+	got, err := s.svc.StartProgress(context.Background(), info, "TEST", item.ItemNumber)
+	if err != nil || got != "" {
+		t.Fatalf("got %q, %v; a status outside the workflow is left alone", got, err)
+	}
+}

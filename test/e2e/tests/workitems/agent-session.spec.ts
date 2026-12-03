@@ -196,7 +196,14 @@ test.describe('Agent sessions', () => {
         title: 'Nobody owns this', type: 'task', repository_ids: [repo.id],
       });
       await page.goto(`/d/projects/${testProject.key}/items/${other.item_number}`);
-      await expect(page.getByText('Assign this item to yourself to start an agent.').first()).toBeVisible({ timeout: 10000 });
+      // getByText also matches the hidden mobile header, so keep only what is shown.
+      const hint = page.getByText('Assign this item to yourself to start an agent.').filter({ visible: true });
+      await expect(hint).toHaveCount(1, { timeout: 10000 });
+      await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+      // The Agent tab shows the hint in place of its Start button too.
+      await page.getByRole('button', { name: 'Agent', exact: true }).click();
+      await expect(page.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
+      await expect(hint).toHaveCount(2);
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);

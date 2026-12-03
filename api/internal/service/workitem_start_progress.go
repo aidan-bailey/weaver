@@ -36,7 +36,13 @@ func (s *WorkItemService) StartProgress(ctx context.Context, info *model.AuthInf
 		return "", fmt.Errorf("resolving workflow: %w", err)
 	}
 	category, err := s.workflows.GetStatusCategory(ctx, wfID, item.Status)
-	if err != nil || category != model.CategoryTodo {
+	if errors.Is(err, model.ErrNotFound) {
+		return "", nil // the status isn't in the workflow: nothing to move from
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading status category: %w", err)
+	}
+	if category != model.CategoryTodo {
 		return "", nil
 	}
 	statuses, err := s.workflows.ListStatuses(ctx, wfID)

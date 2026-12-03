@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import * as authApi from '@/api/auth'
 import { getLocalizedError } from '@/utils/apiError'
+import { isSafeRedirectPath } from '@/utils/safeRedirect'
 import { useBrand } from '@/contexts/BrandContext'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { PoweredByFooter } from '@/components/PoweredByFooter'
@@ -70,7 +71,7 @@ export function LoginPage() {
 
   if (user) {
     const next = searchParams.get('next')
-    if (next && next.startsWith('/') && !next.startsWith('//')) {
+    if (isSafeRedirectPath(next)) {
       return <Navigate to={next} replace />
     }
     const pendingInvite = localStorage.getItem(PENDING_INVITE_KEY)
@@ -100,7 +101,7 @@ export function LoginPage() {
   const handleOAuthLogin = async (provider: string) => {
     try {
       const next = searchParams.get('next')
-      if (next && next.startsWith('/') && !next.startsWith('//')) {
+      if (isSafeRedirectPath(next)) {
         sessionStorage.setItem(OAUTH_NEXT_KEY, next)
       } else {
         sessionStorage.removeItem(OAUTH_NEXT_KEY)

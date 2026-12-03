@@ -767,6 +767,30 @@ func TestFindOrCreateOAuthUser_EmailMatch(t *testing.T) {
 	}
 }
 
+// An email the provider doesn't vouch for must neither link to the user who
+// holds it nor create a second account under it.
+func TestFindOrCreateOAuthUser_UnverifiedEmailMatchRefused(t *testing.T) {
+	svc, userRepo, oauthRepo := newTestAuthServiceWithOAuth()
+	existingUser := createTestUser(t, userRepo, "shared@example.com", "password123", model.RoleUser)
+
+	info := model.OAuthUserInfo{
+		ProviderUserID: "111222333",
+		Email:          "shared@example.com",
+		EmailVerified:  false,
+	}
+
+	user, err := svc.findOrCreateOAuthUser(context.Background(), model.OAuthProviderDiscord, info)
+	if !errors.Is(err, ErrOAuthEmailUnverified) {
+		t.Fatalf("expected ErrOAuthEmailUnverified, got err=%v user=%v", err, user)
+	}
+	if accounts, _ := oauthRepo.ListByUserID(context.Background(), existingUser.ID); len(accounts) != 0 {
+		t.Fatalf("expected no oauth account linked, got %d", len(accounts))
+	}
+	if got, _ := userRepo.GetByEmail(context.Background(), "shared@example.com"); got == nil || got.ID != existingUser.ID {
+		t.Fatalf("expected the existing user to keep the email, got %v", got)
+	}
+}
+
 func TestFindOrCreateOAuthUser_DisabledExistingLink(t *testing.T) {
 	svc, userRepo, oauthRepo := newTestAuthServiceWithOAuth()
 
@@ -1033,6 +1057,41 @@ func TestFindOrCreateOAuthUser_NoEmail(t *testing.T) {
 	_, err = userRepo.GetByEmail(context.Background(), expectedEmail)
 	if err != nil {
 		t.Fatal("expected user to be created in repo")
+	}
+}
+
+// A first login whose provider email is unverified must not create the user
+// under that address: anyone can type an address they don't own at the
+// provider, and squatting it would block (or later be mistaken for) its real
+// owner. The user gets the synthetic address; the provider email stays on the
+// oauth_accounts row.
+func TestFindOrCreateOAuthUser_UnverifiedEmailGetsSyntheticAddress(t *testing.T) {
+	svc, userRepo, oauthRepo := newTestAuthServiceWithOAuth()
+
+	info := model.OAuthUserInfo{
+		ProviderUserID: "888999000",
+		Email:          "victim@example.com",
+		EmailVerified:  false,
+		Username:       "squatter",
+		DisplayName:    "squatter",
+	}
+
+	user, err := svc.findOrCreateOAuthUser(context.Background(), model.OAuthProviderDiscord, info)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "discord_888999000@oauth.weaver.local"; user.Email != want {
+		t.Fatalf("expected synthetic email %s, got %s", want, user.Email)
+	}
+	if _, err := userRepo.GetByEmail(context.Background(), "victim@example.com"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected victim@example.com to stay unregistered, got err=%v", err)
+	}
+	acct, err := oauthRepo.GetByProviderUser(context.Background(), model.OAuthProviderDiscord, "888999000")
+	if err != nil {
+		t.Fatalf("expected oauth account to be linked: %v", err)
+	}
+	if acct.ProviderEmail != "victim@example.com" {
+		t.Fatalf("expected provider email recorded on the link, got %q", acct.ProviderEmail)
 	}
 }
 

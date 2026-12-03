@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"time"
@@ -11,6 +12,13 @@ import (
 const (
 	DefaultAuthRateLimit = 10 // requests per minute
 	DefaultAuthRateBurst = 5  // max burst size
+)
+
+// Default per-account login throttle: an email is refused for the rest of
+// the window once it has this many login attempts without a success.
+const (
+	DefaultLoginMaxFailures   = 10
+	DefaultLoginFailureWindow = 15 * time.Minute
 )
 
 // Config holds all configuration for the application.
@@ -71,6 +79,15 @@ type Config struct {
 	AuthRateLimit int // requests per minute for auth endpoints
 	AuthRateBurst int // max burst for auth endpoints
 
+	// TrustedProxies are the peer networks whose X-Real-IP header names the
+	// client for the auth rate limiter (TRUSTED_PROXIES; default
+	// DefaultTrustedProxies). X-Forwarded-For is never read.
+	TrustedProxies []netip.Prefix
+
+	// Per-account login throttle (LOGIN_MAX_FAILURES, LOGIN_FAILURE_WINDOW)
+	LoginMaxFailures   int
+	LoginFailureWindow time.Duration
+
 	// Worker
 	NatsURL        string // NATS server URL (required for worker, e.g. "nats://localhost:4222")
 	WorkerPoolSize int    // Number of concurrent worker goroutines (default: 10)
@@ -114,6 +131,25 @@ func Load() (*Config, error) {
 	if v := os.Getenv("AUTH_RATE_BURST"); v != "" {
 		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
 			authRateBurst = parsed
+		}
+	}
+
+	trustedProxies, err := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		return nil, err
+	}
+
+	loginMaxFailures := DefaultLoginMaxFailures
+	if v := os.Getenv("LOGIN_MAX_FAILURES"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			loginMaxFailures = parsed
+		}
+	}
+
+	loginFailureWindow := DefaultLoginFailureWindow
+	if v := os.Getenv("LOGIN_FAILURE_WINDOW"); v != "" {
+		if parsed, err := time.ParseDuration(v); err == nil && parsed > 0 {
+			loginFailureWindow = parsed
 		}
 	}
 
@@ -205,6 +241,9 @@ func Load() (*Config, error) {
 		EncryptionKey:       envOrDefault("ENCRYPTION_KEY", ""),
 		AuthRateLimit:       authRateLimit,
 		AuthRateBurst:       authRateBurst,
+		TrustedProxies:      trustedProxies,
+		LoginMaxFailures:    loginMaxFailures,
+		LoginFailureWindow:  loginFailureWindow,
 		NatsURL:             envOrDefault("NATS_URL", ""),
 		WorkerPoolSize:      workerPoolSize,
 		WorkerDBPool:        workerDBPool,

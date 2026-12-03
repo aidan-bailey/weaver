@@ -134,13 +134,15 @@ func microsoftToOAuthUserInfo(u *model.MicrosoftUser) model.OAuthUserInfo {
 		DisplayName:    u.DisplayName,
 	}
 
-	// Microsoft Graph returns email in "mail" field, or falls back to userPrincipalName
+	// Microsoft Graph returns email in "mail" field, or falls back to userPrincipalName.
+	// Neither is ever verified: both are directory attributes any tenant admin can
+	// set to any address, and AuthURL signs in through the /common tenant, so any
+	// tenant can claim any email ("nOAuth"). EmailVerified stays false so
+	// findOrCreateOAuthUser never links a Microsoft identity to an existing user by email.
 	if u.Mail != "" {
 		info.Email = u.Mail
-		info.EmailVerified = true
 	} else if u.UserPrincipalName != "" && strings.Contains(u.UserPrincipalName, "@") {
 		info.Email = u.UserPrincipalName
-		info.EmailVerified = true
 	}
 
 	return info

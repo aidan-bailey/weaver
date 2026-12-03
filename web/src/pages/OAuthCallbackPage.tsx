@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { oauthCallback } from '@/api/auth'
 import { Spinner } from '@/components/ui/Spinner'
+import { getErrorKey, getLocalizedError } from '@/utils/apiError'
+import { isSafeRedirectPath } from '@/utils/safeRedirect'
 
 export function OAuthCallbackPage() {
   const { t } = useTranslation()
@@ -31,7 +33,7 @@ export function OAuthCallbackPage() {
         loginWithToken(token, user)
         const next = sessionStorage.getItem('weaver_oauth_next')
         sessionStorage.removeItem('weaver_oauth_next')
-        if (next && next.startsWith('/') && !next.startsWith('//')) {
+        if (isSafeRedirectPath(next)) {
           navigate(next, { replace: true })
           return
         }
@@ -43,8 +45,11 @@ export function OAuthCallbackPage() {
           navigate('/d/projects', { replace: true })
         }
       })
-      .catch(() => {
-        setError(t(`login.${provider}.callbackError`, t('login.oauth.callbackError')))
+      .catch((err) => {
+        const fallback = t(`login.${provider}.callbackError`, t('login.oauth.callbackError'))
+        // A refusal with an error_key (e.g. sign-up closed) says why; any
+        // other failure keeps the generic per-provider message.
+        setError(getErrorKey(err) ? getLocalizedError(err, t, 'login.oauth.callbackError') : fallback)
       })
   }, [searchParams, loginWithToken, navigate, t, provider])
 

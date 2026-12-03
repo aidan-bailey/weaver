@@ -22,8 +22,9 @@ export function RegisterPage() {
   const [loading, setLoading] = useState(false)
   const [success, setSuccess] = useState(false)
 
-  // Check if registration is enabled
+  // Registration needs password login too: the API refuses it while that is off
   const registrationEnabled = publicSettings?.auth_email_registration_enabled === true
+    && publicSettings?.auth_email_login_enabled !== false
 
   if (user) {
     return <Navigate to="/d/projects" replace />

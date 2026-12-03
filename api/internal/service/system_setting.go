@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -24,7 +25,12 @@ type SystemSettingService struct {
 	publisher     EventPublisher
 	onBrandChange func(ctx context.Context, name string) error
 	onChange      func(ctx context.Context, key string, value json.RawMessage)
+	signInGuard   SignInGuard
 }
+
+// SignInGuard vets a change to a setting before it is saved: value is the new
+// value, or nil for a delete. An error refuses the change.
+type SignInGuard func(ctx context.Context, userID uuid.UUID, key string, value json.RawMessage) error
 
 // NewSystemSettingService creates a new SystemSettingService.
 func NewSystemSettingService(settings SystemSettingRepositoryInterface) *SystemSettingService {
@@ -39,6 +45,12 @@ func (s *SystemSettingService) SetPublisher(p EventPublisher) {
 // SetOnChange configures a callback invoked after every successful Set.
 func (s *SystemSettingService) SetOnChange(fn func(ctx context.Context, key string, value json.RawMessage)) {
 	s.onChange = fn
+}
+
+// SetSignInGuard configures the check that keeps an admin from saving or
+// deleting a setting that would lock them out (AuthService.CheckSignInKept).
+func (s *SystemSettingService) SetSignInGuard(fn SignInGuard) {
+	s.signInGuard = fn
 }
 
 // SetBrandChangeHandler configures a callback invoked when brand_name is updated.
@@ -80,6 +92,10 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 				return nil, fmt.Errorf("%w: cannot enable provider without configuration — save Client ID and Secret first", model.ErrValidation)
 			}
 		}
+	}
+
+	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
+		return nil, err
 	}
 
 	setting := &model.SystemSetting{
@@ -142,7 +158,21 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	if err := requireAdmin(info); err != nil {
 		return err
 	}
+	if err := s.checkSignInKept(ctx, info, key, nil); err != nil {
+		return err
+	}
 	return s.settings.Delete(ctx, key)
+}
+
+// checkSignInKept runs the sign-in guard, if one is configured.
+func (s *SystemSettingService) checkSignInKept(ctx context.Context, info *model.AuthInfo, key string, value json.RawMessage) error {
+	if s.signInGuard == nil {
+		return nil
+	}
+	if err := s.signInGuard(ctx, info.UserID, key, value); err != nil {
+		return fmt.Errorf("checking sign-in after changing %s: %w", key, err)
+	}
+	return nil
 }
 
 // GetPublic returns a curated set of system settings accessible without authentication.
@@ -157,6 +187,7 @@ func (s *SystemSettingService) GetPublic(ctx context.Context) (map[string]json.R
 		model.SettingAuthGoogleEnabled,
 		model.SettingAuthGitHubEnabled,
 		model.SettingAuthMicrosoftEnabled,
+		model.SettingAuthOAuthRegistrationEnabled,
 		model.SettingOAuthProviderOrder,
 		model.SettingFeatureStatsTimeline,
 		model.SettingFeatureSemanticSearch,

@@ -3,8 +3,8 @@ package middleware
 import (
 	"encoding/json"
 	"math"
-	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,8 +20,10 @@ type ipLimiter struct {
 
 // RateLimit returns middleware that enforces per-IP rate limiting using a token
 // bucket algorithm. rps is the sustained rate in requests per second; burst is
-// the maximum number of requests allowed in a single burst.
-func RateLimit(rps rate.Limit, burst int) func(http.Handler) http.Handler {
+// the maximum number of requests allowed in a single burst. trustedProxies
+// lists the peer networks whose X-Real-IP header names the client (see
+// clientIP); nil trusts no proxy and keys every request by its TCP peer.
+func RateLimit(rps rate.Limit, burst int, trustedProxies []netip.Prefix) func(http.Handler) http.Handler {
 	var mu sync.Mutex
 	limiters := make(map[string]*ipLimiter)
 
@@ -53,7 +55,7 @@ func RateLimit(rps rate.Limit, burst int) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ip := clientIP(r)
+			ip := clientIP(r, trustedProxies)
 			limiter := getLimiter(ip)
 
 			if !limiter.Allow() {
@@ -75,24 +77,49 @@ func RateLimit(rps rate.Limit, burst int) func(http.Handler) http.Handler {
 	}
 }
 
-// clientIP extracts the client IP from the request, checking proxy headers
-// first, then falling back to RemoteAddr.
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		// X-Forwarded-For can contain multiple IPs; take the first (client).
-		if i := strings.IndexByte(xff, ','); i > 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return strings.TrimSpace(xri)
-	}
-
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
+// clientIP returns the address to rate-limit r by.
+//
+// It never reads X-Forwarded-For: nginx's $proxy_add_x_forwarded_for appends
+// to the value the client sent, so every entry but the last is the client's
+// own choice, and a limiter keyed by it gives each forged value a fresh
+// bucket (ADEVT-49). It reads X-Real-IP, which nginx overwrites with
+// $remote_addr, only when the TCP peer is in trustedProxies: a client that
+// reaches the API port directly can send that header too. Anything else, or
+// an X-Real-IP that is not a single IP, falls back to the peer's address.
+func clientIP(r *http.Request, trustedProxies []netip.Prefix) string {
+	peer, ok := parsePeer(r.RemoteAddr)
+	if !ok {
 		return r.RemoteAddr
 	}
-	return host
+	if isTrustedProxy(peer, trustedProxies) {
+		if xri, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
+			return xri.Unmap().String()
+		}
+	}
+	return peer.String()
+}
+
+// parsePeer parses RemoteAddr, which is host:port from net/http but may be a
+// bare address from tests or other servers. IPv4-mapped IPv6 addresses are
+// unmapped so they match IPv4 prefixes.
+func parsePeer(remoteAddr string) (netip.Addr, bool) {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	if a, err := netip.ParseAddr(remoteAddr); err == nil {
+		return a.Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+// isTrustedProxy reports whether peer is in one of the trusted prefixes.
+// netip.Prefix.Contains is false for any zoned address, so a link-local peer
+// with a zone is never trusted.
+func isTrustedProxy(peer netip.Addr, trustedProxies []netip.Prefix) bool {
+	for _, p := range trustedProxies {
+		if p.Contains(peer) {
+			return true
+		}
+	}
+	return false
 }

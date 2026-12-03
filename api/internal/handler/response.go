@@ -29,6 +29,7 @@ const (
 	CodeNamespaceNotEmpty  = "NAMESPACE_NOT_EMPTY"
 	CodeInvalidTransition  = "INVALID_TRANSITION"
 	CodeUnavailable        = "UNAVAILABLE"
+	CodeRateLimitExceeded  = "RATE_LIMIT_EXCEEDED" // also sent by middleware.RateLimit
 )
 
 // writeJSON writes a raw JSON response with the given status code.

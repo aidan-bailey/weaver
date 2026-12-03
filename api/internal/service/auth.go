@@ -120,6 +120,24 @@ const (
 // callback does not match the state bound to the browser that started the login.
 var ErrOAuthStateNotBound = errors.New("oauth state is not bound to this browser")
 
+// ErrOAuthEmailUnverified is returned when an OAuth login carries the email of
+// an existing user but the provider does not vouch for that address, so the
+// identity can be neither linked to that user nor given a second account.
+var ErrOAuthEmailUnverified = errors.New("oauth email belongs to an existing user but is not verified by the provider")
+
+// The admin auth toggles, refused with these keyed errors so the web app can
+// say which switch is off.
+var (
+	errPasswordLoginDisabled = model.NewKeyedError(model.ErrForbidden, "password_login_disabled",
+		"password login is disabled", nil)
+	errEmailRegistrationDisabled = model.NewKeyedError(model.ErrForbidden, "email_registration_disabled",
+		"email registration is disabled", nil)
+	errOAuthRegistrationDisabled = model.NewKeyedError(model.ErrForbidden, "oauth_registration_disabled",
+		"sign-up through an oauth provider is disabled", nil)
+	errSignInLockout = model.NewKeyedError(model.ErrValidation, "auth_change_locks_out_admin",
+		"this change would leave you no way to sign in: link an enabled oauth provider to your account, or keep password login on and set a password", nil)
+)
+
 const emailVerificationTokenExpiry = 24 * time.Hour
 const passwordResetTokenExpiry = 1 * time.Hour
 
@@ -138,6 +156,7 @@ type AuthService struct {
 	jwtSecret          []byte
 	jwtExpiry          time.Duration
 	providers          map[string]OAuthProvider // static providers from env vars (fallback)
+	loginThrottle      *LoginThrottle           // per-account password login limit; nil disables it
 }
 
 // NewAuthService creates a new AuthService.
@@ -161,6 +180,12 @@ func NewAuthService(
 		jwtExpiry:     jwtExpiry,
 		providers:     pm,
 	}
+}
+
+// SetLoginThrottle sets the per-account limit on password login attempts.
+// Without one, Login relies on the per-IP rate limiter alone.
+func (s *AuthService) SetLoginThrottle(t *LoginThrottle) {
+	s.loginThrottle = t
 }
 
 // SetEmailVerification configures the email verification dependencies.
@@ -192,8 +217,12 @@ func (s *AuthService) TestCreateOAuthAccount(ctx context.Context, account *model
 }
 
 // getProvider returns an OAuthProvider for the given name, preferring DB config over static.
-// Returns nil if the provider is not configured anywhere.
+// Returns nil if the provider is turned off in settings or not configured anywhere.
 func (s *AuthService) getProvider(ctx context.Context, name string) OAuthProvider {
+	if !s.oauthProviderEnabled(ctx, name) {
+		return nil
+	}
+
 	// Try DB config first
 	if s.settings != nil && s.encryptor != nil {
 		settingKey := model.OAuthConfigSettingKey(name)
@@ -232,7 +261,30 @@ func (s *AuthService) getProvider(ctx context.Context, name string) OAuthProvide
 }
 
 // Login verifies credentials and returns a JWT token and user.
+//
+// Each attempt counts against the email's LoginThrottle, and an email over
+// its limit gets model.ErrTooManyLoginAttempts before the password is
+// checked, so a correct guess cannot be confirmed while throttled. A
+// successful login clears the count.
+//
+// With password login turned off it returns a forbidden error before
+// touching the throttle or the user.
 func (s *AuthService) Login(ctx context.Context, email, password string) (string, *model.User, error) {
+	if !s.passwordLoginEnabled(ctx) {
+		return "", nil, errPasswordLoginDisabled
+	}
+	key := loginThrottleKey(email)
+	if !s.loginThrottle.Allow(key) {
+		return "", nil, model.ErrTooManyLoginAttempts
+	}
+	token, user, err := s.login(ctx, email, password)
+	if err == nil {
+		s.loginThrottle.Reset(key)
+	}
+	return token, user, err
+}
+
+func (s *AuthService) login(ctx context.Context, email, password string) (string, *model.User, error) {
 	user, err := s.users.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -610,38 +662,47 @@ func (s *AuthService) SeedAdminUser(ctx context.Context, email, password string)
 // OAuth providers must be both configured (DB or env vars) and enabled in settings.
 // When a setting doesn't exist: OAuth defaults to enabled (backward compat),
 // email login defaults to enabled, email registration defaults to disabled.
+// Email registration is reported off while password login is off, since the
+// API refuses it then.
 func (s *AuthService) EnabledProviders(ctx context.Context) map[string]bool {
-	result := make(map[string]bool, 4)
+	result := make(map[string]bool, 6)
 
-	// Check each known OAuth provider — configured via DB or static env vars
 	for _, name := range []string{model.OAuthProviderDiscord, model.OAuthProviderGoogle, model.OAuthProviderGitHub, model.OAuthProviderMicrosoft} {
 		if s.isOAuthConfigured(ctx, name) {
-			settingKey := ""
-			switch name {
-			case model.OAuthProviderDiscord:
-				settingKey = model.SettingAuthDiscordEnabled
-			case model.OAuthProviderGoogle:
-				settingKey = model.SettingAuthGoogleEnabled
-			case model.OAuthProviderGitHub:
-				settingKey = model.SettingAuthGitHubEnabled
-			case model.OAuthProviderMicrosoft:
-				settingKey = model.SettingAuthMicrosoftEnabled
-			}
-			if settingKey != "" {
-				result[name] = s.getBoolSetting(ctx, settingKey, true)
-			} else {
-				result[name] = true
-			}
+			result[name] = s.oauthProviderEnabled(ctx, name)
 		}
 	}
 
-	// Email login: default true (backward compat for existing password users)
-	result["email_login"] = s.getBoolSetting(ctx, model.SettingAuthEmailLoginEnabled, true)
-
-	// Email registration: default false (opt-in)
-	result["email_registration"] = s.getBoolSetting(ctx, model.SettingAuthEmailRegistrationEnabled, false)
+	result["email_login"] = s.passwordLoginEnabled(ctx)
+	result["email_registration"] = result["email_login"] && s.emailRegistrationEnabled(ctx)
 
 	return result
+}
+
+// passwordLoginEnabled reports whether auth_email_login_enabled allows password
+// sign-in. Unset means allowed, for existing password users.
+func (s *AuthService) passwordLoginEnabled(ctx context.Context) bool {
+	return s.getBoolSetting(ctx, model.SettingAuthEmailLoginEnabled, true)
+}
+
+// emailRegistrationEnabled reports whether auth_email_registration_enabled is
+// on. Unset means off: registration is opt-in.
+func (s *AuthService) emailRegistrationEnabled(ctx context.Context) bool {
+	return s.getBoolSetting(ctx, model.SettingAuthEmailRegistrationEnabled, false)
+}
+
+// oauthRegistrationEnabled reports whether a first OAuth login may create an
+// account. Unset means allowed, as before the setting existed.
+func (s *AuthService) oauthRegistrationEnabled(ctx context.Context) bool {
+	return s.getBoolSetting(ctx, model.SettingAuthOAuthRegistrationEnabled, true)
+}
+
+// oauthProviderEnabled reports whether the provider's auth_*_enabled toggle is
+// on (unset means on, for installs that predate the toggles). It is false for
+// an unknown provider name.
+func (s *AuthService) oauthProviderEnabled(ctx context.Context, name string) bool {
+	key := model.OAuthEnabledSettingKey(name)
+	return key != "" && s.getBoolSetting(ctx, key, true)
 }
 
 // isOAuthConfigured checks if an OAuth provider has config in DB or static providers.
@@ -688,9 +749,13 @@ func (s *AuthService) RequestRegistration(ctx context.Context, email, displayNam
 		return fmt.Errorf("%w: email registration is not configured", model.ErrForbidden)
 	}
 
-	// Check registration is enabled
-	if !s.getBoolSetting(ctx, model.SettingAuthEmailRegistrationEnabled, false) {
-		return fmt.Errorf("%w: email registration is disabled", model.ErrForbidden)
+	if !s.emailRegistrationEnabled(ctx) {
+		return errEmailRegistrationDisabled
+	}
+	// The new account signs in with a password, so registration follows
+	// the password login toggle too.
+	if !s.passwordLoginEnabled(ctx) {
+		return errPasswordLoginDisabled
 	}
 
 	// Validate inputs
@@ -768,7 +833,6 @@ func (s *AuthService) VerifyEmailAndCreateUser(ctx context.Context, rawToken, pa
 	if s.emailVerifications == nil {
 		return nil, fmt.Errorf("%w: email registration is not configured", model.ErrForbidden)
 	}
-
 	tokenHash := hashToken(rawToken)
 	verification, err := s.emailVerifications.GetByTokenHash(ctx, tokenHash)
 	if err != nil {
@@ -776,6 +840,15 @@ func (s *AuthService) VerifyEmailAndCreateUser(ctx context.Context, rawToken, pa
 			return nil, fmt.Errorf("%w: invalid or expired verification token", model.ErrNotFound)
 		}
 		return nil, fmt.Errorf("looking up verification token: %w", err)
+	}
+
+	// Re-check the toggles: the token may have been mailed before an admin
+	// closed registration or turned password login off.
+	if !s.emailRegistrationEnabled(ctx) {
+		return nil, errEmailRegistrationDisabled
+	}
+	if !s.passwordLoginEnabled(ctx) {
+		return nil, errPasswordLoginDisabled
 	}
 
 	// Validate password
@@ -844,6 +917,10 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email string) er
 	if s.passwordResets == nil || s.emailSender == nil {
 		return fmt.Errorf("%w: password reset is not configured", model.ErrForbidden)
 	}
+	// Completing a reset signs the user in with the new password.
+	if !s.passwordLoginEnabled(ctx) {
+		return errPasswordLoginDisabled
+	}
 
 	email = strings.TrimSpace(email)
 	addr, err := mail.ParseAddress(email)
@@ -908,6 +985,11 @@ func (s *AuthService) ResetPasswordWithToken(ctx context.Context, rawToken, pass
 	if s.passwordResets == nil {
 		return "", nil, fmt.Errorf("%w: password reset is not configured", model.ErrForbidden)
 	}
+	// The link may predate password login being turned off; it would sign
+	// the user in with a password.
+	if !s.passwordLoginEnabled(ctx) {
+		return "", nil, errPasswordLoginDisabled
+	}
 
 	tokenHash := hashToken(rawToken)
 	resetToken, err := s.passwordResets.GetByTokenHash(ctx, tokenHash)
@@ -941,6 +1023,8 @@ func (s *AuthService) ResetPasswordWithToken(ctx context.Context, rawToken, pass
 	if err := s.users.UpdatePasswordHash(ctx, user.ID, string(hash), false); err != nil {
 		return "", nil, fmt.Errorf("updating password: %w", err)
 	}
+	// The reset proved control of the mailbox: lift any login throttle.
+	s.loginThrottle.Reset(loginThrottleKey(user.Email))
 
 	// Delete the used token
 	if err := s.passwordResets.DeleteByTokenHash(ctx, tokenHash); err != nil {
@@ -1084,19 +1168,34 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 		return nil, fmt.Errorf("looking up oauth account: %w", err)
 	}
 
-	// Case 2: User with same verified email exists — link and log in.
+	// Case 2: A user with the same email exists. Link and log in only when the
+	// provider verified the email; otherwise anyone who can set that address at
+	// the provider would take over the account. An unverified match is refused
+	// outright rather than given a second account under the same email.
 	var user *model.User
-	if info.Email != "" && info.EmailVerified {
-		user, err = s.users.GetByEmail(ctx, info.Email)
+	if info.Email != "" {
+		existingUser, err := s.users.GetByEmail(ctx, info.Email)
 		if err != nil && !errors.Is(err, model.ErrNotFound) {
 			return nil, fmt.Errorf("looking up user by email: %w", err)
 		}
+		if err == nil {
+			if !info.EmailVerified {
+				return nil, fmt.Errorf("%s login for existing user %s: %w", provider, existingUser.ID, ErrOAuthEmailUnverified)
+			}
+			user = existingUser
+		}
 	}
 
-	// Case 3: Create new user.
+	// Case 3: Create new user, if OAuth sign-up is open. Take the provider's
+	// email only when the provider verified it; an unverified one would squat
+	// the address before its real owner registers. The provider email is kept
+	// on the oauth_accounts row.
 	if user == nil {
+		if !s.oauthRegistrationEnabled(ctx) {
+			return nil, fmt.Errorf("%s sign-up for provider user %s: %w", provider, info.ProviderUserID, errOAuthRegistrationDisabled)
+		}
 		email := info.Email
-		if email == "" {
+		if email == "" || !info.EmailVerified {
 			email = provider + "_" + info.ProviderUserID + "@oauth.weaver.local"
 		}
 

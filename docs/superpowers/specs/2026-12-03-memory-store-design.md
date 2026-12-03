@@ -74,7 +74,7 @@ This is step 1 of the epic's build order: the store and its HTTP API, nothing el
 
 ## Design
 
-### Schema (migration `000070_create_memory_store`)
+### Schema (migration `000071_create_memory_store`; 000070 went to ADEVT-40 first)
 
 ```sql
 CREATE TABLE memory_files (

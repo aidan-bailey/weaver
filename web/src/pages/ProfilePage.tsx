@@ -106,7 +106,7 @@ export function ProfilePage() {
 
   return (
     <div>
-      <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-6">
+      <h1 className="sticky-page-header [--page-header-gap:1.5rem] text-xl font-semibold text-gray-900 dark:text-gray-100">
         {t('preferences.profile.title')}
       </h1>
 

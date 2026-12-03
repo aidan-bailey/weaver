@@ -92,7 +92,7 @@ export function PortalTicketListPage() {
   return (
     <div>
       {/* Mobile header */}
-      <div className="flex sm:hidden items-center justify-between mb-6">
+      <div className="sticky-page-header [--page-header-gap:1.5rem] flex sm:hidden items-center justify-between">
         <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
           {t('portal.myTickets')}
         </h1>
@@ -152,7 +152,7 @@ export function PortalTicketListPage() {
       </Modal>
 
       {/* Desktop header + toolbar (single row) */}
-      <div className="hidden sm:flex items-center gap-3 mb-4">
+      <div className="sticky-page-header hidden sm:flex items-center gap-3">
         <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100 whitespace-nowrap">
           {t('portal.myTickets')}
         </h1>

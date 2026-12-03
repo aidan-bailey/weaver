@@ -26,7 +26,7 @@ interface GlobalPageHeaderProps {
 export function GlobalPageHeader({ title, scopeLabel, isGlobal, namespaces, selected, onSelectedChange, children }: GlobalPageHeaderProps) {
   const { t } = useTranslation()
   return (
-    <div className="sticky-page-header bg-gray-50 dark:bg-gray-900 flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="sticky-page-header flex flex-wrap items-center gap-x-4 gap-y-2">
       <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
         {title}
         <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>

@@ -267,7 +267,7 @@ export function SystemDirectoryPage() {
 
   return (
     <div>
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+      <div className="sticky-page-header [--page-header-gap:1.5rem] flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('admin.directory.title')}</h2>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.directory.description')}</p>
@@ -296,7 +296,7 @@ export function SystemDirectoryPage() {
         </div>
       </div>
 
-      <div className="mt-6">
+      <div>
         <Tabs tabs={tabs} activeTab={activeTab} onTabChange={handleTabChange} />
       </div>
 

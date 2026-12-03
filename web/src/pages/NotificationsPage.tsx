@@ -63,12 +63,14 @@ export function NotificationsPage() {
 
   return (
     <div>
-      <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
-        {t('preferences.notifications.title')}
-      </h2>
-      <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-        {t('preferences.notifications.description')}
-      </p>
+      <div className="sticky-page-header [--page-header-gap:0.5rem]">
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+          {t('preferences.notifications.title')}
+        </h2>
+        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+          {t('preferences.notifications.description')}
+        </p>
+      </div>
 
       {/* Global notifications section */}
       <div className="mt-6">

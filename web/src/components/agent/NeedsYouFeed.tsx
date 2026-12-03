@@ -161,7 +161,7 @@ export function NeedsYouFeed(): ReactElement | null {
   if (!enabled) return null
   return (
     <section aria-labelledby="needs-you-heading" className="flex flex-col gap-3">
-      <div className="flex items-baseline gap-2">
+      <div className="sticky-page-header [--page-header-gap:0.5rem] flex items-baseline gap-2">
         <h2 id="needs-you-heading" className="text-lg font-semibold text-gray-900 dark:text-gray-100">
           {t('feed.needsYou.title')}
         </h2>

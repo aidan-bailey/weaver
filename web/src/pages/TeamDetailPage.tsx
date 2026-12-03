@@ -70,7 +70,7 @@ export function TeamDetailPage() {
 
   return (
     <div className="space-y-6">
-      <div className="max-w-3xl">
+      <div className="sticky-page-header [--page-header-gap:1.5rem] max-w-3xl">
         <Link
           to={p(`/projects/${projectKey}/settings?tab=teams`)}
           className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"

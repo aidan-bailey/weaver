@@ -12,7 +12,7 @@ export function SystemRepositoriesPage() {
   const { t } = useTranslation()
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('repositories.title')}</h2>
+      <h2 className="sticky-page-header [--page-header-gap:1.5rem] text-xl font-semibold text-gray-900 dark:text-gray-100">{t('repositories.title')}</h2>
       <RepositoryCatalog slug="default" canManage description={t('repositories.systemDescription')} />
     </div>
   )

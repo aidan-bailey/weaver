@@ -316,7 +316,7 @@ export function SystemAuthenticationPage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <div className="mb-6">
+      <div className="sticky-page-header [--page-header-gap:1.5rem]">
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
           {t('admin.authentication.title')}
         </h2>

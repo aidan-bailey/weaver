@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -100,6 +101,29 @@ func TestReadRepositoryFile_OmitsUnsetOptionalQuery(t *testing.T) {
 	callTool(t, handleReadRepositoryFile, map[string]any{"repository_id": repoTestID, "path": "a", "start_line": float64(0)})
 	if gotQuery != "path=a" {
 		t.Errorf("query = %q, want only path=a", gotQuery)
+	}
+}
+
+func TestReadRepositoryFile_EmptyRange(t *testing.T) {
+	for name, tc := range map[string]struct {
+		total int
+		want  string
+		not   string
+	}{
+		"empty file":       {0, "The file is empty.", "has 0 lines"},
+		"past the end":     {12, "No lines in that range; the file has 12 lines.", "The file is empty."},
+		"single-line file": {1, "No lines in that range; the file has 1 line.", "The file is empty."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"data":{"ref":"main","commit":"0123456789abcdef","path":"a.txt","size":9,"binary":false,"content":"",
+				"total_lines":%d,"start_line":50,"end_line":49,"truncated":false,"synced_at":null}}`, tc.total)
+			srv := codeAPIServer(t, "/api/v1/repositories/"+repoTestID+"/file", nil, 200, body)
+			useServerURL(t, srv.URL)
+			_, text := callTool(t, handleReadRepositoryFile, map[string]any{"repository_id": repoTestID, "path": "a.txt", "start_line": float64(50)})
+			if !strings.Contains(text, tc.want) || strings.Contains(text, tc.not) {
+				t.Errorf("want %q and not %q in:\n%s", tc.want, tc.not, text)
+			}
+		})
 	}
 }
 

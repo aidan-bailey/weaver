@@ -308,7 +308,16 @@ func handleReadRepositoryFile(_ context.Context, request mcp.CallToolRequest) (*
 		return mcp.NewToolResultText(sb.String()), nil
 	}
 	if res.Content == "" {
-		sb.WriteString("The file is empty.\n")
+		if res.TotalLines == 0 {
+			sb.WriteString("The file is empty.\n")
+		} else {
+			// A start_line past the end of a file that has lines.
+			noun := "lines"
+			if res.TotalLines == 1 {
+				noun = "line"
+			}
+			fmt.Fprintf(&sb, "No lines in that range; the file has %d %s.\n", res.TotalLines, noun)
+		}
 		return mcp.NewToolResultText(sb.String()), nil
 	}
 

@@ -144,6 +144,32 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
+#### Repository memories
+
+Weaver keeps each catalog repository's Claude Code memory topic files as the source of truth,
+one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory-store-design.md`).
+
+- `memory_files` holds one row per repository and path, pointing at its current version;
+  `memory_file_versions` is append-only. Each version records its content and SHA-256, its author
+  (`claude`, `human` or `curation`), the user, and the Loom workspace, session and agent the
+  writer sent. On `memory_files`, `deleted_at` means "currently deleted": a delete appends a
+  tombstone version (content NULL) and sets it, and a later write to the path appends the next
+  version number to the same row and clears it, so history survives.
+- Last write wins per file: `MemoryRepository.Put` locks the file row (`FOR UPDATE OF f`)
+  before numbering the next version, and content equal to the live current version writes
+  nothing (`200` instead of `201`). At most 500 live files per repository.
+- The server sets the author: a write by the `LOOM_AGENT_USER` user is `claude`, anyone else's
+  `human`. No route writes `curation`.
+- Reads follow the repository code-access rule (`resolveRepoAccess`,
+  `api/internal/service/repo_access.go`, shared with `RepoCodeService`). Writes also exclude
+  project viewers (`UserHasProjectWriteAccess`), with `403 memory_write_forbidden`.
+- Claude's index file, MEMORY.md at the root of the memory directory, is never stored (`400 memory_index_not_storable`). `GET
+  /repositories/{repoId}/memories` returns the live files and an index generated from each
+  file's `name`/`description` frontmatter, at most 200 lines and 25,000 bytes.
+- Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
+  `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
+  only) and `GET /versions/{versionId}`.
+
 ### Loom agent sessions
 
 Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)

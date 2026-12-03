@@ -245,7 +245,7 @@ export function GlobalItemsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-4">
+      <div className="sticky-page-header flex items-center gap-4">
         <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
           {t('global.items.title')}
           <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>

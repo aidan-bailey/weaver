@@ -41,12 +41,14 @@ export function GeneralPage() {
 
   return (
     <div>
-      <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
-        {t('preferences.general.title')}
-      </h2>
-      <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-        {t('preferences.general.description')}
-      </p>
+      <div className="sticky-page-header [--page-header-gap:0.5rem]">
+        <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+          {t('preferences.general.title')}
+        </h2>
+        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+          {t('preferences.general.description')}
+        </p>
+      </div>
 
       {isAdmin && (
         <div className="mt-6">

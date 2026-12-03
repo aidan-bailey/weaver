@@ -612,7 +612,7 @@ function InboxListPage() {
   return (
     <div>
       {/* Header: title + search + actions */}
-      <div className="flex items-center justify-between gap-4 mb-4">
+      <div className="sticky-page-header flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0 shrink lg:shrink-0">
           <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('inbox.title')}</h1>
           {data && (

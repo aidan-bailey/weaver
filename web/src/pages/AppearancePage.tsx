@@ -29,7 +29,7 @@ export function AppearancePage({ hideCompletedItems = false }: { hideCompletedIt
 
   return (
     <div>
-      <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-6">{t('preferences.appearance')}</h1>
+      <h1 className="sticky-page-header [--page-header-gap:1.5rem] text-xl font-semibold text-gray-900 dark:text-gray-100">{t('preferences.appearance')}</h1>
 
       <div className="space-y-8">
         <div>

@@ -364,7 +364,7 @@ export default function WatchlistPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="sticky-page-header flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0 shrink lg:shrink-0">
           <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 truncate">
             <span className="lg:hidden">{t('watchlist.titleShort')}</span>

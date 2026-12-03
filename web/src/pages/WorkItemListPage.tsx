@@ -768,7 +768,7 @@ export function WorkItemListPage() {
   return (
     <div className="space-y-4">
       {startBlockedDialog}
-      <div className="flex items-center gap-4">
+      <div className="sticky-page-header flex items-center gap-4">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
           <span className="lg:hidden">{t('workitems.titleShort')}</span>
           <span className="hidden lg:inline">{t('workitems.title')}</span>

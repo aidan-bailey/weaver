@@ -3,11 +3,14 @@ import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
-import { useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
-import { isLive, loomSessionUrl } from '@/utils/agentSession'
+import { useAgentArchives, useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
+import { isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { AgentArchives } from './AgentArchives'
+import { AgentClosing } from './AgentClosing'
 import { AgentConversation } from './AgentConversation'
 import { AgentStatusBadge } from './AgentStatusBadge'
+import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
 import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
 
@@ -24,6 +27,8 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
   const { enabled, webUrl } = useLoomSettings()
   const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: true })
   const [starting, setStarting] = useState(false)
+  const [closing, setClosing] = useState(false)
+  const { data: archives } = useAgentArchives(projectKey, itemNumber, enabled, view?.session.ended_at)
 
   const startModal = starting && (
     <StartAgentModal
@@ -50,6 +55,10 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
 
   const { session, loom } = view
   const live = isLive(session)
+  const closingNow = isClosing(session)
+  const archiveList = archives && archives.length > 0 && (
+    <AgentArchives projectKey={projectKey} itemNumber={itemNumber} archives={archives} />
+  )
   const link = loomSessionUrl(webUrl, session.loom_session_id)
   return (
     <div className="space-y-4">
@@ -57,6 +66,9 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
         <AgentStatusBadge session={session} />
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
         {loom?.branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: loom.branch })}</span>}
+        {live && !closingNow && !isCloseFailed(session) && canStart && (
+          <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
+        )}
         {link && (
           <a href={link} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
             {t('agent.openInLoom')}
@@ -69,17 +81,22 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
           {t('agent.loomError', { reason: t(`errors.${view.loom_error}`) })}
         </p>
       )}
+      {live && (
+        <AgentClosing projectKey={projectKey} itemNumber={itemNumber} session={session} loom={loom} canManage={canStart} />
+      )}
       {!live ? (
         <div className="space-y-3">
           <p className={`text-sm ${MUTED}`}>{t('agent.ended')}</p>
           {canStart && <Button onClick={() => setStarting(true)}>{t('agent.startAgain')}</Button>}
         </div>
       ) : loom ? (
-        <AgentConversation key={loom.id} projectKey={projectKey} itemNumber={itemNumber} session={loom} />
+        <AgentConversation key={loom.id} projectKey={projectKey} itemNumber={itemNumber} session={loom} readOnly={closingNow} />
       ) : (
         !view.loom_error && <p className={`text-sm ${MUTED}`}>{t('agent.waitingForLoom')}</p>
       )}
+      {archiveList}
       {startModal}
+      {closing && <CloseAgentModal projectKey={projectKey} itemNumber={itemNumber} onClose={() => setClosing(false)} />}
     </div>
   )
 }

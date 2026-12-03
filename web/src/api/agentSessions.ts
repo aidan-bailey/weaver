@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, Session, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, Session, Turn, Turns, TurnsParams } from './loomTypes'
 
 interface DataResponse<T> {
   data: T
@@ -26,6 +26,45 @@ export interface AgentSession {
   ended_at: string | null
   created_at: string
   updated_at: string
+  close_requested_at: string | null
+  close_step: CloseStep | null
+  /** An error key (translate as `errors.<key>`) when the last close attempt failed. */
+  close_error: string | null
+  close_skip_jobs: boolean
+  archived_at: string | null
+}
+
+export type CloseStep = 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
+
+/** One chat Weaver archived from a closed session: a conversation or a subagent's chat. */
+export interface AgentChat {
+  id: string
+  kind: 'conversation' | 'agent'
+  loom_chat_id: string
+  conversation_id: string
+  entrypoint: string | null
+  agent_type: string | null
+  description: string | null
+  is_current: boolean
+  started_at: string | null
+  updated_at: string | null
+  bytes: number
+  turn_count: number
+}
+
+/** A closed session with its archived chats and, once stored, the chats zip. */
+export interface AgentArchive {
+  session: AgentSession
+  chats: AgentChat[]
+  zip: { bytes: number } | null
+}
+
+/** An archived chat file: GET …/archives/{sessionId}/chats/{chatId} sends it without a data envelope. */
+export interface ArchivedChatFile {
+  conversation: string
+  agent: string | null
+  remote_url: string
+  turns: Turn[]
 }
 
 /** A row of the project's Agents page: an active session with its work item and repository. */
@@ -112,6 +151,36 @@ export async function listNeedsYou(): Promise<NeedsYouSession[]> {
 export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput) {
   const res = await api.post<DataResponse<{ session: AgentSession }>>(sessionPath(projectKey, itemNumber), input)
   return res.data.data.session
+}
+
+/** Starts closing the item's session (202); the view then shows the close's progress. */
+export async function closeAgentSession(projectKey: string, itemNumber: number) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close`)
+  return res.data.data
+}
+
+/** Stops a close waiting on loom jobs from waiting any longer (202). */
+export async function copyAgentNow(projectKey: string, itemNumber: number) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close/copy-now`)
+  return res.data.data
+}
+
+/** The item's closed sessions with their archived chats, newest first. */
+export async function listAgentArchives(projectKey: string, itemNumber: number) {
+  const res = await api.get<DataResponse<AgentArchive[]>>(`${sessionPath(projectKey, itemNumber)}/archives`)
+  return res.data.data ?? []
+}
+
+export async function getArchivedChat(projectKey: string, itemNumber: number, sessionId: string, chatId: string) {
+  const res = await api.get<ArchivedChatFile>(
+    `${sessionPath(projectKey, itemNumber)}/archives/${encodeURIComponent(sessionId)}/chats/${encodeURIComponent(chatId)}`,
+  )
+  return res.data
+}
+
+/** The archive zip's download URL; fetch it with the bearer token, as an attachment download does. */
+export function archiveZipURL(projectKey: string, itemNumber: number, sessionId: string) {
+  return `/api/v1${sessionPath(projectKey, itemNumber)}/archives/${encodeURIComponent(sessionId)}/zip`
 }
 
 export async function getAgentTurns(projectKey: string, itemNumber: number, params: TurnsParams) {

@@ -10,7 +10,7 @@ import { useLastProjectKey, setLastProjectKey } from '@/hooks/useLastProjectKey'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { useInboxCount } from '@/hooks/useInbox'
-import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
 import {
   isCustomerOnly as isCustomerOnlyUser,
   isCustomerProject as isCustomerInProject,
@@ -46,6 +46,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
   const location = useLocation()
   const { namespaces, activeNamespace, setActiveNamespace, showSwitcher } = useNamespaceContext()
   const { data: inboxCount } = useInboxCount()
+  const needsYouCount = useNeedsYouCount()
   const [nsDropdownOpen, setNsDropdownOpen] = useState(false)
   const [nsCreateOpen, setNsCreateOpen] = useState(false)
   const nsRef = useRef<HTMLDivElement>(null)
@@ -90,12 +91,14 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
   }, [location.pathname, closeMobile])
 
   // Nav definitions are shared with the command palette's navigation catalog —
-  // see @/utils/sidebarNav. Only the inbox badge is sidebar-specific.
-  const userNav: NavItem[] = userNavItems(t).map((item) =>
-    item.to === '/user/inbox'
-      ? { ...item, badge: inboxCount && inboxCount > 0 ? inboxCount : undefined }
-      : item,
-  )
+  // see @/utils/sidebarNav. Only the inbox and Feed badges are sidebar-specific.
+  const userNav: NavItem[] = userNavItems(t).map((item) => {
+    if (item.to === '/user/inbox') {
+      return { ...item, badge: inboxCount && inboxCount > 0 ? inboxCount : undefined }
+    }
+    if (item.to === '/user/feed') return { ...item, badge: needsYouCount }
+    return item
+  })
 
   const projectBase = activeProjectKey ? p(`/projects/${activeProjectKey}`) : ''
   const { enabled: agentsEnabled } = useLoomSettings()

@@ -9,6 +9,7 @@ import {
   agentBadge,
   agentIndicatorTooltip,
   agentPollMs,
+  agentSessionQueryKey,
   agentRepoChoices,
   canReply,
   agentStartBlocked,
@@ -182,5 +183,18 @@ describe('agentIndicatorTooltip', () => {
       'agent.indicator.label{"status":"agent.status.ended"}',
       'agent.indicator.endedAt{"when":"<2026-12-02T00:00:00Z>"}',
     ])
+  })
+})
+
+describe('agentSessionQueryKey', () => {
+  it('keeps the un-namespaced key', () => {
+    expect(agentSessionQueryKey('WEB', 1)).toEqual(['projects', 'WEB', 'items', 1, 'agent-session'])
+  })
+  it('separates namespaces from each other and from the un-namespaced key', () => {
+    const acme = agentSessionQueryKey('WEB', 1, 'acme')
+    const beta = agentSessionQueryKey('WEB', 1, 'beta')
+    expect(acme).toEqual(['namespaces', 'acme', 'projects', 'WEB', 'items', 1, 'agent-session'])
+    expect(acme).not.toEqual(beta)
+    expect(acme).not.toEqual(agentSessionQueryKey('WEB', 1))
   })
 })

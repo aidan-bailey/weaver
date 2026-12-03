@@ -36,6 +36,15 @@ export interface ActiveAgentSession extends AgentSession {
   repository_name: string | null
 }
 
+/** A row of the user's Feed: an active session with where it lives and whether the user may answer it. */
+export interface NeedsYouSession extends ActiveAgentSession {
+  project_key: string
+  project_name: string
+  namespace_slug: string
+  namespace_name: string
+  can_answer: boolean
+}
+
 /** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
 export interface AgentSessionView {
   session: AgentSession
@@ -62,13 +71,17 @@ export interface StartAgentInput {
   instructions?: string
 }
 
-const sessionPath = (projectKey: string, itemNumber: number) =>
-  `${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/agent-session`
+const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>
+  `${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}/agent-session`
 
 /** The item's agent session, or null when it never had one. */
-export async function getAgentSession(projectKey: string, itemNumber: number): Promise<AgentSessionView | null> {
+export async function getAgentSession(
+  projectKey: string,
+  itemNumber: number,
+  namespace?: string,
+): Promise<AgentSessionView | null> {
   try {
-    const res = await api.get<DataResponse<AgentSessionView>>(sessionPath(projectKey, itemNumber))
+    const res = await api.get<DataResponse<AgentSessionView>>(sessionPath(projectKey, itemNumber, namespace))
     return res.data.data
   } catch (err) {
     if (isAxiosError(err) && err.response?.status === 404 && err.response.data?.error?.error_key === 'agent_session_not_found') {
@@ -90,6 +103,12 @@ export async function listActiveAgentSessions(projectKey: string): Promise<Activ
   return res.data.data ?? []
 }
 
+/** The agent sessions waiting on the user across their projects (needs-you first, then done). Not namespaced. */
+export async function listNeedsYou(): Promise<NeedsYouSession[]> {
+  const res = await api.get<DataResponse<NeedsYouSession[]>>('/user/agent-sessions/needs-you')
+  return res.data.data ?? []
+}
+
 export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput) {
   const res = await api.post<DataResponse<{ session: AgentSession }>>(sessionPath(projectKey, itemNumber), input)
   return res.data.data.session
@@ -100,12 +119,18 @@ export async function getAgentTurns(projectKey: string, itemNumber: number, para
   return res.data.data
 }
 
-export async function sendAgentReply(projectKey: string, itemNumber: number, text: string) {
-  await api.post(`${sessionPath(projectKey, itemNumber)}/send`, { text })
+export async function sendAgentReply(projectKey: string, itemNumber: number, text: string, namespace?: string) {
+  await api.post(`${sessionPath(projectKey, itemNumber, namespace)}/send`, { text })
 }
 
-export async function answerAgentAsk(projectKey: string, itemNumber: number, ask: string, body: AnswerBody) {
-  await api.post(`${sessionPath(projectKey, itemNumber)}/asks/${encodeURIComponent(ask)}/answer`, body)
+export async function answerAgentAsk(
+  projectKey: string,
+  itemNumber: number,
+  ask: string,
+  body: AnswerBody,
+  namespace?: string,
+) {
+  await api.post(`${sessionPath(projectKey, itemNumber, namespace)}/asks/${encodeURIComponent(ask)}/answer`, body)
 }
 
 export async function listLoomWorkspaces(slug: string) {

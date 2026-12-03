@@ -21,6 +21,15 @@ export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | '
 export const AGENT_POLL_OPEN_MS = 5000
 export const AGENT_POLL_IDLE_MS = 30000
 
+/**
+ * agentSessionQueryKey is the item's session view query key. Without a namespace it is the key of the
+ * active namespace's pages; the Feed spans namespaces, so it passes the row's slug to keep keys apart.
+ */
+export function agentSessionQueryKey(projectKey: string, itemNumber: number, namespace?: string): unknown[] {
+  const key = ['projects', projectKey, 'items', itemNumber, 'agent-session']
+  return namespace ? ['namespaces', namespace, ...key] : key
+}
+
 /** agentBadge maps Weaver's row to a badge: loom's group, with `done` from the verdict. */
 export function agentBadge(s: AgentSession): AgentBadge {
   if (s.ended_at) return 'ended'

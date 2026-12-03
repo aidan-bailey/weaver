@@ -7,6 +7,7 @@ import {
   getLoomStatus,
   listActiveAgentSessions,
   listLoomWorkspaces,
+  listNeedsYou,
   listProjectAgentSessions,
   sendAgentReply,
   startAgentSession,
@@ -14,11 +15,15 @@ import {
 import type { AgentSession, StartAgentInput } from '@/api/agentSessions'
 import type { AnswerBody } from '@/api/loomTypes'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
-import { AGENT_POLL_IDLE_MS, AGENT_POLL_OPEN_MS, agentPollMs, sessionsByItem } from '@/utils/agentSession'
+import {
+  AGENT_POLL_IDLE_MS,
+  AGENT_POLL_OPEN_MS,
+  agentPollMs,
+  agentSessionQueryKey,
+  sessionsByItem,
+} from '@/utils/agentSession'
+import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
-
-const agentSessionKey = (projectKey: string, itemNumber: number) =>
-  ['projects', projectKey, 'items', itemNumber, 'agent-session']
 
 /** Whether the loom integration is on, and loom's web URL ('' when unset). */
 export function useLoomSettings(): { enabled: boolean; webUrl: string } {
@@ -30,10 +35,14 @@ export function useLoomSettings(): { enabled: boolean; webUrl: string } {
 }
 
 /** The item's agent session; polled fast while the Agent tab is open, slowly otherwise. */
-export function useAgentSession(projectKey: string, itemNumber: number, opts: { enabled: boolean; tabOpen: boolean }) {
+export function useAgentSession(
+  projectKey: string,
+  itemNumber: number,
+  opts: { enabled: boolean; tabOpen: boolean; namespace?: string },
+) {
   return useQuery({
-    queryKey: agentSessionKey(projectKey, itemNumber),
-    queryFn: () => getAgentSession(projectKey, itemNumber),
+    queryKey: agentSessionQueryKey(projectKey, itemNumber, opts.namespace),
+    queryFn: () => getAgentSession(projectKey, itemNumber, opts.namespace),
     enabled: opts.enabled && !!projectKey && itemNumber > 0,
     refetchInterval: (query) => agentPollMs(query.state.data, opts.tabOpen),
   })
@@ -72,32 +81,63 @@ export function useActiveAgentSessions(projectKey: string) {
   })
 }
 
+export const NEEDS_YOU_KEY = ['user', 'agent-sessions', 'needs-you']
+
+/**
+ * The agent sessions waiting on the user across their projects, for the Feed; off while loom is.
+ * Polled at the worker's sync interval.
+ */
+export function useNeedsYou() {
+  const { enabled } = useLoomSettings()
+  return useQuery({
+    queryKey: NEEDS_YOU_KEY,
+    queryFn: listNeedsYou,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+  })
+}
+
+/** The number of waiting sessions for the sidebar badge (undefined when none); shares useNeedsYou's cache entry. */
+export function useNeedsYouCount(): number | undefined {
+  const { enabled } = useLoomSettings()
+  const { data } = useQuery({
+    queryKey: NEEDS_YOU_KEY,
+    queryFn: listNeedsYou,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    select: needsYouBadge,
+  })
+  return data
+}
+
 export function useStartAgentSession(projectKey: string, itemNumber: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input),
     onSettled: () =>
       Promise.all([
-        qc.invalidateQueries({ queryKey: agentSessionKey(projectKey, itemNumber) }),
+        qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber) }),
         qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
+        qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
       ]),
   })
 }
 
-export function useSendAgentReply(projectKey: string, itemNumber: number) {
+export function useSendAgentReply(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (text: string) => sendAgentReply(projectKey, itemNumber, text),
-    onSettled: () => qc.invalidateQueries({ queryKey: agentSessionKey(projectKey, itemNumber) }),
+    mutationFn: (text: string) => sendAgentReply(projectKey, itemNumber, text, namespace),
+    onSettled: () => qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
   })
 }
 
-export function useAnswerAgentAsk(projectKey: string, itemNumber: number) {
+export function useAnswerAgentAsk(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ ask, body }: { ask: string; body: AnswerBody }) => answerAgentAsk(projectKey, itemNumber, ask, body),
+    mutationFn: ({ ask, body }: { ask: string; body: AnswerBody }) =>
+      answerAgentAsk(projectKey, itemNumber, ask, body, namespace),
     // Refetch on error too: a closed ask (agent_session_ask_closed) leaves the session's asks.
-    onSettled: () => qc.invalidateQueries({ queryKey: agentSessionKey(projectKey, itemNumber) }),
+    onSettled: () => qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
   })
 }
 

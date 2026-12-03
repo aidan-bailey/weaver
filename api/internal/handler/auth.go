@@ -152,6 +152,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusTooManyRequests, CodeRateLimitExceeded, "too many login attempts, try again later")
 			return
 		}
+		if errors.Is(err, model.ErrForbidden) {
+			writeForbidden(w, err, "password login is disabled")
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("login failed")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return
@@ -165,6 +169,17 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		"user":                  resp,
 		"force_password_change": user.ForcePasswordChange,
 	})
+}
+
+// writeForbidden writes a 403. A keyed service error (an auth toggle that is
+// off) goes out with its error_key so the web app can name the switch;
+// otherwise fallback is the message.
+func writeForbidden(w http.ResponseWriter, err error, fallback string) {
+	if key, _ := model.ErrorKey(err); key != "" {
+		writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+		return
+	}
+	writeError(w, http.StatusForbidden, CodeForbidden, fallback)
 }
 
 // Refresh issues a new JWT token for an authenticated user.
@@ -388,6 +403,13 @@ func (h *AuthHandler) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, model.ErrAccountDisabled) {
 			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
+			return
+		}
+		// A closed toggle (sign-up off) is reported as such; any other
+		// failure stays an opaque oauth_error.
+		if key, _ := model.ErrorKey(err); key != "" && errors.Is(err, model.ErrForbidden) {
+			log.Ctx(r.Context()).Info().Err(err).Str("provider", provider).Msg("oauth callback refused")
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).
@@ -914,7 +936,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.auth.RequestRegistration(r.Context(), req.Email, req.DisplayName, req.InviteCode); err != nil {
 		if errors.Is(err, model.ErrForbidden) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "email registration is disabled")
+			writeForbidden(w, err, "email registration is disabled")
 			return
 		}
 		if errors.Is(err, model.ErrAlreadyExists) {
@@ -968,7 +990,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, model.ErrForbidden) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "email registration is not configured")
+			writeForbidden(w, err, "email registration is not configured")
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("email verification failed")
@@ -1016,7 +1038,7 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 
 	if err := h.auth.RequestPasswordReset(r.Context(), req.Email); err != nil {
 		if errors.Is(err, model.ErrForbidden) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "password reset is not available")
+			writeForbidden(w, err, "password reset is not available")
 			return
 		}
 		if errors.Is(err, model.ErrValidation) {
@@ -1063,7 +1085,7 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, model.ErrForbidden) {
-			writeError(w, http.StatusForbidden, CodeForbidden, "password reset is not available")
+			writeForbidden(w, err, "password reset is not available")
 			return
 		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("password reset failed")

@@ -231,6 +231,7 @@ func main() {
 
 	// Sync default namespace display name when brand changes
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
+	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
 
 	// Initialize encryption
 	var encKey []byte

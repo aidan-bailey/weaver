@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { oauthCallback } from '@/api/auth'
 import { Spinner } from '@/components/ui/Spinner'
+import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 
 export function OAuthCallbackPage() {
   const { t } = useTranslation()
@@ -43,8 +44,11 @@ export function OAuthCallbackPage() {
           navigate('/d/projects', { replace: true })
         }
       })
-      .catch(() => {
-        setError(t(`login.${provider}.callbackError`, t('login.oauth.callbackError')))
+      .catch((err) => {
+        const fallback = t(`login.${provider}.callbackError`, t('login.oauth.callbackError'))
+        // A refusal with an error_key (e.g. sign-up closed) says why; any
+        // other failure keeps the generic per-provider message.
+        setError(getErrorKey(err) ? getLocalizedError(err, t, 'login.oauth.callbackError') : fallback)
       })
   }, [searchParams, loginWithToken, navigate, t, provider])
 

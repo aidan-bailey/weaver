@@ -24,6 +24,9 @@ const (
 	SettingAuthGoogleEnabled            = "auth_google_enabled"
 	SettingAuthGitHubEnabled            = "auth_github_enabled"
 	SettingAuthMicrosoftEnabled         = "auth_microsoft_enabled"
+	// SettingAuthOAuthRegistrationEnabled lets a first OAuth login create an
+	// account. Unset means allowed, as before the setting existed.
+	SettingAuthOAuthRegistrationEnabled = "auth_oauth_registration_enabled"
 
 	// OAuth provider ordering (JSON array of provider names, e.g. ["discord","google","github"])
 	SettingOAuthProviderOrder = "oauth_provider_order"
@@ -127,6 +130,23 @@ func OAuthConfigSettingKey(provider string) string {
 		return SettingOAuthGitHubConfig
 	case OAuthProviderMicrosoft:
 		return SettingOAuthMicrosoftConfig
+	default:
+		return ""
+	}
+}
+
+// OAuthEnabledSettingKey returns the auth_*_enabled setting key for an OAuth
+// provider name, or empty string for an unknown provider.
+func OAuthEnabledSettingKey(provider string) string {
+	switch provider {
+	case OAuthProviderDiscord:
+		return SettingAuthDiscordEnabled
+	case OAuthProviderGoogle:
+		return SettingAuthGoogleEnabled
+	case OAuthProviderGitHub:
+		return SettingAuthGitHubEnabled
+	case OAuthProviderMicrosoft:
+		return SettingAuthMicrosoftEnabled
 	default:
 		return ""
 	}

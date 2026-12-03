@@ -58,6 +58,8 @@ type oauthTestEnv struct {
 	userRepo  *mockUserRepo
 	oauthRepo *mockOAuthAccountRepo
 	exchanges *atomic.Int32
+	// settings backs the auth toggles; empty means every toggle is at its default.
+	settings *handlerMockSettingsReader
 	// provider is the {provider} path segment startLogin and callback use.
 	provider string
 	// cookie is the binding cookie's name for this env's base URL.
@@ -84,6 +86,8 @@ func newOAuthTestEnvFor(t *testing.T, baseURL string, provider service.OAuthProv
 	oauthRepo := newMockOAuthAccountRepo()
 	authSvc := service.NewAuthService(userRepo, newMockAPIKeyRepo(), oauthRepo,
 		oauthTestSecret, time.Hour, []service.OAuthProvider{provider})
+	settings := newHandlerMockSettingsReader()
+	authSvc.SetEmailVerification(newHandlerMockEmailVerifRepo(), settings, &handlerMockEmailSender{}, baseURL)
 	h := NewAuthHandler(authSvc, nil, nil, nil, baseURL)
 
 	r := chi.NewRouter()
@@ -92,7 +96,7 @@ func newOAuthTestEnvFor(t *testing.T, baseURL string, provider service.OAuthProv
 		r.Post("/auth/{provider}/callback", h.OAuthCallback)
 	})
 	return &oauthTestEnv{router: r, userRepo: userRepo, oauthRepo: oauthRepo, exchanges: &atomic.Int32{},
-		provider: provider.Name(), cookie: h.stateCookieName}
+		settings: settings, provider: provider.Name(), cookie: h.stateCookieName}
 }
 
 func findCookie(t *testing.T, resp *http.Response, name string) *http.Cookie {

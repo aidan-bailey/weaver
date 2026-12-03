@@ -93,7 +93,8 @@ test.describe('General Preferences — Hide Non-Member Projects', () => {
     const userSuffix = randomUUID().slice(0, 4).toUpperCase();
     const userProject = await api.createProject(request, userLogin.token, `U${userSuffix}`, `User Project ${userSuffix}`);
 
-    const table = page.locator('table');
+    // `/d/projects` lists projects as cards grouped by namespace, not as a table.
+    const table = page.getByRole('main');
 
     // Without preference: admin sees both projects
     await page.goto('/d/projects');

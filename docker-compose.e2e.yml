@@ -191,6 +191,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Closing a loom session copies its chats into MinIO.
+      minio:
+        condition: service_healthy
       nats:
         condition: service_healthy
       github-stub:

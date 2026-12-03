@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
+import { MilestoneDueDate, MilestoneProgress } from '@/components/milestones/MilestoneProgress'
 import { Plus, ChevronDown, ChevronRight, Check, Clock } from 'lucide-react'
 import { formatDuration } from '@/utils/duration'
 import type { Milestone, CreateMilestoneInput } from '@/api/milestones'
@@ -152,7 +153,6 @@ function MilestoneCard({
 }) {
   const { t } = useTranslation()
   const { p } = useNamespacePath()
-  const percent = milestone.total_count > 0 ? Math.round((milestone.closed_count / milestone.total_count) * 100) : 0
 
   return (
     <Link
@@ -163,7 +163,7 @@ function MilestoneCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-lg font-semibold text-gray-900 dark:text-gray-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">{milestone.name}</span>
-            {milestone.due_date && <DueDateLabel dueDate={milestone.due_date} isClosed={milestone.status === 'closed'} />}
+            {milestone.due_date && <MilestoneDueDate dueDate={milestone.due_date} isClosed={milestone.status === 'closed'} />}
           </div>
           {milestone.description && (
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{milestone.description}</p>
@@ -178,20 +178,7 @@ function MilestoneCard({
 
       {/* Progress bar */}
       <div className="mt-3">
-        <div className="flex items-center justify-between text-sm text-gray-500 dark:text-gray-400 mb-1">
-          <span>
-            {milestone.total_count > 0
-              ? t('milestones.progress', { closed: milestone.closed_count, total: milestone.total_count })
-              : t('milestones.progressNone')}
-          </span>
-          {milestone.total_count > 0 && <span>{percent}%</span>}
-        </div>
-        <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-3">
-          <div
-            className="bg-green-500 dark:bg-green-400 h-2 rounded-full transition-all"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
+        <MilestoneProgress closed={milestone.closed_count} total={milestone.total_count} />
       </div>
 
       {/* Time tracking summary */}
@@ -235,38 +222,6 @@ function TimeProgressBar({ estimated, spent }: { estimated: number; spent: numbe
       <span className={`shrink-0 ${isOver ? 'text-red-500 dark:text-red-400' : ''}`}>{percent}%</span>
     </div>
   )
-}
-
-// --- Due Date Label ---
-
-function DueDateLabel({ dueDate, isClosed }: { dueDate: string; isClosed: boolean }) {
-  const { t } = useTranslation()
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const due = new Date(dueDate + 'T00:00:00')
-  const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
-
-  let text: string
-  let colorClass: string
-
-  if (isClosed) {
-    text = dueDate
-    colorClass = 'text-gray-400 dark:text-gray-500'
-  } else if (diffDays < 0) {
-    text = t('milestones.overdue', { days: Math.abs(diffDays) })
-    colorClass = 'text-red-600 dark:text-red-400'
-  } else if (diffDays === 0) {
-    text = t('milestones.dueToday')
-    colorClass = 'text-yellow-600 dark:text-yellow-400'
-  } else if (diffDays <= 7) {
-    text = t('milestones.dueIn', { days: diffDays })
-    colorClass = 'text-yellow-600 dark:text-yellow-400'
-  } else {
-    text = dueDate
-    colorClass = 'text-gray-400 dark:text-gray-500'
-  }
-
-  return <span className={`text-xs ${colorClass}`}>{text}</span>
 }
 
 // --- Milestone Form ---

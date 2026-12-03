@@ -1,0 +1,41 @@
+import { useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Modal } from '@/components/ui/Modal'
+import { Button } from '@/components/ui/Button'
+import { useCloseAgentSession } from '@/hooks/useAgentSession'
+import { getLocalizedError } from '@/utils/apiError'
+import { ERROR_TEXT } from './styles'
+
+interface CloseAgentModalProps {
+  projectKey: string
+  itemNumber: number
+  onClose: () => void
+}
+
+/** Confirms closing the item's agent session: pause, copy the chats, delete the loom session. */
+export function CloseAgentModal({ projectKey, itemNumber, onClose }: CloseAgentModalProps): ReactElement {
+  const { t } = useTranslation()
+  const [error, setError] = useState('')
+  const close = useCloseAgentSession(projectKey, itemNumber)
+
+  function confirm() {
+    setError('')
+    close.mutate(undefined, {
+      onSuccess: onClose,
+      onError: (err) => setError(getLocalizedError(err, t, 'agent.close.requestFailed')),
+    })
+  }
+
+  return (
+    <Modal open onClose={onClose} title={t('agent.close.title')}>
+      <div className="space-y-4">
+        <p className="text-sm text-gray-700 dark:text-gray-300">{t('agent.close.body')}</p>
+        {error && <p className={`text-sm ${ERROR_TEXT}`}>{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+          <Button type="button" variant="danger" disabled={close.isPending} onClick={confirm}>{t('agent.close.confirm')}</Button>
+        </div>
+      </div>
+    </Modal>
+  )
+}

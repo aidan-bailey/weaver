@@ -125,7 +125,7 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   leave it out. Sync (`POST …/repositories/{id}/sync`) also requests a mirror sync, and on a
   generic repository that is all it does.
 - **API read path** (`api/internal/service/repo_code.go`, `api/internal/handler/repo_code.go`):
-  `GET /api/v1/repositories/{repoId}/branches`, `/tree`, `/file` and `/search` read a mirror
+  `GET /api/v1/repositories/{repoId}/branches` (branches and tags, with `truncated` when a list was capped), `/tree`, `/file` and `/search` read a mirror
   through `gitmirror.Reader`, outside the namespace middleware (`repositories` is a reserved
   namespace slug). A caller sees a repository if they are a system admin, a namespace member of
   any role, or a member (any role but `customer`) of a non-deleted project in its namespace that
@@ -143,6 +143,32 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
+
+#### Repository memories
+
+Weaver keeps each catalog repository's Claude Code memory topic files as the source of truth,
+one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory-store-design.md`).
+
+- `memory_files` holds one row per repository and path, pointing at its current version;
+  `memory_file_versions` is append-only. Each version records its content and SHA-256, its author
+  (`claude`, `human` or `curation`), the user, and the Loom workspace, session and agent the
+  writer sent. On `memory_files`, `deleted_at` means "currently deleted": a delete appends a
+  tombstone version (content NULL) and sets it, and a later write to the path appends the next
+  version number to the same row and clears it, so history survives.
+- Last write wins per file: `MemoryRepository.Put` locks the file row (`FOR UPDATE`), reads
+  the current version's hash in a separate statement after the lock, then numbers the next version, and content equal to the live current version writes
+  nothing (`200` instead of `201`). At most 500 live files per repository.
+- The server sets the author: a write by the `LOOM_AGENT_USER` user is `claude`, anyone else's
+  `human`. No route writes `curation`.
+- Reads follow the repository code-access rule (`resolveRepoAccess`,
+  `api/internal/service/repo_access.go`, shared with `RepoCodeService`). Writes also exclude
+  project viewers (`UserHasProjectWriteAccess`), with `403 memory_write_forbidden`.
+- Claude's index file, MEMORY.md at the root of the memory directory, is never stored (`400 memory_index_not_storable`). `GET
+  /repositories/{repoId}/memories` returns the live files and an index generated from each
+  file's `name`/`description` frontmatter, at most 200 lines and 25,000 bytes.
+- Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
+  `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
+  only) and `GET /versions/{versionId}`.
 
 ### Loom agent sessions
 
@@ -184,6 +210,18 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
   namespaces are re-enabled.
+- Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
+  `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
+  through the `close_step` machine (`pausing`, `waiting_jobs`, `copying`, `archiving`, `killing`,
+  then `closed`, or `failed` with a `close_error`), as far as loom allows in one run: it pauses
+  the session, waits for its running jobs (or until the user chooses Copy now), copies every
+  conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
+  and kills the loom session. Each step is safe to re-run. The files live in object storage under
+  `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
+  `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
+  chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
+  read back through `…/agent-session/archives` and the zip through its download route. The worker
+  therefore opens object storage (`STORAGE_*`, as the API does) at startup.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.
@@ -256,6 +294,54 @@ that moves a blocked item into `in_progress` succeeds with a `blocked_item_start
 When a status change closes an item's last open blocker, the service publishes
 `notification.blockers_resolved`, which emails the assignee and watchers who keep that
 preference on.
+
+### Global view across namespaces
+
+Web `/d` (backend slug `default`) is a view over every project the caller can see, in every
+namespace; `/<namespace>/{items,milestones,repositories,agents}` are the same pages limited to
+one namespace, and `/d/projects` groups the caller's projects by namespace. Four read endpoints
+sit in the authenticated group outside `/{namespace}`, beside `GET /api/v1/projects`, with no
+Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
+
+- `GET /api/v1/items`: work items; filters are the per-project list's, plus `status_category`
+  (`todo`, `in_progress`, `done`, `cancelled`). `status` and a display-ID `parent` are rejected
+  with 400 (status names are per workflow, and a key is ambiguous across namespaces). The search
+  box's qualifiers `is:blocked`, `is:ready`, `has:parent` and `has:sub-items` apply as in a
+  project; a `parent:<id>` qualifier is a 400 (`parent_needs_project`). Rows carry
+  no SLA info. The web shows a list and a board whose columns are the four categories.
+- `GET /api/v1/milestones`: milestones with progress.
+- `GET /api/v1/repositories`: repositories linked to an in-scope project, plus the whole catalog
+  of every namespace the caller is a `namespace_members` member of. Project membership alone
+  never exposes a catalog. Naming `project` drops the catalog half.
+- `GET /api/v1/agent-sessions`: active sessions only, as the per-project Agents page lists.
+
+Each takes optional `namespace=a,b` and `project=<namespace>/<KEY>,...`, which only narrow: an
+unknown or out-of-scope slug contributes nothing, and a bare key that matches projects in more
+than one namespace is a 400. Every row carries `namespace_slug`, `namespace_name`,
+`namespace_icon` and `namespace_color`. Item, milestone and agent-session rows also carry
+`project_key` and `project_name`; repository rows carry `projects[]`
+instead, one entry (`namespace_slug`, `project_key`, `project_name`) per in-scope project that
+links the repository, since a catalog repository may link none. The client builds links from
+these (`toUrlSegment(namespace_slug)`), since two namespaces can share a key. The MCP
+`list_work_items` calls `/items` when given no `project`, adding `namespace=` for the namespace its
+project routes use (`set_namespace`, else `WEAVER_NAMESPACE`, else the saved login's) unless that is `default`.
+
+**Scope.** `ProjectService.ResolveScope` is the authorization boundary: the caller's projects
+where their `project_members` role is not `customer`. A global admin sees every non-deleted
+project unless their `hide_non_member_projects` preference is on, as `ProjectService.List` does,
+and the repositories page then also lists every namespace's catalog. It is resolved on every
+request and never cached, so removing a member takes effect on the next request.
+
+**Query shape.** A page runs a constant number of queries, never one per namespace or project:
+the scope query (`ProjectRepository.ListScope`, returning each in-scope project with its
+namespace), then one list query filtered with `project_id = ANY(...)` over the scope's IDs.
+Namespace labels come from the scope, so the list SQL has no extra joins. Items add one lookup
+of the page's status categories (`work_item_categories`) for the board, plus the batched
+sub-item, blocker and parent summaries. Repositories add, whatever the namespace count: one
+`namespace_members` lookup, one namespace listing when `namespace=` is given or the caller is
+an admin, one query for the page's GitHub App installations
+(`GitHubAppService.AuthSourcesFor`, `namespace_id = ANY($1)`) and one for mirror statuses;
+`TestListAcross_AuthSourcesBatched` pins the installation lookup.
 
 ### Identity and data patterns
 

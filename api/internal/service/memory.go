@@ -1,0 +1,281 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// MemoryStore persists memory files and their versions (*repository.MemoryRepository).
+type MemoryStore interface {
+	ListCurrent(ctx context.Context, repoID uuid.UUID) ([]model.MemoryVersion, error)
+	GetCurrent(ctx context.Context, repoID uuid.UUID, path string) (*model.MemoryVersion, error)
+	Put(ctx context.Context, w model.MemoryWrite) (*model.MemoryVersion, bool, error)
+	Delete(ctx context.Context, d model.MemoryDelete) (*model.MemoryVersion, error)
+	ListVersions(ctx context.Context, repoID uuid.UUID, path string, beforeVersion, limit int) ([]model.MemoryVersion, error)
+	GetVersion(ctx context.Context, repoID, versionID uuid.UUID) (*model.MemoryVersion, error)
+}
+
+// MemoryProjectAccess reports whether a user reaches a repository through a
+// project, to read and to write (*repository.ProjectSourceRepoRepository).
+type MemoryProjectAccess interface {
+	UserHasProjectAccess(ctx context.Context, userID, repoID uuid.UUID) (bool, error)
+	UserHasProjectWriteAccess(ctx context.Context, userID, repoID uuid.UUID) (bool, error)
+}
+
+// MemoryUsers looks up the Loom Agent user by email.
+type MemoryUsers interface {
+	GetByEmail(ctx context.Context, email string) (*model.User, error)
+}
+
+// MemoryDeps are the collaborators of MemoryService.
+type MemoryDeps struct {
+	Store            MemoryStore
+	Repos            RepoCodeRepos
+	NamespaceMembers RepoCodeNamespaceMembers
+	ProjectAccess    MemoryProjectAccess
+	Users            MemoryUsers
+	AgentUserEmail   string // LOOM_AGENT_USER; "" when Loom is not configured
+}
+
+// MemoryService keeps each source repository's Claude memory topic files:
+// every version, who made it, and the generated MEMORY.md index. Reads follow
+// the repository code-access rule; writes also exclude project viewers.
+type MemoryService struct {
+	store      MemoryStore
+	repos      RepoCodeRepos
+	members    RepoCodeNamespaceMembers
+	access     MemoryProjectAccess
+	users      MemoryUsers
+	agentEmail string
+}
+
+// NewMemoryService creates a MemoryService.
+func NewMemoryService(d MemoryDeps) *MemoryService {
+	return &MemoryService{
+		store: d.Store, repos: d.Repos, members: d.NamespaceMembers, access: d.ProjectAccess,
+		users: d.Users, agentEmail: d.AgentUserEmail,
+	}
+}
+
+// MemorySet is a repository's live memory files and the index generated from them.
+type MemorySet struct {
+	Files          []model.MemoryVersion
+	Index          string
+	IndexTruncated bool
+}
+
+// MemoryVersionPage is one page of a file's history, newest first.
+type MemoryVersionPage struct {
+	Versions   []model.MemoryVersion
+	NextCursor *uuid.UUID
+}
+
+func errMemoryFileNotFound() error {
+	return model.NewKeyedError(model.ErrNotFound, "memory_file_not_found", "memory file not found", nil)
+}
+
+func errMemoryVersionNotFound() error {
+	return model.NewKeyedError(model.ErrNotFound, "memory_version_not_found", "memory version not found", nil)
+}
+
+// canRead checks the caller may read the repository's memories.
+func (s *MemoryService) canRead(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error {
+	_, _, err := resolveRepoAccess(ctx, s.repos, s.members, s.access, info, repoID)
+	return err
+}
+
+// canWrite checks the caller may change the repository's memories: a system
+// admin, a namespace member, or a project owner, admin or member. A caller who
+// can read but not write (a project viewer) gets memory_write_forbidden.
+func (s *MemoryService) canWrite(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error {
+	_, reach, err := resolveRepoAccess(ctx, s.repos, s.members, s.access, info, repoID)
+	if err != nil {
+		return err
+	}
+	if reach != reachProject {
+		return nil
+	}
+	ok, err := s.access.UserHasProjectWriteAccess(ctx, info.UserID, repoID)
+	if err != nil {
+		return fmt.Errorf("checking project write access: %w", err)
+	}
+	if !ok {
+		return model.NewKeyedError(model.ErrForbidden, "memory_write_forbidden",
+			"project viewers cannot change repository memories", nil)
+	}
+	return nil
+}
+
+// author says who a write is by: the Loom Agent user writes as Claude,
+// everyone else as a human.
+func (s *MemoryService) author(ctx context.Context, info *model.AuthInfo) (string, error) {
+	if s.agentEmail == "" || s.users == nil {
+		return model.MemoryAuthorHuman, nil
+	}
+	u, err := s.users.GetByEmail(ctx, s.agentEmail)
+	if errors.Is(err, model.ErrNotFound) {
+		return model.MemoryAuthorHuman, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("looking up the loom agent user: %w", err)
+	}
+	if u != nil && u.ID == info.UserID {
+		return model.MemoryAuthorClaude, nil
+	}
+	return model.MemoryAuthorHuman, nil
+}
+
+// List returns the repository's live memory files and the generated MEMORY.md.
+func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (*MemorySet, error) {
+	if err := s.canRead(ctx, info, repoID); err != nil {
+		return nil, err
+	}
+	files, err := s.store.ListCurrent(ctx, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("listing memories: %w", err)
+	}
+	index, truncated := buildMemoryIndex(files)
+	return &MemorySet{Files: files, Index: index, IndexTruncated: truncated}, nil
+}
+
+// Get returns a live file's current version.
+func (s *MemoryService) Get(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*model.MemoryVersion, error) {
+	if err := s.canRead(ctx, info, repoID); err != nil {
+		return nil, err
+	}
+	if err := validateMemoryPath(path); err != nil {
+		return nil, err
+	}
+	v, err := s.store.GetCurrent(ctx, repoID, path)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, errMemoryFileNotFound()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting memory file: %w", err)
+	}
+	return v, nil
+}
+
+// Put writes a file's content; created is false when it matched the current
+// version and nothing was written.
+func (s *MemoryService) Put(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path, content string, meta model.MemoryWriteMeta) (*model.MemoryVersion, bool, error) {
+	if err := s.canWrite(ctx, info, repoID); err != nil {
+		return nil, false, err
+	}
+	if err := validateMemoryPath(path); err != nil {
+		return nil, false, err
+	}
+	if err := validateMemoryContent(content); err != nil {
+		return nil, false, err
+	}
+	meta, err := normalizeMemoryMeta(meta)
+	if err != nil {
+		return nil, false, err
+	}
+	author, err := s.author(ctx, info)
+	if err != nil {
+		return nil, false, err
+	}
+	userID := info.UserID
+	v, created, err := s.store.Put(ctx, model.MemoryWrite{
+		RepoID: repoID, Path: path, Content: content, ContentHash: memoryContentHash(content),
+		Author: author, UserID: &userID, Meta: meta, MaxLiveFiles: MemoryMaxLiveFiles,
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("writing memory file: %w", err)
+	}
+	return v, created, nil
+}
+
+// Delete deletes a live file, keeping its history.
+func (s *MemoryService) Delete(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, meta model.MemoryWriteMeta) error {
+	if err := s.canWrite(ctx, info, repoID); err != nil {
+		return err
+	}
+	if err := validateMemoryPath(path); err != nil {
+		return err
+	}
+	meta, err := normalizeMemoryMeta(meta)
+	if err != nil {
+		return err
+	}
+	author, err := s.author(ctx, info)
+	if err != nil {
+		return err
+	}
+	userID := info.UserID
+	_, err = s.store.Delete(ctx, model.MemoryDelete{RepoID: repoID, Path: path, Author: author, UserID: &userID, Meta: meta})
+	if errors.Is(err, model.ErrNotFound) {
+		return errMemoryFileNotFound()
+	}
+	if err != nil {
+		return fmt.Errorf("deleting memory file: %w", err)
+	}
+	return nil
+}
+
+// Versions returns one page of a file's history, newest first, without
+// content. The cursor is the last ID of the previous page; it must be a
+// version of the same file.
+func (s *MemoryService) Versions(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, cursor *uuid.UUID, limit int) (*MemoryVersionPage, error) {
+	if err := s.canRead(ctx, info, repoID); err != nil {
+		return nil, err
+	}
+	if err := validateMemoryPath(path); err != nil {
+		return nil, err
+	}
+	switch {
+	case limit <= 0:
+		limit = MemoryHistoryDefaultLimit
+	case limit > MemoryHistoryMaxLimit:
+		limit = MemoryHistoryMaxLimit
+	}
+	before := 0
+	if cursor != nil {
+		v, err := s.store.GetVersion(ctx, repoID, *cursor)
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errMemoryVersionNotFound()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolving memory history cursor: %w", err)
+		}
+		if v.Path != path {
+			return nil, errMemoryVersionNotFound()
+		}
+		before = v.Version
+	}
+	versions, err := s.store.ListVersions(ctx, repoID, path, before, limit+1)
+	if err != nil {
+		return nil, fmt.Errorf("listing memory versions: %w", err)
+	}
+	if cursor == nil && len(versions) == 0 {
+		return nil, errMemoryFileNotFound()
+	}
+	page := &MemoryVersionPage{Versions: versions}
+	if len(versions) > limit {
+		page.Versions = versions[:limit]
+		next := page.Versions[limit-1].ID
+		page.NextCursor = &next
+	}
+	return page, nil
+}
+
+// Version returns one version of a file of the repository, with content.
+func (s *MemoryService) Version(ctx context.Context, info *model.AuthInfo, repoID, versionID uuid.UUID) (*model.MemoryVersion, error) {
+	if err := s.canRead(ctx, info, repoID); err != nil {
+		return nil, err
+	}
+	v, err := s.store.GetVersion(ctx, repoID, versionID)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, errMemoryVersionNotFound()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting memory version: %w", err)
+	}
+	return v, nil
+}

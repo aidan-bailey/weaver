@@ -28,6 +28,7 @@ const (
 	PathOncall           = "oncall"
 	PathDescriptionRevisions = "description-revisions"
 	PathRepositories     = "repositories"
+	PathMemories         = "memories"
 	PathAgentSession     = "agent-session"
 	PathAgentSessions    = "agent-sessions"
 	PathAssistant        = "assistant"

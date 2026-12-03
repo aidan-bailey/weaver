@@ -30,6 +30,7 @@ type WorkItemRepository interface {
 	GetSubItemSummaries(ctx context.Context, parentIDs []uuid.UUID) (map[uuid.UUID]model.SubItemSummary, error)
 	GetBlockerSummaries(ctx context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]model.BlockerSummary, error)
 	GetParentSummaries(ctx context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error)
+	CategoriesFor(ctx context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]string, error)
 	GetAncestorChain(ctx context.Context, itemID uuid.UUID) ([]uuid.UUID, error)
 	GetMaxDescendantDepth(ctx context.Context, itemID uuid.UUID) (int, error)
 	CountIncompleteDescendants(ctx context.Context, itemID uuid.UUID) (int, error)
@@ -686,35 +687,71 @@ func (s *WorkItemService) List(ctx context.Context, info *model.AuthInfo, projec
 		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
 	}
 
-	// Resolve "assignee=me" into AssigneeIDs
+	prepareListFilter(info, &effective)
+
+	result, err := s.items.List(ctx, project.ID, &effective)
+	if err != nil {
+		return nil, err
+	}
+	s.attachRepoSummaries(ctx, result.Items)
+	s.enrichWorkItemsWithHierarchy(ctx, info, result.Items)
+	return result, nil
+}
+
+// prepareListFilter resolves "assignee=me" into AssigneeIDs and clamps limit,
+// sort and order to supported values.
+func prepareListFilter(info *model.AuthInfo, effective *model.WorkItemFilter) {
 	if effective.AssigneeMe {
 		effective.AssigneeIDs = append(effective.AssigneeIDs, info.UserID)
 	}
 
-	// Sanitize defaults
 	if effective.Limit <= 0 {
 		effective.Limit = 50
 	}
 	if effective.Limit > 100 {
 		effective.Limit = 100
 	}
-	if effective.Sort == "" {
+	if effective.Sort == "" || !isValidSortField(effective.Sort) {
 		effective.Sort = "created_at"
-	}
-	if !isValidSortField(effective.Sort) {
-		effective.Sort = "created_at"
-	}
-	if effective.Order == "" {
-		effective.Order = "desc"
 	}
 	if effective.Order != "asc" && effective.Order != "desc" {
 		effective.Order = "desc"
 	}
+}
 
-	result, err := s.items.List(ctx, project.ID, &effective)
+// ListAcross returns work items across every project in scope. The scope is
+// the authorization boundary (built by ProjectService.ResolveScope), so no
+// per-project membership check runs here. Each item carries its StatusCategory.
+// Search qualifiers (is:blocked, is:ready, has:parent, has:sub-items) apply as
+// in a project's list; parent:<id> is rejected. It computes no SLA.
+func (s *WorkItemService) ListAcross(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+	effective := *filter
+	if err := applyQualifiersAcross(&effective); err != nil {
+		return nil, err
+	}
+	if len(scope.Projects) == 0 {
+		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
+	}
+	effective.ProjectIDs = scope.IDs()
+	prepareListFilter(info, &effective)
+
+	result, err := s.items.List(ctx, uuid.Nil, &effective)
 	if err != nil {
 		return nil, err
 	}
+
+	ids := make([]uuid.UUID, len(result.Items))
+	for i := range result.Items {
+		ids[i] = result.Items[i].ID
+	}
+	categories, err := s.items.CategoriesFor(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("loading status categories: %w", err)
+	}
+	for i := range result.Items {
+		result.Items[i].StatusCategory = categories[result.Items[i].ID]
+	}
+
 	s.attachRepoSummaries(ctx, result.Items)
 	s.enrichWorkItemsWithHierarchy(ctx, info, result.Items)
 	return result, nil

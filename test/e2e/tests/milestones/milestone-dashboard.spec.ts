@@ -136,7 +136,7 @@ test.describe('Milestone Dashboard', () => {
     await expect(page.getByRole('heading', { name: 'Breadcrumb Test' })).toBeVisible({ timeout: 10000 });
 
     // Click breadcrumb back to milestones list
-    await page.getByRole('link', { name: 'Milestones' }).first().click();
+    await page.locator(`a[href$="/projects/${testProject.key}/milestones"]`).first().click();
     await page.waitForURL(/\/milestones$/);
     await expect(page.getByText('Track progress toward goals')).toBeVisible({ timeout: 10000 });
   });

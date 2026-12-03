@@ -103,14 +103,14 @@ test.describe('Customer role — project list and routing', () => {
     const sidebar = page.locator('nav.hidden.sm\\:block');
     await expect(sidebar.getByText('Support')).toBeVisible({ timeout: 5000 });
     await expect(sidebar.getByText('Overview')).not.toBeVisible();
-    await expect(sidebar.getByText('Items')).not.toBeVisible();
+    await expect(sidebar.locator(`a[href$="/projects/${custProjKey}/items"]`)).not.toBeVisible();
     await expect(sidebar.getByText('Settings')).not.toBeVisible();
 
     // Navigate to the owned project — should show full sidebar
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.waitForLoadState('domcontentloaded');
     await expect(sidebar.getByText('Overview')).toBeVisible({ timeout: 10000 });
-    await expect(sidebar.getByText('Items')).toBeVisible();
+    await expect(sidebar.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
     await expect(sidebar.getByText('Settings')).toBeVisible();
   });
 
@@ -122,21 +122,19 @@ test.describe('Customer role — project list and routing', () => {
     await api.createProject(request, adminToken, custProjKey, `Role Col ${suffix}`);
     await api.addMember(request, adminToken, custProjKey, testUser.id, 'customer');
 
-    // Go to project list (desktop view for table)
+    // `/d/projects` lists every namespace's projects as cards grouped by
+    // namespace, each card carrying the caller's role.
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/d/projects');
     await page.waitForLoadState('domcontentloaded');
 
-    // Table should have a "Role" column header
-    await expect(page.getByText('Role', { exact: true }).first()).toBeVisible({ timeout: 10000 });
+    // The customer project card should show "Customer" role
+    const custCard = page.getByRole('link').filter({ hasText: custProjKey });
+    await expect(custCard.getByText(/customer/i)).toBeVisible({ timeout: 10000 });
 
-    // The customer project row should show "Customer" role
-    const custRow = page.locator('tr', { hasText: custProjKey });
-    await expect(custRow.getByText(/customer/i)).toBeVisible({ timeout: 5000 });
-
-    // The owned project row should show "Owner" role
-    const ownedRow = page.locator('tr', { hasText: testProject.key });
-    await expect(ownedRow.getByText(/owner/i)).toBeVisible();
+    // The owned project card should show "Owner" role
+    const ownedCard = page.getByRole('link').filter({ hasText: testProject.key });
+    await expect(ownedCard.getByText(/owner/i)).toBeVisible();
   });
 
   test('clicking customer project in list navigates to support page', async ({ page, request, testUser, testProject }) => {
@@ -151,8 +149,8 @@ test.describe('Customer role — project list and routing', () => {
     await page.goto('/d/projects');
     await page.waitForLoadState('domcontentloaded');
 
-    // Click on the customer project row
-    await page.locator('tr', { hasText: custProjKey }).click();
+    // Click on the customer project card
+    await page.getByRole('link').filter({ hasText: custProjKey }).click();
     await expect(page).toHaveURL(new RegExp(`/projects/${custProjKey}/support`), { timeout: 10000 });
   });
 

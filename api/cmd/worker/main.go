@@ -21,6 +21,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/storage"
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
@@ -350,15 +351,25 @@ func main() {
 		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")
 	}
 
-	// Loom agent sessions (optional): refresh their state, end gone ones and
-	// revoke their keys.
+	// Loom agent sessions (optional): refresh their state, end gone ones, revoke
+	// their keys, and advance the closes.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid loom configuration")
 	}
 	if loomCfg != nil {
+		// Closing a session copies its chats into object storage.
+		archiveStore, err := storage.NewMinIOStorage(
+			cfg.StorageEndpoint, cfg.StorageAccessKey, cfg.StorageSecretKey,
+			cfg.StorageBucket, cfg.StorageRegion, cfg.StorageUseSSL,
+		)
+		if err != nil {
+			log.Fatal().Err(err).Msg("failed to initialize storage")
+		}
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
 			Sessions:   repository.NewLoomSessionRepository(db),
+			Chats:      repository.NewLoomSessionChatRepository(db),
+			Storage:    archiveStore,
 			Loom:       loom.New(loomCfg.URL, loomCfg.Token),
 			KeyRevoker: repository.NewAPIKeyRepository(db),
 		})
@@ -366,6 +377,13 @@ func main() {
 			Name:     "loom.sync",
 			Interval: 30 * time.Second,
 			Fn:       agentSessions.Sync,
+		})
+		// Closes run as their own task: one can spend minutes copying chats,
+		// and must not hold up the refresh above.
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.close",
+			Interval: 30 * time.Second,
+			Fn:       agentSessions.AdvanceCloses,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
 	}

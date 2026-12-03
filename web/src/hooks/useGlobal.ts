@@ -1,0 +1,54 @@
+import { useInfiniteQuery } from '@tanstack/react-query'
+import {
+  listGlobalAgentSessions,
+  listGlobalItems,
+  listGlobalMilestones,
+  listGlobalRepositories,
+  type GlobalItemFilter,
+  type GlobalScope,
+} from '@/api/global'
+import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
+
+// Every query key starts with 'global', so one invalidation reaches all four views.
+// Each hook pages by cursor: read `data.pages`, and call `fetchNextPage` while `hasNextPage`.
+
+/** The caller's work items across projects. A `cursor` in `filter` is ignored; paging supplies it. */
+export function useGlobalItems(scope: GlobalScope, filter: GlobalItemFilter = {}) {
+  const rest = { ...filter, cursor: undefined }
+  return useInfiniteQuery({
+    queryKey: ['global', 'items', scope, rest],
+    queryFn: ({ pageParam }) => listGlobalItems(scope, { ...rest, cursor: pageParam || undefined }),
+    initialPageParam: '',
+    getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+  })
+}
+
+export function useGlobalMilestones(scope: GlobalScope, status?: 'open' | 'closed') {
+  return useInfiniteQuery({
+    queryKey: ['global', 'milestones', scope, status ?? ''],
+    queryFn: ({ pageParam }) => listGlobalMilestones(scope, { status, cursor: pageParam || undefined }),
+    initialPageParam: '',
+    getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+  })
+}
+
+export function useGlobalRepositories(scope: GlobalScope) {
+  return useInfiniteQuery({
+    queryKey: ['global', 'repositories', scope],
+    queryFn: ({ pageParam }) => listGlobalRepositories(scope, { cursor: pageParam || undefined }),
+    initialPageParam: '',
+    getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+  })
+}
+
+/** Active agent sessions, polled at the worker's sync interval. `enabled` is off while loom is. */
+export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ['global', 'agent-sessions', scope],
+    queryFn: ({ pageParam }) => listGlobalAgentSessions(scope, { cursor: pageParam || undefined }),
+    initialPageParam: '',
+    getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+  })
+}

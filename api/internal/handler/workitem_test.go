@@ -239,6 +239,7 @@ type mockWorkItemRepo struct {
 	counters         map[uuid.UUID]int
 	projectKeys      map[uuid.UUID]string
 	lastFilter       *model.WorkItemFilter
+	categories       map[uuid.UUID]string // returned by CategoriesFor
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -318,7 +319,11 @@ func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *
 		if item.DeletedAt != nil {
 			continue
 		}
-		if !filter.SkipProjectFilter && item.ProjectID != projectID {
+		if len(filter.ProjectIDs) > 0 {
+			if !slices.Contains(filter.ProjectIDs, item.ProjectID) {
+				continue
+			}
+		} else if !filter.SkipProjectFilter && item.ProjectID != projectID {
 			continue
 		}
 		if len(filter.ItemIDs) > 0 && !slices.Contains(filter.ItemIDs, item.ID) {
@@ -478,6 +483,16 @@ func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uu
 			s.Blocked++
 		}
 		out[*item.ParentID] = s
+	}
+	return out, nil
+}
+
+func (m *mockWorkItemRepo) CategoriesFor(_ context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string)
+	for _, id := range itemIDs {
+		if c, ok := m.categories[id]; ok {
+			out[id] = c
+		}
 	}
 	return out, nil
 }
@@ -1052,6 +1067,13 @@ func (m *mockQueueRepo) CountPublicByProject(_ context.Context, projectID uuid.U
 
 type mockMilestoneRepo struct {
 	milestones map[uuid.UUID]*model.Milestone
+
+	// recorded by ListWithProgressAcross
+	acrossCalls int
+	acrossIDs   []uuid.UUID
+	acrossPage  model.MilestonePage
+	// acrossHasMore makes ListWithProgressAcross report more rows.
+	acrossHasMore bool
 }
 
 func newMockMilestoneRepo() *mockMilestoneRepo {
@@ -1100,6 +1122,25 @@ func (m *mockMilestoneRepo) ListWithProgress(_ context.Context, projectID uuid.U
 		}
 	}
 	return result, nil
+}
+
+// ListWithProgressAcross records its arguments and returns the stored milestones
+// of the given projects whose status matches the page's.
+func (m *mockMilestoneRepo) ListWithProgressAcross(_ context.Context, projectIDs []uuid.UUID, page model.MilestonePage) ([]model.MilestoneWithProgress, bool, error) {
+	m.acrossCalls++
+	m.acrossIDs = projectIDs
+	m.acrossPage = page
+	in := make(map[uuid.UUID]bool, len(projectIDs))
+	for _, id := range projectIDs {
+		in[id] = true
+	}
+	result := []model.MilestoneWithProgress{}
+	for _, ms := range m.milestones {
+		if in[ms.ProjectID] && (page.Status == "" || ms.Status == page.Status) {
+			result = append(result, model.MilestoneWithProgress{Milestone: *ms})
+		}
+	}
+	return result, m.acrossHasMore, nil
 }
 
 func (m *mockMilestoneRepo) Update(_ context.Context, ms *model.Milestone) error {

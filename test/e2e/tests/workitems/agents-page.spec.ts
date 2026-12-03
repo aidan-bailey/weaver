@@ -32,7 +32,7 @@ test.describe('Agents page', () => {
     try {
       // Reachable from the project's sidebar, between Repositories and Queues.
       await page.goto(`/d/projects/${testProject.key}`);
-      const nav = page.getByRole('link', { name: 'Agents', exact: true }).filter({ visible: true }).first();
+      const nav = page.locator(`a[href$="/projects/${testProject.key}/agents"]`).filter({ visible: true }).first();
       await nav.click();
       await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/agents$`));
       await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();

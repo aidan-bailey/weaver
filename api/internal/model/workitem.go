@@ -147,6 +147,7 @@ type WorkItem struct {
 	ResolvedAt      *time.Time             `json:"resolved_at,omitempty"`
 	EstimatedSeconds *int                  `json:"estimated_seconds,omitempty"`
 	SLATargetAt     *time.Time             `json:"sla_target_at,omitempty"`
+	StatusCategory  string                 `json:"status_category,omitempty"` // set only by ListAcross
 	CreatedAt       time.Time              `json:"created_at"`
 	UpdatedAt       time.Time              `json:"updated_at"`
 	DeletedAt       *time.Time             `json:"-"`
@@ -197,6 +198,8 @@ type WorkItemFilter struct {
 	Dependency      string     // "", DependencyBlocked or DependencyReady
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
+	ProjectIDs       []uuid.UUID // when non-empty, restrict to these projects (replaces the single project_id condition)
+	StatusCategories []string    // filter by workflow status category: todo, in_progress, done, cancelled
 	Search     string     // full-text search query
 	Sort       string     // sort field: created_at, updated_at, priority, due_date, item_number
 	Order      string     // asc or desc

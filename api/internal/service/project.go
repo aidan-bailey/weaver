@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,7 @@ type ProjectRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
 	ListByUser(ctx context.Context, userID uuid.UUID) ([]model.Project, error)
 	ListAll(ctx context.Context) ([]model.Project, error)
+	ListScope(ctx context.Context, userID uuid.UUID, all bool) ([]model.ScopedProject, error)
 	GetSummaries(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectSummary, error)
 	CountByOwner(ctx context.Context, userID uuid.UUID) (int, error)
 	Update(ctx context.Context, project *model.Project) error
@@ -283,6 +285,70 @@ func (s *ProjectService) List(ctx context.Context, info *model.AuthInfo) ([]mode
 		}
 	}
 	return filtered, nil
+}
+
+// ResolveScope returns every project the caller may see across namespaces,
+// narrowed by q. It is the authorization boundary for the global list
+// endpoints: admins see every project unless they enabled
+// hide_non_member_projects, everyone else sees their non-customer memberships.
+// The result is never cached. A narrowing that matches nothing yields an empty
+// scope; a bare project key that matches several namespaces is rejected.
+func (s *ProjectService) ResolveScope(ctx context.Context, info *model.AuthInfo, q model.ScopeQuery) (*model.ProjectScope, error) {
+	all := info.GlobalRole == model.RoleAdmin && !s.adminHidesNonMemberProjects(ctx, info.UserID)
+	rows, err := s.projects.ListScope(ctx, info.UserID, all)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project scope: %w", err)
+	}
+
+	projects := make([]model.ScopedProject, 0, len(rows))
+	for _, p := range rows {
+		if len(q.Namespaces) == 0 || slices.Contains(q.Namespaces, p.NamespaceSlug) {
+			projects = append(projects, p)
+		}
+	}
+
+	if len(q.Projects) > 0 {
+		var narrowed []model.ScopedProject
+		for _, ref := range q.Projects {
+			matches, err := matchProjectRef(projects, ref)
+			if err != nil {
+				return nil, err
+			}
+			for _, m := range matches {
+				if !slices.ContainsFunc(narrowed, func(p model.ScopedProject) bool { return p.ProjectID == m.ProjectID }) {
+					narrowed = append(narrowed, m)
+				}
+			}
+		}
+		projects = narrowed
+	}
+
+	return &model.ProjectScope{Projects: projects, AllProjects: all}, nil
+}
+
+// matchProjectRef returns the projects a "<ns>/<KEY>" or bare "<KEY>" ref
+// names. A bare key that names projects in more than one namespace is ambiguous.
+func matchProjectRef(projects []model.ScopedProject, ref string) ([]model.ScopedProject, error) {
+	var matches []model.ScopedProject
+	if slug, key, qualified := strings.Cut(ref, "/"); qualified {
+		for _, p := range projects {
+			if p.NamespaceSlug == slug && p.ProjectKey == key {
+				matches = append(matches, p)
+			}
+		}
+		return matches, nil
+	}
+	for _, p := range projects {
+		if p.ProjectKey == ref {
+			matches = append(matches, p)
+		}
+	}
+	if len(matches) > 1 {
+		return nil, model.NewKeyedError(model.ErrValidation, "project_ref_ambiguous",
+			fmt.Sprintf("project key %q exists in more than one namespace; use <namespace>/%s", ref, ref),
+			map[string]string{"key": ref})
+	}
+	return matches, nil
 }
 
 // ListWithSummary returns projects with aggregate counts.

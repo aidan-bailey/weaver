@@ -10,6 +10,14 @@ import { ProjectListPage } from '@/pages/ProjectListPage'
 import { ProjectDetailPage } from '@/pages/ProjectDetailPage'
 import { PreferencesPage } from '@/pages/PreferencesPage'
 import { SystemSettingsPage } from '@/pages/SystemSettingsPage'
+import { SystemGeneralPage } from '@/pages/SystemGeneralPage'
+import { SystemWorkflowsPage } from '@/pages/SystemWorkflowsPage'
+import { SystemIntegrationsPage } from '@/pages/SystemIntegrationsPage'
+import { SystemAuthenticationPage } from '@/pages/SystemAuthenticationPage'
+import { SystemFeaturesPage } from '@/pages/SystemFeaturesPage'
+import { SystemAPIKeysPage } from '@/pages/SystemAPIKeysPage'
+import { SystemDirectoryPage } from '@/pages/SystemDirectoryPage'
+import { SystemRepositoriesPage } from '@/pages/SystemRepositoriesPage'
 import { InviteAcceptPage } from '@/pages/InviteAcceptPage'
 import { CliAuthorizePage } from '@/pages/CliAuthorizePage'
 import { RegisterPage } from '@/pages/RegisterPage'
@@ -17,6 +25,10 @@ import { VerifyEmailPage } from '@/pages/VerifyEmailPage'
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
 import UserPage from '@/pages/InboxPage'
+import { GlobalItemsPage } from '@/pages/GlobalItemsPage'
+import { GlobalMilestonesPage } from '@/pages/GlobalMilestonesPage'
+import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
+import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
 import { NamespaceSettingsPage } from '@/pages/NamespaceSettingsPage'
 
 /** Redirect to stored namespace or default */
@@ -49,11 +61,29 @@ export default function App() {
           <Route path="/:namespace" element={<NamespaceGuard />}>
             <Route path="projects" element={<ProjectListPage />} />
             <Route path="projects/:projectKey/*" element={<ProjectDetailPage />} />
+            <Route path="items" element={<GlobalItemsPage />} />
+            <Route path="milestones" element={<GlobalMilestonesPage />} />
+            <Route path="repositories" element={<GlobalRepositoriesPage />} />
+            <Route path="agents" element={<GlobalAgentsPage />} />
             <Route path="settings" element={<NamespaceSettingsPage />} />
           </Route>
           <Route path="/user/*" element={<UserPage />} />
           <Route path="/preferences/*" element={<PreferencesPage />} />
-          <Route path="/admin/*" element={<AdminRoute><SystemSettingsPage /></AdminRoute>} />
+          {/* Declared here, not in a splat route, so /admin/repositories outranks /:namespace/repositories */}
+          <Route path="/admin" element={<AdminRoute><SystemSettingsPage /></AdminRoute>}>
+            <Route index element={<Navigate to="general" replace />} />
+            <Route path="general" element={<SystemGeneralPage />} />
+            <Route path="directory" element={<SystemDirectoryPage />} />
+            {/* Backward-compat redirects from the previous routes */}
+            <Route path="users" element={<Navigate to="/admin/directory?tab=users" replace />} />
+            <Route path="project-overview" element={<Navigate to="/admin/directory?tab=projects" replace />} />
+            <Route path="workflows" element={<SystemWorkflowsPage />} />
+            <Route path="integrations" element={<SystemIntegrationsPage />} />
+            <Route path="repositories" element={<SystemRepositoriesPage />} />
+            <Route path="authentication" element={<SystemAuthenticationPage />} />
+            <Route path="features" element={<SystemFeaturesPage />} />
+            <Route path="api-keys" element={<SystemAPIKeysPage />} />
+          </Route>
         </Route>
         {/* Legacy /portal URLs redirect to AppShell support view */}
         <Route path="/portal/:namespace/projects/:projectKey/*" element={<PortalRedirect />} />

@@ -23,6 +23,9 @@ const (
 	DefaultTimeout = 15 * time.Second
 	// CreateTimeout bounds Create, which loom answers once the session runs.
 	CreateTimeout = 60 * time.Second
+	// ArchiveTimeout bounds ChatsArchive, which loom answers once the zip is
+	// built and which Weaver then streams through.
+	ArchiveTimeout = 10 * time.Minute
 	// maxBody caps a response read from loom.
 	maxBody = 8 << 20
 )
@@ -34,6 +37,12 @@ var (
 	ErrUnauthorized = errors.New("loom refused the integration token")
 	// ErrNotFound is loom answering 404: it has no such session.
 	ErrNotFound = errors.New("loom has no such session")
+	// ErrNotFinished is loom answering 503 to Pause or Kill: it did not
+	// finish the work in time, and the call may be retried.
+	ErrNotFinished = errors.New("loom did not finish the request in time")
+	// ErrArchiveBusy is loom answering 504 to ChatsArchive: it is still
+	// building the archive, and the call may be retried.
+	ErrArchiveBusy = errors.New("loom is still building the chat archive")
 )
 
 // RejectedError is loom answering 400 or 409; Message is loom's error text.
@@ -73,6 +82,44 @@ type SessionState struct {
 	Group      string
 	Verdict    string
 	WaitReason string
+	// LiveJobs counts the session's jobs that are held, queued or running.
+	LiveJobs int
+}
+
+// ChatConversation is one conversation transcript of a session's chat index.
+type ChatConversation struct {
+	ID         string `json:"id"`
+	Entrypoint string `json:"entrypoint"`
+	Current    bool   `json:"current"`
+	Started    string `json:"started"`
+	Updated    string `json:"updated"`
+	Bytes      int64  `json:"bytes"`
+}
+
+// ChatAgent is one subagent or teammate transcript of a session's chat index.
+type ChatAgent struct {
+	ID           string `json:"id"`
+	Conversation string `json:"conversation"`
+	Type         string `json:"type"`
+	Description  string `json:"description"`
+	Teammate     bool   `json:"teammate"`
+	State        string `json:"state"`
+	Started      string `json:"started"`
+	Missing      bool   `json:"missing"`
+	Bytes        int64  `json:"bytes"`
+}
+
+// Chats is GET /sessions/{id}/chats: every transcript of the session.
+type Chats struct {
+	Conversations []ChatConversation `json:"conversations"`
+	Agents        []ChatAgent        `json:"agents"`
+}
+
+// ChatPage is one page of a transcript's turns; Earlier is the cursor for the
+// next older page, nil on the first.
+type ChatPage struct {
+	Turns   []json.RawMessage `json:"turns"`
+	Earlier *int64            `json:"earlier"`
 }
 
 // Client calls one loom integration listener.
@@ -141,11 +188,21 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		Wait    struct {
 			Reason string `json:"reason"`
 		} `json:"wait"`
+		Jobs []struct {
+			State string `json:"state"`
+		} `json:"jobs"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, SessionState{}, fmt.Errorf("decoding loom session: %w", err)
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason}, nil
+	live := 0
+	for _, j := range s.Jobs {
+		switch j.State {
+		case "held", "queued", "running":
+			live++
+		}
+	}
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, LiveJobs: live}, nil
 }
 
 // Turns returns a page of the session's turns unchanged.
@@ -169,19 +226,107 @@ func (c *Client) Answer(ctx context.Context, id int64, ask string, body json.Raw
 	return err
 }
 
-// Kill kills the session: its agent, tmux session and worktree.
-func (c *Client) Kill(ctx context.Context, id int64) error {
-	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/kill"), nil, nil)
+// Pause pauses the session. A 503 is ErrNotFinished.
+func (c *Client) Pause(ctx context.Context, id int64) error {
+	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/pause"), nil, nil, notFinishedOn503)
 	return err
+}
+
+// Kill kills the session: its agent, tmux session and worktree. A 503 is
+// ErrNotFinished.
+func (c *Client) Kill(ctx context.Context, id int64) error {
+	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/kill"), nil, nil, notFinishedOn503)
+	return err
+}
+
+// Chats returns the index of the session's conversations and agents.
+func (c *Client) Chats(ctx context.Context, id int64) (Chats, error) {
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, "/chats"), nil, nil)
+	if err != nil {
+		return Chats{}, err
+	}
+	var out Chats
+	if err := json.Unmarshal(data, &out); err != nil {
+		return Chats{}, fmt.Errorf("decoding loom chats: %w", err)
+	}
+	if out.Conversations == nil {
+		out.Conversations = []ChatConversation{}
+	}
+	if out.Agents == nil {
+		out.Agents = []ChatAgent{}
+	}
+	return out, nil
+}
+
+// ChatTurns returns a page of one transcript's turns: conversation of, or
+// the agent of it when agent is set, older than before when before is set.
+func (c *Client) ChatTurns(ctx context.Context, id int64, of, agent, before string) (ChatPage, error) {
+	q := url.Values{"of": {of}}
+	if agent != "" {
+		q.Set("agent", agent)
+	}
+	if before != "" {
+		q.Set("before", before)
+	}
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, "/turns"), q, nil)
+	if err != nil {
+		return ChatPage{}, err
+	}
+	var out ChatPage
+	if err := json.Unmarshal(data, &out); err != nil {
+		return ChatPage{}, fmt.Errorf("decoding loom chat turns: %w", err)
+	}
+	if out.Turns == nil {
+		out.Turns = []json.RawMessage{}
+	}
+	return out, nil
+}
+
+// ChatsArchive streams the zip of the session's chats. The caller closes the
+// body. The size is the response's Content-Length, -1 when loom sent none.
+// A 504 is ErrArchiveBusy.
+func (c *Client) ChatsArchive(ctx context.Context, id int64) (io.ReadCloser, int64, error) {
+	path := sessionPath(id, "/chats/archive")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1"+path, nil)
+	if err != nil {
+		return nil, 0, fmt.Errorf("building loom request GET %s: %w", path, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/zip")
+	resp, err := (&http.Client{Timeout: ArchiveTimeout}).Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: GET %s: %v", ErrUnreachable, path, err)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp.Body, resp.ContentLength, nil
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if resp.StatusCode == http.StatusGatewayTimeout {
+		return nil, 0, ErrArchiveBusy
+	}
+	return nil, 0, statusError(http.MethodGet, path, resp.StatusCode, data)
 }
 
 func sessionPath(id int64, rest string) string {
 	return "/sessions/" + strconv.FormatInt(id, 10) + rest
 }
 
+// callOption adjusts how do maps a status.
+type callOption func(status int) error
+
+// notFinishedOn503 maps a 503 to ErrNotFinished, for the calls loom may fail
+// to finish in time (Pause and Kill).
+func notFinishedOn503(status int) error {
+	if status == http.StatusServiceUnavailable {
+		return ErrNotFinished
+	}
+	return nil
+}
+
 // do sends one request and maps loom's status to the package's errors. It
 // never puts the token or a body in an error.
-func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, query url.Values, body []byte) ([]byte, error) {
+func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, query url.Values, body []byte, opts ...callOption) ([]byte, error) {
 	target := c.baseURL + "/api/v1" + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -208,17 +353,28 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading %s %s: %v", ErrUnreachable, method, path, err)
 	}
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return data, nil
-	case resp.StatusCode == http.StatusUnauthorized:
-		return nil, ErrUnauthorized
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, ErrNotFound
-	case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusConflict:
-		return nil, &RejectedError{Status: resp.StatusCode, Message: errorText(data)}
+	}
+	for _, opt := range opts {
+		if err := opt(resp.StatusCode); err != nil {
+			return nil, err
+		}
+	}
+	return nil, statusError(method, path, resp.StatusCode, data)
+}
+
+// statusError maps a non-2xx status from loom to the package's errors.
+func statusError(method, path string, status int, data []byte) error {
+	switch {
+	case status == http.StatusUnauthorized:
+		return ErrUnauthorized
+	case status == http.StatusNotFound:
+		return ErrNotFound
+	case status == http.StatusBadRequest || status == http.StatusConflict:
+		return &RejectedError{Status: status, Message: errorText(data)}
 	default:
-		return nil, fmt.Errorf("%w: %s %s answered %d", ErrUnreachable, method, path, resp.StatusCode)
+		return fmt.Errorf("%w: %s %s answered %d", ErrUnreachable, method, path, status)
 	}
 }
 

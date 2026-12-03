@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { MouseEvent } from 'react'
-import { middleClickProps, openInNewWindow } from './middleClick'
+import { isPlainLeftClick, middleClickProps, openInNewWindow } from './middleClick'
 
 function makeMouseEvent(overrides: {
   button: number
@@ -108,5 +108,25 @@ describe('middleClickProps', () => {
     props.onAuxClick?.(event)
     expect(preventDefault).toHaveBeenCalledTimes(2)
     expect(onMiddleClick).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('isPlainLeftClick', () => {
+  const click = (overrides: Partial<Record<'button' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey', number | boolean>> = {}) =>
+    ({ button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...overrides }) as unknown as MouseEvent
+
+  it('accepts an unmodified left click', () => {
+    expect(isPlainLeftClick(click())).toBe(true)
+  })
+
+  it('rejects a middle or right click', () => {
+    expect(isPlainLeftClick(click({ button: 1 }))).toBe(false)
+    expect(isPlainLeftClick(click({ button: 2 }))).toBe(false)
+  })
+
+  it('rejects a click with a modifier key', () => {
+    for (const key of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey'] as const) {
+      expect(isPlainLeftClick(click({ [key]: true }))).toBe(false)
+    }
   })
 })

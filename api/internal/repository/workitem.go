@@ -111,7 +111,9 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 	qb := &queryBuilder{argIndex: 0}
 
 	// Base condition
-	if !filter.SkipProjectFilter {
+	if len(filter.ProjectIDs) > 0 {
+		qb.add("project_id = ANY(?)", pq.Array(filter.ProjectIDs))
+	} else if !filter.SkipProjectFilter {
 		qb.add("project_id = ?", projectID)
 	}
 	qb.add("deleted_at IS NULL")
@@ -124,6 +126,12 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 	// Status filter
 	if len(filter.Statuses) > 0 {
 		qb.add("status = ANY(?)", pq.Array(filter.Statuses))
+	}
+
+	// Status category filter (the workflow category of the item's status)
+	if len(filter.StatusCategories) > 0 {
+		qb.add("EXISTS (SELECT 1 FROM work_item_categories sc WHERE sc.work_item_id = wi.id AND sc.category = ANY(?))",
+			pq.Array(filter.StatusCategories))
 	}
 
 	// Priority filter

@@ -1,0 +1,76 @@
+import { describe, it, expect } from 'vitest'
+import {
+  buildGlobalItemsParams,
+  categoryStatus,
+  parseGlobalItemsParams,
+  toGlobalItemFilter,
+} from './globalItemsParams'
+
+describe('parseGlobalItemsParams', () => {
+  it('defaults an empty URL to the list view, newest first', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams())
+    expect(p).toMatchObject({ view: 'list', sort: 'created_at', order: 'desc', q: '', label: '', status: [], assignee: [] })
+  })
+
+  it('reads the API parameter names', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams(
+      'namespace=a,b&status_category=todo,done&assignees=me&milestones=m1&repositories=r1&type=bug&priority=high&label=x&q=hi&sort=title&order=asc&view=board',
+    ))
+    expect(p).toEqual({
+      namespace: ['a', 'b'], status: ['todo', 'done'], type: ['bug'], priority: ['high'], assignee: ['me'],
+      milestone: ['m1'], repositories: ['r1'], label: 'x', q: 'hi', sort: 'title', order: 'asc', view: 'board',
+    })
+  })
+
+  it('falls back on an unknown view or order', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams('view=grid&order=sideways'))
+    expect(p.view).toBe('list')
+    expect(p.order).toBe('desc')
+  })
+})
+
+describe('buildGlobalItemsParams', () => {
+  it('writes nothing for the defaults', () => {
+    expect(buildGlobalItemsParams(parseGlobalItemsParams(new URLSearchParams())).toString()).toBe('')
+  })
+
+  it('round-trips a full state', () => {
+    const qs = 'namespace=a%2Cb&status_category=todo&type=bug&priority=high&assignees=me&milestones=m1&repositories=r1&label=x&q=hi&view=board&sort=title&order=asc'
+    const p = parseGlobalItemsParams(new URLSearchParams(qs))
+    expect(parseGlobalItemsParams(buildGlobalItemsParams(p))).toEqual(p)
+  })
+
+  it('keeps a sort that differs from the default only in order', () => {
+    const p = { ...parseGlobalItemsParams(new URLSearchParams()), order: 'asc' as const }
+    expect(buildGlobalItemsParams(p).get('order')).toBe('asc')
+    expect(buildGlobalItemsParams(p).get('sort')).toBe('created_at')
+  })
+})
+
+describe('toGlobalItemFilter', () => {
+  it('sends the status selection as status_category and never as status', () => {
+    const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('status_category=todo,in_progress')))
+    expect(f.status_category).toEqual(['todo', 'in_progress'])
+    expect(f).not.toHaveProperty('status')
+  })
+
+  it('drops a category the API would reject', () => {
+    const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('status_category=todo,open')))
+    expect(f.status_category).toEqual(['todo'])
+  })
+
+  it('leaves unset fields undefined', () => {
+    const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams()))
+    expect(f).toMatchObject({ q: undefined, type: undefined, status_category: undefined, label: undefined })
+  })
+})
+
+describe('categoryStatus', () => {
+  it('names a status and its category', () => {
+    expect(categoryStatus('review', 'in_progress', 'Review')).toMatchObject([{ name: 'review', category: 'in_progress', display_name: 'Review' }])
+  })
+
+  it('files an unknown category under todo', () => {
+    expect(categoryStatus('x', '')[0].category).toBe('todo')
+  })
+})

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,12 @@ import (
 type srFakeCatalog struct {
 	repos   map[uuid.UUID]*model.SourceRepo
 	deleted map[uuid.UUID]bool
+
+	// ListAcross: repo -> linked projects, and the last call's arguments.
+	links            map[uuid.UUID][]uuid.UUID
+	acrossCalls      int
+	acrossCatalogIDs []uuid.UUID
+	acrossProjectIDs []uuid.UUID
 }
 
 func newSRFakeCatalog() *srFakeCatalog {
@@ -66,6 +73,29 @@ func (f *srFakeCatalog) ListByNamespace(_ context.Context, nsID uuid.UUID, inclu
 		out = append(out, *r)
 	}
 	return out, nil
+}
+
+// ListAcross records its arguments and returns the repositories of the
+// catalog namespaces, plus those linked to one of projectIDs.
+func (f *srFakeCatalog) ListAcross(_ context.Context, catalogNamespaceIDs, projectIDs []uuid.UUID, _ *uuid.UUID, _ int) ([]model.ScopedSourceRepo, bool, error) {
+	f.acrossCalls++
+	f.acrossCatalogIDs, f.acrossProjectIDs = catalogNamespaceIDs, projectIDs
+	var out []model.ScopedSourceRepo
+	for id, r := range f.repos {
+		if f.deleted[id] {
+			continue
+		}
+		var linked []uuid.UUID
+		for _, pid := range f.links[id] {
+			if slices.Contains(projectIDs, pid) {
+				linked = append(linked, pid)
+			}
+		}
+		if slices.Contains(catalogNamespaceIDs, r.NamespaceID) || len(linked) > 0 {
+			out = append(out, model.ScopedSourceRepo{Repo: *r, LinkedProjectIDs: linked})
+		}
+	}
+	return out, false, nil
 }
 
 func (f *srFakeCatalog) Update(_ context.Context, r *model.SourceRepo) error {
@@ -167,6 +197,7 @@ type srTestEnv struct {
 	catalog     *srFakeCatalog
 	assignments *srFakeAssignments
 	publisher   *srFakePublisher
+	nsRepo      *mockNamespaceRepo
 	nsMembers   *mockNamespaceMemberRepo
 	members     *mockProjectMemberRepo
 	ns          *model.Namespace
@@ -180,6 +211,7 @@ func newSRTestEnv(t *testing.T) *srTestEnv {
 	e.assignments = newSRFakeAssignments(e.catalog)
 
 	nsRepo := newMockNamespaceRepo()
+	e.nsRepo = nsRepo
 	e.nsMembers = newMockNamespaceMemberRepo()
 	projects := newMockProjectRepo()
 	e.members = newMockProjectMemberRepo()
@@ -712,4 +744,257 @@ func TestSyncNamespaceRepo_GenericNotWanted(t *testing.T) {
 	if srErrKey(err) != "repo_sync_unsupported" {
 		t.Fatalf("error = %v, want repo_sync_unsupported", err)
 	}
+}
+
+// --- ListAcross ---
+
+// addNamespace creates another namespace and returns it.
+func (e *srTestEnv) addNamespace(slug string) *model.Namespace {
+	ns := &model.Namespace{ID: uuid.New(), Slug: slug, DisplayName: slug}
+	e.nsRepo.Create(context.Background(), ns)
+	return ns
+}
+
+func scopeOf(allProjects bool, projects ...model.ScopedProject) *model.ProjectScope {
+	return &model.ProjectScope{Projects: projects, AllProjects: allProjects}
+}
+
+func TestListAcross_CatalogIsTheCallersNamespaceMemberships(t *testing.T) {
+	e := newSRTestEnv(t)
+	other := e.addNamespace("other")
+	info := e.nsUser(model.NamespaceRoleMember) // member of acme only
+	_ = other
+
+	_, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), nil, true, nil, 10)
+	if err != nil {
+		t.Fatalf("ListAcross: %v", err)
+	}
+	if len(e.catalog.acrossCatalogIDs) != 1 || e.catalog.acrossCatalogIDs[0] != e.ns.ID {
+		t.Errorf("catalog namespaces = %v, want only %v", e.catalog.acrossCatalogIDs, e.ns.ID)
+	}
+}
+
+func TestListAcross_NoMembershipNoScopeSkipsRepository(t *testing.T) {
+	e := newSRTestEnv(t)
+	rows, hasMore, err := e.svc.ListAcross(context.Background(), e.nsUser(""), scopeOf(false), nil, true, nil, 10)
+	if err != nil || hasMore || len(rows) != 0 {
+		t.Fatalf("rows = %v, hasMore = %v, err = %v, want an empty page", rows, hasMore, err)
+	}
+	if e.catalog.acrossCalls != 0 {
+		t.Errorf("repository called %d times, want 0", e.catalog.acrossCalls)
+	}
+}
+
+func TestListAcross_NamespaceFilterNarrowsMembership(t *testing.T) {
+	e := newSRTestEnv(t)
+	other := e.addNamespace("other")
+	info := e.nsUser(model.NamespaceRoleMember)
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: other.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+
+	cases := []struct {
+		filter []string
+		want   []uuid.UUID
+	}{
+		{[]string{"other"}, []uuid.UUID{other.ID}},
+		{[]string{"other", "acme"}, []uuid.UUID{other.ID, e.ns.ID}},
+		{[]string{"unknown"}, nil},
+	}
+	for _, c := range cases {
+		e.catalog.acrossCalls, e.catalog.acrossCatalogIDs = 0, nil
+		if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), c.filter, true, nil, 10); err != nil {
+			t.Fatalf("filter %v: %v", c.filter, err)
+		}
+		if !sameIDs(e.catalog.acrossCatalogIDs, c.want) {
+			t.Errorf("filter %v: catalog namespaces = %v, want %v", c.filter, e.catalog.acrossCatalogIDs, c.want)
+		}
+	}
+}
+
+func TestListAcross_NamespaceFilterNeverAddsANonMemberNamespace(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.addNamespace("other")
+	info := e.nsUser(model.NamespaceRoleMember) // not a member of other
+
+	if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), []string{"other"}, true, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.catalog.acrossCatalogIDs) != 0 {
+		t.Errorf("catalog namespaces = %v, want none: the caller is not a member of other", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func TestListAcross_AllProjectsListsEveryCatalog(t *testing.T) {
+	e := newSRTestEnv(t)
+	other := e.addNamespace("other")
+	info := e.nsUser("")
+	info.GlobalRole = model.RoleAdmin
+
+	if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(true), nil, true, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !sameIDs(e.catalog.acrossCatalogIDs, []uuid.UUID{e.ns.ID, other.ID}) {
+		t.Errorf("catalog namespaces = %v, want every namespace", e.catalog.acrossCatalogIDs)
+	}
+
+	e.catalog.acrossCatalogIDs = nil
+	if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(true), []string{"other"}, true, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !sameIDs(e.catalog.acrossCatalogIDs, []uuid.UUID{other.ID}) {
+		t.Errorf("catalog namespaces = %v, want only other", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func TestListAcross_AdminWhoHidesNonMemberProjectsGetsMembershipsOnly(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.addNamespace("other")
+	info := e.nsUser(model.NamespaceRoleMember)
+	info.GlobalRole = model.RoleAdmin
+
+	// the scope says AllProjects is false: the admin opted out of the global view
+	if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), nil, true, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if !sameIDs(e.catalog.acrossCatalogIDs, []uuid.UUID{e.ns.ID}) {
+		t.Errorf("catalog namespaces = %v, want only the membership", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func TestListAcross_WithoutCatalogOnlyScopedProjectsLink(t *testing.T) {
+	e := newSRTestEnv(t)
+	info := e.nsUser(model.NamespaceRoleMember)
+	project := model.ScopedProject{ProjectID: e.project.ID, NamespaceID: e.ns.ID}
+	linked := e.seedRepo(t, e.ns.ID, "https://github.com/acme/linked")
+	e.seedRepo(t, e.ns.ID, "https://github.com/acme/unlinked")
+	e.catalog.links = map[uuid.UUID][]uuid.UUID{linked.ID: {e.project.ID}}
+
+	rows, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false, project), nil, false, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.catalog.acrossCatalogIDs) != 0 {
+		t.Errorf("catalog namespaces = %v, want none", e.catalog.acrossCatalogIDs)
+	}
+	if len(rows) != 1 || rows[0].Repo.ID != linked.ID {
+		t.Fatalf("rows = %v, want only the linked repository", rows)
+	}
+	if !sameIDs(e.catalog.acrossProjectIDs, []uuid.UUID{e.project.ID}) {
+		t.Errorf("project IDs = %v, want the scope's", e.catalog.acrossProjectIDs)
+	}
+}
+
+// srCountingAuthSources counts how a service resolves auth sources.
+type srCountingAuthSources struct {
+	logins        map[uuid.UUID]map[string]bool
+	singleLookups int
+	batchLookups  int
+	batchedIDs    []uuid.UUID
+}
+
+func (f *srCountingAuthSources) AuthSources(_ context.Context, id uuid.UUID) (map[string]bool, error) {
+	f.singleLookups++
+	return f.logins[id], nil
+}
+
+func (f *srCountingAuthSources) AuthSourcesFor(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	f.batchLookups++
+	f.batchedIDs = ids
+	return f.logins, nil
+}
+
+// TestListAcross_AuthSourcesBatched pins that a page whose rows come from
+// several namespaces costs one installation lookup, not one per namespace.
+func TestListAcross_AuthSourcesBatched(t *testing.T) {
+	e := newSRTestEnv(t)
+	info := e.nsUser(model.NamespaceRoleMember)
+	other := e.addNamespace("other")
+	third := e.addNamespace("third")
+	app := e.seedRepo(t, e.ns.ID, "https://github.com/acme/api")
+	appOther := e.seedRepo(t, other.ID, "https://github.com/acme/web")
+	noneThird := e.seedRepo(t, third.ID, "https://github.com/acme/cli")
+	tok := "enc(x)"
+	withToken := e.seedRepo(t, e.ns.ID, "https://github.com/acme/tok")
+	e.catalog.repos[withToken.ID].TokenEnc = &tok
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: other.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: third.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+	sources := &srCountingAuthSources{logins: map[uuid.UUID]map[string]bool{
+		e.ns.ID: {"acme": true}, other.ID: {"acme": true}, third.ID: {},
+	}}
+	e.svc.SetAuthSources(sources)
+
+	rows, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), nil, true, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sources.batchLookups != 1 || sources.singleLookups != 0 {
+		t.Errorf("batched lookups = %d, per-namespace lookups = %d; want 1 and 0", sources.batchLookups, sources.singleLookups)
+	}
+	if !sameIDs(sources.batchedIDs, []uuid.UUID{e.ns.ID, other.ID, third.ID}) {
+		t.Errorf("batched namespaces = %v, want each page namespace once", sources.batchedIDs)
+	}
+	got := map[uuid.UUID]string{}
+	for _, r := range rows {
+		got[r.Repo.ID] = r.Repo.AuthSource
+	}
+	want := map[uuid.UUID]string{
+		app.ID: model.SourceRepoAuthApp, appOther.ID: model.SourceRepoAuthApp,
+		noneThird.ID: model.SourceRepoAuthNone, withToken.ID: model.SourceRepoAuthToken,
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("repo %s: AuthSource = %q, want %q", id, got[id], w)
+		}
+	}
+}
+
+func TestListAcross_AuthSourcesFailureFallsBack(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.svc.SetAuthSources(srFakeAuthSources{err: errors.New("db down")})
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/acme/api")
+	rows, _, err := e.svc.ListAcross(context.Background(), e.nsUser(model.NamespaceRoleMember), scopeOf(false), nil, true, nil, 10)
+	if err != nil || len(rows) != 1 || rows[0].Repo.ID != repo.ID || rows[0].Repo.AuthSource != model.SourceRepoAuthNone {
+		t.Fatalf("rows = %+v, %v; want the repository listed without an app auth source", rows, err)
+	}
+}
+
+// slugLookupCounter counts GetBySlug calls on the namespace fake.
+type slugLookupCounter struct {
+	SourceRepoNamespaceLookup
+	getBySlug int
+}
+
+func (c *slugLookupCounter) GetBySlug(ctx context.Context, slug string) (*model.Namespace, error) {
+	c.getBySlug++
+	return c.SourceRepoNamespaceLookup.GetBySlug(ctx, slug)
+}
+
+func TestListAcross_NamespaceFilterResolvesSlugsWithoutPerSlugLookups(t *testing.T) {
+	e := newSRTestEnv(t)
+	other := e.addNamespace("other")
+	info := e.nsUser(model.NamespaceRoleMember)
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: other.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+	counter := &slugLookupCounter{SourceRepoNamespaceLookup: e.svc.namespaces}
+	e.svc.namespaces = counter
+
+	if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), []string{"other", "acme", "nope"}, true, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if counter.getBySlug != 0 {
+		t.Errorf("GetBySlug called %d times, want 0", counter.getBySlug)
+	}
+	if !sameIDs(e.catalog.acrossCatalogIDs, []uuid.UUID{other.ID, e.ns.ID}) {
+		t.Errorf("catalog namespaces = %v, want other and acme", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func sameIDs(a, b []uuid.UUID) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, id := range a {
+		if !slices.Contains(b, id) {
+			return false
+		}
+	}
+	return true
 }

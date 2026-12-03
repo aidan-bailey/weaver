@@ -21,8 +21,9 @@ function codeGet(request: APIRequestContext, token: string, repoId: string, rout
 }
 
 // The E2E worker's /etc/gitconfig rewrites weaver-e2e/<name> to the GitHub
-// stub's git fixture (branches main and feature; README.md, "mirrored by
-// Weaver\n", only on main). The API reads the worker's mirror volume read-only.
+// stub's git fixture (branches main and feature, tag v1; README.md ("mirrored
+// by Weaver"), src/hello.go and docs/guide.md only on main). The API reads the
+// worker's mirror volume read-only.
 test.describe('Repository code', () => {
   test('a project member reads the mirrored repository through the API', async ({ request, testUser, testProject }) => {
     const name = `code-${randomUUID().slice(0, 8)}`;
@@ -48,12 +49,13 @@ test.describe('Repository code', () => {
       const branchesBody = (await branches.json()).data;
       expect(branchesBody.default_branch).toBe('main');
       expect(branchesBody.branches.map((b: { name: string }) => b.name).sort()).toEqual(['feature', 'main']);
+      expect(branchesBody.tags.map((t: { name: string }) => t.name)).toEqual(['v1']);
       expect(branchesBody.synced_at).toEqual(expect.any(String));
 
       const file = await codeGet(request, testUser.token, repo.id, 'file?path=README.md');
       expect(file.status()).toBe(200);
       const fileBody = (await file.json()).data;
-      expect(fileBody.content).toBe('mirrored by Weaver\n');
+      expect(fileBody.content).toBe('mirrored by Weaver\n\nSee [the source](src).\n');
       expect(fileBody.ref).toBe('main');
 
       const search = await codeGet(request, testUser.token, repo.id, 'search?q=mirrored');

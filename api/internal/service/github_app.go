@@ -27,6 +27,9 @@ type GitHubInstallationRepository interface {
 	Revoke(ctx context.Context, namespaceID, installationID uuid.UUID) (bool, error)
 	ListGrants(ctx context.Context) ([]model.GitHubInstallationGrant, error)
 	ListActiveForNamespace(ctx context.Context, namespaceID uuid.UUID) ([]model.GitHubInstallation, error)
+	// ListActiveLoginsForNamespaces returns each namespace's active granted
+	// account logins in one query.
+	ListActiveLoginsForNamespaces(ctx context.Context, namespaceIDs []uuid.UUID) (map[uuid.UUID][]string, error)
 }
 
 // GitHubAppSourceRepos is the source repository persistence GitHubAppService reads.
@@ -304,6 +307,32 @@ func (s *GitHubAppService) AuthSources(ctx context.Context, namespaceID uuid.UUI
 		logins[strings.ToLower(in.AccountLogin)] = true
 	}
 	return logins, nil
+}
+
+// AuthSourcesFor is AuthSources for several namespaces in one query. Every
+// requested namespace has an entry, empty when it has no installation.
+func (s *GitHubAppService) AuthSourcesFor(ctx context.Context, namespaceIDs []uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	out := make(map[uuid.UUID]map[string]bool, len(namespaceIDs))
+	for _, id := range namespaceIDs {
+		out[id] = map[string]bool{}
+	}
+	if !s.Configured() || len(namespaceIDs) == 0 {
+		return out, nil
+	}
+	byNS, err := s.installations.ListActiveLoginsForNamespaces(ctx, namespaceIDs)
+	if err != nil {
+		return nil, fmt.Errorf("listing namespaces' github installations: %w", err)
+	}
+	for id, logins := range byNS {
+		set, ok := out[id]
+		if !ok {
+			continue
+		}
+		for _, l := range logins {
+			set[strings.ToLower(l)] = true
+		}
+	}
+	return out, nil
 }
 
 // ListNamespaceInstallations returns the active installations granted to a

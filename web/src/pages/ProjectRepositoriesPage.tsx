@@ -67,7 +67,7 @@ export function ProjectRepositoriesPage() {
         <ul className="border border-gray-200 dark:border-gray-700 rounded-lg divide-y divide-gray-200 dark:divide-gray-700">
           {(repos ?? []).map((repo) => (
             <li key={repo.id} className="flex items-start justify-between gap-3 p-4">
-              <RepositorySummary repo={repo} />
+              <RepositorySummary repo={repo} to={p(`/projects/${projectKey}/repositories/${repo.id}`)} />
               <div className="flex items-center gap-2 shrink-0">
                 <a
                   href={safeRepoHref(repo.url)}

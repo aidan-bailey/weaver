@@ -524,6 +524,10 @@ func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uu
 	return out, nil
 }
 
+func (m *mockWorkItemRepo) CategoriesFor(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]string, error) {
+	return map[uuid.UUID]string{}, nil
+}
+
 func (m *mockWorkItemRepo) GetParentSummaries(_ context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error) {
 	out := make(map[uuid.UUID]model.ParentSummary)
 	for _, cid := range childIDs {
@@ -1264,6 +1268,10 @@ func (m *mockMilestoneRepo) ListWithProgress(_ context.Context, projectID uuid.U
 		}
 	}
 	return result, nil
+}
+
+func (m *mockMilestoneRepo) ListWithProgressAcross(_ context.Context, projectIDs []uuid.UUID, page model.MilestonePage) ([]model.MilestoneWithProgress, bool, error) {
+	return nil, false, nil
 }
 
 func (m *mockMilestoneRepo) Update(_ context.Context, ms *model.Milestone) error {

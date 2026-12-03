@@ -1,0 +1,188 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext } from '@playwright/test';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { LOOM_WORKSPACE, createLoggedInUser, ensureLoomAgent, stubSessions } from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// The memory store's guarantees rest on Postgres (row locks, version
+// numbering, tombstones), which no Go test reaches; this spec proves them
+// through the API.
+
+/** A generic repository assigned to the project, mapped to the stub's workspace, with the Loom Agent a member. */
+async function setUp(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
+  const adminToken = getAdminToken();
+  const botId = await ensureLoomAgent(request, adminToken);
+  await api.addMember(request, testUser.token, testProject.key, botId, 'member');
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
+    url: `https://git.example.test/e2e/mem-${suffix}`,
+    name: `mem-repo-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+  return { repo, suffix };
+}
+
+function memories(repoId: string, route = '') {
+  return `${BASE_URL}/api/v1/repositories/${repoId}/memories${route}`;
+}
+
+function auth(token: string) {
+  return { Authorization: `Bearer ${token}` };
+}
+
+async function put(request: APIRequestContext, token: string, repoId: string, path: string, data: Record<string, unknown>) {
+  return request.put(memories(repoId, `/file?path=${encodeURIComponent(path)}`), { headers: auth(token), data });
+}
+
+async function errorKey(res: { json(): Promise<any> }): Promise<string> {
+  return (await res.json()).error?.error_key;
+}
+
+test.describe('Repository memories API', () => {
+  test('versions survive delete and re-create, and history pages by cursor', async ({ request, testUser, testProject }) => {
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      const tok = testUser.token;
+      let res = await put(request, tok, repo.id, 'a.md', { content: 'one' });
+      expect(res.status()).toBe(201);
+      let body = (await res.json()).data;
+      expect(body.version).toBe(1);
+      expect(body.author).toBe('human');
+
+      res = await put(request, tok, repo.id, 'a.md', { content: 'one' });
+      expect(res.status()).toBe(200);
+      expect((await res.json()).data.version).toBe(1);
+
+      res = await put(request, tok, repo.id, 'a.md', { content: 'two' });
+      expect(res.status()).toBe(201);
+      expect((await res.json()).data.version).toBe(2);
+
+      res = await request.delete(memories(repo.id, '/file?path=a.md'), { headers: auth(tok) });
+      expect(res.status()).toBe(204);
+
+      res = await request.get(memories(repo.id, '/file?path=a.md'), { headers: auth(tok) });
+      expect(res.status()).toBe(404);
+      expect(await errorKey(res)).toBe('memory_file_not_found');
+
+      res = await request.get(memories(repo.id), { headers: auth(tok) });
+      expect((await res.json()).data.files.map((f: { path: string }) => f.path)).not.toContain('a.md');
+
+      // The old content again: a new version, not a no-op against the tombstone.
+      res = await put(request, tok, repo.id, 'a.md', { content: 'two' });
+      expect(res.status()).toBe(201);
+      expect((await res.json()).data.version).toBe(4);
+
+      res = await request.get(memories(repo.id, '/versions?path=a.md'), { headers: auth(tok) });
+      body = (await res.json()).data;
+      expect(body.versions.map((v: { version: number }) => v.version)).toEqual([4, 3, 2, 1]);
+      expect(body.versions[1].deleted).toBe(true);
+      for (const v of body.versions) expect(v).not.toHaveProperty('content');
+      expect(body.next_cursor).toBeNull();
+
+      res = await request.get(memories(repo.id, '/versions?path=a.md&limit=2'), { headers: auth(tok) });
+      body = (await res.json()).data;
+      expect(body.versions.map((v: { version: number }) => v.version)).toEqual([4, 3]);
+      expect(body.next_cursor).toEqual(expect.any(String));
+      res = await request.get(memories(repo.id, `/versions?path=a.md&limit=2&cursor=${body.next_cursor}`), { headers: auth(tok) });
+      body = (await res.json()).data;
+      expect(body.versions.map((v: { version: number }) => v.version)).toEqual([2, 1]);
+      expect(body.next_cursor).toBeNull();
+
+      // One old version, with its content.
+      const v1 = body.versions[1].id;
+      res = await request.get(memories(repo.id, `/versions/${v1}`), { headers: auth(tok) });
+      expect((await res.json()).data.content).toBe('one');
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('identical writes at the same moment store one version', async ({ request, testUser, testProject }) => {
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      const tok = testUser.token;
+      expect((await put(request, tok, repo.id, 'race.md', { content: 'one' })).status()).toBe(201);
+      // The waiters block on the file row's lock while the first commits; each
+      // must then see the new content and write nothing.
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => put(request, tok, repo.id, 'race.md', { content: 'two' })),
+      );
+      const statuses = results.map((r) => r.status()).sort();
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 201]);
+      const history = (await (await request.get(memories(repo.id, '/versions?path=race.md'), { headers: auth(tok) })).json()).data;
+      expect(history.versions.map((v: { version: number }) => v.version)).toEqual([2, 1]);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('MEMORY.md is never stored', async ({ request, testUser, testProject }) => {
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      for (const path of ['MEMORY.md', 'memory.md']) {
+        const res = await put(request, testUser.token, repo.id, path, { content: '- [x](x.md)' });
+        expect(res.status()).toBe(400);
+        expect(await errorKey(res)).toBe('memory_index_not_storable');
+      }
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a viewer reads but cannot write, and an outsider sees nothing', async ({ request, testUser, testProject }) => {
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const adminToken = getAdminToken();
+      const viewer = await createLoggedInUser(request, adminToken, `mem-viewer-${suffix}@e2e.test`, 'Memory Viewer');
+      await api.addMember(request, testUser.token, testProject.key, viewer.id, 'viewer');
+      const outsider = await createLoggedInUser(request, adminToken, `mem-outsider-${suffix}@e2e.test`, 'Memory Outsider');
+
+      expect((await request.get(memories(repo.id), { headers: auth(viewer.token) })).status()).toBe(200);
+      const res = await put(request, viewer.token, repo.id, 'v.md', { content: 'x' });
+      expect(res.status()).toBe(403);
+      expect(await errorKey(res)).toBe('memory_write_forbidden');
+
+      expect((await request.get(memories(repo.id), { headers: auth(outsider.token) })).status()).toBe(404);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("the Loom Agent's writes are recorded as Claude's and indexed", async ({ request, testUser, testProject }) => {
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      // Weaver mints the Loom Agent a key when it starts an agent session.
+      const item = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Remember things', type: 'task', repository_ids: [repo.id],
+      });
+      const displayId = `${testProject.key}-${item.item_number}`;
+      const sessionUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`;
+      const started = await request.post(sessionUrl, { headers: auth(testUser.token), data: {} });
+      expect(started.status()).toBe(201);
+      const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
+      const botKey = sent?.created.mcp_servers?.weaver?.env?.WEAVER_API_KEY;
+      expect(botKey).toMatch(/^wvk_/);
+
+      const res = await put(request, botKey!, repo.id, 'b.md', {
+        content: '---\nname: Bee\ndescription: the b one\n---\nbody\n',
+        loom_workspace: LOOM_WORKSPACE,
+        agent: 'claude-code',
+      });
+      expect(res.status()).toBe(201);
+      const body = (await res.json()).data;
+      expect(body.author).toBe('claude');
+      expect(body.user.display_name).toBe('Loom Agent');
+      expect(body.loom_workspace).toBe(LOOM_WORKSPACE);
+      expect(body.agent).toBe('claude-code');
+
+      const list = (await (await request.get(memories(repo.id), { headers: auth(testUser.token) })).json()).data;
+      expect(list.index).toContain('- [Bee](b.md) — the b one');
+      expect(list.files.find((f: { path: string }) => f.path === 'b.md').author).toBe('claude');
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+});

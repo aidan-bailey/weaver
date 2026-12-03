@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -21,6 +22,8 @@ type gaFakeInstallations struct {
 	byID   map[uuid.UUID]*model.GitHubInstallation
 	grants map[[2]uuid.UUID]bool // {namespaceID, installationID}
 	slugs  map[uuid.UUID][2]string
+
+	loginLookups int // ListActiveLoginsForNamespaces calls
 }
 
 func newGAFakeInstallations() *gaFakeInstallations {
@@ -101,6 +104,17 @@ func (f *gaFakeInstallations) ListActiveForNamespace(_ context.Context, nsID uui
 	for key := range f.grants {
 		if e := f.byID[key[1]]; key[0] == nsID && e != nil && e.Status == model.GitHubInstallationActive {
 			out = append(out, *e)
+		}
+	}
+	return out, nil
+}
+
+func (f *gaFakeInstallations) ListActiveLoginsForNamespaces(_ context.Context, ids []uuid.UUID) (map[uuid.UUID][]string, error) {
+	f.loginLookups++
+	out := map[uuid.UUID][]string{}
+	for key := range f.grants {
+		if e := f.byID[key[1]]; e != nil && e.Status == model.GitHubInstallationActive && slices.Contains(ids, key[0]) {
+			out[key[0]] = append(out[key[0]], e.AccountLogin)
 		}
 	}
 	return out, nil
@@ -355,6 +369,35 @@ func TestRevoke(t *testing.T) {
 
 // --- Auth sources and picker ---
 
+func TestAuthSourcesFor_OneInstallationLookupForManyNamespaces(t *testing.T) {
+	e := newGATestEnv(t, true)
+	acme := e.seedInstallation("Acme", model.GitHubInstallationActive)
+	gone := e.seedInstallation("old", model.GitHubInstallationRemoved)
+	other, empty := uuid.New(), uuid.New()
+	e.installations.grants[[2]uuid.UUID{e.ns.ID, acme.ID}] = true
+	e.installations.grants[[2]uuid.UUID{other, acme.ID}] = true
+	e.installations.grants[[2]uuid.UUID{other, gone.ID}] = true
+
+	got, err := e.svc.AuthSourcesFor(context.Background(), []uuid.UUID{e.ns.ID, other, empty})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.installations.loginLookups != 1 {
+		t.Errorf("installation lookups = %d, want 1 for three namespaces", e.installations.loginLookups)
+	}
+	if !got[e.ns.ID]["acme"] || !got[other]["acme"] || len(got[other]) != 1 {
+		t.Errorf("logins = %v, want acme for the two granted namespaces and nothing for the removed installation", got)
+	}
+	if set, ok := got[empty]; !ok || len(set) != 0 {
+		t.Errorf("namespace without grants = %v, %v; want an empty entry", set, ok)
+	}
+
+	u, err := newGATestEnv(t, false).svc.AuthSourcesFor(context.Background(), []uuid.UUID{e.ns.ID})
+	if err != nil || len(u[e.ns.ID]) != 0 {
+		t.Fatalf("unconfigured AuthSourcesFor = %v, %v", u, err)
+	}
+}
+
 func TestAuthSources(t *testing.T) {
 	e := newGATestEnv(t, true)
 	acme := e.seedInstallation("Acme", model.GitHubInstallationActive)
@@ -464,6 +507,17 @@ type srFakeAuthSources struct {
 
 func (f srFakeAuthSources) AuthSources(context.Context, uuid.UUID) (map[string]bool, error) {
 	return f.logins, f.err
+}
+
+func (f srFakeAuthSources) AuthSourcesFor(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[uuid.UUID]map[string]bool{}
+	for _, id := range ids {
+		out[id] = f.logins
+	}
+	return out, nil
 }
 
 func TestSourceRepoService_AnnotatesAuth(t *testing.T) {

@@ -23,11 +23,16 @@ const test = base.extend({
 });
 
 test.describe('Admin directory — Users tab on mobile', () => {
-  // Ensure a non-admin user exists for tests that expect a role combobox
+  // Ensure a non-admin user exists for tests that expect a role combobox.
+  // The list is sorted by display name and other admin specs promote users
+  // whose names sort first, so a test that needs a non-admin row (one with a
+  // project limit) must look this user up by name, not take the first row.
+  let mobileUserName: string;
   test.beforeAll(async ({ request }) => {
     const adminToken = getAdminToken();
     const uniqueId = randomUUID().slice(0, 8);
-    await api.createUser(request, adminToken, `mobile-${uniqueId}@e2e.local`, `Mobile User ${uniqueId}`);
+    mobileUserName = `Mobile User ${uniqueId}`;
+    await api.createUser(request, adminToken, `mobile-${uniqueId}@e2e.local`, mobileUserName);
   });
 
   test('directory page header and Users tab controls are accessible on mobile', async ({ page }) => {
@@ -65,22 +70,20 @@ test.describe('Admin directory — Users tab on mobile', () => {
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto('/admin/directory');
 
-    // Wait for a combobox to appear (non-admin user loaded)
-    const firstCombobox = page.getByRole('combobox').first();
-    await expect(firstCombobox).toBeVisible({ timeout: 10000 });
-
-    // Click the chevron button of a non-admin user row to expand it
-    // The row structure has a chevron > avatar > name on line 1, controls on line 2
-    // Find the parent row and click it
-    const userRow = firstCombobox.locator('xpath=ancestor::*[@class and contains(@class,"cursor")]').first();
-    await userRow.click();
+    // Narrow the list to this spec's own non-admin user. The visible name
+    // belongs to the mobile row (the desktop row is hidden at this width), and
+    // clicking it bubbles to the row's expand handler.
+    await page.getByPlaceholder(/Search users/i).fill(mobileUserName);
+    const userName = page.getByText(mobileUserName, { exact: true }).locator('visible=true');
+    await expect(userName).toBeVisible({ timeout: 10000 });
+    await userName.click();
 
     // The expanded section should show a project limit input on mobile
     // (hidden on desktop, shown in expanded panel on mobile). The Users tab
     // no longer shows the global default panels — those moved to the Settings
-    // tab — so the per-user limit is the first spinbutton on the page.
-    const spinbuttons = page.getByRole('spinbutton');
-    await expect(spinbuttons.first()).toBeVisible({ timeout: 5000 });
+    // tab — and the search leaves one user, so a spinbutton on the page is
+    // that user's limit.
+    await expect(page.getByRole('spinbutton').first()).toBeVisible({ timeout: 5000 });
   });
 
   test('Users tab search filters the user list', async ({ page, request }) => {

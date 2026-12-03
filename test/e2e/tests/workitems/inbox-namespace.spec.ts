@@ -183,9 +183,11 @@ test.describe('CreateWorkItemModal — cross-namespace project picker', () => {
     await expect(defaultBtn).toBeVisible({ timeout: 5000 });
     await expect(nsBtn).toBeVisible();
 
-    // Namespace info should be visible in the project buttons
-    await expect(defaultBtn.getByText('default', { exact: true })).toBeVisible();
-    await expect(nsBtn.getByText(nsSlug, { exact: true })).toBeVisible();
+    // The picker groups projects under a namespace header, and each option's
+    // name leads with its namespace.
+    await expect(dialog.getByText(`Create NS ${nsSlug}`, { exact: true })).toBeVisible();
+    await expect(defaultBtn).toHaveAccessibleName(new RegExp(`^.+ / ${defaultProjectKey} — `));
+    await expect(nsBtn).toHaveAccessibleName(`Create NS ${nsSlug} / ${nsProjectKey} — NS Create Proj ${nsProjectKey}`);
 
     // Search filters across namespace projects (search by namespace slug)
     const searchInput = dialog.getByPlaceholder(/search project/i);

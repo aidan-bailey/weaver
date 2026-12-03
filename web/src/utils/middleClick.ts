@@ -39,3 +39,12 @@ export function middleClickProps(onMiddleClick?: () => void): {
     },
   }
 }
+
+/**
+ * True for an unmodified left click on a link: the one click an app handler
+ * should take over. A modified or middle click is left to the browser, which
+ * opens the link's `href` in a new tab.
+ */
+export function isPlainLeftClick(e: MouseEvent): boolean {
+  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+}

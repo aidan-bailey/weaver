@@ -8,7 +8,7 @@
 
 ## Procedure
 
-1. **A page in an existing sidebar section:** add its item to the right builder in `web/src/utils/sidebarNav.ts` (`userNavItems`, `projectNavItems`, `preferencesNavItems`, `systemSettingsNavItems`). The sidebar and the palette both pick it up; that is the whole navigation edit.
+1. **A page in an existing sidebar section:** add its item to the right builder in `web/src/utils/sidebarNav.ts` (`userNavItems`, `namespaceNavItems`, `projectNavItems`, `preferencesNavItems`, `systemSettingsNavItems`). The sidebar and the palette both pick it up; that is the whole navigation edit.
 2. **A page with no sidebar entry:** add a hand-written entry in `buildNavigationCatalog` (`web/src/utils/navigationCatalog.ts`).
 3. **A new sidebar section:** export a new `*NavItems` builder, wire it into `buildNavigationCatalog`, and add it to `builderCalls` in `web/src/utils/navigationCatalog.test.ts`. The test `covers every *NavItems builder sidebarNav exports` fails until you do.
 4. **Label it** with `t(...)`: add the key to `web/src/i18n/en.json` and every other locale file.
@@ -19,6 +19,7 @@
 
 - **Keep `web/src/utils/sidebarNav.ts` and `web/src/utils/navigationCatalog.ts` free of `@/api/client`.** Vitest runs with no DOM, and the client touches `localStorage` at import time, so importing it makes the catalog suite throw before a test runs.
 - **A gate in only one place is the bug.** A page hidden in the sidebar but listed in the palette is a row that 403s on click; one guarded only in the palette is reachable by URL.
+- **A page at `/:namespace/<segment>` shadows a same-named child of a splat route (`/admin/*`, `/user/*`, `/preferences/*`).** React Router ranks `/:namespace/repositories` above `/admin/*`, so `/admin/repositories` rendered the namespace Repositories page; the admin children are declared as nested routes in `web/src/App.tsx` (`/admin` with an `Outlet`) for that reason. Before adding a namespace-level segment, grep the splat pages' routes for it. **Caught by** the `/admin/repositories` case in `test/e2e/tests/admin/admin-smoke.spec.ts` (E2E only: Vitest has no DOM).
 
 ## What the gates won't tell you
 

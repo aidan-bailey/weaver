@@ -126,9 +126,10 @@ func getWorkItemTool() mcp.Tool {
 
 func listWorkItemsTool() mcp.Tool {
 	return mcp.NewTool("list_work_items",
-		mcp.WithDescription("List work items in a project with optional filters. IMPORTANT: When filtering by status, call list_statuses first to get the exact status names available in the project's workflow. Status names are system-wide but each project selects which ones to use, and they are case-sensitive (e.g. 'open', 'in_progress', not 'Open' or 'In Progress')."),
-		mcp.WithString("project", mcp.Required(), mcp.Description("Project key, e.g. TF")),
-		mcp.WithArray("status", mcp.WithStringItems(), mcp.Description("Filter by exact status names from list_statuses (case-sensitive, e.g. 'open', 'in_progress')")),
+		mcp.WithDescription("List work items in a project with optional filters. Omit project to list across every project you can reach (limited to the active namespace unless it is the default one); each row then shows its namespace. IMPORTANT: When filtering by status, call list_statuses first to get the exact status names available in the project's workflow. Status names are system-wide but each project selects which ones to use, and they are case-sensitive (e.g. 'open', 'in_progress', not 'Open' or 'In Progress'). Without a project, status and parent are not available: use status_category instead."),
+		mcp.WithString("project", mcp.Description("Project key, e.g. TF. Omit to list across all projects")),
+		mcp.WithArray("status", mcp.WithStringItems(), mcp.Description("Filter by exact status names from list_statuses (case-sensitive, e.g. 'open', 'in_progress'). Needs a project")),
+		mcp.WithArray("status_category", mcp.WithStringItems(), mcp.Description("Filter by workflow category: todo, in_progress, done, cancelled. Only without a project; with a project use status")),
 		mcp.WithArray("priority", mcp.WithStringItems(), mcp.Description("Filter by priority: critical, high, medium, low")),
 		mcp.WithArray("type", mcp.WithStringItems(), mcp.Description("Filter by type: task, ticket, bug, feedback, epic")),
 		mcp.WithString("assignee", mcp.Description("Filter by assignee: 'me', 'unassigned', or user email")),
@@ -365,23 +366,30 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 
-	project, err := request.RequireString("project")
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
+	project := request.GetString("project", "")
+	statuses := request.GetStringSlice("status", nil)
+	categories := request.GetStringSlice("status_category", nil)
+	parent := request.GetString("parent", "")
+	if project == "" && (len(statuses) > 0 || parent != "") {
+		return mcp.NewToolResultError("status and parent need a project; use status_category to filter across projects"), nil
+	}
+	if project != "" && len(categories) > 0 {
+		return mcp.NewToolResultError("status_category filters across projects; with a project, filter by status"), nil
 	}
 
 	params := ListWorkItemsParams{
-		Project:      project,
-		Statuses:     request.GetStringSlice("status", nil),
-		Priorities:   request.GetStringSlice("priority", nil),
-		Types:        request.GetStringSlice("type", nil),
-		Assignee:     request.GetString("assignee", ""),
-		Milestones:   request.GetStringSlice("milestone", nil),
-		Repositories: request.GetStringSlice("repositories", nil),
-		Parent:       request.GetString("parent", ""),
-		Search:       request.GetString("search", ""),
-		Dependency:   request.GetString("dependency", ""),
-		Limit:        request.GetInt("limit", 20),
+		Project:          project,
+		StatusCategories: categories,
+		Statuses:         statuses,
+		Priorities:       request.GetStringSlice("priority", nil),
+		Types:            request.GetStringSlice("type", nil),
+		Assignee:         request.GetString("assignee", ""),
+		Milestones:       request.GetStringSlice("milestone", nil),
+		Repositories:     request.GetStringSlice("repositories", nil),
+		Parent:           parent,
+		Search:           request.GetString("search", ""),
+		Dependency:       request.GetString("dependency", ""),
+		Limit:            request.GetInt("limit", 20),
 	}
 	if val, ok := request.GetArguments()["has_parent"]; ok && val != nil {
 		b := request.GetBool("has_parent", false)
@@ -420,6 +428,9 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		blocked := ""
 		if item.BlockerSummary != nil && item.BlockerSummary.Open > 0 {
 			blocked = " [blocked]"
+		}
+		if project == "" && item.NamespaceSlug != "" {
+			fmt.Fprintf(&extra, ", namespace: %s", item.NamespaceSlug)
 		}
 		fmt.Fprintf(&sb, "- **%s** [%s] %s%s (status: %s, priority: %s%s)\n",
 			item.DisplayID, item.Type, item.Title, blocked, item.Status, item.Priority, extra.String())

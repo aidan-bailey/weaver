@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
+import { useNamespacePath, toUrlSegment, fromUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useAuth } from '@/contexts/AuthContext'
@@ -38,6 +38,7 @@ import {
 } from '@/utils/paletteResults'
 import type { PaletteEntitySection, PaletteRow } from '@/utils/paletteResults'
 import type { NavigationEntry } from '@/utils/navigationCatalog'
+import { namespaceSectionLabel } from '@/utils/sidebarNav'
 import type { SearchResult } from '@/api/search'
 
 function entityIcon(type: string) {
@@ -108,7 +109,10 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   const navigate = useNavigate()
   const { guardedNavigate } = useNavigationGuard()
   const { segment } = useNamespacePath()
-  const { setActiveNamespace, showSwitcher } = useNamespaceContext()
+  const { namespace: routeSegment } = useParams<{ namespace: string }>()
+  const { namespaces, setActiveNamespace, showSwitcher } = useNamespaceContext()
+  // The namespace-pages heading follows the URL, which is right before the namespace list has loaded.
+  const urlSegment = routeSegment ?? segment
   const { user } = useAuth()
 
   const lastProjectKey = useLastProjectKey()
@@ -313,11 +317,21 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     [selectedIndex, rows, openRow, scrollSelectedIntoView, onClose],
   )
 
-  /** Heading for a navigation group; the project group names the project. */
-  const navGroupLabel = (group: NavigationEntry['group']) =>
-    group === 'project'
-      ? t('palette.group.project', { project: activeProjectKey ?? '' })
-      : t(`palette.group.${group}`)
+  /**
+   * Heading for a navigation group; the project group names the project and
+   * the namespace-pages group names the namespace, as the sidebar does.
+   */
+  const navGroupLabel = (group: NavigationEntry['group']) => {
+    if (group === 'project') return t('palette.group.project', { project: activeProjectKey ?? '' })
+    if (group === 'namespacePages') {
+      return namespaceSectionLabel(
+        t,
+        urlSegment,
+        namespaces.find((ns) => ns.slug === fromUrlSegment(urlSegment))?.display_name,
+      )
+    }
+    return t(`palette.group.${group}`)
+  }
 
   const rowClass = (index: number) =>
     `w-full text-left flex items-center gap-3 px-3 py-2 rounded-md text-sm ${

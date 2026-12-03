@@ -86,18 +86,7 @@ func (s *WorkItemService) applyHierarchyFilter(
 	parsed := ParseSearchQualifiers(effective.Search)
 	effective.Search = parsed.Remainder
 
-	if effective.HasSubItems == nil && parsed.HasSubItems != nil {
-		effective.HasSubItems = parsed.HasSubItems
-	}
-
-	if effective.Dependency == "" {
-		effective.Dependency = parsed.Dependency
-	}
-
-	hasExplicitParent := effective.ParentNone || effective.ParentID != nil || strings.TrimSpace(effective.ParentDisplayID) != ""
-	if effective.HasParent == nil && !hasExplicitParent && parsed.HasParent != nil {
-		effective.HasParent = parsed.HasParent
-	}
+	mergeSearchQualifiers(&effective, parsed)
 
 	if !effective.ParentNone && effective.ParentID == nil {
 		parentDisplayID := strings.ToUpper(strings.TrimSpace(effective.ParentDisplayID))
@@ -117,6 +106,39 @@ func (s *WorkItemService) applyHierarchyFilter(
 	}
 
 	return effective, true, nil
+}
+
+// mergeSearchQualifiers applies the has:sub-items, is:blocked/is:ready and
+// has:parent qualifiers to effective, unless an explicit structured field
+// already sets that filter. has:parent also yields to an explicit parent.
+func mergeSearchQualifiers(effective *model.WorkItemFilter, parsed ParsedSearchQuery) {
+	if effective.HasSubItems == nil && parsed.HasSubItems != nil {
+		effective.HasSubItems = parsed.HasSubItems
+	}
+
+	if effective.Dependency == "" {
+		effective.Dependency = parsed.Dependency
+	}
+
+	hasExplicitParent := effective.ParentNone || effective.ParentID != nil || strings.TrimSpace(effective.ParentDisplayID) != ""
+	if effective.HasParent == nil && !hasExplicitParent && parsed.HasParent != nil {
+		effective.HasParent = parsed.HasParent
+	}
+}
+
+// applyQualifiersAcross is applyHierarchyFilter for a list across projects:
+// it parses the qualifiers out of Search into the filter. A parent:<display-id>
+// qualifier is rejected (400), since a display ID's key is ambiguous across
+// projects and namespaces.
+func applyQualifiersAcross(filter *model.WorkItemFilter) error {
+	parsed := ParseSearchQualifiers(filter.Search)
+	if parsed.ParentDisplayID != "" {
+		return model.NewKeyedError(model.ErrValidation, "parent_needs_project",
+			"parent:<id> is not supported across projects; open a project to filter by parent", nil)
+	}
+	filter.Search = parsed.Remainder
+	mergeSearchQualifiers(filter, parsed)
+	return nil
 }
 
 func (s *WorkItemService) resolveParentDisplayID(

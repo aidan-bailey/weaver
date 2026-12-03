@@ -18,6 +18,8 @@ import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
+import { MilestoneDueDate, MilestoneProgress } from '@/components/milestones/MilestoneProgress'
+import { progressPercent } from '@/utils/milestoneProgress'
 import { formatDuration } from '@/utils/duration'
 import type { Milestone, UpdateMilestoneInput } from '@/api/milestones'
 import type { WorkItem } from '@/api/workitems'
@@ -115,7 +117,7 @@ export function MilestoneDashboardPage() {
     return <p className="text-red-600">{t('common.notFound')}</p>
   }
 
-  const percent = milestone.total_count > 0 ? Math.round((milestone.closed_count / milestone.total_count) * 100) : 0
+  const percent = progressPercent(milestone.closed_count, milestone.total_count)
   const workItems = workItemsData?.data ?? []
   const memberMap = new Map((members ?? []).map((m) => [m.user_id, m]))
 
@@ -371,7 +373,7 @@ function HeaderSection({
       >
         <h2 className="min-w-0 truncate text-xl font-semibold text-gray-900 dark:text-gray-100">{milestone.name}</h2>
         {statusBadge}
-        {milestone.due_date && <DueDateLabel dueDate={milestone.due_date} isClosed={isClosed} />}
+        {milestone.due_date && <MilestoneDueDate dueDate={milestone.due_date} isClosed={isClosed} size="sm" />}
 
         {/* Progress bar fills the space between the metadata and the actions */}
         <div className="flex flex-1 items-center gap-2 min-w-[10rem] text-sm text-gray-500 dark:text-gray-400">
@@ -396,7 +398,7 @@ function HeaderSection({
         <div className="min-w-0 flex-1 flex items-center gap-3 flex-wrap">
           <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{milestone.name}</h2>
           {statusBadge}
-          {milestone.due_date && <DueDateLabel dueDate={milestone.due_date} isClosed={isClosed} />}
+          {milestone.due_date && <MilestoneDueDate dueDate={milestone.due_date} isClosed={isClosed} size="sm" />}
         </div>
         {actions}
       </div>
@@ -405,16 +407,7 @@ function HeaderSection({
       )}
       {/* Progress bar */}
       <div className="mt-4">
-        <div className="flex items-center justify-between text-sm text-gray-500 dark:text-gray-400 mb-1">
-          <span>{progressLabel}</span>
-          {milestone.total_count > 0 && <span>{percent}%</span>}
-        </div>
-        <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-3">
-          <div
-            className="bg-green-500 dark:bg-green-400 h-3 rounded-full transition-all"
-            style={{ width: `${percent}%` }}
-          />
-        </div>
+        <MilestoneProgress closed={milestone.closed_count} total={milestone.total_count} fillHeight="h-3" />
       </div>
     </div>
   )
@@ -784,38 +777,6 @@ function WorkItemRow({
       </div>
     </ScrollableRow>
   )
-}
-
-// --- Due Date Label (reused from MilestonesPage) ---
-
-function DueDateLabel({ dueDate, isClosed }: { dueDate: string; isClosed: boolean }) {
-  const { t } = useTranslation()
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const due = new Date(dueDate + 'T00:00:00')
-  const diffDays = Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
-
-  let text: string
-  let colorClass: string
-
-  if (isClosed) {
-    text = dueDate
-    colorClass = 'text-gray-400 dark:text-gray-500'
-  } else if (diffDays < 0) {
-    text = t('milestones.overdue', { days: Math.abs(diffDays) })
-    colorClass = 'text-red-600 dark:text-red-400'
-  } else if (diffDays === 0) {
-    text = t('milestones.dueToday')
-    colorClass = 'text-yellow-600 dark:text-yellow-400'
-  } else if (diffDays <= 7) {
-    text = t('milestones.dueIn', { days: diffDays })
-    colorClass = 'text-yellow-600 dark:text-yellow-400'
-  } else {
-    text = dueDate
-    colorClass = 'text-gray-400 dark:text-gray-500'
-  }
-
-  return <span className={`text-sm ${colorClass}`}>{text}</span>
 }
 
 // --- Milestone Edit Form (simplified from MilestonesPage) ---

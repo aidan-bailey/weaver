@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,6 +15,15 @@ import (
 type srFakeCatalog struct {
 	repos   map[uuid.UUID]*model.SourceRepo
 	deleted map[uuid.UUID]bool
+
+	// ListAcross: namespaces labelling rows, repo -> linked projects, the
+	// last call's arguments, and a knob that makes it report more rows.
+	namespaces       map[uuid.UUID]*model.Namespace
+	links            map[uuid.UUID][]uuid.UUID
+	acrossCalls      int
+	acrossCatalogIDs []uuid.UUID
+	acrossProjectIDs []uuid.UUID
+	acrossHasMore    bool
 }
 
 func newSRFakeCatalog() *srFakeCatalog {
@@ -59,6 +70,35 @@ func (f *srFakeCatalog) ListByNamespace(_ context.Context, nsID uuid.UUID, inclu
 		out = append(out, *r)
 	}
 	return out, nil
+}
+
+// ListAcross returns the repositories of the catalog namespaces, plus those
+// linked to one of projectIDs, sorted like the SQL query.
+func (f *srFakeCatalog) ListAcross(_ context.Context, catalogNamespaceIDs, projectIDs []uuid.UUID, _ *uuid.UUID, _ int) ([]model.ScopedSourceRepo, bool, error) {
+	f.acrossCalls++
+	f.acrossCatalogIDs, f.acrossProjectIDs = catalogNamespaceIDs, projectIDs
+	var out []model.ScopedSourceRepo
+	for id, r := range f.repos {
+		if f.deleted[id] {
+			continue
+		}
+		var linked []uuid.UUID
+		for _, pid := range f.links[id] {
+			if slices.Contains(projectIDs, pid) {
+				linked = append(linked, pid)
+			}
+		}
+		if !slices.Contains(catalogNamespaceIDs, r.NamespaceID) && len(linked) == 0 {
+			continue
+		}
+		row := model.ScopedSourceRepo{Repo: *r, LinkedProjectIDs: linked}
+		if ns := f.namespaces[r.NamespaceID]; ns != nil {
+			row.NamespaceSlug, row.NamespaceName = ns.Slug, ns.DisplayName
+		}
+		out = append(out, row)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Repo.Name < out[j].Repo.Name })
+	return out, f.acrossHasMore, nil
 }
 
 func (f *srFakeCatalog) Update(_ context.Context, r *model.SourceRepo) error {
@@ -201,6 +241,14 @@ func (f *srFakeLinks) ListSummariesByWorkItems(_ context.Context, workItemIDs []
 
 type srFakeNamespaces struct{ bySlug map[string]*model.Namespace }
 
+func (f *srFakeNamespaces) List(_ context.Context) ([]model.Namespace, error) {
+	var out []model.Namespace
+	for _, ns := range f.bySlug {
+		out = append(out, *ns)
+	}
+	return out, nil
+}
+
 func (f *srFakeNamespaces) GetBySlug(_ context.Context, slug string) (*model.Namespace, error) {
 	ns, ok := f.bySlug[slug]
 	if !ok {
@@ -217,6 +265,16 @@ func (f *srFakeNSMembers) GetByNamespaceAndUser(_ context.Context, nsID, userID 
 		return nil, model.ErrNotFound
 	}
 	return &model.NamespaceMember{NamespaceID: nsID, UserID: userID, Role: role}, nil
+}
+
+func (f *srFakeNSMembers) ListNamespaceIDsByUser(_ context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	for key := range f.roles {
+		if key[1] == userID {
+			ids = append(ids, key[0])
+		}
+	}
+	return ids, nil
 }
 
 type srFakeEncryptor struct{}

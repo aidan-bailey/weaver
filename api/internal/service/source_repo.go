@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -19,6 +20,9 @@ type SourceRepoRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.SourceRepo, error)
 	GetByNamespaceAndURL(ctx context.Context, namespaceID uuid.UUID, url string) (*model.SourceRepo, error)
 	ListByNamespace(ctx context.Context, namespaceID uuid.UUID, includeArchived bool) ([]model.SourceRepo, error)
+	// ListAcross returns one keyset page of repositories in a catalog
+	// namespace or linked to a project, ordered by namespace slug, name, ID.
+	ListAcross(ctx context.Context, catalogNamespaceIDs, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ScopedSourceRepo, bool, error)
 	Update(ctx context.Context, repo *model.SourceRepo) error
 	SoftDelete(ctx context.Context, id uuid.UUID) error
 }
@@ -32,14 +36,18 @@ type ProjectSourceRepoRepository interface {
 	UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error
 }
 
-// SourceRepoNamespaceLookup resolves a namespace slug.
+// SourceRepoNamespaceLookup resolves a namespace slug and lists every namespace.
 type SourceRepoNamespaceLookup interface {
 	GetBySlug(ctx context.Context, slug string) (*model.Namespace, error)
+	List(ctx context.Context) ([]model.Namespace, error)
 }
 
 // SourceRepoNamespaceMembers looks up a user's namespace membership.
 type SourceRepoNamespaceMembers interface {
 	GetByNamespaceAndUser(ctx context.Context, namespaceID, userID uuid.UUID) (*model.NamespaceMember, error)
+	// ListNamespaceIDsByUser returns the namespaces the user has a
+	// namespace_members row in, and no others.
+	ListNamespaceIDsByUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
 }
 
 // SourceRepoProjectLookup resolves a project key in the request's namespace.
@@ -61,6 +69,8 @@ type SourceRepoEncryptor interface {
 // installations cover (GitHubAppService).
 type SourceRepoAuthSources interface {
 	AuthSources(ctx context.Context, namespaceID uuid.UUID) (map[string]bool, error)
+	// AuthSourcesFor does the same for several namespaces in one query.
+	AuthSourcesFor(ctx context.Context, namespaceIDs []uuid.UUID) (map[uuid.UUID]map[string]bool, error)
 }
 
 // SourceRepoMirrors reads repositories' mirror status and queues mirror
@@ -182,6 +192,89 @@ func (s *SourceRepoService) ListNamespaceRepos(ctx context.Context, info *model.
 	}
 	s.annotateAuth(ctx, &ns.ID, repos)
 	return repos, nil
+}
+
+// ListAcross returns one page of repositories across namespaces: those linked
+// to a project in scope, and, when includeCatalog is set, the whole catalog of
+// every namespace the caller may browse. A caller browses the catalogs of the
+// namespaces where they have a namespace_members row, or of every namespace
+// when scope.AllProjects (an admin without hide_non_member_projects). Project
+// membership alone never exposes a catalog. namespaceFilter (slugs) narrows
+// the catalogs only; the caller narrowed scope's projects already. An unknown
+// slug matches nothing.
+func (s *SourceRepoService) ListAcross(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, namespaceFilter []string, includeCatalog bool, cursor *uuid.UUID, limit int) ([]model.ScopedSourceRepo, bool, error) {
+	var catalogIDs []uuid.UUID
+	if includeCatalog {
+		var err error
+		if catalogIDs, err = s.catalogNamespaceIDs(ctx, info, scope, namespaceFilter); err != nil {
+			return nil, false, err
+		}
+	}
+	projectIDs := scope.IDs()
+	if len(catalogIDs) == 0 && len(projectIDs) == 0 {
+		return []model.ScopedSourceRepo{}, false, nil
+	}
+
+	rows, hasMore, err := s.repos.ListAcross(ctx, catalogIDs, projectIDs, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing source repositories across namespaces: %w", err)
+	}
+	s.annotateRows(ctx, rows)
+	return rows, hasMore, nil
+}
+
+// catalogNamespaceIDs returns the namespaces whose whole catalog the caller
+// may browse, narrowed to filter's slugs when given. Slugs resolve against
+// one namespace listing, never one lookup per slug.
+func (s *SourceRepoService) catalogNamespaceIDs(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, filter []string) ([]uuid.UUID, error) {
+	var member []uuid.UUID
+	if !scope.AllProjects {
+		var err error
+		if member, err = s.nsMembers.ListNamespaceIDsByUser(ctx, info.UserID); err != nil {
+			return nil, fmt.Errorf("listing namespace memberships: %w", err)
+		}
+		if len(filter) == 0 {
+			return member, nil
+		}
+	}
+
+	all, err := s.namespaces.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing namespaces: %w", err)
+	}
+	ids := make([]uuid.UUID, 0, len(all))
+	for _, ns := range all {
+		if len(filter) > 0 && !slices.Contains(filter, ns.Slug) {
+			continue
+		}
+		if !scope.AllProjects && !slices.Contains(member, ns.ID) {
+			continue
+		}
+		ids = append(ids, ns.ID)
+	}
+	return ids, nil
+}
+
+// annotateRows sets AuthSource and Mirror on each row's repository. The App
+// installations of every namespace on the page are looked up in one query.
+func (s *SourceRepoService) annotateRows(ctx context.Context, rows []model.ScopedSourceRepo) {
+	var nsIDs []uuid.UUID
+	for i := range rows {
+		if ns := rows[i].Repo.NamespaceID; !slices.Contains(nsIDs, ns) {
+			nsIDs = append(nsIDs, ns)
+		}
+	}
+	logins := s.authLoginsFor(ctx, nsIDs)
+	repos := make([]model.SourceRepo, len(rows))
+	for i := range rows {
+		repo := rows[i].Repo
+		repo.AuthSource = authSourceFor(&repo, logins[repo.NamespaceID])
+		repos[i] = repo
+	}
+	s.annotateMirrors(ctx, repos)
+	for i := range rows {
+		rows[i].Repo = repos[i]
+	}
 }
 
 // GetNamespaceRepo returns one catalog repository. Requires namespace membership.
@@ -546,6 +639,20 @@ func (s *SourceRepoService) authLogins(ctx context.Context, namespaceID *uuid.UU
 		return nil
 	}
 	logins, err := s.authSources.AuthSources(ctx, *namespaceID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("resolving github app auth sources")
+		return nil
+	}
+	return logins
+}
+
+// authLoginsFor is authLogins for several namespaces in one query. A lookup
+// failure is logged and treated as none.
+func (s *SourceRepoService) authLoginsFor(ctx context.Context, namespaceIDs []uuid.UUID) map[uuid.UUID]map[string]bool {
+	if s.authSources == nil || len(namespaceIDs) == 0 {
+		return nil
+	}
+	logins, err := s.authSources.AuthSourcesFor(ctx, namespaceIDs)
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Msg("resolving github app auth sources")
 		return nil

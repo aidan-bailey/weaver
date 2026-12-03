@@ -94,6 +94,32 @@ export function userNavItems(t: Translate): SidebarNavItem[] {
 }
 
 /**
+ * Namespace-level pages: the same Items, Milestones, Repositories (and Agents)
+ * pages as a project's, across every project of a namespace — or, in `d`,
+ * across all of the caller's namespaces. `nsBase` is the namespace-prefixed
+ * root without a trailing slash (e.g. `/d`). Hidden when `isCustomerOnly`;
+ * Agents is listed only when `agentsEnabled` (the loom integration is on).
+ */
+export function namespaceNavItems(t: Translate, nsBase: string, agentsEnabled = false): SidebarNavItem[] {
+  return [
+    { to: `${nsBase}/items`, label: t('sidebar.items'), icon: ClipboardList, end: false },
+    { to: `${nsBase}/milestones`, label: t('sidebar.milestones'), icon: Target, end: false },
+    { to: `${nsBase}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false },
+    ...(agentsEnabled ? [{ to: `${nsBase}/agents`, label: t('sidebar.agents'), icon: Bot, end: false }] : []),
+  ]
+}
+
+/**
+ * Heading of the namespace-level pages: "All namespaces" in `d`, else the
+ * namespace's display name (its URL segment while the namespace list loads).
+ * Decided on the URL segment, not on `activeNamespace`, which is null until the
+ * list has loaded and would show "All namespaces" for a namespace page.
+ */
+export function namespaceSectionLabel(t: Translate, segment: string, displayName?: string): string {
+  return segment === 'd' ? t('sidebar.allNamespaces') : displayName || segment
+}
+
+/**
  * Sections of the active project. `base` is the namespace-prefixed project root
  * (e.g. `/d/projects/TF`). Customers get Support and nothing else. Agents is
  * listed only when `agentsEnabled` (the loom integration is on).

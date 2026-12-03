@@ -140,6 +140,93 @@ func (r *MilestoneRepository) ListWithProgress(ctx context.Context, projectID uu
 	return result, nil
 }
 
+// milestonesAcrossQuery lists milestones with progress for a set of projects in
+// one round trip. The progress columns are computed exactly as attachProgress
+// does, per milestone, in a lateral subquery. Order and cursor share the key
+// (COALESCE(due_date, far future), id), so undated milestones sort last; the
+// cursor milestone's own key is read by subquery (an unknown cursor matches no
+// rows). milestones is not soft-deletable; work_items and time_entries are.
+const milestonesAcrossQuery = `SELECT m.id, m.project_id, m.name, m.description, m.due_date, m.status,
+		m.created_at, m.updated_at,
+		prog.open_count, prog.closed_count, prog.total_count,
+		prog.total_estimated_seconds, prog.total_spent_seconds
+	 FROM milestones m
+	 CROSS JOIN LATERAL (
+		SELECT
+			COUNT(*) FILTER (WHERE wi.resolved_at IS NULL) AS open_count,
+			COUNT(*) FILTER (WHERE wi.resolved_at IS NOT NULL) AS closed_count,
+			COUNT(*) AS total_count,
+			COALESCE(SUM(wi.estimated_seconds), 0) AS total_estimated_seconds,
+			COALESCE((
+				SELECT SUM(te.duration_seconds)
+				FROM time_entries te
+				WHERE te.work_item_id IN (
+					SELECT wi2.id FROM work_items wi2
+					WHERE wi2.milestone_id = m.id AND wi2.deleted_at IS NULL
+				) AND te.deleted_at IS NULL
+			), 0) AS total_spent_seconds
+		FROM work_items wi
+		WHERE wi.milestone_id = m.id AND wi.deleted_at IS NULL
+	 ) prog
+	 WHERE m.project_id = ANY($1)
+	   AND ($2 = '' OR m.status = $2)
+	   AND ($3::uuid IS NULL OR (COALESCE(m.due_date, '9999-12-31'::date), m.id) > (
+			SELECT COALESCE(c.due_date, '9999-12-31'::date), c.id FROM milestones c WHERE c.id = $3::uuid))
+	 ORDER BY COALESCE(m.due_date, '9999-12-31'::date), m.id
+	 LIMIT $4`
+
+// ListWithProgressAcross returns one keyset page of milestones with progress
+// across the given projects, and whether more rows follow.
+func (r *MilestoneRepository) ListWithProgressAcross(ctx context.Context, projectIDs []uuid.UUID, page model.MilestonePage) ([]model.MilestoneWithProgress, bool, error) {
+	limit := page.Limit
+	if limit < 1 {
+		limit = model.DefaultMilestonePageLimit
+	}
+	if limit > model.MaxMilestonePageLimit {
+		limit = model.MaxMilestonePageLimit
+	}
+
+	var cursor interface{}
+	if page.Cursor != nil {
+		cursor = *page.Cursor
+	}
+
+	rows, err := r.db.QueryContext(ctx, milestonesAcrossQuery,
+		pq.Array(projectIDs), page.Status, cursor, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("querying milestones across projects: %w", err)
+	}
+	defer rows.Close()
+
+	result := make([]model.MilestoneWithProgress, 0, limit)
+	for rows.Next() {
+		var mp model.MilestoneWithProgress
+		var description sql.NullString
+		var dueDate sql.NullTime
+		if err := rows.Scan(&mp.ID, &mp.ProjectID, &mp.Name, &description, &dueDate, &mp.Status,
+			&mp.CreatedAt, &mp.UpdatedAt,
+			&mp.OpenCount, &mp.ClosedCount, &mp.TotalCount, &mp.TotalEstimatedSeconds, &mp.TotalSpentSeconds); err != nil {
+			return nil, false, fmt.Errorf("scanning milestone: %w", err)
+		}
+		if description.Valid {
+			mp.Description = &description.String
+		}
+		if dueDate.Valid {
+			mp.DueDate = &dueDate.Time
+		}
+		result = append(result, mp)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterating milestones: %w", err)
+	}
+
+	hasMore := len(result) > limit
+	if hasMore {
+		result = result[:limit]
+	}
+	return result, hasMore, nil
+}
+
 // Update modifies a milestone's mutable fields.
 func (r *MilestoneRepository) Update(ctx context.Context, m *model.Milestone) error {
 	result, err := r.db.ExecContext(ctx,

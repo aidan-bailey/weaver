@@ -26,8 +26,11 @@ function measure(el: HTMLElement): Metrics {
   }
 }
 
-/** The conversation of a live session: its turns, the needs-you box and the reply box. Key it by the loom session ID. */
-export function AgentConversation({ projectKey, itemNumber, session }: { projectKey: string; itemNumber: number; session: Session }): ReactElement {
+/**
+ * The conversation of a live session: its turns, the needs-you box and the reply box. Key it by the
+ * loom session ID. `readOnly` (a close is under way) disables the asks and the reply box.
+ */
+export function AgentConversation({ projectKey, itemNumber, session, readOnly = false }: { projectKey: string; itemNumber: number; session: Session; readOnly?: boolean }): ReactElement {
   const { t } = useTranslation()
   const working = session.status === 'Running'
   const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working)
@@ -87,8 +90,11 @@ export function AgentConversation({ projectKey, itemNumber, session }: { project
           </p>
         )}
       </div>
-      {session.group === 'needs_you' && <NeedsYou projectKey={projectKey} itemNumber={itemNumber} session={session} />}
-      <ReplyBox projectKey={projectKey} itemNumber={itemNumber} session={session} />
+      {/* A disabled fieldset disables every button and field inside it. */}
+      <fieldset disabled={readOnly} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+        {session.group === 'needs_you' && <NeedsYou projectKey={projectKey} itemNumber={itemNumber} session={session} />}
+        <ReplyBox projectKey={projectKey} itemNumber={itemNumber} session={session} />
+      </fieldset>
     </section>
   )
 }

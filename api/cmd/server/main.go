@@ -332,6 +332,20 @@ func main() {
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
 
+	// Repository memories: Claude's memory topic files, kept for Loom. Writes
+	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.
+	memoryDeps := service.MemoryDeps{
+		Store:            repository.NewMemoryRepository(db),
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Users:            userRepo,
+	}
+	if loomCfg != nil {
+		memoryDeps.AgentUserEmail = loomCfg.AgentUser
+	}
+	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
+
 	// AI assistant (optional): the admins' chat panel, backed by the assistant runner.
 	assistantCfg, err := config.LoadAssistant(os.Getenv, os.ReadFile)
 	if err != nil {
@@ -576,13 +590,22 @@ func main() {
 			// Semantic search
 			r.Get("/search", search.Search)
 
-			// Repository code from read-only mirrors. Visibility spans a namespace
-			// and its projects, so the service checks it, not middleware.Namespace.
+			// Repository code from read-only mirrors, and repository memories.
+			// Visibility spans a namespace and its projects, so the services
+			// check it, not middleware.Namespace.
 			r.Route("/"+handler.PathRepositories+"/{repoId}", func(r chi.Router) {
 				r.Get("/branches", repoCodeHandler.Branches)
 				r.Get("/tree", repoCodeHandler.Tree)
 				r.Get("/file", repoCodeHandler.File)
 				r.Get("/search", repoCodeHandler.Search)
+				r.Route("/"+handler.PathMemories, func(r chi.Router) {
+					r.Get("/", memories.List)
+					r.Get("/file", memories.GetFile)
+					r.Put("/file", memories.PutFile)
+					r.Delete("/file", memories.DeleteFile)
+					r.Get("/versions", memories.ListVersions)
+					r.Get("/versions/{versionId}", memories.GetVersion)
+				})
 			})
 
 			// Namespaces

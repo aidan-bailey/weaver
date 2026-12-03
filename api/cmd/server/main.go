@@ -468,7 +468,7 @@ func main() {
 	savedSearches := handler.NewSavedSearchHandler(savedSearchService)
 	milestones := handler.NewMilestoneHandler(milestoneService)
 	items := handler.NewWorkItemHandler(workItemService, slaService, cfg.MaxUploadSize, cfg.BaseURL)
-	globalHandler := handler.NewGlobalHandler(projectService, workItemService, milestoneService, sourceRepoService, agentSessionService, cfg.BaseURL)
+	globalHandler := handler.NewGlobalHandler(projectService, workItemService, milestoneService, sourceRepoService, agentSessionService, slaService, cfg.BaseURL)
 	userSettings := handler.NewUserSettingHandler(userSettingService)
 	systemSettings := handler.NewSystemSettingHandler(systemSettingService, encryptor, emailSender, cfg.MaxUploadSize)
 	systemSettings.SetLoomEnabled(agentSessionService.Enabled())

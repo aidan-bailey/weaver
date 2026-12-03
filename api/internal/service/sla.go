@@ -14,6 +14,7 @@ import (
 // SLARepository defines persistence operations for SLA targets and elapsed tracking.
 type SLARepository interface {
 	ListTargetsByProject(ctx context.Context, projectID uuid.UUID) ([]model.SLAStatusTarget, error)
+	ListTargetsByProjects(ctx context.Context, projectIDs []uuid.UUID) ([]model.SLAStatusTarget, error)
 	ListTargetsByProjectAndType(ctx context.Context, projectID uuid.UUID, workItemType string, workflowID uuid.UUID) ([]model.SLAStatusTarget, error)
 	GetTarget(ctx context.Context, projectID uuid.UUID, workItemType string, workflowID uuid.UUID, statusName string, priority string) (*model.SLAStatusTarget, error)
 	BulkUpsertTargets(ctx context.Context, targets []model.SLAStatusTarget) ([]model.SLAStatusTarget, error)
@@ -274,6 +275,84 @@ func (s *SLAService) ComputeSLAInfo(ctx context.Context, item *model.WorkItem, w
 	}
 }
 
+// slaTargetKey identifies the target that applies to an item. Targets also
+// carry a workflow ID, but a project maps one workflow per item type, so the
+// type, status and priority pick the target.
+type slaTargetKey struct {
+	projectID    uuid.UUID
+	workItemType string
+	statusName   string
+	priority     string
+}
+
+// slaElapsedLookupKey identifies an item's elapsed record for one status.
+type slaElapsedLookupKey struct {
+	workItemID uuid.UUID
+	statusName string
+}
+
+func indexSLATargets(targets []model.SLAStatusTarget) map[slaTargetKey]*model.SLAStatusTarget {
+	index := make(map[slaTargetKey]*model.SLAStatusTarget, len(targets))
+	for i := range targets {
+		t := &targets[i]
+		index[slaTargetKey{t.ProjectID, t.WorkItemType, t.StatusName, t.Priority}] = t
+	}
+	return index
+}
+
+func indexSLAElapsed(records []model.SLAElapsed) map[slaElapsedLookupKey]*model.SLAElapsed {
+	index := make(map[slaElapsedLookupKey]*model.SLAElapsed, len(records))
+	for i := range records {
+		e := &records[i]
+		index[slaElapsedLookupKey{e.WorkItemID, e.StatusName}] = e
+	}
+	return index
+}
+
+// slaInfoFor computes one item's SLA info from its matched target and elapsed
+// record. businessHours is the item's own project's configuration, or nil.
+func slaInfoFor(target *model.SLAStatusTarget, elapsed *model.SLAElapsed, businessHours *model.BusinessHoursConfig, now time.Time) *model.SLAInfo {
+	useBusinessHours := target.CalendarMode == model.CalendarModeBusinessHours && businessHours != nil
+
+	totalElapsed := elapsed.ElapsedSeconds
+	if elapsed.LastEnteredAt != nil {
+		if useBusinessHours {
+			totalElapsed += CalculateBusinessSeconds(*elapsed.LastEnteredAt, now, *businessHours)
+		} else {
+			totalElapsed += int(now.Sub(*elapsed.LastEnteredAt).Seconds())
+		}
+	}
+
+	percentage := 0
+	if target.TargetSeconds > 0 {
+		percentage = (totalElapsed * 100) / target.TargetSeconds
+	}
+
+	status := model.SLAStatusOnTrack
+	if percentage >= 100 {
+		status = model.SLAStatusBreached
+	} else if percentage >= 75 {
+		status = model.SLAStatusWarning
+	}
+
+	return &model.SLAInfo{
+		TargetSeconds:    target.TargetSeconds,
+		ElapsedSeconds:   totalElapsed,
+		RemainingSeconds: target.TargetSeconds - totalElapsed,
+		Percentage:       percentage,
+		Status:           status,
+		Paused:           useBusinessHours && isOutsideBusinessHours(now, *businessHours),
+	}
+}
+
+func workItemIDs(items []model.WorkItem) []uuid.UUID {
+	ids := make([]uuid.UUID, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	return ids
+}
+
 // ComputeSLAInfoBatch computes SLA info for multiple work items efficiently.
 func (s *SLAService) ComputeSLAInfoBatch(ctx context.Context, items []model.WorkItem, projectID uuid.UUID, businessHours *model.BusinessHoursConfig) map[uuid.UUID]*model.SLAInfo {
 	result := make(map[uuid.UUID]*model.SLAInfo, len(items))
@@ -281,99 +360,85 @@ func (s *SLAService) ComputeSLAInfoBatch(ctx context.Context, items []model.Work
 		return result
 	}
 
-	// Load all SLA targets for this project
 	targets, err := s.sla.ListTargetsByProject(ctx, projectID)
 	if err != nil {
 		return result
 	}
+	targetIndex := indexSLATargets(targets)
 
-	// Build lookup: (type, workflowID, status, priority) → target
-	type targetKey struct {
-		workItemType string
-		workflowID   uuid.UUID
-		statusName   string
-		priority     string
-	}
-	targetMap := make(map[targetKey]*model.SLAStatusTarget, len(targets))
-	for i := range targets {
-		t := &targets[i]
-		targetMap[targetKey{t.WorkItemType, t.WorkflowID, t.StatusName, t.Priority}] = t
-	}
-
-	// Batch load elapsed records
-	ids := make([]uuid.UUID, len(items))
-	for i, item := range items {
-		ids[i] = item.ID
-	}
-	elapsedRecords, err := s.sla.ListElapsedByWorkItemIDs(ctx, ids)
+	elapsedRecords, err := s.sla.ListElapsedByWorkItemIDs(ctx, workItemIDs(items))
 	if err != nil {
 		return result
 	}
-
-	// Build lookup: (workItemID, status) → elapsed
-	type elapsedKey struct {
-		workItemID uuid.UUID
-		statusName string
-	}
-	elapsedMap := make(map[elapsedKey]*model.SLAElapsed, len(elapsedRecords))
-	for i := range elapsedRecords {
-		e := &elapsedRecords[i]
-		elapsedMap[elapsedKey{e.WorkItemID, e.StatusName}] = e
-	}
+	elapsedIndex := indexSLAElapsed(elapsedRecords)
 
 	now := time.Now()
 	for _, item := range items {
-		// Find matching target for this item's type + status + priority
-		// (targets contain workflow_id, but we match on type+status+priority since a project
-		// typically maps one workflow per type)
-		var matchedTarget *model.SLAStatusTarget
-		for k, t := range targetMap {
-			if k.workItemType == item.Type && k.statusName == item.Status && k.priority == item.Priority {
-				matchedTarget = t
-				break
-			}
-		}
-		if matchedTarget == nil {
+		target := targetIndex[slaTargetKey{projectID, item.Type, item.Status, item.Priority}]
+		if target == nil {
 			continue
 		}
-
-		elapsed := elapsedMap[elapsedKey{item.ID, item.Status}]
+		elapsed := elapsedIndex[slaElapsedLookupKey{item.ID, item.Status}]
 		if elapsed == nil {
 			continue
 		}
+		result[item.ID] = slaInfoFor(target, elapsed, businessHours, now)
+	}
 
-		totalElapsed := elapsed.ElapsedSeconds
-		if elapsed.LastEnteredAt != nil {
-			if matchedTarget.CalendarMode == model.CalendarModeBusinessHours && businessHours != nil {
-				totalElapsed += CalculateBusinessSeconds(*elapsed.LastEnteredAt, now, *businessHours)
-			} else {
-				totalElapsed += int(now.Sub(*elapsed.LastEnteredAt).Seconds())
-			}
+	return result
+}
+
+// ComputeSLAAcross computes SLA info for items from any number of projects in
+// three queries however many projects they span: the targets and business hours
+// of every project the items belong to, and the items' elapsed records. Each
+// item uses its own project's targets and business hours. Items without a
+// target or elapsed record are omitted, and a failed lookup returns an empty
+// map, as ComputeSLAInfoBatch does.
+func (s *SLAService) ComputeSLAAcross(ctx context.Context, items []model.WorkItem) map[uuid.UUID]*model.SLAInfo {
+	result := make(map[uuid.UUID]*model.SLAInfo, len(items))
+	if len(items) == 0 {
+		return result
+	}
+
+	seen := make(map[uuid.UUID]bool)
+	var projectIDs []uuid.UUID
+	for i := range items {
+		if id := items[i].ProjectID; !seen[id] {
+			seen[id] = true
+			projectIDs = append(projectIDs, id)
 		}
+	}
 
-		remaining := matchedTarget.TargetSeconds - totalElapsed
-		percentage := 0
-		if matchedTarget.TargetSeconds > 0 {
-			percentage = (totalElapsed * 100) / matchedTarget.TargetSeconds
+	targets, err := s.sla.ListTargetsByProjects(ctx, projectIDs)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("listing SLA targets across projects")
+		return result
+	}
+	hours, err := s.projects.GetBusinessHours(ctx, projectIDs)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("loading business hours across projects")
+		return result
+	}
+	elapsedRecords, err := s.sla.ListElapsedByWorkItemIDs(ctx, workItemIDs(items))
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("listing SLA elapsed records across projects")
+		return result
+	}
+
+	targetIndex := indexSLATargets(targets)
+	elapsedIndex := indexSLAElapsed(elapsedRecords)
+
+	now := time.Now()
+	for _, item := range items {
+		target := targetIndex[slaTargetKey{item.ProjectID, item.Type, item.Status, item.Priority}]
+		if target == nil {
+			continue
 		}
-
-		status := model.SLAStatusOnTrack
-		if percentage >= 100 {
-			status = model.SLAStatusBreached
-		} else if percentage >= 75 {
-			status = model.SLAStatusWarning
+		elapsed := elapsedIndex[slaElapsedLookupKey{item.ID, item.Status}]
+		if elapsed == nil {
+			continue
 		}
-
-		paused := matchedTarget.CalendarMode == model.CalendarModeBusinessHours && businessHours != nil && isOutsideBusinessHours(now, *businessHours)
-
-		result[item.ID] = &model.SLAInfo{
-			TargetSeconds:    matchedTarget.TargetSeconds,
-			ElapsedSeconds:   totalElapsed,
-			RemainingSeconds: remaining,
-			Percentage:       percentage,
-			Status:           status,
-			Paused:           paused,
-		}
+		result[item.ID] = slaInfoFor(target, elapsed, hours[item.ProjectID], now)
 	}
 
 	return result

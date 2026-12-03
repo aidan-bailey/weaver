@@ -723,7 +723,8 @@ func prepareListFilter(info *model.AuthInfo, effective *model.WorkItemFilter) {
 // the authorization boundary (built by ProjectService.ResolveScope), so no
 // per-project membership check runs here. Each item carries its StatusCategory.
 // Search qualifiers (is:blocked, is:ready, has:parent, has:sub-items) apply as
-// in a project's list; parent:<id> is rejected. It computes no SLA.
+// in a project's list; parent:<id> is rejected. It leaves SLA to the caller
+// (SLAService.ComputeSLAAcross).
 func (s *WorkItemService) ListAcross(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
 	effective := *filter
 	if err := applyQualifiersAcross(&effective); err != nil {

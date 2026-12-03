@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,6 +17,11 @@ import (
 type inMemorySLARepo struct {
 	targets map[uuid.UUID]*model.SLAStatusTarget
 	elapsed map[string]*model.SLAElapsed // key: "workItemID:statusName"
+
+	listTargetsErr             error // returned by ListTargetsByProjects when set
+	listTargetsByProjectCalls  int
+	listTargetsByProjectsCalls int
+	listElapsedCalls           int
 }
 
 func newInMemorySLARepo() *inMemorySLARepo {
@@ -29,9 +36,28 @@ func elapsedKey(workItemID uuid.UUID, statusName string) string {
 }
 
 func (m *inMemorySLARepo) ListTargetsByProject(_ context.Context, projectID uuid.UUID) ([]model.SLAStatusTarget, error) {
+	m.listTargetsByProjectCalls++
 	var result []model.SLAStatusTarget
 	for _, t := range m.targets {
 		if t.ProjectID == projectID {
+			result = append(result, *t)
+		}
+	}
+	return result, nil
+}
+
+func (m *inMemorySLARepo) ListTargetsByProjects(_ context.Context, projectIDs []uuid.UUID) ([]model.SLAStatusTarget, error) {
+	m.listTargetsByProjectsCalls++
+	if m.listTargetsErr != nil {
+		return nil, m.listTargetsErr
+	}
+	idSet := make(map[uuid.UUID]bool, len(projectIDs))
+	for _, id := range projectIDs {
+		idSet[id] = true
+	}
+	var result []model.SLAStatusTarget
+	for _, t := range m.targets {
+		if idSet[t.ProjectID] {
 			result = append(result, *t)
 		}
 	}
@@ -147,6 +173,7 @@ func (m *inMemorySLARepo) GetElapsed(_ context.Context, workItemID uuid.UUID, st
 }
 
 func (m *inMemorySLARepo) ListElapsedByWorkItemIDs(_ context.Context, ids []uuid.UUID) ([]model.SLAElapsed, error) {
+	m.listElapsedCalls++
 	idSet := make(map[uuid.UUID]bool, len(ids))
 	for _, id := range ids {
 		idSet[id] = true
@@ -793,6 +820,145 @@ func TestComputeSLAInfoBatch_EmptyItems(t *testing.T) {
 	result := svc.ComputeSLAInfoBatch(context.Background(), nil, uuid.New(), nil)
 	if len(result) != 0 {
 		t.Fatalf("expected empty map, got %d items", len(result))
+	}
+}
+
+// --- ComputeSLAAcross tests ---
+
+// acrossFixture is one item per project, each with an elapsed record in its
+// current status. Targets are added per project by addTarget.
+type acrossFixture struct {
+	svc      *SLAService
+	slaRepo  *inMemorySLARepo
+	projects *mockProjectRepo
+	items    []model.WorkItem
+}
+
+func newAcrossFixture(t *testing.T, projectCount int) *acrossFixture {
+	t.Helper()
+	svc, slaRepo, projectRepo, _, _ := newTestSLAService()
+	f := &acrossFixture{svc: svc, slaRepo: slaRepo, projects: projectRepo}
+	tenMinAgo := time.Now().Add(-10 * time.Minute)
+	for i := 0; i < projectCount; i++ {
+		project := &model.Project{ID: uuid.New(), Name: "P", Key: fmt.Sprintf("P%d", i)}
+		projectRepo.projects[project.ID] = project
+		item := model.WorkItem{ID: uuid.New(), ProjectID: project.ID, Type: model.WorkItemTypeTask, Status: "Open", Priority: model.PriorityMedium}
+		slaRepo.elapsed[elapsedKey(item.ID, "Open")] = &model.SLAElapsed{WorkItemID: item.ID, StatusName: "Open", LastEnteredAt: &tenMinAgo}
+		f.items = append(f.items, item)
+	}
+	return f
+}
+
+func (f *acrossFixture) addTarget(projectID uuid.UUID, seconds int, mode string) {
+	id := uuid.New()
+	f.slaRepo.targets[id] = &model.SLAStatusTarget{
+		ID: id, ProjectID: projectID, WorkItemType: model.WorkItemTypeTask, WorkflowID: uuid.New(),
+		StatusName: "Open", Priority: model.PriorityMedium, TargetSeconds: seconds, CalendarMode: mode,
+	}
+}
+
+func TestComputeSLAAcross_TwoProjects(t *testing.T) {
+	f := newAcrossFixture(t, 2)
+	f.addTarget(f.items[0].ProjectID, 3600, model.CalendarMode24x7) // project B has no targets
+
+	result := f.svc.ComputeSLAAcross(context.Background(), f.items)
+
+	a := result[f.items[0].ID]
+	if a == nil {
+		t.Fatal("want SLA info for the item in the project with a target")
+	}
+	if a.TargetSeconds != 3600 {
+		t.Errorf("TargetSeconds = %d, want 3600", a.TargetSeconds)
+	}
+	if a.Status != model.SLAStatusOnTrack {
+		t.Errorf("Status = %s, want on_track", a.Status)
+	}
+	if _, ok := result[f.items[1].ID]; ok {
+		t.Error("want no SLA info for the item in the project without targets")
+	}
+}
+
+func TestComputeSLAAcross_QueryCountFixed(t *testing.T) {
+	f := newAcrossFixture(t, 3)
+	for _, item := range f.items {
+		f.addTarget(item.ProjectID, 3600, model.CalendarMode24x7)
+	}
+
+	result := f.svc.ComputeSLAAcross(context.Background(), f.items)
+
+	if len(result) != 3 {
+		t.Fatalf("got %d SLA infos, want 3", len(result))
+	}
+	for name, got := range map[string]int{
+		"ListTargetsByProjects":    f.slaRepo.listTargetsByProjectsCalls,
+		"GetBusinessHours":         f.projects.getBusinessHoursCalls,
+		"ListElapsedByWorkItemIDs": f.slaRepo.listElapsedCalls,
+	} {
+		if got != 1 {
+			t.Errorf("%s called %d times, want 1", name, got)
+		}
+	}
+	if f.slaRepo.listTargetsByProjectCalls != 0 {
+		t.Errorf("ListTargetsByProject called %d times, want 0", f.slaRepo.listTargetsByProjectCalls)
+	}
+	if f.projects.getByKeyCalls != 0 {
+		t.Errorf("GetByKey called %d times, want 0", f.projects.getByKeyCalls)
+	}
+}
+
+func TestComputeSLAAcross_LookupErrorEmpty(t *testing.T) {
+	f := newAcrossFixture(t, 2)
+	for _, item := range f.items {
+		f.addTarget(item.ProjectID, 3600, model.CalendarMode24x7)
+	}
+	f.slaRepo.listTargetsErr = errors.New("db down")
+
+	result := f.svc.ComputeSLAAcross(context.Background(), f.items)
+
+	if result == nil {
+		t.Fatal("want an empty map, got nil")
+	}
+	if len(result) != 0 {
+		t.Errorf("got %d SLA infos, want 0", len(result))
+	}
+}
+
+func TestComputeSLAAcross_BusinessHoursPerProject(t *testing.T) {
+	f := newAcrossFixture(t, 3)
+	closed, open := f.items[0], f.items[1]
+	unconfigured := f.items[2]
+	// No working days: always outside business hours.
+	f.projects.projects[closed.ProjectID].BusinessHours = &model.BusinessHoursConfig{Days: []int{}, StartHour: 9, EndHour: 17, Timezone: "UTC"}
+	// Every day, all day: never outside business hours.
+	f.projects.projects[open.ProjectID].BusinessHours = &model.BusinessHoursConfig{Days: []int{0, 1, 2, 3, 4, 5, 6}, StartHour: 0, EndHour: 24, Timezone: "UTC"}
+	for _, item := range f.items {
+		f.addTarget(item.ProjectID, 3600, model.CalendarModeBusinessHours)
+	}
+
+	result := f.svc.ComputeSLAAcross(context.Background(), f.items)
+
+	if got := result[closed.ID]; got == nil || !got.Paused {
+		t.Errorf("item in the always-closed project: got %+v, want Paused", got)
+	}
+	if got := result[open.ID]; got == nil || got.Paused {
+		t.Errorf("item in the always-open project: got %+v, want not Paused", got)
+	}
+	// A project with no business hours falls back to wall-clock time and never pauses.
+	if got := result[unconfigured.ID]; got == nil || got.Paused {
+		t.Errorf("item in the project without business hours: got %+v, want not Paused", got)
+	}
+}
+
+func TestComputeSLAAcross_EmptyItems(t *testing.T) {
+	f := newAcrossFixture(t, 0)
+
+	result := f.svc.ComputeSLAAcross(context.Background(), nil)
+
+	if len(result) != 0 {
+		t.Fatalf("got %d SLA infos, want 0", len(result))
+	}
+	if f.slaRepo.listTargetsByProjectsCalls != 0 || f.projects.getBusinessHoursCalls != 0 || f.slaRepo.listElapsedCalls != 0 {
+		t.Error("no item means no lookups")
 	}
 }
 

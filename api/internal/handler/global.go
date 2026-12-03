@@ -23,6 +23,7 @@ type GlobalHandler struct {
 	milestones *service.MilestoneService
 	repos      *service.SourceRepoService
 	agents     *service.AgentSessionService
+	sla        *service.SLAService
 	baseURL    string
 }
 
@@ -34,6 +35,7 @@ func NewGlobalHandler(
 	milestones *service.MilestoneService,
 	repos *service.SourceRepoService,
 	agents *service.AgentSessionService,
+	sla *service.SLAService,
 	baseURL string,
 ) *GlobalHandler {
 	return &GlobalHandler{
@@ -42,6 +44,7 @@ func NewGlobalHandler(
 		milestones: milestones,
 		repos:      repos,
 		agents:     agents,
+		sla:        sla,
 		baseURL:    baseURL,
 	}
 }
@@ -120,6 +123,9 @@ func (h *GlobalHandler) Items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A failed SLA lookup leaves the rows without sla rather than failing the list.
+	slaMap := h.sla.ComputeSLAAcross(r.Context(), result.Items)
+
 	byID := scope.ByID()
 	items := make([]workItemResponse, len(result.Items))
 	for i := range result.Items {
@@ -130,6 +136,7 @@ func (h *GlobalHandler) Items(w http.ResponseWriter, r *http.Request) {
 		resp.NamespaceIcon = sp.NamespaceIcon
 		resp.NamespaceColor = sp.NamespaceColor
 		resp.ProjectName = sp.ProjectName
+		resp.SLA = slaMap[result.Items[i].ID]
 		items[i] = resp
 	}
 

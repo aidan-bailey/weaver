@@ -317,7 +317,8 @@ Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
   with 400 (status names are per workflow, and a key is ambiguous across namespaces). The search
   box's qualifiers `is:blocked`, `is:ready`, `has:parent` and `has:sub-items` apply as in a
   project; a `parent:<id>` qualifier is a 400 (`parent_needs_project`). Rows carry
-  no SLA info. The web shows a list and a board whose columns are the four categories.
+  `sla` as a project's do, computed for the page in three queries however many projects it spans
+  (`SLAService.ComputeSLAAcross`); a failed lookup omits `sla` rather than failing the list. The web shows a list and a board whose columns are the four categories.
 - `GET /api/v1/milestones`: milestones with progress.
 - `GET /api/v1/repositories`: repositories linked to an in-scope project, plus the whole catalog
   of every namespace the caller is a `namespace_members` member of. Project membership alone

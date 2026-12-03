@@ -3,11 +3,13 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -28,6 +30,7 @@ type globalTestEnv struct {
 	catalog  *srFakeCatalog
 	nsMember *srFakeNSMembers
 	scope    *mockProjectRepo
+	slaRepo  *mockSLARepo
 	adevt    model.ScopedProject
 	tf       model.ScopedProject
 }
@@ -49,6 +52,9 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 			newMockAttachmentRepo(), newMockTimeEntryRepo(), newMockWatcherRepo()),
 		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, newMockQueueRepo(), msRepo),
 	)
+
+	slaRepo := newMockSLARepo()
+	slaSvc := service.NewSLAService(slaRepo, projectRepo, memberRepo, workflowRepo)
 
 	adevt := model.ScopedProject{
 		ProjectID: uuid.New(), ProjectKey: "ADEVT", ProjectName: "Adev Tasks",
@@ -77,7 +83,7 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	sessions := &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
 	agentSvc := service.NewAgentSessionService(service.AgentSessionDeps{Sessions: sessions, Loom: &ashLoom{}})
 
-	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, repoSvc, agentSvc, "https://weaver.test")
+	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, repoSvc, agentSvc, slaSvc, "https://weaver.test")
 	r := chi.NewRouter()
 	r.Get("/api/v1/items", h.Items)
 	r.Get("/api/v1/milestones", h.Milestones)
@@ -94,6 +100,7 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 		catalog:  catalog,
 		nsMember: nsMembers,
 		scope:    projectRepo,
+		slaRepo:  slaRepo,
 		adevt:    adevt,
 		tf:       tf,
 	}
@@ -108,6 +115,24 @@ func (e *globalTestEnv) addItem(p model.ScopedProject, number int, status string
 	}
 	e.itemRepo.items[item.ID] = item
 	return item
+}
+
+// addSLATarget gives the project a 24x7 one-hour target for medium-priority
+// tasks in the given status.
+func (e *globalTestEnv) addSLATarget(p model.ScopedProject, status string) {
+	id := uuid.New()
+	e.slaRepo.targets[id] = &model.SLAStatusTarget{
+		ID: id, ProjectID: p.ProjectID, WorkItemType: "task", WorkflowID: uuid.New(),
+		StatusName: status, Priority: "medium", TargetSeconds: 3600, CalendarMode: model.CalendarMode24x7,
+	}
+}
+
+// startSLAClock records that the item entered its status ten minutes ago.
+func (e *globalTestEnv) startSLAClock(item *model.WorkItem) {
+	enteredAt := time.Now().Add(-10 * time.Minute)
+	e.slaRepo.elapsed[slaElapsedKey(item.ID, item.Status)] = &model.SLAElapsed{
+		WorkItemID: item.ID, StatusName: item.Status, LastEnteredAt: &enteredAt,
+	}
 }
 
 func (e *globalTestEnv) get(t *testing.T, query string, authed bool) *httptest.ResponseRecorder {
@@ -185,6 +210,62 @@ func TestGlobalItems_ListsAcrossNamespacesWithLabels(t *testing.T) {
 	ids := e.itemRepo.lastFilter.ProjectIDs
 	if len(ids) != 2 || ids[0] != e.adevt.ProjectID || ids[1] != e.tf.ProjectID {
 		t.Errorf("lastFilter.ProjectIDs = %v, want both projects", ids)
+	}
+}
+
+func TestGlobalItems_SLAOnRows(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	withTarget := e.addItem(e.adevt, 1, "open")
+	e.addItem(e.tf, 2, "open") // TF has no target
+	e.addSLATarget(e.adevt, "open")
+	e.startSLAClock(withTarget)
+	for _, item := range e.itemRepo.items {
+		e.startSLAClock(item) // elapsed alone must not produce an sla
+	}
+
+	w := e.get(t, "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 2 {
+		t.Fatalf("rows = %d, want 2", len(body.Data))
+	}
+	for _, row := range body.Data {
+		sla, has := row["sla"].(map[string]interface{})
+		switch row["project_key"] {
+		case "ADEVT":
+			if !has {
+				t.Fatalf("ADEVT row has no sla: %v", row)
+			}
+			if sla["target_seconds"] != float64(3600) {
+				t.Errorf("ADEVT sla.target_seconds = %v, want 3600", sla["target_seconds"])
+			}
+		case "TF":
+			if has {
+				t.Errorf("TF row has sla %v, want none", sla)
+			}
+		}
+	}
+}
+
+func TestGlobalItems_SLALookupFailureStillOK(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	item := e.addItem(e.adevt, 1, "open")
+	e.addSLATarget(e.adevt, "open")
+	e.startSLAClock(item)
+	e.slaRepo.listTargetsErr = errors.New("db down")
+
+	w := e.get(t, "", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 {
+		t.Fatalf("rows = %d, want 1", len(body.Data))
+	}
+	if sla, has := body.Data[0]["sla"]; has {
+		t.Errorf("row has sla %v, want none", sla)
 	}
 }
 

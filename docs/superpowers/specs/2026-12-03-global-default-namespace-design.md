@@ -263,6 +263,40 @@ large table.
   per-project list keeps its behaviour and the global list adds its joins;
   the per-project list's existing tests must keep passing unchanged.
 
+## Amendments during planning (2026-12-03)
+
+Planning against the code changed these points; where they conflict with the
+text above, these win.
+
+1. **Tests:** the repo's Go tests never reach Postgres. Endpoint behaviour is
+   proven by handler and service tests with in-package mocks; SQL by
+   query-shape tests (as `api/internal/repository/loom_session_test.go`
+   does); behaviour that needs real data (removal, colliding keys, the admin
+   preference, customer exclusion) by the E2E spec.
+2. **Queries:** each page runs a constant number of queries, never one per
+   namespace or project: a scope query
+   (`ProjectRepository.ListScope`) returning the caller's in-scope projects
+   with their namespaces, then the list query with `project_id = ANY(...)`.
+   Namespace labels come from the scope, so the list SQL needs no new joins.
+   Items add one lookup of the page's status categories
+   (`work_item_categories`), which the category board needs.
+3. **Field names:** the work item response already has `namespace_slug` and
+   `namespace_name`; the global endpoints use those, plus `namespace_icon`,
+   `namespace_color` and `project_name`.
+4. **`GET /api/v1/items` rejects `status` and a display-ID `parent` with 400**
+   (`status_category` is the cross-project status filter; MCP uses the
+   per-project endpoint whenever a project is given). Global rows carry no
+   SLA info, and there is no `project` sort.
+5. **`GET /api/v1/agent-sessions` lists active sessions only**, as the
+   per-project Agents page does.
+6. **Sidebar:** the sidebar always remembers a last project, so the namespace
+   section (Items, Milestones, Repositories, Agents) is always rendered, above
+   the project section, rather than only when no project is active.
+7. **"New item"** reuses `CreateWorkItemModal`, which already picks a project
+   from any namespace. It selects by project ID instead of key (two
+   namespaces' `TF` were indistinguishable) and takes an optional namespace
+   that limits the picker on namespace-level pages.
+
 ## Left to the builder
 
 - Exact response struct names and file layout, following `api/CLAUDE.md`.

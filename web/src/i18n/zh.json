@@ -1912,5 +1912,9 @@
   "global.categories.in_progress": "进行中",
   "global.categories.done": "已完成",
   "global.categories.cancelled": "已取消",
-  "global.empty": "这里还没有内容。"
+  "global.empty": "这里还没有内容。",
+  "global.items.assignee": "负责人",
+  "global.items.assigneeMe": "我",
+  "global.items.assigneeOther": "其他人",
+  "global.items.loadError": "加载工作项失败。"
 }

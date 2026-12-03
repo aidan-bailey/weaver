@@ -1912,5 +1912,9 @@
   "global.categories.in_progress": "En cours",
   "global.categories.done": "Terminé",
   "global.categories.cancelled": "Annulé",
-  "global.empty": "Rien à afficher pour le moment."
+  "global.empty": "Rien à afficher pour le moment.",
+  "global.items.assignee": "Assigné à",
+  "global.items.assigneeMe": "Moi",
+  "global.items.assigneeOther": "Quelqu'un d'autre",
+  "global.items.loadError": "Échec du chargement des éléments de travail."
 }

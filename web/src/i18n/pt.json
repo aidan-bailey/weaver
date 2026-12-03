@@ -1912,5 +1912,9 @@
   "global.categories.in_progress": "Em andamento",
   "global.categories.done": "Concluído",
   "global.categories.cancelled": "Cancelado",
-  "global.empty": "Ainda não há nada para mostrar."
+  "global.empty": "Ainda não há nada para mostrar.",
+  "global.items.assignee": "Responsável",
+  "global.items.assigneeMe": "Eu",
+  "global.items.assigneeOther": "Outra pessoa",
+  "global.items.loadError": "Falha ao carregar os itens de trabalho."
 }

@@ -2017,5 +2017,9 @@
   "global.categories.in_progress": "In progress",
   "global.categories.done": "Done",
   "global.categories.cancelled": "Cancelled",
-  "global.empty": "Nothing to show here yet."
+  "global.empty": "Nothing to show here yet.",
+  "global.items.assignee": "Assignee",
+  "global.items.assigneeMe": "Me",
+  "global.items.assigneeOther": "Someone else",
+  "global.items.loadError": "Failed to load work items."
 }

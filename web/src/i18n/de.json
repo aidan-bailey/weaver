@@ -1912,5 +1912,9 @@
   "global.categories.in_progress": "In Bearbeitung",
   "global.categories.done": "Erledigt",
   "global.categories.cancelled": "Abgebrochen",
-  "global.empty": "Hier gibt es noch nichts anzuzeigen."
+  "global.empty": "Hier gibt es noch nichts anzuzeigen.",
+  "global.items.assignee": "Zugewiesen an",
+  "global.items.assigneeMe": "Ich",
+  "global.items.assigneeOther": "Jemand anderes",
+  "global.items.loadError": "Arbeitselemente konnten nicht geladen werden."
 }

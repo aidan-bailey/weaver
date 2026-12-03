@@ -1912,5 +1912,9 @@
   "global.categories.in_progress": "قيد التنفيذ",
   "global.categories.done": "مكتمل",
   "global.categories.cancelled": "ملغى",
-  "global.empty": "لا يوجد شيء لعرضه هنا بعد."
+  "global.empty": "لا يوجد شيء لعرضه هنا بعد.",
+  "global.items.assignee": "المسؤول",
+  "global.items.assigneeMe": "أنا",
+  "global.items.assigneeOther": "شخص آخر",
+  "global.items.loadError": "فشل تحميل عناصر العمل."
 }

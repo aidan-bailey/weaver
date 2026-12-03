@@ -1912,5 +1912,9 @@
   "global.categories.in_progress": "進行中",
   "global.categories.done": "完了",
   "global.categories.cancelled": "キャンセル",
-  "global.empty": "まだ表示するものはありません。"
+  "global.empty": "まだ表示するものはありません。",
+  "global.items.assignee": "担当者",
+  "global.items.assigneeMe": "自分",
+  "global.items.assigneeOther": "他のユーザー",
+  "global.items.loadError": "作業項目の読み込みに失敗しました。"
 }

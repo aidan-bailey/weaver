@@ -1,13 +1,47 @@
+import { useState } from 'react'
 import { Navigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { PanelLeft } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { FolderListing } from '@/components/repositories/code/FolderListing'
 import { RepoCodeState } from '@/components/repositories/code/RepoCodeState'
+import { RepoBreadcrumbs } from '@/components/repositories/code/RepoBreadcrumbs'
 import { RepoHeader } from '@/components/repositories/code/RepoHeader'
+import { RepoTreeSidebar } from '@/components/repositories/code/RepoTreeSidebar'
 import { useProjectRepos } from '@/hooks/useRepositories'
 import { useRepoRefs, useRepoTree } from '@/hooks/useRepoCode'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { getErrorKey } from '@/utils/apiError'
 import { parseViewerSplat, repoViewerPath } from '@/utils/repoCode'
+import type { ViewerMode } from '@/utils/repoCode'
+
+/**
+ * The URL to send the user to when the address names a file in tree mode or a folder in blob mode,
+ * or null when the address is right. `error` is the file read's error in blob mode. Both modes share
+ * the tree query the page already holds for `path`.
+ */
+function useWrongModeRedirect(
+  repoId: string,
+  refParam: string | undefined,
+  mode: ViewerMode,
+  path: string,
+  error: unknown,
+  enabled: boolean,
+): string | null {
+  const { p } = useNamespacePath()
+  const { projectKey = '' } = useParams()
+  const base = p(`/projects/${projectKey}/repositories/${repoId}`)
+  const blobMissing = mode === 'blob' && getErrorKey(error) === 'path_not_found'
+  const { data } = useRepoTree(repoId, refParam, path, enabled && (mode === 'tree' || blobMissing))
+  if (!data) return null
+
+  if (mode === 'tree') {
+    const only = data.entries.length === 1 ? data.entries[0] : undefined
+    return only && only.path === path && only.type !== 'dir' ? repoViewerPath(base, 'blob', path, refParam) : null
+  }
+  return blobMissing && !data.entries.some((e) => e.path === path) ? repoViewerPath(base, 'tree', path, refParam) : null
+}
 
 export function RepositoryPage() {
   const { t } = useTranslation()
@@ -28,8 +62,12 @@ export function RepositoryPage() {
   const path = parsed?.path ?? ''
   const refs = useRepoRefs(repoId, readable)
   const tree = useRepoTree(repoId, refParam, path, readable && mode === 'tree')
+  // Task 5 passes the file read's error here; until then blob mode never redirects.
+  const redirect = useWrongModeRedirect(repoId, refParam, mode, path, undefined, readable)
+  const [treeOpen, setTreeOpen] = useState(false)
 
   if (!parsed) return <Navigate to={base} replace />
+  if (redirect) return <Navigate to={redirect} replace />
 
   if (reposLoading) {
     return (
@@ -71,10 +109,36 @@ export function RepositoryPage() {
     }
   }
 
+  const showTree = !(refs.data && refs.data.branches.length === 0) && !refs.error
+
   return (
     <div className="space-y-4">
       <RepoHeader repo={repo} commit={tree.data?.commit} />
-      {body}
+      <div className="flex items-center gap-3 min-w-0">
+        {showTree && (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="md:hidden shrink-0"
+            aria-expanded={treeOpen}
+            onClick={() => setTreeOpen((v) => !v)}
+          >
+            <PanelLeft className="h-4 w-4 mr-1.5" aria-hidden="true" />
+            {treeOpen ? t('repositories.code.hideTree') : t('repositories.code.showTree')}
+          </Button>
+        )}
+        <RepoBreadcrumbs repoName={repo.name} base={base} refParam={refParam} path={path} />
+      </div>
+      <div className="flex flex-col md:flex-row gap-4 items-start">
+        {showTree && (
+          <aside
+            className={`${treeOpen ? 'block' : 'hidden'} md:block w-full md:w-64 shrink-0 max-h-80 md:max-h-[calc(100vh-12rem)] overflow-y-auto border border-gray-200 dark:border-gray-700 rounded-lg p-1`}
+          >
+            <RepoTreeSidebar repoId={repoId} base={base} refParam={refParam} currentPath={path} mode={mode} />
+          </aside>
+        )}
+        <div className="min-w-0 flex-1 w-full">{body}</div>
+      </div>
     </div>
   )
 }

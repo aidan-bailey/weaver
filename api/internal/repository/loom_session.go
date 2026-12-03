@@ -222,11 +222,12 @@ var qualifiedLoomSessionColumns = func() string {
 
 // activeForProjectQuery lists the project's active sessions on items that are
 // not deleted, newest first, with each one's item number and title and its
-// repository's names (NULL when the repository is gone).
+// repository's names (NULL when the repository is gone). Repositories are
+// soft-deleted, so the deleted_at filter sits in the join, keeping the row.
 var activeForProjectQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name
 	FROM loom_sessions ls
 	JOIN work_items w ON w.id = ls.work_item_id
-	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id
+	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
 	WHERE ls.ended_at IS NULL AND w.project_id = $1 AND w.deleted_at IS NULL
 	ORDER BY ls.created_at DESC`
 

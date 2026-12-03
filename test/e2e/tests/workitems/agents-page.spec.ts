@@ -62,14 +62,20 @@ test.describe('Agents page', () => {
       await expect(page).toHaveURL(new RegExp(`/items/${item.item_number}\\?tab=agent$`));
       await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
 
-      // Deleting the item ends its session; the page drops it, again without a reload.
+      // A deleted repository (soft-deleted) shows as a dash, and the session stays listed.
       await page.goBack();
       await expect(rows).toHaveCount(1);
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      await expect(row).not.toContainText(repo.name, { timeout: 45000 });
+      await expect(row.getByRole('cell').nth(1)).toHaveText('—');
+
+      // Deleting the item ends its session; the page drops it, again without a reload.
       await api.deleteWorkItem(request, testUser.token, testProject.key, item.item_number);
       await expect(rows).toHaveCount(0, { timeout: 45000 });
       await expect(page.getByText('No agents are running in this project.')).toBeVisible();
     } finally {
-      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      // Usually deleted above already.
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
     }
   });
 });

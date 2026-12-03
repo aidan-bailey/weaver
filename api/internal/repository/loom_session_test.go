@@ -29,7 +29,7 @@ func TestActiveForProjectQuery_Shape(t *testing.T) {
 		"ls.ended_at IS NULL",
 		"w.project_id = $1",
 		"w.deleted_at IS NULL",
-		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id",
+		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
 		"ORDER BY ls.created_at DESC",
 	} {
 		if !strings.Contains(activeForProjectQuery, want) {

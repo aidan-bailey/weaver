@@ -426,6 +426,7 @@
   "errors.namespace_slug_reserved": "معرف مساحة الأسماء \"{{slug}}\" محجوز.",
   "errors.project_key_in_use": "مفتاح المشروع \"{{key}}\" مستخدم بالفعل.",
   "errors.project_ref_ambiguous": "مفتاح المشروع \"{{key}}\" موجود في أكثر من مساحة اسم. استخدم <namespace>/{{key}}.",
+  "errors.parent_needs_project": "التصفية حسب parent:<id> تعمل داخل المشروع فقط. افتح المشروع للتصفية حسب العنصر الأب.",
   "errors.project_key_invalid": "يجب أن يتكون مفتاح المشروع من 2-5 أحرف أبجدية رقمية كبيرة ويبدأ بحرف.",
   "errors.project_key_reserved": "مفتاح المشروع \"{{key}}\" محجوز.",
   "errors.project_limit_reached": "تم الوصول إلى حد ملكية المشاريع. تواصل مع المسؤول لزيادة الحد.",

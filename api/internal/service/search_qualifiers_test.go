@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -476,5 +477,98 @@ func TestParseSearchQualifiers_Dependency(t *testing.T) {
 		if got.Dependency != want.Dependency || got.Remainder != want.Remainder {
 			t.Errorf("%q: got dependency %q remainder %q, want %q / %q", raw, got.Dependency, got.Remainder, want.Dependency, want.Remainder)
 		}
+	}
+}
+
+func TestWorkItemServiceListAcross_SearchQualifiers(t *testing.T) {
+	ctx := context.Background()
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: uuid.New(), ProjectKey: "TF"}}}
+	yes, no := true, false
+
+	tests := []struct {
+		name       string
+		filter     model.WorkItemFilter
+		wantSearch string
+		check      func(t *testing.T, f *model.WorkItemFilter)
+	}{
+		{"is:blocked", model.WorkItemFilter{Search: "is:blocked crash"}, "crash", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.Dependency != model.DependencyBlocked {
+				t.Errorf("Dependency = %q, want blocked", f.Dependency)
+			}
+		}},
+		{"is:ready", model.WorkItemFilter{Search: "is:ready"}, "", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.Dependency != model.DependencyReady {
+				t.Errorf("Dependency = %q, want ready", f.Dependency)
+			}
+		}},
+		{"has:parent and has:sub-items", model.WorkItemFilter{Search: "has:parent has:sub-items"}, "", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.HasParent == nil || !*f.HasParent || f.HasSubItems == nil || !*f.HasSubItems {
+				t.Errorf("HasParent = %v, HasSubItems = %v, want both true", f.HasParent, f.HasSubItems)
+			}
+		}},
+		{"negated has:parent", model.WorkItemFilter{Search: "-has:parent"}, "", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.HasParent == nil || *f.HasParent {
+				t.Errorf("HasParent = %v, want false", f.HasParent)
+			}
+		}},
+		{"explicit fields win over qualifiers", model.WorkItemFilter{Search: "is:ready has:parent has:sub-items", Dependency: model.DependencyBlocked, HasParent: &no, HasSubItems: &no}, "", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.Dependency != model.DependencyBlocked || *f.HasParent || *f.HasSubItems {
+				t.Errorf("filter = %+v, want the explicit fields kept", f)
+			}
+		}},
+		{"has:parent yields to parent=none", model.WorkItemFilter{Search: "has:parent", ParentNone: true}, "", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.HasParent != nil {
+				t.Errorf("HasParent = %v, want nil beside an explicit parent", *f.HasParent)
+			}
+		}},
+		{"plain text untouched", model.WorkItemFilter{Search: "is:open later", HasParent: &yes}, "is:open later", func(t *testing.T, f *model.WorkItemFilter) {
+			if f.Dependency != "" {
+				t.Errorf("Dependency = %q, want none", f.Dependency)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestWorkItemSetup()
+			spy := &listSpyWorkItemRepo{mockWorkItemRepo: s.itemRepo}
+			s.svc.items = spy
+
+			if _, err := s.svc.ListAcross(ctx, userAuthInfo(), scope, &tt.filter); err != nil {
+				t.Fatalf("ListAcross: %v", err)
+			}
+			if spy.lastFilter == nil {
+				t.Fatal("repository List was not called")
+			}
+			if spy.lastFilter.Search != tt.wantSearch {
+				t.Errorf("Search = %q, want %q", spy.lastFilter.Search, tt.wantSearch)
+			}
+			tt.check(t, spy.lastFilter)
+		})
+	}
+}
+
+func TestWorkItemServiceListAcross_ParentQualifierRejected(t *testing.T) {
+	ctx := context.Background()
+	scopes := map[string]*model.ProjectScope{
+		"with projects": {Projects: []model.ScopedProject{{ProjectID: uuid.New(), ProjectKey: "TF"}}},
+		"empty scope":   {},
+	}
+	for name, scope := range scopes {
+		t.Run(name, func(t *testing.T) {
+			s := newTestWorkItemSetup()
+			spy := &listSpyWorkItemRepo{mockWorkItemRepo: s.itemRepo}
+			s.svc.items = spy
+
+			_, err := s.svc.ListAcross(ctx, userAuthInfo(), scope, &model.WorkItemFilter{Search: "parent:tf-1 crash"})
+			if !errors.Is(err, model.ErrValidation) {
+				t.Fatalf("err = %v, want ErrValidation", err)
+			}
+			if key, _ := model.ErrorKey(err); key != "parent_needs_project" {
+				t.Errorf("error key = %q, want parent_needs_project", key)
+			}
+			if spy.listCalls != 0 {
+				t.Errorf("repository List called %d times, want 0", spy.listCalls)
+			}
+		})
 	}
 }

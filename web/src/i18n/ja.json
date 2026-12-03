@@ -426,6 +426,7 @@
   "errors.namespace_slug_reserved": "名前空間スラッグ「{{slug}}」は予約されています。",
   "errors.project_key_in_use": "プロジェクトキー「{{key}}」は既に使用されています。",
   "errors.project_ref_ambiguous": "プロジェクトキー「{{key}}」は複数の名前空間に存在します。<namespace>/{{key}} の形式で指定してください。",
+  "errors.parent_needs_project": "parent:<id> での絞り込みはプロジェクト内でのみ使用できます。プロジェクトを開いて親アイテムで絞り込んでください。",
   "errors.project_key_invalid": "プロジェクトキーは2〜5文字の大文字英数字で、文字で始まる必要があります。",
   "errors.project_key_reserved": "プロジェクトキー「{{key}}」は予約されています。",
   "errors.project_limit_reached": "プロジェクトの所有制限に達しました。管理者に連絡して制限を引き上げてください。",

@@ -258,6 +258,34 @@ func TestGlobalItems_ParentDisplayIDRejected(t *testing.T) {
 	}
 }
 
+func TestGlobalItems_SearchQualifiersFilter(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	if w := e.get(t, "?q=is:blocked+has:parent+-has:sub-items+crash", true); w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	f := e.itemRepo.lastFilter
+	if f.Dependency != model.DependencyBlocked || f.Search != "crash" ||
+		f.HasParent == nil || !*f.HasParent || f.HasSubItems == nil || *f.HasSubItems {
+		t.Errorf("filter = %+v, want blocked, has parent, no sub-items, search %q", f, "crash")
+	}
+}
+
+func TestGlobalItems_ParentQualifierRejectedWithKey(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.itemRepo.lastFilter = nil
+
+	w := e.get(t, "?q=parent:TF-1", true)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if key := decodeGlobalItems(t, w).Error.ErrorKey; key != "parent_needs_project" {
+		t.Errorf("error_key = %q, want parent_needs_project: %s", key, w.Body.String())
+	}
+	if e.itemRepo.lastFilter != nil {
+		t.Error("repo List was called for a rejected request")
+	}
+}
+
 func TestGlobalItems_InvalidCursor400(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	if w := e.get(t, "?cursor=nope", true); w.Code != http.StatusBadRequest {

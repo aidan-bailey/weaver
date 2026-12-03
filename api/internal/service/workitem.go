@@ -722,13 +722,16 @@ func prepareListFilter(info *model.AuthInfo, effective *model.WorkItemFilter) {
 // ListAcross returns work items across every project in scope. The scope is
 // the authorization boundary (built by ProjectService.ResolveScope), so no
 // per-project membership check runs here. Each item carries its StatusCategory.
-// It applies no hierarchy filter and computes no SLA.
+// Search qualifiers (is:blocked, is:ready, has:parent, has:sub-items) apply as
+// in a project's list; parent:<id> is rejected. It computes no SLA.
 func (s *WorkItemService) ListAcross(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
+	effective := *filter
+	if err := applyQualifiersAcross(&effective); err != nil {
+		return nil, err
+	}
 	if len(scope.Projects) == 0 {
 		return &model.WorkItemList{Items: []model.WorkItem{}}, nil
 	}
-
-	effective := *filter
 	effective.ProjectIDs = scope.IDs()
 	prepareListFilter(info, &effective)
 

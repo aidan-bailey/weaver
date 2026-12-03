@@ -217,6 +217,43 @@ When a status change closes an item's last open blocker, the service publishes
 `notification.blockers_resolved`, which emails the assignee and watchers who keep that
 preference on.
 
+### Global view across namespaces
+
+Web `/d` (backend slug `default`) is a view over every project the caller can see, in every
+namespace; `/<namespace>/{items,milestones,repositories,agents}` are the same pages limited to
+one namespace, and `/d/projects` groups the caller's projects by namespace. Four read endpoints
+sit in the authenticated group outside `/{namespace}`, beside `GET /api/v1/projects`, with no
+Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
+
+- `GET /api/v1/items`: work items; filters are the per-project list's, plus `status_category`
+  (`todo`, `in_progress`, `done`, `cancelled`). `status` and a display-ID `parent` are rejected
+  with 400 (status names are per workflow, and a key is ambiguous across namespaces). Rows carry
+  no SLA info. The web shows a list and a board whose columns are the four categories.
+- `GET /api/v1/milestones`: milestones with progress.
+- `GET /api/v1/repositories`: repositories linked to an in-scope project, plus the whole catalog
+  of every namespace the caller is a `namespace_members` member of. Project membership alone
+  never exposes a catalog. Naming `project` drops the catalog half.
+- `GET /api/v1/agent-sessions`: active sessions only, as the per-project Agents page lists.
+
+Each takes optional `namespace=a,b` and `project=<namespace>/<KEY>,...`, which only narrow: an
+unknown or out-of-scope slug contributes nothing, and a bare key that matches projects in more
+than one namespace is a 400. Every row carries `namespace_slug`, `namespace_name`,
+`namespace_icon`, `namespace_color` and `project_name`, and the client builds links from them
+(`toUrlSegment(namespace_slug)`), since two namespaces can share a key. The MCP
+`list_work_items` calls `/items` when given no `project`.
+
+**Scope.** `ProjectService.ResolveScope` is the authorization boundary: the caller's projects
+where their `project_members` role is not `customer`. A global admin sees every non-deleted
+project unless their `hide_non_member_projects` preference is on, as `ProjectService.List` does,
+and the repositories page then also lists every namespace's catalog. It is resolved on every
+request and never cached, so removing a member takes effect on the next request.
+
+**Query shape.** A page runs a constant number of queries, never one per namespace or project:
+the scope query (`ProjectRepository.ListScope`, returning each in-scope project with its
+namespace), then one list query filtered with `project_id = ANY(...)` over the scope's IDs.
+Namespace labels come from the scope, so the list SQL has no extra joins. Items add one lookup
+of the page's status categories (`work_item_categories`) for the board.
+
 ### Identity and data patterns
 
 - URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.

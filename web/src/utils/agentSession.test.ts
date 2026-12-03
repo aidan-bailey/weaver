@@ -15,6 +15,7 @@ import {
   isClosing,
   liveJobCount,
   canReply,
+  closeStepKey,
   agentStartBlocked,
   defaultSplitTitle,
   repoDisplayName,
@@ -27,7 +28,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
-  close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, archived_at: null,
+  close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
   ...over,
 })
 
@@ -226,6 +227,18 @@ describe('agentBadge closing', () => {
   })
   it('colours closing yellow', () => {
     expect(AGENT_BADGE_COLOR.closing).toBe('yellow')
+  })
+})
+
+describe('closeStepKey', () => {
+  it('asks while the wrap-up message is not sent', () => {
+    expect(closeStepKey(row({ close_step: 'wrapping_up', close_wrap_up_sent_at: null }))).toBe('agent.close.step.wrapping_up_asking')
+  })
+  it('waits once the wrap-up message is sent', () => {
+    expect(closeStepKey(row({ close_step: 'wrapping_up', close_wrap_up_sent_at: '2026-12-03T00:00:00Z' }))).toBe('agent.close.step.wrapping_up_waiting')
+  })
+  it('is the step itself otherwise', () => {
+    expect(closeStepKey(row({ close_step: 'copying' }))).toBe('agent.close.step.copying')
   })
 })
 

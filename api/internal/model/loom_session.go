@@ -13,6 +13,7 @@ const LoomSessionStarting = "starting"
 // Close steps, in the order the close machine runs them (a close_step value),
 // then the two ends: closed, or failed for good.
 const (
+	LoomCloseStepWrappingUp  = "wrapping_up"
 	LoomCloseStepPausing     = "pausing"
 	LoomCloseStepWaitingJobs = "waiting_jobs"
 	LoomCloseStepCopying     = "copying"
@@ -52,11 +53,17 @@ type LoomSession struct {
 	CloseStep          *string // one of the LoomCloseStep values
 	CloseError         *string // error key of the last failed attempt
 	CloseSkipJobs      bool    // "Copy now": stop waiting for loom's jobs
-	ArchiveZipKey      *string // object key of the chats zip; nil when none was stored
-	ArchiveZipBytes    *int64
-	ArchivedAt         *time.Time // when the copy and zip were stored, before the kill
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// CloseWrapUpSentAt is when the wrap-up message was sent to the agent;
+	// CloseWrapUpSince is loom's `since` read just before, so the wait can tell
+	// a turn that began after the send. A retried close keeps both.
+	CloseWrapUpSentAt *time.Time
+	CloseWrapUpSince  *string
+	CloseSkipWrapUp   bool    // "Skip wrap-up": stop waiting for the agent's wrap-up
+	ArchiveZipKey     *string // object key of the chats zip; nil when none was stored
+	ArchiveZipBytes   *int64
+	ArchivedAt        *time.Time // when the copy and zip were stored, before the kill
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Closing reports whether a close was requested and has not ended the session.

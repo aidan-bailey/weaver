@@ -1,0 +1,6 @@
+Weaver is closing this session. Before it ends, record two things from this conversation, if you have them, then end your turn:
+
+1. **Rulings I made**: post them as one comment on {{.DisplayID}} (add_comment), under the heading "Rulings I made".
+2. **Deferred minors**: for each one, create a work item in project {{.ProjectKey}} (create_work_item), put it in the "{{.MilestoneName}}" milestone (update_work_item with milestone_id `{{.MilestoneID}}`), and link it to {{.DisplayID}} with create_relation, relation type relates_to.
+
+If you have neither, do nothing and end your turn. Creating these items and relations is allowed; {{.DisplayID}} itself still only gets a comment. Don't start other work: the session is paused and archived when this turn ends.

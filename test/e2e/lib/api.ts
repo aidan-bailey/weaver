@@ -408,6 +408,19 @@ export async function createMilestone(
   return body.data;
 }
 
+export async function listMilestones(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+): Promise<{ id: string; name: string }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/milestones`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`List milestones failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
 // --- Relations ---
 
 export async function createRelation(

@@ -27,7 +27,7 @@ func NewLoomSessionRepository(db *sql.DB) *LoomSessionRepository {
 const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title,
 	started_by, api_key_id, status, session_group, verdict, wait_reason, synced_at, sync_error, ended_at,
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
-	archive_zip_key, archive_zip_bytes, archived_at, created_at, updated_at`
+	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up, archive_zip_key, archive_zip_bytes, archived_at, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -36,11 +36,11 @@ type loomSessionScanner interface {
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
-	var group, verdict, wait, syncErr, closeStep, closeErr, zipKey sql.NullString
-	var synced, ended, closeAt, archived sql.NullTime
+	var group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, zipKey sql.NullString
+	var synced, ended, closeAt, wrapSent, archived sql.NullTime
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
-		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &zipKey, &zipBytes, &archived,
+		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp, &zipKey, &zipBytes, &archived,
 		&r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
@@ -72,6 +72,11 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		t := closeAt.Time.UTC()
 		r.CloseRequestedAt = &t
 	}
+	if wrapSent.Valid {
+		t := wrapSent.Time.UTC()
+		r.CloseWrapUpSentAt = &t
+	}
+	r.CloseWrapUpSince = sourceRepoNullString(wrapSince)
 	if closeBy.Valid {
 		r.CloseRequestedBy = &closeBy.UUID
 	}
@@ -157,15 +162,17 @@ func (r *LoomSessionRepository) End(ctx context.Context, id uuid.UUID, at time.T
 }
 
 // RequestClose marks the session as closing from `at`, starting at the
-// pausing step with no error and the skip-jobs flag cleared. It returns
-// model.ErrNotFound when the row is absent or already ended.
+// wrapping_up step with no error and the skip-jobs and skip-wrap-up flags
+// cleared. A wrap-up message sent by an earlier close request stays recorded,
+// so a retried close never asks the agent twice. It returns model.ErrNotFound
+// when the row is absent or already ended.
 func (r *LoomSessionRepository) RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE loom_sessions
 		 SET close_requested_at = $2, close_requested_by = $3, close_step = $4, close_error = NULL,
-		     close_skip_jobs = false, updated_at = now()
+		     close_skip_jobs = false, close_skip_wrap_up = false, updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`,
-		id, at.UTC(), by, model.LoomCloseStepPausing)
+		id, at.UTC(), by, model.LoomCloseStepWrappingUp)
 	if err != nil {
 		return fmt.Errorf("requesting loom session close: %w", err)
 	}
@@ -196,6 +203,22 @@ func (r *LoomSessionRepository) SetCloseError(ctx context.Context, id uuid.UUID,
 	return r.exec(ctx, "recording loom session close error",
 		`UPDATE loom_sessions SET close_error = $2, updated_at = $3
 		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`, id, key, at.UTC())
+}
+
+// SetWrapUpSent records that the wrap-up message was sent at `sentAt`, with
+// loom's `since` read just before it (empty stores NULL).
+func (r *LoomSessionRepository) SetWrapUpSent(ctx context.Context, id uuid.UUID, sentAt time.Time, since string, at time.Time) error {
+	return r.exec(ctx, "recording loom session wrap-up sent",
+		`UPDATE loom_sessions SET close_wrap_up_sent_at = $2, close_wrap_up_since = NULLIF($3, ''), updated_at = $4
+		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`,
+		id, sentAt.UTC(), since, at.UTC())
+}
+
+// SetCloseSkipWrapUp makes the wrapping_up step stop waiting ("Skip wrap-up").
+func (r *LoomSessionRepository) SetCloseSkipWrapUp(ctx context.Context, id uuid.UUID, at time.Time) error {
+	return r.exec(ctx, "setting loom session close skip-wrap-up",
+		`UPDATE loom_sessions SET close_skip_wrap_up = true, updated_at = $2
+		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`, id, at.UTC())
 }
 
 // SetCloseSkipJobs makes the waiting_jobs step stop waiting ("Copy now").

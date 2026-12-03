@@ -101,7 +101,7 @@ func TestCreate_NoID(t *testing.T) {
 
 func TestSession(t *testing.T) {
 	s, c := newStub(t)
-	raw := `{"id":7,"status":"Prompting","group":"needs_you","verdict":"needs_you","wait":{"reason":"question","detail":"d"},"asks":[]}`
+	raw := `{"id":7,"status":"Prompting","group":"needs_you","verdict":"needs_you","wait":{"reason":"question","detail":"d"},"since":"2026-12-03T10:00:05Z","asks":[]}`
 	s.on("GET", "/api/v1/sessions/7", 200, raw)
 	got, st, err := c.Session(context.Background(), 7)
 	if err != nil {
@@ -110,7 +110,7 @@ func TestSession(t *testing.T) {
 	if string(got) != raw {
 		t.Fatalf("raw JSON must pass through unchanged: %s", got)
 	}
-	want := SessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", WaitReason: "question"}
+	want := SessionState{Status: "Prompting", Group: "needs_you", Verdict: "needs_you", WaitReason: "question", Since: "2026-12-03T10:00:05Z"}
 	if st != want {
 		t.Fatalf("state %+v, want %+v", st, want)
 	}

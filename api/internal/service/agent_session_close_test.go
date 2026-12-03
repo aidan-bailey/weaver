@@ -79,10 +79,10 @@ func TestAgentClose_Roles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strVal(row.CloseStep) != "pausing" || row.CloseRequestedBy == nil || *row.CloseRequestedBy != member.UserID {
+	if strVal(row.CloseStep) != "wrapping_up" || row.CloseRequestedBy == nil || *row.CloseRequestedBy != member.UserID {
 		t.Errorf("stored row: step %s by %v", strVal(row.CloseStep), row.CloseRequestedBy)
 	}
-	if !view.Session.Closing() || strVal(view.Session.CloseStep) != "pausing" || *view.Session.CloseRequestedBy != member.UserID {
+	if !view.Session.Closing() || strVal(view.Session.CloseStep) != "wrapping_up" || *view.Session.CloseRequestedBy != member.UserID {
 		t.Errorf("view: %+v", view.Session)
 	}
 }
@@ -103,7 +103,7 @@ func TestAgentClose_Idempotent(t *testing.T) {
 	if e.sessions.requestCloseCalls != 1 {
 		t.Errorf("RequestClose called %d times, want 1", e.sessions.requestCloseCalls)
 	}
-	if first.Session.ID != second.Session.ID || strVal(second.Session.CloseStep) != "pausing" {
+	if first.Session.ID != second.Session.ID || strVal(second.Session.CloseStep) != "wrapping_up" {
 		t.Errorf("views differ: %+v vs %+v", first.Session, second.Session)
 	}
 }
@@ -112,12 +112,16 @@ func TestAgentClose_RetryAfterFailure(t *testing.T) {
 	e := newASEnv(t)
 	row := e.sessions.rows[e.start(t).ID]
 	failed, key := model.LoomCloseStepFailed, "loom_chats_unreadable"
-	row.CloseStep, row.CloseError = &failed, &key
-	if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+	row.CloseStep, row.CloseError, row.CloseSkipWrapUp = &failed, &key, true
+	view, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if strVal(row.CloseStep) != "pausing" || row.CloseError != nil || row.CloseRequestedAt == nil {
+	if strVal(row.CloseStep) != "wrapping_up" || row.CloseError != nil || row.CloseRequestedAt == nil {
 		t.Errorf("row: step %s error %v requested %v", strVal(row.CloseStep), row.CloseError, row.CloseRequestedAt)
+	}
+	if row.CloseSkipWrapUp || view.Session.CloseSkipWrapUp {
+		t.Errorf("a retry must start with the wrap-up skip cleared: stored %v view %v", row.CloseSkipWrapUp, view.Session.CloseSkipWrapUp)
 	}
 }
 
@@ -163,6 +167,40 @@ func TestAgentCopyNow(t *testing.T) {
 	view, err = e.svc.CopyNow(ctx, member, "PROJ", 23)
 	if err != nil || !row.CloseSkipJobs || !view.Session.CloseSkipJobs {
 		t.Errorf("waiting_jobs: %v, skip %v", err, row.CloseSkipJobs)
+	}
+}
+
+func TestAgentSkipWrapUp(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	row := e.sessions.rows[e.start(t).ID]
+	if _, err := e.svc.SkipWrapUp(ctx, member, "PROJ", 23); asKey(err) != "agent_session_not_closing" {
+		t.Errorf("not closing: %v", err)
+	}
+	if _, err := e.svc.SkipWrapUp(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("viewer: %v", err)
+	}
+	at, step := e.now, model.LoomCloseStepWrappingUp
+	row.CloseRequestedAt, row.CloseStep = &at, &step
+	view, err := e.svc.SkipWrapUp(ctx, member, "PROJ", 23)
+	if err != nil || !row.CloseSkipWrapUp || !view.Session.CloseSkipWrapUp {
+		t.Errorf("wrapping_up: %v, skip %v", err, row.CloseSkipWrapUp)
+	}
+	// Already set: no second store call, still returned.
+	e.sessions.setSkipWrapUpErr = errors.New("must not be called")
+	if view, err = e.svc.SkipWrapUp(ctx, member, "PROJ", 23); err != nil || !view.Session.CloseSkipWrapUp {
+		t.Errorf("already skipped: %v", err)
+	}
+}
+
+func TestAgentSkipWrapUp_PastStepUnchanged(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.sessions.setSkipWrapUpErr = errors.New("must not be called")
+	view, err := e.svc.SkipWrapUp(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23)
+	if err != nil || row.CloseSkipWrapUp || view.Session.CloseSkipWrapUp {
+		t.Errorf("copying must be unchanged: %v, skip %v", err, row.CloseSkipWrapUp)
 	}
 }
 
@@ -474,6 +512,14 @@ func TestAgentClose_StoreErrorBranches(t *testing.T) {
 		e.sessions.setSkipJobsErr = errors.New("db down")
 		if _, err := e.svc.CopyNow(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err == nil || row.CloseSkipJobs {
 			t.Errorf("err %v skip %v", err, row.CloseSkipJobs)
+		}
+	})
+	t.Run("SkipWrapUp", func(t *testing.T) {
+		e := newASEnv(t)
+		row := e.closingRow(t, model.LoomCloseStepWrappingUp)
+		e.sessions.setSkipWrapUpErr = errors.New("db down")
+		if _, err := e.svc.SkipWrapUp(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err == nil || row.CloseSkipWrapUp {
+			t.Errorf("err %v skip %v", err, row.CloseSkipWrapUp)
 		}
 	})
 	t.Run("ChatTurns", func(t *testing.T) {

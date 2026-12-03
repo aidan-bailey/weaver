@@ -321,6 +321,9 @@ func main() {
 		Users:             userRepo,
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
+		Milestones:        milestoneService,
+		WrapUpItems:       workItemRepo,
+		WrapUpProjects:    projectRepo,
 		BaseURL:           cfg.BaseURL,
 	}
 	if loomCfg != nil {
@@ -875,6 +878,7 @@ func main() {
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)
 									r.Post("/close", agentSessions.Close)
 									r.Post("/close/copy-now", agentSessions.CopyNow)
+									r.Post("/close/skip-wrap-up", agentSessions.SkipWrapUp)
 									r.Get("/archives", agentSessions.ListArchives)
 									r.Get("/archives/{sessionId}/chats/{chatId}", agentSessions.ArchivedChat)
 									r.Get("/archives/{sessionId}/zip", agentSessions.ArchiveZip)

@@ -31,10 +31,12 @@ export interface AgentSession {
   /** An error key (translate as `errors.<key>`) when the last close attempt failed. */
   close_error: string | null
   close_skip_jobs: boolean
+  close_wrap_up_sent_at: string | null
+  close_skip_wrap_up: boolean
   archived_at: string | null
 }
 
-export type CloseStep = 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
+export type CloseStep = 'wrapping_up' | 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
 
 /** One chat Weaver archived from a closed session: a conversation or a subagent's chat. */
 export interface AgentChat {
@@ -162,6 +164,12 @@ export async function closeAgentSession(projectKey: string, itemNumber: number) 
 /** Stops a close waiting on loom jobs from waiting any longer (202). */
 export async function copyAgentNow(projectKey: string, itemNumber: number) {
   const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close/copy-now`)
+  return res.data.data
+}
+
+/** Stops a close waiting on the agent's wrap-up from waiting any longer (202). */
+export async function skipAgentWrapUp(projectKey: string, itemNumber: number) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close/skip-wrap-up`)
   return res.data.data
 }
 

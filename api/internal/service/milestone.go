@@ -110,6 +110,66 @@ func (s *MilestoneService) Create(ctx context.Context, info *model.AuthInfo, pro
 	return s.milestones.GetByIDWithProgress(ctx, m.ID)
 }
 
+// EnsureNamed returns the project's milestone called name, creating it when
+// none exists. It is a system call with no role check: Weaver, not the acting
+// user, owns the decision (an agent's bot user may lack the owner or admin
+// role that Create needs). The name match ignores case and milestone status,
+// so a closed "Minors" milestone is reused rather than duplicated.
+//
+// MilestoneRepository.Create does not classify the UNIQUE (project_id, name)
+// violation (it returns the driver error wrapped), so a failed create of any
+// kind re-lists: if a concurrent caller created the milestone, that one is
+// returned, otherwise the create error is.
+func (s *MilestoneService) EnsureNamed(ctx context.Context, projectID uuid.UUID, name, description string) (*model.Milestone, error) {
+	existing, err := s.findNamed(ctx, projectID, name)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return existing, nil
+	}
+
+	m := &model.Milestone{
+		ID:          uuid.New(),
+		ProjectID:   projectID,
+		Name:        name,
+		Description: &description,
+		Status:      model.MilestoneStatusOpen,
+	}
+	if err := s.milestones.Create(ctx, m); err != nil {
+		existing, listErr := s.findNamed(ctx, projectID, name)
+		if listErr == nil && existing != nil {
+			return existing, nil
+		}
+		return nil, fmt.Errorf("creating milestone %q: %w", name, err)
+	}
+
+	log.Ctx(ctx).Info().
+		Str("milestone_id", m.ID.String()).
+		Str("project_id", projectID.String()).
+		Str("name", m.Name).
+		Msg("milestone created")
+
+	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeMilestone, m.ID, &projectID)
+
+	return m, nil
+}
+
+// findNamed returns the project's milestone whose name equals name ignoring
+// case, or nil when there is none.
+func (s *MilestoneService) findNamed(ctx context.Context, projectID uuid.UUID, name string) (*model.Milestone, error) {
+	list, err := s.milestones.List(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing milestones: %w", err)
+	}
+	for i := range list {
+		if strings.EqualFold(list[i].Name, name) {
+			return &list[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // Get returns a milestone with progress by ID.
 func (s *MilestoneService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, milestoneID uuid.UUID) (*model.MilestoneWithProgress, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)

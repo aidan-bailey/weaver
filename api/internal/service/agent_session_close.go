@@ -33,6 +33,7 @@ const (
 	closeErrArchiveUnreadable = "loom_archive_unreadable"
 	closeErrStorageFailed     = "archive_storage_failed"
 	closeErrLoomRejected      = "loom_rejected"
+	closeErrWrapUpFailed      = "close_wrap_up_failed"
 )
 
 // archiveKey is the object key of a file in a closed session's archive.
@@ -50,9 +51,10 @@ func agentChatKey(rowID uuid.UUID, conv, agent string) string {
 
 // --- Close and Copy now ---
 
-// Close starts closing the work item's active session: Weaver pauses it in
-// loom, copies its chats into storage and kills it, step by step in the
-// worker's loom.close task. A session already closing is returned as it is;
+// Close starts closing the work item's active session: Weaver asks the agent
+// to record its rulings and deferred minors, pauses it in loom, copies its
+// chats into storage and kills it, step by step in the worker's loom.close
+// task. A session already closing is returned as it is;
 // one whose last close failed is an ordinary active session, so Close on it
 // is the retry. Requires project owner/admin/member.
 func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
@@ -70,10 +72,10 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 		}
 		return nil, fmt.Errorf("requesting the agent session close: %w", err)
 	}
-	step := model.LoomCloseStepPausing
+	step := model.LoomCloseStepWrappingUp
 	by := info.UserID
 	row.CloseRequestedAt, row.CloseRequestedBy, row.CloseStep = &at, &by, &step
-	row.CloseError, row.CloseSkipJobs = nil, false
+	row.CloseError, row.CloseSkipJobs, row.CloseSkipWrapUp = nil, false, false
 	return &AgentSessionView{Session: row}, nil
 }
 
@@ -93,6 +95,26 @@ func (s *AgentSessionService) CopyNow(ctx context.Context, info *model.AuthInfo,
 			return nil, fmt.Errorf("skipping the wait for loom jobs: %w", err)
 		}
 		row.CloseSkipJobs = true
+	}
+	return &AgentSessionView{Session: row}, nil
+}
+
+// SkipWrapUp stops a closing session waiting for the agent's wrap-up: the
+// close goes on to the next step at the next loom.close run. A close past the
+// wrap-up step is returned as it is. Requires project owner/admin/member.
+func (s *AgentSessionService) SkipWrapUp(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if !row.Closing() {
+		return nil, errAgentSessionNotClosing()
+	}
+	if row.CloseStep != nil && *row.CloseStep == model.LoomCloseStepWrappingUp && !row.CloseSkipWrapUp {
+		if err := s.sessions.SetCloseSkipWrapUp(ctx, row.ID, s.now().UTC()); err != nil {
+			return nil, fmt.Errorf("skipping the agent's wrap-up: %w", err)
+		}
+		row.CloseSkipWrapUp = true
 	}
 	return &AgentSessionView{Session: row}, nil
 }
@@ -166,12 +188,15 @@ func (s *AgentSessionService) AdvanceCloses(ctx context.Context) error {
 func (s *AgentSessionService) advanceClose(ctx context.Context, row *model.LoomSession, raw json.RawMessage, st loom.SessionState, deadline time.Time) {
 	r := &closeRun{row: row, raw: raw, st: st, deadline: deadline}
 	for row.Closing() {
+		// A closing row with no step stored starts at pausing.
 		step := model.LoomCloseStepPausing
 		if row.CloseStep != nil {
 			step = *row.CloseStep
 		}
 		var advanced bool
 		switch step {
+		case model.LoomCloseStepWrappingUp:
+			advanced = s.closeWrappingUp(ctx, r)
 		case model.LoomCloseStepPausing:
 			advanced = s.closePausing(ctx, r)
 		case model.LoomCloseStepWaitingJobs:

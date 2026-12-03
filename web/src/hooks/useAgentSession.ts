@@ -14,6 +14,7 @@ import {
   listNeedsYou,
   listProjectAgentSessions,
   sendAgentReply,
+  skipAgentWrapUp,
   startAgentSession,
 } from '@/api/agentSessions'
 import type { AgentSession, StartAgentInput } from '@/api/agentSessions'
@@ -147,6 +148,15 @@ export function useCopyAgentNow(projectKey: string, itemNumber: number) {
   const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
   return useMutation({
     mutationFn: () => copyAgentNow(projectKey, itemNumber),
+    onSettled: invalidate,
+  })
+}
+
+/** Skips the wait for the agent's wrap-up in a close. */
+export function useSkipAgentWrapUp(projectKey: string, itemNumber: number) {
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+  return useMutation({
+    mutationFn: () => skipAgentWrapUp(projectKey, itemNumber),
     onSettled: invalidate,
   })
 }

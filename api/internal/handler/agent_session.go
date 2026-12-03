@@ -53,6 +53,8 @@ type agentSessionResponse struct {
 	CloseStep          *string    `json:"close_step"`
 	CloseError         *string    `json:"close_error"`
 	CloseSkipJobs      bool       `json:"close_skip_jobs"`
+	CloseWrapUpSentAt  *time.Time `json:"close_wrap_up_sent_at"`
+	CloseSkipWrapUp    bool       `json:"close_skip_wrap_up"`
 	ArchivedAt         *time.Time `json:"archived_at"`
 }
 
@@ -70,7 +72,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		SessionGroup: s.SessionGroup, Verdict: s.Verdict, WaitReason: s.WaitReason, SyncedAt: utc(s.SyncedAt),
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
-		CloseSkipJobs: s.CloseSkipJobs, ArchivedAt: utc(s.ArchivedAt),
+		CloseSkipJobs: s.CloseSkipJobs, CloseWrapUpSentAt: utc(s.CloseWrapUpSentAt), CloseSkipWrapUp: s.CloseSkipWrapUp, ArchivedAt: utc(s.ArchivedAt),
 	}
 }
 
@@ -359,6 +361,21 @@ func (h *AgentSessionHandler) CopyNow(w http.ResponseWriter, r *http.Request) {
 	view, err := h.svc.CopyNow(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to copy agent session chats now")
+		return
+	}
+	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+}
+
+// SkipWrapUp handles POST …/agent-session/close/skip-wrap-up: a closing
+// session stops waiting for the agent's wrap-up.
+func (h *AgentSessionHandler) SkipWrapUp(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.svc.SkipWrapUp(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to skip agent session wrap-up")
 		return
 	}
 	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})

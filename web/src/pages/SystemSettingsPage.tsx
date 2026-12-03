@@ -1,18 +1,10 @@
-import { NavLink, Routes, Route, Navigate } from 'react-router-dom'
+import { NavLink, Outlet } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Settings, Users, Route as RouteIcon, Plug, Lock, ToggleRight, Key, FolderGit2 } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { SystemSettingsSidebar } from '@/components/SystemSettingsSidebar'
-import { SystemGeneralPage } from './SystemGeneralPage'
-import { SystemWorkflowsPage } from './SystemWorkflowsPage'
-import { SystemIntegrationsPage } from './SystemIntegrationsPage'
-import { SystemAuthenticationPage } from './SystemAuthenticationPage'
-import { SystemFeaturesPage } from './SystemFeaturesPage'
-import { SystemAPIKeysPage } from './SystemAPIKeysPage'
-import { SystemDirectoryPage } from './SystemDirectoryPage'
-import { SystemRepositoriesPage } from './SystemRepositoriesPage'
 
 export function SystemSettingsPage() {
   const { t } = useTranslation()
@@ -62,20 +54,7 @@ export function SystemSettingsPage() {
       <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
         <SystemSettingsSidebar />
         <div className="flex-1 min-w-0">
-          <Routes>
-            <Route index element={<Navigate to="general" replace />} />
-            <Route path="general" element={<SystemGeneralPage />} />
-            <Route path="directory" element={<SystemDirectoryPage />} />
-            {/* Backward-compat redirects from the previous routes */}
-            <Route path="users" element={<Navigate to="/admin/directory?tab=users" replace />} />
-            <Route path="project-overview" element={<Navigate to="/admin/directory?tab=projects" replace />} />
-            <Route path="workflows" element={<SystemWorkflowsPage />} />
-            <Route path="integrations" element={<SystemIntegrationsPage />} />
-            <Route path="repositories" element={<SystemRepositoriesPage />} />
-            <Route path="authentication" element={<SystemAuthenticationPage />} />
-            <Route path="features" element={<SystemFeaturesPage />} />
-            <Route path="api-keys" element={<SystemAPIKeysPage />} />
-          </Routes>
+          <Outlet />
         </div>
       </div>
     </div>

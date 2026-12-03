@@ -220,19 +220,37 @@ var qualifiedLoomSessionColumns = func() string {
 	return strings.Join(cols, ", ")
 }()
 
+// activeSessionColumns is what the active-session queries select: the
+// session's columns, then its item's project, number and title and its
+// repository's names (NULL when the repository is gone).
+var activeSessionColumns = qualifiedLoomSessionColumns + ", w.project_id, w.item_number, w.title, sr.name, sr.full_name"
+
 // activeForProjectQuery lists the project's active sessions on items that are
-// not deleted, newest first, with each one's item number and title and its
-// repository's names (NULL when the repository is gone). Repositories are
-// soft-deleted, so the deleted_at filter sits in the join, keeping the row.
-var activeForProjectQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name
+// not deleted, newest first. Repositories are soft-deleted, so the deleted_at
+// filter sits in the join, keeping the row.
+var activeForProjectQuery = `SELECT ` + activeSessionColumns + `
 	FROM loom_sessions ls
 	JOIN work_items w ON w.id = ls.work_item_id
 	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
 	WHERE ls.ended_at IS NULL AND w.project_id = $1 AND w.deleted_at IS NULL
 	ORDER BY ls.created_at DESC`
 
+// activeAcrossQuery is activeForProjectQuery over the projects in $1, one
+// keyset page: newest first with the session ID as tiebreak. The cursor
+// session's own key is read by subquery, so a cursor that has since ended
+// still pages correctly, and an unknown cursor matches no rows.
+var activeAcrossQuery = `SELECT ` + activeSessionColumns + `
+	FROM loom_sessions ls
+	JOIN work_items w ON w.id = ls.work_item_id
+	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE ls.ended_at IS NULL AND w.project_id = ANY($1) AND w.deleted_at IS NULL
+	  AND ($2::uuid IS NULL OR (ls.created_at, ls.id) < (
+			SELECT c.created_at, c.id FROM loom_sessions c WHERE c.id = $2::uuid))
+	ORDER BY ls.created_at DESC, ls.id DESC
+	LIMIT $3`
+
 // activeLoomSessionScanner feeds scanLoomSession the session's columns and
-// keeps the four joined columns that follow them.
+// keeps the five joined columns that follow them.
 type activeLoomSessionScanner struct {
 	rows *sql.Rows
 	r    *model.ActiveLoomSession
@@ -241,17 +259,11 @@ type activeLoomSessionScanner struct {
 }
 
 func (a activeLoomSessionScanner) Scan(dest ...any) error {
-	return a.rows.Scan(append(dest, &a.r.ItemNumber, &a.r.ItemTitle, a.repo, a.full)...)
+	return a.rows.Scan(append(dest, &a.r.ProjectID, &a.r.ItemNumber, &a.r.ItemTitle, a.repo, a.full)...)
 }
 
-// ActiveForProject returns the project's active sessions (see
-// activeForProjectQuery), newest first.
-func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error) {
-	rows, err := r.db.QueryContext(ctx, activeForProjectQuery, projectID)
-	if err != nil {
-		return nil, fmt.Errorf("listing the project's active loom sessions: %w", err)
-	}
-	defer rows.Close()
+// scanActiveLoomSessions reads every row of an active-session query.
+func scanActiveLoomSessions(rows *sql.Rows) ([]model.ActiveLoomSession, error) {
 	var out []model.ActiveLoomSession
 	for rows.Next() {
 		var s model.ActiveLoomSession
@@ -264,7 +276,54 @@ func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID 
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating loom sessions: %w", err)
+	}
+	return out, nil
+}
+
+// ActiveForProject returns the project's active sessions (see
+// activeForProjectQuery), newest first.
+func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, activeForProjectQuery, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the project's active loom sessions: %w", err)
+	}
+	defer rows.Close()
+	out, err := scanActiveLoomSessions(rows)
+	if err != nil {
 		return nil, fmt.Errorf("listing the project's active loom sessions: %w", err)
 	}
 	return out, nil
+}
+
+// ActiveAcross returns one keyset page of the active sessions on items in
+// projectIDs (see activeAcrossQuery), newest first, and whether more follow.
+// cursor is the last session of the previous page; a limit below 1 means the
+// default and one above the maximum is clamped.
+func (r *LoomSessionRepository) ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	if limit < 1 {
+		limit = model.DefaultAgentSessionPageLimit
+	}
+	if limit > model.MaxAgentSessionPageLimit {
+		limit = model.MaxAgentSessionPageLimit
+	}
+	var cursorArg interface{}
+	if cursor != nil {
+		cursorArg = *cursor
+	}
+
+	rows, err := r.db.QueryContext(ctx, activeAcrossQuery, pq.Array(projectIDs), cursorArg, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+	}
+	defer rows.Close()
+	out, err := scanActiveLoomSessions(rows)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing active loom sessions across projects: %w", err)
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
 }

@@ -20,6 +20,8 @@ import (
 // different namespaces: personal/ADEVT and team/TF.
 type globalTestEnv struct {
 	router   chi.Router
+	handler  *GlobalHandler
+	sessions *ashSessions
 	info     *model.AuthInfo
 	itemRepo *mockWorkItemRepo
 	msRepo   *mockMilestoneRepo
@@ -72,14 +74,20 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 		NSMembers:  nsMembers,
 	})
 
-	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, repoSvc, nil, "https://weaver.test")
+	sessions := &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
+	agentSvc := service.NewAgentSessionService(service.AgentSessionDeps{Sessions: sessions, Loom: &ashLoom{}})
+
+	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, repoSvc, agentSvc, "https://weaver.test")
 	r := chi.NewRouter()
 	r.Get("/api/v1/items", h.Items)
 	r.Get("/api/v1/milestones", h.Milestones)
 	r.Get("/api/v1/repositories", h.Repositories)
+	r.Get("/api/v1/agent-sessions", h.AgentSessions)
 
 	return &globalTestEnv{
 		router:   r,
+		handler:  h,
+		sessions: sessions,
 		info:     &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser},
 		itemRepo: itemRepo,
 		msRepo:   msRepo,
@@ -717,6 +725,161 @@ func TestGlobalRepositories_PagingMeta(t *testing.T) {
 func TestGlobalRepositories_Unauthenticated401(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	if w := e.getPath(t, "/api/v1/repositories", "", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
+	}
+}
+
+// --- Agent sessions ---
+
+func (e *globalTestEnv) getAgentSessions(t *testing.T, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.getPath(t, "/api/v1/agent-sessions", query, true)
+}
+
+// addActiveSession queues an active session on item number in project p for
+// the fake repository to return.
+func (e *globalTestEnv) addActiveSession(p model.ScopedProject, number int) *model.ActiveLoomSession {
+	row := model.ActiveLoomSession{
+		LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), LoomWorkspace: "weaver", Status: "Running"},
+		ProjectID:   p.ProjectID, ItemNumber: number, ItemTitle: "Fix login redirect",
+	}
+	e.sessions.acrossRows = append(e.sessions.acrossRows, row)
+	return &e.sessions.acrossRows[len(e.sessions.acrossRows)-1]
+}
+
+func TestGlobalAgentSessions_LabelsAndDisplayID(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	repo := "acme/weaver"
+	a := e.addActiveSession(e.adevt, 23)
+	a.RepoFullName = &repo
+	b := e.addActiveSession(e.tf, 7)
+
+	w := e.getAgentSessions(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %d rows, want 2", len(body.Data))
+	}
+	if e.sessions.acrossCalls != 1 || len(e.sessions.acrossIDs) != 2 {
+		t.Fatalf("repo calls = %d, ids = %v, want 1 call with both projects", e.sessions.acrossCalls, e.sessions.acrossIDs)
+	}
+	for _, row := range body.Data {
+		switch row["id"] {
+		case a.ID.String():
+			assertLabels(t, row, "personal", "Personal", "user", "blue", "ADEVT", "Adev Tasks")
+			if row["display_id"] != "ADEVT-23" || row["repository_name"] != "acme/weaver" {
+				t.Errorf("row %v, want display_id ADEVT-23 and the repository name", row)
+			}
+		case b.ID.String():
+			assertLabels(t, row, "team", "Team", "building2", "green", "TF", "Task Force")
+			if row["display_id"] != "TF-7" {
+				t.Errorf("display_id = %v, want TF-7", row["display_id"])
+			}
+		default:
+			t.Errorf("unexpected row %v", row)
+		}
+		if row["item_title"] != "Fix login redirect" || row["status"] != "Running" {
+			t.Errorf("row %v lacks the existing agent session fields", row)
+		}
+	}
+}
+
+func TestGlobalAgentSessions_LoomDisabledEmpty(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addActiveSession(e.adevt, 23)
+	e.handler.agents = service.NewAgentSessionService(service.AgentSessionDeps{Sessions: e.sessions})
+
+	w := e.getAgentSessions(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if got := strings.TrimSpace(w.Body.String()); !strings.Contains(got, `"data":[]`) {
+		t.Errorf("body = %s, want an empty data array", got)
+	}
+	if e.sessions.acrossCalls != 0 {
+		t.Errorf("repo called %d times with loom disabled, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestGlobalAgentSessions_EmptyScope(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.scope.scopeRows = nil
+
+	w := e.getAgentSessions(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if got := strings.TrimSpace(w.Body.String()); !strings.Contains(got, `"data":[]`) {
+		t.Errorf("body = %s, want an empty data array", got)
+	}
+	if e.sessions.acrossCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestGlobalAgentSessions_NamespaceNarrows(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	w := e.getAgentSessions(t, "?namespace=team")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if len(e.sessions.acrossIDs) != 1 || e.sessions.acrossIDs[0] != e.tf.ProjectID {
+		t.Errorf("repo ids = %v, want only team's project", e.sessions.acrossIDs)
+	}
+}
+
+func TestGlobalAgentSessions_CursorAndLimitReachRepo(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	cursor := uuid.New()
+	w := e.getAgentSessions(t, "?cursor="+cursor.String()+"&limit=7")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if e.sessions.acrossCursor == nil || *e.sessions.acrossCursor != cursor || e.sessions.acrossLimit != 7 {
+		t.Errorf("cursor %v limit %d, want %s and 7", e.sessions.acrossCursor, e.sessions.acrossLimit, cursor)
+	}
+
+	e.getAgentSessions(t, "?limit=100000")
+	if e.sessions.acrossLimit != model.MaxAgentSessionPageLimit {
+		t.Errorf("limit = %d, want it clamped to %d", e.sessions.acrossLimit, model.MaxAgentSessionPageLimit)
+	}
+}
+
+func TestGlobalAgentSessions_PagingMeta(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addActiveSession(e.adevt, 1)
+	last := e.addActiveSession(e.adevt, 2)
+	e.sessions.acrossHasMore = true
+
+	body := decodeGlobalItems(t, e.getAgentSessions(t, ""))
+	if !body.Meta.HasMore || body.Meta.Cursor != last.ID.String() {
+		t.Errorf("meta = %+v, want has_more with the last session's ID as cursor", body.Meta)
+	}
+
+	e.sessions.acrossHasMore = false
+	body = decodeGlobalItems(t, e.getAgentSessions(t, ""))
+	if body.Meta.HasMore || body.Meta.Cursor != "" {
+		t.Errorf("meta = %+v, want no cursor on the last page", body.Meta)
+	}
+}
+
+func TestGlobalAgentSessions_InvalidParams400(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	for _, q := range []string{"?cursor=nope", "?limit=0", "?limit=abc"} {
+		if w := e.getAgentSessions(t, q); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", q, w.Code)
+		}
+	}
+	if e.sessions.acrossCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestGlobalAgentSessions_Unauthenticated401(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	if w := e.getPath(t, "/api/v1/agent-sessions", "", false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", w.Code)
 	}
 }

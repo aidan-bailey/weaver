@@ -22,6 +22,10 @@ type asFakeSessions struct {
 	createErr, setKeyErr, setLoomErr error
 	deleted                          []uuid.UUID
 	clock                            func() time.Time
+	acrossCalls                      int
+	acrossIDs                        []uuid.UUID
+	acrossCursor                     *uuid.UUID
+	acrossLimit                      int
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -109,6 +113,17 @@ func (f *asFakeSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.A
 		}
 	}
 	return out, nil
+}
+func (f *asFakeSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	f.acrossCalls++
+	f.acrossIDs, f.acrossCursor, f.acrossLimit = ids, cursor, limit
+	var out []model.ActiveLoomSession
+	for _, r := range f.rows {
+		if r.EndedAt == nil {
+			out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
+		}
+	}
+	return out, false, nil
 }
 func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
 	var out []model.LoomSession
@@ -884,4 +899,47 @@ func (f *asFakeNamespaces) List(_ context.Context) ([]model.Namespace, error) { 
 
 func (f *asFakeNSMembers) ListNamespaceIDsByUser(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
+}
+
+func TestAgentSessionService_ListActiveAcross(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	row := e.start(t)
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	cursor := uuid.New()
+
+	rows, _, err := e.svc.ListActiveAcross(ctx, scope, &cursor, 7)
+	if err != nil || len(rows) != 1 || rows[0].ID != row.ID {
+		t.Fatalf("rows = %+v, err = %v, want the active session", rows, err)
+	}
+	if e.sessions.acrossCalls != 1 || len(e.sessions.acrossIDs) != 1 || e.sessions.acrossIDs[0] != e.project.ID ||
+		e.sessions.acrossCursor == nil || *e.sessions.acrossCursor != cursor || e.sessions.acrossLimit != 7 {
+		t.Errorf("repo got ids %v cursor %v limit %d, want the scope's projects, the cursor and 7",
+			e.sessions.acrossIDs, e.sessions.acrossCursor, e.sessions.acrossLimit)
+	}
+}
+
+func TestAgentSessionService_ListActiveAcross_EmptyScopeSkipsRepo(t *testing.T) {
+	e := newASEnv(t)
+	rows, hasMore, err := e.svc.ListActiveAcross(context.Background(), &model.ProjectScope{}, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+	if e.sessions.acrossCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+func TestAgentSessionService_ListActiveAcross_LoomDisabledSkipsRepo(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	scope := &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: e.project.ID}}}
+	rows, hasMore, err := svc.ListActiveAcross(context.Background(), scope, nil, 0)
+	if err != nil || len(rows) != 0 || hasMore || rows == nil {
+		t.Fatalf("rows = %#v, hasMore = %v, err = %v, want a non-nil empty list", rows, hasMore, err)
+	}
+	if e.sessions.acrossCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
 }

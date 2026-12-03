@@ -45,6 +45,7 @@ type AgentSessionRepository interface {
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
 	LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error)
 	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
+	ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
 }
 
@@ -561,6 +562,23 @@ func (s *AgentSessionService) ListActiveForProject(ctx context.Context, info *mo
 		return nil, fmt.Errorf("listing the project's active agent sessions: %w", err)
 	}
 	return rows, nil
+}
+
+// ListActiveAcross returns one keyset page of the active sessions on items in
+// the projects of scope, newest first, from the rows the sync task keeps
+// fresh; it never calls loom. The scope (from ProjectService.ResolveScope) is
+// the authorization. With the loom integration off there are no sessions and
+// the repository is not asked.
+func (s *AgentSessionService) ListActiveAcross(ctx context.Context, scope *model.ProjectScope, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	ids := scope.IDs()
+	if !s.Enabled() || len(ids) == 0 {
+		return []model.ActiveLoomSession{}, false, nil
+	}
+	rows, hasMore, err := s.sessions.ActiveAcross(ctx, ids, cursor, limit)
+	if err != nil {
+		return nil, false, fmt.Errorf("listing active agent sessions across projects: %w", err)
+	}
+	return rows, hasMore, nil
 }
 
 // Turns relays a page of the active session's turns, passing only the

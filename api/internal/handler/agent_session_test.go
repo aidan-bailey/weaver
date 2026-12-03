@@ -23,6 +23,14 @@ import (
 type ashSessions struct {
 	rows     map[uuid.UUID]*model.LoomSession
 	repoName *string
+
+	// ActiveAcross records its arguments and returns acrossRows.
+	acrossRows    []model.ActiveLoomSession
+	acrossHasMore bool
+	acrossCalls   int
+	acrossIDs     []uuid.UUID
+	acrossCursor  *uuid.UUID
+	acrossLimit   int
 }
 
 func (f *ashSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -62,6 +70,11 @@ func (f *ashSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model
 		}
 	}
 	return nil, model.ErrNotFound
+}
+func (f *ashSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error) {
+	f.acrossCalls++
+	f.acrossIDs, f.acrossCursor, f.acrossLimit = ids, cursor, limit
+	return f.acrossRows, f.acrossHasMore, nil
 }
 func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
 func (f *ashSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {

@@ -43,12 +43,19 @@ type LoomSessionState struct {
 }
 
 // ActiveLoomSession is an active session with the fields the Agents page shows
-// from its work item and repository. RepoName and RepoFullName are nil when the
-// repository was deleted.
+// from its work item and repository. ProjectID is the work item's project.
+// RepoName and RepoFullName are nil when the repository was deleted.
 type ActiveLoomSession struct {
 	LoomSession
+	ProjectID    uuid.UUID
 	ItemNumber   int
 	ItemTitle    string
 	RepoName     *string
 	RepoFullName *string
 }
+
+// Page sizes of the cross-project active session listing.
+const (
+	DefaultAgentSessionPageLimit = 50
+	MaxAgentSessionPageLimit     = 100
+)

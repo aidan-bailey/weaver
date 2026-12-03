@@ -340,3 +340,74 @@ func (h *GlobalHandler) Repositories(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 }
+
+// globalAgentSessionResponse is an Agents page row labelled with its namespace
+// and project and its work item's display ID.
+type globalAgentSessionResponse struct {
+	activeAgentSessionResponse
+	DisplayID      string `json:"display_id"`
+	NamespaceSlug  string `json:"namespace_slug"`
+	NamespaceName  string `json:"namespace_name"`
+	NamespaceIcon  string `json:"namespace_icon"`
+	NamespaceColor string `json:"namespace_color"`
+	ProjectKey     string `json:"project_key"`
+	ProjectName    string `json:"project_name"`
+}
+
+// AgentSessions handles GET /api/v1/agent-sessions: active agent sessions
+// across the caller's projects, newest first, paginated by cursor. The list is
+// empty when the loom integration is off.
+func (h *GlobalHandler) AgentSessions(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	q := r.URL.Query()
+	cursor, limit, msg := parseCursorLimit(q, model.MaxAgentSessionPageLimit)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
+		return
+	}
+
+	scope, err := h.projects.ResolveScope(r.Context(), info, parseScopeQuery(q))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to resolve project scope")
+		return
+	}
+
+	sessions, hasMore, err := h.agents.ListActiveAcross(r.Context(), scope, cursor, limit)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list active agent sessions")
+		return
+	}
+
+	byID := scope.ByID()
+	rows := make([]globalAgentSessionResponse, len(sessions))
+	for i := range sessions {
+		sp := byID[sessions[i].ProjectID]
+		rows[i] = globalAgentSessionResponse{
+			activeAgentSessionResponse: toActiveAgentSessionResponse(&sessions[i]),
+			DisplayID:                  sp.ProjectKey + "-" + strconv.Itoa(sessions[i].ItemNumber),
+			NamespaceSlug:              sp.NamespaceSlug,
+			NamespaceName:              sp.NamespaceName,
+			NamespaceIcon:              sp.NamespaceIcon,
+			NamespaceColor:             sp.NamespaceColor,
+			ProjectKey:                 sp.ProjectKey,
+			ProjectName:                sp.ProjectName,
+		}
+	}
+
+	cursorOut := ""
+	if hasMore && len(sessions) > 0 {
+		cursorOut = sessions[len(sessions)-1].ID.String()
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"data": rows,
+		"meta": map[string]interface{}{
+			"cursor":   cursorOut,
+			"has_more": hasMore,
+		},
+	})
+}

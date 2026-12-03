@@ -550,11 +550,15 @@ export function WorkItemListPage() {
     return [...items, ...loadedPages.flat()]
   }, [items, loadedPages])
 
+  function itemHref(item: WorkItem): string {
+    return p(`/projects/${projectKey}/items/${item.item_number}`)
+  }
+
   /** Remember the row and the filters, then open the item: shared by a row click, the title link and Enter. */
   function openItem(item: WorkItem) {
     sessionStorage.setItem(activeRowStorageKey, String(item.item_number))
     sessionStorage.setItem(filterStorageKey, currentParamsString())
-    navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
+    navigate(itemHref(item))
   }
 
   const [activeRow, setActiveRow] = useListKeyboardNav({
@@ -617,7 +621,7 @@ export function WorkItemListPage() {
   const columns = useWorkItemColumns<WorkItem>({
     statusesFor: () => allStatuses ?? statuses,
     isCompleted: (row) => strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses),
-    hrefFor: (row) => p(`/projects/${projectKey}/items/${row.item_number}`),
+    hrefFor: itemHref,
     onOpen: openItem,
     agentSessions,
     watchedIds: watchedItemIdSet,
@@ -787,9 +791,7 @@ export function WorkItemListPage() {
               columns={columns}
               data={allItems}
               onRowClick={openItem}
-              onRowMiddleClick={(row) => {
-                openInNewWindow(p(`/projects/${projectKey}/items/${row.item_number}`))
-              }}
+              onRowMiddleClick={(row) => openInNewWindow(itemHref(row))}
               emptyMessage={t('workitems.empty')}
               sortBy={sort}
               sortOrder={order}
@@ -823,9 +825,7 @@ export function WorkItemListPage() {
                     agentSession={agentSessions.get(item.id)}
                     isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                     onClick={() => openItem(item)}
-                    onMiddleClick={() => {
-                      openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
-                    }}
+                    onMiddleClick={() => openInNewWindow(itemHref(item))}
                   />
                 )
               })
@@ -859,11 +859,9 @@ export function WorkItemListPage() {
           agentSessions={agentSessions}
           onItemClick={(item) => {
             sessionStorage.setItem(filterStorageKey, currentParamsString())
-            navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
+            navigate(itemHref(item))
           }}
-          onItemMiddleClick={(item) => {
-            openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
-          }}
+          hrefFor={itemHref}
         />
       )}
 

@@ -209,13 +209,15 @@ export function QueueWorkItemsPage() {
     setOrder('desc')
   }
 
+  const itemHref = useCallback((item: WorkItem) => p(`/projects/${projectKey}/items/${item.item_number}`), [p, projectKey])
+
   const navigateToItem = useCallback((item: WorkItem) => {
-    navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
-  }, [navigate, p, projectKey])
+    navigate(itemHref(item))
+  }, [navigate, itemHref])
 
   const openItemInNewWindow = useCallback((item: WorkItem) => {
-    openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
-  }, [p, projectKey])
+    openInNewWindow(itemHref(item))
+  }, [itemHref])
 
   // Table columns (mirrors WorkItemListPage)
   const columns: Column<WorkItem>[] = [
@@ -521,7 +523,7 @@ export function QueueWorkItemsPage() {
           readOnly={readOnly}
           strikethroughCompleted={strikethroughEnabled}
           onItemClick={navigateToItem}
-          onItemMiddleClick={openItemInNewWindow}
+          hrefFor={itemHref}
         />
       )}
     </div>

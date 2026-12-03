@@ -58,14 +58,17 @@ const (
 	upsertFileQuery = `INSERT INTO memory_files (source_repository_id, path) VALUES ($1, $2)
 	ON CONFLICT (source_repository_id, path) DO NOTHING`
 
-	// lockFileQuery serializes writers to one path. OF f: the current
-	// version is on the nullable side of the outer join, which Postgres
-	// will not lock.
-	lockFileQuery = `SELECT f.id, f.current_version_id, f.deleted_at IS NOT NULL, v.content_hash
-	FROM memory_files f
-	LEFT JOIN memory_file_versions v ON v.id = f.current_version_id
-	WHERE f.source_repository_id = $1 AND f.path = $2
-	FOR UPDATE OF f`
+	// lockFileQuery serializes writers to one path. It reads nothing but the
+	// file row: a locking statement that waited re-checks only the locked
+	// row, so a version joined here would be the one from before the wait.
+	lockFileQuery = `SELECT id, current_version_id, deleted_at IS NOT NULL
+	FROM memory_files
+	WHERE source_repository_id = $1 AND path = $2
+	FOR UPDATE`
+
+	// currentHashQuery reads the current version's hash after the lock, in
+	// its own statement, so it sees the version a writer just committed.
+	currentHashQuery = `SELECT content_hash FROM memory_file_versions WHERE id = $1`
 
 	countLiveQuery = `SELECT COUNT(*) FROM memory_files
 	WHERE source_repository_id = $1 AND deleted_at IS NULL AND current_version_id IS NOT NULL`
@@ -186,11 +189,18 @@ type lockedMemoryFile struct {
 
 func (f lockedMemoryFile) live() bool { return f.current.Valid && !f.deleted }
 
+// lockMemoryFile locks the file row, then reads its current version's hash
+// in a second statement (see lockFileQuery). sql.ErrNoRows when the file has
+// no row.
 func lockMemoryFile(ctx context.Context, tx *sql.Tx, repoID uuid.UUID, path string) (*lockedMemoryFile, error) {
 	var f lockedMemoryFile
-	err := tx.QueryRowContext(ctx, lockFileQuery, repoID, path).Scan(&f.id, &f.current, &f.deleted, &f.currentHash)
-	if err != nil {
+	if err := tx.QueryRowContext(ctx, lockFileQuery, repoID, path).Scan(&f.id, &f.current, &f.deleted); err != nil {
 		return nil, err
+	}
+	if f.current.Valid {
+		if err := tx.QueryRowContext(ctx, currentHashQuery, f.current.UUID).Scan(&f.currentHash); err != nil {
+			return nil, fmt.Errorf("reading current memory version hash: %w", err)
+		}
 	}
 	return &f, nil
 }

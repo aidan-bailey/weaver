@@ -155,8 +155,8 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
   writer sent. On `memory_files`, `deleted_at` means "currently deleted": a delete appends a
   tombstone version (content NULL) and sets it, and a later write to the path appends the next
   version number to the same row and clears it, so history survives.
-- Last write wins per file: `MemoryRepository.Put` locks the file row (`FOR UPDATE OF f`)
-  before numbering the next version, and content equal to the live current version writes
+- Last write wins per file: `MemoryRepository.Put` locks the file row (`FOR UPDATE`), reads
+  the current version's hash in a separate statement after the lock, then numbers the next version, and content equal to the live current version writes
   nothing (`200` instead of `201`). At most 500 live files per repository.
 - The server sets the author: a write by the `LOOM_AGENT_USER` user is `claude`, anyone else's
   `human`. No route writes `curation`.

@@ -26,8 +26,21 @@ func TestMemoryPut_LocksFileRow(t *testing.T) {
 	if !strings.Contains(upsertFileQuery, "ON CONFLICT (source_repository_id, path) DO NOTHING") {
 		t.Errorf("upsertFileQuery lacks the conflict target")
 	}
-	if !strings.HasSuffix(strings.TrimSpace(lockFileQuery), "FOR UPDATE OF f") {
+	if !strings.HasSuffix(strings.TrimSpace(lockFileQuery), "FOR UPDATE") {
 		t.Errorf("lockFileQuery does not lock the file row: %s", lockFileQuery)
+	}
+}
+
+// A locking statement that waited re-checks only the locked row; a joined
+// version row stays as it was before the wait, so the current hash must be
+// read in its own statement after the lock (two identical concurrent writes
+// otherwise store a duplicate version).
+func TestMemoryPut_HashReadAfterLock(t *testing.T) {
+	if strings.Contains(lockFileQuery, "JOIN") || strings.Contains(lockFileQuery, "content_hash") {
+		t.Errorf("lockFileQuery reads the current version in the locking statement: %s", lockFileQuery)
+	}
+	if !strings.Contains(currentHashQuery, "SELECT content_hash FROM memory_file_versions WHERE id = $1") {
+		t.Errorf("currentHashQuery = %s", currentHashQuery)
 	}
 }
 

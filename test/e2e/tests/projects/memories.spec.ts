@@ -100,6 +100,25 @@ test.describe('Repository memories API', () => {
     }
   });
 
+  test('identical writes at the same moment store one version', async ({ request, testUser, testProject }) => {
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      const tok = testUser.token;
+      expect((await put(request, tok, repo.id, 'race.md', { content: 'one' })).status()).toBe(201);
+      // The waiters block on the file row's lock while the first commits; each
+      // must then see the new content and write nothing.
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => put(request, tok, repo.id, 'race.md', { content: 'two' })),
+      );
+      const statuses = results.map((r) => r.status()).sort();
+      expect(statuses).toEqual([200, 200, 200, 200, 200, 201]);
+      const history = (await (await request.get(memories(repo.id, '/versions?path=race.md'), { headers: auth(tok) })).json()).data;
+      expect(history.versions.map((v: { version: number }) => v.version)).toEqual([2, 1]);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('MEMORY.md is never stored', async ({ request, testUser, testProject }) => {
     const { repo } = await setUp(request, testUser, testProject);
     try {

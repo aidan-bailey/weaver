@@ -1,0 +1,90 @@
+import { useRef, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
+import { X, LayoutList, LayoutGrid } from 'lucide-react'
+import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
+import { Button } from '@/components/ui/Button'
+import { Input } from '@/components/ui/Input'
+
+type ViewMode = 'list' | 'board'
+
+function WorkItemSearchBar({ search, onSearchChange }: { search: string; onSearchChange: (v: string) => void }) {
+  const { t } = useTranslation()
+  const searchRef = useRef<HTMLInputElement>(null)
+  useKeyboardShortcut({ key: '/' }, () => searchRef.current?.focus())
+  return (
+    <div className="relative">
+      <Input
+        ref={searchRef}
+        placeholder={t('workitems.filters.search')}
+        value={search}
+        onChange={(e) => onSearchChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Escape') searchRef.current?.blur() }}
+        className="pr-8"
+      />
+      {search && (
+        <button
+          onClick={() => { onSearchChange(''); searchRef.current?.focus() }}
+          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+          aria-label={t('common.clear')}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  )
+}
+
+interface ItemsPageHeaderProps {
+  /** The heading's content; the page supplies its own text (and any responsive spans). */
+  title: ReactNode
+  headingLevel: 1 | 2
+  viewMode: ViewMode
+  onViewChange: (v: ViewMode) => void
+  search: string
+  onSearchChange: (q: string) => void
+  /** Shows the New button when set. */
+  onNew?: () => void
+}
+
+const activeToggle = 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700'
+const idleToggle = 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
+
+/** The heading, list/board toggle, search bar and New button above an items list. */
+export function ItemsPageHeader({ title, headingLevel, viewMode, onViewChange, search, onSearchChange, onNew }: ItemsPageHeaderProps) {
+  const { t } = useTranslation()
+  const Heading = headingLevel === 1 ? 'h1' : 'h2'
+  return (
+    <div className="flex items-center gap-4">
+      <Heading className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">{title}</Heading>
+      <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
+        <button
+          aria-pressed={viewMode === 'list'}
+          className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-l-md border ${viewMode === 'list' ? activeToggle : idleToggle}`}
+          onClick={() => onViewChange('list')}
+        >
+          <LayoutList className="h-4 w-4" />
+          {t('workitems.view.list')}
+        </button>
+        <button
+          aria-pressed={viewMode === 'board'}
+          className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${viewMode === 'board' ? activeToggle : idleToggle}`}
+          onClick={() => onViewChange('board')}
+        >
+          <LayoutGrid className="h-4 w-4" />
+          {t('workitems.view.board')}
+        </button>
+      </div>
+      <div className="flex items-center gap-2 flex-1 justify-end">
+        <div className="hidden lg:block flex-1 min-w-0 max-w-lg">
+          <WorkItemSearchBar search={search} onSearchChange={onSearchChange} />
+        </div>
+        {onNew && (
+          <Button onClick={onNew} className="border border-transparent">
+            <span className="lg:hidden">{t('workitems.newShort')}</span>
+            <span className="hidden lg:inline">{t('workitems.new')}</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}

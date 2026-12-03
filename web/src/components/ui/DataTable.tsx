@@ -193,6 +193,7 @@ export function DataTable<T>({
               <tr
                 key={i}
                 ref={isActive ? activeRowRef : undefined}
+                data-active={isActive}
                 onClick={() => onRowClick?.(row)}
                 {...middleClickProps(onRowMiddleClick ? () => onRowMiddleClick(row) : undefined)}
                 className={`group ${onRowClick ? 'cursor-pointer hover:bg-gray-50 dark:hover:bg-gray-800' : ''} ${isActive ? 'ring-2 ring-inset ring-indigo-500 bg-indigo-50/50 dark:bg-indigo-900/20' : ''}`}

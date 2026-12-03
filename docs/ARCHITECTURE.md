@@ -125,7 +125,7 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   leave it out. Sync (`POST …/repositories/{id}/sync`) also requests a mirror sync, and on a
   generic repository that is all it does.
 - **API read path** (`api/internal/service/repo_code.go`, `api/internal/handler/repo_code.go`):
-  `GET /api/v1/repositories/{repoId}/branches`, `/tree`, `/file` and `/search` read a mirror
+  `GET /api/v1/repositories/{repoId}/branches` (branches and tags, with `truncated` when a list was capped), `/tree`, `/file` and `/search` read a mirror
   through `gitmirror.Reader`, outside the namespace middleware (`repositories` is a reserved
   namespace slug). A caller sees a repository if they are a system admin, a namespace member of
   any role, or a member (any role but `customer`) of a non-deleted project in its namespace that

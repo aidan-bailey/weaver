@@ -141,18 +141,44 @@ func (r *Reader) Exists(repoID uuid.UUID) bool {
 	return err == nil && fi.IsDir()
 }
 
-// Branches returns the mirror's branches by name and its default branch (HEAD's
-// target, which is set even when the mirror has no commits yet).
-func (r *Reader) Branches(ctx context.Context, repoID uuid.UUID) ([]model.CodeBranch, string, error) {
+// maxRefsOut bounds the bytes of for-each-ref output read for each of the
+// branch and tag lists.
+const maxRefsOut = 4 << 20
+
+// Refs returns the mirror's branches and tags by name, and its default branch
+// (HEAD's target, which is set even when the mirror has no commits yet). A
+// tag's commit is the one it peels to. Truncated is set when either list hit
+// the output cap.
+func (r *Reader) Refs(ctx context.Context, repoID uuid.UUID) (model.CodeRefList, error) {
 	dir, err := r.mirrorDir(repoID)
 	if err != nil {
-		return nil, "", err
+		return model.CodeRefList{}, err
 	}
-	// refname:lstrip=2 drops "refs/heads/" without the shortening that
-	// refname:short applies when a tag has the same name.
-	out, truncated, code, err := r.runner.run(ctx, dir, 4<<20, "for-each-ref", "--format=%(refname:lstrip=2)%00%(objectname)", "refs/heads")
+	// refname:lstrip=2 drops "refs/heads/" and "refs/tags/" without the
+	// shortening that refname:short applies when a branch and a tag share a name.
+	branches, branchesCut, err := r.listRefs(ctx, dir, "refs/heads", "--format=%(refname:lstrip=2)%00%(objectname)")
 	if err != nil {
-		return nil, "", fmt.Errorf("listing branches (exit %d): %w", code, err)
+		return model.CodeRefList{}, fmt.Errorf("listing branches: %w", err)
+	}
+	tags, tagsCut, err := r.listRefs(ctx, dir, "refs/tags", "--format=%(refname:lstrip=2)%00%(objectname)%00%(*objectname)")
+	if err != nil {
+		return model.CodeRefList{}, fmt.Errorf("listing tags: %w", err)
+	}
+	def, err := r.defaultBranch(ctx, dir)
+	if err != nil {
+		return model.CodeRefList{}, err
+	}
+	return model.CodeRefList{DefaultBranch: def, Branches: branches, Tags: tags, Truncated: branchesCut || tagsCut}, nil
+}
+
+// listRefs lists the refs under prefix, sorted by name. format is a
+// for-each-ref format of NUL-separated fields: the name, the object name and
+// optionally the peeled object name, which wins when it is non-empty. It
+// reports whether the output was cut at the cap.
+func (r *Reader) listRefs(ctx context.Context, dir, prefix, format string) ([]model.CodeBranch, bool, error) {
+	out, truncated, code, err := r.runner.run(ctx, dir, maxRefsOut, "for-each-ref", format, prefix)
+	if err != nil {
+		return nil, false, fmt.Errorf("exit %d: %w", code, err)
 	}
 	if truncated {
 		// Drop the line the cut left half-written.
@@ -162,23 +188,26 @@ func (r *Reader) Branches(ctx context.Context, repoID uuid.UUID) ([]model.CodeBr
 			out = nil
 		}
 	}
-	branches := []model.CodeBranch{}
+	refs := []model.CodeBranch{}
 	for _, line := range strings.Split(string(out), "\n") {
 		if line == "" {
 			continue
 		}
-		name, commit, ok := strings.Cut(line, "\x00")
-		if !ok || !validCommit(commit) {
-			return nil, "", fmt.Errorf("listing branches: unexpected line %q", line)
+		fields := strings.Split(line, "\x00")
+		commit := fields[len(fields)-1]
+		if len(fields) < 2 || len(fields) > 3 {
+			return nil, false, fmt.Errorf("unexpected line %q", line)
 		}
-		branches = append(branches, model.CodeBranch{Name: name, Commit: commit})
+		if commit == "" {
+			commit = fields[1]
+		}
+		if !validCommit(commit) {
+			return nil, false, fmt.Errorf("unexpected line %q", line)
+		}
+		refs = append(refs, model.CodeBranch{Name: fields[0], Commit: commit})
 	}
-	sort.Slice(branches, func(i, j int) bool { return branches[i].Name < branches[j].Name })
-	def, err := r.defaultBranch(ctx, dir)
-	if err != nil {
-		return nil, "", err
-	}
-	return branches, def, nil
+	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
+	return refs, truncated, nil
 }
 
 // Resolve resolves ref, a branch or tag name, to its commit. "" means the

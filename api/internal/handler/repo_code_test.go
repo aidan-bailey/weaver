@@ -165,10 +165,12 @@ func TestRepoCodeHandler_Branches(t *testing.T) {
 	f := &fakeRepoCode{branches: &service.RepoCodeBranches{
 		DefaultBranch: "main",
 		Branches:      []model.CodeBranch{{Name: "main", Commit: "c1"}, {Name: "dev", Commit: "c2"}},
+		Tags:          []model.CodeBranch{{Name: "v1", Commit: "t1"}},
+		Truncated:     true,
 		SyncedAt:      &synced,
 	}}
 	data := repoCodeData(t, serveRepoCode(f, &model.AuthInfo{UserID: uuid.New()}, repoCodeURL(id, "branches")))
-	if len(data) != 3 || data["default_branch"] != "main" || data["synced_at"] != "2026-12-03T09:00:00Z" {
+	if len(data) != 5 || data["default_branch"] != "main" || data["synced_at"] != "2026-12-03T09:00:00Z" {
 		t.Errorf("data = %v", data)
 	}
 	bs, _ := data["branches"].([]any)
@@ -178,6 +180,16 @@ func TestRepoCodeHandler_Branches(t *testing.T) {
 	b1 := bs[1].(map[string]any)
 	if len(b1) != 2 || b1["name"] != "dev" || b1["commit"] != "c2" {
 		t.Errorf("branch = %v", b1)
+	}
+	if data["truncated"] != true {
+		t.Errorf("truncated = %v, want true", data["truncated"])
+	}
+	ts, _ := data["tags"].([]any)
+	if len(ts) != 1 {
+		t.Fatalf("tags = %v", data["tags"])
+	}
+	if t0 := ts[0].(map[string]any); len(t0) != 2 || t0["name"] != "v1" || t0["commit"] != "t1" {
+		t.Errorf("tag = %v", t0)
 	}
 	if f.repo != id {
 		t.Errorf("repo = %v", f.repo)
@@ -190,6 +202,12 @@ func TestRepoCodeHandler_Branches_EmptyIsArray(t *testing.T) {
 	data := repoCodeData(t, w)
 	if bs, ok := data["branches"].([]any); !ok || len(bs) != 0 {
 		t.Errorf("branches = %#v, want []", data["branches"])
+	}
+	if ts, ok := data["tags"].([]any); !ok || len(ts) != 0 {
+		t.Errorf("tags = %#v, want []", data["tags"])
+	}
+	if data["truncated"] != false {
+		t.Errorf("truncated = %#v, want false", data["truncated"])
 	}
 	if v, ok := data["synced_at"]; !ok || v != nil {
 		t.Errorf("synced_at = %#v, want null", v)

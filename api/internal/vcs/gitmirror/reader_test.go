@@ -73,15 +73,15 @@ func revParse(t *testing.T, root string, id uuid.UUID, rev string) string {
 	return gitT(t, filepath.Join(root, id.String()+".git"), "rev-parse", rev)
 }
 
-func TestReader_Branches(t *testing.T) {
+func TestReader_Refs(t *testing.T) {
 	root, id := newMirror(t)
 	r := NewReader(ReaderOptions{Root: root})
-	branches, def, err := r.Branches(context.Background(), id)
+	refs, err := r.Refs(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var names []string
-	for _, b := range branches {
+	for _, b := range refs.Branches {
 		names = append(names, b.Name)
 		if !hex40.MatchString(b.Commit) {
 			t.Errorf("branch %s commit = %q, want 40 hex", b.Name, b.Commit)
@@ -93,22 +93,51 @@ func TestReader_Branches(t *testing.T) {
 	if want := []string{"feature", "main"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("branches = %v, want %v", names, want)
 	}
-	if def != "main" {
-		t.Errorf("default = %q, want main", def)
+	if refs.DefaultBranch != "main" {
+		t.Errorf("default = %q, want main", refs.DefaultBranch)
+	}
+}
+
+// Tags come sorted, an annotated tag reports the commit it peels to, and a
+// short listing is not truncated.
+func TestReader_Refs_Tags(t *testing.T) {
+	root, id := newMirror(t)
+	gitT(t, filepath.Join(root, id.String()+".git"), "tag", "-a", "v2", "-m", "annotated", "refs/heads/feature")
+	r := NewReader(ReaderOptions{Root: root})
+	refs, err := r.Refs(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tg := range refs.Tags {
+		names = append(names, tg.Name)
+		if want := revParse(t, root, id, "refs/tags/"+tg.Name+"^{commit}"); tg.Commit != want {
+			t.Errorf("tag %s commit = %s, want the peeled commit %s", tg.Name, tg.Commit, want)
+		}
+	}
+	if want := []string{"v1", "v2"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("tags = %v, want %v", names, want)
+	}
+	if refs.Truncated {
+		t.Error("Truncated = true, want false")
 	}
 }
 
 // A tag named like a branch must not change the branch's name in the listing.
-func TestReader_Branches_TagWithBranchName(t *testing.T) {
+func TestReader_Refs_TagWithBranchName(t *testing.T) {
 	root, id := newMirror(t)
 	gitT(t, filepath.Join(root, id.String()+".git"), "tag", "main", "refs/heads/feature")
 	r := NewReader(ReaderOptions{Root: root})
-	branches, def, err := r.Branches(context.Background(), id)
+	refs, err := r.Refs(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(branches) != 2 || branches[1].Name != "main" || def != "main" {
-		t.Errorf("branches = %v, default = %q", branches, def)
+	branches := refs.Branches
+	if len(branches) != 2 || branches[1].Name != "main" || refs.DefaultBranch != "main" {
+		t.Errorf("branches = %v, default = %q", branches, refs.DefaultBranch)
+	}
+	if !slices.ContainsFunc(refs.Tags, func(tg model.CodeBranch) bool { return tg.Name == "main" }) {
+		t.Errorf("tags = %v, want one named main", refs.Tags)
 	}
 	got, err := r.Resolve(context.Background(), id, "")
 	if err != nil || got.Name != "main" || got.Commit != branches[1].Commit {
@@ -124,14 +153,17 @@ func newEmptyMirror(t *testing.T) (string, uuid.UUID) {
 	return root, id
 }
 
-func TestReader_Branches_EmptyMirror(t *testing.T) {
+func TestReader_Refs_EmptyMirror(t *testing.T) {
 	root, id := newEmptyMirror(t)
-	branches, def, err := NewReader(ReaderOptions{Root: root}).Branches(context.Background(), id)
+	refs, err := NewReader(ReaderOptions{Root: root}).Refs(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(branches) != 0 || def != "main" {
-		t.Errorf("branches = %v, default = %q; want none and main", branches, def)
+	if len(refs.Branches) != 0 || refs.DefaultBranch != "main" {
+		t.Errorf("branches = %v, default = %q; want none and main", refs.Branches, refs.DefaultBranch)
+	}
+	if len(refs.Tags) != 0 || refs.Tags == nil {
+		t.Errorf("tags = %#v, want an empty non-nil slice", refs.Tags)
 	}
 }
 
@@ -197,8 +229,8 @@ func TestReader_MissingMirror(t *testing.T) {
 	if r.Exists(id) {
 		t.Error("Exists = true for an unknown id")
 	}
-	if _, _, err := r.Branches(context.Background(), id); !errors.Is(err, ErrMirrorMissing) {
-		t.Errorf("Branches = %v, want ErrMirrorMissing", err)
+	if _, err := r.Refs(context.Background(), id); !errors.Is(err, ErrMirrorMissing) {
+		t.Errorf("Refs = %v, want ErrMirrorMissing", err)
 	}
 	if _, err := r.Resolve(context.Background(), id, "main"); !errors.Is(err, ErrMirrorMissing) {
 		t.Errorf("Resolve = %v, want ErrMirrorMissing", err)
@@ -428,8 +460,8 @@ func TestReader_GitFailureSurfaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewReader(ReaderOptions{Root: root})
-	if _, _, err := r.Branches(context.Background(), id); err == nil || errors.Is(err, ErrMirrorMissing) {
-		t.Errorf("Branches = %v, want a git failure", err)
+	if _, err := r.Refs(context.Background(), id); err == nil || errors.Is(err, ErrMirrorMissing) {
+		t.Errorf("Refs = %v, want a git failure", err)
 	}
 	_, err := r.Resolve(context.Background(), id, "main")
 	if err == nil || errors.Is(err, ErrRefNotFound) {
@@ -456,8 +488,8 @@ func TestReader_DoesNotWalkUpToAParentRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := NewReader(ReaderOptions{Root: root})
-	if branches, _, err := r.Branches(context.Background(), id); err == nil {
-		t.Errorf("Branches read the parent repository: %v", branches)
+	if refs, err := r.Refs(context.Background(), id); err == nil {
+		t.Errorf("Refs read the parent repository: %v", refs)
 	}
 	got, err := r.Resolve(context.Background(), id, "main")
 	if err == nil || errors.Is(err, ErrRefNotFound) {

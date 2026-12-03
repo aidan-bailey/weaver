@@ -53,9 +53,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const toggle = useCallback(() => setOpen(!open), [open, setOpen])
   const [extras, setExtras] = useState<AssistantPageExtras>({})
 
-  const tabsQuery = useAssistantTabs(available)
+  const tabsQuery = useAssistantTabs(available, open)
   const tabs = tabsQuery.data ?? NO_TABS
-  const generalId = tabs.find((t) => t.kind === 'general')?.id ?? null
+  // General's conversation id is the user's id, so General works before (or
+  // without) the tab list.
+  const generalId = tabs.find((t) => t.kind === 'general')?.id ?? user?.id ?? null
+  const tabsError = tabsQuery.data ? null : tabsQuery.error
+  const { refetch: refetchTabs } = tabsQuery
+  const retryTabs = useCallback(() => void refetchTabs(), [refetchTabs])
 
   // The tab state is read inside async callbacks and effects that must not
   // re-run when it changes, so a ref mirrors it; commit() updates both.
@@ -153,7 +158,14 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     })
   }, [shownId])
 
-  const selectTab = useCallback((id: string | null) => commit(onSelect(stateRef.current, id)), [commit])
+  const selectTab = useCallback(
+    (id: string | null) => {
+      commit(onSelect(stateRef.current, id))
+      // Another client may have changed the chats since the last poll.
+      void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+    },
+    [commit, qc],
+  )
 
   const closeTab = useCallback(
     async (id: string) => {
@@ -176,8 +188,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ open, setOpen, toggle, available, extras, setExtras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId }),
-    [open, setOpen, toggle, available, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId],
+    () => ({ open, setOpen, toggle, available, extras, setExtras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs }),
+    [open, setOpen, toggle, available, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs],
   )
   return <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>
 }

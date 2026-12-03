@@ -17,7 +17,7 @@ import {
   useSendAssistantMessage,
 } from '@/hooks/useAssistant'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
-import { stripModel, type StripTab } from '@/utils/assistantTabs'
+import { itemKey, stripModel, type StripTab } from '@/utils/assistantTabs'
 import { addOptimisticUser } from '@/utils/assistantTranscript'
 import { ASSISTANT_DEFAULT_WIDTH, clampAssistantWidth } from '@/utils/assistantWidth'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
@@ -33,13 +33,13 @@ const WIDTH_PREF = 'assistant_width'
 /** The docked assistant chat: a column at lg and up, an overlay below. */
 export function AssistantPanel(): ReactElement {
   const { t } = useTranslation()
-  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId } = useAssistantPanel()
+  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs } = useAssistantPanel()
   const location = useLocation()
   const status = useAssistantStatus(true)
 
   // The conversation on screen: the active tab's, or none for a draft (the
-  // item's page is open but nothing was said about it yet). General's id comes
-  // with the tab list, so until then there is nothing to load.
+  // item's page is open but nothing was said about it yet). General's id is
+  // the user's, so only a missing user leaves nothing to load.
   const draft = tabState.draft
   const conversationId = draft ? null : (tabState.activeId ?? generalId)
   const waitingForTabs = !draft && conversationId === null
@@ -49,7 +49,15 @@ export function AssistantPanel(): ReactElement {
     : shownTab?.kind === 'item'
       ? shownTab.item?.display_id
       : undefined
-  const { state, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
+  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
+  // The draft's first message is on screen from the send until its real tab
+  // takes over, and only on the draft of the item it was sent from.
+  const [draftPending, setDraftPending] = useState<{ item: string; text: string } | null>(null)
+  const pendingText = draft && draftPending?.item === itemKey(draft) ? draftPending.text : null
+  const state = useMemo(
+    () => (loadedState && pendingText !== null ? addOptimisticUser(loadedState, pendingText) : loadedState),
+    [loadedState, pendingText],
+  )
   const send = useSendAssistantMessage()
   const createItemChat = useCreateItemConversation()
   const answer = useAnswerAssistantApproval()
@@ -102,9 +110,11 @@ export function AssistantPanel(): ReactElement {
       // over once the message is stored, so its load shows it; after a failed
       // send the chat still exists, so it takes over then too.
       let tab: AssistantTab
+      setDraftPending({ item: itemKey(draft), text })
       try {
         tab = await createItemChat.mutateAsync(draft)
       } catch (err) {
+        setDraftPending(null)
         reportSendError(err)
         return
       }
@@ -232,6 +242,15 @@ export function AssistantPanel(): ReactElement {
         </div>
       )}
 
+      {tabsError !== null && (
+        <div className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
+          <span className="flex-1">{getLocalizedError(tabsError, t, 'assistant.loadFailed')}</span>
+          <button type="button" onClick={retryTabs} className="font-medium underline hover:no-underline">
+            {t('assistant.retry')}
+          </button>
+        </div>
+      )}
+
       {state && !waitingForTabs ? (
         <AssistantMessageList
           items={state.items}
@@ -262,7 +281,7 @@ export function AssistantPanel(): ReactElement {
         />
         <AssistantInput
           busy={turnInFlight}
-          disabled={!state || waitingForTabs || createItemChat.isPending || signedOut || unreachable}
+          disabled={!state || waitingForTabs || signedOut || unreachable}
           onSend={(text) => void doSend(text)}
         />
       </footer>

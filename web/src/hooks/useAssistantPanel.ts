@@ -18,6 +18,8 @@ const closed: AssistantContextValue = {
   adoptDraft: () => {},
   unread: NO_UNREAD,
   generalId: null,
+  tabsError: null,
+  retryTabs: () => {},
 }
 
 /** The panel's state; closed and unavailable outside an AssistantProvider. */

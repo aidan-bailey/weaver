@@ -24,8 +24,12 @@ export interface AssistantContextValue {
   adoptDraft: (tab: AssistantTab) => void
   /** Chats whose reply finished while another tab was shown. */
   unread: ReadonlySet<string>
-  /** The General chat's conversation id, once the tab list has loaded. */
+  /** The General chat's conversation id: the list's entry, or the signed-in user's id (the same value) before it loads. */
   generalId: string | null
+  /** The tab list's load error, while it has no data to show. */
+  tabsError: unknown
+  /** Refetches the tab list. */
+  retryTabs: () => void
 }
 
 /** The assistant panel's state; provided by AssistantProvider. */

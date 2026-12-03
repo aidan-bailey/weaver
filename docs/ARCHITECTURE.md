@@ -130,8 +130,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   namespace slug). A caller sees a repository if they are a system admin, a namespace member of
   any role, or a member (any role but `customer`) of a non-deleted project in its namespace that
   it is assigned to; anyone else, a system key and a deleted repository get 404. Answers are 409
-  `repo_not_mirrored`/`mirror_not_ready` until the mirror is `ok`, and 503 `mirror_unavailable`
-  when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
+  `repo_not_mirrored`/`mirror_not_ready` until its first successful sync (a mirror that synced
+  once is still served from that sync when it is now `error` or `syncing`), and 503
+  `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
 - The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
   `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file` and `grep`, separate from the fetcher's, so
   it can neither write nor reach the network. Its git runs with a minimal environment (no token,
@@ -139,9 +140,8 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
   the worker's mirrors.
 - Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (`:ro`) and sets
-  `MIRROR_DIR` in both. `MIRROR_DIR=`
-  (empty) in `.env` turns mirroring and the API read path off. E2E points `https://github.com/` and
-  `https://git.weaver-e2e.test/` at the GitHub stub's
+  `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
+  off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
 ### Loom agent sessions

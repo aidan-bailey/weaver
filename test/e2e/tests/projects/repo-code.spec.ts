@@ -36,7 +36,13 @@ test.describe('Repository code', () => {
 
       // testUser only owns a project in the default namespace; project
       // creation does not make them a namespace member, so this exercises the
-      // project-membership arm of the visibility check.
+      // project-membership arm of the visibility check. Pin that premise: the
+      // catalog listing needs namespace membership and answers a non-member 404.
+      const catalog = await request.get(`${BASE_URL}/api/v1/namespaces/default/repositories`, {
+        headers: { Authorization: `Bearer ${testUser.token}` },
+      });
+      expect(catalog.status()).toBe(404);
+
       const branches = await codeGet(request, testUser.token, repo.id, 'branches');
       expect(branches.status()).toBe(200);
       const branchesBody = (await branches.json()).data;

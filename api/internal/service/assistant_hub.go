@@ -9,66 +9,66 @@ import (
 )
 
 const (
-	// assistantRingSize is how many recent events per user the hub replays.
+	// assistantRingSize is how many recent events per conversation the hub replays.
 	assistantRingSize = 500
 	// assistantSubBuffer is a subscriber's channel buffer; a subscriber that
 	// falls this far behind is dropped.
 	assistantSubBuffer = 64
 )
 
-// assistantHub fans each user's assistant events out to browser streams.
+// assistantHub fans each conversation's assistant events out to browser streams.
 type assistantHub struct {
 	mu     sync.Mutex
-	users  map[uuid.UUID]*hubUser
+	convs  map[uuid.UUID]*hubConv
 	nextID int
 }
 
-type hubUser struct {
+type hubConv struct {
 	ring []assistant.Event
 	subs map[int]chan assistant.Event
 }
 
 func newAssistantHub() *assistantHub {
-	return &assistantHub{users: map[uuid.UUID]*hubUser{}}
+	return &assistantHub{convs: map[uuid.UUID]*hubConv{}}
 }
 
-func (h *assistantHub) user(u uuid.UUID) *hubUser {
-	hu := h.users[u]
-	if hu == nil {
-		hu = &hubUser{subs: map[int]chan assistant.Event{}}
-		h.users[u] = hu
+func (h *assistantHub) conv(c uuid.UUID) *hubConv {
+	hc := h.convs[c]
+	if hc == nil {
+		hc = &hubConv{subs: map[int]chan assistant.Event{}}
+		h.convs[c] = hc
 	}
-	return hu
+	return hc
 }
 
 // publish records ev and sends it to every subscriber, dropping (and closing)
 // any whose buffer is full.
-func (h *assistantHub) publish(u uuid.UUID, ev assistant.Event) {
+func (h *assistantHub) publish(c uuid.UUID, ev assistant.Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	hu := h.user(u)
-	hu.ring = append(hu.ring, ev)
-	if len(hu.ring) > assistantRingSize {
-		hu.ring = append([]assistant.Event(nil), hu.ring[len(hu.ring)-assistantRingSize:]...)
+	hc := h.conv(c)
+	hc.ring = append(hc.ring, ev)
+	if len(hc.ring) > assistantRingSize {
+		hc.ring = append([]assistant.Event(nil), hc.ring[len(hc.ring)-assistantRingSize:]...)
 	}
-	for id, ch := range hu.subs {
+	for id, ch := range hc.subs {
 		select {
 		case ch <- ev:
 		default:
 			close(ch)
-			delete(hu.subs, id)
+			delete(hc.subs, id)
 		}
 	}
 }
 
 // subscribe returns the recorded events after `after` and a channel of the
 // ones that follow. cancel is safe to call more than once.
-func (h *assistantHub) subscribe(u uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func()) {
+func (h *assistantHub) subscribe(c uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	hu := h.user(u)
+	hc := h.conv(c)
 	var backlog []assistant.Event
-	for _, ev := range hu.ring {
+	for _, ev := range hc.ring {
 		if ev.Seq > after {
 			backlog = append(backlog, ev)
 		}
@@ -76,11 +76,11 @@ func (h *assistantHub) subscribe(u uuid.UUID, after int64) ([]assistant.Event, <
 	h.nextID++
 	id := h.nextID
 	ch := make(chan assistant.Event, assistantSubBuffer)
-	hu.subs[id] = ch
+	hc.subs[id] = ch
 	cancel := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if cur := h.users[u]; cur != nil {
+		if cur := h.convs[c]; cur != nil {
 			if c, ok := cur.subs[id]; ok {
 				close(c)
 				delete(cur.subs, id)
@@ -90,16 +90,16 @@ func (h *assistantHub) subscribe(u uuid.UUID, after int64) ([]assistant.Event, <
 	return backlog, ch, cancel
 }
 
-// reset closes the user's subscribers and forgets their events, for a new
+// reset closes the conversation's subscribers and forgets its events, for a new
 // chat or a new runner epoch (whose sequence numbers start again).
-func (h *assistantHub) reset(u uuid.UUID) {
+func (h *assistantHub) reset(c uuid.UUID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if hu := h.users[u]; hu != nil {
-		for id, ch := range hu.subs {
+	if hc := h.convs[c]; hc != nil {
+		for id, ch := range hc.subs {
 			close(ch)
-			delete(hu.subs, id)
+			delete(hc.subs, id)
 		}
-		hu.ring = nil
+		hc.ring = nil
 	}
 }

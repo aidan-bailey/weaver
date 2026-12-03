@@ -50,10 +50,10 @@ func TestClient_Status(t *testing.T) {
 func TestClient_Live(t *testing.T) {
 	u := uuid.New()
 	c := fakeRunner(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"epoch":"e1","conversations":[{"user_id":%q,"last_seq":7,"turn_in_flight":true}]}`, u)
+		_, _ = fmt.Fprintf(w, `{"epoch":"e1","conversations":[{"conversation_id":%q,"last_seq":7,"turn_in_flight":true}]}`, u)
 	})
 	l, err := c.Live(context.Background())
-	if err != nil || l.Epoch != "e1" || len(l.Conversations) != 1 || l.Conversations[0].UserID != u || l.Conversations[0].LastSeq != 7 {
+	if err != nil || l.Epoch != "e1" || len(l.Conversations) != 1 || l.Conversations[0].ConversationID != u || l.Conversations[0].LastSeq != 7 {
 		t.Fatalf("%+v %v", l, err)
 	}
 }

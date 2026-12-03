@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -20,17 +22,23 @@ import (
 type asvRepo struct {
 	mu       sync.Mutex
 	convs    map[uuid.UUID]*model.AssistantConversation
+	items    map[uuid.UUID]model.AssistantItemRef // by work item ID
+	deleted  map[uuid.UUID]bool                   // soft-deleted work items
 	msgs     []model.AssistantMessage
 	progress []int64
-	resets   int
+	resets   []uuid.UUID
+	closes   []string // "<id> true|false", one per SetClosed
 }
 
-func newAsvRepo() *asvRepo { return &asvRepo{convs: map[uuid.UUID]*model.AssistantConversation{}} }
+func newAsvRepo() *asvRepo {
+	return &asvRepo{convs: map[uuid.UUID]*model.AssistantConversation{},
+		items: map[uuid.UUID]model.AssistantItemRef{}, deleted: map[uuid.UUID]bool{}}
+}
 
-func (r *asvRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
+func (r *asvRepo) GetConversation(_ context.Context, id uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c, ok := r.convs[u]
+	c, ok := r.convs[id]
 	if !ok {
 		return nil, model.ErrNotFound
 	}
@@ -38,47 +46,136 @@ func (r *asvRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.Assist
 	return &cp, nil
 }
 
-func (r *asvRepo) EnsureConversation(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
+func (r *asvRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
 		now := time.Now().UTC()
-		r.convs[u] = &model.AssistantConversation{UserID: u, CreatedAt: now, UpdatedAt: now}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
 }
 
-func (r *asvRepo) with(u uuid.UUID, f func(c *model.AssistantConversation)) error {
+func (r *asvRepo) findItemConv(u, wi uuid.UUID) *model.AssistantConversation {
+	for _, c := range r.convs {
+		if c.UserID == u && c.WorkItemID != nil && *c.WorkItemID == wi {
+			return c
+		}
+	}
+	return nil
+}
+
+func (r *asvRepo) GetItemConversation(_ context.Context, u, wi uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c, ok := r.convs[u]; ok {
+	c := r.findItemConv(u, wi)
+	if c == nil {
+		return nil, model.ErrNotFound
+	}
+	cp := *c
+	return &cp, nil
+}
+
+func (r *asvRepo) EnsureItemConversation(_ context.Context, u, wi uuid.UUID) (*model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := r.findItemConv(u, wi)
+	if c == nil {
+		now := time.Now().UTC()
+		item := wi
+		c = &model.AssistantConversation{ID: uuid.New(), UserID: u, WorkItemID: &item, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+		r.convs[c.ID] = c
+	}
+	c.ClosedAt = nil
+	cp := *c
+	return &cp, nil
+}
+
+func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []model.AssistantItemConversation{}
+	for _, c := range r.convs {
+		if c.UserID != u || c.WorkItemID == nil || c.ClosedAt != nil || r.deleted[*c.WorkItemID] {
+			continue
+		}
+		out = append(out, model.AssistantItemConversation{Conversation: *c, Item: r.items[*c.WorkItemID]})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Conversation.CreatedAt.Before(out[j].Conversation.CreatedAt) })
+	return out, nil
+}
+
+func (r *asvRepo) GetItemRef(_ context.Context, id uuid.UUID) (*model.AssistantItemRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.convs[id]
+	if !ok || c.WorkItemID == nil || r.deleted[*c.WorkItemID] {
+		return nil, model.ErrNotFound
+	}
+	ref := r.items[*c.WorkItemID]
+	return &ref, nil
+}
+
+func (r *asvRepo) ListUserConversationIDs(_ context.Context, u uuid.UUID) ([]uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []uuid.UUID{}
+	for id, c := range r.convs {
+		if c.UserID == u {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (r *asvRepo) SetClosed(_ context.Context, id uuid.UUID, closed bool) error {
+	r.mu.Lock()
+	r.closes = append(r.closes, fmt.Sprintf("%s %v", id, closed))
+	r.mu.Unlock()
+	return r.with(id, func(c *model.AssistantConversation) {
+		c.ClosedAt = nil
+		if closed {
+			now := time.Now().UTC()
+			c.ClosedAt = &now
+		}
+	})
+}
+
+func (r *asvRepo) Touch(_ context.Context, id uuid.UUID) error {
+	return r.with(id, func(c *model.AssistantConversation) { c.LastActiveAt = time.Now().UTC() })
+}
+
+func (r *asvRepo) with(id uuid.UUID, f func(c *model.AssistantConversation)) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.convs[id]; ok {
 		f(c)
 		c.UpdatedAt = time.Now().UTC()
 	}
 	return nil
 }
 
-func (r *asvRepo) SetAPIKey(_ context.Context, u uuid.UUID, k *uuid.UUID) error {
-	return r.with(u, func(c *model.AssistantConversation) { c.APIKeyID = k })
+func (r *asvRepo) SetAPIKey(_ context.Context, id uuid.UUID, k *uuid.UUID) error {
+	return r.with(id, func(c *model.AssistantConversation) { c.APIKeyID = k })
 }
 
-func (r *asvRepo) ClearAPIKey(_ context.Context, u, k uuid.UUID) error {
-	return r.with(u, func(c *model.AssistantConversation) {
+func (r *asvRepo) ClearAPIKey(_ context.Context, id, k uuid.UUID) error {
+	return r.with(id, func(c *model.AssistantConversation) {
 		if c.APIKeyID != nil && *c.APIKeyID == k {
 			c.APIKeyID = nil
 		}
 	})
 }
 
-func (r *asvRepo) SetSession(_ context.Context, u uuid.UUID, s string) error {
-	return r.with(u, func(c *model.AssistantConversation) { c.ClaudeSessionID = &s })
+func (r *asvRepo) SetSession(_ context.Context, id uuid.UUID, s string) error {
+	return r.with(id, func(c *model.AssistantConversation) { c.ClaudeSessionID = &s })
 }
 
-func (r *asvRepo) SetProgress(_ context.Context, u uuid.UUID, e string, seq int64) error {
+func (r *asvRepo) SetProgress(_ context.Context, id uuid.UUID, e string, seq int64) error {
 	r.mu.Lock()
 	r.progress = append(r.progress, seq)
 	r.mu.Unlock()
-	return r.with(u, func(c *model.AssistantConversation) { c.RunnerEpoch = &e; c.LastSeq = seq })
+	return r.with(id, func(c *model.AssistantConversation) { c.RunnerEpoch = &e; c.LastSeq = seq })
 }
 
 func (r *asvRepo) ListWithKeys(_ context.Context) ([]model.AssistantConversation, error) {
@@ -93,18 +190,18 @@ func (r *asvRepo) ListWithKeys(_ context.Context) ([]model.AssistantConversation
 	return out, nil
 }
 
-func (r *asvRepo) ResetConversation(_ context.Context, u uuid.UUID) error {
+func (r *asvRepo) ResetConversation(_ context.Context, id uuid.UUID) error {
 	r.mu.Lock()
-	r.resets++
+	r.resets = append(r.resets, id)
 	var keep []model.AssistantMessage
 	for _, m := range r.msgs {
-		if m.UserID != u {
+		if m.ConversationID != id {
 			keep = append(keep, m)
 		}
 	}
 	r.msgs = keep
 	r.mu.Unlock()
-	return r.with(u, func(c *model.AssistantConversation) { c.ClaudeSessionID = nil; c.RunnerEpoch = nil; c.LastSeq = 0 })
+	return r.with(id, func(c *model.AssistantConversation) { c.ClaudeSessionID = nil; c.RunnerEpoch = nil; c.LastSeq = 0 })
 }
 
 func (r *asvRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) error {
@@ -116,13 +213,13 @@ func (r *asvRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) er
 	return nil
 }
 
-func (r *asvRepo) SetApprovalOutcome(_ context.Context, u uuid.UUID, id, outcome string) error {
+func (r *asvRepo) SetApprovalOutcome(_ context.Context, id uuid.UUID, approvalID, outcome string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i, m := range r.msgs {
 		var c map[string]any
 		_ = json.Unmarshal(m.Content, &c)
-		if m.UserID == u && m.Role == model.AssistantRoleApproval && c["approval_id"] == id {
+		if m.ConversationID == id && m.Role == model.AssistantRoleApproval && c["approval_id"] == approvalID {
 			c["outcome"] = outcome
 			r.msgs[i].Content, _ = json.Marshal(c)
 		}
@@ -130,12 +227,12 @@ func (r *asvRepo) SetApprovalOutcome(_ context.Context, u uuid.UUID, id, outcome
 	return nil
 }
 
-func (r *asvRepo) ListMessages(_ context.Context, u uuid.UUID, _ *uuid.UUID, limit int) ([]model.AssistantMessage, error) {
+func (r *asvRepo) ListMessages(_ context.Context, id uuid.UUID, _ *uuid.UUID, limit int) ([]model.AssistantMessage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := []model.AssistantMessage{}
 	for _, m := range r.msgs {
-		if m.UserID == u {
+		if m.ConversationID == id {
 			out = append(out, m)
 		}
 	}
@@ -151,29 +248,35 @@ func (r *asvRepo) messages() []model.AssistantMessage {
 	return append([]model.AssistantMessage(nil), r.msgs...)
 }
 
-func (r *asvRepo) conv(u uuid.UUID) model.AssistantConversation {
+func (r *asvRepo) conv(id uuid.UUID) model.AssistantConversation {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return *r.convs[u]
+	return *r.convs[id]
 }
 
 type asvRunner struct {
 	mu        sync.Mutex
 	epoch     string
 	live      map[uuid.UUID]bool
+	inFlight  map[uuid.UUID]bool // what Live reports as TurnInFlight
 	liveErr   error
 	turns     []assistant.TurnRequest
+	turnConvs []uuid.UUID
 	sendErrs  []error // consumed one per SendTurn
+	sendDelay time.Duration
 	answerErr error
 	stops     int
+	stopped   []uuid.UUID
 	afters    []int64
-	stream    chan assistant.Event
+	stream    chan assistant.Event               // events of conversations with no stream of their own
+	streams   map[uuid.UUID]chan assistant.Event // per conversation
 	streamErr error
 	after     int64 // TurnAccepted.After for the next turns
 }
 
 func newAsvRunner() *asvRunner {
-	return &asvRunner{epoch: "e1", live: map[uuid.UUID]bool{}, stream: make(chan assistant.Event, 64)}
+	return &asvRunner{epoch: "e1", live: map[uuid.UUID]bool{}, inFlight: map[uuid.UUID]bool{},
+		stream: make(chan assistant.Event, 64), streams: map[uuid.UUID]chan assistant.Event{}}
 }
 
 func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
@@ -187,18 +290,23 @@ func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
 		return assistant.LiveList{}, r.liveErr
 	}
 	l := assistant.LiveList{Epoch: r.epoch}
-	for u, ok := range r.live {
+	for id, ok := range r.live {
 		if ok {
-			l.Conversations = append(l.Conversations, assistant.LiveConversation{UserID: u})
+			l.Conversations = append(l.Conversations, assistant.LiveConversation{ConversationID: id, TurnInFlight: r.inFlight[id]})
 		}
 	}
 	return l, nil
 }
 
-func (r *asvRunner) SendTurn(_ context.Context, u uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
+func (r *asvRunner) SendTurn(_ context.Context, id uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
+	r.mu.Lock()
+	delay := r.sendDelay
+	r.mu.Unlock()
+	time.Sleep(delay) // widens the window between the cap check and the process going live
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.turns = append(r.turns, req)
+	r.turnConvs = append(r.turnConvs, id)
 	if len(r.sendErrs) > 0 {
 		err := r.sendErrs[0]
 		r.sendErrs = r.sendErrs[1:]
@@ -206,14 +314,33 @@ func (r *asvRunner) SendTurn(_ context.Context, u uuid.UUID, req assistant.TurnR
 			return assistant.TurnAccepted{}, err
 		}
 	}
-	r.live[u] = true
+	r.live[id] = true
 	return assistant.TurnAccepted{Epoch: r.epoch, After: r.after}, nil
 }
 
-func (r *asvRunner) setLive(u uuid.UUID, on bool) {
+func (r *asvRunner) setLive(id uuid.UUID, on bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.live[u] = on
+	r.live[id] = on
+}
+
+// liveCount counts the live conversations among ids.
+func (r *asvRunner) liveCount(ids ...uuid.UUID) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, id := range ids {
+		if r.live[id] {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *asvRunner) stoppedCopy() []uuid.UUID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]uuid.UUID(nil), r.stopped...)
 }
 
 func (r *asvRunner) lastAfter() int64 {
@@ -229,18 +356,22 @@ func (r *asvRunner) Answer(context.Context, uuid.UUID, string, assistant.Approva
 	return r.answerErr
 }
 
-func (r *asvRunner) Stop(_ context.Context, u uuid.UUID) error {
+func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.stops++
-	delete(r.live, u)
+	r.stopped = append(r.stopped, id)
+	delete(r.live, id)
 	return nil
 }
 
-func (r *asvRunner) Events(ctx context.Context, _ uuid.UUID, after int64, fn func(assistant.Event) error) error {
+func (r *asvRunner) Events(ctx context.Context, id uuid.UUID, after int64, fn func(assistant.Event) error) error {
 	r.mu.Lock()
 	r.afters = append(r.afters, after)
-	ch := r.stream
+	ch := r.streams[id]
+	if ch == nil {
+		ch = r.stream
+	}
 	r.mu.Unlock()
 	for {
 		select {
@@ -330,9 +461,34 @@ func (s asvSaved) GetByID(_ context.Context, id uuid.UUID) (*model.SavedSearch, 
 
 type asvProjects map[string]*model.Project
 
-func (p asvProjects) GetByKey(_ context.Context, key string) (*model.Project, error) {
-	if pr, ok := p[key]; ok {
-		return pr, nil
+// GetByKey honours the context's namespace, as the repository does.
+func (p asvProjects) GetByKey(ctx context.Context, key string) (*model.Project, error) {
+	pr, ok := p[key]
+	if !ok {
+		return nil, model.ErrNotFound
+	}
+	if ns := model.NamespaceIDFromContext(ctx); ns != uuid.Nil && (pr.NamespaceID == nil || *pr.NamespaceID != ns) {
+		return nil, model.ErrNotFound
+	}
+	return pr, nil
+}
+
+type asvNamespaces map[string]*model.Namespace
+
+func (n asvNamespaces) GetBySlug(_ context.Context, slug string) (*model.Namespace, error) {
+	if ns, ok := n[slug]; ok {
+		return ns, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type asvWorkItems []*model.WorkItem
+
+func (w asvWorkItems) GetByProjectAndNumber(_ context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error) {
+	for _, wi := range w {
+		if wi.ProjectID == projectID && wi.ItemNumber == n {
+			return wi, nil
+		}
 	}
 	return nil, model.ErrNotFound
 }
@@ -352,30 +508,71 @@ type asvEnv struct {
 	keys     *asvKeys
 	saved    asvSaved
 	projects asvProjects
+	items    *asvWorkItems
 	admin    *model.AuthInfo
 	now      time.Time
 }
 
-var asvProjectID = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000aa")
+var (
+	asvProjectID   = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000aa")
+	asvAcmeID      = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000ac")
+	asvItemProject = uuid.MustParse("0190a0a0-0000-7000-8000-0000000000ad")
+)
 
 func newAsvEnv(t *testing.T) *asvEnv {
 	t.Helper()
 	on := true
+	acme := asvAcmeID
 	e := &asvEnv{
 		repo: newAsvRepo(), runner: newAsvRunner(), keys: &asvKeys{},
-		saved:    asvSaved{},
-		projects: asvProjects{"TF": {ID: asvProjectID, Key: "TF"}},
-		admin:    &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
-		now:      time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
+		saved: asvSaved{},
+		projects: asvProjects{"TF": {ID: asvProjectID, Key: "TF"},
+			"ADEVT": {ID: asvItemProject, Key: "ADEVT", NamespaceID: &acme}},
+		items: &asvWorkItems{},
+		admin: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
+		now:   time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
 	}
 	e.svc = NewAssistantService(AssistantDeps{
 		Repo: e.repo, Runner: e.runner, Settings: asvSettings{enabled: &on},
-		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects, Users: asvUsers{},
+		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects,
+		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
 	})
 	e.svc.retryBase = time.Millisecond
 	t.Cleanup(e.svc.close)
 	return e
+}
+
+// workItem adds ADEVT-n in namespace acme and returns its ID.
+func (e *asvEnv) workItem(n int) uuid.UUID {
+	id := uuid.New()
+	*e.items = append(*e.items, &model.WorkItem{ID: id, ProjectID: asvItemProject, ItemNumber: n, Title: fmt.Sprintf("Item %d", n)})
+	e.repo.mu.Lock()
+	e.repo.items[id] = model.AssistantItemRef{WorkItemID: id, Namespace: "acme", ProjectKey: "ADEVT", Number: n, Title: fmt.Sprintf("Item %d", n)}
+	e.repo.mu.Unlock()
+	return id
+}
+
+// itemConv creates user's conversation on a new item ADEVT-n, with its own
+// runner stream, and returns the conversation's ID.
+func (e *asvEnv) itemConv(t *testing.T, user uuid.UUID, n int) uuid.UUID {
+	t.Helper()
+	c, err := e.repo.EnsureItemConversation(context.Background(), user, e.workItem(n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runner.mu.Lock()
+	e.runner.streams[c.ID] = make(chan assistant.Event, 64)
+	e.runner.mu.Unlock()
+	return c.ID
+}
+
+// liveIdle makes conv live in the runner with a stored key, last active at.
+func (e *asvEnv) liveIdle(conv uuid.UUID, at time.Time) uuid.UUID {
+	k := uuid.New()
+	_ = e.repo.with(conv, func(c *model.AssistantConversation) { c.APIKeyID = &k; c.LastActiveAt = at })
+	e.runner.setLive(conv, true)
+	return k
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
@@ -410,7 +607,7 @@ func (e *asvEnv) finishTurn(t *testing.T, seq int64) {
 	t.Helper()
 	e.emit(assistant.Event{Seq: seq, Type: assistant.EventTurnDone})
 	eventually(t, "turn_done", func() bool {
-		v, err := e.svc.Conversation(context.Background(), e.admin, nil, 50)
+		v, err := e.svc.Conversation(context.Background(), e.admin, e.admin.UserID, nil, 50)
 		return err == nil && !v.TurnInFlight
 	})
 }
@@ -423,11 +620,14 @@ func TestAssistant_NonAdminForbidden(t *testing.T) {
 	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
 	checks := map[string]error{}
 	_, checks["status"] = e.svc.Status(ctx, user)
-	_, checks["conversation"] = e.svc.Conversation(ctx, user, nil, 50)
-	_, checks["send"] = e.svc.Send(ctx, user, "hi", nil)
-	checks["answer"] = e.svc.Answer(ctx, user, "a1", assistant.ApprovalAnswer{Allow: true})
-	checks["new chat"] = e.svc.NewChat(ctx, user)
-	_, _, _, checks["subscribe"] = e.svc.Subscribe(user, 0)
+	_, checks["conversation"] = e.svc.Conversation(ctx, user, user.UserID, nil, 50)
+	_, checks["send"] = e.svc.Send(ctx, user, user.UserID, "hi", nil)
+	checks["answer"] = e.svc.Answer(ctx, user, user.UserID, "a1", assistant.ApprovalAnswer{Allow: true})
+	checks["new chat"] = e.svc.NewChat(ctx, user, user.UserID)
+	_, _, _, checks["subscribe"] = e.svc.Subscribe(context.Background(), user, user.UserID, 0)
+	_, checks["list"] = e.svc.ListConversations(ctx, user)
+	_, checks["open item"] = e.svc.OpenItemConversation(ctx, user, model.AssistantItemLookup{Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 1}, true)
+	checks["close"] = e.svc.CloseConversation(ctx, user, uuid.New())
 	for name, err := range checks {
 		if !errors.Is(err, model.ErrForbidden) {
 			t.Errorf("%s: want ErrForbidden, got %v", name, err)
@@ -450,13 +650,13 @@ func TestAssistant_Unavailable(t *testing.T) {
 			if s.Available(ctx) {
 				t.Fatal("should be unavailable")
 			}
-			if _, err := s.Send(ctx, admin, "hi", nil); errKey(err) != "assistant_unavailable" {
+			if _, err := s.Send(ctx, admin, admin.UserID, "hi", nil); errKey(err) != "assistant_unavailable" {
 				t.Fatalf("send: %v", err)
 			}
-			if _, err := s.Conversation(ctx, admin, nil, 50); errKey(err) != "assistant_unavailable" {
+			if _, err := s.Conversation(ctx, admin, admin.UserID, nil, 50); errKey(err) != "assistant_unavailable" {
 				t.Fatalf("conversation: %v", err)
 			}
-			if _, _, _, err := s.Subscribe(admin, 0); errKey(err) != "assistant_unavailable" {
+			if _, _, _, err := s.Subscribe(context.Background(), admin, admin.UserID, 0); errKey(err) != "assistant_unavailable" {
 				t.Fatalf("subscribe: %v", err)
 			}
 			// Status still answers, so the Integrations card can show what is missing.
@@ -483,11 +683,11 @@ func TestAssistant_Status(t *testing.T) {
 func TestAssistant_SendMintsKeyOnce(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "  first  ", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "  first  ", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.finishTurn(t, 1)
-	if _, err := e.svc.Send(ctx, e.admin, "second", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "second", nil); err != nil {
 		t.Fatal(err)
 	}
 	minted, revoked := e.keys.counts()
@@ -513,10 +713,10 @@ func TestAssistant_SendMintsKeyOnce(t *testing.T) {
 func TestAssistant_SendTurnInFlight(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "first", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "first", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Send(ctx, e.admin, "second", nil); errKey(err) != "assistant_turn_in_flight" || !errors.Is(err, model.ErrConflict) {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "second", nil); errKey(err) != "assistant_turn_in_flight" || !errors.Is(err, model.ErrConflict) {
 		t.Fatalf("want turn in flight, got %v", err)
 	}
 	if n := len(e.runner.turnsCopy()); n != 1 {
@@ -528,9 +728,9 @@ func TestAssistant_SendRemintsWhenNotLive(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
 	old := uuid.New()
-	_, _ = e.repo.EnsureConversation(ctx, e.admin.UserID)
+	_, _ = e.repo.EnsureGeneral(ctx, e.admin.UserID)
 	_ = e.repo.SetAPIKey(ctx, e.admin.UserID, &old)
-	if _, err := e.svc.Send(ctx, e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	if !e.keys.wasRevoked(old) {
@@ -544,7 +744,7 @@ func TestAssistant_SendRemintsWhenNotLive(t *testing.T) {
 func TestAssistant_SendRunnerErrorRevokes(t *testing.T) {
 	e := newAsvEnv(t)
 	e.runner.sendErrs = []error{assistant.ErrRunnerUnreachable}
-	_, err := e.svc.Send(context.Background(), e.admin, "hi", nil)
+	_, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil)
 	if errKey(err) != "assistant_runner_unreachable" || !errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("got %v", err)
 	}
@@ -558,7 +758,7 @@ func TestAssistant_SendRunnerErrorRevokes(t *testing.T) {
 		t.Fatal("user message stored for a failed send")
 	}
 	// The failed send leaves no turn in flight.
-	if _, err := e.svc.Send(context.Background(), e.admin, "again", nil); err != nil {
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "again", nil); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 }
@@ -568,11 +768,11 @@ func TestAssistant_SendKeyRequiredRetries(t *testing.T) {
 	ctx := context.Background()
 	// A stored key whose process the runner still lists, but which it lost.
 	old := uuid.New()
-	_, _ = e.repo.EnsureConversation(ctx, e.admin.UserID)
+	_, _ = e.repo.EnsureGeneral(ctx, e.admin.UserID)
 	_ = e.repo.SetAPIKey(ctx, e.admin.UserID, &old)
 	e.runner.live[e.admin.UserID] = true
 	e.runner.sendErrs = []error{assistant.ErrKeyRequired}
-	if _, err := e.svc.Send(ctx, e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	turns := e.runner.turnsCopy()
@@ -587,7 +787,7 @@ func TestAssistant_SendKeyRequiredRetries(t *testing.T) {
 func TestAssistant_SendStoresRawText(t *testing.T) {
 	e := newAsvEnv(t)
 	pc := &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "item", ItemNumber: 141}
-	m, err := e.svc.Send(context.Background(), e.admin, "close this", pc)
+	m, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "close this", pc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,18 +805,18 @@ func TestAssistant_SendStoresRawText(t *testing.T) {
 
 func TestAssistant_SendTooLong(t *testing.T) {
 	e := newAsvEnv(t)
-	_, err := e.svc.Send(context.Background(), e.admin, strings.Repeat("a", 16<<10+1), nil)
+	_, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, strings.Repeat("a", 16<<10+1), nil)
 	if !errors.Is(err, model.ErrValidation) || errKey(err) != "assistant_text_too_long" {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := e.svc.Send(context.Background(), e.admin, strings.Repeat("a", 16<<10), nil); err != nil {
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, strings.Repeat("a", 16<<10), nil); err != nil {
 		t.Fatalf("16 KiB should pass: %v", err)
 	}
 }
 
 func TestAssistant_SendEmpty(t *testing.T) {
 	e := newAsvEnv(t)
-	_, err := e.svc.Send(context.Background(), e.admin, " \n\t ", nil)
+	_, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, " \n\t ", nil)
 	if !errors.Is(err, model.ErrValidation) || errKey(err) != "assistant_text_empty" {
 		t.Fatalf("got %v", err)
 	}
@@ -624,7 +824,7 @@ func TestAssistant_SendEmpty(t *testing.T) {
 
 func TestAssistant_ConsumerPersists(t *testing.T) {
 	e := newAsvEnv(t)
-	if _, err := e.svc.Send(context.Background(), e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(
@@ -667,7 +867,7 @@ func TestAssistant_ConsumerPersists(t *testing.T) {
 
 func TestAssistant_ProcessExitRevokes(t *testing.T) {
 	e := newAsvEnv(t)
-	if _, err := e.svc.Send(context.Background(), e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
@@ -682,14 +882,14 @@ func TestAssistant_ProcessExitRevokes(t *testing.T) {
 func TestAssistant_ProcessExitRevokesAfterTwoTurns(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "one", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "one", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.finishTurn(t, 1)
 	e.runner.mu.Lock()
 	e.runner.after = 1
 	e.runner.mu.Unlock()
-	if _, err := e.svc.Send(ctx, e.admin, "two", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "two", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.finishTurn(t, 2)
@@ -707,7 +907,7 @@ func TestAssistant_ProcessExitRevokesAfterTwoTurns(t *testing.T) {
 func TestAssistant_SendAfterProcessExit(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "one", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "one", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.finishTurn(t, 1)
@@ -718,7 +918,7 @@ func TestAssistant_SendAfterProcessExit(t *testing.T) {
 	e.runner.mu.Lock()
 	e.runner.after = 2
 	e.runner.mu.Unlock()
-	if _, err := e.svc.Send(ctx, e.admin, "two", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "two", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "second answer"})
@@ -744,18 +944,18 @@ func TestAssistant_SendAfterProcessExit(t *testing.T) {
 func TestAssistant_NewChatSkipsOldEvents(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "old", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "old", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "old answer"})
 	e.finishTurn(t, 2)
-	if err := e.svc.NewChat(ctx, e.admin); err != nil {
+	if err := e.svc.NewChat(ctx, e.admin, e.admin.UserID); err != nil {
 		t.Fatal(err)
 	}
 	e.runner.mu.Lock()
 	e.runner.after = 7
 	e.runner.mu.Unlock()
-	if _, err := e.svc.Send(ctx, e.admin, "new", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "new", nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "consumer from 7", func() bool { return e.runner.lastAfter() == 7 })
@@ -772,7 +972,7 @@ func TestAssistant_NewChatSkipsOldEvents(t *testing.T) {
 func TestAssistant_RunnerRestartMidTurn(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventSession, SessionID: "sess-1"},
@@ -796,7 +996,7 @@ func TestAssistant_RunnerRestartMidTurn(t *testing.T) {
 		return false
 	})
 	eventually(t, "key revoked", func() bool { _, r := e.keys.counts(); return r == 1 })
-	v, err := e.svc.Conversation(ctx, e.admin, nil, 50)
+	v, err := e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 50)
 	if err != nil || v.TurnInFlight || v.PartialText != "" {
 		t.Fatalf("view %+v %v", v, err)
 	}
@@ -805,7 +1005,7 @@ func TestAssistant_RunnerRestartMidTurn(t *testing.T) {
 	e.runner.stream = make(chan assistant.Event, 64)
 	e.runner.streamErr = nil
 	e.runner.mu.Unlock()
-	if _, err := e.svc.Send(ctx, e.admin, "again", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "again", nil); err != nil {
 		t.Fatal(err)
 	}
 	turns := e.runner.turnsCopy()
@@ -820,12 +1020,12 @@ func TestAssistant_RunnerRestartMidTurn(t *testing.T) {
 
 func TestAssistant_StreamRetriesWhileLive(t *testing.T) {
 	e := newAsvEnv(t)
-	if _, err := e.svc.Send(context.Background(), e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDelta, Text: "a"})
 	eventually(t, "delta", func() bool {
-		v, _ := e.svc.Conversation(context.Background(), e.admin, nil, 50)
+		v, _ := e.svc.Conversation(context.Background(), e.admin, e.admin.UserID, nil, 50)
 		return v.LastSeq == 1
 	})
 	// A dropped stream with the user still live in the same epoch resumes after the last seq.
@@ -847,7 +1047,7 @@ func TestAssistant_StreamRetriesWhileLive(t *testing.T) {
 func TestAssistant_ConversationPartial(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Done reading."},
@@ -856,7 +1056,7 @@ func TestAssistant_ConversationPartial(t *testing.T) {
 		assistant.Event{Seq: 4, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "s"})
 	var v *AssistantConversationView
 	eventually(t, "seq 4", func() bool {
-		v, _ = e.svc.Conversation(ctx, e.admin, nil, 50)
+		v, _ = e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 50)
 		return v != nil && v.LastSeq == 4
 	})
 	if !v.TurnInFlight || v.PartialText != "I will update" || len(v.PendingApprovals) != 1 || v.PendingApprovals[0].ApprovalID != "a1" {
@@ -867,7 +1067,7 @@ func TestAssistant_ConversationPartial(t *testing.T) {
 	}
 	e.emit(assistant.Event{Seq: 5, Type: assistant.EventApprovalResolved, ApprovalID: "a1", Outcome: assistant.OutcomeDenied})
 	eventually(t, "approval resolved", func() bool {
-		v, _ = e.svc.Conversation(ctx, e.admin, nil, 50)
+		v, _ = e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 50)
 		return len(v.PendingApprovals) == 0
 	})
 }
@@ -876,9 +1076,9 @@ func TestAssistant_ConversationPaging(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		_ = e.repo.AppendMessage(ctx, &model.AssistantMessage{UserID: e.admin.UserID, Role: "user", Content: json.RawMessage(`{"text":"x"}`)})
+		_ = e.repo.AppendMessage(ctx, &model.AssistantMessage{ConversationID: e.admin.UserID, UserID: e.admin.UserID, Role: "user", Content: json.RawMessage(`{"text":"x"}`)})
 	}
-	v, err := e.svc.Conversation(ctx, e.admin, nil, 2)
+	v, err := e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 2)
 	if err != nil || len(v.Messages) != 2 || v.NextCursor == nil || *v.NextCursor != v.Messages[0].ID || v.LastSeq != 0 || v.TurnInFlight {
 		t.Fatalf("%+v %v", v, err)
 	}
@@ -886,17 +1086,17 @@ func TestAssistant_ConversationPaging(t *testing.T) {
 
 func TestAssistant_SubscribeBacklog(t *testing.T) {
 	e := newAsvEnv(t)
-	if _, err := e.svc.Send(context.Background(), e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDelta, Text: "a"},
 		assistant.Event{Seq: 2, Type: assistant.EventTextDelta, Text: "b"},
 		assistant.Event{Seq: 3, Type: assistant.EventTextDelta, Text: "c"})
 	eventually(t, "seq 3", func() bool {
-		v, _ := e.svc.Conversation(context.Background(), e.admin, nil, 50)
+		v, _ := e.svc.Conversation(context.Background(), e.admin, e.admin.UserID, nil, 50)
 		return v.LastSeq == 3
 	})
-	backlog, live, cancel, err := e.svc.Subscribe(e.admin, 1)
+	backlog, live, cancel, err := e.svc.Subscribe(context.Background(), e.admin, e.admin.UserID, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,19 +1157,19 @@ func TestAssistantHub(t *testing.T) {
 func TestAssistant_Answer(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if err := e.svc.Answer(ctx, e.admin, "a1", assistant.ApprovalAnswer{Allow: true}); err != nil {
+	if err := e.svc.Answer(ctx, e.admin, e.admin.UserID, "a1", assistant.ApprovalAnswer{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
 	e.runner.answerErr = assistant.ErrApprovalGone
-	if err := e.svc.Answer(ctx, e.admin, "a1", assistant.ApprovalAnswer{}); errKey(err) != "assistant_approval_gone" || !errors.Is(err, model.ErrConflict) {
+	if err := e.svc.Answer(ctx, e.admin, e.admin.UserID, "a1", assistant.ApprovalAnswer{}); errKey(err) != "assistant_approval_gone" || !errors.Is(err, model.ErrConflict) {
 		t.Fatalf("gone: %v", err)
 	}
 	e.runner.answerErr = assistant.ErrNoConversation
-	if err := e.svc.Answer(ctx, e.admin, "a1", assistant.ApprovalAnswer{}); errKey(err) != "assistant_approval_gone" {
+	if err := e.svc.Answer(ctx, e.admin, e.admin.UserID, "a1", assistant.ApprovalAnswer{}); errKey(err) != "assistant_approval_gone" {
 		t.Fatalf("no conversation: %v", err)
 	}
 	e.runner.answerErr = assistant.ErrRunnerUnreachable
-	if err := e.svc.Answer(ctx, e.admin, "a1", assistant.ApprovalAnswer{}); errKey(err) != "assistant_runner_unreachable" {
+	if err := e.svc.Answer(ctx, e.admin, e.admin.UserID, "a1", assistant.ApprovalAnswer{}); errKey(err) != "assistant_runner_unreachable" {
 		t.Fatalf("unreachable: %v", err)
 	}
 }
@@ -980,7 +1180,7 @@ func TestAssistant_ResumeConsumers(t *testing.T) {
 	same, other := e.admin.UserID, uuid.New()
 	k1, k2 := uuid.New(), uuid.New()
 	for u, k := range map[uuid.UUID]uuid.UUID{same: k1, other: k2} {
-		_, _ = e.repo.EnsureConversation(ctx, u)
+		_, _ = e.repo.EnsureGeneral(ctx, u)
 		_ = e.repo.SetAPIKey(ctx, u, &k)
 	}
 	_ = e.repo.SetProgress(ctx, same, "e1", 7)
@@ -1005,21 +1205,21 @@ func TestAssistant_ResumeConsumers(t *testing.T) {
 func TestAssistant_NewChat(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
-	if _, err := e.svc.Send(ctx, e.admin, "hi", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDelta, Text: "x"})
 	eventually(t, "seq 1", func() bool {
-		v, _ := e.svc.Conversation(ctx, e.admin, nil, 50)
+		v, _ := e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 50)
 		return v.LastSeq == 1
 	})
-	if err := e.svc.NewChat(ctx, e.admin); err != nil {
+	if err := e.svc.NewChat(ctx, e.admin, e.admin.UserID); err != nil {
 		t.Fatal(err)
 	}
-	if e.runner.stops != 1 || e.repo.resets != 1 || !e.keys.wasRevoked(e.keys.minted[0]) {
+	if e.runner.stops != 1 || len(e.repo.resets) != 1 || !e.keys.wasRevoked(e.keys.minted[0]) {
 		t.Fatalf("stops %d resets %d revoked %v", e.runner.stops, e.repo.resets, e.keys.revoked)
 	}
-	v, err := e.svc.Conversation(ctx, e.admin, nil, 50)
+	v, err := e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 50)
 	if err != nil || len(v.Messages) != 0 || v.TurnInFlight || v.LastSeq != 0 || v.PartialText != "" {
 		t.Fatalf("after new chat %+v %v", v, err)
 	}
@@ -1027,7 +1227,7 @@ func TestAssistant_NewChat(t *testing.T) {
 		t.Fatal("api_key_id not cleared")
 	}
 	// A fresh send works and mints again.
-	if _, err := e.svc.Send(ctx, e.admin, "hello again", nil); err != nil {
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hello again", nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1037,7 +1237,7 @@ func TestAssistant_StopAll(t *testing.T) {
 	ctx := context.Background()
 	k := uuid.New()
 	u := uuid.New()
-	_, _ = e.repo.EnsureConversation(ctx, u)
+	_, _ = e.repo.EnsureGeneral(ctx, u)
 	_ = e.repo.SetAPIKey(ctx, u, &k)
 	if err := e.svc.StopAll(ctx); err != nil {
 		t.Fatal(err)
@@ -1053,7 +1253,7 @@ func TestAssistant_SweepSkipsFresh(t *testing.T) {
 	fresh, stale, live := uuid.New(), uuid.New(), uuid.New()
 	keys := map[uuid.UUID]uuid.UUID{fresh: uuid.New(), stale: uuid.New(), live: uuid.New()}
 	for u, k := range keys {
-		_, _ = e.repo.EnsureConversation(ctx, u)
+		_, _ = e.repo.EnsureGeneral(ctx, u)
 		_ = e.repo.SetAPIKey(ctx, u, &k)
 	}
 	e.repo.convs[fresh].UpdatedAt = e.now.Add(-30 * time.Second)
@@ -1088,7 +1288,7 @@ func TestAssistant_SweepStopsAllWhenOff(t *testing.T) {
 	t.Cleanup(s.close)
 	ctx := context.Background()
 	u, k := uuid.New(), uuid.New()
-	_, _ = repo.EnsureConversation(ctx, u)
+	_, _ = repo.EnsureGeneral(ctx, u)
 	_ = repo.SetAPIKey(ctx, u, &k)
 	if err := s.Sweep(ctx); err != nil {
 		t.Fatal(err)
@@ -1172,7 +1372,7 @@ func TestAssistant_RevokeStaleKeyKeepsNewer(t *testing.T) {
 	e := newAsvEnv(t)
 	ctx := context.Background()
 	u := e.admin.UserID
-	if _, err := e.repo.EnsureConversation(ctx, u); err != nil {
+	if _, err := e.repo.EnsureGeneral(ctx, u); err != nil {
 		t.Fatal(err)
 	}
 	stale, fresh := uuid.New(), uuid.New()
@@ -1185,4 +1385,529 @@ func TestAssistant_RevokeStaleKeyKeepsNewer(t *testing.T) {
 	if c := e.repo.conv(u); c.APIKeyID != nil {
 		t.Fatalf("stored key %v after revoking it", c.APIKeyID)
 	}
+}
+
+// --- conversations: item chats, the cap, close ---
+
+func TestAssistantSend_ItemChatIgnoresPageContext(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	pc := &model.AssistantPageContext{Namespace: "elsewhere", ProjectKey: "OTHER", Page: "board"}
+	m, err := e.svc.Send(context.Background(), e.admin, conv, "summarise this", pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ConversationID != conv || m.UserID != e.admin.UserID || content(t, *m)["text"] != "summarise this" {
+		t.Fatalf("stored %+v", m)
+	}
+	turn := e.runner.turnsCopy()[0]
+	if !strings.Contains(turn.Text, "ADEVT-92") || strings.Contains(turn.Text, "OTHER") || strings.Contains(turn.Text, "board") {
+		t.Fatalf("turn text %q", turn.Text)
+	}
+	if !strings.Contains(turn.Text, "https://weaver.example/acme/projects/ADEVT/items/92") {
+		t.Fatalf("turn text lacks the item's link: %q", turn.Text)
+	}
+	if turn.Namespace != "acme" {
+		t.Fatalf("namespace %q", turn.Namespace)
+	}
+	if !strings.Contains(turn.SystemPrompt, "This conversation is about work item ADEVT-92 (https://weaver.example/acme/projects/ADEVT/items/92)") {
+		t.Fatalf("system prompt:\n%s", turn.SystemPrompt)
+	}
+	if c := e.repo.conv(conv); c.APIKeyID == nil {
+		t.Fatal("item chat's key not recorded on its conversation")
+	}
+}
+
+func TestAssistantSend_GeneralKeepsPageContext(t *testing.T) {
+	e := newAsvEnv(t)
+	pc := &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "item", ItemNumber: 141}
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "close this", pc); err != nil {
+		t.Fatal(err)
+	}
+	turn := e.runner.turnsCopy()[0]
+	if !strings.Contains(turn.Text, "work item TF-141") || turn.Namespace != "acme" {
+		t.Fatalf("turn %+v", turn)
+	}
+	if strings.Contains(turn.SystemPrompt, "This conversation is about") {
+		t.Fatalf("general prompt names an item:\n%s", turn.SystemPrompt)
+	}
+}
+
+func TestAssistantSend_CapStopsLeastRecentIdleChat(t *testing.T) {
+	e := newAsvEnv(t)
+	u := e.admin.UserID
+	base := e.now.Add(-time.Hour)
+	a, b, c, d := e.itemConv(t, u, 1), e.itemConv(t, u, 2), e.itemConv(t, u, 3), e.itemConv(t, u, 4)
+	e.liveIdle(a, base) // oldest, but its turn is in flight
+	e.runner.inFlight[a] = true
+	e.liveIdle(b, base.Add(20*time.Minute))
+	kc := e.liveIdle(c, base.Add(10*time.Minute)) // oldest idle
+	e.liveIdle(d, base.Add(30*time.Minute))
+	// Another user's live chats never count.
+	other := uuid.New()
+	for i := 0; i < 4; i++ {
+		e.liveIdle(e.itemConv(t, other, 10+i), base)
+	}
+
+	fifth := e.itemConv(t, u, 5)
+	if _, err := e.svc.Send(context.Background(), e.admin, fifth, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != c {
+		t.Fatalf("stopped %v, want only %v", got, c)
+	}
+	if !e.keys.wasRevoked(kc) || e.repo.conv(c).APIKeyID != nil {
+		t.Fatal("stopped chat's key not revoked")
+	}
+	if n := e.runner.liveCount(a, b, c, d, fifth); n != 4 {
+		t.Fatalf("%d live chats", n)
+	}
+	if !e.repo.conv(fifth).LastActiveAt.After(base.Add(30 * time.Minute)) {
+		t.Fatal("send did not touch the conversation")
+	}
+}
+
+func TestAssistantSend_CapAllBusy(t *testing.T) {
+	e := newAsvEnv(t)
+	u := e.admin.UserID
+	busy := []uuid.UUID{e.itemConv(t, u, 1), e.itemConv(t, u, 2), e.itemConv(t, u, 3), e.itemConv(t, u, 4)}
+	for i, id := range busy {
+		e.liveIdle(id, e.now.Add(time.Duration(i)*time.Minute))
+	}
+	e.runner.inFlight[busy[0]] = true // the runner says a turn is in flight
+	e.runner.inFlight[busy[1]] = true
+	e.svc.mu.Lock()
+	e.svc.state(busy[2]).turnInFlight = true                               // this API sent a turn
+	e.svc.state(busy[3]).pending = []assistant.Event{{ApprovalID: "ap-1"}} // waiting on the user
+	e.svc.mu.Unlock()
+
+	conv := e.itemConv(t, u, 5)
+	_, err := e.svc.Send(context.Background(), e.admin, conv, "hi", nil)
+	if !errors.Is(err, model.ErrConflict) || errKey(err) != "assistant_too_many_chats" {
+		t.Fatalf("got %v", err)
+	}
+	if _, params := model.ErrorKey(err); params["max"] != "4" {
+		t.Fatalf("params %v", params)
+	}
+	if minted, _ := e.keys.counts(); minted != 0 {
+		t.Fatalf("minted %d keys", minted)
+	}
+	if len(e.runner.stoppedCopy()) != 0 || len(e.runner.turnsCopy()) != 0 {
+		t.Fatal("a busy chat was stopped or a turn sent")
+	}
+	v, err := e.svc.Conversation(context.Background(), e.admin, conv, nil, 50)
+	if err != nil || v.TurnInFlight {
+		t.Fatalf("conversation left in flight: %+v %v", v, err)
+	}
+	// Still the cap, not a turn in flight, on a retry.
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "hi", nil); errKey(err) != "assistant_too_many_chats" {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+// General's conversation ID is the user's ID, which also keys the cap lock.
+func TestAssistantSend_GeneralAtCapDoesNotDeadlock(t *testing.T) {
+	e := newAsvEnv(t)
+	u := e.admin.UserID
+	var idle uuid.UUID
+	for i := 0; i < 4; i++ {
+		id := e.itemConv(t, u, i+1)
+		e.liveIdle(id, e.now.Add(time.Duration(i)*time.Minute))
+		if i == 2 {
+			idle = id
+		} else {
+			e.runner.inFlight[id] = true
+		}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.svc.Send(context.Background(), e.admin, u, "hi", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Send on General deadlocked at the cap")
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != idle {
+		t.Fatalf("stopped %v, want %v", got, idle)
+	}
+}
+
+func TestAssistantSend_ConcurrentCapSends(t *testing.T) {
+	e := newAsvEnv(t)
+	u := e.admin.UserID
+	var all []uuid.UUID
+	for i := 0; i < 3; i++ {
+		id := e.itemConv(t, u, i+1)
+		e.liveIdle(id, e.now.Add(time.Duration(i)*time.Minute))
+		all = append(all, id)
+	}
+	x, y := e.itemConv(t, u, 4), e.itemConv(t, u, 5)
+	all = append(all, x, y)
+	e.runner.sendDelay = 20 * time.Millisecond
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, id := range []uuid.UUID{x, y} {
+		wg.Add(1)
+		go func(i int, id uuid.UUID) {
+			defer wg.Done()
+			_, errs[i] = e.svc.Send(context.Background(), e.admin, id, "first", nil)
+		}(i, id)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != all[0] {
+		t.Fatalf("stopped %v, want only the oldest %v", got, all[0])
+	}
+	if n := e.runner.liveCount(all...); n > 4 {
+		t.Fatalf("%d live chats", n)
+	}
+}
+
+func TestAssistantSend_TwoChatsInFlight(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	a, b := e.itemConv(t, e.admin.UserID, 1), e.itemConv(t, e.admin.UserID, 2)
+	if _, err := e.svc.Send(ctx, e.admin, a, "one", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, b, "two", nil); err != nil {
+		t.Fatalf("second chat blocked by the first's turn: %v", err)
+	}
+	for _, id := range []uuid.UUID{a, b} {
+		v, err := e.svc.Conversation(ctx, e.admin, id, nil, 50)
+		if err != nil || !v.TurnInFlight || len(v.Messages) != 1 {
+			t.Fatalf("%v: %+v %v", id, v, err)
+		}
+	}
+	// Each chat's events reach only its own transcript.
+	e.runner.streams[b] <- assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "for b"}
+	e.runner.streams[b] <- assistant.Event{Seq: 2, Type: assistant.EventTurnDone}
+	eventually(t, "b's turn done", func() bool {
+		v, _ := e.svc.Conversation(ctx, e.admin, b, nil, 50)
+		return v != nil && !v.TurnInFlight && len(v.Messages) == 2
+	})
+	if v, _ := e.svc.Conversation(ctx, e.admin, a, nil, 50); !v.TurnInFlight || len(v.Messages) != 1 {
+		t.Fatalf("a after b's turn: %+v", v)
+	}
+	if minted, _ := e.keys.counts(); minted != 2 {
+		t.Fatalf("minted %d keys for two chats", minted)
+	}
+}
+
+func TestAssistantConversation_OtherUsersConversation(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	x := uuid.New()
+	theirItem := e.itemConv(t, x, 1)
+	if _, err := e.repo.EnsureGeneral(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	deletedItem := e.itemConv(t, e.admin.UserID, 2)
+	e.repo.deleted[*e.repo.conv(deletedItem).WorkItemID] = true
+
+	for name, conv := range map[string]uuid.UUID{
+		"their item chat": theirItem, "their general chat": x, "unknown id": uuid.New(), "my chat on a deleted item": deletedItem,
+	} {
+		t.Run(name, func(t *testing.T) {
+			checks := map[string]error{}
+			_, checks["conversation"] = e.svc.Conversation(ctx, e.admin, conv, nil, 50)
+			_, checks["send"] = e.svc.Send(ctx, e.admin, conv, "hi", nil)
+			checks["answer"] = e.svc.Answer(ctx, e.admin, conv, "a1", assistant.ApprovalAnswer{Allow: true})
+			checks["new chat"] = e.svc.NewChat(ctx, e.admin, conv)
+			_, _, _, checks["subscribe"] = e.svc.Subscribe(ctx, e.admin, conv, 0)
+			checks["close"] = e.svc.CloseConversation(ctx, e.admin, conv)
+			for op, err := range checks {
+				if !errors.Is(err, model.ErrNotFound) || errKey(err) != "assistant_conversation_not_found" {
+					t.Errorf("%s: got %v", op, err)
+				}
+			}
+		})
+	}
+	if len(e.runner.turnsCopy()) != 0 || len(e.runner.stoppedCopy()) != 0 || len(e.repo.resets) != 0 {
+		t.Fatal("a refused call reached the runner or the repository")
+	}
+}
+
+func TestAssistantNewChat_ItemClearsOnlyThatChat(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	u := e.admin.UserID
+	item := e.itemConv(t, u, 1)
+	if _, err := e.svc.Send(ctx, e.admin, u, "general", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, item, "item", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.NewChat(ctx, e.admin, item); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.repo.resets) != 1 || e.repo.resets[0] != item {
+		t.Fatalf("resets %v", e.repo.resets)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != item {
+		t.Fatalf("stopped %v", got)
+	}
+	if v, err := e.svc.Conversation(ctx, e.admin, u, nil, 50); err != nil || len(v.Messages) != 1 || !v.TurnInFlight {
+		t.Fatalf("general after the item's new chat: %+v %v", v, err)
+	}
+	if v, err := e.svc.Conversation(ctx, e.admin, item, nil, 50); err != nil || len(v.Messages) != 0 || v.TurnInFlight {
+		t.Fatalf("item after its new chat: %+v %v", v, err)
+	}
+	if c := e.repo.conv(item); c.ClosedAt != nil || c.APIKeyID != nil {
+		t.Fatalf("item row after new chat %+v", c)
+	}
+}
+
+func TestAssistantOpenItem_NoCreateNotFound(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	e.workItem(92)
+	ref := model.AssistantItemLookup{Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 92}
+	if _, err := e.svc.OpenItemConversation(ctx, e.admin, ref, false); errKey(err) != "assistant_conversation_not_found" {
+		t.Fatalf("open without create: %v", err)
+	}
+	first, err := e.svc.OpenItemConversation(ctx, e.admin, ref, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.svc.OpenItemConversation(ctx, e.admin, ref, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != second.ID || first.ID == e.admin.UserID {
+		t.Fatalf("ids %v %v", first.ID, second.ID)
+	}
+	want := AssistantTabItem{Namespace: "acme", ProjectKey: "ADEVT", Number: 92, DisplayID: "ADEVT-92", Title: "Item 92"}
+	if first.Kind != "item" || first.Item == nil || *first.Item != want {
+		t.Fatalf("view %+v", first)
+	}
+	if got, err := e.svc.OpenItemConversation(ctx, e.admin, ref, false); err != nil || got.ID != first.ID {
+		t.Fatalf("open after create: %+v %v", got, err)
+	}
+}
+
+func TestAssistantOpenItem_UnknownItem(t *testing.T) {
+	e := newAsvEnv(t)
+	e.workItem(92)
+	for name, ref := range map[string]model.AssistantItemLookup{
+		"unknown number":    {Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 93},
+		"unknown namespace": {Namespace: "nope", ProjectKey: "ADEVT", ItemNumber: 92},
+		"unknown project":   {Namespace: "acme", ProjectKey: "NOPE", ItemNumber: 92},
+		// TF exists, but not in acme: the project lookup is namespace-scoped.
+		"project in another namespace": {Namespace: "acme", ProjectKey: "TF", ItemNumber: 92},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, create := range []bool{false, true} {
+				_, err := e.svc.OpenItemConversation(context.Background(), e.admin, ref, create)
+				if !errors.Is(err, model.ErrNotFound) || errKey(err) != "assistant_conversation_not_found" {
+					t.Fatalf("create=%v: %v", create, err)
+				}
+			}
+		})
+	}
+	if ids, _ := e.repo.ListUserConversationIDs(context.Background(), e.admin.UserID); len(ids) != 0 {
+		t.Fatalf("created %v", ids)
+	}
+}
+
+func TestAssistantOpenItem_ReopensClosed(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	_ = e.repo.SetClosed(ctx, conv, true)
+	got, err := e.svc.OpenItemConversation(ctx, e.admin, model.AssistantItemLookup{Namespace: "acme", ProjectKey: "ADEVT", ItemNumber: 92}, false)
+	if err != nil || got.ID != conv {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if e.repo.conv(conv).ClosedAt != nil || e.repo.closes[len(e.repo.closes)-1] != conv.String()+" false" {
+		t.Fatalf("not reopened: %v", e.repo.closes)
+	}
+}
+
+func TestAssistantClose_StopsAndRevokes(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	if _, err := e.svc.Send(ctx, e.admin, conv, "close it", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.streams[conv] <- assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_work_item", Summary: "s"}
+	eventually(t, "pending approval", func() bool {
+		v, _ := e.svc.Conversation(ctx, e.admin, conv, nil, 50)
+		return v != nil && len(v.PendingApprovals) == 1
+	})
+	_, sub, cancel, err := e.svc.Subscribe(ctx, e.admin, conv, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+
+	if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != conv {
+		t.Fatalf("stopped %v", got)
+	}
+	if !e.keys.wasRevoked(e.keys.minted[0]) {
+		t.Fatal("key not revoked")
+	}
+	c := e.repo.conv(conv)
+	if c.ClosedAt == nil || c.APIKeyID != nil {
+		t.Fatalf("row after close %+v", c)
+	}
+	var approval *model.AssistantMessage
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleApproval {
+			approval = &m
+		}
+	}
+	if approval == nil || content(t, *approval)["outcome"] != "cancelled" {
+		t.Fatalf("approval %+v", approval)
+	}
+	if _, ok := <-sub; ok {
+		t.Fatal("close left the stream open")
+	}
+	v, err := e.svc.Conversation(ctx, e.admin, conv, nil, 50)
+	if err != nil || v.TurnInFlight || len(v.PendingApprovals) != 0 || len(v.Messages) != 2 {
+		t.Fatalf("closed chat %+v %v", v, err)
+	}
+}
+
+func TestAssistantClose_General(t *testing.T) {
+	e := newAsvEnv(t)
+	if e.svc.GeneralID(e.admin) != e.admin.UserID {
+		t.Fatal("General's ID is not the user's")
+	}
+	err := e.svc.CloseConversation(context.Background(), e.admin, e.svc.GeneralID(e.admin))
+	if !errors.Is(err, model.ErrValidation) || errKey(err) != "assistant_general_not_closable" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAssistantListConversations_FlagsAndOrder(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	u := e.admin.UserID
+	awaiting, inFlight, idle := e.itemConv(t, u, 1), e.itemConv(t, u, 2), e.itemConv(t, u, 3)
+	closed, deleted := e.itemConv(t, u, 4), e.itemConv(t, u, 5)
+	e.itemConv(t, uuid.New(), 6) // another user's
+	created := e.now.Add(-time.Hour)
+	for i, id := range []uuid.UUID{awaiting, inFlight, idle, closed, deleted} {
+		_ = e.repo.with(id, func(c *model.AssistantConversation) { c.CreatedAt = created.Add(time.Duration(i) * time.Minute) })
+	}
+	_ = e.repo.SetClosed(ctx, closed, true)
+	e.repo.deleted[*e.repo.conv(deleted).WorkItemID] = true
+	e.svc.mu.Lock()
+	e.svc.state(awaiting).pending = []assistant.Event{{ApprovalID: "ap-1"}}
+	e.svc.state(inFlight).turnInFlight = true
+	e.svc.mu.Unlock()
+
+	tabs, err := e.svc.ListConversations(ctx, e.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tabs) != 4 {
+		t.Fatalf("tabs %+v", tabs)
+	}
+	g := tabs[0]
+	if g.ID != u || g.Kind != "general" || g.Item != nil || !g.LastActiveAt.IsZero() || g.TurnInFlight || g.AwaitingApproval {
+		t.Fatalf("general tab %+v", g)
+	}
+	for i, want := range []struct {
+		id                 uuid.UUID
+		inFlight, awaiting bool
+		display            string
+	}{{awaiting, false, true, "ADEVT-1"}, {inFlight, true, false, "ADEVT-2"}, {idle, false, false, "ADEVT-3"}} {
+		got := tabs[i+1]
+		if got.ID != want.id || got.Kind != "item" || got.Item == nil || got.Item.DisplayID != want.display ||
+			got.TurnInFlight != want.inFlight || got.AwaitingApproval != want.awaiting || got.LastActiveAt.IsZero() {
+			t.Errorf("tab %d: %+v (item %+v)", i+1, got, got.Item)
+		}
+	}
+
+	// With a General row, its tab carries the row's last activity.
+	if _, err := e.svc.Send(ctx, e.admin, u, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	tabs, _ = e.svc.ListConversations(ctx, e.admin)
+	if tabs[0].LastActiveAt.IsZero() || !tabs[0].TurnInFlight {
+		t.Fatalf("general tab after a send %+v", tabs[0])
+	}
+}
+
+func TestAssistantSend_ReopensClosedItemChat(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	_ = e.repo.SetClosed(context.Background(), conv, true)
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.repo.conv(conv).ClosedAt != nil || e.repo.closes[len(e.repo.closes)-1] != conv.String()+" false" {
+		t.Fatalf("not reopened: %v", e.repo.closes)
+	}
+	if len(e.runner.turnsCopy()) != 1 || e.runner.liveCount(conv) != 1 {
+		t.Fatal("turn not started")
+	}
+}
+
+// A chat is never closed with a live process: a Send after a Close reopens it,
+// including one that resolved the chat while open and then waited for the
+// conversation lock a Close held.
+func TestAssistantSend_AfterCloseNeverClosedAndLive(t *testing.T) {
+	ctx := context.Background()
+	t.Run("sequential", func(t *testing.T) {
+		e := newAsvEnv(t)
+		conv := e.itemConv(t, e.admin.UserID, 92)
+		if _, err := e.svc.Send(ctx, e.admin, conv, "one", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+			t.Fatal(err)
+		}
+		if e.repo.conv(conv).ClosedAt == nil || e.runner.liveCount(conv) != 0 {
+			t.Fatal("close left the chat open or live")
+		}
+		if _, err := e.svc.Send(ctx, e.admin, conv, "two", nil); err != nil {
+			t.Fatal(err)
+		}
+		if e.repo.conv(conv).ClosedAt != nil || e.runner.liveCount(conv) != 1 {
+			t.Fatalf("closed %v live %d", e.repo.conv(conv).ClosedAt, e.runner.liveCount(conv))
+		}
+	})
+	t.Run("send waiting on the close's lock", func(t *testing.T) {
+		e := newAsvEnv(t)
+		conv := e.itemConv(t, e.admin.UserID, 92)
+		lock := e.svc.convLock(conv)
+		lock.Lock() // as CloseConversation holds it
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+			done <- err
+		}()
+		time.Sleep(50 * time.Millisecond) // let Send resolve the open chat and block on the lock
+		_ = e.repo.SetClosed(ctx, conv, true)
+		lock.Unlock()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("send did not finish")
+		}
+		if e.repo.conv(conv).ClosedAt != nil || e.runner.liveCount(conv) != 1 {
+			t.Fatalf("closed %v live %d", e.repo.conv(conv).ClosedAt, e.runner.liveCount(conv))
+		}
+	})
 }

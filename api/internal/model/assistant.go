@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,15 +17,48 @@ const (
 	AssistantRoleError     = "error"
 )
 
-// AssistantConversation is a user's one running assistant conversation.
+// AssistantConversation is one assistant conversation: a user's General one
+// (WorkItemID nil) or one bound to a work item.
 type AssistantConversation struct {
+	ID              uuid.UUID
 	UserID          uuid.UUID
+	WorkItemID      *uuid.UUID // nil = General
 	ClaudeSessionID *string
 	APIKeyID        *uuid.UUID
 	RunnerEpoch     *string
 	LastSeq         int64
+	ClosedAt        *time.Time
+	LastActiveAt    time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+// AssistantItemRef is the work item a conversation is bound to.
+type AssistantItemRef struct {
+	WorkItemID uuid.UUID
+	Namespace  string // slug
+	ProjectKey string
+	Number     int
+	Title      string
+}
+
+// DisplayID is the item's "KEY-N" display ID.
+func (r AssistantItemRef) DisplayID() string {
+	return fmt.Sprintf("%s-%d", r.ProjectKey, r.Number)
+}
+
+// AssistantItemConversation is an open item conversation with its item, for
+// the tab list.
+type AssistantItemConversation struct {
+	Conversation AssistantConversation
+	Item         AssistantItemRef
+}
+
+// AssistantItemLookup is how a client names an item (never by UUID).
+type AssistantItemLookup struct {
+	Namespace  string `json:"namespace"`
+	ProjectKey string `json:"project_key"`
+	ItemNumber int    `json:"item_number"`
 }
 
 // AssistantMessage is one transcript entry. Content by role: user and
@@ -32,11 +66,12 @@ type AssistantConversation struct {
 // {"approval_id","tool","summary","outcome"} (outcome "" while pending);
 // error {"code"}.
 type AssistantMessage struct {
-	ID        uuid.UUID       `json:"id"`
-	UserID    uuid.UUID       `json:"-"`
-	Role      string          `json:"role"`
-	Content   json.RawMessage `json:"content"`
-	CreatedAt time.Time       `json:"created_at"`
+	ID             uuid.UUID       `json:"id"`
+	ConversationID uuid.UUID       `json:"-"`
+	UserID         uuid.UUID       `json:"-"`
+	Role           string          `json:"role"`
+	Content        json.RawMessage `json:"content"`
+	CreatedAt      time.Time       `json:"created_at"`
 }
 
 // AssistantPageContext is what the panel says the user is looking at.

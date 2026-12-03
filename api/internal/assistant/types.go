@@ -96,11 +96,11 @@ type Status struct {
 	Effort   string `json:"effort,omitempty"`
 }
 
-// LiveConversation is one user with a running claude process.
+// LiveConversation is one conversation with a running claude process.
 type LiveConversation struct {
-	UserID       uuid.UUID `json:"user_id"`
-	LastSeq      int64     `json:"last_seq"`
-	TurnInFlight bool      `json:"turn_in_flight"`
+	ConversationID uuid.UUID `json:"conversation_id"`
+	LastSeq        int64     `json:"last_seq"`
+	TurnInFlight   bool      `json:"turn_in_flight"`
 }
 
 // LiveList is the runner's live conversations under its current epoch.

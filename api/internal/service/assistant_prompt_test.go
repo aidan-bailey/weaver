@@ -33,3 +33,22 @@ func TestRenderAssistantPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderAssistantPrompt_Item(t *testing.T) {
+	d := assistantPromptData{UserName: "Ada Admin", UserEmail: "ada@example.test", BaseURL: "https://weaver.example"}
+	general, err := renderAssistantPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Item = &assistantPromptItem{DisplayID: "ADEVT-92", URL: "https://weaver.example/acme/projects/ADEVT/items/92"}
+	got, err := renderAssistantPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "This conversation is about work item ADEVT-92 (https://weaver.example/acme/projects/ADEVT/items/92). " +
+		"Every message's page-context block names that item, whatever page the user has open. " +
+		`"This", "it" and "the item" mean that work item unless the user says otherwise.` + "\n\n"
+	if got != strings.Replace(general, "How you work:", line+"How you work:", 1) {
+		t.Fatalf("item prompt is not the general prompt plus the item line:\n%s", got)
+	}
+}

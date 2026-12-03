@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser } from '../../lib/loom';
@@ -40,18 +40,79 @@ async function freshChat(request: APIRequestContext): Promise<number> {
     headers: { Authorization: `Bearer ${specAdmin().token}` },
   });
   if (!res.ok()) throw new Error(`New chat failed (${res.status()}): ${await res.text()}`);
+  await closeItemChats(request);
   await api.setPreference(request, specAdmin().token, 'assistant_open', false);
   await api.setPreference(request, specAdmin().token, 'assistant_width', 420);
   return (await adminTurns(request)).length;
 }
 
+/** Closes the spec admin's open item chats, so a test starts with General alone in the tab strip. */
+async function closeItemChats(request: APIRequestContext): Promise<void> {
+  const headers = { Authorization: `Bearer ${specAdmin().token}` };
+  const list = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
+  if (!list.ok()) throw new Error(`List conversations failed (${list.status()}): ${await list.text()}`);
+  const tabs: { id: string; kind: string }[] = (await list.json()).data;
+  for (const tab of tabs.filter((t) => t.kind === 'item')) {
+    const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${tab.id}/close`, { headers });
+    if (!res.ok()) throw new Error(`Close conversation failed (${res.status()}): ${await res.text()}`);
+  }
+}
+
 /** The turns the stub received from the spec's admin, after the first `skip`. */
 async function adminTurns(request: APIRequestContext, skip = 0): Promise<StubTurn[]> {
-  return (await stubTurns(request)).filter((t) => t.user_id === specAdmin().id).slice(skip);
+  return (await stubTurns(request)).filter((t) => t.key_email === specAdmin().email).slice(skip);
 }
 
 function projectKey(): string {
   return 'A' + randomUUID().replace(/[^a-f0-9]/g, '').slice(0, 4).toUpperCase();
+}
+
+type Panel = ReturnType<Page['getByTestId']>;
+
+/** Sends `text` in the panel's active chat and waits for the stub's `nth` plain reply in that transcript, and for the turn to end. */
+async function say(panel: Panel, text: string, nth: number): Promise<void> {
+  const input = panel.getByTestId('assistant-input');
+  await expect(input).toBeEnabled({ timeout: 15000 });
+  await input.fill(text);
+  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(nth, { timeout: 15000 });
+  await expect(input).toBeEnabled({ timeout: 15000 });
+}
+
+/** Opens the panel on the page the test is on. */
+async function openPanel(page: Page): Promise<Panel> {
+  await page.getByTestId('assistant-toggle').click();
+  const panel = page.getByTestId('assistant-panel');
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/** The tab for a work item's chat (its display ID is the label), or the item's draft (+ and the ID). */
+function itemTab(panel: Panel, displayId: string) {
+  return panel.getByTestId('assistant-tab').filter({ hasText: displayId });
+}
+
+// Projects the item tests made, deleted after each test: the admin directory lists
+// projects by name, 20 to a page, and system-projects.spec expects a project named
+// "UI Table Project" on the first page, so a name that sorts ahead of it must not pile up.
+const itemProjects: string[] = [];
+
+/** An item and its project, created for one test. */
+async function itemIn(request: APIRequestContext, title: string, project?: string) {
+  const key = project ?? projectKey();
+  if (!project) {
+    await api.createProject(request, specAdmin().token, key, `Assistant ${key}`);
+    itemProjects.push(key);
+  }
+  const item = await api.createWorkItem(request, specAdmin().token, key, { title, type: 'task' });
+  return { key, number: item.item_number, displayId: `${key}-${item.item_number}`, url: `/d/projects/${key}/items/${item.item_number}` };
+}
+
+/** Leaves an item page for the project's board without reloading, so the panel keeps its tab state. */
+async function toBoard(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /Back to items/ }).click();
+  await page.getByRole('button', { name: 'Board', exact: true }).filter({ visible: true }).first().click();
+  await expect(page).toHaveURL(/view=board/);
 }
 
 test.describe('AI assistant (admin)', () => {
@@ -59,6 +120,10 @@ test.describe('AI assistant (admin)', () => {
     const suffix = randomUUID().slice(0, 8);
     admin = await createAssistantAdmin(request, getAdminToken(), `e2e-asst-admin-${suffix}@test.local`, `Assistant Admin ${suffix}`);
     await setAssistantEnabled(request, getAdminToken(), false);
+  });
+
+  test.afterEach(async ({ request }) => {
+    for (const key of itemProjects.splice(0)) await api.deleteProject(request, specAdmin().token, key);
   });
 
   test.afterAll(async ({ request }) => {
@@ -93,7 +158,7 @@ test.describe('AI assistant (admin)', () => {
     await page.getByTestId('assistant-toggle').click();
     const panel = page.getByTestId('assistant-panel');
     await expect(panel).toBeVisible();
-    await expect(panel.getByTestId('assistant-context')).toContainText(`${key}-${item.item_number} · default`);
+    await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${key}-${item.item_number}`);
 
     await panel.getByTestId('assistant-input').fill('close this');
     await panel.getByRole('button', { name: 'Send', exact: true }).click();
@@ -112,6 +177,7 @@ test.describe('AI assistant (admin)', () => {
     expect(turns[0].namespace).toBe('default');
     expect(turns[0].key_email).toBe(specAdmin().email);
     expect(turns[0].system_prompt).not.toBe('');
+    expect(turns[0].system_prompt).toContain(`This conversation is about work item ${key}-${item.item_number}`);
 
     await page.reload();
     const reloaded = page.getByTestId('assistant-panel');
@@ -119,6 +185,130 @@ test.describe('AI assistant (admin)', () => {
     await expect(reloaded.getByText('Done, closed it.', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(reloaded.getByTestId('assistant-user-message')).toHaveText('close this');
     await expect(reloaded.getByTestId('assistant-approval-resolved')).toContainText('Approved');
+  });
+
+  test('visiting an item opens a draft tab that disappears if nothing is sent', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Draft A');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    const draft = panel.locator(`[data-tab-key="draft:default/${a.displayId}"]`);
+    await expect(draft).toHaveText(`+${a.displayId}`);
+    await expect(draft).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${a.displayId}`);
+
+    await toBoard(page);
+    await expect(itemTab(panel, a.displayId)).toHaveCount(0);
+    await expect(panel.getByTestId('assistant-tab')).toHaveCount(1);
+    await expect(panel.getByRole('tab', { name: 'General', exact: true })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('an item chat keeps its own history and context while the user works elsewhere', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    const a = await itemIn(request, 'Stays bound');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await say(panel, 'first', 1);
+    await expect(itemTab(panel, a.displayId)).toHaveAttribute('aria-selected', 'true');
+
+    await toBoard(page);
+    const tabA = itemTab(panel, a.displayId);
+    await expect(tabA).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${a.displayId}`);
+    await expect(panel.getByTestId('assistant-user-message')).toHaveText('first');
+    await say(panel, 'second', 2);
+
+    let turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(2);
+    expect(turns[1].text).toContain(`Page: work item ${a.displayId}`);
+    expect(turns[1].text).not.toContain('board');
+    expect(turns[1].conversation_id).toBe(turns[0].conversation_id);
+
+    await panel.getByRole('tab', { name: 'General', exact: true }).click();
+    await expect(panel.getByTestId('assistant-user-message')).toHaveCount(0);
+    await expect(panel.getByTestId('assistant-context')).toContainText(`${a.key} board`);
+    await say(panel, 'general', 1);
+    turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(3);
+    expect(turns[2].text).toContain('Page: board');
+    expect(turns[2].conversation_id).not.toBe(turns[0].conversation_id);
+  });
+
+  test('closing an item tab keeps its history for the next visit', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Closed then revisited');
+    const other = await itemIn(request, 'Elsewhere');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await say(panel, 'first', 1);
+
+    // Closing right after the reply asks nothing: the finished chat is not busy, though the polled tab list may not know yet.
+    await itemTab(panel, a.displayId).locator('xpath=..').getByRole('button', { name: 'Close tab', exact: true }).click();
+    await expect(itemTab(panel, a.displayId)).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // Closing the active tab falls back to General; a message there refetches the tab list.
+    await panel.getByRole('tab', { name: 'General', exact: true }).click();
+    await say(panel, 'general', 1);
+    await expect(itemTab(panel, a.displayId)).toHaveCount(0);
+
+    await page.goto(other.url);
+    await expect(panel.getByTestId('assistant-tab').filter({ hasText: `+${other.displayId}` })).toBeVisible();
+    await page.goto(a.url);
+    await expect(itemTab(panel, a.displayId)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 });
+    await expect(panel.getByTestId('assistant-user-message')).toHaveText('first');
+  });
+
+  test('two item chats are separate conversations', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    const a = await itemIn(request, 'First item');
+    const b = await itemIn(request, 'Second item', a.key);
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await say(panel, 'about a', 1);
+    await page.goto(b.url);
+    await expect(panel.getByTestId('assistant-tab').filter({ hasText: `+${b.displayId}` })).toBeVisible();
+    await say(panel, 'about b', 1);
+    await expect(panel.getByTestId('assistant-tab')).toHaveCount(3);
+    await panel.getByRole('tab', { name: 'General', exact: true }).click();
+    await say(panel, 'general', 1);
+
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(3);
+    const [turnA, turnB, turnGeneral] = turns;
+    expect(turnA.text).toContain(`work item ${a.displayId}`);
+    expect(turnB.text).toContain(`work item ${b.displayId}`);
+    expect(turnA.system_prompt).toContain(`This conversation is about work item ${a.displayId}`);
+    expect(turnB.system_prompt).toContain(`This conversation is about work item ${b.displayId}`);
+    expect(turnA.conversation_id).not.toBe(turnB.conversation_id);
+    expect(turnA.conversation_id).not.toBe(specAdmin().id);
+    expect(turnB.conversation_id).not.toBe(specAdmin().id);
+    expect(turnGeneral.conversation_id).toBe(specAdmin().id);
+  });
+
+  test('closing a busy chat asks first', async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Busy close');
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await panel.getByTestId('assistant-input').fill('close this');
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(panel.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
+    const tab = itemTab(panel, a.displayId);
+    await expect(tab.getByText('Waiting for your approval', { exact: true })).toBeAttached({ timeout: 15000 });
+
+    await tab.locator('xpath=..').getByRole('button', { name: 'Close tab', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Stop and close?', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Stop and close', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(itemTab(panel, a.displayId)).toHaveCount(0);
+
+    await page.goto(a.url);
+    await expect(itemTab(panel, a.displayId)).toHaveAttribute('aria-selected', 'true', { timeout: 15000 });
+    // Closing stopped the chat, which ended the pending approval: its card shows the outcome, with no buttons.
+    await expect(panel.getByTestId('assistant-approval-resolved')).toContainText('update_work_item: status → Done· Cancelled', { timeout: 15000 });
+    await expect(panel.getByTestId('assistant-approval')).toHaveCount(0);
+    await expect(panel.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
   });
 
   test('New chat clears the conversation', async ({ page, request }) => {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,21 @@ type ahtRepo struct {
 	mu    sync.Mutex
 	convs map[uuid.UUID]*model.AssistantConversation
 	msgs  []model.AssistantMessage
+	order []uuid.UUID // item conversations, oldest first
+}
+
+// ahtItemID is the work item the fake item services resolve for number n.
+func ahtItemID(n int) uuid.UUID { return uuid.NewSHA1(uuid.NameSpaceOID, []byte{byte(n)}) }
+
+const ahtItemTitle = "Fix the thing"
+
+func ahtRef(id uuid.UUID) model.AssistantItemRef {
+	for n := 1; n < 256; n++ {
+		if ahtItemID(n) == id {
+			return model.AssistantItemRef{WorkItemID: id, Namespace: "default", ProjectKey: "ADEVT", Number: n, Title: ahtItemTitle}
+		}
+	}
+	panic("unknown item")
 }
 
 func (r *ahtRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
@@ -42,14 +58,86 @@ func (r *ahtRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.Assist
 	return &cp, nil
 }
 
-func (r *ahtRepo) EnsureConversation(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
+func (r *ahtRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
-		r.convs[u] = &model.AssistantConversation{UserID: u, UpdatedAt: time.Now()}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, UpdatedAt: time.Now()}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
 }
+
+func (r *ahtRepo) GetItemConversation(_ context.Context, user, item uuid.UUID) (*model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range r.order {
+		if c := r.convs[id]; c.UserID == user && *c.WorkItemID == item {
+			cp := *c
+			return &cp, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item uuid.UUID) (*model.AssistantConversation, error) {
+	if c, err := r.GetItemConversation(ctx, user, item); err == nil {
+		_ = r.SetClosed(ctx, c.ID, false)
+		return r.GetConversation(ctx, c.ID)
+	}
+	r.mu.Lock()
+	id := uuid.New()
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, WorkItemID: &item, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.order = append(r.order, id)
+	r.mu.Unlock()
+	return r.GetConversation(ctx, id)
+}
+
+func (r *ahtRepo) ListOpenItemConversations(_ context.Context, user uuid.UUID) ([]model.AssistantItemConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AssistantItemConversation
+	for _, id := range r.order {
+		if c := r.convs[id]; c.UserID == user && c.ClosedAt == nil {
+			out = append(out, model.AssistantItemConversation{Conversation: *c, Item: ahtRef(*c.WorkItemID)})
+		}
+	}
+	return out, nil
+}
+
+func (r *ahtRepo) GetItemRef(_ context.Context, id uuid.UUID) (*model.AssistantItemRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.convs[id]
+	if !ok || c.WorkItemID == nil {
+		return nil, model.ErrNotFound
+	}
+	ref := ahtRef(*c.WorkItemID)
+	return &ref, nil
+}
+
+func (r *ahtRepo) ListUserConversationIDs(_ context.Context, u uuid.UUID) ([]uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []uuid.UUID{u}
+	for _, id := range r.order {
+		if r.convs[id].UserID == u {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (r *ahtRepo) SetClosed(_ context.Context, id uuid.UUID, closed bool) error {
+	return r.set(id, func(c *model.AssistantConversation) {
+		c.ClosedAt = nil
+		if closed {
+			now := time.Now()
+			c.ClosedAt = &now
+		}
+	})
+}
+
+func (r *ahtRepo) Touch(context.Context, uuid.UUID) error { return nil }
 
 func (r *ahtRepo) set(u uuid.UUID, f func(*model.AssistantConversation)) error {
 	r.mu.Lock()
@@ -86,7 +174,13 @@ func (r *ahtRepo) ListWithKeys(context.Context) ([]model.AssistantConversation, 
 
 func (r *ahtRepo) ResetConversation(_ context.Context, u uuid.UUID) error {
 	r.mu.Lock()
-	r.msgs = nil
+	kept := r.msgs[:0]
+	for _, m := range r.msgs {
+		if m.ConversationID != u {
+			kept = append(kept, m)
+		}
+	}
+	r.msgs = kept
 	r.mu.Unlock()
 	return r.set(u, func(c *model.AssistantConversation) { c.RunnerEpoch = nil; c.LastSeq = 0 })
 }
@@ -102,11 +196,14 @@ func (r *ahtRepo) AppendMessage(_ context.Context, m *model.AssistantMessage) er
 
 func (r *ahtRepo) SetApprovalOutcome(context.Context, uuid.UUID, string, string) error { return nil }
 
-func (r *ahtRepo) ListMessages(_ context.Context, _ uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error) {
+func (r *ahtRepo) ListMessages(_ context.Context, conv uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := []model.AssistantMessage{}
 	for _, m := range r.msgs {
+		if m.ConversationID != conv {
+			continue
+		}
 		if before == nil || m.ID.String() < before.String() {
 			out = append(out, m)
 		}
@@ -122,6 +219,8 @@ type ahtRunner struct {
 	sendErr   error
 	answerErr error
 	stream    chan assistant.Event
+	turns     []assistant.TurnRequest
+	live      []assistant.LiveConversation
 }
 
 func (r *ahtRunner) Status(context.Context) (assistant.Status, error) {
@@ -129,12 +228,15 @@ func (r *ahtRunner) Status(context.Context) (assistant.Status, error) {
 }
 
 func (r *ahtRunner) Live(context.Context) (assistant.LiveList, error) {
-	return assistant.LiveList{Epoch: "e1"}, nil
-}
-
-func (r *ahtRunner) SendTurn(context.Context, uuid.UUID, assistant.TurnRequest) (assistant.TurnAccepted, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return assistant.LiveList{Epoch: "e1", Conversations: r.live}, nil
+}
+
+func (r *ahtRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.turns = append(r.turns, req)
 	if r.sendErr != nil {
 		return assistant.TurnAccepted{}, r.sendErr
 	}
@@ -178,6 +280,34 @@ func (s ahtSettings) Get(_ context.Context, key string) (*model.SystemSetting, e
 	return &model.SystemSetting{Key: key, Value: v}, nil
 }
 
+type ahtNamespaces struct{}
+
+func (ahtNamespaces) GetBySlug(_ context.Context, slug string) (*model.Namespace, error) {
+	if slug != "default" {
+		return nil, model.ErrNotFound
+	}
+	return &model.Namespace{ID: uuid.New(), Slug: slug}, nil
+}
+
+type ahtProjects struct{}
+
+func (ahtProjects) GetByKey(_ context.Context, key string) (*model.Project, error) {
+	if key != "ADEVT" {
+		return nil, model.ErrNotFound
+	}
+	return &model.Project{ID: uuid.New(), Key: key}, nil
+}
+
+type ahtWorkItems struct{}
+
+// GetByProjectAndNumber finds items 1 to 99; others do not exist.
+func (ahtWorkItems) GetByProjectAndNumber(_ context.Context, _ uuid.UUID, n int) (*model.WorkItem, error) {
+	if n < 1 || n > 99 {
+		return nil, model.ErrNotFound
+	}
+	return &model.WorkItem{ID: ahtItemID(n), ItemNumber: n, Title: ahtItemTitle}, nil
+}
+
 // --- harness ---
 
 type ahtEnv struct {
@@ -191,7 +321,7 @@ func newAhtEnv(t *testing.T, enabled bool, heartbeat time.Duration) *ahtEnv {
 	runner := &ahtRunner{stream: make(chan assistant.Event, 16)}
 	svc := service.NewAssistantService(service.AssistantDeps{
 		Repo: &ahtRepo{convs: map[uuid.UUID]*model.AssistantConversation{}}, Runner: runner,
-		Settings: ahtSettings{on: enabled}, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
+		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
 	})
 	t.Cleanup(svc.Close)
 	return &ahtEnv{
@@ -461,4 +591,280 @@ func TestAssistantHandler_StreamHeartbeatAndDeadline(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // past the server's WriteTimeout
 	readUntil(t, r, ": ping", time.Second)
 	readUntil(t, r, ": ping", time.Second)
+}
+
+// --- conversation routes ---
+
+type ahtTab struct {
+	ID               uuid.UUID `json:"id"`
+	Kind             string    `json:"kind"`
+	TurnInFlight     bool      `json:"turn_in_flight"`
+	AwaitingApproval bool      `json:"awaiting_approval"`
+	Item             *struct {
+		DisplayID string `json:"display_id"`
+		Number    int    `json:"number"`
+	} `json:"item"`
+}
+
+func itemBody(n int) string {
+	return fmt.Sprintf(`{"namespace":"default","project_key":"ADEVT","item_number":%d}`, n)
+}
+
+// openItem creates (or reopens) the caller's conversation on item n.
+func (e *ahtEnv) openItem(t *testing.T, info *model.AuthInfo, n int) ahtTab {
+	t.Helper()
+	w := e.serve("POST", ahtBase+"/conversations/items", itemBody(n), info)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create item %d: %d %s", n, w.Code, w.Body)
+	}
+	var resp struct {
+		Data ahtTab `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	return resp.Data
+}
+
+func (e *ahtEnv) tabs(t *testing.T, info *model.AuthInfo) []ahtTab {
+	t.Helper()
+	w := e.serve("GET", ahtBase+"/conversations", "", info)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data []ahtTab `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	return resp.Data
+}
+
+func TestAssistantHandler_ListConversations(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	tabs := e.tabs(t, e.admin)
+	if len(tabs) != 1 || tabs[0].Kind != "general" || tabs[0].ID != e.admin.UserID {
+		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestAssistantHandler_OpenItemNotFound(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	w := e.serve("POST", ahtBase+"/conversations/items/open", itemBody(7), e.admin)
+	if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+		t.Fatalf("no conversation yet: %d %s", w.Code, w.Body)
+	}
+	tab := e.openItem(t, e.admin, 7)
+	w = e.serve("POST", ahtBase+"/conversations/items/open", itemBody(7), e.admin)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tab.ID.String()) {
+		t.Fatalf("existing conversation: %d %s", w.Code, w.Body)
+	}
+	// An unknown item answers the same way, so it cannot be told apart.
+	w = e.serve("POST", ahtBase+"/conversations/items", itemBody(500), e.admin)
+	if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+		t.Fatalf("unknown item: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_CreateItemIdempotent(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	body := `{"namespace":"default","project_key":"ADEVT","item_number":92}`
+	var ids [2]uuid.UUID
+	for i := range ids {
+		w := e.serve("POST", ahtBase+"/conversations/items", body, e.admin)
+		if w.Code != http.StatusOK {
+			t.Fatalf("create %d: %d %s", i, w.Code, w.Body)
+		}
+		var resp struct {
+			Data ahtTab `json:"data"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		if resp.Data.Kind != "item" || resp.Data.Item == nil || resp.Data.Item.DisplayID != "ADEVT-92" {
+			t.Fatalf("create %d: %+v", i, resp.Data)
+		}
+		ids[i] = resp.Data.ID
+	}
+	if ids[0] != ids[1] || ids[0] == uuid.Nil {
+		t.Fatalf("ids differ: %v", ids)
+	}
+	if tabs := e.tabs(t, e.admin); len(tabs) != 2 || tabs[1].ID != ids[0] {
+		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestAssistantHandler_ItemLookupValidation(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	for name, body := range map[string]string{
+		"zero number":   `{"namespace":"default","project_key":"ADEVT","item_number":0}`,
+		"no namespace":  `{"project_key":"ADEVT","item_number":1}`,
+		"no project":    `{"namespace":"default","item_number":1}`,
+		"bad json":      `{`,
+		"wrong type":    `{"namespace":"default","project_key":"ADEVT","item_number":"1"}`,
+		"negative item": `{"namespace":"default","project_key":"ADEVT","item_number":-3}`,
+	} {
+		for _, path := range []string{"/conversations/items", "/conversations/items/open"} {
+			if w := e.serve("POST", ahtBase+path, body, e.admin); w.Code != http.StatusBadRequest {
+				t.Errorf("%s %s: %d %s", name, path, w.Code, w.Body)
+			}
+		}
+	}
+}
+
+func TestAssistantHandler_OtherUsersConversation404(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	tab := e.openItem(t, e.admin, 3)
+	other := &model.AuthInfo{UserID: uuid.New(), Email: "bob@example.test", GlobalRole: model.RoleAdmin}
+	base := ahtBase + "/conversations/" + tab.ID.String()
+	for _, rt := range [][3]string{
+		{"GET", base, ""},
+		{"POST", base + "/messages", `{"text":"hi"}`},
+		{"DELETE", base, ""},
+		{"GET", base + "/stream", ""},
+		{"POST", base + "/close", ""},
+		{"POST", base + "/approvals/a1", `{"allow":true}`},
+	} {
+		w := e.serve(rt[0], rt[1], rt[2], other)
+		if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+			t.Errorf("%s %s: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+	// The owner is unaffected, and the conversation was not closed.
+	if w := e.serve("GET", base, "", e.admin); w.Code != http.StatusOK {
+		t.Fatalf("owner: %d %s", w.Code, w.Body)
+	}
+	if tabs := e.tabs(t, e.admin); len(tabs) != 2 {
+		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestAssistantHandler_BadConversationID(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	base := ahtBase + "/conversations/not-a-uuid"
+	for _, rt := range [][3]string{
+		{"GET", base, ""},
+		{"POST", base + "/messages", `{"text":"hi"}`},
+		{"DELETE", base, ""},
+		{"GET", base + "/stream", ""},
+		{"POST", base + "/close", ""},
+		{"POST", base + "/approvals/a1", `{"allow":true}`},
+	} {
+		w := e.serve(rt[0], rt[1], rt[2], e.admin)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "conversationId must be a conversation id") {
+			t.Errorf("%s %s: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+}
+
+func TestAssistantHandler_SendToItem(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	tab := e.openItem(t, e.admin, 92)
+	body := `{"text":"summarise this","context":{"namespace":"default","project_key":"OTHER","page":"item","item_number":5}}`
+	w := e.serve("POST", ahtBase+"/conversations/"+tab.ID.String()+"/messages", body, e.admin)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	e.runner.mu.Lock()
+	turns := e.runner.turns
+	e.runner.mu.Unlock()
+	if len(turns) != 1 {
+		t.Fatalf("turns %+v", turns)
+	}
+	if strings.Contains(turns[0].Text, "OTHER") || !strings.Contains(turns[0].Text, "ADEVT-92") {
+		t.Fatalf("the item, not the client's context, scopes the turn: %q", turns[0].Text)
+	}
+	w = e.serve("GET", ahtBase+"/conversations/"+tab.ID.String(), "", e.admin)
+	var conv struct {
+		Data service.AssistantConversationView `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &conv)
+	if w.Code != http.StatusOK || len(conv.Data.Messages) != 1 || !conv.Data.TurnInFlight {
+		t.Fatalf("conversation %d %+v", w.Code, conv.Data)
+	}
+	// The General conversation did not get it.
+	w = e.serve("GET", ahtBase+"/conversation", "", e.admin)
+	_ = json.Unmarshal(w.Body.Bytes(), &conv)
+	if len(conv.Data.Messages) != 0 || conv.Data.TurnInFlight {
+		t.Fatalf("general %+v", conv.Data)
+	}
+}
+
+func TestAssistantHandler_TooManyChats(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	var live []assistant.LiveConversation
+	for n := 1; n <= 4; n++ {
+		live = append(live, assistant.LiveConversation{ConversationID: e.openItem(t, e.admin, n).ID, TurnInFlight: true})
+	}
+	e.runner.mu.Lock()
+	e.runner.live = live
+	e.runner.mu.Unlock()
+	fifth := e.openItem(t, e.admin, 5)
+	w := e.serve("POST", ahtBase+"/conversations/"+fifth.ID.String()+"/messages", `{"text":"hi"}`, e.admin)
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_too_many_chats" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `"max":"4"`) {
+		t.Fatalf("no max param: %s", w.Body)
+	}
+}
+
+func TestAssistantHandler_CloseGeneral(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	w := e.serve("POST", ahtBase+"/conversations/"+e.admin.UserID.String()+"/close", "", e.admin)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_general_not_closable" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_CloseItem(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	tab := e.openItem(t, e.admin, 8)
+	if w := e.serve("POST", ahtBase+"/conversations/"+tab.ID.String()+"/close", "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if tabs := e.tabs(t, e.admin); len(tabs) != 1 || tabs[0].Kind != "general" {
+		t.Fatalf("closed tab still listed: %+v", tabs)
+	}
+	// Opening it again brings the tab back.
+	if again := e.openItem(t, e.admin, 8); again.ID != tab.ID {
+		t.Fatalf("reopened as %v, not %v", again.ID, tab.ID)
+	}
+	if tabs := e.tabs(t, e.admin); len(tabs) != 2 {
+		t.Fatalf("%+v", tabs)
+	}
+}
+
+func TestAssistantHandler_LegacyRoutesHitGeneral(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	if w := e.serve("POST", ahtBase+"/conversation/messages", `{"text":"legacy hello"}`, e.admin); w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	w := e.serve("GET", ahtBase+"/conversations/"+e.admin.UserID.String(), "", e.admin)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "legacy hello") {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if w := e.serve("DELETE", ahtBase+"/conversations/"+e.admin.UserID.String(), "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("new chat %d %s", w.Code, w.Body)
+	}
+	w = e.serve("GET", ahtBase+"/conversation", "", e.admin)
+	if strings.Contains(w.Body.String(), "legacy hello") {
+		t.Fatalf("new chat kept the message: %s", w.Body)
+	}
+}
+
+func TestAssistantHandler_NonAdmin(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	conv := uuid.New().String()
+	for _, rt := range [][3]string{
+		{"GET", ahtBase + "/conversations", ""},
+		{"POST", ahtBase + "/conversations/items/open", itemBody(1)},
+		{"POST", ahtBase + "/conversations/items", itemBody(1)},
+		{"GET", ahtBase + "/conversations/" + conv, ""},
+		{"DELETE", ahtBase + "/conversations/" + conv, ""},
+		{"POST", ahtBase + "/conversations/" + conv + "/messages", `{"text":"hi"}`},
+		{"GET", ahtBase + "/conversations/" + conv + "/stream", ""},
+		{"POST", ahtBase + "/conversations/" + conv + "/approvals/a1", `{"allow":true}`},
+		{"POST", ahtBase + "/conversations/" + conv + "/close", ""},
+	} {
+		if w := e.serve(rt[0], rt[1], rt[2], user); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s: %d", rt[0], rt[1], w.Code)
+		}
+	}
 }

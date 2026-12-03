@@ -161,3 +161,11 @@ func TestUserLine(t *testing.T) {
 		t.Fatalf("got %+v", msg)
 	}
 }
+
+func TestReadOnlyTools_IncludeRepoCodeTools(t *testing.T) {
+	for _, name := range []string{"list_repository_branches", "list_repository_files", "read_repository_file", "search_repository_code"} {
+		if !slices.Contains(assistant.ReadOnlyTools, name) {
+			t.Errorf("ReadOnlyTools is missing %q", name)
+		}
+	}
+}

@@ -30,6 +30,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -286,13 +287,30 @@ func main() {
 	sourceRepoService.SetAuthSources(githubAppService)
 	sourceRepoService.SetMirrors(repository.NewRepoMirrorRepository(db))
 
+	// Repository code reads (assistant and MCP) come from the worker's mirrors.
+	// With mirroring off the Reader stays unset: a nil interface, not a typed
+	// nil *Reader, which the service could not tell from a real reader.
+	repoCodeDeps := service.RepoCodeDeps{
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Mirrors:          repository.NewRepoMirrorRepository(db),
+	}
+	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
+		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+	}
+	repoCodeHandler := handler.NewRepoCodeHandler(service.NewRepoCodeService(repoCodeDeps))
+
 	// Loom agent sessions (optional): start loom sessions from work items.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid loom configuration")
 	}
+	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
+		Chats:             repository.NewLoomSessionChatRepository(db),
+		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,
 		Items:             workItemRepo,
@@ -316,6 +334,20 @@ func main() {
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
+
+	// Repository memories: Claude's memory topic files, kept for Loom. Writes
+	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.
+	memoryDeps := service.MemoryDeps{
+		Store:            repository.NewMemoryRepository(db),
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Users:            userRepo,
+	}
+	if loomCfg != nil {
+		memoryDeps.AgentUserEmail = loomCfg.AgentUser
+	}
+	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
 
 	// AI assistant (optional): the admins' chat panel, backed by the assistant runner.
 	assistantCfg, err := config.LoadAssistant(os.Getenv, os.ReadFile)
@@ -546,6 +578,9 @@ func main() {
 				})
 			})
 
+			// User's waiting agent sessions (Feed)
+			r.Get("/user/agent-sessions/needs-you", agentSessions.ListNeedsYou)
+
 			// User watchlist
 			r.Get("/user/watchlist", items.ListWatchedItemIDs)
 
@@ -558,6 +593,24 @@ func main() {
 
 			// Semantic search
 			r.Get("/search", search.Search)
+
+			// Repository code from read-only mirrors, and repository memories.
+			// Visibility spans a namespace and its projects, so the services
+			// check it, not middleware.Namespace.
+			r.Route("/"+handler.PathRepositories+"/{repoId}", func(r chi.Router) {
+				r.Get("/branches", repoCodeHandler.Branches)
+				r.Get("/tree", repoCodeHandler.Tree)
+				r.Get("/file", repoCodeHandler.File)
+				r.Get("/search", repoCodeHandler.Search)
+				r.Route("/"+handler.PathMemories, func(r chi.Router) {
+					r.Get("/", memories.List)
+					r.Get("/file", memories.GetFile)
+					r.Put("/file", memories.PutFile)
+					r.Delete("/file", memories.DeleteFile)
+					r.Get("/versions", memories.ListVersions)
+					r.Get("/versions/{versionId}", memories.GetVersion)
+				})
+			})
 
 			// Namespaces
 			r.Route("/namespaces", func(r chi.Router) {
@@ -818,6 +871,11 @@ func main() {
 									r.Get("/turns", agentSessions.Turns)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)
+									r.Post("/close", agentSessions.Close)
+									r.Post("/close/copy-now", agentSessions.CopyNow)
+									r.Get("/archives", agentSessions.ListArchives)
+									r.Get("/archives/{sessionId}/chats/{chatId}", agentSessions.ArchivedChat)
+									r.Get("/archives/{sessionId}/zip", agentSessions.ArchiveZip)
 								})
 								r.Post("/watch", items.ToggleWatch)
 								r.Get("/"+handler.PathEvents, items.ListEvents)

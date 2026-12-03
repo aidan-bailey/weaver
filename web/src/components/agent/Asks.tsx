@@ -12,6 +12,7 @@ import {
   answerBody,
   emptyAnswer,
   emptyDraft,
+  isPlanApproval,
   pickOption,
   setOther,
   suggestionPersists,
@@ -25,15 +26,17 @@ import { BORDER, ERROR_TEXT, MONO_BLOCK, MUTED, TEXT_INPUT } from './styles'
 interface ItemRef {
   projectKey: string
   itemNumber: number
+  /** The item's project namespace, when it isn't the one in the URL (the Feed shows several). */
+  namespace?: string
 }
 
 /** Asks draws a card per ask the session holds: a question form, a permission card, or a neutral card. */
-export function Asks({ projectKey, itemNumber, asks }: ItemRef & { asks: Ask[] }): ReactElement | null {
+export function Asks({ projectKey, itemNumber, namespace, asks }: ItemRef & { asks: Ask[] }): ReactElement | null {
   if (asks.length === 0) return null
   return (
     <div className="flex flex-col gap-3">
       {asks.map((ask) => (
-        <AskCard key={ask.id} projectKey={projectKey} itemNumber={itemNumber} ask={ask} />
+        <AskCard key={ask.id} projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} ask={ask} />
       ))}
     </div>
   )
@@ -41,9 +44,9 @@ export function Asks({ projectKey, itemNumber, asks }: ItemRef & { asks: Ask[] }
 
 type AskModal = null | 'deny' | 'chat' | { saveRule: number }
 
-function AskCard({ projectKey, itemNumber, ask }: ItemRef & { ask: Ask }): ReactElement {
+function AskCard({ projectKey, itemNumber, namespace, ask }: ItemRef & { ask: Ask }): ReactElement {
   const { t } = useTranslation()
-  const answer = useAnswerAgentAsk(projectKey, itemNumber)
+  const answer = useAnswerAgentAsk(projectKey, itemNumber, namespace)
   const [error, setError] = useState('')
   const [modal, setModal] = useState<AskModal>(null)
   const busy = ask.answering || answer.isPending
@@ -64,6 +67,8 @@ function AskCard({ projectKey, itemNumber, ask }: ItemRef & { ask: Ask }): React
     else send(allowBody(ask, suggestion))
   }
 
+  const plan = isPlanApproval(ask)
+
   return (
     <div data-ask={ask.id} className={`space-y-2 rounded-lg border ${BORDER} bg-white dark:bg-gray-800 p-3 text-gray-900 dark:text-gray-100`}>
       {ask.agent !== '' && <p className={`text-xs ${MUTED}`}>{t('agent.ask.askedBy', { agent: ask.agent })}</p>}
@@ -81,11 +86,11 @@ function AskCard({ projectKey, itemNumber, ask }: ItemRef & { ask: Ask }): React
 
       {modal === 'deny' && (
         <AskTextModal
-          title={t('agent.ask.denyTitle')}
-          body={t('agent.ask.denyBody')}
-          fieldLabel={t('agent.ask.denyField')}
-          action={t('agent.ask.deny')}
-          destructive
+          title={plan ? t('agent.ask.requestChangesTitle') : t('agent.ask.denyTitle')}
+          body={plan ? t('agent.ask.requestChangesBody') : t('agent.ask.denyBody')}
+          fieldLabel={plan ? t('agent.ask.requestChangesField') : t('agent.ask.denyField')}
+          action={plan ? t('agent.ask.requestChangesAction') : t('agent.ask.deny')}
+          destructive={!plan}
           busy={answer.isPending}
           error={error}
           onClose={() => setModal(null)}
@@ -126,6 +131,7 @@ function AskCard({ projectKey, itemNumber, ask }: ItemRef & { ask: Ask }): React
 
 function PermissionAsk({ ask, busy, onAllow, onDeny }: { ask: Ask; busy: boolean; onAllow: (suggestion: number) => void; onDeny: () => void }): ReactElement {
   const { t } = useTranslation()
+  const plan = isPlanApproval(ask)
   return (
     <div className="flex flex-col gap-2">
       <div className="font-mono text-[13px]">{ask.tool}</div>
@@ -139,13 +145,15 @@ function PermissionAsk({ ask, busy, onAllow, onDeny }: { ask: Ask; busy: boolean
         </div>
       ))}
       <div className="flex flex-col gap-2">
-        <Button size="sm" disabled={busy} onClick={() => onAllow(0)}>{t('agent.ask.allow')}</Button>
+        <Button size="sm" disabled={busy} onClick={() => onAllow(0)}>{plan ? t('agent.ask.approvePlan') : t('agent.ask.allow')}</Button>
         {(ask.suggestions ?? []).map((g, i) => (
           <Button key={i} size="sm" variant="secondary" disabled={busy} onClick={() => onAllow(i + 1)}>
             {g.label}
           </Button>
         ))}
-        <Button size="sm" variant="danger" disabled={busy} onClick={onDeny}>{t('agent.ask.deny')}</Button>
+        <Button size="sm" variant={plan ? 'secondary' : 'danger'} disabled={busy} onClick={onDeny}>
+          {plan ? t('agent.ask.requestChanges') : t('agent.ask.deny')}
+        </Button>
       </div>
     </div>
   )

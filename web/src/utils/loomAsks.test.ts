@@ -5,6 +5,7 @@ import {
   allowBody,
   answerBody,
   emptyDraft,
+  isPlanApproval,
   pickOption,
   setOther,
   suggestionPersists,
@@ -96,5 +97,13 @@ describe('allowBody and suggestionPersists', () => {
     expect(suggestionPersists(ask, 0)).toBe(false)
     expect(suggestionPersists(ask, 1)).toBe(false)
     expect(suggestionPersists(ask, 2)).toBe(true)
+  })
+})
+
+describe('isPlanApproval', () => {
+  it('is true for an ExitPlanMode permission ask only', () => {
+    expect(isPlanApproval({ ...ask, kind: 'permission', tool: 'ExitPlanMode' })).toBe(true)
+    expect(isPlanApproval({ ...ask, kind: 'permission', tool: 'Bash' })).toBe(false)
+    expect(isPlanApproval({ ...ask, kind: 'question' })).toBe(false)
   })
 })

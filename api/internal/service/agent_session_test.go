@@ -1,10 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/url"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/storage"
 )
 
 // --- fakes ---
@@ -26,6 +31,12 @@ type asFakeSessions struct {
 	acrossIDs                        []uuid.UUID
 	acrossCursor                     *uuid.UUID
 	acrossLimit                      int
+	needsYou                         []model.NeedsYouLoomSession
+	needsYouUser                     uuid.UUID // the user NeedsYouForUser was last asked about
+	requestCloseCalls                int
+	setCloseStepErr                  error
+	requestCloseErr                  error
+	setSkipJobsErr                   error
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -125,6 +136,10 @@ func (f *asFakeSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor
 	}
 	return out, false, nil
 }
+func (f *asFakeSessions) NeedsYouForUser(_ context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	f.needsYouUser = userID
+	return f.needsYou, nil
+}
 func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
 	var out []model.LoomSession
 	for _, r := range f.rows {
@@ -132,6 +147,87 @@ func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, err
 			out = append(out, *r)
 		}
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
+	f.requestCloseCalls++
+	if f.requestCloseErr != nil {
+		return f.requestCloseErr
+	}
+	r := f.rows[id]
+	if r == nil || r.EndedAt != nil {
+		return model.ErrNotFound
+	}
+	step := model.LoomCloseStepPausing
+	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep, r.CloseError, r.CloseSkipJobs = &at, &by, &step, nil, false
+	return nil
+}
+func (f *asFakeSessions) SetCloseStep(_ context.Context, id uuid.UUID, step string, _ time.Time) error {
+	if f.setCloseStepErr != nil {
+		return f.setCloseStepErr
+	}
+	f.rows[id].CloseStep, f.rows[id].CloseError = &step, nil
+	return nil
+}
+func (f *asFakeSessions) SetCloseError(_ context.Context, id uuid.UUID, key string, _ time.Time) error {
+	f.rows[id].CloseError = &key
+	return nil
+}
+func (f *asFakeSessions) SetCloseSkipJobs(_ context.Context, id uuid.UUID, _ time.Time) error {
+	if f.setSkipJobsErr != nil {
+		return f.setSkipJobsErr
+	}
+	f.rows[id].CloseSkipJobs = true
+	return nil
+}
+func (f *asFakeSessions) FailClose(_ context.Context, id uuid.UUID, key string, _ time.Time) error {
+	step := model.LoomCloseStepFailed
+	r := f.rows[id]
+	r.CloseStep, r.CloseError, r.CloseRequestedAt = &step, &key, nil
+	return nil
+}
+func (f *asFakeSessions) SetArchived(_ context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error {
+	step := model.LoomCloseStepKilling
+	r := f.rows[id]
+	r.ArchiveZipKey, r.ArchiveZipBytes, r.ArchivedAt, r.CloseStep, r.CloseError = zipKey, zipBytes, &at, &step, nil
+	return nil
+}
+func (f *asFakeSessions) EndClose(_ context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error {
+	r := f.rows[id]
+	if r.EndedAt == nil {
+		r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, closeErr
+	}
+	return nil
+}
+func (f *asFakeSessions) EndGone(_ context.Context, id uuid.UUID, at time.Time) error {
+	r := f.rows[id]
+	if r.EndedAt != nil {
+		return nil
+	}
+	step, closeErr := model.LoomCloseStepFailed, "agent_session_gone"
+	var errp *string = &closeErr
+	if r.ArchivedAt != nil {
+		step, errp = model.LoomCloseStepClosed, nil
+	}
+	r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, errp
+	return nil
+}
+func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
+	if r := f.rows[id]; r != nil && r.WorkItemID == itemID {
+		cp := *r
+		return &cp, nil
+	}
+	return nil, model.ErrNotFound
+}
+func (f *asFakeSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.WorkItemID == itemID && r.ArchivedAt != nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
 }
 
@@ -247,6 +343,31 @@ type asFakeLoom struct {
 	sent          []string
 	answered      []string
 	killed        []int64
+
+	// close machine
+	calls       []string // "session", "pause", "chats", "turns", "archive", "kill" in call order
+	pauseErr    error
+	sessions    []loom.SessionState // one returned per Session call, before states
+	chats       loom.Chats
+	chatsErr    error
+	pages       map[string][]loom.ChatPage // keyed "of|agent", one returned per ChatTurns call
+	onTurns     func()
+	turnsCalls  []string // "of|agent|before" per ChatTurns call
+	archive     []byte
+	archiveSize int64
+	archiveErr  error
+	killErr     error
+	turnsErr    error
+}
+
+func (f *asFakeLoom) called(name string) int {
+	n := 0
+	for _, c := range f.calls {
+		if c == name {
+			n++
+		}
+	}
+	return n
 }
 
 func newASFakeLoom() *asFakeLoom {
@@ -261,8 +382,14 @@ func (f *asFakeLoom) Create(_ context.Context, req loom.CreateRequest) (int64, e
 }
 func (f *asFakeLoom) Session(_ context.Context, id int64) (json.RawMessage, loom.SessionState, error) {
 	f.sessionCalls++
+	f.calls = append(f.calls, "session")
 	if err := f.sessionErr[id]; err != nil {
 		return nil, loom.SessionState{}, err
+	}
+	if len(f.sessions) > 0 {
+		st := f.sessions[0]
+		f.sessions = f.sessions[1:]
+		return json.RawMessage(f.raw[id]), st, nil
 	}
 	return json.RawMessage(f.raw[id]), f.states[id], nil
 }
@@ -282,8 +409,118 @@ func (f *asFakeLoom) Answer(_ context.Context, _ int64, ask string, _ json.RawMe
 	return f.answerErr
 }
 func (f *asFakeLoom) Kill(_ context.Context, id int64) error {
+	f.calls = append(f.calls, "kill")
 	f.killed = append(f.killed, id)
+	return f.killErr
+}
+func (f *asFakeLoom) Pause(context.Context, int64) error {
+	f.calls = append(f.calls, "pause")
+	return f.pauseErr
+}
+func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
+	f.calls = append(f.calls, "chats")
+	return f.chats, f.chatsErr
+}
+func (f *asFakeLoom) ChatTurns(_ context.Context, _ int64, of, agent, before string) (loom.ChatPage, error) {
+	f.calls = append(f.calls, "turns")
+	f.turnsCalls = append(f.turnsCalls, of+"|"+agent+"|"+before)
+	if f.turnsErr != nil {
+		return loom.ChatPage{}, f.turnsErr
+	}
+	if f.onTurns != nil {
+		f.onTurns()
+	}
+	key := of + "|" + agent
+	pages := f.pages[key]
+	if len(pages) == 0 {
+		return loom.ChatPage{Turns: []json.RawMessage{}}, nil
+	}
+	f.pages[key] = pages[1:]
+	return pages[0], nil
+}
+func (f *asFakeLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64, error) {
+	f.calls = append(f.calls, "archive")
+	if f.archiveErr != nil {
+		return nil, 0, f.archiveErr
+	}
+	return io.NopCloser(bytes.NewReader(f.archive)), f.archiveSize, nil
+}
+
+type asFakeChats struct {
+	rows      []model.LoomSessionChat
+	upsertErr error
+	listErr   error
+}
+
+func (f *asFakeChats) Upsert(_ context.Context, c *model.LoomSessionChat) error {
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
+	for i, r := range f.rows {
+		if r.LoomSessionRowID == c.LoomSessionRowID && r.Kind == c.Kind && r.LoomChatID == c.LoomChatID {
+			c.ID = r.ID
+			f.rows[i] = *c
+			return nil
+		}
+	}
+	c.ID = uuid.New()
+	f.rows = append(f.rows, *c)
 	return nil
+}
+func (f *asFakeChats) ListBySession(_ context.Context, rowID uuid.UUID) ([]model.LoomSessionChat, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	var out []model.LoomSessionChat
+	for _, r := range f.rows {
+		if r.LoomSessionRowID == rowID {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (f *asFakeChats) Get(_ context.Context, rowID, chatID uuid.UUID) (*model.LoomSessionChat, error) {
+	for _, r := range f.rows {
+		if r.LoomSessionRowID == rowID && r.ID == chatID {
+			return &r, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+type asFakeStorage struct {
+	objs   map[string][]byte
+	types  map[string]string
+	putErr func(key string) error
+	puts   []string
+}
+
+func newASFakeStorage() *asFakeStorage {
+	return &asFakeStorage{objs: map[string][]byte{}, types: map[string]string{}}
+}
+func (f *asFakeStorage) Put(_ context.Context, key string, r io.Reader, size int64, contentType string) (*storage.ObjectInfo, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return nil, err
+		}
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != size {
+		return nil, errors.New("put: size does not match the body")
+	}
+	f.objs[key], f.types[key] = data, contentType
+	f.puts = append(f.puts, key)
+	return &storage.ObjectInfo{Key: key, Size: size, ContentType: contentType}, nil
+}
+func (f *asFakeStorage) Get(_ context.Context, key string) (io.ReadCloser, *storage.ObjectInfo, error) {
+	data, ok := f.objs[key]
+	if !ok {
+		return nil, nil, model.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(data)), &storage.ObjectInfo{Key: key, Size: int64(len(data)), ContentType: f.types[key]}, nil
 }
 
 // --- env ---
@@ -297,6 +534,8 @@ type asEnv struct {
 	users     *asFakeUsers
 	keys      *asFakeKeys
 	loom      *asFakeLoom
+	chats     *asFakeChats
+	store     *asFakeStorage
 	ns        *model.Namespace
 	project   *model.Project
 	item      *model.WorkItem
@@ -323,6 +562,8 @@ func newASEnv(t *testing.T) *asEnv {
 	e.users = &asFakeUsers{byEmail: map[string]*model.User{e.bot.Email: e.bot}}
 	e.keys = &asFakeKeys{}
 	e.loom = newASFakeLoom()
+	e.chats = &asFakeChats{}
+	e.store = newASFakeStorage()
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	return e
 }
@@ -330,6 +571,8 @@ func newASEnv(t *testing.T) *asEnv {
 func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 	d := AgentSessionDeps{
 		Sessions:          e.sessions,
+		Chats:             e.chats,
+		Storage:           e.store,
 		Projects:          &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
 		Members:           e.members,
 		Items:             &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
@@ -868,6 +1111,54 @@ func TestAgentSync_Disabled(t *testing.T) {
 }
 
 // --- active list ---
+
+func TestAgentSessionService_ListNeedsYou(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	want := []model.NeedsYouLoomSession{
+		{ActiveLoomSession: model.ActiveLoomSession{ItemNumber: 23, ItemTitle: "Fix login redirect"}, ProjectKey: "PROJ", NamespaceSlug: "acme", Role: model.ProjectRoleMember},
+		{ActiveLoomSession: model.ActiveLoomSession{ItemNumber: 7, ItemTitle: "Ship it"}, ProjectKey: "OTHER", NamespaceSlug: "acme", Role: model.ProjectRoleViewer},
+	}
+	e.sessions.needsYou = want
+	info := e.user(model.ProjectRoleMember)
+
+	rows, err := e.svc.ListNeedsYou(ctx, info)
+	if err != nil || !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	if e.sessions.needsYouUser != info.UserID {
+		t.Fatalf("asked about %v, want %v", e.sessions.needsYouUser, info.UserID)
+	}
+
+	if _, err := e.svc.ListNeedsYou(ctx, nil); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("no auth: %v", err)
+	}
+	system := &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}
+	if _, err := e.svc.ListNeedsYou(ctx, system); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("system key: %v", err)
+	}
+
+	e.sessions.needsYouUser = uuid.Nil
+	off := NewAgentSessionService(e.deps(nil))
+	rows, err = off.ListNeedsYou(ctx, info)
+	if err != nil || rows == nil || len(rows) != 0 {
+		t.Fatalf("loom off: %#v %v", rows, err)
+	}
+	if e.sessions.needsYouUser != uuid.Nil {
+		t.Fatal("a disabled integration must not read the store")
+	}
+}
+
+func TestCanAnswerAgent(t *testing.T) {
+	for role, want := range map[string]bool{
+		model.ProjectRoleOwner: true, model.ProjectRoleAdmin: true, model.ProjectRoleMember: true,
+		model.ProjectRoleViewer: false, "customer": false, "": false,
+	} {
+		if got := CanAnswerAgent(role); got != want {
+			t.Errorf("CanAnswerAgent(%q) = %v, want %v", role, got, want)
+		}
+	}
+}
 
 func TestAgentSessionService_ListActiveForProject(t *testing.T) {
 	e := newASEnv(t)

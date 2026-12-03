@@ -1,0 +1,450 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+)
+
+type rcRepos struct {
+	repo *model.SourceRepo
+	err  error
+}
+
+func (f *rcRepos) GetByID(_ context.Context, _ uuid.UUID) (*model.SourceRepo, error) {
+	return f.repo, f.err
+}
+
+type rcMembers struct {
+	member *model.NamespaceMember
+	err    error
+	calls  int
+}
+
+func (f *rcMembers) GetByNamespaceAndUser(_ context.Context, _, _ uuid.UUID) (*model.NamespaceMember, error) {
+	f.calls++
+	return f.member, f.err
+}
+
+type rcProjectAccess struct {
+	ok    bool
+	err   error
+	calls int
+}
+
+func (f *rcProjectAccess) UserHasProjectAccess(_ context.Context, _, _ uuid.UUID) (bool, error) {
+	f.calls++
+	return f.ok, f.err
+}
+
+type rcMirrors struct {
+	status map[uuid.UUID]model.SourceRepoMirror
+	err    error
+}
+
+func (f *rcMirrors) Statuses(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error) {
+	return f.status, f.err
+}
+
+type rcReader struct {
+	exists bool
+
+	branches      []model.CodeBranch
+	tags          []model.CodeBranch
+	truncated     bool
+	defaultBranch string
+	resolved      model.CodeRef
+
+	err      error // returned by every read
+	resolveE error
+
+	resolveRef                      string
+	treeCommit, fileCommit, srchCom string
+	calls                           int
+}
+
+func (f *rcReader) Exists(uuid.UUID) bool { return f.exists }
+
+func (f *rcReader) Refs(context.Context, uuid.UUID) (model.CodeRefList, error) {
+	f.calls++
+	return model.CodeRefList{DefaultBranch: f.defaultBranch, Branches: f.branches, Tags: f.tags, Truncated: f.truncated}, f.err
+}
+
+func (f *rcReader) Resolve(_ context.Context, _ uuid.UUID, ref string) (model.CodeRef, error) {
+	f.calls++
+	f.resolveRef = ref
+	return f.resolved, f.resolveE
+}
+
+func (f *rcReader) Tree(_ context.Context, _ uuid.UUID, commit, _ string, _ bool) (model.CodeTree, error) {
+	f.calls++
+	f.treeCommit = commit
+	return model.CodeTree{}, f.err
+}
+
+func (f *rcReader) File(_ context.Context, _ uuid.UUID, commit, _ string, _ model.CodeFileRange) (model.CodeFile, error) {
+	f.calls++
+	f.fileCommit = commit
+	return model.CodeFile{}, f.err
+}
+
+func (f *rcReader) Search(_ context.Context, _ uuid.UUID, commit, _ string, _ model.CodeSearchOptions) (model.CodeSearchResult, error) {
+	f.calls++
+	f.srchCom = commit
+	return model.CodeSearchResult{}, f.err
+}
+
+// rcFixture is a service over fakes where a plain user is a namespace member
+// of a mirrored, ready repository.
+type rcFixture struct {
+	svc     *RepoCodeService
+	repos   *rcRepos
+	members *rcMembers
+	access  *rcProjectAccess
+	mirrors *rcMirrors
+	reader  *rcReader
+	repoID  uuid.UUID
+	synced  time.Time
+	user    *model.AuthInfo
+}
+
+func newRCFixture() *rcFixture {
+	f := &rcFixture{repoID: uuid.New(), synced: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	f.repos = &rcRepos{repo: &model.SourceRepo{ID: f.repoID, NamespaceID: uuid.New()}}
+	f.members = &rcMembers{member: &model.NamespaceMember{Role: model.NamespaceRoleOwner}}
+	f.access = &rcProjectAccess{}
+	f.mirrors = &rcMirrors{status: map[uuid.UUID]model.SourceRepoMirror{
+		f.repoID: {Status: model.MirrorStatusOK, LastSyncedAt: &f.synced},
+	}}
+	f.reader = &rcReader{
+		exists:        true,
+		defaultBranch: "main",
+		branches:      []model.CodeBranch{{Name: "main", Commit: "c1"}},
+		tags:          []model.CodeBranch{{Name: "v1", Commit: "t1"}},
+		truncated:     true,
+		resolved:      model.CodeRef{Name: "main", Commit: "0123456789abcdef0123456789abcdef01234567"},
+	}
+	f.user = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	f.build()
+	return f
+}
+
+func (f *rcFixture) build() {
+	d := RepoCodeDeps{Repos: f.repos, NamespaceMembers: f.members, ProjectAccess: f.access, Mirrors: f.mirrors}
+	if f.reader != nil {
+		d.Reader = f.reader
+	}
+	f.svc = NewRepoCodeService(d)
+}
+
+func wantKeyed(t *testing.T, err error, sentinel error, key string) {
+	t.Helper()
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want sentinel %v", err, sentinel)
+	}
+	if got, _ := model.ErrorKey(err); got != key {
+		t.Fatalf("key = %q, want %q", got, key)
+	}
+}
+
+func TestRepoCode_Visibility(t *testing.T) {
+	tests := []struct {
+		name     string
+		info     *model.AuthInfo
+		member   error // nil = member
+		access   bool
+		repoErr  error
+		wantErr  error
+		wantNoDB bool // neither membership fake may be called
+	}{
+		{name: "system admin", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}, member: model.ErrNotFound, wantNoDB: true},
+		{name: "namespace member", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}},
+		{name: "project access", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}, member: model.ErrNotFound, access: true},
+		{name: "neither", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}, member: model.ErrNotFound, wantErr: model.ErrNotFound},
+		{name: "system key", info: &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}, access: true, wantErr: model.ErrNotFound, wantNoDB: true},
+		{name: "deleted repository", info: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}, repoErr: model.ErrNotFound, wantErr: model.ErrNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRCFixture()
+			f.members.err = tt.member
+			f.access.ok = tt.access
+			f.repos.err = tt.repoErr
+			if tt.repoErr != nil {
+				f.repos.repo = nil
+			}
+			_, err := f.svc.Branches(context.Background(), tt.info, f.repoID)
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Fatalf("Branches: %v", err)
+				}
+			} else if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantNoDB && (f.members.calls != 0 || f.access.calls != 0) {
+				t.Errorf("membership consulted: members=%d access=%d", f.members.calls, f.access.calls)
+			}
+			if tt.wantErr != nil && f.reader.calls != 0 {
+				t.Error("reader called for a caller without access")
+			}
+		})
+	}
+}
+
+func TestRepoCode_Visibility_LookupFailuresAreNotNotFound(t *testing.T) {
+	boom := errors.New("db down")
+	f := newRCFixture()
+	f.members.err = boom
+	if _, err := f.svc.Branches(context.Background(), f.user, f.repoID); !errors.Is(err, boom) || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("membership failure: err = %v", err)
+	}
+	f = newRCFixture()
+	f.members.err = model.ErrNotFound
+	f.access.err = boom
+	if _, err := f.svc.Branches(context.Background(), f.user, f.repoID); !errors.Is(err, boom) || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("project access failure: err = %v", err)
+	}
+}
+
+func TestRepoCode_MirrorStates(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(f *rcFixture)
+		wantErr error
+		wantKey string
+	}{
+		{"mirroring off", func(f *rcFixture) { f.reader = nil }, model.ErrUnavailable, "mirror_unavailable"},
+		{"not mirrored", func(f *rcFixture) {
+			f.mirrors.status[f.repoID] = model.SourceRepoMirror{Status: model.MirrorStatusNone}
+		}, model.ErrConflict, "repo_not_mirrored"},
+		{"no status row", func(f *rcFixture) { f.mirrors.status = map[uuid.UUID]model.SourceRepoMirror{} }, model.ErrConflict, "repo_not_mirrored"},
+		{"never synced", func(f *rcFixture) {
+			f.mirrors.status[f.repoID] = model.SourceRepoMirror{Status: model.MirrorStatusPending}
+		}, model.ErrConflict, "mirror_not_ready"},
+		{"missing on disk", func(f *rcFixture) { f.reader.exists = false }, model.ErrConflict, "mirror_not_ready"},
+		{"error after a sync is served", func(f *rcFixture) {
+			f.mirrors.status[f.repoID] = model.SourceRepoMirror{Status: model.MirrorStatusError, LastSyncedAt: &f.synced}
+		}, nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRCFixture()
+			tt.mutate(f)
+			f.build()
+			_, err := f.svc.Branches(context.Background(), f.user, f.repoID)
+			if tt.wantErr == nil {
+				if err != nil {
+					t.Fatalf("err = %v, want served", err)
+				}
+				return
+			}
+			wantKeyed(t, err, tt.wantErr, tt.wantKey)
+			if f.reader != nil && f.reader.calls != 0 {
+				t.Error("reader read although the mirror is not ready")
+			}
+		})
+	}
+}
+
+func TestRepoCode_MirrorStatusLookupFailure(t *testing.T) {
+	boom := errors.New("db down")
+	f := newRCFixture()
+	f.mirrors.err = boom
+	if _, err := f.svc.Branches(context.Background(), f.user, f.repoID); !errors.Is(err, boom) {
+		t.Errorf("err = %v, want wrapped %v", err, boom)
+	}
+}
+
+func TestRepoCode_ErrorMapping(t *testing.T) {
+	tests := []struct {
+		reader  error
+		want    error
+		wantKey string
+	}{
+		{gitmirror.ErrRefNotFound, model.ErrNotFound, "ref_not_found"},
+		{gitmirror.ErrPathNotFound, model.ErrNotFound, "path_not_found"},
+		{gitmirror.ErrInvalidRef, model.ErrValidation, "invalid_ref"},
+		{gitmirror.ErrInvalidPath, model.ErrValidation, "invalid_path"},
+		{gitmirror.ErrInvalidQuery, model.ErrValidation, "invalid_query"},
+		{gitmirror.ErrFileTooLarge, model.ErrValidation, "file_too_large"},
+		{gitmirror.ErrBusy, model.ErrUnavailable, "mirror_busy"},
+		{gitmirror.ErrTimeout, model.ErrUnavailable, "mirror_busy"},
+		{gitmirror.ErrMirrorMissing, model.ErrConflict, "mirror_not_ready"},
+	}
+	ctx := context.Background()
+	for _, tt := range tests {
+		wrapped := errors.Join(errors.New("detail"), tt.reader)
+		calls := map[string]func(f *rcFixture) error{
+			"Branches": func(f *rcFixture) error { _, err := f.svc.Branches(ctx, f.user, f.repoID); return err },
+			"Resolve": func(f *rcFixture) error {
+				_, _, err := f.svc.Tree(ctx, f.user, f.repoID, "main", "", false)
+				return err
+			},
+			"Tree": func(f *rcFixture) error {
+				_, _, err := f.svc.Tree(ctx, f.user, f.repoID, "main", "", false)
+				return err
+			},
+			"File": func(f *rcFixture) error {
+				_, _, err := f.svc.File(ctx, f.user, f.repoID, "main", "a", model.CodeFileRange{})
+				return err
+			},
+			"Search": func(f *rcFixture) error {
+				_, _, err := f.svc.Search(ctx, f.user, f.repoID, "main", "q", model.CodeSearchOptions{})
+				return err
+			},
+		}
+		for name, call := range calls {
+			t.Run(tt.wantKey+"/"+name, func(t *testing.T) {
+				f := newRCFixture()
+				if name == "Resolve" {
+					f.reader.resolveE = wrapped
+				} else {
+					f.reader.err = wrapped
+				}
+				wantKeyed(t, call(f), tt.want, tt.wantKey)
+			})
+		}
+	}
+
+	t.Run("unknown error passes through unkeyed", func(t *testing.T) {
+		boom := errors.New("boom")
+		f := newRCFixture()
+		f.reader.err = boom
+		_, _, err := f.svc.File(ctx, f.user, f.repoID, "main", "a", model.CodeFileRange{})
+		if !errors.Is(err, boom) {
+			t.Fatalf("err = %v, want it to wrap boom", err)
+		}
+		if key, _ := model.ErrorKey(err); key != "" {
+			t.Errorf("unknown error has key %q", key)
+		}
+	})
+}
+
+func TestRepoCode_PassesResolvedCommit(t *testing.T) {
+	ctx := context.Background()
+	f := newRCFixture()
+	f.reader.resolved = model.CodeRef{Name: "v1.0", Commit: "0123456789abcdef0123456789abcdef01234567"}
+	want := f.reader.resolved.Commit
+
+	at, _, err := f.svc.Tree(ctx, f.user, f.repoID, "tags-ish", "src", true)
+	if err != nil {
+		t.Fatalf("Tree: %v", err)
+	}
+	if f.reader.resolveRef != "tags-ish" {
+		t.Errorf("Resolve got %q, want the raw ref", f.reader.resolveRef)
+	}
+	if at.Ref != "v1.0" || at.Commit != want {
+		t.Errorf("at = %+v, want resolved name and commit", at)
+	}
+	if at.SyncedAt == nil || !at.SyncedAt.Equal(f.synced) {
+		t.Errorf("SyncedAt = %v, want %v", at.SyncedAt, f.synced)
+	}
+	if _, _, err := f.svc.File(ctx, f.user, f.repoID, "tags-ish", "a", model.CodeFileRange{}); err != nil {
+		t.Fatalf("File: %v", err)
+	}
+	if _, _, err := f.svc.Search(ctx, f.user, f.repoID, "tags-ish", "q", model.CodeSearchOptions{}); err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	for name, got := range map[string]string{"Tree": f.reader.treeCommit, "File": f.reader.fileCommit, "Search": f.reader.srchCom} {
+		if got != want {
+			t.Errorf("%s read %q, want the resolved commit %q", name, got, want)
+		}
+	}
+}
+
+func TestRepoCode_BranchesResult(t *testing.T) {
+	f := newRCFixture()
+	got, err := f.svc.Branches(context.Background(), f.user, f.repoID)
+	if err != nil {
+		t.Fatalf("Branches: %v", err)
+	}
+	if got.DefaultBranch != "main" || len(got.Branches) != 1 || got.Branches[0].Name != "main" {
+		t.Errorf("got %+v", got)
+	}
+	if len(got.Tags) != 1 || got.Tags[0].Name != "v1" || got.Tags[0].Commit != "t1" {
+		t.Errorf("Tags = %+v, want v1", got.Tags)
+	}
+	if got.Truncated != f.reader.truncated {
+		t.Errorf("Truncated = %v, want %v", got.Truncated, f.reader.truncated)
+	}
+	if got.SyncedAt == nil || !got.SyncedAt.Equal(f.synced) {
+		t.Errorf("SyncedAt = %v, want %v", got.SyncedAt, f.synced)
+	}
+}
+
+func TestRepoCode_FileRangeValidation(t *testing.T) {
+	for name, rng := range map[string]model.CodeFileRange{
+		"negative start":   {StartLine: -1},
+		"negative end":     {EndLine: -1},
+		"end before start": {StartLine: 5, EndLine: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRCFixture()
+			_, _, err := f.svc.File(context.Background(), f.user, f.repoID, "main", "a", rng)
+			wantKeyed(t, err, model.ErrValidation, "invalid_line_range")
+			if f.reader.calls != 0 {
+				t.Error("reader called with an invalid range")
+			}
+		})
+	}
+	t.Run("valid ranges pass", func(t *testing.T) {
+		for _, rng := range []model.CodeFileRange{{}, {StartLine: 3}, {EndLine: 3}, {StartLine: 3, EndLine: 3}} {
+			f := newRCFixture()
+			if _, _, err := f.svc.File(context.Background(), f.user, f.repoID, "main", "a", rng); err != nil {
+				t.Errorf("range %+v: %v", rng, err)
+			}
+		}
+	})
+}
+
+// Access is checked before the line range, so a caller without it learns
+// nothing from a 400, and a missing repository is the bare sentinel.
+func TestRepoCode_FileRangeValidation_AfterAccess(t *testing.T) {
+	bad := model.CodeFileRange{StartLine: 5, EndLine: 3}
+	t.Run("outsider", func(t *testing.T) {
+		f := newRCFixture()
+		f.members.err = model.ErrNotFound
+		_, _, err := f.svc.File(context.Background(), f.user, f.repoID, "main", "a", bad)
+		if !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+		if key, _ := model.ErrorKey(err); key != "" {
+			t.Errorf("key = %q, want none", key)
+		}
+	})
+	t.Run("missing repository", func(t *testing.T) {
+		f := newRCFixture()
+		f.repos.repo, f.repos.err = nil, model.ErrNotFound
+		_, _, err := f.svc.File(context.Background(), f.user, f.repoID, "main", "a", bad)
+		if err != model.ErrNotFound {
+			t.Errorf("err = %#v, want the bare model.ErrNotFound", err)
+		}
+	})
+}
+
+func TestRepoCode_MissingRepositoryIsBareNotFound(t *testing.T) {
+	f := newRCFixture()
+	f.repos.repo, f.repos.err = nil, model.ErrNotFound
+	_, err := f.svc.Branches(context.Background(), f.user, f.repoID)
+	if err != model.ErrNotFound {
+		t.Errorf("err = %#v, want the bare model.ErrNotFound", err)
+	}
+}
+
+func TestRepoCode_InvalidQueryMessageCarriesGitsReason(t *testing.T) {
+	f := newRCFixture()
+	f.reader.err = fmt.Errorf("searching: %w", gitmirror.NewInvalidQueryError("'(': Unmatched ( or \\("))
+	_, _, err := f.svc.Search(context.Background(), f.user, f.repoID, "main", "(", model.CodeSearchOptions{Regex: true})
+	wantKeyed(t, err, model.ErrValidation, "invalid_query")
+	if !strings.Contains(err.Error(), "Unmatched ( or") {
+		t.Errorf("message %q lacks git's reason", err.Error())
+	}
+}

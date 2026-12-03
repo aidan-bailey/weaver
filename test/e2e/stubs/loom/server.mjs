@@ -4,9 +4,16 @@
 // answers like loom:
 //   - one workspace, "weaver-e2e";
 //   - a created session waits on one question (needs_you) until it is
-//     answered, then it is your_turn; a reply adds a turn;
-//   - an unknown session is 404, a closed ask 409, a taken title 409.
-// GET /__stub/sessions (no auth) returns what Weaver sent, for assertions.
+//     answered, then it is your_turn; a reply adds a turn, and a reply of
+//     exactly "[e2e] finish" finishes the session (your_turn, verdict done);
+//   - an unknown session is 404, a closed ask 409, a taken title 409;
+//   - closing: POST /pause sets the session Paused at once, GET /chats lists
+//     one conversation and one subagent, GET /turns?of=<conversation> pages
+//     the transcript (two pages; ?agent=agent-1 is the subagent's one turn),
+//     GET /chats/archive is a small zip, and POST /kill deletes the session.
+// GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
+// still lists a killed session, flagged killed, and reports paused.
+import crypto from 'node:crypto'
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7421)
@@ -23,6 +30,10 @@ const QUESTION = {
 }
 
 const sessions = new Map()
+const killed = new Map() // sessions POST /kill deleted, kept for GET /__stub/sessions
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+// The smallest valid zip: an end-of-central-directory record with no entries.
+const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)])
 let nextId = 1001
 
 const now = () => new Date().toISOString()
@@ -72,7 +83,10 @@ function view(s) {
 }
 
 function inspect(s) {
-  return { id: s.id, title: s.title, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies }
+  return {
+    id: s.id, title: s.title, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies,
+    paused: s.paused, killed: killed.has(s.id),
+  }
 }
 
 function create(res, body) {
@@ -90,13 +104,52 @@ function create(res, body) {
     since: now(), lastMessage: 'Claude asked a question',
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
+    convId: crypto.randomUUID(), paused: false,
   }
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
   send(res, 201, { id, notices: null })
 }
 
+// chatTurns answers GET /turns?of=<conversation>: the main conversation in two
+// pages (the newer half first, with earlier set to the id to pass as before),
+// or the subagent's one turn.
+function chatTurns(res, s, query) {
+  const of = query.get('of')
+  if (!UUID.test(of)) return send(res, 400, { error: 'of must be a conversation id' })
+  if (of !== s.convId) return send(res, 409, { error: 'no such conversation' })
+  const agent = query.get('agent')
+  if (agent) {
+    if (agent !== 'agent-1') return send(res, 409, { error: 'no such agent' })
+    const turn = {
+      id: 100, at: now(), from: 'task', name: 'Explore', text: '', cut: false, command: false, partial: false,
+      items: [textItem('Subagent looked around.')],
+    }
+    return send(res, 200, { conversation: of, turns: [turn], earlier: null, reset: false, skipped: 0 })
+  }
+  const mid = Math.floor(s.turns.length / 2)
+  const before = query.get('before')
+  if (before) {
+    const older = s.turns.filter((t) => t.id < Number(before))
+    return send(res, 200, { conversation: of, turns: older, earlier: null, reset: false, skipped: 0 })
+  }
+  const newer = s.turns.slice(mid)
+  send(res, 200, { conversation: of, turns: newer, earlier: mid > 0 ? s.turns[mid].id : null, reset: false, skipped: 0 })
+}
+
+function chats(res, s) {
+  const at = now()
+  send(res, 200, {
+    conversations: [{ id: s.convId, entrypoint: 'cli', current: true, started: s.since, updated: at, bytes: 1024 }],
+    agents: [{
+      id: 'agent-1', conversation: s.convId, type: 'Explore', description: 'Look around', teammate: false, state: 'done',
+      started: s.since, missing: false, bytes: 42,
+    }],
+  })
+}
+
 function turns(res, s, query) {
+  if (query.has('of')) return chatTurns(res, s, query)
   const after = query.get('after')
   const list = after ? s.turns.filter((t) => t.id >= Number(after)) : s.turns
   send(res, 200, { conversation: `conv-${s.id}`, turns: list, earlier: null, reset: false, skipped: 0 })
@@ -119,6 +172,14 @@ function answer(res, s, ask, body) {
 function reply(res, s, body) {
   if (!body || typeof body.text !== 'string' || body.text.trim() === '') return send(res, 400, { error: 'text is required' })
   s.replies.push(body.text)
+  if (body.text.trim() === '[e2e] finish') {
+    addTurn(s, body.text, 'Finished: PR is up')
+    s.status = 'Ready'
+    s.group = 'your_turn'
+    s.verdict = 'done'
+    s.lastMessage = 'Finished: PR is up'
+    return send(res, 200, { notices: null })
+  }
   addTurn(s, body.text, `Noted: ${body.text}`)
   s.lastMessage = `Noted: ${body.text}`
   send(res, 200, { notices: null })
@@ -128,7 +189,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://stub')
   const path = url.pathname
   if (path === '/health') return send(res, 200, { ok: true })
-  if (req.method === 'GET' && path === '/__stub/sessions') return send(res, 200, [...sessions.values()].map(inspect))
+  if (req.method === 'GET' && path === '/__stub/sessions') return send(res, 200, [...sessions.values(), ...killed.values()].map(inspect))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -152,8 +213,20 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)
   if (req.method === 'POST' && a) return answer(res, s, decodeURIComponent(a[1]), body)
+  if (req.method === 'POST' && rest === '/pause') {
+    s.status = 'Paused'
+    s.group = 'paused'
+    s.paused = true
+    return send(res, 200, { notices: null })
+  }
+  if (req.method === 'GET' && rest === '/chats') return chats(res, s)
+  if (req.method === 'GET' && rest === '/chats/archive') {
+    res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': EMPTY_ZIP.length })
+    return res.end(EMPTY_ZIP)
+  }
   if (req.method === 'POST' && rest === '/kill') {
     sessions.delete(s.id)
+    killed.set(s.id, s)
     return send(res, 200, { notices: null })
   }
   send(res, 404, { error: 'not found' })

@@ -19,5 +19,6 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`worktree-dev-stack.md`](worktree-dev-stack.md) | Starting dev services or running migrations from a git worktree; a main checkout whose database a branch migrated |
 | [`e2e-dev-server.md`](e2e-dev-server.md) | Running Playwright specs against `make dev` instead of the containerized stack; 429s or SPA-shell failures in E2E; `make test-e2e` runs that kill each other across worktrees, or an admin failure that skips the main suite |
 | [`e2e-one-spec-docker.md`](e2e-one-spec-docker.md) | Proving a new SQL query or filter against the real API; running one spec in the Docker stack instead of the whole suite |
+| [`query-error-remount-loop.md`](query-error-remount-loop.md) | A page that spins or flickers forever on a 4xx; swapping a query's owner for a spinner while the query is in error |
 | [`adding-an-enforce-test.md`](adding-an-enforce-test.md) | A rule a `CLAUDE.md` states was broken a second time |
 | [`auditing-claude-md-currency.md`](auditing-claude-md-currency.md) | After a refactor, a deletion, a long merge, or monthly: checking the docs still tell the truth |

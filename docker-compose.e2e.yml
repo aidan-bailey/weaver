@@ -171,8 +171,11 @@ services:
       LOOM_WEB_URL: "http://loom.localhost:7420"
       ASSISTANT_URL: "http://assistant-stub:7431"
       ASSISTANT_TOKEN: "e2e-assistant-token"
+      MIRROR_DIR: "/var/lib/weaver/mirrors"
     volumes:
       - github-app-key:/keys:ro
+      # The worker's mirrors, read-only: the repository code endpoints read them.
+      - e2e-repomirrors:/var/lib/weaver/mirrors:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/healthz"]
       interval: 3s
@@ -187,6 +190,9 @@ services:
       dockerfile: ../docker/Dockerfile.worker
     depends_on:
       postgres:
+        condition: service_healthy
+      # Closing a loom session copies its chats into MinIO.
+      minio:
         condition: service_healthy
       nats:
         condition: service_healthy
@@ -219,10 +225,10 @@ services:
       ASSISTANT_TOKEN: "e2e-assistant-token"
       MIRROR_DIR: "/var/lib/weaver/mirrors"
       MIRROR_POLL_INTERVAL: "2s"
-    tmpfs:
-      - /var/lib/weaver/mirrors
     volumes:
       - github-app-key:/keys:ro
+      # Shared with the API, which mounts it read-only.
+      - e2e-repomirrors:/var/lib/weaver/mirrors
       # Points https://github.com/ at the GitHub stub's git fixture.
       - ./test/e2e/fixtures/git/gitconfig:/etc/gitconfig:ro
     restart: "no"
@@ -273,3 +279,4 @@ services:
 volumes:
   git-fixtures:
   github-app-key:
+  e2e-repomirrors:

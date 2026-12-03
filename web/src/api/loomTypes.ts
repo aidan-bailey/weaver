@@ -65,6 +65,8 @@ export interface Session {
   last_message: string
   remote_url: string
   asks: Ask[] | null
+  /** The session's loom jobs, null when loom sent none. */
+  jobs: { id: number; state: string }[] | null
   verdict?: StopVerdict
   gist?: string
 }

@@ -1,5 +1,7 @@
 import type { APIRequestContext } from '@playwright/test';
 import * as api from './api';
+import { getAdminToken, type TestProject, type TestUser } from './fixtures';
+import { randomUUID } from 'crypto';
 
 // The loom stub (test/e2e/stubs/loom/server.mjs) and the API's LOOM_* settings in docker-compose.e2e.yml.
 export const LOOM_AGENT_EMAIL = 'loom-agent@e2e.test';
@@ -46,6 +48,8 @@ export interface StubSession {
   };
   answers: { ask: string; body: Record<string, unknown> }[];
   replies: string[];
+  paused: boolean;
+  killed: boolean;
 }
 
 /** What Weaver sent the stub, session by session. */
@@ -53,4 +57,22 @@ export async function stubSessions(request: APIRequestContext): Promise<StubSess
   const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions`);
   if (!res.ok()) throw new Error(`Loom stub sessions failed (${res.status()})`);
   return res.json();
+}
+
+/** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it. */
+export async function setUpAgentItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
+  const adminToken = getAdminToken();
+  const botId = await ensureLoomAgent(request, adminToken);
+  await api.addMember(request, testUser.token, testProject.key, botId, 'member');
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
+    url: `https://git.example.test/e2e/agent-${suffix}`,
+    name: `agent-repo-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+  const item = await api.createWorkItem(request, testUser.token, testProject.key, {
+    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id],
+  });
+  return { repo, item, displayId: `${testProject.key}-${item.item_number}` };
 }

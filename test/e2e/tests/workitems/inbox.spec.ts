@@ -266,7 +266,7 @@ test.describe('Inbox', () => {
     const sidebar = page.locator('nav.hidden.sm\\:block');
     await sidebar.getByText('Feed').click();
     await expect(page).toHaveURL(/\/user\/feed/);
-    await expect(page.getByText('Feeds coming soon')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Need yous', exact: true })).toBeVisible();
 
     // Click Watchlist in sidebar
     await sidebar.getByText('Watchlist').click();

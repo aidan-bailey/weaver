@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +18,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/storage"
 )
 
 // --- fakes (the handler tests run the real service over these) ---
@@ -31,6 +34,7 @@ type ashSessions struct {
 	acrossIDs     []uuid.UUID
 	acrossCursor  *uuid.UUID
 	acrossLimit   int
+	needsYou      []model.NeedsYouLoomSession
 }
 
 func (f *ashSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -76,6 +80,9 @@ func (f *ashSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor *u
 	f.acrossIDs, f.acrossCursor, f.acrossLimit = ids, cursor, limit
 	return f.acrossRows, f.acrossHasMore, nil
 }
+func (f *ashSessions) NeedsYouForUser(context.Context, uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	return f.needsYou, nil
+}
 func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
 func (f *ashSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {
 	var out []model.ActiveLoomSession
@@ -92,6 +99,87 @@ func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.Loom
 		out = append(out, *r)
 	}
 	return out, nil
+}
+
+func (f *ashSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
+	r := f.rows[id]
+	step := model.LoomCloseStepPausing
+	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep = &at, &by, &step
+	r.CloseError, r.CloseSkipJobs = nil, false
+	return nil
+}
+func (f *ashSessions) SetCloseStep(_ context.Context, id uuid.UUID, step string, _ time.Time) error {
+	f.rows[id].CloseStep = &step
+	return nil
+}
+func (f *ashSessions) SetCloseError(context.Context, uuid.UUID, string, time.Time) error { return nil }
+func (f *ashSessions) SetCloseSkipJobs(_ context.Context, id uuid.UUID, _ time.Time) error {
+	f.rows[id].CloseSkipJobs = true
+	return nil
+}
+func (f *ashSessions) FailClose(context.Context, uuid.UUID, string, time.Time) error { return nil }
+func (f *ashSessions) SetArchived(context.Context, uuid.UUID, *string, *int64, time.Time) error {
+	return nil
+}
+func (f *ashSessions) EndClose(context.Context, uuid.UUID, string, *string, time.Time) error {
+	return nil
+}
+func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error { return nil }
+func (f *ashSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
+	if r, ok := f.rows[id]; ok && r.WorkItemID == itemID {
+		cp := *r
+		return &cp, nil
+	}
+	return nil, model.ErrNotFound
+}
+func (f *ashSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.WorkItemID == itemID && r.ArchivedAt != nil {
+			out = append(out, *r)
+		}
+	}
+	return out, nil
+}
+
+// ashChats is the chat index fake, keyed by session row.
+type ashChats struct {
+	rows map[uuid.UUID][]model.LoomSessionChat
+}
+
+func (f *ashChats) Upsert(_ context.Context, c *model.LoomSessionChat) error {
+	f.rows[c.LoomSessionRowID] = append(f.rows[c.LoomSessionRowID], *c)
+	return nil
+}
+func (f *ashChats) ListBySession(_ context.Context, rowID uuid.UUID) ([]model.LoomSessionChat, error) {
+	return f.rows[rowID], nil
+}
+func (f *ashChats) Get(_ context.Context, rowID, chatID uuid.UUID) (*model.LoomSessionChat, error) {
+	for _, c := range f.rows[rowID] {
+		if c.ID == chatID {
+			return &c, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+// ashStorage is the archive object store fake.
+type ashStorage struct{ objects map[string][]byte }
+
+func (f *ashStorage) Put(_ context.Context, key string, r io.Reader, _ int64, _ string) (*storage.ObjectInfo, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	f.objects[key] = b
+	return &storage.ObjectInfo{Key: key, Size: int64(len(b))}, nil
+}
+func (f *ashStorage) Get(_ context.Context, key string) (io.ReadCloser, *storage.ObjectInfo, error) {
+	b, ok := f.objects[key]
+	if !ok {
+		return nil, nil, errors.New("no such object")
+	}
+	return io.NopCloser(bytes.NewReader(b)), &storage.ObjectInfo{Key: key, Size: int64(len(b))}, nil
 }
 
 type ashProjects struct{ p *model.Project }
@@ -195,6 +283,14 @@ func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
 }
 func (f *ashLoom) Answer(context.Context, int64, string, json.RawMessage) error { return f.answerErr }
 func (f *ashLoom) Kill(context.Context, int64) error                            { return nil }
+func (f *ashLoom) Pause(context.Context, int64) error                           { return nil }
+func (f *ashLoom) Chats(context.Context, int64) (loom.Chats, error)             { return loom.Chats{}, nil }
+func (f *ashLoom) ChatTurns(context.Context, int64, string, string, string) (loom.ChatPage, error) {
+	return loom.ChatPage{}, nil
+}
+func (f *ashLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64, error) {
+	return nil, 0, loom.ErrNotFound
+}
 
 // --- env ---
 
@@ -204,6 +300,11 @@ type ashEnv struct {
 	members ashMembers
 	nsRoles ashNSMembers
 	repo    model.SourceRepo
+	// sessions is the fake the service reads rows from.
+	sessions *ashSessions
+	chats    *ashChats
+	store    *ashStorage
+	item     *model.WorkItem
 }
 
 func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
@@ -223,8 +324,12 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	for _, r := range extra {
 		links = append(links, model.WorkItemSourceRepo{SourceRepo: r})
 	}
+	e.sessions = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
+	e.chats = &ashChats{rows: map[uuid.UUID][]model.LoomSessionChat{}}
+	e.store = &ashStorage{objects: map[string][]byte{}}
+	e.item = item
 	deps := service.AgentSessionDeps{
-		Sessions: &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}, Projects: ashProjects{project},
+		Sessions: e.sessions, Chats: e.chats, Storage: e.store, Projects: ashProjects{project},
 		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{links},
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
 		KeyMinter: ashKeys{}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
@@ -262,9 +367,15 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/turns", e.h.Turns)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
+		r.Post("/close", e.h.Close)
+		r.Post("/close/copy-now", e.h.CopyNow)
+		r.Get("/archives", e.h.ListArchives)
+		r.Get("/archives/{sessionId}/chats/{chatId}", e.h.ArchivedChat)
+		r.Get("/archives/{sessionId}/zip", e.h.ArchiveZip)
 	})
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions, e.h.ListProject)
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions+"/active", e.h.ListActive)
+	r.Get("/user/agent-sessions/needs-you", e.h.ListNeedsYou)
 	r.Get("/namespaces/{slug}/loom/workspaces", e.h.LoomWorkspaces)
 	r.Get("/admin/loom", e.h.AdminStatus)
 	w := httptest.NewRecorder()
@@ -514,6 +625,69 @@ func TestAgentSessionHandler_ListActive(t *testing.T) {
 	}
 }
 
+func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
+	const path = "/user/agent-sessions/needs-you"
+	e := newASHEnv(t, true)
+	user := e.user("")
+
+	w := e.serve(http.MethodGet, path, "", user)
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty list: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.serve(http.MethodGet, path, "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+
+	full := "acme/weaver"
+	group, verdict := "your_turn", "done"
+	e.sessions.needsYou = []model.NeedsYouLoomSession{
+		{
+			ActiveLoomSession: model.ActiveLoomSession{
+				LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Running"},
+				ItemNumber:  23, ItemTitle: "Fix login redirect", RepoFullName: &full,
+			},
+			ProjectKey: "PROJ", ProjectName: "Project", NamespaceSlug: "acme", NamespaceName: "Acme", Role: "member",
+		},
+		{
+			ActiveLoomSession: model.ActiveLoomSession{
+				LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Done", SessionGroup: &group, Verdict: &verdict},
+				ItemNumber:  7, ItemTitle: "Tidy the docs",
+			},
+			ProjectKey: "OTHER", ProjectName: "Other", NamespaceSlug: "beta", NamespaceName: "Beta", Role: "viewer",
+		},
+	}
+	w = e.serve(http.MethodGet, path, "", user)
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 2 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	r := rows[0]
+	if r["project_key"] != "PROJ" || r["project_name"] != "Project" || r["namespace_slug"] != "acme" ||
+		r["namespace_name"] != "Acme" || r["item_number"] != float64(23) || r["repository_name"] != "acme/weaver" ||
+		r["can_answer"] != true {
+		t.Fatalf("member row: %v", r)
+	}
+	r = rows[1]
+	if r["project_key"] != "OTHER" || r["can_answer"] != false || r["verdict"] != "done" || r["session_group"] != "your_turn" {
+		t.Fatalf("viewer row: %v", r)
+	}
+	if v, ok := r["repository_name"]; !ok || v != nil {
+		t.Fatalf("viewer row: want null repository_name, got %v (present %v)", v, ok)
+	}
+
+	off := newASHEnv(t, false)
+	off.sessions.needsYou = e.sessions.needsYou
+	w = off.serve(http.MethodGet, path, "", off.user(""))
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("loom off: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestToActiveAgentSessionResponse_RepositoryName(t *testing.T) {
 	name, full := "weaver", "acme/weaver"
 	cases := []struct {
@@ -538,4 +712,213 @@ func (f ashNamespaces) List(_ context.Context) ([]model.Namespace, error) { retu
 
 func (f ashNSMembers) ListNamespaceIDsByUser(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
+}
+
+// --- close and archives ---
+
+// startAgent starts an agent session as a member and returns the member.
+func (e *ashEnv) startAgent(t *testing.T) *model.AuthInfo {
+	t.Helper()
+	member := e.user(model.ProjectRoleMember)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"source_repository_id":"`+e.repo.ID.String()+`"}`, member)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	return member
+}
+
+// seedArchive adds an archived session of the item with one stored chat (and,
+// when zip is not nil, a stored zip) and returns the session row and chat.
+func (e *ashEnv) seedArchive(title string, zip []byte) (*model.LoomSession, model.LoomSessionChat) {
+	row := &model.LoomSession{ID: uuid.New(), WorkItemID: e.item.ID, Title: title, Status: "Paused"}
+	archived := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	row.ArchivedAt, row.EndedAt = &archived, &archived
+	if zip != nil {
+		key, n := "loom-archives/"+row.ID.String()+"/chats.zip", int64(len(zip))
+		e.store.objects[key] = zip
+		row.ArchiveZipKey, row.ArchiveZipBytes = &key, &n
+	}
+	e.sessions.rows[row.ID] = row
+	chat := model.LoomSessionChat{
+		ID: uuid.New(), LoomSessionRowID: row.ID, Kind: model.LoomChatConversation,
+		LoomChatID: "c1", ConversationID: "c1", IsCurrent: true, LoomBytes: 123, TurnCount: 4,
+		StorageKey: "loom-archives/" + row.ID.String() + "/conversations/c1.json",
+	}
+	e.store.objects[chat.StorageKey] = []byte(`{"turns":[{"id":1}]}`)
+	e.chats.rows[row.ID] = []model.LoomSessionChat{chat}
+	return row, chat
+}
+
+func TestAgentSessionHandler_Close(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodPost, ashBase+"/close", "", viewer)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer close: %d %s", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodPost, ashBase+"/close", "", member)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusAccepted || view.Session["close_step"] != "pausing" ||
+		view.Session["close_requested_at"] == nil || view.Session["close_skip_jobs"] != false ||
+		view.Session["close_error"] != nil || view.Session["archived_at"] != nil {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	if w = e.serve(http.MethodPost, ashBase+"/close", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated close: %d", w.Code)
+	}
+}
+
+func TestAgentSessionHandler_CopyNow(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+
+	w := e.serve(http.MethodPost, ashBase+"/close/copy-now", "", member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_session_not_closing" {
+		t.Fatalf("copy-now before close: %d %s", w.Code, w.Body.String())
+	}
+	if w = e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	for _, row := range e.sessions.rows {
+		step := model.LoomCloseStepWaitingJobs
+		row.CloseStep = &step
+	}
+	w = e.serve(http.MethodPost, ashBase+"/close/copy-now", "", member)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusAccepted || view.Session["close_skip_jobs"] != true || view.Session["close_step"] != "waiting_jobs" {
+		t.Fatalf("copy-now: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_SendWhileClosing409(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	if w := e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	w := e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi"}`, member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_session_closing" {
+		t.Fatalf("send while closing: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ListArchives(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/archives", "", viewer)
+	var empty []any
+	srData(t, w, &empty)
+	if w.Code != http.StatusOK || empty == nil || len(empty) != 0 {
+		t.Fatalf("no archives: %d %s", w.Code, w.Body.String())
+	}
+
+	withZip, chat := e.seedArchive("[PROJ-23] Fix login", []byte("PK-zip"))
+	w = e.serve(http.MethodGet, ashBase+"/archives", "", viewer)
+	var list []struct {
+		Session map[string]any `json:"session"`
+		Chats   []struct {
+			ID        string `json:"id"`
+			Kind      string `json:"kind"`
+			IsCurrent bool   `json:"is_current"`
+			Bytes     int64  `json:"bytes"`
+			TurnCount int    `json:"turn_count"`
+		} `json:"chats"`
+		Zip *struct {
+			Bytes int64 `json:"bytes"`
+		} `json:"zip"`
+	}
+	srData(t, w, &list)
+	if w.Code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	got := list[0]
+	if got.Session["id"] != withZip.ID.String() || got.Session["archived_at"] != "2026-12-03T10:00:00Z" ||
+		len(got.Chats) != 1 || got.Chats[0].ID != chat.ID.String() || got.Chats[0].Kind != model.LoomChatConversation ||
+		!got.Chats[0].IsCurrent || got.Chats[0].Bytes != 123 || got.Chats[0].TurnCount != 4 ||
+		got.Zip == nil || got.Zip.Bytes != int64(len("PK-zip")) {
+		t.Fatalf("archive: %s", w.Body.String())
+	}
+
+	// A session archived without a zip serializes "zip": null.
+	delete(e.sessions.rows, withZip.ID)
+	e.seedArchive("[PROJ-23] No zip", nil)
+	w = e.serve(http.MethodGet, ashBase+"/archives", "", viewer)
+	if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"zip":null`)) {
+		t.Fatalf("no zip: %d %s", w.Code, w.Body.String())
+	}
+	if w = e.serve(http.MethodGet, ashBase+"/archives", "", e.user("")); w.Code != http.StatusNotFound {
+		t.Fatalf("non-member: %d", w.Code)
+	}
+}
+
+func TestAgentSessionHandler_ArchiveChat(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, chat := e.seedArchive("[PROJ-23] Fix login", nil)
+
+	w := e.serve(http.MethodGet, ashBase+"/archives/"+row.ID.String()+"/chats/"+chat.ID.String(), "", viewer)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" ||
+		w.Body.String() != `{"turns":[{"id":1}]}` {
+		t.Fatalf("archived chat: %d %q %s", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ArchiveChat_OtherItem404(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, chat := e.seedArchive("[PROJ-23] Fix login", nil)
+	row.WorkItemID = uuid.New() // another item's session
+
+	w := e.serve(http.MethodGet, ashBase+"/archives/"+row.ID.String()+"/chats/"+chat.ID.String(), "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_archive_not_found" {
+		t.Fatalf("other item: %d %s", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodGet, ashBase+"/archives/"+row.ID.String()+"/zip", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_archive_not_found" {
+		t.Fatalf("other item zip: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ArchiveChat_BadUUID400(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, chat := e.seedArchive("[PROJ-23] Fix login", []byte("zip"))
+	for _, path := range []string{
+		"/archives/nope/chats/" + chat.ID.String(),
+		"/archives/" + row.ID.String() + "/chats/nope",
+		"/archives/nope/zip",
+	} {
+		w := e.serve(http.MethodGet, ashBase+path, "", viewer)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestAgentSessionHandler_ArchiveZip(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	row, _ := e.seedArchive("[PROJ-1] Fix: login/redirect", []byte("PK-zip-bytes"))
+
+	w := e.serve(http.MethodGet, ashBase+"/archives/"+row.ID.String()+"/zip", "", viewer)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/zip" ||
+		w.Header().Get("Content-Disposition") != `attachment; filename="-PROJ-1--Fix--login-redirect-chats.zip"` ||
+		w.Header().Get("Content-Length") != "12" || w.Body.String() != "PK-zip-bytes" {
+		t.Fatalf("zip: %d %v %q", w.Code, w.Header(), w.Body.String())
+	}
+
+	noZip, _ := e.seedArchive("[PROJ-23] No zip", nil)
+	w = e.serve(http.MethodGet, ashBase+"/archives/"+noZip.ID.String()+"/zip", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_archive_not_found" {
+		t.Fatalf("no zip: %d %s", w.Code, w.Body.String())
+	}
 }

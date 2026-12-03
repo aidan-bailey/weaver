@@ -124,10 +124,51 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   links the repository, else `pending`, `syncing`, `ok` or `error`). Work item responses
   leave it out. Sync (`POST …/repositories/{id}/sync`) also requests a mirror sync, and on a
   generic repository that is all it does.
-- Compose mounts the `repomirrors` volume in `worker` and sets `MIRROR_DIR`. `MIRROR_DIR=`
-  (empty) in `.env` turns mirroring off. E2E points `https://github.com/` and
-  `https://git.weaver-e2e.test/` at the GitHub stub's
+- **API read path** (`api/internal/service/repo_code.go`, `api/internal/handler/repo_code.go`):
+  `GET /api/v1/repositories/{repoId}/branches` (branches and tags, with `truncated` when a list was capped), `/tree`, `/file` and `/search` read a mirror
+  through `gitmirror.Reader`, outside the namespace middleware (`repositories` is a reserved
+  namespace slug). A caller sees a repository if they are a system admin, a namespace member of
+  any role, or a member (any role but `customer`) of a non-deleted project in its namespace that
+  it is assigned to; anyone else, a system key and a deleted repository get 404. Answers are 409
+  `repo_not_mirrored`/`mirror_not_ready` until its first successful sync (a mirror that synced
+  once is still served from that sync when it is now `error` or `syncing`), and 503
+  `mirror_unavailable` when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
+- The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
+  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file` and `grep`, separate from the fetcher's, so
+  it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
+  (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
+  the worker's mirrors.
+- Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (`:ro`) and sets
+  `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
+  off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
+
+#### Repository memories
+
+Weaver keeps each catalog repository's Claude Code memory topic files as the source of truth,
+one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory-store-design.md`).
+
+- `memory_files` holds one row per repository and path, pointing at its current version;
+  `memory_file_versions` is append-only. Each version records its content and SHA-256, its author
+  (`claude`, `human` or `curation`), the user, and the Loom workspace, session and agent the
+  writer sent. On `memory_files`, `deleted_at` means "currently deleted": a delete appends a
+  tombstone version (content NULL) and sets it, and a later write to the path appends the next
+  version number to the same row and clears it, so history survives.
+- Last write wins per file: `MemoryRepository.Put` locks the file row (`FOR UPDATE`), reads
+  the current version's hash in a separate statement after the lock, then numbers the next version, and content equal to the live current version writes
+  nothing (`200` instead of `201`). At most 500 live files per repository.
+- The server sets the author: a write by the `LOOM_AGENT_USER` user is `claude`, anyone else's
+  `human`. No route writes `curation`.
+- Reads follow the repository code-access rule (`resolveRepoAccess`,
+  `api/internal/service/repo_access.go`, shared with `RepoCodeService`). Writes also exclude
+  project viewers (`UserHasProjectWriteAccess`), with `403 memory_write_forbidden`.
+- Claude's index file, MEMORY.md at the root of the memory directory, is never stored (`400 memory_index_not_storable`). `GET
+  /repositories/{repoId}/memories` returns the live files and an index generated from each
+  file's `name`/`description` frontmatter, at most 200 lines and 25,000 bytes.
+- Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
+  `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
+  only) and `GET /versions/{versionId}`.
 
 ### Loom agent sessions
 
@@ -161,6 +202,26 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   first, joined with each one's item number and title and repository name, for the project's
   Agents page (`web/src/pages/ProjectAgentsPage.tsx`). It reads the same synced rows and is polled
   every 30 s too.
+- `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
+  sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
+  to them, in projects where they hold a read role, across namespaces. It never calls loom. The
+  Feed polls it every 30 s and the nav badge shares the query. Each Feed entry reads its item's
+  session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
+  and `Answer` don't store state. While namespaces are disabled, sessions in non-default
+  namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
+  namespaces are re-enabled.
+- Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
+  `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
+  through the `close_step` machine (`pausing`, `waiting_jobs`, `copying`, `archiving`, `killing`,
+  then `closed`, or `failed` with a `close_error`), as far as loom allows in one run: it pauses
+  the session, waits for its running jobs (or until the user chooses Copy now), copies every
+  conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
+  and kills the loom session. Each step is safe to re-run. The files live in object storage under
+  `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
+  `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
+  chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
+  read back through `…/agent-session/archives` and the zip through its download route. The worker
+  therefore opens object storage (`STORAGE_*`, as the API does) at startup.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.
@@ -191,6 +252,10 @@ Claude credentials.
 - The panel sends the current page as context; `BuildPreamble`
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
   bracketed preamble ahead of the user's text.
+- Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
+  `read_repository_file`, `search_repository_code`) are in `assistant.ReadOnlyTools` and call the
+  API's `/repositories/{repoId}/…` routes (see "Read-only mirrors") with the user's key, so the
+  assistant sees only the repositories that user can see, at the mirror's last sync.
 
 ### Blocking dependencies
 

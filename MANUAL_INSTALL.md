@@ -146,6 +146,11 @@ on `PATH` and a writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or 
 mirroring off. Weaver never pushes to an upstream. Mirrors refuse hosts that resolve to loopback
 or link-local addresses, and allow private networks, so internal git servers work.
 
+The API serves the mirrored code to project members and to the AI assistant. It needs `git` 2.38
+or newer on `PATH` and read access to the worker's `MIRROR_DIR` (the same path on a shared volume
+or filesystem; it never writes there). With `MIRROR_DIR` unset or empty the API answers code
+requests with `mirror_unavailable`.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `MIRROR_DIR` | unset (Compose: `/var/lib/weaver/mirrors` on the `repomirrors` volume) | where mirrors live; unset or empty turns mirroring off |

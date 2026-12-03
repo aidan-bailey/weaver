@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -47,6 +49,11 @@ type agentSessionResponse struct {
 	EndedAt            *time.Time `json:"ended_at"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+	CloseRequestedAt   *time.Time `json:"close_requested_at"`
+	CloseStep          *string    `json:"close_step"`
+	CloseError         *string    `json:"close_error"`
+	CloseSkipJobs      bool       `json:"close_skip_jobs"`
+	ArchivedAt         *time.Time `json:"archived_at"`
 }
 
 func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
@@ -62,6 +69,8 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 		LoomSessionID: s.LoomSessionID, Title: s.Title, StartedBy: s.StartedBy, Status: s.Status,
 		SessionGroup: s.SessionGroup, Verdict: s.Verdict, WaitReason: s.WaitReason, SyncedAt: utc(s.SyncedAt),
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
+		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
+		CloseSkipJobs: s.CloseSkipJobs, ArchivedAt: utc(s.ArchivedAt),
 	}
 }
 
@@ -86,10 +95,86 @@ func toActiveAgentSessionResponse(s *model.ActiveLoomSession) activeAgentSession
 	}
 }
 
+// needsYouAgentSessionResponse is a row of the Feed's Need yous: the active
+// row plus where the item lives and whether the user's project role may
+// answer the agent (a viewer sees the row but cannot reply).
+type needsYouAgentSessionResponse struct {
+	activeAgentSessionResponse
+	ProjectKey    string `json:"project_key"`
+	ProjectName   string `json:"project_name"`
+	NamespaceSlug string `json:"namespace_slug"`
+	NamespaceName string `json:"namespace_name"`
+	CanAnswer     bool   `json:"can_answer"`
+}
+
+func toNeedsYouAgentSessionResponse(s *model.NeedsYouLoomSession) needsYouAgentSessionResponse {
+	return needsYouAgentSessionResponse{
+		activeAgentSessionResponse: toActiveAgentSessionResponse(&s.ActiveLoomSession),
+		ProjectKey:                 s.ProjectKey, ProjectName: s.ProjectName,
+		NamespaceSlug: s.NamespaceSlug, NamespaceName: s.NamespaceName,
+		CanAnswer: service.CanAnswerAgent(s.Role),
+	}
+}
+
 type agentSessionViewResponse struct {
 	Session   agentSessionResponse `json:"session"`
 	Loom      json.RawMessage      `json:"loom"`
 	LoomError string               `json:"loom_error,omitempty"`
+}
+
+// agentChatResponse is one archived chat's index row.
+type agentChatResponse struct {
+	ID             uuid.UUID  `json:"id"`
+	Kind           string     `json:"kind"`
+	LoomChatID     string     `json:"loom_chat_id"`
+	ConversationID string     `json:"conversation_id"`
+	Entrypoint     *string    `json:"entrypoint"`
+	AgentType      *string    `json:"agent_type"`
+	Description    *string    `json:"description"`
+	IsCurrent      bool       `json:"is_current"`
+	StartedAt      *time.Time `json:"started_at"`
+	UpdatedAt      *time.Time `json:"updated_at"`
+	Bytes          int64      `json:"bytes"`
+	TurnCount      int        `json:"turn_count"`
+}
+
+// agentArchiveZipResponse describes a stored chats zip.
+type agentArchiveZipResponse struct {
+	Bytes int64 `json:"bytes"`
+}
+
+// agentArchiveResponse is one archived session with its chats and zip (null
+// when none was stored).
+type agentArchiveResponse struct {
+	Session agentSessionResponse     `json:"session"`
+	Chats   []agentChatResponse      `json:"chats"`
+	Zip     *agentArchiveZipResponse `json:"zip"`
+}
+
+func toAgentArchiveResponse(a *service.AgentArchive) agentArchiveResponse {
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	out := agentArchiveResponse{Session: toAgentSessionResponse(&a.Session), Chats: make([]agentChatResponse, 0, len(a.Chats))}
+	for _, c := range a.Chats {
+		out.Chats = append(out.Chats, agentChatResponse{
+			ID: c.ID, Kind: c.Kind, LoomChatID: c.LoomChatID, ConversationID: c.ConversationID,
+			Entrypoint: c.Entrypoint, AgentType: c.AgentType, Description: c.Description, IsCurrent: c.IsCurrent,
+			StartedAt: utc(c.StartedAt), UpdatedAt: utc(c.UpdatedAtLoom), Bytes: c.LoomBytes, TurnCount: c.TurnCount,
+		})
+	}
+	if a.Session.ArchiveZipKey != nil {
+		zip := &agentArchiveZipResponse{}
+		if a.Session.ArchiveZipBytes != nil {
+			zip.Bytes = *a.Session.ArchiveZipBytes
+		}
+		out.Zip = zip
+	}
+	return out
 }
 
 type startAgentSessionRequest struct {
@@ -149,6 +234,26 @@ func (h *AgentSessionHandler) ListActive(w http.ResponseWriter, r *http.Request)
 	out := make([]activeAgentSessionResponse, 0, len(rows))
 	for i := range rows {
 		out = append(out, toActiveAgentSessionResponse(&rows[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// ListNeedsYou handles GET /api/v1/user/agent-sessions/needs-you: the agent
+// sessions waiting on the caller across their projects, for the Feed.
+func (h *AgentSessionHandler) ListNeedsYou(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	rows, err := h.svc.ListNeedsYou(r.Context(), info)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list waiting agent sessions")
+		return
+	}
+	out := make([]needsYouAgentSessionResponse, 0, len(rows))
+	for i := range rows {
+		out = append(out, toNeedsYouAgentSessionResponse(&rows[i]))
 	}
 	writeData(w, http.StatusOK, out)
 }
@@ -227,6 +332,125 @@ func (h *AgentSessionHandler) Answer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Close handles POST …/agent-session/close: it marks the session closing and
+// the sync task carries the close out.
+func (h *AgentSessionHandler) Close(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.svc.Close(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to close agent session")
+		return
+	}
+	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+}
+
+// CopyNow handles POST …/agent-session/close/copy-now: a closing session stops
+// waiting for its loom jobs.
+func (h *AgentSessionHandler) CopyNow(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.svc.CopyNow(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to copy agent session chats now")
+		return
+	}
+	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+}
+
+// ListArchives handles GET …/agent-session/archives
+func (h *AgentSessionHandler) ListArchives(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	archives, err := h.svc.ListArchives(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list agent session archives")
+		return
+	}
+	out := make([]agentArchiveResponse, 0, len(archives))
+	for i := range archives {
+		out = append(out, toAgentArchiveResponse(&archives[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// ArchivedChat handles GET …/agent-session/archives/{sessionId}/chats/{chatId}:
+// the stored chat file as it is, without the data envelope.
+func (h *AgentSessionHandler) ArchivedChat(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	sessionID, ok := parseUUIDParam(w, r, "sessionId", "invalid session ID")
+	if !ok {
+		return
+	}
+	chatID, ok := parseUUIDParam(w, r, "chatId", "invalid chat ID")
+	if !ok {
+		return
+	}
+	rc, err := h.svc.ArchivedChat(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, sessionID, chatID)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read archived agent chat")
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, rc); err != nil {
+		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming archived agent chat")
+	}
+}
+
+// ArchiveZip handles GET …/agent-session/archives/{sessionId}/zip
+func (h *AgentSessionHandler) ArchiveZip(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	sessionID, ok := parseUUIDParam(w, r, "sessionId", "invalid session ID")
+	if !ok {
+		return
+	}
+	rc, size, title, err := h.svc.ArchiveZip(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, sessionID)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session archive zip")
+		return
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+archiveZipName(title)+`"`)
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.Copy(w, rc); err != nil {
+		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming agent session archive zip")
+	}
+}
+
+// archiveZipName is the download name for a session's chats zip: the title
+// with everything but [A-Za-z0-9._-] mapped to "-".
+func archiveZipName(title string) string {
+	if title == "" {
+		title = "agent-session"
+	}
+	var b strings.Builder
+	for _, c := range title {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
+			b.WriteRune(c)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String() + "-chats.zip"
 }
 
 // LoomWorkspaces handles GET /api/v1/namespaces/{slug}/loom/workspaces

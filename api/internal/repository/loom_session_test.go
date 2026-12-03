@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -56,6 +57,106 @@ func TestActiveAcrossQuery_Shape(t *testing.T) {
 	} {
 		if !strings.Contains(activeAcrossQuery, want) {
 			t.Errorf("activeAcrossQuery lacks %q", want)
+		}
+	}
+}
+
+// TestNeedsYouForUserQuery_Shape pins what the Feed's Need yous rely on: active
+// sessions only, on the user's assigned, undeleted items in undeleted projects
+// they are a member of (any role that can read), only the sessions waiting on
+// them (needs-you, or done and awaiting review), the namespace joined in, the
+// repository kept when deleted (LEFT JOIN), and needs-you first, newest first.
+// Go tests never reach Postgres, so the Feed's E2E runs this SQL for real.
+func TestNeedsYouForUserQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"ls.ended_at IS NULL",
+		"w.assignee_id = $1",
+		"JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1",
+		"pm.role IN ('owner', 'admin', 'member', 'viewer')",
+		"w.deleted_at IS NULL",
+		"p.deleted_at IS NULL",
+		"JOIN namespaces ns ON ns.id = p.namespace_id",
+		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
+		"(ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))",
+		"ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC",
+	} {
+		if !strings.Contains(needsYouForUserQuery, want) {
+			t.Errorf("needsYouForUserQuery lacks %q", want)
+		}
+	}
+}
+
+// listArchivedForItemQuery runs only against Postgres. This pins what the
+// archive list relies on: the item's ended sessions, only those that stored a
+// zip or at least one chat, newest first.
+func TestListArchivedForItemQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"work_item_id = $1",
+		"ended_at IS NOT NULL",
+		"archived_at IS NOT NULL OR EXISTS (SELECT 1 FROM loom_session_chats c WHERE c.loom_session_row_id = loom_sessions.id)",
+		"ORDER BY created_at DESC",
+	} {
+		if !strings.Contains(listArchivedForItemQuery, want) {
+			t.Errorf("listArchivedForItemQuery lacks %q", want)
+		}
+	}
+}
+
+// A session being closed is already on its way out, so the Feed leaves it out.
+func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
+	if want := "ls.close_requested_at IS NULL"; !strings.Contains(needsYouForUserQuery, want) {
+		t.Errorf("needsYouForUserQuery lacks %q", want)
+	}
+}
+
+func TestLoomSessionColumns_IncludeClose(t *testing.T) {
+	for _, want := range []string{
+		"close_requested_at", "close_requested_by", "close_step", "close_error",
+		"close_skip_jobs", "archive_zip_key", "archive_zip_bytes", "archived_at",
+	} {
+		if !strings.Contains(loomSessionColumns, want) {
+			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+// The close-state writers run only against Postgres. This pins their guards:
+// none touches an ended row, and all but FailClose need the close still
+// requested, so a stale caller cannot revive or rewind a finished close.
+func TestCloseWriters_GuardEndedAndRequested(t *testing.T) {
+	src, err := os.ReadFile("loom_session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	for _, fn := range []string{"SetCloseStep", "SetCloseError", "SetCloseSkipJobs", "FailClose", "SetArchived"} {
+		start := strings.Index(text, "func (r *LoomSessionRepository) "+fn+"(")
+		if start < 0 {
+			t.Fatalf("%s not found", fn)
+		}
+		body := text[start:]
+		if end := strings.Index(body[1:], "\n}\n"); end >= 0 {
+			body = body[:end+1]
+		}
+		if !strings.Contains(body, "ended_at IS NULL") {
+			t.Errorf("%s does not guard on ended_at IS NULL", fn)
+		}
+		if fn != "FailClose" && !strings.Contains(body, "close_requested_at IS NOT NULL") {
+			t.Errorf("%s does not guard on close_requested_at IS NOT NULL", fn)
+		}
+	}
+}
+
+// EndGone decides the final step in SQL from the stored archived_at.
+func TestEndGoneQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"close_step = CASE WHEN archived_at IS NOT NULL THEN 'closed' ELSE 'failed' END",
+		"close_error = CASE WHEN archived_at IS NOT NULL THEN NULL ELSE 'agent_session_gone' END",
+		"api_key_id = NULL",
+		"WHERE id = $1 AND ended_at IS NULL",
+	} {
+		if !strings.Contains(endGoneQuery, want) {
+			t.Errorf("endGoneQuery lacks %q", want)
 		}
 	}
 }

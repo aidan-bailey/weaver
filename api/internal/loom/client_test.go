@@ -1,6 +1,7 @@
 package loom
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -174,5 +175,186 @@ func TestUnreachable(t *testing.T) {
 	_, err := c.Workspaces(context.Background())
 	if !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestPause_PostsAndMaps503(t *testing.T) {
+	ctx := context.Background()
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/pause", 200, `{"notices":null}`)
+	if err := c.Pause(ctx, 7); err != nil {
+		t.Fatalf("pause 200: %v", err)
+	}
+	if s.lastAuth != "Bearer secret" {
+		t.Fatalf("auth header %q", s.lastAuth)
+	}
+	s.on("POST", "/api/v1/sessions/7/pause", 503, `{"error":"busy"}`)
+	err := c.Pause(ctx, 7)
+	if !errors.Is(err, ErrNotFinished) || errors.Is(err, ErrUnreachable) {
+		t.Fatalf("pause 503: %v", err)
+	}
+	s.on("POST", "/api/v1/sessions/7/pause", 409, `{"error":"already paused"}`)
+	var rej *RejectedError
+	if err := c.Pause(ctx, 7); !errors.As(err, &rej) || rej.Status != 409 {
+		t.Fatalf("pause 409: %v", err)
+	}
+}
+
+func TestKill_503IsNotFinished(t *testing.T) {
+	ctx := context.Background()
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/kill", 503, `{"error":"busy"}`)
+	if err := c.Kill(ctx, 7); !errors.Is(err, ErrNotFinished) {
+		t.Fatalf("kill 503: %v", err)
+	}
+	s.on("POST", "/api/v1/sessions/7/kill", 502, `bad gateway`)
+	if err := c.Kill(ctx, 7); !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotFinished) {
+		t.Fatalf("kill 502: %v", err)
+	}
+}
+
+func TestSend_503IsUnreachable(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/send", 503, `x`)
+	if err := c.Send(context.Background(), 7, json.RawMessage(`{}`)); !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotFinished) {
+		t.Fatalf("send 503: %v", err)
+	}
+}
+
+func TestSession_CountsLiveJobs(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"status":"Prompting","jobs":[{"state":"held"},{"state":"queued"},{"state":"running"},{"state":"done"},{"state":"failed"}]}`)
+	_, st, err := c.Session(context.Background(), 7)
+	if err != nil || st.LiveJobs != 3 {
+		t.Fatalf("LiveJobs = %d, %v", st.LiveJobs, err)
+	}
+	s.on("GET", "/api/v1/sessions/7", 200, `{"id":7,"jobs":null}`)
+	_, st, err = c.Session(context.Background(), 7)
+	if err != nil || st.LiveJobs != 0 {
+		t.Fatalf("null jobs: LiveJobs = %d, %v", st.LiveJobs, err)
+	}
+}
+
+func TestChats_DecodesIndex(t *testing.T) {
+	s, c := newStub(t)
+	s.on("GET", "/api/v1/sessions/7/chats", 200, `{"conversations":[{"id":"c1","entrypoint":"cli","current":true,"started":"2026-12-01T10:00:00Z","updated":"2026-12-01T11:00:00Z","bytes":123}],`+
+		`"agents":[{"id":"a1","conversation":"c1","type":"Explore","description":"look","teammate":true,"state":"done","started":"2026-12-01T10:30:00Z","missing":true,"bytes":45}]}`)
+	got, err := c.Chats(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Chats{
+		Conversations: []ChatConversation{{ID: "c1", Entrypoint: "cli", Current: true, Started: "2026-12-01T10:00:00Z", Updated: "2026-12-01T11:00:00Z", Bytes: 123}},
+		Agents:        []ChatAgent{{ID: "a1", Conversation: "c1", Type: "Explore", Description: "look", Teammate: true, State: "done", Started: "2026-12-01T10:30:00Z", Missing: true, Bytes: 45}},
+	}
+	if len(got.Conversations) != 1 || got.Conversations[0] != want.Conversations[0] || len(got.Agents) != 1 || got.Agents[0] != want.Agents[0] {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+
+	s.on("GET", "/api/v1/sessions/7/chats", 200, `{"conversations":null,"agents":null}`)
+	got, err = c.Chats(context.Background(), 7)
+	if err != nil || got.Conversations == nil || got.Agents == nil || len(got.Conversations) != 0 || len(got.Agents) != 0 {
+		t.Fatalf("null lists must decode to empty slices: %+v, %v", got, err)
+	}
+
+	s.on("GET", "/api/v1/sessions/7/chats", 200, `not json`)
+	if _, err := c.Chats(context.Background(), 7); err == nil {
+		t.Fatal("expected a decode error")
+	}
+}
+
+func TestChatTurns_PassesParams(t *testing.T) {
+	s, c := newStub(t)
+	ctx := context.Background()
+	const conv = "0b9c1a52-6f43-4d58-8d2a-1f6f2c5d7e11"
+	s.on("GET", "/api/v1/sessions/7/turns", 200, `{"turns":[{"n":1},{"n":2}],"earlier":12}`)
+	page, err := c.ChatTurns(ctx, 7, conv, "a1", "40")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.lastQuery.Get("of") != conv || s.lastQuery.Get("agent") != "a1" || s.lastQuery.Get("before") != "40" {
+		t.Fatalf("query %v", s.lastQuery)
+	}
+	if len(page.Turns) != 2 || string(page.Turns[0]) != `{"n":1}` || page.Earlier == nil || *page.Earlier != 12 {
+		t.Fatalf("page %+v", page)
+	}
+
+	s.on("GET", "/api/v1/sessions/7/turns", 200, `{"turns":null,"earlier":null}`)
+	page, err = c.ChatTurns(ctx, 7, conv, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.lastQuery["agent"]; ok {
+		t.Fatalf("empty agent must be omitted: %v", s.lastQuery)
+	}
+	if _, ok := s.lastQuery["before"]; ok {
+		t.Fatalf("empty before must be omitted: %v", s.lastQuery)
+	}
+	if page.Earlier != nil || page.Turns == nil || len(page.Turns) != 0 {
+		t.Fatalf("null earlier must be nil and null turns empty: %+v", page)
+	}
+
+	s.on("GET", "/api/v1/sessions/7/turns", 200, `not json`)
+	if _, err := c.ChatTurns(ctx, 7, conv, "", ""); err == nil {
+		t.Fatal("expected a decode error")
+	}
+}
+
+func TestChatsArchive_StreamsPastMaxBody(t *testing.T) {
+	const size = 9 << 20
+	var accept, auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		accept, auth = r.Header.Get("Accept"), r.Header.Get("Authorization")
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/sessions/7/chats/archive" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Length", "9437184")
+		_, _ = w.Write(bytes.Repeat([]byte{'z'}, size))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "secret")
+
+	body, n, err := c.ChatsArchive(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	if err != nil || len(data) != size || n != size {
+		t.Fatalf("read %d bytes (size %d), %v", len(data), n, err)
+	}
+	if accept != "application/zip" || auth != "Bearer secret" {
+		t.Fatalf("headers: Accept %q, Authorization %q", accept, auth)
+	}
+}
+
+func TestChatsArchive_ErrorMapping(t *testing.T) {
+	s, c := newStub(t)
+	ctx := context.Background()
+	path := "/api/v1/sessions/7/chats/archive"
+	s.on("GET", path, 504, `timeout`)
+	if _, _, err := c.ChatsArchive(ctx, 7); !errors.Is(err, ErrArchiveBusy) || errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
+	}
+	s.on("GET", path, 409, `{"error":"session is running"}`)
+	var rej *RejectedError
+	if _, _, err := c.ChatsArchive(ctx, 7); !errors.As(err, &rej) || rej.Status != 409 || rej.Message != "session is running" {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", path, 404, `{}`)
+	if _, _, err := c.ChatsArchive(ctx, 7); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", path, 500, `oops`)
+	if _, _, err := c.ChatsArchive(ctx, 7); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("500: %v", err)
+	}
+
+	dead := New("http://127.0.0.1:1", "secret")
+	_, _, err := dead.ChatsArchive(ctx, 7)
+	if !errors.Is(err, ErrUnreachable) || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("dial failure: %v", err)
 	}
 }

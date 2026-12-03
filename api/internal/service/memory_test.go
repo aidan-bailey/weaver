@@ -1,0 +1,491 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+type memStore struct {
+	current  []model.MemoryVersion
+	file     *model.MemoryVersion
+	version  *model.MemoryVersion
+	versions []model.MemoryVersion
+	created  bool
+	err      error
+
+	calls      int
+	lastWrite  model.MemoryWrite
+	lastDelete model.MemoryDelete
+	lastBefore int
+	lastLimit  int
+	lastPath   string
+}
+
+func (f *memStore) ListCurrent(_ context.Context, _ uuid.UUID) ([]model.MemoryVersion, error) {
+	f.calls++
+	return f.current, f.err
+}
+
+func (f *memStore) GetCurrent(_ context.Context, _ uuid.UUID, path string) (*model.MemoryVersion, error) {
+	f.calls++
+	f.lastPath = path
+	return f.file, f.err
+}
+
+func (f *memStore) Put(_ context.Context, w model.MemoryWrite) (*model.MemoryVersion, bool, error) {
+	f.calls++
+	f.lastWrite = w
+	return f.file, f.created, f.err
+}
+
+func (f *memStore) Delete(_ context.Context, d model.MemoryDelete) (*model.MemoryVersion, error) {
+	f.calls++
+	f.lastDelete = d
+	return f.file, f.err
+}
+
+func (f *memStore) ListVersions(_ context.Context, _ uuid.UUID, path string, before, limit int) ([]model.MemoryVersion, error) {
+	f.calls++
+	f.lastPath, f.lastBefore, f.lastLimit = path, before, limit
+	if limit < len(f.versions) {
+		return f.versions[:limit], f.err
+	}
+	return f.versions, f.err
+}
+
+func (f *memStore) GetVersion(_ context.Context, _, _ uuid.UUID) (*model.MemoryVersion, error) {
+	f.calls++
+	if f.version == nil {
+		return nil, model.ErrNotFound
+	}
+	return f.version, nil
+}
+
+type memAccess struct {
+	read, write bool
+	writeCalls  int
+}
+
+func (f *memAccess) UserHasProjectAccess(_ context.Context, _, _ uuid.UUID) (bool, error) {
+	return f.read, nil
+}
+
+func (f *memAccess) UserHasProjectWriteAccess(_ context.Context, _, _ uuid.UUID) (bool, error) {
+	f.writeCalls++
+	return f.write, nil
+}
+
+type memUsers struct {
+	user  *model.User
+	err   error
+	calls int
+}
+
+func (f *memUsers) GetByEmail(_ context.Context, _ string) (*model.User, error) {
+	f.calls++
+	return f.user, f.err
+}
+
+type memEnv struct {
+	svc     *MemoryService
+	store   *memStore
+	repos   *rcRepos
+	members *rcMembers
+	access  *memAccess
+	users   *memUsers
+	repoID  uuid.UUID
+	info    *model.AuthInfo
+}
+
+// newMemEnv is a service where a plain user is a namespace member of the
+// repository, and the Loom Agent user is someone else.
+func newMemEnv(agentEmail string) *memEnv {
+	repo := &model.SourceRepo{ID: uuid.New(), NamespaceID: uuid.New()}
+	e := &memEnv{
+		store:   &memStore{created: true, file: &model.MemoryVersion{ID: uuid.New(), Path: "a.md", Version: 1}},
+		repos:   &rcRepos{repo: repo},
+		members: &rcMembers{member: &model.NamespaceMember{}},
+		access:  &memAccess{},
+		users:   &memUsers{user: &model.User{ID: uuid.New()}},
+		repoID:  repo.ID,
+		info:    &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
+	}
+	e.svc = NewMemoryService(MemoryDeps{
+		Store: e.store, Repos: e.repos, NamespaceMembers: e.members, ProjectAccess: e.access,
+		Users: e.users, AgentUserEmail: agentEmail,
+	})
+	return e
+}
+
+// asProjectMember makes the caller reach the repository only through a project.
+func (e *memEnv) asProjectMember(canWrite bool) {
+	e.members.member, e.members.err = nil, model.ErrNotFound
+	e.access.read, e.access.write = true, canWrite
+}
+
+func (e *memEnv) put(path, content string) (*model.MemoryVersion, bool, error) {
+	return e.svc.Put(context.Background(), e.info, e.repoID, path, content, model.MemoryWriteMeta{})
+}
+
+func TestMemoryList_BuildsIndex(t *testing.T) {
+	e := newMemEnv("")
+	e.store.current = []model.MemoryVersion{memFile("b.md", "---\nname: Bee\n---\n"), memFile("a.md", "")}
+	set, err := e.svc.List(context.Background(), e.info, e.repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := buildMemoryIndex(e.store.current)
+	if len(set.Files) != 2 || set.Index != want || set.IndexTruncated {
+		t.Errorf("set = %+v, want two files and index %q", set, want)
+	}
+}
+
+func TestMemory_ReadAccessDenied(t *testing.T) {
+	cases := map[string]func(e *memEnv){
+		"outsider": func(e *memEnv) { e.members.member, e.members.err = nil, model.ErrNotFound },
+		"system key": func(e *memEnv) {
+			e.info = &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}
+		},
+		"deleted repo": func(e *memEnv) { e.repos.repo, e.repos.err = nil, model.ErrNotFound },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newMemEnv("")
+			setup(e)
+			ctx := context.Background()
+			_, err1 := e.svc.List(ctx, e.info, e.repoID)
+			_, err2 := e.svc.Get(ctx, e.info, e.repoID, "a.md")
+			_, _, err3 := e.put("a.md", "x")
+			err4 := e.svc.Delete(ctx, e.info, e.repoID, "a.md", model.MemoryWriteMeta{})
+			_, err5 := e.svc.Versions(ctx, e.info, e.repoID, "a.md", nil, 0)
+			_, err6 := e.svc.Version(ctx, e.info, e.repoID, uuid.New())
+			for i, err := range []error{err1, err2, err3, err4, err5, err6} {
+				if err != model.ErrNotFound {
+					t.Errorf("call %d: err = %v, want bare model.ErrNotFound", i+1, err)
+				}
+			}
+			if e.store.calls != 0 {
+				t.Errorf("store called %d times", e.store.calls)
+			}
+		})
+	}
+}
+
+func TestMemoryPut_ViewerForbidden(t *testing.T) {
+	e := newMemEnv("")
+	e.asProjectMember(false)
+	_, _, err := e.put("a.md", "x")
+	if !errors.Is(err, model.ErrForbidden) || errKey(err) != "memory_write_forbidden" {
+		t.Errorf("put err = %v, want memory_write_forbidden", err)
+	}
+	err = e.svc.Delete(context.Background(), e.info, e.repoID, "a.md", model.MemoryWriteMeta{})
+	if errKey(err) != "memory_write_forbidden" {
+		t.Errorf("delete err = %v, want memory_write_forbidden", err)
+	}
+	if e.store.calls != 0 {
+		t.Errorf("store called %d times", e.store.calls)
+	}
+	// A viewer still reads.
+	if _, err := e.svc.List(context.Background(), e.info, e.repoID); err != nil {
+		t.Errorf("viewer list: %v", err)
+	}
+}
+
+func TestMemoryPut_ProjectMemberAllowed(t *testing.T) {
+	e := newMemEnv("")
+	e.asProjectMember(true)
+	if _, created, err := e.put("a.md", "x"); err != nil || !created {
+		t.Errorf("put = %v, %v", created, err)
+	}
+}
+
+func TestMemoryPut_NamespaceMemberAllowed(t *testing.T) {
+	e := newMemEnv("")
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if e.access.writeCalls != 0 {
+		t.Errorf("project write access queried for a namespace member")
+	}
+}
+
+func TestMemoryPut_AdminAllowed(t *testing.T) {
+	e := newMemEnv("")
+	e.members.member, e.members.err = nil, model.ErrNotFound
+	e.info.GlobalRole = model.RoleAdmin
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryPut_AuthorClaudeForAgentUser(t *testing.T) {
+	e := newMemEnv("loom-agent@x")
+	e.users.user = &model.User{ID: e.info.UserID}
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	w := e.store.lastWrite
+	if w.Author != model.MemoryAuthorClaude || w.UserID == nil || *w.UserID != e.info.UserID {
+		t.Errorf("write = %+v, want claude by the agent user", w)
+	}
+}
+
+func TestMemoryPut_AuthorHumanForOthers(t *testing.T) {
+	e := newMemEnv("loom-agent@x")
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if e.store.lastWrite.Author != model.MemoryAuthorHuman {
+		t.Errorf("author = %q, want human", e.store.lastWrite.Author)
+	}
+}
+
+func TestMemoryPut_AuthorHumanWhenLoomUnconfigured(t *testing.T) {
+	e := newMemEnv("")
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if e.store.lastWrite.Author != model.MemoryAuthorHuman || e.users.calls != 0 {
+		t.Errorf("author = %q, lookups = %d; want human, 0", e.store.lastWrite.Author, e.users.calls)
+	}
+}
+
+func TestMemoryPut_AuthorHumanWhenAgentUserMissing(t *testing.T) {
+	e := newMemEnv("loom-agent@x")
+	e.users.user, e.users.err = nil, model.ErrNotFound
+	if _, _, err := e.put("a.md", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if e.store.lastWrite.Author != model.MemoryAuthorHuman {
+		t.Errorf("author = %q, want human", e.store.lastWrite.Author)
+	}
+}
+
+func TestMemoryPut_AgentLookupErrorReturned(t *testing.T) {
+	boom := errors.New("boom")
+	e := newMemEnv("loom-agent@x")
+	e.users.user, e.users.err = nil, boom
+	if _, _, err := e.put("a.md", "x"); !errors.Is(err, boom) || err == boom {
+		t.Errorf("err = %v, want wrapped boom", err)
+	}
+	if e.store.calls != 0 {
+		t.Errorf("store written despite the lookup error")
+	}
+}
+
+func TestMemoryPut_PassesHashAndCap(t *testing.T) {
+	e := newMemEnv("")
+	_, _, err := e.svc.Put(context.Background(), e.info, e.repoID, "a.md", "test",
+		model.MemoryWriteMeta{LoomWorkspace: strp(" weaver ")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := e.store.lastWrite
+	if w.ContentHash != memoryContentHash("test") || w.MaxLiveFiles != MemoryMaxLiveFiles ||
+		w.RepoID != e.repoID || w.Path != "a.md" || w.Content != "test" {
+		t.Errorf("write = %+v", w)
+	}
+	if w.Meta.LoomWorkspace == nil || *w.Meta.LoomWorkspace != "weaver" {
+		t.Errorf("meta not trimmed: %v", w.Meta.LoomWorkspace)
+	}
+}
+
+func TestMemoryPut_CheckOrder(t *testing.T) {
+	e := newMemEnv("")
+	e.members.member, e.members.err = nil, model.ErrNotFound
+	if _, _, err := e.put("../bad", "\xff"); err != model.ErrNotFound {
+		t.Errorf("outsider with bad input: err = %v, want bare not found", err)
+	}
+	e = newMemEnv("")
+	if _, _, err := e.put("../bad", "\xff"); errKey(err) != "memory_path_invalid" {
+		t.Errorf("member with bad path and content: key = %q, want memory_path_invalid", errKey(err))
+	}
+	e = newMemEnv("")
+	e.asProjectMember(false)
+	if _, _, err := e.put("../bad", "x"); errKey(err) != "memory_write_forbidden" {
+		t.Errorf("viewer with bad path: key = %q, want memory_write_forbidden", errKey(err))
+	}
+	e = newMemEnv("")
+	if _, _, err := e.put("a.md", "\xff"); errKey(err) != "memory_content_invalid" {
+		t.Errorf("bad content: key = %q", errKey(err))
+	}
+	e = newMemEnv("")
+	_, _, err := e.svc.Put(context.Background(), e.info, e.repoID, "a.md", "x",
+		model.MemoryWriteMeta{Agent: strp(string(make([]byte, 201)))})
+	if errKey(err) != "memory_metadata_too_long" {
+		t.Errorf("long meta: key = %q", errKey(err))
+	}
+}
+
+func TestMemoryPut_StoreErrorsPassThrough(t *testing.T) {
+	e := newMemEnv("")
+	e.store.err = model.NewKeyedError(model.ErrConflict, "memory_file_limit_reached", "full", nil)
+	if _, _, err := e.put("a.md", "x"); errKey(err) != "memory_file_limit_reached" {
+		t.Errorf("key = %q, want memory_file_limit_reached", errKey(err))
+	}
+}
+
+func TestMemoryGet_IndexPathRefused(t *testing.T) {
+	e := newMemEnv("")
+	if _, err := e.svc.Get(context.Background(), e.info, e.repoID, "MEMORY.md"); errKey(err) != "memory_index_not_storable" {
+		t.Errorf("key = %q", errKey(err))
+	}
+}
+
+func TestMemoryGet_Found(t *testing.T) {
+	e := newMemEnv("")
+	v, err := e.svc.Get(context.Background(), e.info, e.repoID, "a.md")
+	if err != nil || v != e.store.file || e.store.lastPath != "a.md" {
+		t.Errorf("get = %v, %v", v, err)
+	}
+}
+
+func TestMemoryGet_NotFoundKeyed(t *testing.T) {
+	e := newMemEnv("")
+	e.store.err = model.ErrNotFound
+	if _, err := e.svc.Get(context.Background(), e.info, e.repoID, "a.md"); errKey(err) != "memory_file_not_found" || !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMemoryDelete_NotFoundKeyed(t *testing.T) {
+	e := newMemEnv("")
+	e.store.err = model.ErrNotFound
+	if err := e.svc.Delete(context.Background(), e.info, e.repoID, "a.md", model.MemoryWriteMeta{}); errKey(err) != "memory_file_not_found" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMemoryDelete_RecordsAuthorAndMeta(t *testing.T) {
+	e := newMemEnv("loom-agent@x")
+	e.users.user = &model.User{ID: e.info.UserID}
+	err := e.svc.Delete(context.Background(), e.info, e.repoID, "a.md", model.MemoryWriteMeta{Agent: strp("claude-code")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := e.store.lastDelete
+	if d.Author != model.MemoryAuthorClaude || d.Path != "a.md" || d.Meta.Agent == nil || *d.Meta.Agent != "claude-code" {
+		t.Errorf("delete = %+v", d)
+	}
+}
+
+func versionsN(path string, from, n int) []model.MemoryVersion {
+	var out []model.MemoryVersion
+	for v := from; v > from-n && v > 0; v-- {
+		out = append(out, model.MemoryVersion{ID: uuid.New(), Path: path, Version: v})
+	}
+	return out
+}
+
+func TestMemoryVersions_FirstPageEmptyIsNotFound(t *testing.T) {
+	e := newMemEnv("")
+	_, err := e.svc.Versions(context.Background(), e.info, e.repoID, "a.md", nil, 0)
+	if errKey(err) != "memory_file_not_found" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMemoryVersions_Cursor(t *testing.T) {
+	e := newMemEnv("")
+	cursor := uuid.New()
+	e.store.version = &model.MemoryVersion{ID: cursor, Path: "a.md", Version: 7}
+	e.store.versions = versionsN("a.md", 6, 6)
+	page, err := e.svc.Versions(context.Background(), e.info, e.repoID, "a.md", &cursor, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.store.lastBefore != 7 || e.store.lastLimit != 3 {
+		t.Errorf("store asked before %d limit %d; want 7, 3", e.store.lastBefore, e.store.lastLimit)
+	}
+	if len(page.Versions) != 2 || page.NextCursor == nil || *page.NextCursor != page.Versions[1].ID {
+		t.Errorf("page = %d versions, next %v", len(page.Versions), page.NextCursor)
+	}
+}
+
+func TestMemoryVersions_LastPageHasNoCursor(t *testing.T) {
+	e := newMemEnv("")
+	e.store.versions = versionsN("a.md", 2, 2)
+	page, err := e.svc.Versions(context.Background(), e.info, e.repoID, "a.md", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.store.lastLimit != MemoryHistoryDefaultLimit+1 || e.store.lastBefore != 0 {
+		t.Errorf("store asked before %d limit %d", e.store.lastBefore, e.store.lastLimit)
+	}
+	if len(page.Versions) != 2 || page.NextCursor != nil {
+		t.Errorf("page = %d versions, next %v", len(page.Versions), page.NextCursor)
+	}
+}
+
+func TestMemoryVersions_LimitClamped(t *testing.T) {
+	e := newMemEnv("")
+	e.store.versions = versionsN("a.md", 1, 1)
+	if _, err := e.svc.Versions(context.Background(), e.info, e.repoID, "a.md", nil, 500); err != nil {
+		t.Fatal(err)
+	}
+	if e.store.lastLimit != MemoryHistoryMaxLimit+1 {
+		t.Errorf("limit = %d, want %d", e.store.lastLimit, MemoryHistoryMaxLimit+1)
+	}
+}
+
+func TestMemoryVersions_ForeignCursor(t *testing.T) {
+	cursor := uuid.New()
+	for name, v := range map[string]*model.MemoryVersion{
+		"other file":       {ID: cursor, Path: "b.md", Version: 3},
+		"other or no repo": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMemEnv("")
+			e.store.version = v
+			e.store.versions = versionsN("a.md", 2, 2)
+			_, err := e.svc.Versions(context.Background(), e.info, e.repoID, "a.md", &cursor, 0)
+			if errKey(err) != "memory_version_not_found" {
+				t.Errorf("err = %v, want memory_version_not_found", err)
+			}
+		})
+	}
+}
+
+func TestMemoryVersions_BadPath(t *testing.T) {
+	e := newMemEnv("")
+	if _, err := e.svc.Versions(context.Background(), e.info, e.repoID, "MEMORY.md", nil, 0); errKey(err) != "memory_index_not_storable" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMemoryVersion_Found(t *testing.T) {
+	e := newMemEnv("")
+	e.store.version = &model.MemoryVersion{ID: uuid.New(), Path: "a.md", Version: 1}
+	v, err := e.svc.Version(context.Background(), e.info, e.repoID, e.store.version.ID)
+	if err != nil || v != e.store.version {
+		t.Errorf("version = %v, %v", v, err)
+	}
+}
+
+func TestMemoryVersion_NotFoundKeyed(t *testing.T) {
+	e := newMemEnv("")
+	if _, err := e.svc.Version(context.Background(), e.info, e.repoID, uuid.New()); errKey(err) != "memory_version_not_found" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestMemory_StoreErrorsWrapped(t *testing.T) {
+	boom := errors.New("boom")
+	e := newMemEnv("")
+	e.store.err = boom
+	ctx := context.Background()
+	_, err1 := e.svc.List(ctx, e.info, e.repoID)
+	_, err2 := e.svc.Get(ctx, e.info, e.repoID, "a.md")
+	err3 := e.svc.Delete(ctx, e.info, e.repoID, "a.md", model.MemoryWriteMeta{})
+	_, err4 := e.svc.Versions(ctx, e.info, e.repoID, "a.md", nil, 0)
+	for i, err := range []error{err1, err2, err3, err4} {
+		if !errors.Is(err, boom) {
+			t.Errorf("call %d: err = %v, want boom", i+1, err)
+		}
+	}
+}

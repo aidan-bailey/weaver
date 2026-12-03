@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aidan-bailey/weaver/internal/vcs"
 )
@@ -33,6 +34,10 @@ var allowedSubcommands = map[string]bool{
 // oomWrapper makes git, not the worker, the process the kernel kills first
 // when the container runs out of memory, then execs git with the arguments.
 const oomWrapper = `echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec "$0" "$@"`
+
+// waitDelay bounds how long run waits, after git is killed, for any
+// process still holding its output pipes.
+const waitDelay = 5 * time.Second
 
 type runner struct {
 	gitPath   string
@@ -60,6 +65,8 @@ func (r *runner) run(ctx context.Context, o runOpts, args ...string) (string, er
 	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", oomWrapper, r.gitPath}, args...)...)
 	cmd.Dir = o.dir
 	cmd.Env = r.env(o)
+	killGroupOnCancel(cmd)
+	cmd.WaitDelay = waitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -99,6 +106,11 @@ func (r *runner) env(o runOpts) []string {
 		{"protocol.http.allow", "always"},
 		{"credential.helper", ""},
 		{"http.followRedirects", "false"},
+		// Abort a transfer slower than 1 KB/s for a minute: a server that
+		// accepts and then stalls would otherwise hold the fetch until its
+		// deadline.
+		{"http.lowSpeedLimit", "1000"},
+		{"http.lowSpeedTime", "60"},
 		{"pack.threads", "1"},
 	}
 	if r.allowFile {
@@ -133,10 +145,17 @@ func scrub(s, token string) string {
 
 var dumbNotFound = regexp.MustCompile(`repository '[^']*' not found`)
 
-// classify maps git's stderr (in the C locale) to a vcs sentinel, or nil.
+// errRedirect marks a fetch the upstream answered with a 3xx, which git
+// never follows (http.followRedirects=false).
+var errRedirect = errors.New("upstream redirected")
+
+// classify maps git's stderr (in the C locale) to a vcs sentinel or
+// errRedirect, or nil.
 func classify(stderr string) error {
 	lower := strings.ToLower(stderr)
 	switch {
+	case strings.Contains(lower, "returned error: 30"):
+		return errRedirect
 	case strings.Contains(lower, "repository not found"),
 		strings.Contains(lower, "returned error: 404"),
 		dumbNotFound.MatchString(lower):

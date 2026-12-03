@@ -41,11 +41,14 @@ type Options struct {
 type Mirror struct {
 	r       runner
 	resolve Resolver
+	// hostCheck is checkHost; in-package tests replace it to reach an
+	// httptest server on loopback.
+	hostCheck func(ctx context.Context, rawURL string, resolve Resolver) (string, error)
 }
 
 // New creates a Mirror.
 func New(opts Options) *Mirror {
-	m := &Mirror{r: runner{gitPath: opts.GitPath, allowFile: opts.AllowFileProtocol}, resolve: opts.Resolve}
+	m := &Mirror{r: runner{gitPath: opts.GitPath, allowFile: opts.AllowFileProtocol}, resolve: opts.Resolve, hostCheck: checkHost}
 	if m.r.gitPath == "" {
 		m.r.gitPath = "git"
 	}
@@ -57,11 +60,13 @@ func New(opts Options) *Mirror {
 
 // Ensure makes dir a bare mirror of url. A new mirror is built in a
 // temporary sibling and renamed into place, so a crash never leaves a
-// half-made mirror at dir; an existing one has its URL updated if it changed.
+// half-made mirror at dir; an existing one has its URL updated if it changed
+// (url with .git appended, which Fetch may have switched to, counts as
+// unchanged).
 func (m *Mirror) Ensure(ctx context.Context, dir, url string) error {
 	if _, err := os.Stat(dir); err == nil {
 		cur, err := m.r.run(ctx, runOpts{dir: dir}, "config", "--get", "remote.origin.url")
-		if err == nil && strings.TrimSpace(cur) == url {
+		if cur = strings.TrimSpace(cur); err == nil && (cur == url || cur == url+".git") {
 			return nil
 		}
 		if _, err := m.r.run(ctx, runOpts{dir: dir}, "config", "remote.origin.url", url); err != nil {
@@ -111,24 +116,18 @@ func (m *Mirror) initBare(ctx context.Context, dir, url string) error {
 // Fetch brings the mirror at dir up to date with its upstream: branches and
 // tags, pruned, with HEAD following upstream's default branch. token may be
 // empty. The upstream's host (after any insteadOf rewrite) must pass
-// checkHost before git connects.
+// checkHost before git connects. An upstream that redirects a URL without
+// .git (GitLab does) is retried once with .git appended, and the mirror
+// keeps that URL when it works.
 func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
-	out, err := m.r.run(ctx, runOpts{dir: dir}, "ls-remote", "--get-url", "origin")
+	o, err := m.fetchRefs(ctx, dir, token)
+	if errors.Is(err, errRedirect) {
+		o, err = m.retryWithGitSuffix(ctx, dir, token, err)
+	}
 	if err != nil {
-		return fmt.Errorf("reading mirror url: %w", err)
+		return err
 	}
-	effective := strings.TrimSpace(out)
-	pin := ""
-	if !(m.r.allowFile && strings.HasPrefix(effective, "file://")) {
-		if pin, err = checkHost(ctx, effective, m.resolve); err != nil {
-			return err
-		}
-	}
-	o := runOpts{dir: dir, token: token, pin: pin}
-	if _, err := m.r.run(ctx, o, "fetch", "--prune", "--prune-tags", "--quiet", "origin"); err != nil {
-		return fmt.Errorf("fetching: %w", err)
-	}
-	out, err = m.r.run(ctx, o, "ls-remote", "--symref", "origin", "HEAD")
+	out, err := m.r.run(ctx, o, "ls-remote", "--symref", "origin", "HEAD")
 	if err != nil {
 		return fmt.Errorf("reading upstream HEAD: %w", err)
 	}
@@ -143,6 +142,48 @@ func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
 		return fmt.Errorf("pointing HEAD at %s: %w", branch, err)
 	}
 	return nil
+}
+
+// fetchRefs checks the upstream's host and fetches its branches and tags. It
+// returns the options (token and pinned address) later calls to the same
+// upstream use.
+func (m *Mirror) fetchRefs(ctx context.Context, dir, token string) (runOpts, error) {
+	out, err := m.r.run(ctx, runOpts{dir: dir}, "ls-remote", "--get-url", "origin")
+	if err != nil {
+		return runOpts{}, fmt.Errorf("reading mirror url: %w", err)
+	}
+	effective := strings.TrimSpace(out)
+	pin := ""
+	if !(m.r.allowFile && strings.HasPrefix(effective, "file://")) {
+		if pin, err = m.hostCheck(ctx, effective, m.resolve); err != nil {
+			return runOpts{}, err
+		}
+	}
+	o := runOpts{dir: dir, token: token, pin: pin}
+	if _, err := m.r.run(ctx, o, "fetch", "--prune", "--prune-tags", "--quiet", "origin"); err != nil {
+		return runOpts{}, fmt.Errorf("fetching: %w", err)
+	}
+	return o, nil
+}
+
+// retryWithGitSuffix points the mirror at its URL plus .git and fetches
+// again, re-checking the host. When that fails too, or the URL already ends
+// in .git, it restores the URL and returns firstErr.
+func (m *Mirror) retryWithGitSuffix(ctx context.Context, dir, token string, firstErr error) (runOpts, error) {
+	out, err := m.r.run(ctx, runOpts{dir: dir}, "config", "--get", "remote.origin.url")
+	url := strings.TrimSpace(out)
+	if err != nil || strings.HasSuffix(url, ".git") {
+		return runOpts{}, firstErr
+	}
+	if _, err := m.r.run(ctx, runOpts{dir: dir}, "config", "remote.origin.url", url+".git"); err != nil {
+		return runOpts{}, firstErr
+	}
+	o, err := m.fetchRefs(ctx, dir, token)
+	if err != nil {
+		_, _ = m.r.run(ctx, runOpts{dir: dir}, "config", "remote.origin.url", url)
+		return runOpts{}, firstErr
+	}
+	return o, nil
 }
 
 // parseSymref returns the branch in "ref: refs/heads/<b>\tHEAD", or "".

@@ -21,8 +21,9 @@ async function setUp(request: APIRequestContext, testUser: TestUser, testProject
   const assigned = await api.createWorkItem(request, testUser.token, testProject.key, {
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   });
+  // Only the assignee may start an agent: the test assigns it to start the session, then clears it.
   const unassigned = await api.createWorkItem(request, testUser.token, testProject.key, {
-    title: 'Unassigned work', type: 'task', repository_ids: [repo.id],
+    title: 'Unassigned work', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   });
   return { repo, assigned, unassigned };
 }
@@ -43,6 +44,7 @@ test.describe('Feed Need yous', () => {
         const started = await request.post(sessionUrl(item.item_number), { headers, data: {} });
         expect(started.status()).toBe(201);
       }
+      await api.updateWorkItem(request, testUser.token, testProject.key, unassigned.item_number, { assignee_id: null });
       for (const item of [assigned, unassigned]) {
         await expect.poll(async () => {
           const res = await request.get(sessionUrl(item.item_number), { headers });

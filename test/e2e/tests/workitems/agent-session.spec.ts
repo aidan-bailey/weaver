@@ -78,7 +78,7 @@ test.describe('Agent sessions', () => {
       await api.updateNamespaceRepository(request, adminToken, 'default', web.id, { loom_workspace: LOOM_WORKSPACE });
       await api.assignProjectRepository(request, testUser.token, testProject.key, web.id);
       const item = await api.createWorkItem(request, testUser.token, testProject.key, {
-        title: 'Rework the login flow', type: 'task', repository_ids: [repo.id, web.id],
+        title: 'Rework the login flow', type: 'task', repository_ids: [repo.id, web.id], assignee_id: testUser.id,
       });
       const displayId = `${testProject.key}-${item.item_number}`;
       expect(first.item_number).not.toBe(item.item_number);
@@ -170,6 +170,41 @@ test.describe('Agent sessions', () => {
       const card = page.locator('div[draggable]').filter({ hasText: 'Fix login redirect' });
       await expect(indicator(card)).toHaveText('Needs you', { timeout: 10000 });
       await expect(indicator(page.locator('div[draggable]').filter({ hasText: 'No agent here' }))).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('starting moves the item to in progress, and only the assignee sees Start agent', async ({ page, request, testUser, testProject }) => {
+    const { repo, item } = await setUp(request, testUser, testProject);
+    try {
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).not.toBe('in_progress');
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
+      await expect(dialog).not.toBeVisible({ timeout: 15000 });
+
+      // The start moved the item, and the page shows it without a reload.
+      expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('in_progress');
+      const sidebar = page.locator('div.hidden.lg\\:block.w-52');
+      const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
+      await expect(statusSelect).toHaveValue('in_progress', { timeout: 10000 });
+
+      // An item nobody is assigned to offers a hint instead of Start agent.
+      const other = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Nobody owns this', type: 'task', repository_ids: [repo.id],
+      });
+      await page.goto(`/d/projects/${testProject.key}/items/${other.item_number}`);
+      // getByText also matches the hidden mobile header, so keep only what is shown.
+      const hint = page.getByText('Assign this item to yourself to start an agent.').filter({ visible: true });
+      await expect(hint).toHaveCount(1, { timeout: 10000 });
+      await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+      // The Agent tab shows the hint in place of its Start button too.
+      await page.getByRole('button', { name: 'Agent', exact: true }).click();
+      await expect(page.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
+      await expect(hint).toHaveCount(2);
+      await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

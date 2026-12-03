@@ -16,7 +16,7 @@
 ## Traps
 
 - **Check the host ports first** (`ss -ltn`). A Postgres installed on the host can hold `5432` even when no container is running.
-- **`make test-e2e` is already isolated.** It uses its own compose file and project (`weaver-e2e`) and publishes no host ports, so it is safe from any worktree.
+- **`make test-e2e` is isolated from the dev stack, but not from another worktree's run.** It uses its own compose file and publishes no host ports, but its project name is always `weaver-e2e` (`scripts/e2e-docker.sh`) and it starts with `down -v`, so a second run started in another worktree tears the first one's stack down mid-suite (it fails with `container ... dead or marked for removal` and no Playwright logs). Run one at a time; under loom, submit it with `--lock compose:weaver-e2e`.
 - **A worktree whose path contains `namespace`** puts every spec in the `namespace` Playwright project when you run the dev-server suite, because `test/e2e/playwright.config.ts` matches the full path. See `e2e-dev-server.md`.
 
 ## What the gates won't tell you

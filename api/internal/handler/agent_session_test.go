@@ -361,6 +361,14 @@ func (e *ashEnv) user(role string) *model.AuthInfo {
 	return info
 }
 
+// starter is a project user with role to whom the item is assigned: only the
+// assignee may start an agent.
+func (e *ashEnv) starter(role string) *model.AuthInfo {
+	info := e.user(role)
+	e.item.AssigneeID = &info.UserID
+	return info
+}
+
 // serve routes one request through a chi router wired like main.go.
 func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httptest.ResponseRecorder {
 	r := chi.NewRouter()
@@ -412,7 +420,7 @@ func ashErrorKey(t *testing.T, w *httptest.ResponseRecorder) string {
 
 func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 	e := newASHEnv(t, true)
-	member := e.user(model.ProjectRoleMember)
+	member := e.starter(model.ProjectRoleMember)
 	viewer := e.user(model.ProjectRoleViewer)
 
 	w := e.serve(http.MethodGet, ashBase+"/", "", viewer)
@@ -492,7 +500,7 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 
 func TestAgentSessionHandler_Errors(t *testing.T) {
 	e := newASHEnv(t, false)
-	member := e.user(model.ProjectRoleMember)
+	member := e.starter(model.ProjectRoleMember)
 
 	if w := e.serve(http.MethodGet, ashBase+"/", "", nil); w.Code != http.StatusUnauthorized {
 		t.Errorf("no auth: %d", w.Code)
@@ -512,7 +520,7 @@ func TestAgentSessionHandler_Errors(t *testing.T) {
 	}
 
 	e = newASHEnv(t, true)
-	member = e.user(model.ProjectRoleMember)
+	member = e.starter(model.ProjectRoleMember)
 	w = e.serve(http.MethodPost, ashBase+"/", `{"source_repository_id":"`+uuid.NewString()+`"}`, member)
 	if w.Code != http.StatusUnprocessableEntity || ashErrorKey(t, w) != "agent_repo_not_linked" {
 		t.Errorf("unlinked repository: %d %s", w.Code, w.Body.String())
@@ -554,7 +562,7 @@ func TestSystemSettingHandler_PublicLoomEnabled(t *testing.T) {
 func TestAgentSessionHandler_StartMultipleRepos(t *testing.T) {
 	ws := "weaver"
 	e := newASHEnv(t, true, model.SourceRepo{ID: uuid.New(), Name: "web", LoomWorkspace: &ws})
-	w := e.serve(http.MethodPost, ashBase, `{}`, e.user(model.ProjectRoleMember))
+	w := e.serve(http.MethodPost, ashBase, `{}`, e.starter(model.ProjectRoleMember))
 	if w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
@@ -563,9 +571,23 @@ func TestAgentSessionHandler_StartMultipleRepos(t *testing.T) {
 	}
 }
 
+func TestAgentSessionHandler_StartNotAssignee(t *testing.T) {
+	e := newASHEnv(t, true)
+	w := e.serve(http.MethodPost, ashBase, `{}`, e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if key := ashErrorKey(t, w); key != "agent_not_assignee" {
+		t.Fatalf("error key %q", key)
+	}
+	if len(e.sessions.rows) != 0 {
+		t.Fatalf("a refused start recorded %d rows", len(e.sessions.rows))
+	}
+}
+
 func TestAgentSessionHandler_ListProject(t *testing.T) {
 	e := newASHEnv(t, true)
-	member := e.user(model.ProjectRoleMember)
+	member := e.starter(model.ProjectRoleMember)
 	viewer := e.user(model.ProjectRoleViewer)
 	const listPath = "/acme/projects/PROJ/" + PathAgentSessions
 
@@ -601,7 +623,7 @@ func TestAgentSessionHandler_ListProject(t *testing.T) {
 
 func TestAgentSessionHandler_ListActive(t *testing.T) {
 	e := newASHEnv(t, true)
-	member := e.user(model.ProjectRoleMember)
+	member := e.starter(model.ProjectRoleMember)
 	viewer := e.user(model.ProjectRoleViewer)
 	const listPath = "/acme/projects/PROJ/" + PathAgentSessions + "/active"
 
@@ -731,7 +753,7 @@ func (f ashNSMembers) ListNamespaceIDsByUser(_ context.Context, _ uuid.UUID) ([]
 // startAgent starts an agent session as a member and returns the member.
 func (e *ashEnv) startAgent(t *testing.T) *model.AuthInfo {
 	t.Helper()
-	member := e.user(model.ProjectRoleMember)
+	member := e.starter(model.ProjectRoleMember)
 	w := e.serve(http.MethodPost, ashBase+"/", `{"source_repository_id":"`+e.repo.ID.String()+`"}`, member)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("start: %d %s", w.Code, w.Body.String())

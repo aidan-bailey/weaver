@@ -19,7 +19,7 @@ async function setUp(request: APIRequestContext, testUser: TestUser, testProject
   await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
   await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
   const item = await api.createWorkItem(request, testUser.token, testProject.key, {
-    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id],
+    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   });
   return { repo, item };
 }

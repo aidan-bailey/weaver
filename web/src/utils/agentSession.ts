@@ -180,6 +180,11 @@ export function agentStartBlocked(repos: WorkItemRepo[]): boolean {
   return repos.length > 1
 }
 
+/** agentStartableBy: only the item's assignee may start an agent on it, so an unassigned item can't start one. */
+export function agentStartableBy(assigneeId: string | null | undefined, userId: string | null | undefined): boolean {
+  return !!assigneeId && !!userId && assigneeId === userId
+}
+
 /** repoDisplayName is a repository's full name when set, else its name. */
 export function repoDisplayName(r: { name: string; full_name: string | null }): string {
   return r.full_name ? r.full_name : r.name

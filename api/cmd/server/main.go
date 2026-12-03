@@ -337,6 +337,7 @@ func main() {
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
+	agentSessionService.SetItemProgress(workItemService)
 
 	// Repository memories: Claude's memory topic files, kept for Loom. Writes
 	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.

@@ -149,6 +149,12 @@ type AgentWrapUpProjects interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
 }
 
+// AgentItemProgress moves a started session's work item to in progress
+// (*WorkItemService.StartProgress), returning the status it moved to or "".
+type AgentItemProgress interface {
+	StartProgress(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error)
+}
+
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
@@ -204,6 +210,7 @@ type AgentSessionService struct {
 	milestones        AgentMilestones
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
+	itemProgress      AgentItemProgress
 	now               func() time.Time
 }
 
@@ -221,6 +228,12 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
 	}
 }
+
+// SetItemProgress sets what moves a started session's item to in progress.
+// It is a setter, not a dependency, because *WorkItemService is built first
+// and already holds this service; left nil (as in the worker), Start moves
+// nothing.
+func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgress = p }
 
 // Enabled reports whether the loom integration is configured.
 func (s *AgentSessionService) Enabled() bool {
@@ -290,6 +303,11 @@ func errAgentRepoNoWorkspace() error {
 func errAgentInstructionsTooLong() error {
 	return model.NewKeyedError(model.ErrValidation, "agent_instructions_too_long", "the extra instructions are too long",
 		map[string]string{"max": fmt.Sprint(agentMaxInstructions)})
+}
+
+func errAgentNotAssignee() error {
+	return model.NewKeyedError(model.ErrForbidden, "agent_not_assignee",
+		"only the item's assignee can start an agent; assign it to yourself first", nil)
 }
 
 func errAgentUserMissing() error {
@@ -378,7 +396,10 @@ type StartAgentInput struct {
 // Start starts a loom session for the work item. It records the row first,
 // so the active-session index refuses a concurrent start, then mints the
 // agent's key and stores its ID, then asks loom to create the session. Any
-// failure undoes what came before it. Requires project owner/admin/member.
+// failure undoes what came before it. Requires project owner/admin/member,
+// and the caller must be the item's assignee, whatever their role. Once loom
+// has the session, a to-do item moves to in progress, best-effort: a failed
+// move is logged and the session stands.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()
@@ -386,6 +407,9 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	project, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
 	if err != nil {
 		return nil, err
+	}
+	if item.AssigneeID == nil || *item.AssigneeID != info.UserID {
+		return nil, errAgentNotAssignee()
 	}
 	instructions := strings.TrimSpace(in.Instructions)
 	if len(instructions) > agentMaxInstructions {
@@ -482,6 +506,12 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		return nil, fmt.Errorf("recording the loom session id: %w", err)
 	}
 	row.LoomSessionID = &loomID
+	if s.itemProgress != nil {
+		if _, err := s.itemProgress.StartProgress(ctx, info, projectKey, itemNumber); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", item.ID.String()).
+				Msg("moving the work item to in progress after an agent start")
+		}
+	}
 	return row, nil
 }
 

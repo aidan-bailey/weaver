@@ -1909,7 +1909,7 @@
   "workitems.startBlocked.continue": "続行",
   "feed.needsYou.title": "対応待ち",
   "feed.needsYou.empty": "あなたを待っているエージェントはありません。",
-  "feed.needsYou.waiting": "{{when}}から待機中",
+  "feed.needsYou.waiting": "{{when}}待機中",
   "feed.needsYou.unreachable": "現在 loom に接続できません。これは最後に確認できた状態です。",
   "feed.needsYou.readOnly": "このセッションは閲覧できますが、返答はできません。",
   "feed.needsYou.approve": "承認",

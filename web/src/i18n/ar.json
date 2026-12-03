@@ -1909,7 +1909,7 @@
   "workitems.startBlocked.continue": "متابعة",
   "feed.needsYou.title": "بانتظارك",
   "feed.needsYou.empty": "لا يوجد وكلاء بانتظارك.",
-  "feed.needsYou.waiting": "في الانتظار {{when}}",
+  "feed.needsYou.waiting": "في الانتظار لمدة {{when}}",
   "feed.needsYou.unreachable": "تعذّر الوصول إلى loom حاليًا؛ هذه آخر حالة معروفة.",
   "feed.needsYou.readOnly": "يمكنك عرض هذه الجلسة لكن لا يمكنك الرد عليها.",
   "feed.needsYou.approve": "موافقة",

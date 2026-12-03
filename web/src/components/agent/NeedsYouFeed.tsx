@@ -7,13 +7,18 @@ import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { NEEDS_YOU_KEY, useAgentSession, useLoomSettings, useNeedsYou, useSendAgentReply } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import { formatRelativeTime } from '@/utils/duration'
+import { formatDuration } from '@/utils/duration'
 import { APPROVE_TEXT, entryBody, entryReason, itemAgentTabPath, stillWaiting } from '@/utils/needsYou'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { NeedsYou } from './NeedsYou'
 import { ReplyBox } from './ReplyBox'
 
 const MUTED_TEXT = 'text-xs text-gray-500 dark:text-gray-400'
+
+/** waitedFor is how long the session has waited, as a bare duration ("5m", "1h 30m"). */
+function waitedFor(since: string): string {
+  return formatDuration(Math.max(0, Math.floor((Date.now() - new Date(since).getTime()) / 1000)))
+}
 
 /**
  * NeedsYouFeedEntry is one waiting session on the Feed: its header, why it waits, and the way to
@@ -66,8 +71,11 @@ export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactEleme
         <div className={`flex flex-wrap gap-x-3 ${MUTED_TEXT}`}>
           <span className="break-all">{row.repository_name ?? '—'}</span>
           {since ? (
-            <span title={new Date(since).toLocaleString(i18n.language)}>
-              {t('feed.needsYou.waiting', { when: formatRelativeTime(since) })}
+            <span className="relative group/waiting cursor-default">
+              {t('feed.needsYou.waiting', { when: waitedFor(since) })}
+              <span className="pointer-events-none absolute left-0 top-full mt-1 z-10 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/waiting:opacity-100 transition-opacity">
+                {new Date(since).toLocaleString(i18n.language)}
+              </span>
             </span>
           ) : (
             <span>—</span>

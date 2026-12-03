@@ -1909,7 +1909,7 @@
   "workitems.startBlocked.continue": "계속",
   "feed.needsYou.title": "응답 대기",
   "feed.needsYou.empty": "당신을 기다리는 에이전트가 없습니다.",
-  "feed.needsYou.waiting": "{{when}}부터 대기 중",
+  "feed.needsYou.waiting": "{{when}} 동안 대기 중",
   "feed.needsYou.unreachable": "지금은 loom에 연결할 수 없습니다. 마지막으로 확인된 상태입니다.",
   "feed.needsYou.readOnly": "이 세션은 볼 수 있지만 답할 수는 없습니다.",
   "feed.needsYou.approve": "승인",

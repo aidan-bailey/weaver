@@ -218,7 +218,7 @@ Claude credentials.
   processes the runner no longer has.
 - The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
   fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when none is idle. Closing a tab
+  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a tab
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under

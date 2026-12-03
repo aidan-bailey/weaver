@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -230,7 +231,7 @@ var (
 	errAssistantConversationNotFound = model.NewKeyedError(model.ErrNotFound, "assistant_conversation_not_found",
 		"no such assistant conversation", nil)
 	errAssistantTooManyChats = model.NewKeyedError(model.ErrConflict, "assistant_too_many_chats",
-		"close or finish another assistant chat first", map[string]string{"max": "4"})
+		"close or finish another assistant chat first", map[string]string{"max": strconv.Itoa(assistantMaxChatsPerUser)})
 	errAssistantGeneralNotClosable = model.NewKeyedError(model.ErrValidation, "assistant_general_not_closable",
 		"the general assistant chat cannot be closed", nil)
 )

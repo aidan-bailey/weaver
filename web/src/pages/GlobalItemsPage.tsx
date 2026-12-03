@@ -162,6 +162,7 @@ export function GlobalItemsPage() {
 
   function handleViewChange(view: ItemsViewMode) {
     updateParams((p) => ({ ...p, view }))
+    setActiveRow(-1)
   }
 
   const namespaceFilter = isGlobal ? (

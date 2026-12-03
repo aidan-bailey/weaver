@@ -739,8 +739,9 @@ export async function listProjectWorkflows(
   request: APIRequestContext,
   token: string,
   projectKey: string,
+  namespaceSlug = 'default',
 ): Promise<{ id: string; name: string; is_default: boolean }[]> {
-  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/workflows`, {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespaceSlug}/projects/${projectKey}/workflows`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok()) throw new Error(`List project workflows failed (${res.status()}): ${await res.text()}`);
@@ -1561,8 +1562,9 @@ export async function setSLATargets(
   workItemType: string,
   workflowId: string,
   targets: SLATargetInput[],
+  namespaceSlug = 'default',
 ): Promise<void> {
-  const res = await request.put(`${BASE_URL}/api/v1/default/projects/${projectKey}/sla-targets`, {
+  const res = await request.put(`${BASE_URL}/api/v1/${namespaceSlug}/projects/${projectKey}/sla-targets`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { work_item_type: workItemType, workflow_id: workflowId, targets },
   });

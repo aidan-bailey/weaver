@@ -168,12 +168,163 @@ test.describe('Global view', () => {
       await expect(page.getByRole('heading', { level: 3, name, exact: true })).toBeVisible();
     }
     const todo = page.getByRole('region', { name: 'To do', exact: true });
-    await expect(todo.getByRole('link', { name: new RegExp(world.a.itemTitle) })).toBeVisible();
-    await expect(todo.getByRole('link', { name: new RegExp(world.b.itemTitle) })).toBeVisible();
-    // Each card carries its namespace, since the key alone does not say where it lives.
-    await expect(todo.getByRole('link', { name: new RegExp(world.a.itemTitle) })).toContainText(world.a.name);
-    await expect(todo.getByRole('link', { name: new RegExp(world.b.itemTitle) })).toContainText(world.b.name);
-    await expect(page.getByRole('region', { name: 'Done', exact: true }).getByRole('link')).toHaveCount(0);
+    // A card is a listitem whose title is a real link to the item in its own namespace.
+    for (const side of [world.a, world.b]) {
+      const card = todo.getByRole('listitem').filter({ hasText: side.itemTitle });
+      await expect(card).toHaveCount(1);
+      // Each card carries its namespace, since the key alone does not say where it lives.
+      await expect(card).toContainText(side.name);
+      await expect(card.getByRole('link', { name: side.itemTitle })).toHaveAttribute(
+        'href',
+        `/${side.slug}/projects/${world.key}/items/1`,
+      );
+    }
+    await expect(page.getByRole('region', { name: 'Done', exact: true }).getByRole('listitem')).toHaveCount(0);
+  });
+
+  test('board cards show the status badge', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
+    await addItem(request, adminToken, world, world.b);
+
+    // The badge's text is the status's English display name; read the item's status
+    // from the API so a changed workflow default fails here, not as a vague text miss.
+    const res = await request.get(`${BASE_URL}/api/v1/items?namespace=${world.b.slug}`, {
+      headers: { Authorization: `Bearer ${testUser.token}` },
+    });
+    const created = ((await res.json()).data as Array<{ title: string; status: string }>).find((i) => i.title === world.b.itemTitle);
+    expect(created?.status).toBe('backlog');
+
+    await page.goto('/d/items?view=board');
+    const card = page
+      .getByRole('region', { name: 'To do', exact: true })
+      .getByRole('listitem')
+      .filter({ hasText: world.b.itemTitle });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('Backlog');
+  });
+
+  test('list shows the shared columns and badges', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.a.slug);
+    await addItem(request, adminToken, world, world.a);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/d/items');
+
+    await expect(page.getByRole('columnheader', { name: 'Type' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'SLA' })).toBeVisible();
+    // The task's type badge, in the row it belongs to.
+    await expect(row(page, world.a.itemTitle)).toContainText('Task');
+  });
+
+  test('list carries SLA for a project with targets', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.a.slug);
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
+
+    // A target for tasks in A's initial status at the default priority, so the item
+    // created next carries an SLA. B has none.
+    const workflows = await api.listProjectWorkflows(request, adminToken, world.key, world.a.slug);
+    const wf = workflows.find((w) => w.name === 'Task Workflow') ?? workflows.find((w) => w.is_default) ?? workflows[0];
+    const detail = await api.getWorkflow(request, adminToken, wf.id);
+    const initialStatus = [...detail.statuses].sort((x: any, y: any) => x.position - y.position)[0].name;
+    const targetSeconds = 7200;
+    await api.setSLATargets(
+      request, adminToken, world.key, 'task', wf.id,
+      [{ status_name: initialStatus, priority: 'medium', target_seconds: targetSeconds, calendar_mode: '24x7' }],
+      world.a.slug,
+    );
+    await addItem(request, adminToken, world, world.a);
+    await addItem(request, adminToken, world, world.b);
+
+    // The API: A's row carries the target, B's row has no SLA at all. The batched
+    // SLA query swallows its errors, so a missing field is the only symptom.
+    const res = await request.get(`${BASE_URL}/api/v1/items?namespace=${world.a.slug},${world.b.slug}`, {
+      headers: { Authorization: `Bearer ${testUser.token}` },
+    });
+    expect(res.ok()).toBe(true);
+    const rows = (await res.json()).data as Array<{ title: string; sla?: { target_seconds: number } | null }>;
+    expect(rows.find((i) => i.title === world.a.itemTitle)?.sla?.target_seconds).toBe(targetSeconds);
+    expect(rows.find((i) => i.title === world.b.itemTitle)?.sla ?? null).toBeNull();
+
+    // The page: A's row shows the indicator ("2h left"), B's does not.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/d/items?namespace=${world.a.slug},${world.b.slug}`);
+    await expect(row(page, world.a.itemTitle)).toContainText(/left/);
+    await expect(row(page, world.b.itemTitle)).toBeVisible();
+    await expect(row(page, world.b.itemTitle)).not.toContainText(/left|overdue/);
+  });
+
+  test('watch toggles the item in its own namespace', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.a.slug);
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
+    const itemA = await addItem(request, adminToken, world, world.a);
+    const itemB = await addItem(request, adminToken, world, world.b);
+    // Same key, same number: only the namespace tells them apart.
+    expect(itemA.display_id).toBe(itemB.display_id);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // The active namespace is `default`, neither A nor B, so the watch request has
+    // to name B's namespace itself: the wrong one 404s, a key-only one hits A.
+    await page.goto('/d/items');
+    const rowB = row(page, world.b.itemTitle);
+    await expect(rowB).toBeVisible();
+    await expect(row(page, world.a.itemTitle)).toBeVisible();
+    await rowB.hover();
+    const watchRequest = page.waitForResponse((r) => r.request().method() === 'POST' && /\/items\/\d+\/watch$/.test(r.url()));
+    await rowB.getByRole('button', { name: 'Watch', exact: true }).click();
+    const watchResponse = await watchRequest;
+    expect(watchResponse.ok()).toBe(true);
+    expect(watchResponse.url()).toContain(`/api/v1/${world.b.slug}/projects/${world.key}/items/1/watch`);
+    await expect(rowB.getByRole('button', { name: 'Unwatch', exact: true })).toBeVisible();
+
+    // No project filter: the key alone is ambiguous across the two namespaces, and
+    // the test user watches nothing else.
+    await expect
+      .poll(async () => {
+        const watched = await api.listWatchedItems(request, testUser.token);
+        return watched.data.map((i) => i.id).sort();
+      })
+      .toContain(itemB.id);
+    const watched = await api.listWatchedItems(request, testUser.token);
+    expect(watched.data.map((i) => i.id)).not.toContain(itemA.id);
+  });
+
+  test('Enter opens the highlighted row in its own namespace', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.a.slug);
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
+    await addItem(request, adminToken, world, world.a);
+    await addItem(request, adminToken, world, world.b);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/d/items');
+    await expect(row(page, world.a.itemTitle)).toBeVisible();
+
+    // Filter to B alone, then leave the search box (Escape blurs it) so `j` is a shortcut.
+    await page.getByPlaceholder('Search items... ( / )').filter({ visible: true }).fill(world.b.itemTitle);
+    await expect(row(page, world.a.itemTitle)).toHaveCount(0);
+    await expect(row(page, world.b.itemTitle)).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await page.keyboard.press('j');
+    await expect(row(page, world.b.itemTitle)).toHaveAttribute('data-active', 'true');
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`/${world.b.slug}/projects/${world.key}/items/1$`));
+  });
+
+  test('mobile shows item cards', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
+    await addItem(request, adminToken, world, world.b);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/d/items');
+
+    await expect(page.getByRole('button').filter({ hasText: world.b.itemTitle })).toBeVisible();
+    await expect(page.getByRole('table')).toHaveCount(0);
   });
 
   test('removal hides a project on the next load', async ({ page, request, testUser }) => {

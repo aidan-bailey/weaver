@@ -4,6 +4,7 @@ import { toUrlSegment } from '@/hooks/useNamespacePath'
 import { Trans, useTranslation } from 'react-i18next'
 import { ChevronUp, ChevronDown, X, Search, BrushCleaning, Inbox, Check, Rss, Settings, User, History, Pencil, FolderKanban } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
+import { NeedsYouFeed } from '@/components/agent/NeedsYouFeed'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
@@ -1001,9 +1002,12 @@ function InboxListPage() {
 function FeedPage() {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-col items-center justify-center h-64 text-gray-500 dark:text-gray-400">
-      <Rss className="h-12 w-12 mb-4 opacity-30" />
-      <p className="text-lg font-medium">{t('user.feedComingSoon')}</p>
+    <div className="flex flex-col gap-8">
+      <NeedsYouFeed />
+      <div className="flex flex-col items-center justify-center h-64 text-gray-500 dark:text-gray-400">
+        <Rss className="h-12 w-12 mb-4 opacity-30" />
+        <p className="text-lg font-medium">{t('user.feedComingSoon')}</p>
+      </div>
     </div>
   )
 }

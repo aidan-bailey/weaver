@@ -1906,5 +1906,13 @@
   "workitems.startBlocked.hidden_other": "以及 {{count}} 个您无法查看的项",
   "workitems.startBlocked.bulkBody_one": "所选项中有 {{count}} 个被阻塞。",
   "workitems.startBlocked.bulkBody_other": "所选项中有 {{count}} 个被阻塞。",
-  "workitems.startBlocked.continue": "继续"
+  "workitems.startBlocked.continue": "继续",
+  "feed.needsYou.title": "待你处理",
+  "feed.needsYou.empty": "没有代理在等你。",
+  "feed.needsYou.waiting": "已等待 {{when}}",
+  "feed.needsYou.unreachable": "目前无法连接 loom;这是最后已知的状态。",
+  "feed.needsYou.readOnly": "你可以查看此会话,但无法回复。",
+  "feed.needsYou.approve": "批准",
+  "feed.needsYou.openSession": "打开会话",
+  "feed.needsYou.failed": "无法加载等待你的代理。"
 }

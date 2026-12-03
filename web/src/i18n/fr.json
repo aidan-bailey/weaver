@@ -1906,5 +1906,13 @@
   "workitems.startBlocked.hidden_other": "et {{count}} que vous ne pouvez pas voir",
   "workitems.startBlocked.bulkBody_one": "{{count}} des éléments sélectionnés est bloqué.",
   "workitems.startBlocked.bulkBody_other": "{{count}} des éléments sélectionnés sont bloqués.",
-  "workitems.startBlocked.continue": "Continuer"
+  "workitems.startBlocked.continue": "Continuer",
+  "feed.needsYou.title": "On vous attend",
+  "feed.needsYou.empty": "Aucun agent n'attend votre réponse.",
+  "feed.needsYou.waiting": "En attente {{when}}",
+  "feed.needsYou.unreachable": "Impossible de joindre loom pour le moment ; voici le dernier état connu.",
+  "feed.needsYou.readOnly": "Vous pouvez consulter cette session, mais pas y répondre.",
+  "feed.needsYou.approve": "Approuver",
+  "feed.needsYou.openSession": "Ouvrir la session",
+  "feed.needsYou.failed": "Impossible de charger les agents qui vous attendent."
 }

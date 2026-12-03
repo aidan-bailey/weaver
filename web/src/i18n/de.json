@@ -1196,7 +1196,7 @@
   "agent.status.starting": "Startet",
   "agent.status.working": "Arbeitet",
   "agent.status.needs_you": "Braucht dich",
-  "agent.status.your_turn": "Du bist dran",
+  "agent.status.your_turn": "Sie sind dran",
   "agent.status.done": "Fertig",
   "agent.status.paused": "Pausiert",
   "agent.status.ended": "Beendet",
@@ -1906,5 +1906,13 @@
   "workitems.startBlocked.hidden_other": "und {{count}}, die Sie nicht sehen können",
   "workitems.startBlocked.bulkBody_one": "{{count}} der ausgewählten Elemente ist blockiert.",
   "workitems.startBlocked.bulkBody_other": "{{count}} der ausgewählten Elemente sind blockiert.",
-  "workitems.startBlocked.continue": "Fortfahren"
+  "workitems.startBlocked.continue": "Fortfahren",
+  "feed.needsYou.title": "Sie sind dran",
+  "feed.needsYou.empty": "Kein Agent wartet auf Sie.",
+  "feed.needsYou.waiting": "Wartet {{when}}",
+  "feed.needsYou.unreachable": "loom ist gerade nicht erreichbar; dies ist der zuletzt bekannte Stand.",
+  "feed.needsYou.readOnly": "Sie können diese Sitzung ansehen, aber nicht beantworten.",
+  "feed.needsYou.approve": "Genehmigen",
+  "feed.needsYou.openSession": "Sitzung öffnen",
+  "feed.needsYou.failed": "Die auf Sie wartenden Agenten konnten nicht geladen werden."
 }

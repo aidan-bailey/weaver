@@ -2011,5 +2011,13 @@
   "workitems.startBlocked.hidden_other": "and {{count}} you can't see",
   "workitems.startBlocked.bulkBody_one": "{{count}} of the selected items is blocked.",
   "workitems.startBlocked.bulkBody_other": "{{count}} of the selected items are blocked.",
-  "workitems.startBlocked.continue": "Continue"
+  "workitems.startBlocked.continue": "Continue",
+  "feed.needsYou.title": "Need yous",
+  "feed.needsYou.empty": "No agents are waiting on you.",
+  "feed.needsYou.waiting": "Waiting {{when}}",
+  "feed.needsYou.unreachable": "Can't reach loom right now; this is the last known state.",
+  "feed.needsYou.readOnly": "You can view this session but not answer it.",
+  "feed.needsYou.approve": "Approve",
+  "feed.needsYou.openSession": "Open session",
+  "feed.needsYou.failed": "Couldn't load the agents waiting on you."
 }

@@ -114,7 +114,9 @@ func TestOAuthCallback_MicrosoftExistingLinkStillSignsIn(t *testing.T) {
 	}
 }
 
-// A first Microsoft login whose email nobody holds still creates an account.
+// A first Microsoft login whose email nobody holds still creates an account,
+// under the synthetic address: Microsoft's mail is never verified, so taking it
+// would squat the address before its real owner registers.
 func TestOAuthCallback_MicrosoftNewUserCreated(t *testing.T) {
 	userRepo := newMockUserRepo()
 	oauthRepo := newMockOAuthAccountRepo()
@@ -129,8 +131,11 @@ func TestOAuthCallback_MicrosoftNewUserCreated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if token == "" || user.Email != "newcomer@example.com" || user.GlobalRole != model.RoleUser {
-		t.Fatalf("expected a new ordinary user, got token=%q user=%+v", token, user)
+	if token == "" || user.Email != "microsoft_new-ms-id@oauth.weaver.local" || user.GlobalRole != model.RoleUser {
+		t.Fatalf("expected a new ordinary user under the synthetic address, got token=%q user=%+v", token, user)
+	}
+	if _, err := userRepo.GetByEmail(context.Background(), "newcomer@example.com"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected newcomer@example.com to stay unregistered, got err=%v", err)
 	}
 	if accounts, _ := oauthRepo.ListByUserID(context.Background(), user.ID); len(accounts) != 1 {
 		t.Fatalf("expected 1 oauth account, got %d", len(accounts))

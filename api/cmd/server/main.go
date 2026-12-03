@@ -462,7 +462,7 @@ func main() {
 	r.Use(middleware.Recovery)
 	r.Use(middleware.CORS(cfg.BaseURL))
 	r.Use(middleware.SecurityHeaders)
-	r.Use(middleware.BodyLimit(1 << 20)) // 1MB limit for non-multipart requests
+	r.Use(middleware.BodyLimit(handler.DefaultMaxBodySize)) // every route; upload routes raise it with MaxBodySize
 	r.Use(middleware.Metrics)
 
 	// Health checks (unauthenticated)
@@ -509,7 +509,7 @@ func main() {
 
 			// User profile
 			r.Patch("/user/profile", auth.UpdateProfile)
-			r.Post("/user/avatar", auth.UploadAvatar)
+			r.With(middleware.MaxBodySize(handler.AvatarMaxBodySize)).Post("/user/avatar", auth.UploadAvatar)
 			r.Delete("/user/avatar", auth.DeleteAvatar)
 
 			// API key management
@@ -781,7 +781,7 @@ func main() {
 								})
 								r.Route("/"+handler.PathAttachments, func(r chi.Router) {
 									r.Get("/", items.ListAttachments)
-									r.Post("/", items.UploadAttachment)
+									r.With(middleware.MaxBodySize(handler.UploadMaxBodySize(cfg.MaxUploadSize))).Post("/", items.UploadAttachment)
 									r.Get("/{attachmentId}", items.DownloadAttachment)
 									r.Patch("/{attachmentId}", items.UpdateAttachmentComment)
 									r.Delete("/{attachmentId}", items.DeleteAttachment)
@@ -826,7 +826,7 @@ func main() {
 						r.Get("/events", portal.ListEvents)
 						r.Route("/attachments", func(r chi.Router) {
 							r.Get("/", portal.ListAttachments)
-							r.Post("/", portal.UploadAttachment)
+							r.With(middleware.MaxBodySize(handler.UploadMaxBodySize(cfg.MaxUploadSize))).Post("/", portal.UploadAttachment)
 							r.Get("/{attachmentId}", portal.DownloadAttachment)
 							r.Patch("/{attachmentId}", portal.UpdateAttachmentComment)
 							r.Delete("/{attachmentId}", portal.DeleteAttachment)

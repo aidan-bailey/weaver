@@ -1186,13 +1186,16 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 		}
 	}
 
-	// Case 3: Create new user, if OAuth sign-up is open.
+	// Case 3: Create new user, if OAuth sign-up is open. Take the provider's
+	// email only when the provider verified it; an unverified one would squat
+	// the address before its real owner registers. The provider email is kept
+	// on the oauth_accounts row.
 	if user == nil {
 		if !s.oauthRegistrationEnabled(ctx) {
 			return nil, fmt.Errorf("%s sign-up for provider user %s: %w", provider, info.ProviderUserID, errOAuthRegistrationDisabled)
 		}
 		email := info.Email
-		if email == "" {
+		if email == "" || !info.EmailVerified {
 			email = provider + "_" + info.ProviderUserID + "@oauth.weaver.local"
 		}
 

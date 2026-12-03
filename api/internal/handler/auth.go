@@ -1141,7 +1141,12 @@ func (h *AuthHandler) UploadAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := r.ParseMultipartForm(2 << 20); err != nil {
+	if err := r.ParseMultipartForm(avatarMaxFileSize); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, CodeValidationError, "file must be under 2 MB")
+			return
+		}
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid multipart form")
 		return
 	}
@@ -1159,7 +1164,7 @@ func (h *AuthHandler) UploadAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if header.Size > 2<<20 {
+	if header.Size > avatarMaxFileSize {
 		writeError(w, http.StatusRequestEntityTooLarge, CodeValidationError, "file must be under 2 MB")
 		return
 	}

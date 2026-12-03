@@ -65,3 +65,25 @@ func TestOAuthCallback_MicrosoftMailMatchDoesNotSignInAsExistingUser(t *testing.
 		t.Fatalf("expected the admin to keep their email, got %v", got)
 	}
 }
+
+// Pre-hijack: a first Microsoft login with an unverified mail nobody holds yet
+// signs in, but under the synthetic address, so the real owner can still
+// register that email later.
+func TestOAuthCallback_MicrosoftNewUserDoesNotSquatEmail(t *testing.T) {
+	ms := service.NewMicrosoftProvider("ms-client", "ms-secret",
+		"http://localhost:3000/auth/microsoft/callback", fakeMicrosoftClient("squatter-ms-id", "victim@example.com"))
+	env := newOAuthTestEnvFor(t, "http://localhost:3000", ms)
+
+	state, cookie := env.startLogin(t)
+	w := env.callback(t, state, cookie.Value)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := env.userRepo.GetByEmail(context.Background(), "victim@example.com"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected victim@example.com to stay unregistered, got err=%v", err)
+	}
+	if _, err := env.userRepo.GetByEmail(context.Background(), "microsoft_squatter-ms-id@oauth.weaver.local"); err != nil {
+		t.Fatalf("expected the user under the synthetic address: %v", err)
+	}
+}

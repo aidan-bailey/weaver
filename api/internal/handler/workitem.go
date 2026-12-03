@@ -1276,7 +1276,7 @@ func (h *WorkItemHandler) UploadAttachment(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Limit request body size (maxUploadSize + 1MB overhead for multipart headers)
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadSize+1024*1024)
+	r.Body = http.MaxBytesReader(w, r.Body, UploadMaxBodySize(h.maxUploadSize))
 
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		if err.Error() == "http: request body too large" {

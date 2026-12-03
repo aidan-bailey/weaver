@@ -43,6 +43,17 @@ test.describe('Login redirect', () => {
     await expect(page).toHaveURL(/\/d\/projects/, { timeout: 10000 });
   });
 
+  test('ignores a backslash next param and redirects to /d/projects', async ({ testUser, page }) => {
+    // Browsers read `\` as `/`, so `/\evil.com` would resolve to `//evil.com`.
+    await page.goto('/login?next=%2F%5Cevil.com');
+
+    await page.getByLabel('Email').fill(testUser.email);
+    await page.getByLabel('Password').fill(testUser.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+    await expect(page).toHaveURL(/\/d\/projects/, { timeout: 10000 });
+  });
+
   test('redirects to original URL after OAuth login', async ({ testUser, testProject, page, request }) => {
     // Deep link target (the URL the user was originally trying to reach)
     const item = await api.createWorkItem(request, testUser.token, testProject.key, {
@@ -85,5 +96,34 @@ test.describe('Login redirect', () => {
     // Should land on the original deep link, not /d/projects
     await expect(page).toHaveURL(new RegExp(targetPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), { timeout: 10000 });
     await expect(page.getByText('OAuth Redirect Test Item')).toBeVisible({ timeout: 10000 });
+  });
+
+  test('ignores a backslash next path after OAuth login', async ({ testUser, page }) => {
+    await page.addInitScript(() => {
+      window.sessionStorage.setItem('weaver_oauth_next', '/\\evil.com');
+    });
+
+    await page.route('**/api/v1/auth/discord/callback', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: {
+            token: testUser.token,
+            user: {
+              id: testUser.id,
+              email: testUser.email,
+              display_name: testUser.displayName,
+              global_role: 'user',
+              has_password: true,
+            },
+          },
+        }),
+      });
+    });
+
+    await page.goto('/auth/discord/callback?code=test&state=test');
+
+    await expect(page).toHaveURL(/\/d\/projects/, { timeout: 10000 });
   });
 });

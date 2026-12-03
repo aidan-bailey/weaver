@@ -6,6 +6,7 @@
 //     GITHUB_APP_CLIENT_ID, unexpired and at most 10 minutes long;
 //   - installation tokens must be ones it issued;
 //   - a private repository without a token is a 404.
+// It also serves a fixture git repository for the repository mirror (serveGit).
 // At start it writes the App's private key to KEY_FILE (a Compose volume the
 // API and worker read), so no key is committed. Dependency-free on purpose.
 import crypto from 'node:crypto'
@@ -78,6 +79,23 @@ function repoJSON(r) {
   }
 }
 
+// FIXTURE_DIR holds bare repositories (test/e2e/fixtures/git/make-fixture.sh)
+// served over git's dumb HTTP protocol at /git/<owner>/<repo>/<path>, where
+// the E2E worker's /etc/gitconfig points https://github.com/. Every repository
+// of OWNER maps to the one fixture, so specs can use unique names.
+const FIXTURE_DIR = process.env.FIXTURE_DIR || '/fixtures'
+
+function serveGit(res, owner, rest) {
+  const root = path.join(FIXTURE_DIR, owner.toLowerCase(), 'fixture.git')
+  const file = path.normalize(path.join(root, rest))
+  if (owner.toLowerCase() !== OWNER || !file.startsWith(root + path.sep)) return send(res, 404, notFound)
+  fs.readFile(file, (err, data) => {
+    if (err) return send(res, 404, notFound)
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+    res.end(data)
+  })
+}
+
 const badCredentials = { message: 'Bad credentials' }
 const notFound = { message: 'Not Found' }
 
@@ -85,6 +103,10 @@ const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://stub')
 
   if (req.method === 'GET' && pathname === '/health') return send(res, 200, { ok: true })
+
+  // Dumb HTTP ignores ?service=git-upload-pack, so git falls back to it.
+  const gitPath = pathname.match(/^\/git\/([^/]+)\/[^/]+\/(.+)$/)
+  if (req.method === 'GET' && gitPath) return serveGit(res, gitPath[1], gitPath[2])
 
   if (req.method === 'GET' && pathname === '/app/installations') {
     if (!validAppJWT(req)) return send(res, 401, badCredentials)

@@ -59,17 +59,31 @@ services:
       retries: 10
     restart: "no"
 
+  git-fixture:
+    # Builds the bare repository the GitHub stub serves to repository mirrors.
+    image: alpine/git
+    entrypoint: ["sh", "/fixture/make-fixture.sh"]
+    volumes:
+      - ./test/e2e/fixtures/git:/fixture:ro
+      - git-fixtures:/fixtures
+    restart: "no"
+
   github-stub:
     # Stands in for api.github.com (test/e2e/stubs/github/server.mjs) and
-    # generates the GitHub App key the API and worker read from /keys.
+    # generates the GitHub App key the API and worker read from /keys. It also
+    # serves the git fixture to repository mirrors.
     image: node:22-alpine
     command: ["node", "/stub/server.mjs"]
+    depends_on:
+      git-fixture:
+        condition: service_completed_successfully
     environment:
       GITHUB_APP_CLIENT_ID: "Iv1.e2e"
       KEY_FILE: "/keys/app.pem"
     volumes:
       - ./test/e2e/stubs/github:/stub:ro
       - github-app-key:/keys
+      - git-fixtures:/fixtures:ro
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:8090/health"]
       interval: 2s
@@ -203,8 +217,14 @@ services:
       LOOM_AGENT_WEAVER_URL: "http://api:8080"
       ASSISTANT_URL: "http://assistant-stub:7431"
       ASSISTANT_TOKEN: "e2e-assistant-token"
+      MIRROR_DIR: "/var/lib/weaver/mirrors"
+      MIRROR_POLL_INTERVAL: "2s"
+    tmpfs:
+      - /var/lib/weaver/mirrors
     volumes:
       - github-app-key:/keys:ro
+      # Points https://github.com/ at the GitHub stub's git fixture.
+      - ./test/e2e/fixtures/git/gitconfig:/etc/gitconfig:ro
     restart: "no"
 
   web:
@@ -251,4 +271,5 @@ services:
     restart: "no"
 
 volumes:
+  git-fixtures:
   github-app-key:

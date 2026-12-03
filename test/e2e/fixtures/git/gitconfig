@@ -1,0 +1,4 @@
+# Mounted at /etc/gitconfig in the E2E worker: repository mirrors fetch
+# github.com repositories from the GitHub stub instead.
+[url "http://github-stub:8090/git/"]
+	insteadOf = https://github.com/

@@ -425,6 +425,7 @@
   "errors.namespace_slug_invalid": "Le slug du namespace doit contenir 2 à 30 caractères alphanumériques minuscules ou tirets, commençant par une lettre.",
   "errors.namespace_slug_reserved": "Le slug de namespace \"{{slug}}\" est réservé.",
   "errors.project_key_in_use": "La clé de projet \"{{key}}\" est déjà utilisée.",
+  "errors.project_ref_ambiguous": "La clé de projet \"{{key}}\" existe dans plusieurs espaces de noms. Utilisez <namespace>/{{key}}.",
   "errors.project_key_invalid": "La clé du projet doit contenir 2 à 5 caractères alphanumériques majuscules commençant par une lettre.",
   "errors.project_key_reserved": "La clé de projet \"{{key}}\" est réservée.",
   "errors.project_limit_reached": "Limite de propriété de projets atteinte. Contactez un administrateur pour augmenter votre limite.",

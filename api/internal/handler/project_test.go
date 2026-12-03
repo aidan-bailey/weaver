@@ -129,6 +129,10 @@ func (m *mockProjectRepo) CountByOwner(_ context.Context, _ uuid.UUID) (int, err
 	return count, nil
 }
 
+func (m *mockProjectRepo) ListScope(_ context.Context, _ uuid.UUID, _ bool) ([]model.ScopedProject, error) {
+	return nil, nil
+}
+
 func (m *mockProjectRepo) ResolveNamespaces(_ context.Context, _ []string) (map[string]model.ProjectNamespaceInfo, error) {
 	return nil, nil
 }

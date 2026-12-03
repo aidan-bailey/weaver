@@ -425,6 +425,7 @@
   "errors.namespace_slug_invalid": "命名空间标识必须为2-30个小写字母数字字符或连字符，以字母开头。",
   "errors.namespace_slug_reserved": "命名空间标识 \"{{slug}}\" 已被保留。",
   "errors.project_key_in_use": "项目键 \"{{key}}\" 已被使用。",
+  "errors.project_ref_ambiguous": "项目键 \"{{key}}\" 存在于多个命名空间中。请使用 <namespace>/{{key}}。",
   "errors.project_key_invalid": "项目键必须为2-5个大写字母数字字符，以字母开头。",
   "errors.project_key_reserved": "项目键 \"{{key}}\" 已被保留。",
   "errors.project_limit_reached": "项目所有权限制已达到。请联系管理员增加您的限制。",

@@ -425,6 +425,7 @@
   "errors.namespace_slug_invalid": "O identificador do namespace deve ter 2-30 caracteres alfanuméricos minúsculos ou hífens, começando com uma letra.",
   "errors.namespace_slug_reserved": "O identificador de namespace \"{{slug}}\" é reservado.",
   "errors.project_key_in_use": "A chave de projeto \"{{key}}\" já está em uso.",
+  "errors.project_ref_ambiguous": "A chave de projeto \"{{key}}\" existe em mais de um namespace. Use <namespace>/{{key}}.",
   "errors.project_key_invalid": "A chave do projeto deve ter 2-5 caracteres alfanuméricos maiúsculos começando com uma letra.",
   "errors.project_key_reserved": "A chave de projeto \"{{key}}\" é reservada.",
   "errors.project_limit_reached": "Limite de propriedade de projetos atingido. Entre em contato com um administrador para aumentar seu limite.",

@@ -122,6 +122,54 @@ func (r *ProjectRepository) ListAll(ctx context.Context) ([]model.Project, error
 	return scanProjects(rows)
 }
 
+// scopeColumns are the ScopedProject columns shared by both scope queries.
+const scopeColumns = `p.id, p.key, p.name, ns.id, ns.slug, ns.display_name, COALESCE(ns.icon, 'building2'), COALESCE(ns.color, 'slate')`
+
+// scopeMemberQuery lists the projects where the user holds a non-customer role.
+const scopeMemberQuery = `SELECT ` + scopeColumns + `, pm.role
+	FROM projects p
+	JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1 AND pm.role <> 'customer'
+	JOIN namespaces ns ON ns.id = p.namespace_id
+	WHERE p.deleted_at IS NULL
+	ORDER BY ns.slug, p.key`
+
+// scopeAllQuery lists every non-deleted project (for admins), with the user's
+// role when they are a member. Admins see customer projects too.
+const scopeAllQuery = `SELECT ` + scopeColumns + `, COALESCE(pm.role, '')
+	FROM projects p
+	LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
+	JOIN namespaces ns ON ns.id = p.namespace_id
+	WHERE p.deleted_at IS NULL
+	ORDER BY ns.slug, p.key`
+
+// ListScope returns the projects the user may see across namespaces: every
+// non-deleted project when all is set, otherwise those where the user has a
+// non-customer membership. Never cached.
+func (r *ProjectRepository) ListScope(ctx context.Context, userID uuid.UUID, all bool) ([]model.ScopedProject, error) {
+	query := scopeMemberQuery
+	if all {
+		query = scopeAllQuery
+	}
+	rows, err := r.db.QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("querying project scope: %w", err)
+	}
+	defer rows.Close()
+
+	var result []model.ScopedProject
+	for rows.Next() {
+		var p model.ScopedProject
+		if err := rows.Scan(&p.ProjectID, &p.ProjectKey, &p.ProjectName, &p.NamespaceID, &p.NamespaceSlug, &p.NamespaceName, &p.NamespaceIcon, &p.NamespaceColor, &p.Role); err != nil {
+			return nil, fmt.Errorf("scanning project scope: %w", err)
+		}
+		result = append(result, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating project scope: %w", err)
+	}
+	return result, nil
+}
+
 // Update modifies a project's mutable fields.
 func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) error {
 	businessHoursJSON, err := json.Marshal(project.BusinessHours)

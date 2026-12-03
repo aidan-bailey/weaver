@@ -20,6 +20,9 @@ type mockProjectRepo struct {
 	byKey            map[string]*model.Project
 	listAllCalled    bool
 	listByUserCalled bool
+	scopeRows        []model.ScopedProject // returned by ListScope
+	scopeAll         *bool                 // the all argument of the last ListScope call
+	scopeErr         error
 }
 
 func newMockProjectRepo() *mockProjectRepo {
@@ -133,6 +136,11 @@ func (m *mockProjectRepo) CountByOwner(_ context.Context, userID uuid.UUID) (int
 	// This mock counts all non-deleted projects as owned by the user.
 	// For more precise testing, the caller can pre-populate the repo.
 	return count, nil
+}
+
+func (m *mockProjectRepo) ListScope(_ context.Context, _ uuid.UUID, all bool) ([]model.ScopedProject, error) {
+	m.scopeAll = &all
+	return m.scopeRows, m.scopeErr
 }
 
 func (m *mockProjectRepo) ResolveNamespaces(_ context.Context, _ []string) (map[string]model.ProjectNamespaceInfo, error) {

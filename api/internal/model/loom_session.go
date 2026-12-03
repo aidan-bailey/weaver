@@ -10,6 +10,24 @@ import (
 // session from loom.
 const LoomSessionStarting = "starting"
 
+// Close steps, in the order the close machine runs them (a close_step value),
+// then the two ends: closed, or failed for good.
+const (
+	LoomCloseStepPausing     = "pausing"
+	LoomCloseStepWaitingJobs = "waiting_jobs"
+	LoomCloseStepCopying     = "copying"
+	LoomCloseStepArchiving   = "archiving"
+	LoomCloseStepKilling     = "killing"
+	LoomCloseStepClosed      = "closed"
+	LoomCloseStepFailed      = "failed"
+)
+
+// The kinds of an archived chat (loom_session_chats.kind).
+const (
+	LoomChatConversation = "conversation"
+	LoomChatAgent        = "agent"
+)
+
 // LoomSession is a loom agent session Weaver started for a work item. Status,
 // SessionGroup, Verdict and WaitReason are loom's values as last seen.
 // Handlers map it to a response DTO.
@@ -29,8 +47,42 @@ type LoomSession struct {
 	SyncedAt           *time.Time
 	SyncError          *string // an error key: loom_unreachable or loom_unauthorized
 	EndedAt            *time.Time
+	CloseRequestedAt   *time.Time // set by Close, cleared when a close fails for good
+	CloseRequestedBy   *uuid.UUID
+	CloseStep          *string // one of the LoomCloseStep values
+	CloseError         *string // error key of the last failed attempt
+	CloseSkipJobs      bool    // "Copy now": stop waiting for loom's jobs
+	ArchiveZipKey      *string // object key of the chats zip; nil when none was stored
+	ArchiveZipBytes    *int64
+	ArchivedAt         *time.Time // when the copy and zip were stored, before the kill
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+}
+
+// Closing reports whether a close was requested and has not ended the session.
+func (s *LoomSession) Closing() bool {
+	return s.CloseRequestedAt != nil && s.EndedAt == nil
+}
+
+// LoomSessionChat is one conversation or subagent copied from a closed loom
+// session. For a conversation ConversationID is its own ID; for an agent it is
+// the parent's.
+type LoomSessionChat struct {
+	ID               uuid.UUID
+	LoomSessionRowID uuid.UUID
+	Kind             string // LoomChatConversation or LoomChatAgent
+	LoomChatID       string
+	ConversationID   string
+	Entrypoint       *string
+	AgentType        *string
+	Description      *string
+	IsCurrent        bool
+	StartedAt        *time.Time
+	UpdatedAtLoom    *time.Time
+	LoomBytes        int64 // loom's reported size
+	TurnCount        int
+	StorageKey       string
+	CreatedAt        time.Time
 }
 
 // LoomSessionState is the part of loom's session record Weaver stores.

@@ -1,9 +1,9 @@
-import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentChat, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 
 /** What the header badge and the Agent tab show for a session. */
-export type AgentBadge = 'starting' | 'working' | 'needs_you' | 'your_turn' | 'done' | 'paused' | 'ended' | 'sync_error'
+export type AgentBadge = 'starting' | 'working' | 'needs_you' | 'your_turn' | 'done' | 'paused' | 'ended' | 'sync_error' | 'closing'
 
 /** A Badge colour (components/ui/Badge.tsx) per state. */
 export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | 'yellow' | 'red' | 'indigo'> = {
@@ -15,6 +15,7 @@ export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | '
   paused: 'gray',
   ended: 'gray',
   sync_error: 'red',
+  closing: 'yellow',
 }
 
 /** Poll intervals: the Agent tab open on a live session, and otherwise (the header badge). */
@@ -33,6 +34,7 @@ export function agentSessionQueryKey(projectKey: string, itemNumber: number, nam
 /** agentBadge maps Weaver's row to a badge: loom's group, with `done` from the verdict. */
 export function agentBadge(s: AgentSession): AgentBadge {
   if (s.ended_at) return 'ended'
+  if (isClosing(s)) return 'closing'
   if (s.sync_error) return 'sync_error'
   if (s.status === 'starting' || !s.session_group) return 'starting'
   if (s.session_group === 'your_turn' && s.verdict === 'done') return 'done'
@@ -42,6 +44,61 @@ export function agentBadge(s: AgentSession): AgentBadge {
 /** isLive: the session has not ended. */
 export function isLive(s: AgentSession | null | undefined): boolean {
   return !!s && !s.ended_at
+}
+
+/** isClosing: a close was requested and the session has not ended yet. */
+export function isClosing(s: AgentSession | null | undefined): boolean {
+  return !!s && !s.ended_at && !!s.close_requested_at
+}
+
+/** isCloseFailed: a live session whose last close attempt failed and that no close is retrying. */
+export function isCloseFailed(s: AgentSession | null | undefined): boolean {
+  return !!s && !s.ended_at && !s.close_requested_at && s.close_step === 'failed'
+}
+
+/** liveJobCount is the number of loom jobs of the session still held, queued or running. */
+export function liveJobCount(loom: Session | null | undefined): number {
+  return (loom?.jobs ?? []).filter((j) => j.state === 'held' || j.state === 'queued' || j.state === 'running').length
+}
+
+export interface ArchiveChatGroup {
+  conversation: AgentChat
+  agents: AgentChat[]
+}
+
+/**
+ * groupArchiveChats nests each archived subagent chat under its conversation (conversations keep
+ * their given order, current first). Agents whose conversation is not archived go under a
+ * synthetic conversation (empty `id`, nothing to open) at the end, keyed by their conversation_id.
+ */
+export function groupArchiveChats(chats: AgentChat[]): ArchiveChatGroup[] {
+  const groups = new Map<string, ArchiveChatGroup>()
+  for (const c of chats) {
+    if (c.kind === 'conversation') groups.set(c.conversation_id, { conversation: c, agents: [] })
+  }
+  const orphans = new Map<string, ArchiveChatGroup>()
+  for (const c of chats) {
+    if (c.kind === 'conversation') continue
+    const known = groups.get(c.conversation_id)
+    if (known) {
+      known.agents.push(c)
+      continue
+    }
+    let orphan = orphans.get(c.conversation_id)
+    if (!orphan) {
+      orphan = {
+        conversation: {
+          id: '', kind: 'conversation', loom_chat_id: c.conversation_id, conversation_id: c.conversation_id,
+          entrypoint: null, agent_type: null, description: null, is_current: false, started_at: null,
+          updated_at: null, bytes: 0, turn_count: 0,
+        },
+        agents: [],
+      }
+      orphans.set(c.conversation_id, orphan)
+    }
+    orphan.agents.push(c)
+  }
+  return [...groups.values(), ...orphans.values()]
 }
 
 /** agentPollMs is the refetch interval for an item's session view; false stops polling. */

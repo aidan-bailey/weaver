@@ -2,10 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   answerAgentAsk,
+  closeAgentSession,
+  copyAgentNow,
   getAgentSession,
+  getArchivedChat,
   getAgentTurns,
   getLoomStatus,
   listActiveAgentSessions,
+  listAgentArchives,
   listLoomWorkspaces,
   listNeedsYou,
   listProjectAgentSessions,
@@ -111,15 +115,61 @@ export function useNeedsYouCount(): number | undefined {
 }
 
 export function useStartAgentSession(projectKey: string, itemNumber: number) {
-  const qc = useQueryClient()
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
   return useMutation({
     mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input),
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber) }),
-        qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
-        qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
-      ]),
+    onSettled: invalidate,
+  })
+}
+
+/** Invalidates what a close request changes: the session view, the project's rows and the Feed. */
+function useInvalidateAgentSession(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
+  return () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber) }),
+      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
+      qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
+    ])
+}
+
+/** Closes the item's session; also the retry of a failed close. */
+export function useCloseAgentSession(projectKey: string, itemNumber: number) {
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+  return useMutation({
+    mutationFn: () => closeAgentSession(projectKey, itemNumber),
+    onSettled: invalidate,
+  })
+}
+
+/** Skips the wait for loom jobs in a close. */
+export function useCopyAgentNow(projectKey: string, itemNumber: number) {
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+  return useMutation({
+    mutationFn: () => copyAgentNow(projectKey, itemNumber),
+    onSettled: invalidate,
+  })
+}
+
+/**
+ * The item's archived sessions. `endedAt` (the view's session's ended_at) is part of the key, so a
+ * close that finishes while the tab is open refetches the list: the new archive appears.
+ */
+export function useAgentArchives(projectKey: string, itemNumber: number, enabled: boolean, endedAt?: string | null) {
+  return useQuery({
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber), 'archives', endedAt ?? null],
+    queryFn: () => listAgentArchives(projectKey, itemNumber),
+    enabled: enabled && !!projectKey && itemNumber > 0,
+  })
+}
+
+/** One archived chat's turns; an archive never changes, so it is never refetched. */
+export function useArchivedChat(projectKey: string, itemNumber: number, sessionId: string, chatId: string) {
+  return useQuery({
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber), 'archives', sessionId, 'chats', chatId],
+    queryFn: () => getArchivedChat(projectKey, itemNumber, sessionId, chatId),
+    enabled: !!sessionId && !!chatId,
+    staleTime: Infinity,
   })
 }
 

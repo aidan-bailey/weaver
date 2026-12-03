@@ -210,6 +210,18 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
   namespaces are re-enabled.
+- Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
+  `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
+  through the `close_step` machine (`pausing`, `waiting_jobs`, `copying`, `archiving`, `killing`,
+  then `closed`, or `failed` with a `close_error`), as far as loom allows in one run: it pauses
+  the session, waits for its running jobs (or until the user chooses Copy now), copies every
+  conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
+  and kills the loom session. Each step is safe to re-run. The files live in object storage under
+  `loom-archives/<loom_sessions row id>/` (`session.json`, `conversations/<id>.json`,
+  `agents/<conversation>/<agent>.json`, `chats.zip`), and one `loom_session_chats` row per copied
+  chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
+  read back through `…/agent-session/archives` and the zip through its download route. The worker
+  therefore opens object storage (`STORAGE_*`, as the API does) at startup.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

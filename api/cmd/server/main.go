@@ -306,8 +306,11 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid loom configuration")
 	}
+	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
+		Chats:             repository.NewLoomSessionChatRepository(db),
+		Storage:           store,
 		Projects:          projectRepo,
 		Members:           projectMemberRepo,
 		Items:             workItemRepo,
@@ -855,6 +858,11 @@ func main() {
 									r.Get("/turns", agentSessions.Turns)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)
+									r.Post("/close", agentSessions.Close)
+									r.Post("/close/copy-now", agentSessions.CopyNow)
+									r.Get("/archives", agentSessions.ListArchives)
+									r.Get("/archives/{sessionId}/chats/{chatId}", agentSessions.ArchivedChat)
+									r.Get("/archives/{sessionId}/zip", agentSessions.ArchiveZip)
 								})
 								r.Post("/watch", items.ToggleWatch)
 								r.Get("/"+handler.PathEvents, items.ListEvents)

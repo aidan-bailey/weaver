@@ -1,28 +1,9 @@
 import { randomUUID } from 'crypto';
-import type { APIRequestContext } from '@playwright/test';
-import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { LOOM_WORKSPACE, createLoggedInUser, ensureLoomAgent, stubSessions } from '../../lib/loom';
+import { LOOM_WORKSPACE, createLoggedInUser, setUpAgentItem as setUp, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
-
-/** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it. */
-async function setUp(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
-  const adminToken = getAdminToken();
-  const botId = await ensureLoomAgent(request, adminToken);
-  await api.addMember(request, testUser.token, testProject.key, botId, 'member');
-  const suffix = randomUUID().slice(0, 8);
-  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
-    url: `https://git.example.test/e2e/agent-${suffix}`,
-    name: `agent-repo-${suffix}`,
-  });
-  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
-  await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
-  const item = await api.createWorkItem(request, testUser.token, testProject.key, {
-    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id],
-  });
-  return { repo, item, displayId: `${testProject.key}-${item.item_number}` };
-}
 
 test.describe('Agent sessions', () => {
   test('start an agent, answer its question, reply, and the agent can use its key', async ({ page, request, testUser, testProject }) => {

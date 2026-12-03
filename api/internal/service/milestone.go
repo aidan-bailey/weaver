@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -119,7 +120,8 @@ func (s *MilestoneService) Create(ctx context.Context, info *model.AuthInfo, pro
 // MilestoneRepository.Create does not classify the UNIQUE (project_id, name)
 // violation (it returns the driver error wrapped), so a failed create of any
 // kind re-lists: if a concurrent caller created the milestone, that one is
-// returned, otherwise the create error is.
+// returned, otherwise the create error is (joined with the list error when the
+// re-list failed too).
 func (s *MilestoneService) EnsureNamed(ctx context.Context, projectID uuid.UUID, name, description string) (*model.Milestone, error) {
 	existing, err := s.findNamed(ctx, projectID, name)
 	if err != nil {
@@ -137,11 +139,15 @@ func (s *MilestoneService) EnsureNamed(ctx context.Context, projectID uuid.UUID,
 		Status:      model.MilestoneStatusOpen,
 	}
 	if err := s.milestones.Create(ctx, m); err != nil {
+		createErr := fmt.Errorf("creating milestone %q: %w", name, err)
 		existing, listErr := s.findNamed(ctx, projectID, name)
-		if listErr == nil && existing != nil {
+		if listErr != nil {
+			return nil, errors.Join(createErr, fmt.Errorf("re-listing milestones after the failed create: %w", listErr))
+		}
+		if existing != nil {
 			return existing, nil
 		}
-		return nil, fmt.Errorf("creating milestone %q: %w", name, err)
+		return nil, createErr
 	}
 
 	log.Ctx(ctx).Info().

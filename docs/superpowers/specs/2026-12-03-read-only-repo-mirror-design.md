@@ -205,14 +205,17 @@ have no metadata at all.
 
 ### API
 
-- Every source repository response (namespace catalog, project repositories, work item repositories)
+- Every source repository response (namespace catalog and project repositories; work item responses leave it out)
   gains an additive `mirror` field, mapped in `toSourceRepoResponse`:
-  `null` when the repository isn't wanted, otherwise
+  `{status: "none"}` when the repository isn't wanted, otherwise
   `{status, error, default_branch, head_sha, branch_count, size_bytes, last_synced_at, last_attempt_at}`,
   where `error` is the stable key (as `sync_error` is), not a translated string. A repository linked
   only through work items, with no project assignment, is not wanted. In practice that can't occur,
   because items link only their project's repositories.
-  A wanted repository with no row yet reports `status: "pending"`. `syncing` is reported while
+  A wanted repository with no row yet reports `status: "pending"`. (Changed while planning:
+  the spec first said `null` for an unwanted repository. Catalog and project responses always
+  carry `mirror` now, with `status: "none"` there, and work item responses leave the field out,
+  as they already leave out `auth`.) `syncing` is reported while
   `lease_until` is in the future.
 - The existing sync action (`POST …/repositories/{id}/sync`, `SourceRepoService.SyncNamespaceRepo`)
   also sets the mirror's `sync_requested_at = now()` when the repository is wanted (upserting the

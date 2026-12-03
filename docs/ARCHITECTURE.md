@@ -45,7 +45,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`).
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, and `repository.mirror` when
+  `MIRROR_DIR` is set).
 
 ### Semantic search
 
@@ -87,6 +88,42 @@ which catalog repositories they use (`project_source_repositories`), and work it
 - Without NATS, repositories stay `pending`.
 - The default namespace's catalog is managed from System Settings → Repositories, and other
   namespaces' from Namespace Settings → Repositories.
+
+#### Read-only mirrors
+
+The worker keeps a read-only bare git mirror of every catalog repository linked to at least one
+project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design.md`).
+
+- "Wanted" is computed, never stored: not deleted and assigned to a non-deleted project in the
+  repository's own namespace (`mirrorWantedSQL`, `api/internal/repository/repo_mirror.go`).
+  `repository_mirrors` holds one row per mirror: status, error key, last sync and attempt, head
+  facts, and a lease.
+- `api/internal/vcs/gitmirror` is the only code that runs `git`. Its runner allows only
+  `init`, `config`, `fetch`, `ls-remote`, `symbolic-ref`, `for-each-ref`, `rev-parse` and
+  `count-objects`, so it cannot push. Each mirror's push URL is also unusable. Tokens travel
+  only in `GIT_CONFIG_*` environment variables (an `http.extraHeader`), and are scrubbed from
+  errors. Before git connects, the upstream host (after `insteadOf`) must not resolve to a
+  loopback, link-local or unspecified address, and the checked address is pinned with
+  `http.curloptResolve`. Redirects are off.
+- **On-disk contract** for readers (the code viewer and assistant code access):
+  `<MIRROR_DIR>/<source_repository_id>.git`, bare, holding `refs/heads/*` and `refs/tags/*` as
+  upstream has them, with `HEAD` a symref to upstream's default branch.
+- `repository.mirror` (`workers.MirrorTask`) is a `PeriodicTask` that runs every
+  `MIRROR_POLL_INTERVAL`, not a NATS task, because a clone outlasts the dispatcher's 30 s ack wait.
+  Each run prunes unwanted, unleased mirrors and orphan directories. It then claims due mirrors
+  into a background pool of `MIRROR_CONCURRENCY` and returns without waiting. A mirror is due
+  when it has never been tried, a Sync was requested since its last attempt, or its last attempt
+  is older than `MIRROR_SYNC_INTERVAL`. A claim is a lease (`lease_token`,
+  `lease_until = now + MIRROR_FETCH_TIMEOUT + 1m`). The result is written only while the
+  token still holds, and a failure keeps the last good state. Credentials come from the same
+  `workers.RepoCredentials` metadata sync uses.
+- The API annotates catalog and project responses with `mirror` (`none` when no project
+  links the repository, else `pending`, `syncing`, `ok` or `error`). Work item responses
+  leave it out. Sync (`POST …/repositories/{id}/sync`) also requests a mirror sync, and on a
+  generic repository that is all it does.
+- Compose mounts the `repomirrors` volume in `worker` and sets `MIRROR_DIR`. `MIRROR_DIR=`
+  (empty) in `.env` turns mirroring off. E2E points `https://github.com/` at the GitHub stub's
+  git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
 ### Loom agent sessions
 

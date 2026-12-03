@@ -11,6 +11,7 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 - **Work item links** — link a work item to 0..* of its project's repositories from the item's Repositories tab, the create form or the MCP tools (`list_project_repositories`, `link_repository`, `unlink_repository`); links appear in the Activity log
 - **Repository filter** — filter the work item list by repository (including "No repository"); saved searches keep the filter
 - **`REPO_SYNC_INTERVAL`** — how often the worker re-syncs stale repositories (default `1h`)
+- **Read-only repository mirrors** — the worker keeps a read-only git mirror of every repository linked to a project, in sync with upstream branches and tags (every `MIRROR_SYNC_INTERVAL`, default `15m`, or on **Sync**), and repository rows show the mirror's status, last sync and error. Weaver never pushes to an upstream. **Upgrading starts mirroring every project-linked repository** into the new `repomirrors` volume; set `MIRROR_DIR=` (empty) in `.env` to opt out. Generic (non-GitHub) repositories are mirrored too, and their **Sync** button now queues a mirror sync
 
 # v0.4.1
 

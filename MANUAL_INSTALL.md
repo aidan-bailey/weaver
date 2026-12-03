@@ -139,6 +139,21 @@ WorkingDirectory=/opt/weaver
 WantedBy=multi-user.target
 ```
 
+### Repository mirrors
+
+The worker keeps a read-only git mirror of every repository linked to a project. It needs `git`
+on `PATH` and a writable directory in `MIRROR_DIR`. Leave `MIRROR_DIR` empty or unset to turn
+mirroring off. Weaver never pushes to an upstream. Mirrors refuse hosts that resolve to loopback
+or link-local addresses, and allow private networks, so internal git servers work.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MIRROR_DIR` | unset (Compose: `/var/lib/weaver/mirrors` on the `repomirrors` volume) | where mirrors live; unset or empty turns mirroring off |
+| `MIRROR_SYNC_INTERVAL` | `15m` | how old a mirror's last attempt must be before it is fetched again |
+| `MIRROR_FETCH_TIMEOUT` | `10m` | the limit on one repository's sync |
+| `MIRROR_CONCURRENCY` | `2` | concurrent fetches per worker |
+| `MIRROR_POLL_INTERVAL` | `1m` | how often the worker looks for due mirrors |
+
 ## 6. Web Frontend
 
 The `html/` directory contains the built frontend. Serve it with Nginx (or any static file server) and proxy `/api/` requests to the API.

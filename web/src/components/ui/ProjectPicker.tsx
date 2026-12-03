@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { Fragment, useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@/api/projects'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
@@ -98,30 +98,31 @@ export function ProjectPicker({ projects, value, onChange, disabled, error }: Pr
           </div>
           <ul className="max-h-48 overflow-auto">
             {groups.map((group) => (
-              <li key={group.slug} role="presentation">
+              <Fragment key={group.slug}>
                 {showHeaders && (
-                  <div className="px-3 py-1 text-[0.7rem] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 bg-gray-50 dark:bg-gray-900/40">
+                  <li
+                    role="presentation"
+                    className="px-3 py-1 text-[0.7rem] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 bg-gray-50 dark:bg-gray-900/40"
+                  >
                     {namespaceName(group.slug)}
-                  </div>
+                  </li>
                 )}
-                <ul>
-                  {group.rows.map((p) => (
-                    <li key={p.id}>
-                      <button
-                        type="button"
-                        aria-label={projectOptionLabel(p, namespaceName(group.slug))}
-                        className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
-                          p.id === value ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''
-                        }`}
-                        onClick={() => { onChange(p.id); setOpen(false); setSearch('') }}
-                      >
-                        <ProjectKeyBadge size="icon">{p.key}</ProjectKeyBadge>
-                        <span className="text-gray-900 dark:text-gray-100 font-medium truncate">{p.name}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </li>
+                {group.rows.map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      aria-label={projectOptionLabel(p, namespaceName(group.slug))}
+                      className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
+                        p.id === value ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''
+                      }`}
+                      onClick={() => { onChange(p.id); setOpen(false); setSearch('') }}
+                    >
+                      <ProjectKeyBadge size="icon">{p.key}</ProjectKeyBadge>
+                      <span className="text-gray-900 dark:text-gray-100 font-medium truncate">{p.name}</span>
+                    </button>
+                  </li>
+                ))}
+              </Fragment>
             ))}
             {filtered.length === 0 && (
               <li className="px-3 py-2 text-sm text-gray-400 dark:text-gray-500">{t('workitems.form.noProjectsFound')}</li>

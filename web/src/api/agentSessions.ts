@@ -70,6 +70,12 @@ export async function getAgentSession(projectKey: string, itemNumber: number): P
   }
 }
 
+/** Each of the project's work items' latest agent session (items that never had one are absent). */
+export async function listProjectAgentSessions(projectKey: string): Promise<AgentSession[]> {
+  const res = await api.get<DataResponse<AgentSession[]>>(`${nsPrefix()}/projects/${projectKey}/agent-sessions`)
+  return res.data.data ?? []
+}
+
 export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput) {
   const res = await api.post<DataResponse<{ session: AgentSession }>>(sessionPath(projectKey, itemNumber), input)
   return res.data.data.session

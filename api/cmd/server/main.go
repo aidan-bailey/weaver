@@ -737,6 +737,7 @@ func main() {
 							r.Post("/", sourceRepos.AssignProject)
 							r.Delete("/{repoId}", sourceRepos.UnassignProject)
 						})
+						r.Get("/"+handler.PathAgentSessions, agentSessions.ListProject)
 						r.Route("/"+handler.PathStats, func(r chi.Router) {
 							r.Get("/timeline", stats.Timeline)
 						})

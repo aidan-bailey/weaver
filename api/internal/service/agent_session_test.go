@@ -94,6 +94,13 @@ func (f *asFakeSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*mo
 	cp := *best
 	return &cp, nil
 }
+func (f *asFakeSessions) LatestForProject(context.Context, uuid.UUID) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		out = append(out, *r)
+	}
+	return out, nil
+}
 func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
 	var out []model.LoomSession
 	for _, r := range f.rows {

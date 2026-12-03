@@ -4,6 +4,8 @@ import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { RepoTags } from '@/components/workitems/RepoTags'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
+import { AgentIndicator } from '@/components/agent/AgentIndicator'
+import type { AgentSession } from '@/api/agentSessions'
 import { isBlocked } from '@/utils/dependencies'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
@@ -29,11 +31,13 @@ interface WorkItemMobileCardProps {
   inboxItemId?: string
   isWatching: boolean
   isCompleted?: boolean
+  /** The item's agent session, shown as a status pill. */
+  agentSession?: AgentSession
   onClick: () => void
   onMiddleClick?: () => void
 }
 
-export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, onClick, onMiddleClick }: WorkItemMobileCardProps) {
+export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, agentSession, onClick, onMiddleClick }: WorkItemMobileCardProps) {
   return (
     <div
       className="relative w-full text-left rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
@@ -78,8 +82,9 @@ export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, in
       {item.description && (
         <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{getDescriptionPreview(item.description)}</p>
       )}
-      {(isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
+      {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <AgentIndicator session={agentSession} />
           <BlockedBadge summary={item.blocker_summary} />
           <ParentChip parent={item.parent} isCompleted={isCompleted} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />

@@ -7,6 +7,7 @@ import {
   AGENT_POLL_IDLE_MS,
   AGENT_POLL_OPEN_MS,
   agentBadge,
+  agentIndicatorTooltip,
   agentPollMs,
   agentRepoChoices,
   canReply,
@@ -15,6 +16,7 @@ import {
   repoDisplayName,
   isLive,
   loomSessionUrl,
+  sessionsByItem,
 } from './agentSession'
 
 const row = (over: Partial<AgentSession> = {}): AgentSession => ({
@@ -141,5 +143,44 @@ describe('defaultSplitTitle', () => {
     expect(bytes(t)).toBeLessThanOrEqual(500)
     expect(new TextDecoder().decode(new TextEncoder().encode(t))).not.toContain('�')
     expect(t.endsWith(' (acme/api)')).toBe(true)
+  })
+})
+
+describe('sessionsByItem', () => {
+  it('indexes sessions by work item ID', () => {
+    const m = sessionsByItem([row({ id: 'a', work_item_id: 'w1' }), row({ id: 'b', work_item_id: 'w2' })])
+    expect(m.get('w1')?.id).toBe('a')
+    expect(m.get('w2')?.id).toBe('b')
+    expect(m.has('w3')).toBe(false)
+  })
+  it('is empty without data', () => {
+    expect(sessionsByItem(undefined).size).toBe(0)
+  })
+})
+
+describe('agentIndicatorTooltip', () => {
+  const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key}${JSON.stringify(opts)}` : key)
+  const fmt = (iso: string) => `<${iso}>`
+
+  it('shows the status, wait reason and last sync of a live session', () => {
+    const s = row({ session_group: 'needs_you', wait_reason: 'permission', synced_at: '2026-12-01T10:00:00Z', updated_at: 'u' })
+    expect(agentIndicatorTooltip(s, t, fmt).split('\n')).toEqual([
+      'agent.indicator.label{"status":"agent.status.needs_you"}',
+      'agent.indicator.waiting{"reason":"permission"}',
+      'agent.indicator.updated{"when":"<2026-12-01T10:00:00Z>"}',
+    ])
+  })
+
+  it('falls back to updated_at before the first sync', () => {
+    const s = row({ status: 'starting', session_group: null, updated_at: '2026-12-01T09:00:00Z' })
+    expect(agentIndicatorTooltip(s, t, fmt)).toContain('agent.indicator.updated{"when":"<2026-12-01T09:00:00Z>"}')
+  })
+
+  it('shows when an ended session ended, and no stale wait reason', () => {
+    const s = row({ ended_at: '2026-12-02T00:00:00Z', wait_reason: 'permission' })
+    expect(agentIndicatorTooltip(s, t, fmt).split('\n')).toEqual([
+      'agent.indicator.label{"status":"agent.status.ended"}',
+      'agent.indicator.endedAt{"when":"<2026-12-02T00:00:00Z>"}',
+    ])
   })
 })

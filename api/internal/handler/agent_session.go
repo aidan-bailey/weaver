@@ -92,6 +92,26 @@ func (h *AgentSessionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ListProject handles GET /api/v1/{namespace}/projects/{projectKey}/agent-sessions:
+// each work item's latest session, for the Board and List views.
+func (h *AgentSessionHandler) ListProject(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	rows, err := h.svc.ListForProject(r.Context(), info, chi.URLParam(r, "projectKey"))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list agent sessions")
+		return
+	}
+	out := make([]agentSessionResponse, 0, len(rows))
+	for i := range rows {
+		out = append(out, toAgentSessionResponse(&rows[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
 // Start handles POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session
 func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)

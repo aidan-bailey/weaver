@@ -178,3 +178,33 @@ func (r *LoomSessionRepository) ListActive(ctx context.Context) ([]model.LoomSes
 	}
 	return out, nil
 }
+
+// latestForProjectQuery picks, per work item in the project that is not
+// deleted, the row LatestForItem would: the active session, else the most
+// recently created one.
+const latestForProjectQuery = `SELECT DISTINCT ON (work_item_id) ` + loomSessionColumns + `
+	FROM loom_sessions
+	WHERE work_item_id IN (SELECT id FROM work_items WHERE project_id = $1 AND deleted_at IS NULL)
+	ORDER BY work_item_id, (ended_at IS NULL) DESC, created_at DESC`
+
+// LatestForProject returns each of the project's work items' latest session
+// (as LatestForItem picks it); items that never had one are absent.
+func (r *LoomSessionRepository) LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, latestForProjectQuery, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the project's loom sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.LoomSession
+	for rows.Next() {
+		var s model.LoomSession
+		if err := scanLoomSession(rows, &s); err != nil {
+			return nil, fmt.Errorf("scanning loom session: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the project's loom sessions: %w", err)
+	}
+	return out, nil
+}

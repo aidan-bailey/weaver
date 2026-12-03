@@ -63,6 +63,13 @@ func (f *ashSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model
 	return nil, model.ErrNotFound
 }
 func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
+func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		out = append(out, *r)
+	}
+	return out, nil
+}
 
 type ashProjects struct{ p *model.Project }
 
@@ -233,6 +240,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
 	})
+	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions, e.h.ListProject)
 	r.Get("/namespaces/{slug}/loom/workspaces", e.h.LoomWorkspaces)
 	r.Get("/admin/loom", e.h.AdminStatus)
 	w := httptest.NewRecorder()
@@ -405,5 +413,41 @@ func TestAgentSessionHandler_StartMultipleRepos(t *testing.T) {
 	}
 	if key := ashErrorKey(t, w); key != "agent_multiple_repos" {
 		t.Fatalf("error key %q", key)
+	}
+}
+
+func TestAgentSessionHandler_ListProject(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.user(model.ProjectRoleMember)
+	viewer := e.user(model.ProjectRoleViewer)
+	const listPath = "/acme/projects/PROJ/" + PathAgentSessions
+
+	w := e.serve(http.MethodGet, listPath, "", viewer)
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty list: %d %s", w.Code, w.Body.String())
+	}
+
+	if w := e.serve(http.MethodGet, listPath, "", e.user("")); w.Code != http.StatusNotFound {
+		t.Fatalf("non-member: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, listPath, "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, "/acme/projects/NOPE/"+PathAgentSessions, "", viewer); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown project: %d", w.Code)
+	}
+
+	w = e.serve(http.MethodPost, ashBase+"/", `{"instructions":"go"}`, member)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodGet, listPath, "", viewer)
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 1 || rows[0]["status"] != model.LoomSessionStarting ||
+		rows[0]["work_item_id"] == "" || rows[0]["loom_session_id"] != float64(42) {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
 }

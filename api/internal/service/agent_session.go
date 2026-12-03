@@ -43,6 +43,7 @@ type AgentSessionRepository interface {
 	End(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
+	LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
 }
 
@@ -252,30 +253,40 @@ func syncErrorKey(err error) string {
 // itemFor resolves the project and work item and checks the caller holds
 // one of roles in the project. System admins pass; system keys never do.
 func (s *AgentSessionService) itemFor(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, roles []string) (*model.Project, *model.WorkItem, error) {
-	if info == nil || info.IsSystemKey() {
-		return nil, nil, model.ErrForbidden
-	}
-	project, err := s.projects.GetByKey(ctx, projectKey)
+	project, err := s.projectFor(ctx, info, projectKey, roles)
 	if err != nil {
-		return nil, nil, fmt.Errorf("resolving project: %w", err)
-	}
-	if info.GlobalRole != model.RoleAdmin {
-		member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
-		if err != nil {
-			if errors.Is(err, model.ErrNotFound) {
-				return nil, nil, model.ErrNotFound
-			}
-			return nil, nil, fmt.Errorf("checking project membership: %w", err)
-		}
-		if !hasRole(member.Role, roles) {
-			return nil, nil, model.ErrForbidden
-		}
+		return nil, nil, err
 	}
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolving work item: %w", err)
 	}
 	return project, item, nil
+}
+
+// projectFor resolves the project and checks the caller holds one of roles
+// in it. System admins pass; system keys never do.
+func (s *AgentSessionService) projectFor(ctx context.Context, info *model.AuthInfo, projectKey string, roles []string) (*model.Project, error) {
+	if info == nil || info.IsSystemKey() {
+		return nil, model.ErrForbidden
+	}
+	project, err := s.projects.GetByKey(ctx, projectKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolving project: %w", err)
+	}
+	if info.GlobalRole != model.RoleAdmin {
+		member, err := s.members.GetByProjectAndUser(ctx, project.ID, info.UserID)
+		if err != nil {
+			if errors.Is(err, model.ErrNotFound) {
+				return nil, model.ErrNotFound
+			}
+			return nil, fmt.Errorf("checking project membership: %w", err)
+		}
+		if !hasRole(member.Role, roles) {
+			return nil, model.ErrForbidden
+		}
+	}
+	return project, nil
 }
 
 // --- start ---
@@ -518,6 +529,21 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
 	}
 	return view, nil
+}
+
+// ListForProject returns each of the project's work items' latest session,
+// as Get picks it, from the rows the sync task keeps fresh; it never calls
+// loom. Requires project owner/admin/member/viewer.
+func (s *AgentSessionService) ListForProject(ctx context.Context, info *model.AuthInfo, projectKey string) ([]model.LoomSession, error) {
+	project, err := s.projectFor(ctx, info, projectKey, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.sessions.LatestForProject(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the project's agent sessions: %w", err)
+	}
+	return rows, nil
 }
 
 // Turns relays a page of the active session's turns, passing only the

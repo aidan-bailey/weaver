@@ -25,6 +25,8 @@ import { BoardView } from '@/components/workitems/BoardView'
 import { RepoTags } from '@/components/workitems/RepoTags'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
+import { AgentIndicator } from '@/components/agent/AgentIndicator'
+import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -155,6 +157,7 @@ function getDescriptionPreview(description: string): string {
 export function WorkItemListPage() {
   const { t } = useTranslation()
   const { projectKey } = useParams<{ projectKey: string }>()
+  const agentSessions = useProjectAgentSessions(projectKey ?? '')
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -706,6 +709,7 @@ export function WorkItemListPage() {
                 )}
               </span>
             </Tooltip>
+            <AgentIndicator session={agentSessions.get(row.id)} />
             <BlockedBadge summary={row.blocker_summary} />
             <ParentChip parent={row.parent} isCompleted={done} />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
@@ -983,6 +987,7 @@ export function WorkItemListPage() {
                     assigneeName={assigneeName}
                     inboxItemId={inboxByWorkItemId.get(item.id)}
                     isWatching={watchedItemIdSet.has(item.id)}
+                    agentSession={agentSessions.get(item.id)}
                     isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
                     onClick={() => {
                       sessionStorage.setItem(activeRowStorageKey, String(item.item_number))
@@ -1022,6 +1027,7 @@ export function WorkItemListPage() {
           transitionsMap={transitionsMap}
           readOnly={readOnly}
           strikethroughCompleted={strikethroughEnabled}
+          agentSessions={agentSessions}
           onItemClick={(item) => {
             sessionStorage.setItem(filterStorageKey, currentParamsString())
             navigate(p(`/projects/${projectKey}/items/${item.item_number}`))

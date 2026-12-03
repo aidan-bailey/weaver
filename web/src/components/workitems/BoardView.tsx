@@ -6,6 +6,8 @@ import { PriorityBadge } from './PriorityBadge'
 import { RepoTags } from './RepoTags'
 import { ParentChip, SubItemRollup } from './SubItemBadges'
 import { BlockedBadge } from './BlockedBadge'
+import { AgentIndicator } from '@/components/agent/AgentIndicator'
+import type { AgentSession } from '@/api/agentSessions'
 import { isBlocked, needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from './StartBlockedConfirm'
 import { TypeBadge } from './TypeBadge'
@@ -35,9 +37,11 @@ interface BoardViewProps {
   onItemMiddleClick?: (item: WorkItem) => void
   readOnly?: boolean
   strikethroughCompleted?: boolean
+  /** Agent sessions by work item ID; an item with one shows its status. */
+  agentSessions?: ReadonlyMap<string, AgentSession>
 }
 
-export function BoardView({ projectKey, items, statuses, transitionsMap, onItemClick, onItemMiddleClick, readOnly = false, strikethroughCompleted = true }: BoardViewProps) {
+export function BoardView({ projectKey, items, statuses, transitionsMap, onItemClick, onItemMiddleClick, readOnly = false, strikethroughCompleted = true, agentSessions }: BoardViewProps) {
   const { t } = useTranslation()
   const updateMutation = useUpdateWorkItem(projectKey)
   const [draggedItem, setDraggedItem] = useState<DraggedItem | null>(null)
@@ -237,6 +241,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
                   <BoardCard
                     key={item.id}
                     item={item}
+                    agentSession={agentSessions?.get(item.id)}
                     transitionsMap={transitionsMap}
                     statuses={statuses}
                     isDragging={draggedItem?.itemNumber === item.item_number}
@@ -271,6 +276,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
 
 function BoardCard({
   item,
+  agentSession,
   transitionsMap,
   statuses,
   isDragging,
@@ -283,6 +289,7 @@ function BoardCard({
   onDragEnd,
 }: {
   item: WorkItem
+  agentSession?: AgentSession
   transitionsMap?: Record<string, { to_status: string }[]>
   statuses: WorkflowStatus[]
   isDragging?: boolean
@@ -375,8 +382,9 @@ function BoardCard({
       {item.description && (
         <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{item.description}</p>
       )}
-      {(isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
+      {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <AgentIndicator session={agentSession} />
           <BlockedBadge summary={item.blocker_summary} />
           <ParentChip parent={item.parent} isCompleted={isCompleted} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />

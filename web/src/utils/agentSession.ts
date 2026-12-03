@@ -41,6 +41,30 @@ export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: 
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
 }
 
+/** sessionsByItem indexes a project's sessions (one per item) by work item ID. */
+export function sessionsByItem(rows: AgentSession[] | undefined): Map<string, AgentSession> {
+  const out = new Map<string, AgentSession>()
+  for (const r of rows ?? []) out.set(r.work_item_id, r)
+  return out
+}
+
+type Translate = (key: string, opts?: Record<string, unknown>) => string
+
+/**
+ * agentIndicatorTooltip is the List/Board indicator's tooltip, one fact per line: the status,
+ * what a live session waits on, and when the state was last read (or the session ended).
+ */
+export function agentIndicatorTooltip(s: AgentSession, t: Translate, formatTime: (iso: string) => string): string {
+  const lines = [t('agent.indicator.label', { status: t(`agent.status.${agentBadge(s)}`) })]
+  if (isLive(s) && s.wait_reason) lines.push(t('agent.indicator.waiting', { reason: s.wait_reason }))
+  if (s.ended_at) {
+    lines.push(t('agent.indicator.endedAt', { when: formatTime(s.ended_at) }))
+  } else {
+    lines.push(t('agent.indicator.updated', { when: formatTime(s.synced_at ?? s.updated_at) }))
+  }
+  return lines.join('\n')
+}
+
 export interface AgentRepoChoices {
   /** Linked repositories with a loom workspace. */
   usable: WorkItemRepo[]

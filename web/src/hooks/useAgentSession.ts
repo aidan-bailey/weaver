@@ -6,13 +6,14 @@ import {
   getAgentTurns,
   getLoomStatus,
   listLoomWorkspaces,
+  listProjectAgentSessions,
   sendAgentReply,
   startAgentSession,
 } from '@/api/agentSessions'
-import type { StartAgentInput } from '@/api/agentSessions'
+import type { AgentSession, StartAgentInput } from '@/api/agentSessions'
 import type { AnswerBody } from '@/api/loomTypes'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
-import { AGENT_POLL_OPEN_MS, agentPollMs } from '@/utils/agentSession'
+import { AGENT_POLL_IDLE_MS, AGENT_POLL_OPEN_MS, agentPollMs, sessionsByItem } from '@/utils/agentSession'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
 
 const agentSessionKey = (projectKey: string, itemNumber: number) =>
@@ -37,11 +38,33 @@ export function useAgentSession(projectKey: string, itemNumber: number, opts: { 
   })
 }
 
+/**
+ * The project's agent sessions by work item ID, for the List and Board views; empty while loom is
+ * off. Polled at the worker's sync interval, since the rows change only when it reads loom.
+ */
+export function useProjectAgentSessions(projectKey: string): ReadonlyMap<string, AgentSession> {
+  const { enabled } = useLoomSettings()
+  const { data } = useQuery({
+    queryKey: ['projects', projectKey, 'agent-sessions'],
+    queryFn: () => listProjectAgentSessions(projectKey),
+    enabled: enabled && !!projectKey,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+    select: sessionsByItem,
+  })
+  return data ?? EMPTY_SESSIONS
+}
+
+const EMPTY_SESSIONS: ReadonlyMap<string, AgentSession> = new Map()
+
 export function useStartAgentSession(projectKey: string, itemNumber: number) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input),
-    onSettled: () => qc.invalidateQueries({ queryKey: agentSessionKey(projectKey, itemNumber) }),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: agentSessionKey(projectKey, itemNumber) }),
+        qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
+      ]),
   })
 }
 

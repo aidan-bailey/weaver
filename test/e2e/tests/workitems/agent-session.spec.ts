@@ -155,6 +155,45 @@ test.describe('Agent sessions', () => {
     }
   });
 
+  test('the List and Board show the agent status of items with a session, and nothing on others', async ({ page, request, testUser, testProject }) => {
+    const { repo, item } = await setUp(request, testUser, testProject);
+    await api.createWorkItem(request, testUser.token, testProject.key, { title: 'No agent here', type: 'task' });
+    try {
+      const sessionUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`;
+      const headers = { Authorization: `Bearer ${testUser.token}` };
+      const started = await request.post(sessionUrl, { headers, data: {} });
+      expect(started.status()).toBe(201);
+      // Reading the item's session stores loom's state on the row, as the worker's sync would.
+      await expect.poll(async () => {
+        const res = await request.get(sessionUrl, { headers });
+        return (await res.json()).data.session.session_group;
+      }, { timeout: 15000 }).toBe('needs_you');
+
+      const indicator = (scope: ReturnType<typeof page.locator>) => scope.getByTestId('agent-indicator').filter({ visible: true });
+
+      await page.goto(`/d/projects/${testProject.key}/items`);
+      const table = page.getByRole('table');
+      const row = table.getByRole('row').filter({ hasText: 'Fix login redirect' });
+      await expect(indicator(row)).toHaveText('Needs you', { timeout: 10000 });
+      await expect(indicator(row)).toHaveAttribute('data-agent-status', 'needs_you');
+      await expect(indicator(table.getByRole('row').filter({ hasText: 'No agent here' }))).toHaveCount(0);
+
+      // The tooltip gives the status, what the agent waits on, and when it was last read.
+      await indicator(row).hover();
+      const tip = page.getByRole('tooltip');
+      await expect(tip).toContainText('Agent: Needs you');
+      await expect(tip).toContainText('Waiting: Claude asked a question');
+      await expect(tip).toContainText('Updated');
+
+      await page.goto(`/d/projects/${testProject.key}/items?view=board`);
+      const card = page.locator('div[draggable]').filter({ hasText: 'Fix login redirect' });
+      await expect(indicator(card)).toHaveText('Needs you', { timeout: 10000 });
+      await expect(indicator(page.locator('div[draggable]').filter({ hasText: 'No agent here' }))).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('a viewer sees no Start button', async ({ browser, request, testUser, testProject }) => {
     const { repo, item } = await setUp(request, testUser, testProject);
     const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');

@@ -545,6 +545,9 @@ func main() {
 				})
 			})
 
+			// User's waiting agent sessions (Feed)
+			r.Get("/user/agent-sessions/needs-you", agentSessions.ListNeedsYou)
+
 			// User watchlist
 			r.Get("/user/watchlist", items.ListWatchedItemIDs)
 

@@ -86,6 +86,27 @@ func toActiveAgentSessionResponse(s *model.ActiveLoomSession) activeAgentSession
 	}
 }
 
+// needsYouAgentSessionResponse is a row of the Feed's Need yous: the active
+// row plus where the item lives and whether the user's project role may
+// answer the agent (a viewer sees the row but cannot reply).
+type needsYouAgentSessionResponse struct {
+	activeAgentSessionResponse
+	ProjectKey    string `json:"project_key"`
+	ProjectName   string `json:"project_name"`
+	NamespaceSlug string `json:"namespace_slug"`
+	NamespaceName string `json:"namespace_name"`
+	CanAnswer     bool   `json:"can_answer"`
+}
+
+func toNeedsYouAgentSessionResponse(s *model.NeedsYouLoomSession) needsYouAgentSessionResponse {
+	return needsYouAgentSessionResponse{
+		activeAgentSessionResponse: toActiveAgentSessionResponse(&s.ActiveLoomSession),
+		ProjectKey:                 s.ProjectKey, ProjectName: s.ProjectName,
+		NamespaceSlug: s.NamespaceSlug, NamespaceName: s.NamespaceName,
+		CanAnswer: service.CanAnswerAgent(s.Role),
+	}
+}
+
 type agentSessionViewResponse struct {
 	Session   agentSessionResponse `json:"session"`
 	Loom      json.RawMessage      `json:"loom"`
@@ -149,6 +170,26 @@ func (h *AgentSessionHandler) ListActive(w http.ResponseWriter, r *http.Request)
 	out := make([]activeAgentSessionResponse, 0, len(rows))
 	for i := range rows {
 		out = append(out, toActiveAgentSessionResponse(&rows[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// ListNeedsYou handles GET /api/v1/user/agent-sessions/needs-you: the agent
+// sessions waiting on the caller across their projects, for the Feed.
+func (h *AgentSessionHandler) ListNeedsYou(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	rows, err := h.svc.ListNeedsYou(r.Context(), info)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list waiting agent sessions")
+		return
+	}
+	out := make([]needsYouAgentSessionResponse, 0, len(rows))
+	for i := range rows {
+		out = append(out, toNeedsYouAgentSessionResponse(&rows[i]))
 	}
 	writeData(w, http.StatusOK, out)
 }

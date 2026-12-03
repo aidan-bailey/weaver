@@ -195,6 +195,8 @@ type ashEnv struct {
 	members ashMembers
 	nsRoles ashNSMembers
 	repo    model.SourceRepo
+	// sessions is the fake the service reads rows from.
+	sessions *ashSessions
 }
 
 func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
@@ -214,8 +216,9 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	for _, r := range extra {
 		links = append(links, model.WorkItemSourceRepo{SourceRepo: r})
 	}
+	e.sessions = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
 	deps := service.AgentSessionDeps{
-		Sessions: &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}, Projects: ashProjects{project},
+		Sessions: e.sessions, Projects: ashProjects{project},
 		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{links},
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
 		KeyMinter: ashKeys{}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
@@ -256,6 +259,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 	})
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions, e.h.ListProject)
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions+"/active", e.h.ListActive)
+	r.Get("/user/agent-sessions/needs-you", e.h.ListNeedsYou)
 	r.Get("/namespaces/{slug}/loom/workspaces", e.h.LoomWorkspaces)
 	r.Get("/admin/loom", e.h.AdminStatus)
 	w := httptest.NewRecorder()
@@ -502,6 +506,69 @@ func TestAgentSessionHandler_ListActive(t *testing.T) {
 	}
 	if v, ok := r["repository_name"]; !ok || v != nil {
 		t.Fatalf("repository gone: want null repository_name, got %v (present %v)", v, ok)
+	}
+}
+
+func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
+	const path = "/user/agent-sessions/needs-you"
+	e := newASHEnv(t, true)
+	user := e.user("")
+
+	w := e.serve(http.MethodGet, path, "", user)
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty list: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.serve(http.MethodGet, path, "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+
+	full := "acme/weaver"
+	group, verdict := "your_turn", "done"
+	e.sessions.needsYou = []model.NeedsYouLoomSession{
+		{
+			ActiveLoomSession: model.ActiveLoomSession{
+				LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Running"},
+				ItemNumber:  23, ItemTitle: "Fix login redirect", RepoFullName: &full,
+			},
+			ProjectKey: "PROJ", ProjectName: "Project", NamespaceSlug: "acme", NamespaceName: "Acme", Role: "member",
+		},
+		{
+			ActiveLoomSession: model.ActiveLoomSession{
+				LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Done", SessionGroup: &group, Verdict: &verdict},
+				ItemNumber:  7, ItemTitle: "Tidy the docs",
+			},
+			ProjectKey: "OTHER", ProjectName: "Other", NamespaceSlug: "beta", NamespaceName: "Beta", Role: "viewer",
+		},
+	}
+	w = e.serve(http.MethodGet, path, "", user)
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 2 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	r := rows[0]
+	if r["project_key"] != "PROJ" || r["project_name"] != "Project" || r["namespace_slug"] != "acme" ||
+		r["namespace_name"] != "Acme" || r["item_number"] != float64(23) || r["repository_name"] != "acme/weaver" ||
+		r["can_answer"] != true {
+		t.Fatalf("member row: %v", r)
+	}
+	r = rows[1]
+	if r["project_key"] != "OTHER" || r["can_answer"] != false || r["verdict"] != "done" || r["session_group"] != "your_turn" {
+		t.Fatalf("viewer row: %v", r)
+	}
+	if v, ok := r["repository_name"]; !ok || v != nil {
+		t.Fatalf("viewer row: want null repository_name, got %v (present %v)", v, ok)
+	}
+
+	off := newASHEnv(t, false)
+	off.sessions.needsYou = e.sessions.needsYou
+	w = off.serve(http.MethodGet, path, "", off.user(""))
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("loom off: %d %s", w.Code, w.Body.String())
 	}
 }
 

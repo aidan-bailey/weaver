@@ -15,34 +15,31 @@ import { useProjectRepos } from '@/hooks/useRepositories'
 import { useRepoFile, useRepoRefs, useRepoTree } from '@/hooks/useRepoCode'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getErrorKey } from '@/utils/apiError'
-import { parseLineHash, parseViewerSplat, repoViewerPath } from '@/utils/repoCode'
+import { parseLineHash, parseViewerSplat, repoViewerPath, wrongModeTarget } from '@/utils/repoCode'
 import type { ViewerMode } from '@/utils/repoCode'
 
 /**
- * The URL to send the user to when the address names a file in tree mode or a folder in blob mode,
- * or null when the address is right. `error` is the file read's error in blob mode. Both modes share
- * the tree query the page already holds for `path`.
+ * Whether the address names the wrong kind of thing (a file in tree mode, a folder in blob mode), and so
+ * where to redirect, with `pending` while the listing that decides it is still loading. `error` is the file
+ * read's error in blob mode. Both modes share the tree query the page already holds for `path`.
  */
 function useWrongModeRedirect(
+  base: string,
   repoId: string,
   refParam: string | undefined,
   mode: ViewerMode,
   path: string,
   error: unknown,
   enabled: boolean,
-): string | null {
-  const { p } = useNamespacePath()
-  const { projectKey = '' } = useParams()
-  const base = p(`/projects/${projectKey}/repositories/${repoId}`)
-  const blobMissing = mode === 'blob' && getErrorKey(error) === 'path_not_found'
-  const { data } = useRepoTree(repoId, refParam, path, enabled && (mode === 'tree' || blobMissing))
-  if (!data) return null
-
-  if (mode === 'tree') {
-    const only = data.entries.length === 1 ? data.entries[0] : undefined
-    return only && only.path === path && only.type !== 'dir' ? repoViewerPath(base, 'blob', path, refParam) : null
+): { to: string | null; pending: boolean } {
+  const errorKey = getErrorKey(error)
+  const blobMissing = mode === 'blob' && errorKey === 'path_not_found'
+  const { data, isLoading } = useRepoTree(repoId, refParam, path, enabled && (mode === 'tree' || blobMissing))
+  const target = data ? wrongModeTarget(mode, path, data.entries, errorKey) : null
+  return {
+    to: target ? repoViewerPath(base, target, path, refParam) : null,
+    pending: blobMissing && isLoading,
   }
-  return blobMissing && !data.entries.some((e) => e.path === path) ? repoViewerPath(base, 'tree', path, refParam) : null
 }
 
 export function RepositoryPage() {
@@ -61,7 +58,8 @@ export function RepositoryPage() {
   const { data: repos, isLoading: reposLoading, error: reposError } = useProjectRepos(projectKey)
   const repo = repos?.find((r) => r.id === repoId)
   const mirror = repo?.mirror
-  const readable = mirror?.status === 'ok' || (mirror?.status === 'error' && mirror.last_synced_at != null)
+  // The API serves code from any mirror that has synced once, including during a re-sync; the header badge shows the sync state.
+  const readable = !!mirror && mirror.status !== 'none' && mirror.last_synced_at != null
 
   const mode = parsed?.mode ?? 'tree'
   const path = parsed?.path ?? ''
@@ -69,12 +67,11 @@ export function RepositoryPage() {
   const tree = useRepoTree(repoId, refParam, path, readable && mode === 'tree')
   // FileView reads the same query; sharing its key gives the header the file's commit without a second request.
   const file = useRepoFile(repoId, refParam, path, readable && mode === 'blob')
-  const [fileError, setFileError] = useState<unknown>(null)
-  const redirect = useWrongModeRedirect(repoId, refParam, mode, path, fileError, readable)
+  const redirect = useWrongModeRedirect(base, repoId, refParam, mode, path, file.error, readable)
   const [treeOpen, setTreeOpen] = useState(false)
 
-  if (!parsed) return <Navigate to={base} replace />
-  if (redirect) return <Navigate to={redirect} replace />
+  if (!parsed) return <Navigate to={repoViewerPath(base, 'tree', '', refParam)} replace />
+  if (redirect.to) return <Navigate to={redirect.to} replace />
 
   if (reposLoading) {
     return (
@@ -114,8 +111,15 @@ export function RepositoryPage() {
         </div>
       )
     }
+  } else if (redirect.pending) {
+    // A folder opened as a file fails path_not_found; hold the error back until the listing says whether to redirect.
+    body = (
+      <div className="flex items-center justify-center py-12">
+        <Spinner />
+      </div>
+    )
   } else if (parsed.mode === 'blob') {
-    body = <FileView repoId={repoId} base={base} refParam={refParam} path={parsed.path} line={line} onError={setFileError} />
+    body = <FileView repoId={repoId} base={base} refParam={refParam} path={parsed.path} line={line} />
   }
 
   const refList = refs.data

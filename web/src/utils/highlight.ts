@@ -94,12 +94,22 @@ function plainTokens(content: string): HlToken[][] {
   return lines.map((text) => (text === '' ? [] : [{ text, className: '' }]))
 }
 
+/**
+ * Whether content is small enough to highlight: within both limits, counting lines the way
+ * highlightTokens produces them, so a trailing newline ends the last line instead of adding one.
+ */
+export function shouldHighlight(content: string): boolean {
+  if (content.length > HIGHLIGHT_MAX_BYTES) return false
+  let lines = content === '' || content.endsWith('\n') ? 0 : 1
+  for (let i = content.indexOf('\n'); i >= 0; i = content.indexOf('\n', i + 1)) {
+    if (++lines > HIGHLIGHT_MAX_LINES) return false
+  }
+  return true
+}
+
 /** One token array per line; plain (one token, className '') above the limits or with no registered language. */
 export function highlightTokens(content: string, language: string | null): HlToken[][] {
-  if (
-    language === null || !hljs.getLanguage(language) ||
-    content.length > HIGHLIGHT_MAX_BYTES || content.split('\n').length > HIGHLIGHT_MAX_LINES
-  ) return plainTokens(content)
+  if (language === null || !hljs.getLanguage(language) || !shouldHighlight(content)) return plainTokens(content)
   const html = hljs.highlight(content, { language, ignoreIllegals: true }).value
   return parseHighlightedHtml(html)
 }

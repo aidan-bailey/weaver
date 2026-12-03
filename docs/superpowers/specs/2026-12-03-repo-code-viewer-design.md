@@ -219,6 +219,8 @@ their external link.
 - **Absolute links** open externally, as they do elsewhere in the app.
 - **Raw HTML** in markdown is not rendered: no `rehype-raw`, the same as the
   rest of the app.
+- **Mermaid** diagrams in repository markdown render as code, because repo
+  content is untrusted and the app's Mermaid component inserts SVG as raw HTML.
 
 ### States
 
@@ -286,9 +288,8 @@ their external link.
     (`#L1`).
   - It switches to `feature` (no README, no `src`), then to tag `v1`.
   - It opens a path missing on the current ref and sees `path_not_found`.
-  - It sees the not-yet-mirrored state for a repo whose mirror isn't `ok` yet,
-    if that can be caught reliably. Otherwise this state is left to manual
-    checks, with the reason noted in the spec.
+  - The not-yet-mirrored state isn't E2E-tested: the stub mirrors within
+    seconds, so the pending window can't be caught reliably.
 
 ### Docs
 

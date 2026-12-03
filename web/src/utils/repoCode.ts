@@ -16,6 +16,25 @@ export function repoViewerPath(base: string, mode: ViewerMode, path: string, ref
   return url
 }
 
+/**
+ * The mode the address should be in when it names the wrong kind of thing, or null when it is right.
+ * `entries` is the listing the tree read returned for `path`; `errorKey` is the file read's error key in blob mode.
+ * A file in tree mode lists as that one non-folder entry; a folder in blob mode fails `path_not_found` and lists
+ * entries that don't include the path itself.
+ */
+export function wrongModeTarget(
+  mode: ViewerMode,
+  path: string,
+  entries: RepoTreeEntry[],
+  errorKey: string | undefined,
+): ViewerMode | null {
+  if (mode === 'tree') {
+    const only = entries.length === 1 ? entries[0] : undefined
+    return only && only.path === path && only.type !== 'dir' ? 'blob' : null
+  }
+  return errorKey === 'path_not_found' && !entries.some((e) => e.path === path) ? 'tree' : null
+}
+
 /** Parses the router splat (already decoded by react-router) into a mode and path. */
 export function parseViewerSplat(splat: string): { mode: ViewerMode; path: string } | null {
   const s = splat.endsWith('/') ? splat.slice(0, -1) : splat

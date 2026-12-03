@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   repoViewerPath, parseViewerSplat, parseLineHash, breadcrumbs, entryName, parentPath,
-  ancestorPaths, sortEntries, findReadme, isMarkdownPath, resolveRepoLink,
+  ancestorPaths, sortEntries, findReadme, isMarkdownPath, resolveRepoLink, wrongModeTarget,
   type RepoTreeEntry,
 } from './repoCode'
 
@@ -144,5 +144,29 @@ describe('resolveRepoLink', () => {
 
   it('keeps a malformed escape as written', () => {
     expect(resolveRepoLink('100%.md', '')).toEqual({ kind: 'repo', path: '100%.md', line: null })
+  })
+})
+
+describe('wrongModeTarget', () => {
+  const file: RepoTreeEntry = { path: 'src/a.go', type: 'file', size: 12 }
+  const dirListing: RepoTreeEntry[] = [
+    { path: 'src/a.go', type: 'file', size: 12 },
+    { path: 'src/b.go', type: 'file', size: 30 },
+  ]
+
+  it('sends a file opened in tree mode to blob mode', () => {
+    expect(wrongModeTarget('tree', 'src/a.go', [file], undefined)).toBe('blob')
+  })
+
+  it('sends a folder opened in blob mode to tree mode', () => {
+    expect(wrongModeTarget('blob', 'src', dirListing, 'path_not_found')).toBe('tree')
+  })
+
+  it('leaves a folder listing in tree mode alone', () => {
+    expect(wrongModeTarget('tree', 'src', dirListing, undefined)).toBeNull()
+  })
+
+  it('leaves a blob-mode failure that is not path_not_found alone', () => {
+    expect(wrongModeTarget('blob', 'src', dirListing, 'file_too_large')).toBeNull()
   })
 })

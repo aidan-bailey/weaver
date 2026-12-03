@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/ui/CopyButton'
@@ -6,8 +6,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { CodeLines } from '@/components/repositories/code/CodeLines'
 import { RepoCodeState } from '@/components/repositories/code/RepoCodeState'
 import { RepoMarkdown } from '@/components/repositories/code/RepoMarkdown'
-import { useRepoFile } from '@/hooks/useRepoCode'
-import { HIGHLIGHT_MAX_BYTES, HIGHLIGHT_MAX_LINES, highlightTokens, languageForPath } from '@/utils/highlight'
+import { useRepoFile, useRepoTree } from '@/hooks/useRepoCode'
+import { highlightTokens, languageForPath, shouldHighlight } from '@/utils/highlight'
 import { entryName, isMarkdownPath, parentPath, repoViewerPath } from '@/utils/repoCode'
 import { formatFileSize } from '@/utils/fileSize'
 
@@ -21,15 +21,12 @@ export function FileView({
   refParam,
   path,
   line,
-  onError,
 }: {
   repoId: string
   base: string
   refParam: string | undefined
   path: string
   line: number | null
-  /** Called with the file read's error, and with null once there is none, for the wrong-mode redirect. */
-  onError?: (err: unknown) => void
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -37,10 +34,9 @@ export function FileView({
   const { data: file, error, refetch } = useRepoFile(repoId, refParam, path, true)
   const [previewChoice, setPreviewChoice] = useState<{ path: string; preview: boolean } | null>(null)
 
-  useEffect(() => {
-    onError?.(error)
-    return () => onError?.(null)
-  }, [error, onError])
+  // The folder's listing, when the sidebar or the folder view already cached it, gives the size of a file too large to read.
+  const parentTree = useRepoTree(repoId, refParam, parentPath(path), false)
+  const entrySize = parentTree.data?.entries.find((e) => e.path === path)?.size
 
   const content = file?.content
   const lines = useMemo(
@@ -54,6 +50,7 @@ export function FileView({
         error={error}
         rootHref={repoViewerPath(base, 'tree', '', refParam)}
         defaultHref={base}
+        fileSize={entrySize}
         onRetry={() => void refetch()}
       />
     )
@@ -69,7 +66,7 @@ export function FileView({
   const markdown = isMarkdownPath(path) && !file.binary && content !== undefined
   // The reader's choice holds for this file only; with no choice, a line anchor means Code and otherwise Preview.
   const preview = markdown && (previewChoice?.path === path ? previewChoice.preview : line === null)
-  const plainLarge = lines.length > HIGHLIGHT_MAX_LINES || (content?.length ?? 0) > HIGHLIGHT_MAX_BYTES
+  const plainLarge = !shouldHighlight(content ?? '')
 
   const toggle = (value: boolean, label: string) => (
     <button

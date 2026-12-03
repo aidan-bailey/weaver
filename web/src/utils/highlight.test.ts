@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  HIGHLIGHT_MAX_LINES, languageForPath, parseHighlightedHtml, highlightTokens,
+  HIGHLIGHT_MAX_LINES, languageForPath, parseHighlightedHtml, highlightTokens, shouldHighlight,
 } from './highlight'
 
 describe('languageForPath', () => {
@@ -86,6 +86,18 @@ describe('highlightTokens', () => {
   it('renders plain above the byte limit', () => {
     const content = 'func ' + 'x'.repeat(200 * 1024)
     expect(highlightTokens(content, 'go')[0]).toEqual([{ text: content, className: '' }])
+  })
+
+  it('highlights a file of exactly the line limit ending in a newline, and not one line more', () => {
+    const lines = (n: number, end: string) => Array.from({ length: n }, () => 'func').join('\n') + end
+    const keywords = (content: string) =>
+      highlightTokens(content, 'go').some((l) => l.some((t) => t.className.includes('hljs-keyword')))
+    expect(keywords(lines(HIGHLIGHT_MAX_LINES, '\n'))).toBe(true)
+    expect(keywords(lines(HIGHLIGHT_MAX_LINES + 1, '\n'))).toBe(false)
+    expect(shouldHighlight(lines(HIGHLIGHT_MAX_LINES, '\n'))).toBe(true)
+    expect(shouldHighlight(lines(HIGHLIGHT_MAX_LINES, ''))).toBe(true)
+    expect(shouldHighlight(lines(HIGHLIGHT_MAX_LINES + 1, '\n'))).toBe(false)
+    expect(shouldHighlight(lines(HIGHLIGHT_MAX_LINES + 1, ''))).toBe(false)
   })
 
   it('falls back to plain for an unregistered language', () => {

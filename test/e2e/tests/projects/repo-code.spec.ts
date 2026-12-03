@@ -49,7 +49,7 @@ test.describe('Repository code', () => {
       const branchesBody = (await branches.json()).data;
       expect(branchesBody.default_branch).toBe('main');
       expect(branchesBody.branches.map((b: { name: string }) => b.name).sort()).toEqual(['feature', 'main']);
-      expect(branchesBody.tags.map((t: { name: string }) => t.name)).toEqual(['v1'])
+      expect(branchesBody.tags.map((t: { name: string }) => t.name)).toEqual(['v1']);
       expect(branchesBody.synced_at).toEqual(expect.any(String));
 
       const file = await codeGet(request, testUser.token, repo.id, 'file?path=README.md');

@@ -102,7 +102,7 @@ function TreeNode({ path, depth, ...ctx }: TreeNodeProps) {
   if (error) {
     return (
       <p role="alert" className={`${NOTE_CLASS} text-red-600 dark:text-red-400`} style={indent(depth)}>
-        {getLocalizedError(error, t, 'repositories.loadFailed')}
+        {getLocalizedError(error, t, 'repositories.code.loadFailed')}
       </p>
     )
   }

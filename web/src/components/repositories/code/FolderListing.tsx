@@ -42,7 +42,7 @@ function ReadmePanel({
 
   let body = null
   if (error) {
-    body = <p className="p-4 text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'repositories.loadFailed')}</p>
+    body = <p className="p-4 text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'repositories.code.loadFailed')}</p>
   } else if (content !== undefined) {
     body = markdown ? (
       <div className="p-4">

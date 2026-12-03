@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Mermaid } from '@/components/ui/Mermaid'
 import { repoViewerPath, resolveRepoLink } from '@/utils/repoCode'
 
 /**
@@ -40,12 +39,6 @@ export function RepoMarkdown({
       ) : (
         <span className="italic text-gray-500 dark:text-gray-400">{alt}</span>
       ),
-    code: ({ className, children, ...props }) => {
-      if (className === 'language-mermaid') {
-        return <Mermaid chart={String(children).replace(/\n$/, '')} />
-      }
-      return <code className={className} {...props}>{children}</code>
-    },
   }
 
   return (

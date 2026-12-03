@@ -24,7 +24,7 @@ export function GlobalAgentsPage() {
   const sessions = useMemo(() => query.data?.pages.flatMap((page) => page.data) ?? [], [query.data])
 
   return (
-    <div className="space-y-4 p-6">
+    <div className="space-y-4">
       <GlobalPageHeader
         title={t('global.agents.title')}
         scopeLabel={scopeLabel}

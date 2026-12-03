@@ -84,6 +84,20 @@ test.describe('Global view', () => {
     await destroyWorld(request, getAdminToken(), world);
   });
 
+  test('the sidebar stays on every global page reached from it', async ({ page }) => {
+    await page.goto('/d/projects');
+    const sidebar = page.locator('nav.hidden.sm\\:block');
+    await expect(sidebar).toBeVisible();
+
+    for (const segment of ['items', 'milestones', 'repositories', 'agents']) {
+      await sidebar.locator(`a[href="/d/${segment}"]`).click();
+      await expect(page).toHaveURL(new RegExp(`/d/${segment}$`));
+      // Wait for the page itself, so the check can't pass on the outgoing page.
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      await expect(sidebar).toBeVisible();
+    }
+  });
+
   test('lists items from every namespace with badges and real links', async ({ page, request, testUser }) => {
     const adminToken = getAdminToken();
     await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.a.slug);

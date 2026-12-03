@@ -244,7 +244,7 @@ export function GlobalItemsPage() {
   }
 
   return (
-    <div className="space-y-4 p-6">
+    <div className="space-y-4">
       <div className="flex items-center gap-4">
         <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
           {t('global.items.title')}

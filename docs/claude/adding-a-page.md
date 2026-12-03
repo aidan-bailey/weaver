@@ -20,6 +20,7 @@
 - **Keep `web/src/utils/sidebarNav.ts` and `web/src/utils/navigationCatalog.ts` free of `@/api/client`.** Vitest runs with no DOM, and the client touches `localStorage` at import time, so importing it makes the catalog suite throw before a test runs.
 - **A gate in only one place is the bug.** A page hidden in the sidebar but listed in the palette is a row that 403s on click; one guarded only in the palette is reachable by URL.
 - **A page at `/:namespace/<segment>` shadows a same-named child of a splat route (`/admin/*`, `/user/*`, `/preferences/*`).** React Router ranks `/:namespace/repositories` above `/admin/*`, so `/admin/repositories` rendered the namespace Repositories page; the admin children are declared as nested routes in `web/src/App.tsx` (`/admin` with an `Outlet`) for that reason. Before adding a namespace-level segment, grep the splat pages' routes for it. **Caught by** the `/admin/repositories` case in `test/e2e/tests/admin/admin-smoke.spec.ts` (E2E only: Vitest has no DOM).
+- **A page draws its own desktop sidebar; `AppShell` renders only the mobile one.** Route a new page under the `SidebarLayout` layout route in `web/src/App.tsx` (`web/src/components/SidebarLayout.tsx`), or render the container and `<AppSidebar />` itself as `ProjectListPage` does. A page with neither loses the sidebar the moment its link is clicked. **Caught by** `the sidebar stays on every global page reached from it` in `test/e2e/tests/navigation/global-view-namespaces.spec.ts`, for the global pages only.
 
 ## What the gates won't tell you
 

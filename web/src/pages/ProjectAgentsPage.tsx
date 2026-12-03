@@ -1,0 +1,92 @@
+import { Link, useParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import type { ActiveAgentSession } from '@/api/agentSessions'
+import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
+import { Spinner } from '@/components/ui/Spinner'
+import { useActiveAgentSessions, useLoomSettings } from '@/hooks/useAgentSession'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { getLocalizedError } from '@/utils/apiError'
+import { formatRelativeTime } from '@/utils/duration'
+
+const TH_CLASS = 'px-3 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase'
+const TD_CLASS = 'px-3 py-3 text-sm align-top'
+
+/** The project's active agent sessions: which item each works on, where, in what state, since when. */
+export function ProjectAgentsPage() {
+  const { t } = useTranslation()
+  const { projectKey = '' } = useParams<{ projectKey: string }>()
+  const { enabled } = useLoomSettings()
+  const { data: sessions, isLoading, error } = useActiveAgentSessions(projectKey)
+
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('agents.title')}</h2>
+        <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('agents.pageDescription')}</p>
+      </div>
+      {!enabled ? (
+        <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
+      ) : isLoading ? (
+        <div className="flex items-center justify-center py-12">
+          <Spinner />
+        </div>
+      ) : error ? (
+        <p className="text-sm text-red-600 dark:text-red-400">{getLocalizedError(error, t, 'agents.loadFailed')}</p>
+      ) : !sessions || sessions.length === 0 ? (
+        <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.empty')}</p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
+          <table className="w-full min-w-[640px]">
+            <thead className="bg-gray-50 dark:bg-gray-800">
+              <tr>
+                <th className={TH_CLASS}>{t('agents.column.item')}</th>
+                <th className={`${TH_CLASS} w-56`}>{t('agents.column.repository')}</th>
+                <th className={`${TH_CLASS} w-44`}>{t('agents.column.status')}</th>
+                <th className={`${TH_CLASS} w-32`}>{t('agents.column.started')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+              {sessions.map((s) => (
+                <AgentRow key={s.id} projectKey={projectKey} session={s} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AgentRow({ projectKey, session }: { projectKey: string; session: ActiveAgentSession }) {
+  const { i18n } = useTranslation()
+  const { p } = useNamespacePath()
+  const displayId = `${projectKey}-${session.item_number}`
+  return (
+    <tr data-testid="agent-row" className="bg-white dark:bg-gray-900">
+      <td className={TD_CLASS}>
+        <Link
+          to={p(`/projects/${projectKey}/items/${session.item_number}?tab=agent`)}
+          className="flex min-w-0 gap-2 text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
+        >
+          <span className="shrink-0 font-mono text-gray-500 dark:text-gray-400">{displayId}</span>
+          <span className="truncate">{session.item_title}</span>
+        </Link>
+      </td>
+      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300 break-all`}>{session.repository_name ?? '—'}</td>
+      <td className={TD_CLASS}>
+        <AgentStatusBadge session={session} />
+        {session.wait_reason && (
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{session.wait_reason}</p>
+        )}
+      </td>
+      <td className={`${TD_CLASS} text-gray-700 dark:text-gray-300`}>
+        <span className="relative group/started cursor-default">
+          {formatRelativeTime(session.created_at)}
+          <span className="pointer-events-none absolute right-0 top-full mt-1 z-10 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/started:opacity-100 transition-opacity">
+            {new Date(session.created_at).toLocaleString(i18n.language)}
+          </span>
+        </span>
+      </td>
+    </tr>
+  )
+}

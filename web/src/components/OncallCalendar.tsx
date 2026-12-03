@@ -96,7 +96,7 @@ export function OncallCalendar({ members, projectKey, teamId }: OncallCalendarPr
   const rangeEnd = calendarSlots.length > 0 ? formatDate(calendarSlots[calendarSlots.length - 1].date) : ''
 
   const { data: rotationData } = useOncallRotation(projectKey, teamId, rangeStart, rangeEnd)
-  const shifts = rotationData?.shifts ?? []
+  const shifts = useMemo(() => rotationData?.shifts ?? [], [rotationData?.shifts])
   const resolvedMembers = rotationData?.members ?? members
 
   const memberMap = useMemo(() => {

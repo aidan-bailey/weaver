@@ -10,6 +10,7 @@ import { useLastProjectKey, setLastProjectKey } from '@/hooks/useLastProjectKey'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { useInboxCount } from '@/hooks/useInbox'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import {
   isCustomerOnly as isCustomerOnlyUser,
   isCustomerProject as isCustomerInProject,
@@ -97,9 +98,10 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
   )
 
   const projectBase = activeProjectKey ? p(`/projects/${activeProjectKey}`) : ''
+  const { enabled: agentsEnabled } = useLoomSettings()
 
   const projectNav: NavItem[] = activeProjectKey
-    ? projectNavItems(t, projectBase, isCustomerProject)
+    ? projectNavItems(t, projectBase, isCustomerProject, agentsEnabled)
     : []
 
   function renderNavItem(item: NavItem, showLabels: boolean) {

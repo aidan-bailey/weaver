@@ -30,9 +30,9 @@ Weaver is a self-hosted task and ticket management system, forked from Taskwondo
 
 - `.env` is required: copy `.env.template`, or let `make setup` generate it (through `install.sh`).
 - **In a git worktree, give `.env` its own `COMPOSE_PROJECT_NAME` and `POSTGRES_PORT` before starting services.** Compose names the project from `.env`, so a copied file shares the main checkout's containers and database, and a branch's migrations land there. **Convention** — guide: [`docs/claude/worktree-dev-stack.md`](docs/claude/worktree-dev-stack.md).
-- `make test` runs `test-api` (`go test ./... -v -race -cover`), `test-mcp`, `test-web` (`npm ci`, Vitest, `tsc -b && vite build`), `lint-docs` and `lint-ci`.
+- `make test` runs `test-api` (`go test ./... -v -race -cover`), `test-mcp`, `test-web` (`npm ci`, eslint, Vitest, `tsc -b && vite build`), `lint-docs` and `lint-ci`.
 - One Go package or test: `cd api && mise exec -- go test ./internal/handler/... -v -race`, or `-run TestName` for one test.
-- Frontend lint and typecheck (no Make target): `cd web && npm run lint`, `cd web && npm run typecheck`.
+- Frontend lint and typecheck alone: `cd web && npm run lint`, `cd web && npm run typecheck` (`make test-web` runs both).
 - E2E: `make test-e2e` runs the full suite in Docker; the dev server is for targeted specs only ([`docs/claude/e2e-dev-server.md`](docs/claude/e2e-dev-server.md)).
 - Migrations: `make migrate-new name=<snake_case>` creates the next numbered up/down pair; migrations also run on API startup, and `make migrate` runs them with `.env` sourced.
 - Docs: `make lint-docs` runs `tools/claudemd`'s tests and the lint; `cd tools && go run ./claudemd -root .. -v` shows each CLAUDE.md's budget headroom, and `-idents` the backticked symbols no source file holds (failing only under `WEAVER_CLAUDEMD_STRICT=1`).

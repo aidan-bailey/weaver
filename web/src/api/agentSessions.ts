@@ -28,6 +28,14 @@ export interface AgentSession {
   updated_at: string
 }
 
+/** A row of the project's Agents page: an active session with its work item and repository. */
+export interface ActiveAgentSession extends AgentSession {
+  item_number: number
+  item_title: string
+  /** The repository's full name, else its name; null when the repository was deleted. */
+  repository_name: string | null
+}
+
 /** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
 export interface AgentSessionView {
   session: AgentSession
@@ -73,6 +81,12 @@ export async function getAgentSession(projectKey: string, itemNumber: number): P
 /** Each of the project's work items' latest agent session (items that never had one are absent). */
 export async function listProjectAgentSessions(projectKey: string): Promise<AgentSession[]> {
   const res = await api.get<DataResponse<AgentSession[]>>(`${nsPrefix()}/projects/${projectKey}/agent-sessions`)
+  return res.data.data ?? []
+}
+
+/** The project's active agent sessions, newest first. */
+export async function listActiveAgentSessions(projectKey: string): Promise<ActiveAgentSession[]> {
+  const res = await api.get<DataResponse<ActiveAgentSession[]>>(`${nsPrefix()}/projects/${projectKey}/agent-sessions/active`)
   return res.data.data ?? []
 }
 

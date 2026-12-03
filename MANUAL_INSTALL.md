@@ -168,6 +168,10 @@ The included `nginx.conf` is a working reference configuration. Key points:
 
 Adjust `proxy_pass http://api:8080` to match your API address (e.g. `http://127.0.0.1:8080`).
 
+The auth rate limiter keys requests by the `X-Real-IP` header the proxy sets, but only when the request's TCP peer is in `TRUSTED_PROXIES`. That defaults to loopback and the private ranges, so leave it alone for a proxy on the same host or a private network. Set it to your proxy's address if the proxy reaches the API over a public address, or to `none` if no proxy is in front of the API. `X-Forwarded-For` is never read. If another proxy (a TLS terminator or a load balancer) sits in front of nginx, configure nginx's `set_real_ip_from` and `real_ip_header`, as the comment in `nginx.conf` shows, so that `$remote_addr`, and with it `X-Real-IP`, is the real client and not that proxy. Otherwise every client shares one rate-limit bucket.
+
+Avoid exposing the API port (`API_HOST:API_PORT`, default `0.0.0.0:8080`) beyond the proxy. Bind it to `127.0.0.1` or firewall it.
+
 Example Nginx setup:
 
 ```sh

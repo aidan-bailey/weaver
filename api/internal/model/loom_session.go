@@ -41,3 +41,14 @@ type LoomSessionState struct {
 	Verdict    string
 	WaitReason string
 }
+
+// ActiveLoomSession is an active session with the fields the Agents page shows
+// from its work item and repository. RepoName and RepoFullName are nil when the
+// repository was deleted.
+type ActiveLoomSession struct {
+	LoomSession
+	ItemNumber   int
+	ItemTitle    string
+	RepoName     *string
+	RepoFullName *string
+}

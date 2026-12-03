@@ -101,6 +101,15 @@ func (f *asFakeSessions) LatestForProject(context.Context, uuid.UUID) ([]model.L
 	}
 	return out, nil
 }
+func (f *asFakeSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {
+	var out []model.ActiveLoomSession
+	for _, r := range f.rows {
+		if r.EndedAt == nil {
+			out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect"})
+		}
+	}
+	return out, nil
+}
 func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
 	var out []model.LoomSession
 	for _, r := range f.rows {
@@ -840,5 +849,32 @@ func TestAgentSync_Disabled(t *testing.T) {
 	}
 	if e.loom.sessionCalls != 0 {
 		t.Fatal("a disabled integration must not call loom")
+	}
+}
+
+// --- active list ---
+
+func TestAgentSessionService_ListActiveForProject(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	viewer := e.user(model.ProjectRoleViewer)
+
+	rows, err := e.svc.ListActiveForProject(ctx, viewer, "PROJ")
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("empty: %v %v", rows, err)
+	}
+	row := e.start(t)
+	rows, err = e.svc.ListActiveForProject(ctx, viewer, "PROJ")
+	if err != nil || len(rows) != 1 || rows[0].ID != row.ID || rows[0].ItemNumber != 23 {
+		t.Fatalf("one active: %+v %v", rows, err)
+	}
+	if _, err := e.svc.ListActiveForProject(ctx, e.user(""), "PROJ"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-member: %v", err)
+	}
+	if _, err := e.svc.ListActiveForProject(ctx, nil, "PROJ"); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("no auth: %v", err)
+	}
+	if _, err := e.svc.ListActiveForProject(ctx, viewer, "NOPE"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("unknown project: %v", err)
 	}
 }

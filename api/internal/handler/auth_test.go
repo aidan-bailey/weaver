@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -313,6 +314,71 @@ func TestLoginHandler_InvalidCredentials(t *testing.T) {
 
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", w.Code)
+	}
+}
+
+// TestLoginHandler_PerAccountThrottle is the ADEVT-49 per-account limit: once
+// an email has used its attempts, even the right password gets 429, other
+// accounts are untouched, and email case does not open a fresh counter.
+func TestLoginHandler_PerAccountThrottle(t *testing.T) {
+	h, authSvc, _ := testSetup(t)
+	authSvc.SetLoginThrottle(service.NewLoginThrottle(3, time.Hour))
+
+	login := func(email, password string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		h.Login(w, req)
+		return w
+	}
+
+	for i := range 3 {
+		if w := login("admin@test.com", "wrong"); w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i+1, w.Code)
+		}
+	}
+
+	w := login("ADMIN@test.com", "adminpass")
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("throttled account with the right password: expected 429, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp map[string]map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["error"]["code"] != CodeRateLimitExceeded {
+		t.Fatalf("expected %s, got %q", CodeRateLimitExceeded, resp["error"]["code"])
+	}
+
+	// Unknown emails are throttled the same way, so a 429 does not reveal
+	// whether an account exists, and they do not share admin's counter.
+	for i := range 3 {
+		if w := login("nobody@test.com", "x"); w.Code != http.StatusUnauthorized {
+			t.Fatalf("unknown email attempt %d: expected 401, got %d", i+1, w.Code)
+		}
+	}
+	if w := login("nobody@test.com", "x"); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("unknown email over the limit: expected 429, got %d", w.Code)
+	}
+}
+
+func TestLoginHandler_SuccessResetsThrottle(t *testing.T) {
+	h, authSvc, _ := testSetup(t)
+	authSvc.SetLoginThrottle(service.NewLoginThrottle(2, time.Hour))
+
+	login := func(password string) int {
+		body := fmt.Sprintf(`{"email":"admin@test.com","password":%q}`, password)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(body))
+		w := httptest.NewRecorder()
+		h.Login(w, req)
+		return w.Code
+	}
+
+	if got := []int{login("wrong"), login("adminpass"), login("wrong"), login("wrong")}; got[0] != 401 || got[1] != 200 || got[2] != 401 || got[3] != 401 {
+		t.Fatalf("expected [401 200 401 401] (success clears the count), got %v", got)
+	}
+	if code := login("adminpass"); code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after two failures, got %d", code)
 	}
 }
 

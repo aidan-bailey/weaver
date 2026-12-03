@@ -156,6 +156,11 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps
   fresh and never calls loom, so the views poll it every 30 s.
+- `GET /{namespace}/projects/{projectKey}/agent-sessions/active`
+  (`AgentSessionService.ListActiveForProject`) returns the project's active sessions, newest
+  first, joined with each one's item number and title and repository name, for the project's
+  Agents page (`web/src/pages/ProjectAgentsPage.tsx`). It reads the same synced rows and is polled
+  every 30 s too.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

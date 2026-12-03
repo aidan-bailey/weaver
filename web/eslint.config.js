@@ -19,5 +19,24 @@ export default defineConfig([
       ecmaVersion: 2020,
       globals: globals.browser,
     },
+    rules: {
+      // These come from the React Compiler, which react-hooks 7 bundles into
+      // `recommended`. They flag code the compiler can't optimise, not bugs
+      // under plain React, and Weaver doesn't run the compiler (no
+      // babel-plugin-react-compiler in vite.config.ts). Turn them back on
+      // together with the compiler.
+      'react-hooks/refs': 'off',
+      'react-hooks/set-state-in-effect': 'off',
+      'react-hooks/preserve-manual-memoization': 'off',
+    },
+  },
+  {
+    // Each context file exports its Provider beside its useX() hook. Splitting
+    // them only buys Fast Refresh for providers, at the cost of every
+    // importer's path.
+    files: ['src/contexts/**/*.tsx'],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
   },
 ])

@@ -398,15 +398,17 @@ test-mcp: check-tools-api ## Run Go MCP server tests
 	cd mcp && go test ./... -race -cover
 	@printf "$(GREEN)## MCP server tests passed$(RESET)\n"
 
-test-web: check-tools-web ## Run frontend tests and build (install, Vitest, tsc + vite build)
+test-web: check-tools-web ## Run frontend lint, tests and build (install, eslint, Vitest, tsc + vite build)
 	@echo ""
 	@printf "$(CYAN)## Installing frontend dependencies...$(RESET)\n"
 	cd web && npm ci
+	@printf "$(CYAN)## Linting frontend...$(RESET)\n"
+	cd web && npm run lint
 	@printf "$(CYAN)## Running frontend tests...$(RESET)\n"
 	cd web && npm test
 	@printf "$(CYAN)## Building frontend...$(RESET)\n"
 	cd web && npm run build
-	@printf "$(GREEN)## Frontend tests and build passed$(RESET)\n"
+	@printf "$(GREEN)## Frontend lint, tests and build passed$(RESET)\n"
 
 test-e2e: check-toolchain ## Run E2E tests in isolated Docker stack (no host deps)
 	@echo ""

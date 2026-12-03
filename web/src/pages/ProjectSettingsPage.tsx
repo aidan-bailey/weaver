@@ -305,6 +305,17 @@ export function ProjectSettingsPage() {
     setSearchParams(params, { replace: true })
   }
 
+  const pendingEmailInvites = useMemo(
+    () =>
+      invites?.filter(
+        (inv) =>
+          inv.invitee_email &&
+          (inv.max_uses === 0 || inv.use_count < inv.max_uses) &&
+          (!inv.expires_at || new Date(inv.expires_at) >= new Date()),
+      ) ?? [],
+    [invites],
+  )
+
   if (isLoading || !project) {
     return (
       <div className="flex items-center justify-center py-12">
@@ -472,17 +483,6 @@ export function ProjectSettingsPage() {
   }
 
   const memberIds = members?.map((m) => m.user_id) ?? []
-
-  const pendingEmailInvites = useMemo(
-    () =>
-      invites?.filter(
-        (inv) =>
-          inv.invitee_email &&
-          (inv.max_uses === 0 || inv.use_count < inv.max_uses) &&
-          (!inv.expires_at || new Date(inv.expires_at) >= new Date()),
-      ) ?? [],
-    [invites],
-  )
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">

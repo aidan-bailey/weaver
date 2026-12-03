@@ -13,6 +13,10 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 - **`REPO_SYNC_INTERVAL`** — how often the worker re-syncs stale repositories (default `1h`)
 - **Read-only repository mirrors** — the worker keeps a read-only git mirror of every repository linked to a project, in sync with upstream branches and tags (every `MIRROR_SYNC_INTERVAL`, default `15m`, or on **Sync**), and repository rows show the mirror's status, last sync and error. Weaver never pushes to an upstream. **Upgrading starts mirroring every project-linked repository** into the new `repomirrors` volume; set `MIRROR_DIR=` (empty) in `.env` to opt out. Generic (non-GitHub) repositories are mirrored too, and their **Sync** button now queues a mirror sync
 
+## Security
+
+- **Microsoft sign-in no longer links to existing accounts by email** — Microsoft Graph's `mail` and `userPrincipalName` can be set to any address by any Entra tenant's admin, so a Microsoft login whose email matched an existing user signed in as that user, admins included ("nOAuth"). Microsoft emails are now treated as unverified: Microsoft accounts already linked keep working, and a first Microsoft login with a new email still creates an account, but one whose email belongs to an existing user is refused. The same refusal applies to any provider that reports an email as unverified
+
 # v0.4.1
 
 A Cmd/Ctrl+K command palette that merges navigation with search, macOS development support, a hardened Go API with stricter validation and rate limiting, MCP server binaries cross-compiled for Linux, macOS, and Windows, and an MCPB bundle that now installs on Claude Desktop for macOS.

@@ -6,6 +6,8 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { getToken } from '@/api/client'
 import { getAttachmentDownloadURL } from '@/api/workitems'
 import type { Attachment } from '@/api/workitems'
+import { getPreviewType } from '@/utils/filePreview'
+import type { PreviewType } from '@/utils/filePreview'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { markdownComponents } from '@/components/ui/markdownComponents'
@@ -17,29 +19,6 @@ export type PreviewTarget =
 interface FilePreviewModalProps {
   target: PreviewTarget | null
   onClose: () => void
-}
-
-type PreviewType = 'image' | 'pdf' | 'markdown' | 'text'
-
-const MARKDOWN_EXTENSIONS = ['.md', '.markdown', '.mdx']
-const TEXT_EXTENSIONS = ['.txt', '.log', '.csv', '.json', '.yaml', '.yml', '.xml', '.toml', '.ini', '.cfg', '.conf', '.sh', '.bash', '.zsh']
-
-function getFileExtension(filename: string): string {
-  const idx = filename.lastIndexOf('.')
-  return idx >= 0 ? filename.slice(idx).toLowerCase() : ''
-}
-
-function getPreviewType(contentType: string, filename: string): PreviewType | null {
-  const ext = getFileExtension(filename)
-  if (contentType.startsWith('image/')) return 'image'
-  if (contentType === 'application/pdf') return 'pdf'
-  if (contentType.includes('markdown') || MARKDOWN_EXTENSIONS.includes(ext)) return 'markdown'
-  if (contentType.startsWith('text/') || TEXT_EXTENSIONS.includes(ext)) return 'text'
-  return null
-}
-
-export function isPreviewable(attachment: Attachment): boolean {
-  return getPreviewType(attachment.content_type, attachment.filename) !== null
 }
 
 function getTargetInfo(target: PreviewTarget): { url: string; filename: string; comment?: string; previewType: PreviewType } {

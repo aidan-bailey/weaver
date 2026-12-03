@@ -21,7 +21,8 @@ import (
 // --- fakes (the handler tests run the real service over these) ---
 
 type ashSessions struct {
-	rows map[uuid.UUID]*model.LoomSession
+	rows     map[uuid.UUID]*model.LoomSession
+	repoName *string
 }
 
 func (f *ashSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -63,6 +64,15 @@ func (f *ashSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model
 	return nil, model.ErrNotFound
 }
 func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
+func (f *ashSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {
+	var out []model.ActiveLoomSession
+	for _, r := range f.rows {
+		if r.EndedAt == nil {
+			out = append(out, model.ActiveLoomSession{LoomSession: *r, ItemNumber: 23, ItemTitle: "Fix login redirect", RepoName: f.repoName})
+		}
+	}
+	return out, nil
+}
 func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.LoomSession, error) {
 	var out []model.LoomSession
 	for _, r := range f.rows {
@@ -241,6 +251,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Post("/asks/{ask}/answer", e.h.Answer)
 	})
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions, e.h.ListProject)
+	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions+"/active", e.h.ListActive)
 	r.Get("/namespaces/{slug}/loom/workspaces", e.h.LoomWorkspaces)
 	r.Get("/admin/loom", e.h.AdminStatus)
 	w := httptest.NewRecorder()
@@ -449,5 +460,62 @@ func TestAgentSessionHandler_ListProject(t *testing.T) {
 	if w.Code != http.StatusOK || len(rows) != 1 || rows[0]["status"] != model.LoomSessionStarting ||
 		rows[0]["work_item_id"] == "" || rows[0]["loom_session_id"] != float64(42) {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ListActive(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.user(model.ProjectRoleMember)
+	viewer := e.user(model.ProjectRoleViewer)
+	const listPath = "/acme/projects/PROJ/" + PathAgentSessions + "/active"
+
+	w := e.serve(http.MethodGet, listPath, "", viewer)
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty list: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.serve(http.MethodGet, listPath, "", e.user("")); w.Code != http.StatusNotFound {
+		t.Fatalf("non-member: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, listPath, "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+
+	if w := e.serve(http.MethodPost, ashBase+"/", `{}`, member); w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	w = e.serve(http.MethodGet, listPath, "", viewer)
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 1 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	r := rows[0]
+	if r["item_number"] != float64(23) || r["item_title"] != "Fix login redirect" || r["status"] != model.LoomSessionStarting ||
+		r["created_at"] == nil || r["work_item_id"] == "" {
+		t.Fatalf("row: %v", r)
+	}
+	if v, ok := r["repository_name"]; !ok || v != nil {
+		t.Fatalf("repository gone: want null repository_name, got %v (present %v)", v, ok)
+	}
+}
+
+func TestToActiveAgentSessionResponse_RepositoryName(t *testing.T) {
+	name, full := "weaver", "acme/weaver"
+	cases := []struct {
+		label      string
+		name, full *string
+		want       *string
+	}{
+		{"full name wins", &name, &full, &full},
+		{"name without a full name", &name, nil, &name},
+		{"repository gone", nil, nil, nil},
+	}
+	for _, c := range cases {
+		got := toActiveAgentSessionResponse(&model.ActiveLoomSession{RepoName: c.name, RepoFullName: c.full}).RepositoryName
+		if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
+			t.Errorf("%s: got %v, want %v", c.label, got, c.want)
+		}
 	}
 }

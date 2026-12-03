@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { getLocalizedError } from '@/utils/apiError'
 import { usePublicSettings, useSetSystemSetting, useSMTPConfig, useOAuthConfig, useSetOAuthConfig } from '@/hooks/useSystemSettings'
 import type { OAuthProviderConfig } from '@/api/systemSettings'
 import { Toggle } from '@/components/ui/Toggle'
@@ -282,6 +283,9 @@ export function SystemAuthenticationPage() {
   const emailRegistrationEnabled = settings.auth_email_registration_enabled !== undefined
     ? settings.auth_email_registration_enabled === true
     : false // default: disabled
+  const oauthRegistrationEnabled = settings.auth_oauth_registration_enabled !== undefined
+    ? settings.auth_oauth_registration_enabled === true
+    : true // default: enabled
 
   // SMTP is configured if the config exists and is enabled
   const smtpConfigured = smtpConfig?.enabled === true
@@ -320,6 +324,13 @@ export function SystemAuthenticationPage() {
           {t('admin.authentication.description')}
         </p>
       </div>
+
+      {setSetting.isError && (
+        <div className="flex items-center gap-2 rounded-md bg-red-50 dark:bg-red-900/20 px-4 py-3 text-sm text-red-700 dark:text-red-400">
+          <TriangleAlert className="h-4 w-4 shrink-0" />
+          <span>{getLocalizedError(setSetting.error, t, 'admin.authentication.toggleError')}</span>
+        </div>
+      )}
 
       {/* Email & Password section */}
       <h3 className="text-base font-medium text-gray-700 dark:text-gray-300 pt-2">
@@ -376,6 +387,24 @@ export function SystemAuthenticationPage() {
       <p className="text-sm text-gray-500 dark:text-gray-400 -mt-4">
         {t('admin.authentication.section.oauthDescription')}
       </p>
+
+      {/* OAuth Sign-up */}
+      <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-6">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">
+              {t('admin.authentication.oauthRegistration.title')}
+            </h3>
+            <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+              {t('admin.authentication.oauthRegistration.description')}
+            </p>
+          </div>
+          <Toggle
+            enabled={oauthRegistrationEnabled}
+            onChange={(val) => handleToggle('auth_oauth_registration_enabled', val)}
+          />
+        </div>
+      </div>
 
       {sortedProviders.map((def, idx) => (
         <OAuthProviderCard

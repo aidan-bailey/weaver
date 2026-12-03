@@ -184,7 +184,7 @@ export default function WatchlistPage() {
   }), [filter, debouncedSearch, sort, order])
 
   const { data: result, isLoading, refetch, isFetching } = useWatchedItems(selectedProjects, activeFilter, refreshInterval)
-  const items = result?.data ?? []
+  const items = useMemo(() => result?.data ?? [], [result?.data])
 
   // Pagination
   const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])

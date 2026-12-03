@@ -156,6 +156,7 @@ func main() {
 		cfg.JWTSecret, cfg.JWTExpiry,
 		oauthProviders,
 	)
+	authService.SetLoginThrottle(service.NewLoginThrottle(cfg.LoginMaxFailures, cfg.LoginFailureWindow))
 	projectService := service.NewProjectService(projectRepo, projectMemberRepo, userRepo, workflowRepo, typeWorkflowRepo, systemSettingRepo, inviteRepo, inboxRepo, watcherRepo, userSettingRepo)
 	workflowService := service.NewWorkflowService(workflowRepo)
 	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo)
@@ -230,6 +231,7 @@ func main() {
 
 	// Sync default namespace display name when brand changes
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
+	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
 
 	// Initialize encryption
 	var encKey []byte
@@ -461,7 +463,7 @@ func main() {
 	r.Use(middleware.Recovery)
 	r.Use(middleware.CORS(cfg.BaseURL))
 	r.Use(middleware.SecurityHeaders)
-	r.Use(middleware.BodyLimit(1 << 20)) // 1MB limit for non-multipart requests
+	r.Use(middleware.BodyLimit(handler.DefaultMaxBodySize)) // every route; upload routes raise it with MaxBodySize
 	r.Use(middleware.Metrics)
 
 	// Health checks (unauthenticated)
@@ -474,7 +476,7 @@ func main() {
 	// API v1 routes
 	r.Route("/api/v1", func(r chi.Router) {
 		// Public auth routes (rate-limited)
-		authLimiter := middleware.RateLimit(rate.Limit(cfg.AuthRateLimit)/60, cfg.AuthRateBurst)
+		authLimiter := middleware.RateLimit(rate.Limit(cfg.AuthRateLimit)/60, cfg.AuthRateBurst, cfg.TrustedProxies)
 		r.With(authLimiter).Post("/auth/login", auth.Login)
 		r.With(authLimiter).Post("/auth/register", auth.Register)
 		r.With(authLimiter).Post("/auth/verify-email", auth.VerifyEmail)
@@ -508,7 +510,7 @@ func main() {
 
 			// User profile
 			r.Patch("/user/profile", auth.UpdateProfile)
-			r.Post("/user/avatar", auth.UploadAvatar)
+			r.With(middleware.MaxBodySize(handler.AvatarMaxBodySize)).Post("/user/avatar", auth.UploadAvatar)
 			r.Delete("/user/avatar", auth.DeleteAvatar)
 
 			// API key management
@@ -739,6 +741,7 @@ func main() {
 							r.Delete("/{repoId}", sourceRepos.UnassignProject)
 						})
 						r.Get("/"+handler.PathAgentSessions, agentSessions.ListProject)
+						r.Get("/"+handler.PathAgentSessions+"/active", agentSessions.ListActive)
 						r.Route("/"+handler.PathStats, func(r chi.Router) {
 							r.Get("/timeline", stats.Timeline)
 						})
@@ -780,7 +783,7 @@ func main() {
 								})
 								r.Route("/"+handler.PathAttachments, func(r chi.Router) {
 									r.Get("/", items.ListAttachments)
-									r.Post("/", items.UploadAttachment)
+									r.With(middleware.MaxBodySize(handler.UploadMaxBodySize(cfg.MaxUploadSize))).Post("/", items.UploadAttachment)
 									r.Get("/{attachmentId}", items.DownloadAttachment)
 									r.Patch("/{attachmentId}", items.UpdateAttachmentComment)
 									r.Delete("/{attachmentId}", items.DeleteAttachment)
@@ -825,7 +828,7 @@ func main() {
 						r.Get("/events", portal.ListEvents)
 						r.Route("/attachments", func(r chi.Router) {
 							r.Get("/", portal.ListAttachments)
-							r.Post("/", portal.UploadAttachment)
+							r.With(middleware.MaxBodySize(handler.UploadMaxBodySize(cfg.MaxUploadSize))).Post("/", portal.UploadAttachment)
 							r.Get("/{attachmentId}", portal.DownloadAttachment)
 							r.Patch("/{attachmentId}", portal.UpdateAttachmentComment)
 							r.Delete("/{attachmentId}", portal.DeleteAttachment)

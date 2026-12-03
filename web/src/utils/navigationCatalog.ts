@@ -77,6 +77,8 @@ export interface NavigationCatalogInput {
   activeProjectKey?: string
   /** Namespaces the user has access to. */
   namespaces: readonly CatalogNamespace[]
+  /** Whether the loom integration is on, which adds the project's Agents page. */
+  agentsEnabled?: boolean
 }
 
 function fromSidebar(group: NavigationGroupId, items: SidebarNavItem[]): NavigationEntry[] {
@@ -94,7 +96,7 @@ function fromSidebar(group: NavigationGroupId, items: SidebarNavItem[]): Navigat
  * sections, personal pages, preferences, system settings, namespaces.
  */
 export function buildNavigationCatalog(input: NavigationCatalogInput): NavigationEntry[] {
-  const { t, p, toSegment, user, activeProjectKey, namespaces } = input
+  const { t, p, toSegment, user, activeProjectKey, namespaces, agentsEnabled } = input
   const entries: NavigationEntry[] = []
 
   // Active project sections — absent entirely when no project is active.
@@ -102,7 +104,7 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
   if (activeProjectKey) {
     const base = p(`/projects/${activeProjectKey}`)
     entries.push(
-      ...fromSidebar('project', projectNavItems(t, base, isCustomerProject(user, activeProjectKey))),
+      ...fromSidebar('project', projectNavItems(t, base, isCustomerProject(user, activeProjectKey), agentsEnabled)),
     )
   }
 

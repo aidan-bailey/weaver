@@ -5,6 +5,7 @@ import {
   getAgentSession,
   getAgentTurns,
   getLoomStatus,
+  listActiveAgentSessions,
   listLoomWorkspaces,
   listProjectAgentSessions,
   sendAgentReply,
@@ -55,6 +56,21 @@ export function useProjectAgentSessions(projectKey: string): ReadonlyMap<string,
 }
 
 const EMPTY_SESSIONS: ReadonlyMap<string, AgentSession> = new Map()
+
+/**
+ * The project's active agent sessions, for the Agents page; off while loom is. Polled at the
+ * worker's sync interval. The key sits under the List/Board one, so starting an agent (which
+ * invalidates `['projects', key, 'agent-sessions']`) refreshes it too.
+ */
+export function useActiveAgentSessions(projectKey: string) {
+  const { enabled } = useLoomSettings()
+  return useQuery({
+    queryKey: ['projects', projectKey, 'agent-sessions', 'active'],
+    queryFn: () => listActiveAgentSessions(projectKey),
+    enabled: enabled && !!projectKey,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+  })
+}
 
 export function useStartAgentSession(projectKey: string, itemNumber: number) {
   const qc = useQueryClient()

@@ -11,7 +11,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
-import { isPreviewable } from './FilePreviewModal'
+import { isPreviewable } from '@/utils/filePreview'
 import { formatFileSize } from '@/utils/fileSize'
 
 interface AttachmentListProps {

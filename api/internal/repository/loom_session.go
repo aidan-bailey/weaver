@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -205,6 +206,65 @@ func (r *LoomSessionRepository) LatestForProject(ctx context.Context, projectID 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing the project's loom sessions: %w", err)
+	}
+	return out, nil
+}
+
+// qualifiedLoomSessionColumns is loomSessionColumns with each column prefixed
+// "ls.", for queries that join loom_sessions to tables sharing column names.
+var qualifiedLoomSessionColumns = func() string {
+	cols := strings.Split(loomSessionColumns, ",")
+	for i, c := range cols {
+		cols[i] = "ls." + strings.TrimSpace(c)
+	}
+	return strings.Join(cols, ", ")
+}()
+
+// activeForProjectQuery lists the project's active sessions on items that are
+// not deleted, newest first, with each one's item number and title and its
+// repository's names (NULL when the repository is gone). Repositories are
+// soft-deleted, so the deleted_at filter sits in the join, keeping the row.
+var activeForProjectQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name
+	FROM loom_sessions ls
+	JOIN work_items w ON w.id = ls.work_item_id
+	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE ls.ended_at IS NULL AND w.project_id = $1 AND w.deleted_at IS NULL
+	ORDER BY ls.created_at DESC`
+
+// activeLoomSessionScanner feeds scanLoomSession the session's columns and
+// keeps the four joined columns that follow them.
+type activeLoomSessionScanner struct {
+	rows *sql.Rows
+	r    *model.ActiveLoomSession
+	repo *sql.NullString
+	full *sql.NullString
+}
+
+func (a activeLoomSessionScanner) Scan(dest ...any) error {
+	return a.rows.Scan(append(dest, &a.r.ItemNumber, &a.r.ItemTitle, a.repo, a.full)...)
+}
+
+// ActiveForProject returns the project's active sessions (see
+// activeForProjectQuery), newest first.
+func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, activeForProjectQuery, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the project's active loom sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.ActiveLoomSession
+	for rows.Next() {
+		var s model.ActiveLoomSession
+		var repo, full sql.NullString
+		if err := scanLoomSession(activeLoomSessionScanner{rows: rows, r: &s, repo: &repo, full: &full}, &s.LoomSession); err != nil {
+			return nil, fmt.Errorf("scanning loom session: %w", err)
+		}
+		s.RepoName = sourceRepoNullString(repo)
+		s.RepoFullName = sourceRepoNullString(full)
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the project's active loom sessions: %w", err)
 	}
 	return out, nil
 }

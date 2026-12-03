@@ -7,6 +7,7 @@ describe('projectSwitchSuffix', () => {
     expect(projectSwitchSuffix('queues')).toBe('/queues')
     expect(projectSwitchSuffix('milestones')).toBe('/milestones')
     expect(projectSwitchSuffix('repositories')).toBe('/repositories')
+    expect(projectSwitchSuffix('agents')).toBe('/agents')
     expect(projectSwitchSuffix('workflows')).toBe('/workflows')
     expect(projectSwitchSuffix('settings')).toBe('/settings')
   })

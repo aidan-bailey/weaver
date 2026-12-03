@@ -264,7 +264,7 @@ export function MentionSearchModal({ open, position, onClose, onSelect }: Mentio
         onSelect(buildMarkdownLink(allFlat[selectedIndex], p))
       }
     }
-  }, [allFlat, selectedIndex, onSelect])
+  }, [allFlat, selectedIndex, onSelect, p])
 
   if (!open) return null
 

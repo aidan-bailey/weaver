@@ -104,7 +104,7 @@ export function QueueWorkItemsPage() {
   const { data: result, isLoading } = useWorkItems(projectKey, activeFilter)
   const bulkMutation = useBulkUpdateWorkItems(projectKey)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
-  const items = result?.data ?? []
+  const items = useMemo(() => result?.data ?? [], [result?.data])
 
   // Selection & bulk actions
   const [selected, setSelected] = useState<Set<number>>(new Set())

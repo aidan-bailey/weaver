@@ -19,6 +19,7 @@ import {
 } from '@/hooks/useRepositories'
 import type { CreateRepoInput, SourceRepo, UpdateRepoInput } from '@/api/repositories'
 import { getLocalizedError } from '@/utils/apiError'
+import { repoSyncAction } from '@/utils/sourceRepo'
 
 interface RepositoryCatalogProps {
   /** Namespace slug ('default' for the System Settings page). */
@@ -113,15 +114,17 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
         <p className="py-6 text-center text-sm text-gray-500 dark:text-gray-400">{t('repositories.empty')}</p>
       ) : (
         <ul className="divide-y divide-gray-100 dark:divide-gray-800 rounded-lg border border-gray-200 dark:border-gray-700">
-          {list.map((repo) => (
+          {list.map((repo) => {
+            const syncAction = repoSyncAction(repo)
+            return (
             <li key={repo.id} className="flex items-start justify-between gap-3 px-4 py-3">
               <RepositorySummary repo={repo} showSync />
               <div className="flex items-center gap-1 shrink-0">
                 {savedId === repo.id && <Check className="w-4 h-4 text-green-500" aria-hidden="true" />}
-                {canManage && repo.provider === 'github' && (
+                {canManage && syncAction && (
                   <RepoIconButton
-                    label={t('repositories.refresh')}
-                    disabled={syncMutation.isPending || repo.sync_status === 'pending'}
+                    label={t(syncAction.kind === 'metadata' ? 'repositories.refresh' : 'repositories.syncMirror')}
+                    disabled={syncMutation.isPending || syncAction.busy}
                     onClick={() => syncMutation.mutate(repo.id)}
                   >
                     <RefreshCw className="w-4 h-4" aria-hidden="true" />
@@ -139,7 +142,8 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
                 )}
               </div>
             </li>
-          ))}
+            )
+          })}
         </ul>
       )}
 

@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "إزالة الرمز المخزّن",
   "repositories.hasToken": "رمز الوصول مخزّن",
   "repositories.refresh": "تحديث البيانات الوصفية",
+  "repositories.syncMirror": "مزامنة النسخة المطابقة",
   "repositories.delete": "حذف المستودع",
   "repositories.deleteConfirm": "حذف {{name}}؟ لن تعرض عناصر العمل المرتبطة به الرابط بعد الآن.",
   "repositories.saveFailed": "تعذّر حفظ المستودع.",

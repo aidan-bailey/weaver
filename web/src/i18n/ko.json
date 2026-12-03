@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "저장된 토큰 제거",
   "repositories.hasToken": "액세스 토큰 저장됨",
   "repositories.refresh": "메타데이터 새로 고침",
+  "repositories.syncMirror": "미러 동기화",
   "repositories.delete": "저장소 삭제",
   "repositories.deleteConfirm": "{{name}}을(를) 삭제할까요? 연결된 작업 항목에 더 이상 링크가 표시되지 않습니다.",
   "repositories.saveFailed": "저장소를 저장할 수 없습니다.",

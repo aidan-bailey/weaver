@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "移除已保存的令牌",
   "repositories.hasToken": "已保存访问令牌",
   "repositories.refresh": "刷新元数据",
+  "repositories.syncMirror": "同步镜像",
   "repositories.delete": "删除仓库",
   "repositories.deleteConfirm": "删除 {{name}}？关联到它的工作项将不再显示该关联。",
   "repositories.saveFailed": "无法保存仓库。",

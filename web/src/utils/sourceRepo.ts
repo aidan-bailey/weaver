@@ -10,6 +10,20 @@ export function hasPendingSync(repos: Pick<SourceRepo, 'sync_status' | 'mirror'>
   )
 }
 
+/**
+ * What a repository's Sync button does: refresh a GitHub repository's
+ * metadata (which also queues a mirror sync), or sync the mirror of a generic
+ * repository some project uses. null hides the button. busy disables it while
+ * the requested sync has not started yet.
+ */
+export function repoSyncAction(
+  repo: Pick<SourceRepo, 'provider' | 'sync_status' | 'mirror'>,
+): { kind: 'metadata' | 'mirror'; busy: boolean } | null {
+  if (repo.provider === 'github') return { kind: 'metadata', busy: repo.sync_status === 'pending' }
+  if (repo.mirror && repo.mirror.status !== 'none') return { kind: 'mirror', busy: repo.mirror.status === 'pending' }
+  return null
+}
+
 /** The i18n key for a failed mirror sync's error (`errors.<key>`), or null. */
 export function mirrorErrorI18nKey(m: Pick<RepoMirror, 'status' | 'error'>): string | null {
   return m.status === 'error' && m.error ? `errors.${m.error}` : null

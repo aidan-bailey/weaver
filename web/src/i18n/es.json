@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "Eliminar el token guardado",
   "repositories.hasToken": "Token de acceso guardado",
   "repositories.refresh": "Actualizar metadatos",
+  "repositories.syncMirror": "Sincronizar réplica",
   "repositories.delete": "Eliminar repositorio",
   "repositories.deleteConfirm": "¿Eliminar {{name}}? Los elementos de trabajo vinculados dejarán de mostrar el vínculo.",
   "repositories.saveFailed": "No se pudo guardar el repositorio.",

@@ -638,6 +638,7 @@
   "repositories.clearToken": "Remove the stored token",
   "repositories.hasToken": "Access token stored",
   "repositories.refresh": "Refresh metadata",
+  "repositories.syncMirror": "Sync mirror",
   "repositories.delete": "Delete repository",
   "repositories.deleteConfirm": "Delete {{name}}? Work items linked to it will no longer show the link.",
   "repositories.saveFailed": "Could not save the repository.",

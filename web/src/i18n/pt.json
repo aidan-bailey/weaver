@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "Remover o token armazenado",
   "repositories.hasToken": "Token de acesso armazenado",
   "repositories.refresh": "Atualizar metadados",
+  "repositories.syncMirror": "Sincronizar espelho",
   "repositories.delete": "Excluir repositório",
   "repositories.deleteConfirm": "Excluir {{name}}? Os itens de trabalho vinculados deixarão de mostrar o vínculo.",
   "repositories.saveFailed": "Não foi possível salvar o repositório.",

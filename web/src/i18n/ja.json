@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "保存済みトークンを削除",
   "repositories.hasToken": "アクセストークン保存済み",
   "repositories.refresh": "メタデータを更新",
+  "repositories.syncMirror": "ミラーを同期",
   "repositories.delete": "リポジトリを削除",
   "repositories.deleteConfirm": "{{name}} を削除しますか？リンクされた作業項目にはリンクが表示されなくなります。",
   "repositories.saveFailed": "リポジトリを保存できませんでした。",

@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "Gespeichertes Token entfernen",
   "repositories.hasToken": "Zugriffstoken gespeichert",
   "repositories.refresh": "Metadaten aktualisieren",
+  "repositories.syncMirror": "Spiegel synchronisieren",
   "repositories.delete": "Repository löschen",
   "repositories.deleteConfirm": "{{name}} löschen? Damit verknüpfte Arbeitselemente zeigen die Verknüpfung nicht mehr an.",
   "repositories.saveFailed": "Das Repository konnte nicht gespeichert werden.",

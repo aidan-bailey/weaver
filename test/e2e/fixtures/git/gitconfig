@@ -1,4 +1,6 @@
 # Mounted at /etc/gitconfig in the E2E worker: repository mirrors fetch
-# github.com repositories from the GitHub stub instead.
+# github.com repositories, and generic ones on git.weaver-e2e.test, from the
+# GitHub stub instead.
 [url "http://github-stub:8090/git/"]
 	insteadOf = https://github.com/
+	insteadOf = https://git.weaver-e2e.test/

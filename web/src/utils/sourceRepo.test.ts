@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { RepoMirror, RepoMirrorStatus } from '@/api/repositories'
-import { hasPendingSync, syncErrorI18nKey, mirrorErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
+import { hasPendingSync, repoSyncAction, syncErrorI18nKey, mirrorErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
 
 describe('hasPendingSync', () => {
   it('is true only while some repository waits for a sync', () => {
@@ -18,6 +18,30 @@ describe('hasPendingSync', () => {
     expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('pending') }])).toBe(true)
     expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('none') }])).toBe(false)
     expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('ok') }, { sync_status: 'error' }])).toBe(false)
+  })
+})
+
+describe('repoSyncAction', () => {
+  const mirror = (status: RepoMirrorStatus): RepoMirror => ({
+    status, error: null, default_branch: null, head_sha: null, branch_count: null,
+    size_bytes: null, last_synced_at: null, last_attempt_at: null,
+  })
+
+  it('refreshes metadata for a GitHub repository', () => {
+    expect(repoSyncAction({ provider: 'github', sync_status: 'ok', mirror: mirror('ok') })).toEqual({ kind: 'metadata', busy: false })
+    expect(repoSyncAction({ provider: 'github', sync_status: 'pending', mirror: mirror('none') })).toEqual({ kind: 'metadata', busy: true })
+  })
+
+  it('syncs the mirror of a mirrored generic repository', () => {
+    expect(repoSyncAction({ provider: 'generic', sync_status: 'ok', mirror: mirror('ok') })).toEqual({ kind: 'mirror', busy: false })
+    expect(repoSyncAction({ provider: 'generic', sync_status: 'ok', mirror: mirror('error') })).toEqual({ kind: 'mirror', busy: false })
+    expect(repoSyncAction({ provider: 'generic', sync_status: 'ok', mirror: mirror('syncing') })).toEqual({ kind: 'mirror', busy: false })
+    expect(repoSyncAction({ provider: 'generic', sync_status: 'ok', mirror: mirror('pending') })).toEqual({ kind: 'mirror', busy: true })
+  })
+
+  it('offers nothing for a generic repository no project uses', () => {
+    expect(repoSyncAction({ provider: 'generic', sync_status: 'ok', mirror: mirror('none') })).toBeNull()
+    expect(repoSyncAction({ provider: 'generic', sync_status: 'ok' })).toBeNull()
   })
 })
 

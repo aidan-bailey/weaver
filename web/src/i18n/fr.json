@@ -1087,6 +1087,7 @@
   "repositories.clearToken": "Supprimer le jeton enregistré",
   "repositories.hasToken": "Jeton d'accès enregistré",
   "repositories.refresh": "Actualiser les métadonnées",
+  "repositories.syncMirror": "Synchroniser le miroir",
   "repositories.delete": "Supprimer le dépôt",
   "repositories.deleteConfirm": "Supprimer {{name}} ? Les éléments de travail liés n'afficheront plus le lien.",
   "repositories.saveFailed": "Impossible d'enregistrer le dépôt.",

@@ -36,7 +36,7 @@ export interface AgentSession {
   archived_at: string | null
 }
 
-export type CloseStep = 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
+export type CloseStep = 'wrapping_up' | 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
 
 /** One chat Weaver archived from a closed session: a conversation or a subagent's chat. */
 export interface AgentChat {

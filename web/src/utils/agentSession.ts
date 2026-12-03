@@ -56,6 +56,17 @@ export function isCloseFailed(s: AgentSession | null | undefined): boolean {
   return !!s && !s.ended_at && !s.close_requested_at && s.close_step === 'failed'
 }
 
+/**
+ * closeStepKey is the i18n key of the close step's progress text: wrapping_up splits on whether
+ * Weaver has sent the agent its wrap-up message yet.
+ */
+export function closeStepKey(session: AgentSession): string {
+  if (session.close_step === 'wrapping_up') {
+    return session.close_wrap_up_sent_at ? 'agent.close.step.wrapping_up_waiting' : 'agent.close.step.wrapping_up_asking'
+  }
+  return `agent.close.step.${session.close_step}`
+}
+
 /** liveJobCount is the number of loom jobs of the session still held, queued or running. */
 export function liveJobCount(loom: Session | null | undefined): number {
   return (loom?.jobs ?? []).filter((j) => j.state === 'held' || j.state === 'queued' || j.state === 'running').length

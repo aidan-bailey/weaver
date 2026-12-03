@@ -15,6 +15,7 @@ import {
   isClosing,
   liveJobCount,
   canReply,
+  closeStepKey,
   agentStartBlocked,
   defaultSplitTitle,
   repoDisplayName,
@@ -226,6 +227,18 @@ describe('agentBadge closing', () => {
   })
   it('colours closing yellow', () => {
     expect(AGENT_BADGE_COLOR.closing).toBe('yellow')
+  })
+})
+
+describe('closeStepKey', () => {
+  it('asks while the wrap-up message is not sent', () => {
+    expect(closeStepKey(row({ close_step: 'wrapping_up', close_wrap_up_sent_at: null }))).toBe('agent.close.step.wrapping_up_asking')
+  })
+  it('waits once the wrap-up message is sent', () => {
+    expect(closeStepKey(row({ close_step: 'wrapping_up', close_wrap_up_sent_at: '2026-12-03T00:00:00Z' }))).toBe('agent.close.step.wrapping_up_waiting')
+  })
+  it('is the step itself otherwise', () => {
+    expect(closeStepKey(row({ close_step: 'copying' }))).toBe('agent.close.step.copying')
   })
 })
 

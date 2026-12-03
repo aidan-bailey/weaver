@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { PanelLeft } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -8,6 +8,7 @@ import { FileView } from '@/components/repositories/code/FileView'
 import { FolderListing } from '@/components/repositories/code/FolderListing'
 import { RepoCodeState } from '@/components/repositories/code/RepoCodeState'
 import { RepoBreadcrumbs } from '@/components/repositories/code/RepoBreadcrumbs'
+import { RefSwitcher } from '@/components/repositories/code/RefSwitcher'
 import { RepoHeader } from '@/components/repositories/code/RepoHeader'
 import { RepoTreeSidebar } from '@/components/repositories/code/RepoTreeSidebar'
 import { useProjectRepos } from '@/hooks/useRepositories'
@@ -49,6 +50,7 @@ export function RepositoryPage() {
   const { projectKey = '', repoId = '', '*': splat = '' } = useParams()
   const [searchParams] = useSearchParams()
   const location = useLocation()
+  const navigate = useNavigate()
   const { p } = useNamespacePath()
 
   const base = p(`/projects/${projectKey}/repositories/${repoId}`)
@@ -116,12 +118,20 @@ export function RepositoryPage() {
     body = <FileView repoId={repoId} base={base} refParam={refParam} path={parsed.path} line={line} onError={setFileError} />
   }
 
+  const refList = refs.data
   const showTree = !(refs.data && refs.data.branches.length === 0) && !refs.error
 
   return (
     <div className="space-y-4">
       <RepoHeader repo={repo} commit={mode === 'tree' ? tree.data?.commit : file.data?.commit} />
-      <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-wrap items-center gap-3 min-w-0">
+        {refList && showTree && (
+          <RefSwitcher
+            refs={refList}
+            currentRef={refParam ?? refList.default_branch}
+            onSelect={(ref) => navigate(repoViewerPath(base, mode, path, ref === refList.default_branch ? undefined : ref))}
+          />
+        )}
         {showTree && (
           <Button
             size="sm"

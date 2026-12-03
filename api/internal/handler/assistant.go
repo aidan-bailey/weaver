@@ -93,7 +93,8 @@ func (h *AssistantHandler) Conversation(w http.ResponseWriter, r *http.Request) 
 		}
 		limit = min(n, assistantMaxLimit)
 	}
-	v, err := h.svc.Conversation(r.Context(), model.AuthInfoFromContext(r.Context()), before, limit)
+	info := model.AuthInfoFromContext(r.Context())
+	v, err := h.svc.Conversation(r.Context(), info, h.svc.GeneralID(info), before, limit)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant conversation")
 		return
@@ -113,7 +114,8 @@ func (h *AssistantHandler) Send(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	m, err := h.svc.Send(r.Context(), model.AuthInfoFromContext(r.Context()), req.Text, req.Context)
+	info := model.AuthInfoFromContext(r.Context())
+	m, err := h.svc.Send(r.Context(), info, h.svc.GeneralID(info), req.Text, req.Context)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant send")
 		return
@@ -133,7 +135,8 @@ func (h *AssistantHandler) Answer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	err := h.svc.Answer(r.Context(), model.AuthInfoFromContext(r.Context()), chi.URLParam(r, "approvalId"),
+	info := model.AuthInfoFromContext(r.Context())
+	err := h.svc.Answer(r.Context(), info, h.svc.GeneralID(info), chi.URLParam(r, "approvalId"),
 		assistant.ApprovalAnswer{Allow: req.Allow, ForChat: req.ForChat})
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant answer")
@@ -144,7 +147,8 @@ func (h *AssistantHandler) Answer(w http.ResponseWriter, r *http.Request) {
 
 // NewChat handles DELETE /api/v1/assistant/conversation.
 func (h *AssistantHandler) NewChat(w http.ResponseWriter, r *http.Request) {
-	if err := h.svc.NewChat(r.Context(), model.AuthInfoFromContext(r.Context())); err != nil {
+	info := model.AuthInfoFromContext(r.Context())
+	if err := h.svc.NewChat(r.Context(), info, h.svc.GeneralID(info)); err != nil {
 		handleAssistantError(w, r, err, "assistant new chat")
 		return
 	}
@@ -165,7 +169,8 @@ func (h *AssistantHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		}
 		after = n
 	}
-	backlog, live, cancel, err := h.svc.Subscribe(model.AuthInfoFromContext(r.Context()), after)
+	info := model.AuthInfoFromContext(r.Context())
+	backlog, live, cancel, err := h.svc.Subscribe(r.Context(), info, h.svc.GeneralID(info), after)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant stream")
 		return

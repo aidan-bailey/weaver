@@ -42,14 +42,40 @@ func (r *ahtRepo) GetConversation(_ context.Context, u uuid.UUID) (*model.Assist
 	return &cp, nil
 }
 
-func (r *ahtRepo) EnsureConversation(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
+func (r *ahtRepo) EnsureGeneral(ctx context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
 	r.mu.Lock()
 	if _, ok := r.convs[u]; !ok {
-		r.convs[u] = &model.AssistantConversation{UserID: u, UpdatedAt: time.Now()}
+		r.convs[u] = &model.AssistantConversation{ID: u, UserID: u, UpdatedAt: time.Now()}
 	}
 	r.mu.Unlock()
 	return r.GetConversation(ctx, u)
 }
+
+// The legacy routes reach only General, so the item methods find nothing.
+
+func (r *ahtRepo) GetItemConversation(context.Context, uuid.UUID, uuid.UUID) (*model.AssistantConversation, error) {
+	return nil, model.ErrNotFound
+}
+
+func (r *ahtRepo) EnsureItemConversation(context.Context, uuid.UUID, uuid.UUID) (*model.AssistantConversation, error) {
+	return nil, model.ErrNotFound
+}
+
+func (r *ahtRepo) ListOpenItemConversations(context.Context, uuid.UUID) ([]model.AssistantItemConversation, error) {
+	return nil, nil
+}
+
+func (r *ahtRepo) GetItemRef(context.Context, uuid.UUID) (*model.AssistantItemRef, error) {
+	return nil, model.ErrNotFound
+}
+
+func (r *ahtRepo) ListUserConversationIDs(_ context.Context, u uuid.UUID) ([]uuid.UUID, error) {
+	return []uuid.UUID{u}, nil
+}
+
+func (r *ahtRepo) SetClosed(context.Context, uuid.UUID, bool) error { return nil }
+
+func (r *ahtRepo) Touch(context.Context, uuid.UUID) error { return nil }
 
 func (r *ahtRepo) set(u uuid.UUID, f func(*model.AssistantConversation)) error {
 	r.mu.Lock()

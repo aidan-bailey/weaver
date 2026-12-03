@@ -377,6 +377,9 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid assistant configuration")
 	}
 	if assistantCfg != nil {
+		// The sweep never resolves a work item or renders a turn, so the
+		// lookup and prompt dependencies (Namespaces, WorkItems, Projects, ...)
+		// stay nil.
 		assistantService := service.NewAssistantService(service.AssistantDeps{
 			Repo:       repository.NewAssistantRepository(db),
 			Runner:     assistant.NewClient(assistantCfg.URL, assistantCfg.Token),

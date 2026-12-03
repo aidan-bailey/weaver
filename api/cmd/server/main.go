@@ -344,6 +344,8 @@ func main() {
 		KeyRevoker:    apiKeyRepo,
 		SavedSearches: savedSearchRepo,
 		Projects:      projectRepo,
+		Namespaces:    namespaceRepo,
+		WorkItems:     workItemRepo,
 		Users:         userRepo,
 		BaseURL:       cfg.BaseURL,
 	}

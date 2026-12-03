@@ -43,12 +43,27 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Post("/conversation/messages", h.Send)
 	r.Get("/conversation/stream", h.Stream)
 	r.Post("/conversation/approvals/{approvalId}", h.Answer)
+
+	// The General routes above are the pre-tabs API; the routes below take any
+	// conversation by ID. The item routes come first so "items" never reads as
+	// a conversation ID.
+	r.Get("/conversations", h.ListConversations)
+	r.Post("/conversations/items/open", h.OpenItem)
+	r.Post("/conversations/items", h.CreateItem)
+	r.Get("/conversations/{conversationId}", h.ConversationByID)
+	r.Delete("/conversations/{conversationId}", h.NewChatByID)
+	r.Post("/conversations/{conversationId}/messages", h.SendByID)
+	r.Get("/conversations/{conversationId}/stream", h.StreamByID)
+	r.Post("/conversations/{conversationId}/approvals/{approvalId}", h.AnswerByID)
+	r.Post("/conversations/{conversationId}/close", h.Close)
 }
 
 func handleAssistantError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
 	switch {
 	case errors.Is(err, model.ErrForbidden):
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
+	case errors.Is(err, model.ErrNotFound):
+		writeErrorFromService(w, http.StatusNotFound, CodeNotFound, err)
 	case errors.Is(err, model.ErrValidation):
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 	case errors.Is(err, model.ErrConflict):
@@ -72,8 +87,41 @@ func (h *AssistantHandler) Status(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, v)
 }
 
+// conversationID parses the {conversationId} URL parameter, writing a 400 on
+// failure.
+func conversationID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	return parseUUIDParam(w, r, "conversationId", "conversationId must be a conversation id")
+}
+
+// withConversationID adapts a handler body that takes a conversation ID to a
+// route with {conversationId} in its path.
+func withConversationID(f func(http.ResponseWriter, *http.Request, uuid.UUID)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := conversationID(w, r); ok {
+			f(w, r, id)
+		}
+	}
+}
+
+// withGeneral adapts a handler body that takes a conversation ID to a legacy
+// route, which always means the caller's General conversation.
+func (h *AssistantHandler) withGeneral(f func(http.ResponseWriter, *http.Request, uuid.UUID)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f(w, r, h.svc.GeneralID(model.AuthInfoFromContext(r.Context())))
+	}
+}
+
 // Conversation handles GET /api/v1/assistant/conversation?before=<uuid>&limit=<n>.
 func (h *AssistantHandler) Conversation(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(h.conversation)(w, r)
+}
+
+// ConversationByID handles GET /api/v1/assistant/conversations/{conversationId}.
+func (h *AssistantHandler) ConversationByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(h.conversation)(w, r)
+}
+
+func (h *AssistantHandler) conversation(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
 	q := r.URL.Query()
 	var before *uuid.UUID
 	if s := q.Get("before"); s != "" {
@@ -94,7 +142,7 @@ func (h *AssistantHandler) Conversation(w http.ResponseWriter, r *http.Request) 
 		limit = min(n, assistantMaxLimit)
 	}
 	info := model.AuthInfoFromContext(r.Context())
-	v, err := h.svc.Conversation(r.Context(), info, h.svc.GeneralID(info), before, limit)
+	v, err := h.svc.Conversation(r.Context(), info, conv, before, limit)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant conversation")
 		return
@@ -109,13 +157,22 @@ type assistantSendRequest struct {
 
 // Send handles POST /api/v1/assistant/conversation/messages.
 func (h *AssistantHandler) Send(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(h.send)(w, r)
+}
+
+// SendByID handles POST /api/v1/assistant/conversations/{conversationId}/messages.
+func (h *AssistantHandler) SendByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(h.send)(w, r)
+}
+
+func (h *AssistantHandler) send(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
 	var req assistantSendRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assistantMaxBody)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
 	info := model.AuthInfoFromContext(r.Context())
-	m, err := h.svc.Send(r.Context(), info, h.svc.GeneralID(info), req.Text, req.Context)
+	m, err := h.svc.Send(r.Context(), info, conv, req.Text, req.Context)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant send")
 		return
@@ -130,13 +187,22 @@ type assistantAnswerRequest struct {
 
 // Answer handles POST /api/v1/assistant/conversation/approvals/{approvalId}.
 func (h *AssistantHandler) Answer(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(h.answer)(w, r)
+}
+
+// AnswerByID handles POST /api/v1/assistant/conversations/{conversationId}/approvals/{approvalId}.
+func (h *AssistantHandler) AnswerByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(h.answer)(w, r)
+}
+
+func (h *AssistantHandler) answer(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
 	var req assistantAnswerRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assistantMaxBody)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
 	info := model.AuthInfoFromContext(r.Context())
-	err := h.svc.Answer(r.Context(), info, h.svc.GeneralID(info), chi.URLParam(r, "approvalId"),
+	err := h.svc.Answer(r.Context(), info, conv, chi.URLParam(r, "approvalId"),
 		assistant.ApprovalAnswer{Allow: req.Allow, ForChat: req.ForChat})
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant answer")
@@ -147,8 +213,17 @@ func (h *AssistantHandler) Answer(w http.ResponseWriter, r *http.Request) {
 
 // NewChat handles DELETE /api/v1/assistant/conversation.
 func (h *AssistantHandler) NewChat(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(h.newChat)(w, r)
+}
+
+// NewChatByID handles DELETE /api/v1/assistant/conversations/{conversationId}.
+func (h *AssistantHandler) NewChatByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(h.newChat)(w, r)
+}
+
+func (h *AssistantHandler) newChat(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
 	info := model.AuthInfoFromContext(r.Context())
-	if err := h.svc.NewChat(r.Context(), info, h.svc.GeneralID(info)); err != nil {
+	if err := h.svc.NewChat(r.Context(), info, conv); err != nil {
 		handleAssistantError(w, r, err, "assistant new chat")
 		return
 	}
@@ -160,6 +235,15 @@ func (h *AssistantHandler) NewChat(w http.ResponseWriter, r *http.Request) {
 // ends when the hub closes the subscription (a new chat or runner epoch);
 // the client then reloads the conversation and reconnects after its last_seq.
 func (h *AssistantHandler) Stream(w http.ResponseWriter, r *http.Request) {
+	h.withGeneral(h.stream)(w, r)
+}
+
+// StreamByID handles GET /api/v1/assistant/conversations/{conversationId}/stream?after=<seq>.
+func (h *AssistantHandler) StreamByID(w http.ResponseWriter, r *http.Request) {
+	withConversationID(h.stream)(w, r)
+}
+
+func (h *AssistantHandler) stream(w http.ResponseWriter, r *http.Request, conv uuid.UUID) {
 	var after int64
 	if s := r.URL.Query().Get("after"); s != "" {
 		n, err := strconv.ParseInt(s, 10, 64)
@@ -170,7 +254,7 @@ func (h *AssistantHandler) Stream(w http.ResponseWriter, r *http.Request) {
 		after = n
 	}
 	info := model.AuthInfoFromContext(r.Context())
-	backlog, live, cancel, err := h.svc.Subscribe(r.Context(), info, h.svc.GeneralID(info), after)
+	backlog, live, cancel, err := h.svc.Subscribe(r.Context(), info, conv, after)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant stream")
 		return
@@ -225,4 +309,58 @@ func (h *AssistantHandler) Stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// ListConversations handles GET /api/v1/assistant/conversations: the caller's
+// tabs, General first.
+func (h *AssistantHandler) ListConversations(w http.ResponseWriter, r *http.Request) {
+	v, err := h.svc.ListConversations(r.Context(), model.AuthInfoFromContext(r.Context()))
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant conversations")
+		return
+	}
+	writeData(w, http.StatusOK, v)
+}
+
+// OpenItem handles POST /api/v1/assistant/conversations/items/open: the
+// caller's existing conversation on an item, reopened if closed.
+func (h *AssistantHandler) OpenItem(w http.ResponseWriter, r *http.Request) {
+	h.openItem(w, r, false)
+}
+
+// CreateItem handles POST /api/v1/assistant/conversations/items: the caller's
+// conversation on an item, created if missing.
+func (h *AssistantHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
+	h.openItem(w, r, true)
+}
+
+func (h *AssistantHandler) openItem(w http.ResponseWriter, r *http.Request, create bool) {
+	var ref model.AssistantItemLookup
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, assistantMaxBody)).Decode(&ref); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	if ref.Namespace == "" || ref.ProjectKey == "" || ref.ItemNumber <= 0 {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "namespace, project_key and a positive item_number are required")
+		return
+	}
+	v, err := h.svc.OpenItemConversation(r.Context(), model.AuthInfoFromContext(r.Context()), ref, create)
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant open item conversation")
+		return
+	}
+	writeData(w, http.StatusOK, v)
+}
+
+// Close handles POST /api/v1/assistant/conversations/{conversationId}/close.
+func (h *AssistantHandler) Close(w http.ResponseWriter, r *http.Request) {
+	conv, ok := conversationID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.CloseConversation(r.Context(), model.AuthInfoFromContext(r.Context()), conv); err != nil {
+		handleAssistantError(w, r, err, "assistant close conversation")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

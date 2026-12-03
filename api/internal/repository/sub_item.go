@@ -217,6 +217,39 @@ func (r *WorkItemRepository) GetSubItemSummaries(ctx context.Context, parentIDs 
 	return summaries, nil
 }
 
+// CategoriesFor returns the workflow status category of each given work item,
+// keyed by item ID. Items missing from work_item_categories are absent.
+func (r *WorkItemRepository) CategoriesFor(ctx context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	categories := make(map[uuid.UUID]string)
+	if len(itemIDs) == 0 {
+		return categories, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT work_item_id, category FROM work_item_categories WHERE work_item_id = ANY($1)`,
+		pq.Array(itemIDs))
+	if err != nil {
+		return nil, fmt.Errorf("querying work item categories: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			id       uuid.UUID
+			category string
+		)
+		if err := rows.Scan(&id, &category); err != nil {
+			return nil, fmt.Errorf("scanning work item category: %w", err)
+		}
+		categories[id] = category
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating work item categories: %w", err)
+	}
+
+	return categories, nil
+}
+
 // GetParentSummaries returns parent summaries keyed by child work item ID for
 // children whose parent and both items' projects are non-deleted.
 func (r *WorkItemRepository) GetParentSummaries(ctx context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error) {

@@ -431,6 +431,7 @@ func main() {
 	savedSearches := handler.NewSavedSearchHandler(savedSearchService)
 	milestones := handler.NewMilestoneHandler(milestoneService)
 	items := handler.NewWorkItemHandler(workItemService, slaService, cfg.MaxUploadSize, cfg.BaseURL)
+	globalHandler := handler.NewGlobalHandler(projectService, workItemService, milestoneService, sourceRepoService, agentSessionService, cfg.BaseURL)
 	userSettings := handler.NewUserSettingHandler(userSettingService)
 	systemSettings := handler.NewSystemSettingHandler(systemSettingService, encryptor, emailSender, cfg.MaxUploadSize)
 	systemSettings.SetLoomEnabled(agentSessionService.Enabled())
@@ -598,6 +599,9 @@ func main() {
 
 			// Projects (cross-namespace, no namespace middleware — returns all projects)
 			r.Get("/"+handler.PathProjects, projects.List)
+
+			// Work items across every project the caller can see
+			r.Get("/"+handler.PathItems, globalHandler.Items)
 
 			// Projects (namespace-scoped)
 			r.Route("/{namespace}/"+handler.PathProjects, func(r chi.Router) {

@@ -239,6 +239,7 @@ type mockWorkItemRepo struct {
 	counters         map[uuid.UUID]int
 	projectKeys      map[uuid.UUID]string
 	lastFilter       *model.WorkItemFilter
+	categories       map[uuid.UUID]string // returned by CategoriesFor
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -318,7 +319,11 @@ func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *
 		if item.DeletedAt != nil {
 			continue
 		}
-		if !filter.SkipProjectFilter && item.ProjectID != projectID {
+		if len(filter.ProjectIDs) > 0 {
+			if !slices.Contains(filter.ProjectIDs, item.ProjectID) {
+				continue
+			}
+		} else if !filter.SkipProjectFilter && item.ProjectID != projectID {
 			continue
 		}
 		if len(filter.ItemIDs) > 0 && !slices.Contains(filter.ItemIDs, item.ID) {
@@ -478,6 +483,16 @@ func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uu
 			s.Blocked++
 		}
 		out[*item.ParentID] = s
+	}
+	return out, nil
+}
+
+func (m *mockWorkItemRepo) CategoriesFor(_ context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	out := make(map[uuid.UUID]string)
+	for _, id := range itemIDs {
+		if c, ok := m.categories[id]; ok {
+			out[id] = c
+		}
 	}
 	return out, nil
 }

@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -64,6 +66,9 @@ type workItemResponse struct {
 	ProjectKey       string                 `json:"project_key"`
 	NamespaceSlug    string                 `json:"namespace_slug,omitempty"`
 	NamespaceName    string                 `json:"namespace_name,omitempty"`
+	NamespaceIcon    string                 `json:"namespace_icon,omitempty"`
+	NamespaceColor   string                 `json:"namespace_color,omitempty"`
+	ProjectName      string                 `json:"project_name,omitempty"`
 	ItemNumber       int                    `json:"item_number"`
 	DisplayID        string                 `json:"display_id"`
 	URL              string                 `json:"url,omitempty"`
@@ -71,6 +76,7 @@ type workItemResponse struct {
 	Title            string                 `json:"title"`
 	Description      *string                `json:"description,omitempty"`
 	Status           string                 `json:"status"`
+	StatusCategory   string                 `json:"status_category,omitempty"`
 	Priority         string                 `json:"priority"`
 	AssigneeID       *uuid.UUID             `json:"assignee_id,omitempty"`
 	ReporterID       uuid.UUID              `json:"reporter_id"`
@@ -110,6 +116,7 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		Title:            item.Title,
 		Description:      item.Description,
 		Status:           item.Status,
+		StatusCategory:   item.StatusCategory,
 		Priority:         item.Priority,
 		AssigneeID:       item.AssigneeID,
 		ReporterID:       item.ReporterID,
@@ -255,17 +262,10 @@ func (h *WorkItemHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusCreated, resp)
 }
 
-// List handles GET /api/v1/projects/{projectKey}/items
-func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
-	info := model.AuthInfoFromContext(r.Context())
-	if info == nil {
-		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
-		return
-	}
-
-	projectKey := chi.URLParam(r, "projectKey")
-	q := r.URL.Query()
-
+// parseWorkItemListFilter parses the work item list query parameters shared by
+// the per-project and the global list endpoints. It returns the filter, or a
+// non-empty message for a 400 response.
+func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItemFilter, string) {
 	filter := &model.WorkItemFilter{
 		Search: q.Get("q"),
 		Sort:   q.Get("sort"),
@@ -287,12 +287,11 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	assigneeOld := q.Get("assignee")
 	assigneesNew := q.Get("assignees")
 	if assigneeOld != "" && assigneesNew != "" {
-		writeError(w, http.StatusBadRequest, CodeValidationError, "cannot use both 'assignee' and 'assignees' parameters")
-		return
+		return nil, "cannot use both 'assignee' and 'assignees' parameters"
 	}
 	assigneeRaw := assigneesNew
 	if assigneeOld != "" {
-		log.Ctx(r.Context()).Warn().Msg("deprecated: use 'assignees' query param instead of 'assignee'")
+		log.Ctx(ctx).Warn().Msg("deprecated: use 'assignees' query param instead of 'assignee'")
 		assigneeRaw = assigneeOld
 	}
 	if assigneeRaw != "" {
@@ -306,8 +305,7 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 			default:
 				id, err := uuid.Parse(part)
 				if err != nil {
-					writeError(w, http.StatusBadRequest, CodeValidationError, "invalid assignee parameter")
-					return
+					return nil, "invalid assignee parameter"
 				}
 				filter.AssigneeIDs = append(filter.AssigneeIDs, id)
 			}
@@ -318,8 +316,7 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("queue"); v != "" {
 		id, err := uuid.Parse(v)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid queue parameter")
-			return
+			return nil, "invalid queue parameter"
 		}
 		filter.QueueID = &id
 	}
@@ -328,12 +325,11 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	milestoneOld := q.Get("milestone")
 	milestonesNew := q.Get("milestones")
 	if milestoneOld != "" && milestonesNew != "" {
-		writeError(w, http.StatusBadRequest, CodeValidationError, "cannot use both 'milestone' and 'milestones' parameters")
-		return
+		return nil, "cannot use both 'milestone' and 'milestones' parameters"
 	}
 	milestoneRaw := milestonesNew
 	if milestoneOld != "" {
-		log.Ctx(r.Context()).Warn().Msg("deprecated: use 'milestones' query param instead of 'milestone'")
+		log.Ctx(ctx).Warn().Msg("deprecated: use 'milestones' query param instead of 'milestone'")
 		milestoneRaw = milestoneOld
 	}
 	if milestoneRaw != "" {
@@ -345,8 +341,7 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 			}
 			id, err := uuid.Parse(part)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, CodeValidationError, "invalid milestone parameter")
-				return
+				return nil, "invalid milestone parameter"
 			}
 			filter.MilestoneIDs = append(filter.MilestoneIDs, id)
 		}
@@ -362,8 +357,7 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 			}
 			id, err := uuid.Parse(part)
 			if err != nil {
-				writeError(w, http.StatusBadRequest, CodeValidationError, "invalid repositories parameter")
-				return
+				return nil, "invalid repositories parameter"
 			}
 			filter.SourceRepoIDs = append(filter.SourceRepoIDs, id)
 		}
@@ -383,16 +377,14 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 		} else if displayIDPattern.MatchString(v) {
 			filter.ParentDisplayID = v
 		} else {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid parent parameter")
-			return
+			return nil, "invalid parent parameter"
 		}
 	}
 
 	if v := q.Get("has_parent"); v != "" {
 		b, ok := parseBoolQueryParam(v)
 		if !ok {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid has_parent parameter")
-			return
+			return nil, "invalid has_parent parameter"
 		}
 		filter.HasParent = &b
 	}
@@ -400,16 +392,14 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("has_sub_items"); v != "" {
 		b, ok := parseBoolQueryParam(v)
 		if !ok {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid has_sub_items parameter")
-			return
+			return nil, "invalid has_sub_items parameter"
 		}
 		filter.HasSubItems = &b
 	}
 
 	if v := q.Get("dependency"); v != "" {
 		if !model.IsValidDependency(v) {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid dependency parameter: use blocked or ready")
-			return
+			return nil, "invalid dependency parameter: use blocked or ready"
 		}
 		filter.Dependency = v
 	}
@@ -418,8 +408,7 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("cursor"); v != "" {
 		id, err := uuid.Parse(v)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid cursor parameter")
-			return
+			return nil, "invalid cursor parameter"
 		}
 		filter.Cursor = &id
 	}
@@ -428,10 +417,26 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("limit"); v != "" {
 		limit, err := strconv.Atoi(v)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid limit parameter")
-			return
+			return nil, "invalid limit parameter"
 		}
 		filter.Limit = limit
+	}
+	return filter, ""
+}
+
+// List handles GET /api/v1/projects/{projectKey}/items
+func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	projectKey := chi.URLParam(r, "projectKey")
+	filter, msg := parseWorkItemListFilter(r.Context(), r.URL.Query())
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
+		return
 	}
 
 	result, err := h.items.List(r.Context(), info, projectKey, filter)

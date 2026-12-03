@@ -19,8 +19,9 @@ import (
 // --- Mock repositories for project service ---
 
 type mockProjectRepo struct {
-	projects map[uuid.UUID]*model.Project
-	byKey    map[string]*model.Project
+	projects  map[uuid.UUID]*model.Project
+	byKey     map[string]*model.Project
+	scopeRows []model.ScopedProject // returned by ListScope
 }
 
 func newMockProjectRepo() *mockProjectRepo {
@@ -130,7 +131,7 @@ func (m *mockProjectRepo) CountByOwner(_ context.Context, _ uuid.UUID) (int, err
 }
 
 func (m *mockProjectRepo) ListScope(_ context.Context, _ uuid.UUID, _ bool) ([]model.ScopedProject, error) {
-	return nil, nil
+	return m.scopeRows, nil
 }
 
 func (m *mockProjectRepo) ResolveNamespaces(_ context.Context, _ []string) (map[string]model.ProjectNamespaceInfo, error) {

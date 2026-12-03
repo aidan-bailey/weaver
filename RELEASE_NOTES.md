@@ -12,6 +12,10 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 - **Repository filter** — filter the work item list by repository (including "No repository"); saved searches keep the filter
 - **`REPO_SYNC_INTERVAL`** — how often the worker re-syncs stale repositories (default `1h`)
 
+## Security
+
+- **Microsoft sign-in no longer links to existing accounts by email** — Microsoft Graph's `mail` and `userPrincipalName` can be set to any address by any Entra tenant's admin, so a Microsoft login whose email matched an existing user signed in as that user, admins included ("nOAuth"). Microsoft emails are now treated as unverified: Microsoft accounts already linked keep working, and a first Microsoft login with a new email still creates an account, but one whose email belongs to an existing user is refused. The same refusal applies to any provider that reports an email as unverified
+
 # v0.4.1
 
 A Cmd/Ctrl+K command palette that merges navigation with search, macOS development support, a hardened Go API with stricter validation and rate limiting, MCP server binaries cross-compiled for Linux, macOS, and Windows, and an MCPB bundle that now installs on Claude Desktop for macOS.

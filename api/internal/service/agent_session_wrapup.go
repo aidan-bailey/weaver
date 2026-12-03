@@ -41,6 +41,8 @@ func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) 
 	row := r.row
 	now := s.now().UTC()
 	sent := row.CloseWrapUpSentAt
+	// The timeout and earlier-close tests compare the worker's clock with a
+	// close_requested_at the API server wrote; the two share a host.
 	switch {
 	case row.CloseSkipWrapUp:
 		return s.wrapUpDone(ctx, row, "skipped")
@@ -106,15 +108,15 @@ func (s *AgentSessionService) sendWrapUp(ctx context.Context, r *closeRun) bool 
 	}
 	item, err := s.wrapUpItems.GetByID(ctx, row.WorkItemID)
 	if err != nil {
-		return s.closeStoreFailure(ctx, row, fmt.Errorf("loading the work item to wrap up: %w", err))
+		return s.wrapUpLookupFailure(ctx, row, fmt.Errorf("loading the work item to wrap up: %w", err))
 	}
 	project, err := s.wrapUpProjects.GetByID(ctx, item.ProjectID)
 	if err != nil {
-		return s.closeStoreFailure(ctx, row, fmt.Errorf("loading the project to wrap up: %w", err))
+		return s.wrapUpLookupFailure(ctx, row, fmt.Errorf("loading the project to wrap up: %w", err))
 	}
 	minors, err := s.milestones.EnsureNamed(ctx, item.ProjectID, minorsMilestoneName, minorsMilestoneDescription)
 	if err != nil {
-		return s.closeStoreFailure(ctx, row, fmt.Errorf("ensuring the %s milestone: %w", minorsMilestoneName, err))
+		return s.closeWrapUpFailure(ctx, row, fmt.Errorf("ensuring the %s milestone: %w", minorsMilestoneName, err))
 	}
 	msg, err := renderAgentWrapUp(agentWrapUpData{
 		DisplayID:     fmt.Sprintf("%s-%d", project.Key, item.ItemNumber),
@@ -123,11 +125,11 @@ func (s *AgentSessionService) sendWrapUp(ctx context.Context, r *closeRun) bool 
 		MilestoneID:   minors.ID.String(),
 	})
 	if err != nil {
-		return s.closeStoreFailure(ctx, row, err)
+		return s.closeWrapUpFailure(ctx, row, fmt.Errorf("rendering the wrap-up message: %w", err))
 	}
 	body, err := json.Marshal(map[string]string{"text": msg})
 	if err != nil {
-		return s.closeStoreFailure(ctx, row, fmt.Errorf("encoding the wrap-up message: %w", err))
+		return s.closeWrapUpFailure(ctx, row, fmt.Errorf("encoding the wrap-up message: %w", err))
 	}
 
 	sentAt := s.now().UTC()
@@ -153,4 +155,21 @@ func (s *AgentSessionService) sendWrapUp(ctx context.Context, r *closeRun) bool 
 	row.CloseWrapUpSentAt = &sentAt
 	row.CloseWrapUpSince = nilIfBlank(r.st.Since)
 	return s.closeWait(ctx, row)
+}
+
+// wrapUpLookupFailure handles a failed lookup of the work item or its project:
+// one that is gone moves the close on, since retrying can never find it;
+// anything else is a failure to retry.
+func (s *AgentSessionService) wrapUpLookupFailure(ctx context.Context, row *model.LoomSession, err error) bool {
+	if errors.Is(err, model.ErrNotFound) {
+		return s.wrapUpDone(ctx, row, "work item gone")
+	}
+	return s.closeWrapUpFailure(ctx, row, err)
+}
+
+// closeWrapUpFailure records a failure to prepare the wrap-up message and
+// stays in the step; the next run retries, and the timeout still applies.
+func (s *AgentSessionService) closeWrapUpFailure(ctx context.Context, row *model.LoomSession, err error) bool {
+	log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", row.ID.String()).Msg("closing an agent session: preparing the wrap-up failed")
+	return s.closeStay(ctx, row, closeErrWrapUpFailed)
 }

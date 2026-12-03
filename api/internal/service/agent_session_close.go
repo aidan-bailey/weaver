@@ -33,6 +33,7 @@ const (
 	closeErrArchiveUnreadable = "loom_archive_unreadable"
 	closeErrStorageFailed     = "archive_storage_failed"
 	closeErrLoomRejected      = "loom_rejected"
+	closeErrWrapUpFailed      = "close_wrap_up_failed"
 )
 
 // archiveKey is the object key of a file in a closed session's archive.

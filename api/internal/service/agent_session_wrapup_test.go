@@ -28,10 +28,14 @@ func (e *asEnv) setLoom(status, since string) {
 	e.loom.states[closeLoomID] = loom.SessionState{Status: status, Since: since}
 }
 
-// movedOn reports whether the wrap-up handed the close to pausing, which is
-// the first step the store was asked to write.
+// movedOn reports whether the wrap-up handed the close to pausing at some point.
 func (e *asEnv) movedOn() bool {
-	return len(e.sessions.steps) > 0 && e.sessions.steps[0] == model.LoomCloseStepPausing
+	for _, step := range e.sessions.steps {
+		if step == model.LoomCloseStepPausing {
+			return true
+		}
+	}
+	return false
 }
 
 func sentTexts(t *testing.T, e *asEnv) []string {
@@ -338,7 +342,7 @@ func TestAgentWrapUp_MilestoneFailureStays(t *testing.T) {
 	row := e.wrapUpRow(t, "Ready", wrapUpSince)
 	e.milestones.err = errors.New("db down")
 	e.advance(t)
-	if len(e.loom.sent) != 0 || strVal(row.CloseStep) != "wrapping_up" || strVal(row.CloseError) != "archive_storage_failed" {
+	if len(e.loom.sent) != 0 || strVal(row.CloseStep) != "wrapping_up" || strVal(row.CloseError) != "close_wrap_up_failed" {
 		t.Errorf("sent %d step %s error %s", len(e.loom.sent), strVal(row.CloseStep), strVal(row.CloseError))
 	}
 	e.milestones.err = nil
@@ -348,19 +352,56 @@ func TestAgentWrapUp_MilestoneFailureStays(t *testing.T) {
 	}
 }
 
-func TestAgentWrapUp_LookupFailuresStay(t *testing.T) {
+// A work item or project that is gone cannot come back, so the close moves on.
+func TestAgentWrapUp_GoneItemOrProjectMovesOn(t *testing.T) {
 	cases := map[string]func(e *asEnv){
-		"the work item is missing": func(e *asEnv) { e.item.ID = uuid.New() },
-		"the project is missing":   func(e *asEnv) { e.item.ProjectID = uuid.New() },
+		"the work item is gone": func(e *asEnv) { e.item.ID = uuid.New() },
+		"the project is gone":   func(e *asEnv) { e.item.ProjectID = uuid.New() },
 	}
 	for name, breakIt := range cases {
 		t.Run(name, func(t *testing.T) {
 			e := newASEnv(t)
-			row := e.wrapUpRow(t, "Ready", wrapUpSince)
+			e.wrapUpRow(t, "Ready", wrapUpSince)
 			breakIt(e)
 			e.advance(t)
-			if len(e.loom.sent) != 0 || strVal(row.CloseStep) != "wrapping_up" || strVal(row.CloseError) != "archive_storage_failed" {
-				t.Errorf("sent %d step %s error %s", len(e.loom.sent), strVal(row.CloseStep), strVal(row.CloseError))
+			if len(e.loom.sent) != 0 || !e.movedOn() || len(e.milestones.calls) != 0 {
+				t.Errorf("sent %d steps %v milestone calls %v", len(e.loom.sent), e.sessions.steps, e.milestones.calls)
+			}
+		})
+	}
+}
+
+type wrapUpItemsFail struct{ err error }
+
+func (f wrapUpItemsFail) GetByID(context.Context, uuid.UUID) (*model.WorkItem, error) {
+	return nil, f.err
+}
+
+type wrapUpProjectsFail struct{ err error }
+
+func (f wrapUpProjectsFail) GetByID(context.Context, uuid.UUID) (*model.Project, error) {
+	return nil, f.err
+}
+
+// Any other lookup failure is transient: the step stays with the error shown.
+func TestAgentWrapUp_LookupFailuresStay(t *testing.T) {
+	down := errors.New("db down")
+	cases := map[string]func(d *AgentSessionDeps){
+		"the work item lookup fails": func(d *AgentSessionDeps) { d.WrapUpItems = wrapUpItemsFail{down} },
+		"the project lookup fails":   func(d *AgentSessionDeps) { d.WrapUpProjects = wrapUpProjectsFail{down} },
+	}
+	for name, breakIt := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			d := e.deps(e.loom)
+			breakIt(&d)
+			svc := NewAgentSessionService(d)
+			row := e.wrapUpRow(t, "Ready", wrapUpSince)
+			if err := svc.AdvanceCloses(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(e.loom.sent) != 0 || strVal(row.CloseStep) != "wrapping_up" || strVal(row.CloseError) != "close_wrap_up_failed" || e.movedOn() {
+				t.Errorf("sent %d step %s error %s steps %v", len(e.loom.sent), strVal(row.CloseStep), strVal(row.CloseError), e.sessions.steps)
 			}
 		})
 	}

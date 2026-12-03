@@ -100,3 +100,20 @@ export interface AssistantPageContext {
   filters?: Record<string, string[]>
   path?: string
 }
+
+/** The work item an assistant chat is bound to (also the lookup body's source). */
+export interface AssistantItemRef {
+  namespace: string
+  project_key: string
+  number: number
+}
+
+/** One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView). */
+export interface AssistantTab {
+  id: string
+  kind: 'general' | 'item'
+  item?: AssistantItemRef & { display_id: string; title: string }
+  turn_in_flight: boolean
+  awaiting_approval: boolean
+  last_active_at: string
+}

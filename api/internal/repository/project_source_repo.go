@@ -93,6 +93,28 @@ func (r *ProjectSourceRepoRepository) UserHasProjectAccess(ctx context.Context, 
 	return ok, nil
 }
 
+const userProjectWriteAccessQuery = `SELECT EXISTS (
+	SELECT 1 FROM project_source_repositories psr
+	JOIN source_repositories sr ON sr.id = psr.source_repository_id
+	JOIN projects p ON p.id = psr.project_id
+	JOIN project_members pm ON pm.project_id = p.id
+	WHERE pm.user_id = $1 AND psr.source_repository_id = $2
+	  AND sr.deleted_at IS NULL
+	  AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id
+	  AND pm.role NOT IN ('customer', 'viewer'))`
+
+// UserHasProjectWriteAccess reports whether the user may change what is kept
+// for a repository (its memories) through a project: an owner, admin or
+// member of a non-deleted project in the repository's namespace that the
+// repository is assigned to. Viewers and customers may not.
+func (r *ProjectSourceRepoRepository) UserHasProjectWriteAccess(ctx context.Context, userID, repoID uuid.UUID) (bool, error) {
+	var ok bool
+	if err := r.db.QueryRowContext(ctx, userProjectWriteAccessQuery, userID, repoID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("checking project write access to source repository: %w", err)
+	}
+	return ok, nil
+}
+
 // ListByProject returns the non-deleted repositories assigned to a project
 // that belong to the project's current namespace, by name.
 func (r *ProjectSourceRepoRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error) {

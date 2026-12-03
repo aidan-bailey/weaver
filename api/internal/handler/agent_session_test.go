@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -83,6 +84,26 @@ func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.Loom
 		out = append(out, *r)
 	}
 	return out, nil
+}
+
+func (f *ashSessions) RequestClose(context.Context, uuid.UUID, uuid.UUID, time.Time) error {
+	return nil
+}
+func (f *ashSessions) SetCloseStep(context.Context, uuid.UUID, string, time.Time) error  { return nil }
+func (f *ashSessions) SetCloseError(context.Context, uuid.UUID, string, time.Time) error { return nil }
+func (f *ashSessions) SetCloseSkipJobs(context.Context, uuid.UUID, time.Time) error      { return nil }
+func (f *ashSessions) FailClose(context.Context, uuid.UUID, string, time.Time) error     { return nil }
+func (f *ashSessions) SetArchived(context.Context, uuid.UUID, *string, *int64, time.Time) error {
+	return nil
+}
+func (f *ashSessions) EndClose(context.Context, uuid.UUID, string, *string, time.Time) error {
+	return nil
+}
+func (f *ashSessions) GetForItem(context.Context, uuid.UUID, uuid.UUID) (*model.LoomSession, error) {
+	return nil, model.ErrNotFound
+}
+func (f *ashSessions) ListArchivedForItem(context.Context, uuid.UUID) ([]model.LoomSession, error) {
+	return nil, nil
 }
 
 type ashProjects struct{ p *model.Project }
@@ -186,6 +207,14 @@ func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
 }
 func (f *ashLoom) Answer(context.Context, int64, string, json.RawMessage) error { return f.answerErr }
 func (f *ashLoom) Kill(context.Context, int64) error                            { return nil }
+func (f *ashLoom) Pause(context.Context, int64) error                           { return nil }
+func (f *ashLoom) Chats(context.Context, int64) (loom.Chats, error)             { return loom.Chats{}, nil }
+func (f *ashLoom) ChatTurns(context.Context, int64, string, string, string) (loom.ChatPage, error) {
+	return loom.ChatPage{}, nil
+}
+func (f *ashLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64, error) {
+	return nil, 0, loom.ErrNotFound
+}
 
 // --- env ---
 

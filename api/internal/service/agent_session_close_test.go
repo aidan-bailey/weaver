@@ -1,0 +1,719 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+const closeLoomID = 7001 // what the fake loom's Create returns
+
+// closingRow starts a session for the item and puts it in a close at step.
+func (e *asEnv) closingRow(t *testing.T, step string) *model.LoomSession {
+	t.Helper()
+	row := e.sessions.rows[e.start(t).ID]
+	at := e.now
+	row.CloseRequestedAt, row.CloseStep = &at, &step
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Paused"}
+	e.loom.raw[closeLoomID] = `{"id":7001,"remote_url":"https://loom.example/s/7001"}`
+	return row
+}
+
+func rejected(status int) error { return &loom.RejectedError{Status: status, Message: "no"} }
+
+func (e *asEnv) sync(t *testing.T) {
+	t.Helper()
+	if err := e.svc.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func strVal(p *string) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return *p
+}
+
+func turn(n int) json.RawMessage { return json.RawMessage(`{"n":` + strconv.Itoa(n) + `}`) }
+
+func page(earlier *int64, ns ...int) loom.ChatPage {
+	p := loom.ChatPage{Turns: []json.RawMessage{}, Earlier: earlier}
+	for _, n := range ns {
+		p.Turns = append(p.Turns, turn(n))
+	}
+	return p
+}
+
+// --- Close and Copy now ---
+
+func TestAgentClose_Roles(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	if _, err := e.svc.Close(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("viewer: %v", err)
+	}
+	member := e.user(model.ProjectRoleMember)
+	view, err := e.svc.Close(ctx, member, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strVal(row.CloseStep) != "pausing" || row.CloseRequestedBy == nil || *row.CloseRequestedBy != member.UserID {
+		t.Errorf("stored row: step %s by %v", strVal(row.CloseStep), row.CloseRequestedBy)
+	}
+	if !view.Session.Closing() || strVal(view.Session.CloseStep) != "pausing" || *view.Session.CloseRequestedBy != member.UserID {
+		t.Errorf("view: %+v", view.Session)
+	}
+}
+
+func TestAgentClose_Idempotent(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	e.start(t)
+	member := e.user(model.ProjectRoleMember)
+	first, err := e.svc.Close(ctx, member, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := e.svc.Close(ctx, member, "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.sessions.requestCloseCalls != 1 {
+		t.Errorf("RequestClose called %d times, want 1", e.sessions.requestCloseCalls)
+	}
+	if first.Session.ID != second.Session.ID || strVal(second.Session.CloseStep) != "pausing" {
+		t.Errorf("views differ: %+v vs %+v", first.Session, second.Session)
+	}
+}
+
+func TestAgentClose_RetryAfterFailure(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	failed, key := model.LoomCloseStepFailed, "loom_chats_unreadable"
+	row.CloseStep, row.CloseError = &failed, &key
+	if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+		t.Fatal(err)
+	}
+	if strVal(row.CloseStep) != "pausing" || row.CloseError != nil || row.CloseRequestedAt == nil {
+		t.Errorf("row: step %s error %v requested %v", strVal(row.CloseStep), row.CloseError, row.CloseRequestedAt)
+	}
+}
+
+func TestAgentClose_NotConfiguredAndNoSession(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	member := e.user(model.ProjectRoleMember)
+	if _, err := NewAgentSessionService(e.deps(nil)).Close(ctx, member, "PROJ", 23); asKey(err) != "loom_not_configured" {
+		t.Errorf("disabled: %v", err)
+	}
+	ended := e.now
+	row.EndedAt = &ended
+	if _, err := e.svc.Close(ctx, member, "PROJ", 23); asKey(err) != "agent_session_gone" {
+		t.Errorf("ended: %v", err)
+	}
+	if e.sessions.requestCloseCalls != 0 {
+		t.Error("RequestClose must not be called")
+	}
+	if _, err := e.svc.Close(ctx, member, "PROJ", 99); err == nil {
+		t.Error("an unknown item must fail")
+	}
+}
+
+func TestAgentCopyNow(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	row := e.sessions.rows[e.start(t).ID]
+	if _, err := e.svc.CopyNow(ctx, member, "PROJ", 23); asKey(err) != "agent_session_not_closing" {
+		t.Errorf("not closing: %v", err)
+	}
+	if _, err := e.svc.CopyNow(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("viewer: %v", err)
+	}
+	at, step := e.now, model.LoomCloseStepCopying
+	row.CloseRequestedAt, row.CloseStep = &at, &step
+	view, err := e.svc.CopyNow(ctx, member, "PROJ", 23)
+	if err != nil || row.CloseSkipJobs || view.Session.CloseSkipJobs {
+		t.Errorf("copying must be unchanged: %v, skip %v", err, row.CloseSkipJobs)
+	}
+	step = model.LoomCloseStepWaitingJobs
+	view, err = e.svc.CopyNow(ctx, member, "PROJ", 23)
+	if err != nil || !row.CloseSkipJobs || !view.Session.CloseSkipJobs {
+		t.Errorf("waiting_jobs: %v, skip %v", err, row.CloseSkipJobs)
+	}
+}
+
+// --- the step machine ---
+
+func TestAgentClose_HappyPathOneRun(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	keyID := *row.APIKeyID
+	e.loom.sessions = []loom.SessionState{{Status: "Running"}, {Status: "Paused"}}
+	e.loom.chats = loom.Chats{
+		Conversations: []loom.ChatConversation{{ID: "c1", Entrypoint: "cli", Current: true, Started: "2026-11-30T10:00:00Z", Bytes: 100}},
+		Agents:        []loom.ChatAgent{{ID: "a1", Conversation: "c1", Type: "Explore", Description: "look", Bytes: 50}},
+	}
+	two := int64(2)
+	e.loom.pages = map[string][]loom.ChatPage{
+		"c1|":   {page(&two, 3, 4), page(nil, 1, 2)},
+		"c1|a1": {page(nil, 5)},
+	}
+	e.loom.archive, e.loom.archiveSize = []byte("ZIP"), 3
+
+	e.sync(t)
+
+	if row.EndedAt == nil || strVal(row.CloseStep) != "closed" || row.CloseError != nil || row.APIKeyID != nil {
+		t.Fatalf("row: ended %v step %s error %s", row.EndedAt, strVal(row.CloseStep), strVal(row.CloseError))
+	}
+	if len(e.keys.revoked) != 1 || e.keys.revoked[0] != keyID {
+		t.Errorf("revoked %v, want the agent key", e.keys.revoked)
+	}
+	idx := map[string]int{}
+	for i, c := range e.loom.calls {
+		if _, ok := idx[c]; !ok {
+			idx[c] = i
+		}
+	}
+	if !(idx["pause"] < idx["chats"] && idx["chats"] < idx["turns"] && idx["turns"] < idx["archive"] && idx["archive"] < idx["kill"]) {
+		t.Errorf("call order: %v", e.loom.calls)
+	}
+	if len(e.chats.rows) != 2 {
+		t.Errorf("%d chats stored, want 2", len(e.chats.rows))
+	}
+	if string(e.store.objs[archiveKey(row.ID, "chats.zip")]) != "ZIP" || row.ArchiveZipKey == nil || *row.ArchiveZipBytes != 3 || row.ArchivedAt == nil {
+		t.Errorf("zip: %+v", row)
+	}
+	if got := string(e.store.objs[archiveKey(row.ID, "session.json")]); got != e.loom.raw[closeLoomID] {
+		t.Errorf("session.json = %q", got)
+	}
+	if e.store.types[archiveKey(row.ID, "session.json")] != "application/json" {
+		t.Error("session.json content type")
+	}
+}
+
+func TestAgentClose_PauseRetriedOn503And409(t *testing.T) {
+	cases := map[string]struct {
+		pauseErr error
+		sessions []loom.SessionState
+	}{
+		"503":              {pauseErr: loom.ErrNotFinished},
+		"409":              {pauseErr: rejected(409)},
+		"400":              {pauseErr: rejected(400)},
+		"still not paused": {sessions: []loom.SessionState{{Status: "Running"}, {Status: "Running"}}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.closingRow(t, model.LoomCloseStepPausing)
+			e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+			e.loom.pauseErr, e.loom.sessions = c.pauseErr, c.sessions
+			e.sync(t)
+			if strVal(row.CloseStep) != "pausing" || row.CloseError != nil || row.CloseRequestedAt == nil || row.EndedAt != nil {
+				t.Errorf("row: step %s error %s requested %v", strVal(row.CloseStep), strVal(row.CloseError), row.CloseRequestedAt)
+			}
+			if e.loom.called("chats") != 0 || e.loom.called("kill") != 0 {
+				t.Errorf("calls: %v", e.loom.calls)
+			}
+		})
+	}
+}
+
+func TestAgentClose_PauseClearsAnEarlierError(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+	e.loom.pauseErr = loom.ErrUnreachable
+	e.sync(t)
+	if strVal(row.CloseError) != "loom_unreachable" || strVal(row.CloseStep) != "pausing" {
+		t.Fatalf("after an unreachable pause: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+	e.loom.pauseErr = loom.ErrNotFinished
+	e.sync(t)
+	if row.CloseError != nil {
+		t.Errorf("a retry that only waits must forget the error, got %s", strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_TransientLoomErrors(t *testing.T) {
+	cases := map[string]struct {
+		step string
+		set  func(e *asEnv)
+		want string
+	}{
+		"pause unauthorized": {model.LoomCloseStepPausing, func(e *asEnv) {
+			e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+			e.loom.pauseErr = loom.ErrUnauthorized
+		}, "loom_unauthorized"},
+		"chats unreachable":   {model.LoomCloseStepCopying, func(e *asEnv) { e.loom.chatsErr = loom.ErrUnreachable }, "loom_unreachable"},
+		"chats rejected 400":  {model.LoomCloseStepCopying, func(e *asEnv) { e.loom.chatsErr = rejected(400) }, "loom_rejected"},
+		"archive unreachable": {model.LoomCloseStepArchiving, func(e *asEnv) { e.loom.archiveErr = loom.ErrUnreachable }, "loom_unreachable"},
+		"kill unreachable":    {model.LoomCloseStepKilling, func(e *asEnv) { e.loom.killErr = loom.ErrUnreachable }, "loom_unreachable"},
+		"kill rejected":       {model.LoomCloseStepKilling, func(e *asEnv) { e.loom.killErr = rejected(409) }, "loom_rejected"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.closingRow(t, c.step)
+			c.set(e)
+			e.sync(t)
+			if strVal(row.CloseError) != c.want || strVal(row.CloseStep) != c.step || row.EndedAt != nil || row.CloseRequestedAt == nil {
+				t.Errorf("step %s error %s ended %v", strVal(row.CloseStep), strVal(row.CloseError), row.EndedAt)
+			}
+		})
+	}
+}
+
+func TestAgentClose_WaitsForJobsUntilCopyNow(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Paused", LiveJobs: 2}
+	e.loom.archiveErr = rejected(409)
+	e.sync(t)
+	if strVal(row.CloseStep) != "waiting_jobs" || e.loom.called("chats") != 0 || e.loom.called("pause") != 0 {
+		t.Fatalf("step %s calls %v", strVal(row.CloseStep), e.loom.calls)
+	}
+	if len(e.store.objs) != 0 {
+		t.Errorf("nothing may be stored while jobs run: %v", e.store.puts)
+	}
+	if _, err := e.svc.CopyNow(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+		t.Fatal(err)
+	}
+	e.sync(t)
+	if e.loom.called("chats") != 1 || row.EndedAt == nil {
+		t.Errorf("after Copy now: calls %v ended %v", e.loom.calls, row.EndedAt)
+	}
+}
+
+func TestAgentClose_CopyStitchesPagesOldestFirst(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chats = loom.Chats{Conversations: []loom.ChatConversation{
+		{ID: "c 1", Entrypoint: "cli", Current: true, Started: "2026-11-30T10:00:00.5Z", Updated: "bogus", Bytes: 77}}}
+	two := int64(2)
+	e.loom.pages = map[string][]loom.ChatPage{"c 1|": {page(&two, 30, 40), page(nil, 10, 20)}}
+	e.loom.archiveErr = rejected(409)
+
+	e.sync(t)
+
+	if got := strings.Join(e.loom.turnsCalls, ","); got != "c 1||,c 1||2" {
+		t.Errorf("ChatTurns calls: %s", got)
+	}
+	key := archiveKey(row.ID, "conversations/c%201.json")
+	var f struct {
+		Conversation string            `json:"conversation"`
+		Agent        *string           `json:"agent"`
+		RemoteURL    string            `json:"remote_url"`
+		Turns        []json.RawMessage `json:"turns"`
+	}
+	if err := json.Unmarshal(e.store.objs[key], &f); err != nil {
+		t.Fatalf("stored file under %q: %v (keys %v)", key, err, e.store.puts)
+	}
+	var got []string
+	for _, tr := range f.Turns {
+		got = append(got, string(tr))
+	}
+	if strings.Join(got, "") != `{"n":10}{"n":20}{"n":30}{"n":40}` {
+		t.Errorf("turns: %v", got)
+	}
+	if f.Conversation != "c 1" || f.Agent != nil || f.RemoteURL != "https://loom.example/s/7001" {
+		t.Errorf("file header: %+v", f)
+	}
+	if e.store.types[key] != "application/json" {
+		t.Errorf("content type %q", e.store.types[key])
+	}
+	if len(e.chats.rows) != 1 {
+		t.Fatalf("rows: %+v", e.chats.rows)
+	}
+	c := e.chats.rows[0]
+	if c.Kind != "conversation" || c.TurnCount != 4 || c.LoomBytes != 77 || c.StorageKey != key || !c.IsCurrent ||
+		strVal(c.Entrypoint) != "cli" || c.ConversationID != "c 1" {
+		t.Errorf("chat row: %+v", c)
+	}
+	if c.StartedAt == nil || !c.StartedAt.Equal(time.Date(2026, 11, 30, 10, 0, 0, 500_000_000, time.UTC)) || c.UpdatedAtLoom != nil {
+		t.Errorf("times: started %v updated %v", c.StartedAt, c.UpdatedAtLoom)
+	}
+}
+
+func TestAgentClose_CopyResumesSkippingStoredChats(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chats = loom.Chats{
+		Conversations: []loom.ChatConversation{{ID: "c1", Bytes: 10}, {ID: "c2", Bytes: 20}},
+		Agents:        []loom.ChatAgent{{ID: "a1", Conversation: "c1", Bytes: 5}},
+	}
+	e.chats.rows = []model.LoomSessionChat{
+		{ID: uuid.New(), LoomSessionRowID: row.ID, Kind: "conversation", LoomChatID: "c1", LoomBytes: 10, TurnCount: 1},
+		{ID: uuid.New(), LoomSessionRowID: row.ID, Kind: "conversation", LoomChatID: "c2", LoomBytes: 15, TurnCount: 1},
+		{ID: uuid.New(), LoomSessionRowID: row.ID, Kind: "agent", LoomChatID: "a1", LoomBytes: 5, TurnCount: 1},
+		{ID: uuid.New(), LoomSessionRowID: uuid.New(), Kind: "conversation", LoomChatID: "c1", LoomBytes: 0},
+	}
+	e.loom.archiveErr = rejected(409)
+	e.sync(t)
+	if got := strings.Join(e.loom.turnsCalls, ","); got != "c2||" {
+		t.Errorf("only the changed chat is re-copied, got %s", got)
+	}
+	if e.chats.rows[1].LoomBytes != 20 {
+		t.Errorf("c2 row not updated: %+v", e.chats.rows[1])
+	}
+}
+
+func TestAgentClose_SkipsMissingAgents(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chats = loom.Chats{Agents: []loom.ChatAgent{{ID: "a1", Conversation: "c1", Missing: true, Bytes: 5}}}
+	e.loom.archiveErr = rejected(409)
+	e.sync(t)
+	if e.loom.called("turns") != 0 || len(e.chats.rows) != 0 {
+		t.Errorf("turns %d rows %v", e.loom.called("turns"), e.chats.rows)
+	}
+	if row.EndedAt == nil {
+		t.Error("the close must go on")
+	}
+}
+
+func TestAgentClose_AgentFileAndRow(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chats = loom.Chats{Agents: []loom.ChatAgent{{ID: "a/1", Conversation: "../c", Type: "Explore", Description: "look", Started: "2026-11-30T10:00:00Z", Bytes: 5}}}
+	e.loom.pages = map[string][]loom.ChatPage{"../c|a/1": {page(nil, 7)}}
+	e.loom.archiveErr = rejected(409)
+	e.sync(t)
+	key := archiveKey(row.ID, "agents/..%2Fc/a%2F1.json")
+	var f chatFile
+	if err := json.Unmarshal(e.store.objs[key], &f); err != nil {
+		t.Fatalf("file under %q: %v (keys %v)", key, err, e.store.puts)
+	}
+	if f.Conversation != "../c" || f.Agent == nil || *f.Agent != "a/1" || len(f.Turns) != 1 {
+		t.Errorf("file: %+v", f)
+	}
+	c := e.chats.rows[0]
+	if c.Kind != "agent" || c.ConversationID != "../c" || strVal(c.AgentType) != "Explore" || strVal(c.Description) != "look" || c.IsCurrent {
+		t.Errorf("row: %+v", c)
+	}
+}
+
+func TestAgentClose_CopyStorageFailureKeepsStep(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chats = loom.Chats{Conversations: []loom.ChatConversation{{ID: "c1", Bytes: 1}}}
+	e.store.putErr = func(string) error { return errors.New("disk full") }
+	e.sync(t)
+	if strVal(row.CloseStep) != "copying" || strVal(row.CloseError) != "archive_storage_failed" || len(e.chats.rows) != 0 {
+		t.Errorf("step %s error %s rows %v", strVal(row.CloseStep), strVal(row.CloseError), e.chats.rows)
+	}
+}
+
+func TestAgentClose_SessionObjectStorageFailureKeepsStep(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepWaitingJobs)
+	e.store.putErr = func(string) error { return errors.New("disk full") }
+	e.sync(t)
+	if strVal(row.CloseStep) != "waiting_jobs" || strVal(row.CloseError) != "archive_storage_failed" || e.loom.called("chats") != 0 {
+		t.Errorf("step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_StepStoreFailureStopsTheRun(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepWaitingJobs)
+	e.sessions.setCloseStepErr = errors.New("db down")
+	e.sync(t)
+	if strVal(row.CloseStep) != "waiting_jobs" || e.loom.called("chats") != 0 {
+		t.Errorf("step %s calls %v", strVal(row.CloseStep), e.loom.calls)
+	}
+}
+
+func TestAgentClose_ChatsUnreadableFails(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chatsErr = rejected(409)
+	e.sync(t)
+	if strVal(row.CloseStep) != "failed" || strVal(row.CloseError) != "loom_chats_unreadable" || row.CloseRequestedAt != nil || row.EndedAt != nil {
+		t.Errorf("row: step %s error %s requested %v", strVal(row.CloseStep), strVal(row.CloseError), row.CloseRequestedAt)
+	}
+	if e.loom.called("kill") != 0 || e.loom.called("archive") != 0 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+	e.sync(t) // an ordinary active row again: refreshed, not advanced
+	if e.loom.called("chats") != 1 {
+		t.Errorf("a failed close must not be retried by sync: %v", e.loom.calls)
+	}
+}
+
+func TestAgentClose_ArchiveBusyStays(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepArchiving)
+	e.loom.archiveErr = loom.ErrArchiveBusy
+	e.sync(t)
+	if strVal(row.CloseStep) != "archiving" || strVal(row.CloseError) != "loom_archive_busy" || e.loom.called("kill") != 0 {
+		t.Errorf("step %s error %s calls %v", strVal(row.CloseStep), strVal(row.CloseError), e.loom.calls)
+	}
+}
+
+func TestAgentClose_NoChatsNoZip(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepArchiving)
+	e.loom.archiveErr = rejected(409)
+	e.sync(t)
+	if row.EndedAt == nil || strVal(row.CloseStep) != "closed" || row.ArchiveZipKey != nil || row.ArchiveZipBytes != nil || row.ArchivedAt == nil {
+		t.Errorf("row: %+v", row)
+	}
+	if _, ok := e.store.objs[archiveKey(row.ID, "chats.zip")]; ok || e.loom.called("kill") != 1 {
+		t.Errorf("stored %v calls %v", e.store.puts, e.loom.calls)
+	}
+}
+
+func TestAgentClose_ArchiveWithoutLength(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepArchiving)
+	e.loom.archive, e.loom.archiveSize = []byte("a zip of unknown length"), -1
+	e.sync(t)
+	key := archiveKey(row.ID, "chats.zip")
+	if string(e.store.objs[key]) != "a zip of unknown length" || e.store.types[key] != "application/zip" {
+		t.Errorf("stored %q (%s)", e.store.objs[key], e.store.types[key])
+	}
+	if row.ArchiveZipBytes == nil || *row.ArchiveZipBytes != int64(len("a zip of unknown length")) || strVal(row.ArchiveZipKey) != key {
+		t.Errorf("row: key %s bytes %v", strVal(row.ArchiveZipKey), row.ArchiveZipBytes)
+	}
+	if row.EndedAt == nil {
+		t.Error("must be killed after")
+	}
+}
+
+func TestAgentClose_NeverKillsBeforeArchived(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepArchiving)
+	e.loom.archive, e.loom.archiveSize = []byte("ZIP"), 3
+	e.store.putErr = func(key string) error {
+		if strings.HasSuffix(key, "chats.zip") {
+			return errors.New("bucket gone")
+		}
+		return nil
+	}
+	e.sync(t)
+	if strVal(row.CloseError) != "archive_storage_failed" || strVal(row.CloseStep) != "archiving" || row.ArchivedAt != nil {
+		t.Errorf("step %s error %s archived %v", strVal(row.CloseStep), strVal(row.CloseError), row.ArchivedAt)
+	}
+	if e.loom.called("kill") != 0 {
+		t.Error("loom must not be killed before the zip is stored")
+	}
+}
+
+func TestAgentClose_KillNotFoundCountsAsDone(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.killErr = loom.ErrNotFound
+	e.sync(t)
+	if row.EndedAt == nil || strVal(row.CloseStep) != "closed" || row.CloseError != nil {
+		t.Errorf("row: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_KillNotFinishedStays(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	e.loom.killErr = loom.ErrNotFinished
+	e.sync(t)
+	if row.EndedAt != nil || strVal(row.CloseStep) != "killing" || row.CloseError != nil {
+		t.Errorf("row: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_GoneDuringRefresh(t *testing.T) {
+	for _, archived := range []bool{true, false} {
+		e := newASEnv(t)
+		row := e.closingRow(t, model.LoomCloseStepKilling)
+		if archived {
+			at := e.now
+			row.ArchivedAt = &at
+		}
+		keyID := *row.APIKeyID
+		e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+		e.sync(t)
+		if row.EndedAt == nil || len(e.keys.revoked) != 1 || e.keys.revoked[0] != keyID {
+			t.Fatalf("archived=%v: ended %v revoked %v", archived, row.EndedAt, e.keys.revoked)
+		}
+		wantStep, wantErr := "closed", "<nil>"
+		if !archived {
+			wantStep, wantErr = "failed", "agent_session_gone"
+		}
+		if strVal(row.CloseStep) != wantStep || strVal(row.CloseError) != wantErr {
+			t.Errorf("archived=%v: step %s error %s, want %s %s", archived, strVal(row.CloseStep), strVal(row.CloseError), wantStep, wantErr)
+		}
+	}
+}
+
+func TestAgentClose_GoneWhileAdvancing(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chatsErr = loom.ErrNotFound
+	e.sync(t)
+	if row.EndedAt == nil || strVal(row.CloseStep) != "failed" || strVal(row.CloseError) != "agent_session_gone" {
+		t.Errorf("row: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_GoneOnGet(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+	view, err := e.svc.Get(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.EndedAt == nil || strVal(row.CloseStep) != "failed" || strVal(row.CloseError) != "agent_session_gone" {
+		t.Errorf("row: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+	if view.Session.EndedAt == nil {
+		t.Error("the view must show the ended row")
+	}
+}
+
+func TestAgentClose_GoneOnRelay(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+	_, err := e.svc.Turns(context.Background(), e.user(model.ProjectRoleViewer), "PROJ", 23, url.Values{})
+	if asKey(err) != "agent_session_gone" {
+		t.Fatalf("err %v", err)
+	}
+	if strVal(row.CloseStep) != "failed" || strVal(row.CloseError) != "agent_session_gone" {
+		t.Errorf("a closing row must not be plainly ended: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+}
+
+func TestAgentClose_SendAndAnswerRefusedWhileClosing(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	e.closingRow(t, model.LoomCloseStepCopying)
+	member := e.user(model.ProjectRoleMember)
+	if err := e.svc.Send(ctx, member, "PROJ", 23, json.RawMessage(`{"text":"hi"}`)); asKey(err) != "agent_session_closing" {
+		t.Errorf("Send: %v", err)
+	}
+	if err := e.svc.Answer(ctx, member, "PROJ", 23, "ask1", json.RawMessage(`{}`)); asKey(err) != "agent_session_closing" {
+		t.Errorf("Answer: %v", err)
+	}
+	if len(e.loom.sent) != 0 || len(e.loom.answered) != 0 {
+		t.Errorf("loom was called: %v %v", e.loom.sent, e.loom.answered)
+	}
+	if !errors.Is(e.svc.Send(ctx, member, "PROJ", 23, nil), model.ErrConflict) {
+		t.Error("the error must be a conflict")
+	}
+}
+
+func TestAgentClose_EndForItemLeavesClosingRow(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if row.EndedAt != nil || len(e.keys.revoked) != 0 {
+		t.Errorf("ended %v revoked %v", row.EndedAt, e.keys.revoked)
+	}
+}
+
+func TestAgentClose_BudgetStopsAndNextRunResumes(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chats = loom.Chats{Conversations: []loom.ChatConversation{{ID: "c1", Bytes: 1}, {ID: "c2", Bytes: 2}}}
+	e.loom.onTurns = func() { e.now = e.now.Add(3 * time.Minute) }
+	e.loom.archiveErr = rejected(409)
+
+	e.sync(t)
+	if got := strings.Join(e.loom.turnsCalls, ","); got != "c1||" || len(e.chats.rows) != 1 {
+		t.Fatalf("first run: turns %s, %d rows", got, len(e.chats.rows))
+	}
+	if strVal(row.CloseStep) != "copying" || row.EndedAt != nil || row.CloseError != nil {
+		t.Fatalf("first run left step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+
+	e.sync(t)
+	if got := strings.Join(e.loom.turnsCalls, ","); got != "c1||,c2||" || len(e.chats.rows) != 2 {
+		t.Errorf("second run: turns %s, %d rows", got, len(e.chats.rows))
+	}
+	if row.EndedAt == nil || strVal(row.CloseStep) != "closed" {
+		t.Errorf("second run: step %s", strVal(row.CloseStep))
+	}
+}
+
+func TestAgentClose_BudgetStopsStartingRows(t *testing.T) {
+	e := newASEnv(t)
+	first := e.closingRow(t, model.LoomCloseStepCopying)
+	first.CreatedAt = e.now.Add(-2 * time.Hour)
+	// A second closing row for another item, behind the first in ListActive order.
+	other := e.seedRow(i64(closeLoomID+1), e.now.Add(-time.Hour))
+	at, step := e.now, model.LoomCloseStepPausing
+	other.CloseRequestedAt, other.CloseStep = &at, &step
+	e.loom.states[closeLoomID+1] = loom.SessionState{Status: "Paused"}
+	e.loom.chats = loom.Chats{Conversations: []loom.ChatConversation{{ID: "c1", Bytes: 1}}}
+	e.loom.onTurns = func() { e.now = e.now.Add(3 * time.Minute) }
+	e.loom.archiveErr = rejected(409)
+	e.sync(t)
+	if first.EndedAt == nil {
+		t.Fatal("the first row should finish")
+	}
+	if strVal(other.CloseStep) != "pausing" {
+		t.Errorf("the second row must wait for the next run, got step %s", strVal(other.CloseStep))
+	}
+}
+
+func TestAgentClose_SyncUnreachableSkipsPhaseTwo(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+	e.loom.sessionErr[closeLoomID] = loom.ErrUnreachable
+	e.sync(t)
+	if e.loom.called("pause") != 0 || strVal(row.SyncError) != "loom_unreachable" || strVal(row.CloseStep) != "pausing" {
+		t.Errorf("calls %v sync error %s", e.loom.calls, strVal(row.SyncError))
+	}
+}
+
+func TestAgentClose_NoStorageLeavesClosesWaiting(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepWaitingJobs)
+	d := e.deps(e.loom)
+	d.Storage, d.Chats = nil, nil
+	if err := NewAgentSessionService(d).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strVal(row.CloseStep) != "waiting_jobs" || e.loom.called("chats") != 0 {
+		t.Errorf("step %s calls %v", strVal(row.CloseStep), e.loom.calls)
+	}
+}
+
+func TestAgentClose_PlainRowsAreNotAdvanced(t *testing.T) {
+	e := newASEnv(t)
+	row := e.sessions.rows[e.start(t).ID]
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+	e.sync(t)
+	if row.CloseStep != nil || e.loom.called("pause") != 0 {
+		t.Errorf("step %v calls %v", row.CloseStep, e.loom.calls)
+	}
+}
+
+func TestArchiveKey(t *testing.T) {
+	id := uuid.New()
+	if got, want := archiveKey(id, "agents/c/a b.json"), "loom-archives/"+id.String()+"/agents/c/a b.json"; got != want {
+		t.Errorf("archiveKey = %q, want %q", got, want)
+	}
+	if got, want := conversationKey(id, "../x"), "loom-archives/"+id.String()+"/conversations/..%2Fx.json"; got != want {
+		t.Errorf("conversationKey = %q, want %q", got, want)
+	}
+	if got, want := agentChatKey(id, "c/1", "a b"), "loom-archives/"+id.String()+"/agents/c%2F1/a%20b.json"; got != want {
+		t.Errorf("agentChatKey = %q, want %q", got, want)
+	}
+}

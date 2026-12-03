@@ -15,6 +15,7 @@ const PILL: Record<AgentBadge, string> = {
   paused: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
   ended: 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400',
   sync_error: 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300',
+  closing: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300',
 }
 
 /**

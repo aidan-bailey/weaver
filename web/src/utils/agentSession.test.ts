@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentChat, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import {
@@ -11,6 +11,9 @@ import {
   agentPollMs,
   agentSessionQueryKey,
   agentRepoChoices,
+  groupArchiveChats,
+  isClosing,
+  liveJobCount,
   canReply,
   agentStartBlocked,
   defaultSplitTitle,
@@ -24,6 +27,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
+  close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, archived_at: null,
   ...over,
 })
 
@@ -36,7 +40,7 @@ const repo = (id: string, ws: string | null): WorkItemRepo => ({
 
 const loom = (over: Partial<Session> = {}): Session => ({
   id: 7, title: 't', branch: 'b', group: 'working', status: 'Running', since: '',
-  wait: { reason: '', detail: '' }, last_message: '', remote_url: '', asks: null, ...over,
+  wait: { reason: '', detail: '' }, last_message: '', remote_url: '', asks: null, jobs: null, ...over,
 })
 
 describe('agentBadge', () => {
@@ -54,7 +58,7 @@ describe('agentBadge', () => {
     expect(agentBadge(row({ ended_at: 'x', sync_error: 'loom_unreachable' }))).toBe('ended')
   })
   it('has a colour for every badge', () => {
-    for (const b of ['starting', 'working', 'needs_you', 'your_turn', 'done', 'paused', 'ended', 'sync_error'] as const) {
+    for (const b of ['starting', 'working', 'needs_you', 'your_turn', 'done', 'paused', 'ended', 'sync_error', 'closing'] as const) {
       expect(AGENT_BADGE_COLOR[b]).toBeTruthy()
     }
   })
@@ -196,5 +200,76 @@ describe('agentSessionQueryKey', () => {
     expect(acme).toEqual(['namespaces', 'acme', 'projects', 'WEB', 'items', 1, 'agent-session'])
     expect(acme).not.toEqual(beta)
     expect(acme).not.toEqual(agentSessionQueryKey('WEB', 1))
+  })
+})
+
+describe('isClosing', () => {
+  it('is a close requested on a session that has not ended', () => {
+    expect(isClosing(row({ close_requested_at: '2026-12-03T00:00:00Z', close_step: 'pausing' }))).toBe(true)
+  })
+  it('is not once the session ended', () => {
+    expect(isClosing(row({ close_requested_at: '2026-12-03T00:00:00Z', ended_at: '2026-12-03T00:01:00Z', close_step: 'closed' }))).toBe(false)
+  })
+  it('is not without a requested close, nor without a session', () => {
+    expect(isClosing(row({ close_step: 'failed' }))).toBe(false)
+    expect(isClosing(null)).toBe(false)
+    expect(isClosing(undefined)).toBe(false)
+  })
+})
+
+describe('agentBadge closing', () => {
+  it('shows closing before a sync error', () => {
+    expect(agentBadge(row({ close_requested_at: 'x', close_step: 'copying', sync_error: 'loom_unreachable' }))).toBe('closing')
+  })
+  it('still ends before it closes', () => {
+    expect(agentBadge(row({ close_requested_at: 'x', ended_at: 'y' }))).toBe('ended')
+  })
+  it('colours closing yellow', () => {
+    expect(AGENT_BADGE_COLOR.closing).toBe('yellow')
+  })
+})
+
+describe('liveJobCount', () => {
+  it('counts held, queued and running jobs', () => {
+    const jobs = ['held', 'queued', 'running', 'done', 'lost'].map((state, id) => ({ id, state }))
+    expect(liveJobCount(loom({ jobs }))).toBe(3)
+  })
+  it('is zero without jobs or without a loom session', () => {
+    expect(liveJobCount(loom({ jobs: null }))).toBe(0)
+    expect(liveJobCount(null)).toBe(0)
+    expect(liveJobCount(undefined)).toBe(0)
+  })
+})
+
+const chat = (id: string, over: Partial<AgentChat> = {}): AgentChat => ({
+  id, kind: 'conversation', loom_chat_id: id, conversation_id: id, entrypoint: null, agent_type: null,
+  description: null, is_current: false, started_at: null, updated_at: null, bytes: 1, turn_count: 1,
+  ...over,
+})
+
+describe('groupArchiveChats', () => {
+  it('nests agents under their conversation, keeping the given order', () => {
+    const chats = [
+      chat('c2', { is_current: true }),
+      chat('a1', { kind: 'agent', conversation_id: 'c1', agent_type: 'Explore' }),
+      chat('c1'),
+      chat('a2', { kind: 'agent', conversation_id: 'c2' }),
+    ]
+    const groups = groupArchiveChats(chats)
+    expect(groups.map((g) => g.conversation.id)).toEqual(['c2', 'c1'])
+    expect(groups[0].agents.map((a) => a.id)).toEqual(['a2'])
+    expect(groups[1].agents.map((a) => a.id)).toEqual(['a1'])
+  })
+  it('groups an agent whose conversation is absent at the end under a synthetic group', () => {
+    const orphan = chat('a9', { kind: 'agent', conversation_id: 'gone', agent_type: 'Plan' })
+    const groups = groupArchiveChats([orphan, chat('c1')])
+    expect(groups).toHaveLength(2)
+    expect(groups[0].conversation.id).toBe('c1')
+    expect(groups[1].conversation.conversation_id).toBe('gone')
+    expect(groups[1].conversation.kind).toBe('conversation')
+    expect(groups[1].agents.map((a) => a.id)).toEqual(['a9'])
+  })
+  it('is empty for no chats', () => {
+    expect(groupArchiveChats([])).toEqual([])
   })
 })

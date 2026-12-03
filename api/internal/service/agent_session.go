@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/storage"
 	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
@@ -25,6 +27,9 @@ const (
 	agentStaleStart = 5 * time.Minute
 	// agentMaxInstructions caps the Start dialog's extra instructions, in bytes.
 	agentMaxInstructions = 8 << 10
+	// agentCloseBudget is how long one loom.close run spends advancing closes
+	// before it leaves the rest, and the chats still to copy, to the next run.
+	agentCloseBudget = 2 * time.Minute
 )
 
 var (
@@ -47,6 +52,30 @@ type AgentSessionRepository interface {
 	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
 	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
+	RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time) error
+	SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error
+	SetCloseError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	SetCloseSkipJobs(ctx context.Context, id uuid.UUID, at time.Time) error
+	FailClose(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	SetArchived(ctx context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error
+	EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error
+	EndGone(ctx context.Context, id uuid.UUID, at time.Time) error
+	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
+	ListArchivedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
+}
+
+// AgentChatRepository persists the chats copied from a closing session
+// (*repository.LoomSessionChatRepository).
+type AgentChatRepository interface {
+	Upsert(ctx context.Context, c *model.LoomSessionChat) error
+	ListBySession(ctx context.Context, rowID uuid.UUID) ([]model.LoomSessionChat, error)
+	Get(ctx context.Context, rowID, chatID uuid.UUID) (*model.LoomSessionChat, error)
+}
+
+// AgentArchiveStorage holds the copied chats (storage.Storage).
+type AgentArchiveStorage interface {
+	Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (*storage.ObjectInfo, error)
+	Get(ctx context.Context, key string) (io.ReadCloser, *storage.ObjectInfo, error)
 }
 
 // LoomClient calls loom's integration API (*loom.Client).
@@ -58,6 +87,10 @@ type LoomClient interface {
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
+	Pause(ctx context.Context, id int64) error
+	Chats(ctx context.Context, id int64) (loom.Chats, error)
+	ChatTurns(ctx context.Context, id int64, of, agent, before string) (loom.ChatPage, error)
+	ChatsArchive(ctx context.Context, id int64) (io.ReadCloser, int64, error)
 }
 
 // AgentProjectMembers looks up a user's project role.
@@ -98,9 +131,11 @@ type AgentKeyRevoker interface {
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
-// Loom, KeyRevoker and Now.
+// Loom, KeyRevoker, Chats, Storage and Now.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
+	Chats             AgentChatRepository
+	Storage           AgentArchiveStorage
 	Loom              LoomClient
 	Projects          SourceRepoProjectLookup
 	Members           AgentProjectMembers
@@ -123,6 +158,8 @@ type AgentSessionDeps struct {
 // their state and conversation, and ends them, revoking the agent's key.
 type AgentSessionService struct {
 	sessions          AgentSessionRepository
+	chats             AgentChatRepository
+	storage           AgentArchiveStorage
 	loom              LoomClient
 	projects          SourceRepoProjectLookup
 	members           AgentProjectMembers
@@ -148,7 +185,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		now = time.Now
 	}
 	return &AgentSessionService{
-		sessions: d.Sessions, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
+		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
 		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
@@ -193,6 +230,14 @@ func errAgentSessionGone() error {
 
 func errAgentSessionActive() error {
 	return model.NewKeyedError(model.ErrConflict, "agent_session_active", "this work item already has an active agent session", nil)
+}
+
+func errAgentSessionClosing() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_session_closing", "this agent session is being closed", nil)
+}
+
+func errAgentSessionNotClosing() error {
+	return model.NewKeyedError(model.ErrConflict, "agent_session_not_closing", "this agent session is not being closed", nil)
 }
 
 func errAgentAskClosed(msg string) error {
@@ -523,7 +568,7 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		s.applyState(ctx, row, st)
 		view.Loom = raw
 	case errors.Is(err, loom.ErrNotFound):
-		if err := s.end(ctx, row); err != nil {
+		if err := s.endGone(ctx, row); err != nil {
 			return nil, err
 		}
 	default:
@@ -615,6 +660,9 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	if err != nil {
 		return err
 	}
+	if row.Closing() {
+		return errAgentSessionClosing()
+	}
 	if err := s.loom.Send(ctx, *row.LoomSessionID, body); err != nil {
 		return s.relayError(ctx, row, err)
 	}
@@ -628,6 +676,9 @@ func (s *AgentSessionService) Answer(ctx context.Context, info *model.AuthInfo, 
 	if err != nil {
 		return err
 	}
+	if row.Closing() {
+		return errAgentSessionClosing()
+	}
 	if err := s.loom.Answer(ctx, *row.LoomSessionID, ask, body); err != nil {
 		var rej *loom.RejectedError
 		if errors.As(err, &rej) && rej.Status == 409 {
@@ -639,7 +690,8 @@ func (s *AgentSessionService) Answer(ctx context.Context, info *model.AuthInfo, 
 }
 
 // EndForItem ends the work item's active session, if any, revoking its key.
-// The loom session keeps running without Weaver access.
+// The loom session keeps running without Weaver access. A session that is
+// closing is left to finish its close, which ends it.
 func (s *AgentSessionService) EndForItem(ctx context.Context, workItemID uuid.UUID) error {
 	row, err := s.sessions.LatestForItem(ctx, workItemID)
 	if err != nil {
@@ -647,6 +699,9 @@ func (s *AgentSessionService) EndForItem(ctx context.Context, workItemID uuid.UU
 			return nil
 		}
 		return fmt.Errorf("loading the item's agent session: %w", err)
+	}
+	if row.Closing() {
+		return nil
 	}
 	return s.end(ctx, row)
 }
@@ -685,10 +740,19 @@ func (s *AgentSessionService) active(ctx context.Context, info *model.AuthInfo, 
 	return row, nil
 }
 
+// endGone ends a session loom no longer has: through closeGone while it is
+// closing, else plainly.
+func (s *AgentSessionService) endGone(ctx context.Context, row *model.LoomSession) error {
+	if row.Closing() {
+		return s.closeGone(ctx, row)
+	}
+	return s.end(ctx, row)
+}
+
 // relayError ends a session loom no longer has, else maps loom's error.
 func (s *AgentSessionService) relayError(ctx context.Context, row *model.LoomSession, err error) error {
 	if errors.Is(err, loom.ErrNotFound) {
-		if eerr := s.end(ctx, row); eerr != nil {
+		if eerr := s.endGone(ctx, row); eerr != nil {
 			return eerr
 		}
 		return errAgentSessionGone()
@@ -797,9 +861,11 @@ func (s *AgentSessionService) AdminStatus(ctx context.Context, info *model.AuthI
 // --- sync ---
 
 // Sync refreshes every active session from loom (the worker's loom.sync
-// task). A session loom no longer has is ended; a row still waiting for
-// loom's ID after agentStaleStart is given up. When loom is unreachable or
-// refuses the token, every remaining row records the error and the run stops.
+// task). A session loom no longer has is ended (a closing one through
+// closeGone); a row still waiting for loom's ID after agentStaleStart is given
+// up. When loom is unreachable or refuses the token, every remaining row
+// records the error and the run stops. Closes advance in AdvanceCloses, so a
+// slow close never delays this refresh.
 func (s *AgentSessionService) Sync(ctx context.Context) error {
 	if !s.Enabled() {
 		return nil
@@ -824,7 +890,7 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 		case err == nil:
 			s.applyState(ctx, row, st)
 		case errors.Is(err, loom.ErrNotFound):
-			if err := s.end(ctx, row); err != nil {
+			if err := s.endGone(ctx, row); err != nil {
 				log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("ending a gone agent session")
 			}
 		default:

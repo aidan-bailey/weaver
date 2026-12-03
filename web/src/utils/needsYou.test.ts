@@ -15,6 +15,7 @@ const session = (over: Partial<AgentSession> = {}): AgentSession => ({
   id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'needs_you', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
+  close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, archived_at: null,
   ...over,
 })
 

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: implemented
 item: ADEVT-93
 depends_on: docs/superpowers/specs/2026-12-03-loom-close-session-design.md (the close step machine)
 ---

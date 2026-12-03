@@ -56,7 +56,10 @@ func fakeDiscordClient(exchanges *atomic.Int32, userID, email string) *http.Clie
 type oauthTestEnv struct {
 	router    http.Handler
 	userRepo  *mockUserRepo
+	oauthRepo *mockOAuthAccountRepo
 	exchanges *atomic.Int32
+	// provider is the {provider} path segment startLogin and callback use.
+	provider string
 	// cookie is the binding cookie's name for this env's base URL.
 	cookie string
 }
@@ -66,11 +69,21 @@ type oauthTestEnv struct {
 func newOAuthTestEnv(t *testing.T, baseURL string) *oauthTestEnv {
 	t.Helper()
 	exchanges := &atomic.Int32{}
-	userRepo := newMockUserRepo()
 	discord := service.NewDiscordProvider("test-client-id", "test-client-secret",
 		"http://localhost:5173/auth/discord/callback", fakeDiscordClient(exchanges, "4242", "oauth@example.com"))
-	authSvc := service.NewAuthService(userRepo, newMockAPIKeyRepo(), newMockOAuthAccountRepo(),
-		oauthTestSecret, time.Hour, []service.OAuthProvider{discord})
+	env := newOAuthTestEnvFor(t, baseURL, discord)
+	env.exchanges = exchanges
+	return env
+}
+
+// newOAuthTestEnvFor wires the OAuth routes as newOAuthTestEnv does, with the
+// given provider as the only one configured.
+func newOAuthTestEnvFor(t *testing.T, baseURL string, provider service.OAuthProvider) *oauthTestEnv {
+	t.Helper()
+	userRepo := newMockUserRepo()
+	oauthRepo := newMockOAuthAccountRepo()
+	authSvc := service.NewAuthService(userRepo, newMockAPIKeyRepo(), oauthRepo,
+		oauthTestSecret, time.Hour, []service.OAuthProvider{provider})
 	h := NewAuthHandler(authSvc, nil, nil, nil, baseURL)
 
 	r := chi.NewRouter()
@@ -78,7 +91,8 @@ func newOAuthTestEnv(t *testing.T, baseURL string) *oauthTestEnv {
 		r.Get("/auth/{provider}", h.OAuthAuth)
 		r.Post("/auth/{provider}/callback", h.OAuthCallback)
 	})
-	return &oauthTestEnv{router: r, userRepo: userRepo, exchanges: exchanges, cookie: h.stateCookieName}
+	return &oauthTestEnv{router: r, userRepo: userRepo, oauthRepo: oauthRepo, exchanges: &atomic.Int32{},
+		provider: provider.Name(), cookie: h.stateCookieName}
 }
 
 func findCookie(t *testing.T, resp *http.Response, name string) *http.Cookie {
@@ -95,12 +109,12 @@ func findCookie(t *testing.T, resp *http.Response, name string) *http.Cookie {
 	return found
 }
 
-// startLogin calls GET /auth/discord and returns the state embedded in the
+// startLogin calls GET /auth/{provider} and returns the state embedded in the
 // authorization URL and the binding cookie set alongside it.
 func (e *oauthTestEnv) startLogin(t *testing.T) (string, *http.Cookie) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	e.router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/discord", nil))
+	e.router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/auth/"+e.provider, nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
 	}
@@ -132,7 +146,7 @@ func (e *oauthTestEnv) startLogin(t *testing.T) (string, *http.Cookie) {
 func (e *oauthTestEnv) callback(t *testing.T, state, cookieValue string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"code": "the-code", "state": state})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/discord/callback", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/"+e.provider+"/callback", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if cookieValue != "" {
 		req.AddCookie(&http.Cookie{Name: e.cookie, Value: cookieValue})

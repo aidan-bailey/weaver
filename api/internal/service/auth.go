@@ -120,6 +120,11 @@ const (
 // callback does not match the state bound to the browser that started the login.
 var ErrOAuthStateNotBound = errors.New("oauth state is not bound to this browser")
 
+// ErrOAuthEmailUnverified is returned when an OAuth login carries the email of
+// an existing user but the provider does not vouch for that address, so the
+// identity can be neither linked to that user nor given a second account.
+var ErrOAuthEmailUnverified = errors.New("oauth email belongs to an existing user but is not verified by the provider")
+
 const emailVerificationTokenExpiry = 24 * time.Hour
 const passwordResetTokenExpiry = 1 * time.Hour
 
@@ -1084,12 +1089,21 @@ func (s *AuthService) findOrCreateOAuthUser(ctx context.Context, provider string
 		return nil, fmt.Errorf("looking up oauth account: %w", err)
 	}
 
-	// Case 2: User with same verified email exists — link and log in.
+	// Case 2: A user with the same email exists. Link and log in only when the
+	// provider verified the email; otherwise anyone who can set that address at
+	// the provider would take over the account. An unverified match is refused
+	// outright rather than given a second account under the same email.
 	var user *model.User
-	if info.Email != "" && info.EmailVerified {
-		user, err = s.users.GetByEmail(ctx, info.Email)
+	if info.Email != "" {
+		existingUser, err := s.users.GetByEmail(ctx, info.Email)
 		if err != nil && !errors.Is(err, model.ErrNotFound) {
 			return nil, fmt.Errorf("looking up user by email: %w", err)
+		}
+		if err == nil {
+			if !info.EmailVerified {
+				return nil, fmt.Errorf("%s login for existing user %s: %w", provider, existingUser.ID, ErrOAuthEmailUnverified)
+			}
+			user = existingUser
 		}
 	}
 

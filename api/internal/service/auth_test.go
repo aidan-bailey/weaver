@@ -767,6 +767,30 @@ func TestFindOrCreateOAuthUser_EmailMatch(t *testing.T) {
 	}
 }
 
+// An email the provider doesn't vouch for must neither link to the user who
+// holds it nor create a second account under it.
+func TestFindOrCreateOAuthUser_UnverifiedEmailMatchRefused(t *testing.T) {
+	svc, userRepo, oauthRepo := newTestAuthServiceWithOAuth()
+	existingUser := createTestUser(t, userRepo, "shared@example.com", "password123", model.RoleUser)
+
+	info := model.OAuthUserInfo{
+		ProviderUserID: "111222333",
+		Email:          "shared@example.com",
+		EmailVerified:  false,
+	}
+
+	user, err := svc.findOrCreateOAuthUser(context.Background(), model.OAuthProviderDiscord, info)
+	if !errors.Is(err, ErrOAuthEmailUnverified) {
+		t.Fatalf("expected ErrOAuthEmailUnverified, got err=%v user=%v", err, user)
+	}
+	if accounts, _ := oauthRepo.ListByUserID(context.Background(), existingUser.ID); len(accounts) != 0 {
+		t.Fatalf("expected no oauth account linked, got %d", len(accounts))
+	}
+	if got, _ := userRepo.GetByEmail(context.Background(), "shared@example.com"); got == nil || got.ID != existingUser.ID {
+		t.Fatalf("expected the existing user to keep the email, got %v", got)
+	}
+}
+
 func TestFindOrCreateOAuthUser_DisabledExistingLink(t *testing.T) {
 	svc, userRepo, oauthRepo := newTestAuthServiceWithOAuth()
 

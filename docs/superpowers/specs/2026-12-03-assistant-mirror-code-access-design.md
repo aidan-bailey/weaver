@@ -148,7 +148,7 @@ One method per operation, each taking `*model.AuthInfo` and the repository ID:
 
 The new keys, each added as `errors.<key>` to `web/src/i18n/en.json` and every other locale:
 `mirror_unavailable`, `repo_not_mirrored`, `mirror_not_ready`, `mirror_busy`, `ref_not_found`,
-`path_not_found`, `invalid_ref`, `invalid_path`, `invalid_query`, `file_too_large`. (A key that
+`path_not_found`, `invalid_ref`, `invalid_path`, `invalid_query`, `file_too_large`, `invalid_line_range` (a bad `start_line`/`end_line`). (A key that
 already exists with the same meaning is reused, not duplicated.)
 
 Every response includes `commit` (the resolved SHA), `ref` (the branch or tag name read), and

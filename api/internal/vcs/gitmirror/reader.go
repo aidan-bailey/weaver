@@ -1,0 +1,729 @@
+package gitmirror
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// Errors the Reader returns, wrapped with detail. The service maps each to a
+// client-facing error key.
+var (
+	ErrRefNotFound   = errors.New("ref not found")
+	ErrPathNotFound  = errors.New("path not found")
+	ErrInvalidRef    = errors.New("invalid ref")
+	ErrInvalidPath   = errors.New("invalid path")
+	ErrInvalidQuery  = errors.New("invalid query")
+	ErrFileTooLarge  = errors.New("file too large")
+	ErrBusy          = errors.New("mirror reader busy")
+	ErrMirrorMissing = errors.New("mirror missing on disk")
+)
+
+// invalidQueryError is ErrInvalidQuery with the reason git gave for it.
+type invalidQueryError struct{ reason string }
+
+func (e *invalidQueryError) Error() string { return ErrInvalidQuery.Error() + ": " + e.reason }
+func (e *invalidQueryError) Unwrap() error { return ErrInvalidQuery }
+
+// maxQueryReason bounds the reason kept from git, which ends up in a response.
+const maxQueryReason = 200
+
+// NewInvalidQueryError returns an error for which errors.Is(err,
+// ErrInvalidQuery) holds and QueryReason returns reason, cut to its first line
+// and a bounded length.
+func NewInvalidQueryError(reason string) error {
+	reason, _, _ = strings.Cut(strings.TrimSpace(reason), "\n")
+	return &invalidQueryError{reason: cutText(strings.TrimSpace(reason), maxQueryReason)}
+}
+
+// QueryReason returns the reason an ErrInvalidQuery error carries, or "".
+func QueryReason(err error) string {
+	var qe *invalidQueryError
+	if errors.As(err, &qe) {
+		return qe.reason
+	}
+	return ""
+}
+
+// readAllowed is every git subcommand the reader will start. All of them only
+// read the object database and refs; none touches the network or writes. It is
+// separate from the fetcher's allowedSubcommands on purpose: widening one must
+// not widen the other.
+var readAllowed = map[string]bool{
+	"for-each-ref": true,
+	"rev-parse":    true,
+	"symbolic-ref": true,
+	"ls-tree":      true,
+	"cat-file":     true,
+	"grep":         true,
+}
+
+// maxStderr bounds the stderr the reader keeps for an error message.
+const maxStderr = 4096
+
+// Reader reads code from the bare mirrors the fetcher keeps under Root. It is
+// read-only and safe for concurrent use.
+type Reader struct {
+	root   string
+	runner *readRunner
+
+	// Limits, set by NewReader; tests lower them.
+	maxEntries   int // tree entries returned
+	maxContent   int // file bytes returned, cut at a line boundary
+	maxBlob      int64
+	maxMatches   int // search matches returned
+	maxPerFile   int // search matches taken from one file
+	maxTreeOut   int // bytes of ls-tree output read
+	maxSearchOut int // bytes of grep output read
+}
+
+// ReaderOptions configures a Reader. Zero values take the defaults.
+type ReaderOptions struct {
+	Root          string        // directory holding <repo id>.git
+	GitPath       string        // default "git"
+	MaxConcurrent int           // git processes at once, default 8
+	Timeout       time.Duration // per git call, slot wait included, default 10 s
+}
+
+// NewReader returns a Reader over the mirrors in opts.Root.
+func NewReader(opts ReaderOptions) *Reader {
+	if opts.GitPath == "" {
+		opts.GitPath = "git"
+	}
+	if opts.MaxConcurrent <= 0 {
+		opts.MaxConcurrent = 8
+	}
+	if opts.Timeout <= 0 {
+		opts.Timeout = 10 * time.Second
+	}
+	// Absolute, so GIT_DIR and the working directory mean the same thing.
+	if abs, err := filepath.Abs(opts.Root); err == nil {
+		opts.Root = abs
+	}
+	return &Reader{
+		maxEntries:   10_000,
+		maxContent:   512 << 10,
+		maxBlob:      10 << 20,
+		maxMatches:   200,
+		maxPerFile:   20,
+		maxTreeOut:   4 << 20,
+		maxSearchOut: 1 << 20,
+		root:         opts.Root,
+		runner: &readRunner{
+			gitPath: opts.GitPath,
+			timeout: opts.Timeout,
+			slots:   make(chan struct{}, opts.MaxConcurrent),
+		},
+	}
+}
+
+func (r *Reader) dir(repoID uuid.UUID) string {
+	return filepath.Join(r.root, repoID.String()+".git")
+}
+
+// Exists reports whether the repository's mirror directory is on disk.
+func (r *Reader) Exists(repoID uuid.UUID) bool {
+	fi, err := os.Stat(r.dir(repoID))
+	return err == nil && fi.IsDir()
+}
+
+// Branches returns the mirror's branches by name and its default branch (HEAD's
+// target, which is set even when the mirror has no commits yet).
+func (r *Reader) Branches(ctx context.Context, repoID uuid.UUID) ([]model.CodeBranch, string, error) {
+	dir, err := r.mirrorDir(repoID)
+	if err != nil {
+		return nil, "", err
+	}
+	// refname:lstrip=2 drops "refs/heads/" without the shortening that
+	// refname:short applies when a tag has the same name.
+	out, truncated, code, err := r.runner.run(ctx, dir, 4<<20, "for-each-ref", "--format=%(refname:lstrip=2)%00%(objectname)", "refs/heads")
+	if err != nil {
+		return nil, "", fmt.Errorf("listing branches (exit %d): %w", code, err)
+	}
+	if truncated {
+		// Drop the line the cut left half-written.
+		if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
+			out = out[:i+1]
+		} else {
+			out = nil
+		}
+	}
+	branches := []model.CodeBranch{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		name, commit, ok := strings.Cut(line, "\x00")
+		if !ok || !validCommit(commit) {
+			return nil, "", fmt.Errorf("listing branches: unexpected line %q", line)
+		}
+		branches = append(branches, model.CodeBranch{Name: name, Commit: commit})
+	}
+	sort.Slice(branches, func(i, j int) bool { return branches[i].Name < branches[j].Name })
+	def, err := r.defaultBranch(ctx, dir)
+	if err != nil {
+		return nil, "", err
+	}
+	return branches, def, nil
+}
+
+// Resolve resolves ref, a branch or tag name, to its commit. "" means the
+// default branch. A branch wins over a tag of the same name. The error wraps
+// ErrInvalidRef or ErrRefNotFound where one applies.
+func (r *Reader) Resolve(ctx context.Context, repoID uuid.UUID, ref string) (model.CodeRef, error) {
+	dir, err := r.mirrorDir(repoID)
+	if err != nil {
+		return model.CodeRef{}, err
+	}
+	candidates := []string{"refs/heads/", "refs/tags/"}
+	if ref == "" {
+		if ref, err = r.defaultBranch(ctx, dir); err != nil {
+			return model.CodeRef{}, err
+		}
+		candidates = candidates[:1]
+	}
+	if err := ValidateRef(ref); err != nil {
+		return model.CodeRef{}, err
+	}
+	for _, prefix := range candidates {
+		commit, err := r.revParseCommit(ctx, dir, prefix+ref)
+		if err != nil {
+			return model.CodeRef{}, err
+		}
+		if commit != "" {
+			return model.CodeRef{Name: ref, Commit: commit}, nil
+		}
+	}
+	return model.CodeRef{}, fmt.Errorf("%w: %q", ErrRefNotFound, ref)
+}
+
+// mirrorDir returns the mirror's directory, or ErrMirrorMissing.
+func (r *Reader) mirrorDir(repoID uuid.UUID) (string, error) {
+	if !r.Exists(repoID) {
+		return "", ErrMirrorMissing
+	}
+	return r.dir(repoID), nil
+}
+
+// defaultBranch returns the branch HEAD points at, which need not exist yet.
+func (r *Reader) defaultBranch(ctx context.Context, dir string) (string, error) {
+	out, _, code, err := r.runner.run(ctx, dir, 4096, "symbolic-ref", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("reading the default branch (exit %d): %w", code, err)
+	}
+	name, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "refs/heads/")
+	if !ok || name == "" {
+		return "", fmt.Errorf("reading the default branch: HEAD is %q", strings.TrimSpace(string(out)))
+	}
+	return name, nil
+}
+
+// revParseCommit returns the commit fullRef (a full ref name) peels to, or ""
+// when there is no such ref or it does not lead to a commit.
+func (r *Reader) revParseCommit(ctx context.Context, dir, fullRef string) (string, error) {
+	out, _, code, err := r.runner.run(ctx, dir, 4096, "rev-parse", "--verify", "--quiet", "--end-of-options", fullRef+"^{commit}")
+	if err != nil {
+		if code == 1 && len(bytes.TrimSpace(out)) == 0 {
+			return "", nil
+		}
+		return "", fmt.Errorf("resolving %s (exit %d): %w", fullRef, code, err)
+	}
+	commit := strings.TrimSpace(string(out))
+	if !validCommit(commit) {
+		return "", fmt.Errorf("resolving %s: unexpected output %q", fullRef, commit)
+	}
+	return commit, nil
+}
+
+// maxMatchText is the longest match text returned, in characters.
+const maxMatchText = 500
+
+// maxQueryLen is the longest search query, in bytes.
+const maxQueryLen = 500
+
+// binarySniff is how much of a file is checked for a NUL byte, as git does.
+const binarySniff = 8000
+
+// readTarget validates the arguments every content read shares and returns the
+// mirror's directory and the cleaned path. commit must be a full object ID, as
+// Resolve returns, so that git can only read it as a commit and never as an
+// option or a revision expression.
+func (r *Reader) readTarget(repoID uuid.UUID, commit, path string) (dir, clean string, err error) {
+	if !validCommit(commit) {
+		return "", "", fmt.Errorf("%w: commit must be a full object ID", ErrInvalidRef)
+	}
+	if clean, err = CleanPath(path); err != nil {
+		return "", "", err
+	}
+	if dir, err = r.mirrorDir(repoID); err != nil {
+		return "", "", err
+	}
+	return dir, clean, nil
+}
+
+// gitNotFound reports whether err is git saying the commit it was given is not
+// an object it can read as a tree (unknown, or not a commit), as opposed to any
+// other failure.
+func gitNotFound(code int, err error) bool {
+	if code != 128 || err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Not a valid object name") || strings.Contains(msg, "not a tree object")
+}
+
+// treeRecord is one parsed `ls-tree --long -z` record.
+type treeRecord struct {
+	mode, typ, name string
+	size            int64 // -1 for anything but a blob
+}
+
+// parseTreeRecord parses "<mode> <type> <object> <size>\t<name>".
+func parseTreeRecord(rec string) (treeRecord, error) {
+	meta, name, ok := strings.Cut(rec, "\t")
+	fields := strings.Fields(meta)
+	if !ok || len(fields) != 4 {
+		return treeRecord{}, fmt.Errorf("listing a tree: unexpected record %q", rec)
+	}
+	tr := treeRecord{mode: fields[0], typ: fields[1], name: name, size: -1}
+	if fields[3] != "-" {
+		size, err := strconv.ParseInt(fields[3], 10, 64)
+		if err != nil {
+			return treeRecord{}, fmt.Errorf("listing a tree: bad size in %q", rec)
+		}
+		tr.size = size
+	}
+	return tr, nil
+}
+
+// lookup returns the entry for path (not the root) in commit, from its parent
+// tree's listing. The type comes from the listing rather than from asking git
+// about the object, because a submodule's commit is normally not in the mirror
+// and git cannot describe it. A path that names nothing gives ErrPathNotFound,
+// and a commit git does not know gives ErrRefNotFound.
+func (r *Reader) lookup(ctx context.Context, dir, commit, path string) (treeRecord, error) {
+	out, _, code, err := r.runner.run(ctx, dir, maxPathLen+256, "ls-tree", "--long", "-z", commit, "--", path)
+	if err != nil {
+		if gitNotFound(code, err) {
+			return treeRecord{}, fmt.Errorf("%w: commit %s", ErrRefNotFound, commit)
+		}
+		return treeRecord{}, fmt.Errorf("looking up a path (exit %d): %w", code, err)
+	}
+	// A literal pathspec matches the one entry, so there is at most one record.
+	rec, _, _ := strings.Cut(string(out), "\x00")
+	if rec == "" {
+		return treeRecord{}, fmt.Errorf("%w: %q", ErrPathNotFound, path)
+	}
+	return parseTreeRecord(rec)
+}
+
+// Tree lists the directory at path in commit. Entry paths are from the
+// repository root. A path that is a file (or submodule) returns just its own
+// entry. recursive lists every file beneath a directory and no directories.
+func (r *Reader) Tree(ctx context.Context, repoID uuid.UUID, commit, path string, recursive bool) (model.CodeTree, error) {
+	dir, path, err := r.readTarget(repoID, commit, path)
+	if err != nil {
+		return model.CodeTree{}, err
+	}
+	args := []string{"ls-tree", "--long", "-z"}
+	prefix := ""
+	switch {
+	case path == "":
+		if recursive {
+			args = append(args, "-r")
+		}
+		args = append(args, commit+"^{tree}")
+	default:
+		rec, err := r.lookup(ctx, dir, commit, path)
+		if err != nil {
+			return model.CodeTree{}, err
+		}
+		if rec.typ == "tree" {
+			if recursive {
+				args = append(args, "-r")
+			}
+			args = append(args, commit+":"+path)
+			prefix = path + "/"
+		} else {
+			// A blob or a submodule: its own entry. GIT_LITERAL_PATHSPECS keeps
+			// the name literal.
+			args = append(args, commit, "--", path)
+		}
+	}
+	out, cut, code, err := r.runner.run(ctx, dir, r.maxTreeOut, args...)
+	if err != nil {
+		if path == "" && gitNotFound(code, err) {
+			return model.CodeTree{}, fmt.Errorf("%w: commit %s", ErrRefNotFound, commit)
+		}
+		return model.CodeTree{}, fmt.Errorf("listing a tree (exit %d): %w", code, err)
+	}
+	if cut {
+		// Drop the record the cut left half-written.
+		out = out[:bytes.LastIndexByte(out, 0)+1]
+	}
+	tree := model.CodeTree{Path: path, Entries: []model.CodeTreeEntry{}, Truncated: cut}
+	for _, rec := range bytes.Split(out, []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		if len(tree.Entries) >= r.maxEntries {
+			tree.Truncated = true
+			break
+		}
+		entry, err := parseTreeEntry(string(rec), prefix)
+		if err != nil {
+			return model.CodeTree{}, err
+		}
+		tree.Entries = append(tree.Entries, entry)
+	}
+	return tree, nil
+}
+
+// parseTreeEntry parses one `ls-tree --long -z` record and prefixes its name.
+func parseTreeEntry(rec, prefix string) (model.CodeTreeEntry, error) {
+	tr, err := parseTreeRecord(rec)
+	if err != nil {
+		return model.CodeTreeEntry{}, err
+	}
+	entry := model.CodeTreeEntry{Path: prefix + tr.name}
+	switch tr.mode {
+	case "040000":
+		entry.Type = model.CodeEntryDir
+	case "120000":
+		entry.Type = model.CodeEntrySymlink
+	case "160000":
+		entry.Type = model.CodeEntrySubmodule
+	default:
+		entry.Type = model.CodeEntryFile
+		if tr.size >= 0 {
+			entry.Size = &tr.size
+		}
+	}
+	return entry, nil
+}
+
+// File reads the file at path in commit, or the lines rng selects (1-based,
+// inclusive, 0 meaning unset). A binary file returns its size only. Content is
+// cut after the last whole line within the content limit, with Truncated set
+// and EndLine the last line returned; a first line longer than the limit is
+// cut on a character boundary instead, so a read always makes progress. A
+// range past the end is empty with EndLine one before StartLine.
+func (r *Reader) File(ctx context.Context, repoID uuid.UUID, commit, path string, rng model.CodeFileRange) (model.CodeFile, error) {
+	dir, path, err := r.readTarget(repoID, commit, path)
+	if err != nil {
+		return model.CodeFile{}, err
+	}
+	if path == "" {
+		return model.CodeFile{}, fmt.Errorf("%w: the repository root is not a file", ErrPathNotFound)
+	}
+	rec, err := r.lookup(ctx, dir, commit, path)
+	if err != nil {
+		return model.CodeFile{}, err
+	}
+	if rec.typ != "blob" {
+		// A directory or a submodule.
+		return model.CodeFile{}, fmt.Errorf("%w: %q is not a file", ErrPathNotFound, path)
+	}
+	size := rec.size
+	spec := commit + ":" + path
+	if size > r.maxBlob {
+		return model.CodeFile{}, fmt.Errorf("%w: %d bytes, limit %d", ErrFileTooLarge, size, r.maxBlob)
+	}
+	data, cut, code, err := r.runner.run(ctx, dir, int(size), "cat-file", "blob", spec)
+	if err != nil {
+		return model.CodeFile{}, fmt.Errorf("reading a file (exit %d): %w", code, err)
+	}
+	if cut || int64(len(data)) != size {
+		return model.CodeFile{}, fmt.Errorf("reading a file: got %d of %d bytes", len(data), size)
+	}
+	file := model.CodeFile{Size: size}
+	if bytes.IndexByte(data[:min(len(data), binarySniff)], 0) >= 0 {
+		file.Binary = true
+		return file, nil
+	}
+	r.sliceLines(&file, data, rng)
+	return file, nil
+}
+
+// sliceLines fills file's content and line numbers from data and rng.
+func (r *Reader) sliceLines(file *model.CodeFile, data []byte, rng model.CodeFileRange) {
+	file.TotalLines = bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		file.TotalLines++
+	}
+	start := max(rng.StartLine, 1)
+	end := rng.EndLine
+	if end <= 0 || end > file.TotalLines {
+		end = file.TotalLines
+	}
+	file.StartLine = start
+
+	// Walk to the start of line `start`; past the end it stops at len(data).
+	from := 0
+	for line := 1; line < start && from < len(data); line++ {
+		i := bytes.IndexByte(data[from:], '\n')
+		if i < 0 {
+			from = len(data)
+			break
+		}
+		from += i + 1
+	}
+	to := from
+	line := start
+	for ; line <= end && to < len(data); line++ {
+		next := len(data)
+		if i := bytes.IndexByte(data[to:], '\n'); i >= 0 {
+			next = to + i + 1
+		}
+		if next-from > r.maxContent {
+			file.Truncated = true
+			break
+		}
+		to = next
+	}
+	file.EndLine = line - 1
+	if file.Truncated && to == from {
+		// The first line alone is over the limit.
+		to = from + r.maxContent
+		for to > from && !utf8.RuneStart(data[to]) {
+			to--
+		}
+		file.EndLine = start
+	}
+	file.Content = string(data[from:to])
+}
+
+// Search finds lines matching query in the files of commit, optionally only
+// under opts.Path. The query is a fixed string unless opts.Regex (POSIX
+// extended). Binary files are skipped. Each file yields at most the per-file
+// limit of matches and the result at most the total limit, with Truncated set
+// when either, or the output limit, cut it short.
+func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query string, opts model.CodeSearchOptions) (model.CodeSearchResult, error) {
+	dir, path, err := r.readTarget(repoID, commit, opts.Path)
+	if err != nil {
+		return model.CodeSearchResult{}, err
+	}
+	if query == "" || len(query) > maxQueryLen || strings.IndexByte(query, 0) >= 0 {
+		return model.CodeSearchResult{}, NewInvalidQueryError(fmt.Sprintf("length must be 1 to %d bytes, without NUL", maxQueryLen))
+	}
+	if path != "" {
+		// Without this a path that names nothing is a search with no matches.
+		if _, err := r.lookup(ctx, dir, commit, path); err != nil {
+			return model.CodeSearchResult{}, err
+		}
+	}
+	mode := "-F"
+	if opts.Regex {
+		mode = "-E"
+	}
+	// One more than the per-file limit, so a file with more matches than that
+	// shows as cut.
+	args := []string{"grep", "-n", "-I", "--no-color", "--null", "--max-count=" + strconv.Itoa(r.maxPerFile+1), mode}
+	// One thread: git grep otherwise starts one per core, and a search must
+	// not take every core from the API on a repository's say-so.
+	args = slices.Insert(args, 1, "--threads=1")
+	if opts.IgnoreCase {
+		args = append(args, "-i")
+	}
+	// -e keeps a query starting with "-" from being read as an option.
+	args = append(args, "-e", query, commit)
+	if path != "" {
+		args = append(args, "--", path)
+	}
+	out, cut, code, err := r.runner.run(ctx, dir, r.maxSearchOut, args...)
+	if err != nil {
+		if code == 1 {
+			return model.CodeSearchResult{Matches: []model.CodeMatch{}}, nil
+		}
+		// git reports a pattern it cannot compile as "fatal: -e option, '<pattern>': <why>".
+		if _, why, ok := strings.Cut(err.Error(), "fatal: -e option, "); opts.Regex && code == 128 && ok {
+			return model.CodeSearchResult{}, NewInvalidQueryError(why)
+		}
+		return model.CodeSearchResult{}, fmt.Errorf("searching (exit %d): %w", code, err)
+	}
+	if cut {
+		// Drop the line the cut left half-written.
+		out = out[:bytes.LastIndexByte(out, '\n')+1]
+	}
+	res := model.CodeSearchResult{Matches: []model.CodeMatch{}, Truncated: cut}
+	perFile := map[string]int{}
+	for _, rec := range bytes.Split(out, []byte{'\n'}) {
+		if len(rec) == 0 {
+			continue
+		}
+		// git writes a path raw, so a file name containing a newline breaks its
+		// record across lines. Those fragments do not parse and are skipped:
+		// one oddly named file in a repository must not fail every search.
+		parts := bytes.SplitN(rec, []byte{0}, 3)
+		if len(parts) != 3 {
+			continue
+		}
+		file, ok := strings.CutPrefix(string(parts[0]), commit+":")
+		lineNo, convErr := strconv.Atoi(string(parts[1]))
+		if !ok || convErr != nil {
+			continue
+		}
+		if perFile[file]++; perFile[file] > r.maxPerFile {
+			res.Truncated = true
+			continue
+		}
+		if len(res.Matches) >= r.maxMatches {
+			res.Truncated = true
+			break
+		}
+		res.Matches = append(res.Matches, model.CodeMatch{Path: file, Line: lineNo, Text: cutText(string(parts[2]), maxMatchText)})
+	}
+	return res, nil
+}
+
+// cutText returns s cut to at most n characters, as valid UTF-8.
+func cutText(s string, n int) string {
+	i, count := 0, 0
+	for i < len(s) && count < n {
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+		count++
+	}
+	return strings.ToValidUTF8(s[:i], "\uFFFD")
+}
+
+// readRunner starts the reader's git processes: allowlisted subcommands only,
+// a bounded number at once, each under a deadline and an output cap.
+type readRunner struct {
+	gitPath string
+	timeout time.Duration
+	slots   chan struct{}
+}
+
+// run starts git with args in dir and returns its stdout, capped at maxOut
+// bytes. When git writes more, truncated is set and git is killed. A non-zero
+// exit returns the code and an error carrying git's stderr. The error wraps
+// ErrSubcommandNotAllowed, ErrBusy (no slot before the reader's deadline),
+// ErrTimeout (git still running at the reader's deadline) or, when the
+// caller's own context ended first, that context's error.
+func (r *readRunner) run(ctx context.Context, dir string, maxOut int, args ...string) (out []byte, truncated bool, exitCode int, err error) {
+	if len(args) == 0 || !readAllowed[args[0]] {
+		sub := ""
+		if len(args) > 0 {
+			sub = args[0]
+		}
+		return nil, false, -1, fmt.Errorf("%w: %q", ErrSubcommandNotAllowed, sub)
+	}
+	// The caller's context is told apart from the reader's own deadline: only
+	// the second one means "busy" or "timed out".
+	caller := ctx
+	ctx, cancelTimeout := context.WithTimeout(caller, r.timeout)
+	defer cancelTimeout()
+	select {
+	case r.slots <- struct{}{}:
+		defer func() { <-r.slots }()
+	case <-ctx.Done():
+		if caller.Err() != nil {
+			return nil, false, -1, fmt.Errorf("git %s: %w", args[0], caller.Err())
+		}
+		return nil, false, -1, fmt.Errorf("git %s: %w", args[0], ErrBusy)
+	}
+
+	// Cancelling cmdCtx kills git's whole process group; the output writer
+	// does that once the cap is hit.
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, "/bin/sh", append([]string{"-c", oomWrapper, r.gitPath}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = r.env(dir)
+	killGroupOnCancel(cmd)
+	cmd.WaitDelay = waitDelay
+	stdout := &capWriter{max: maxOut, onFull: cancel}
+	var stderr capWriter
+	stderr.max = maxStderr
+	cmd.Stdout = stdout
+	cmd.Stderr = &stderr
+	runErr := cmd.Run()
+	if stdout.truncated {
+		return stdout.buf.Bytes(), true, 0, nil
+	}
+	if runErr == nil {
+		return stdout.buf.Bytes(), false, 0, nil
+	}
+	if caller.Err() != nil {
+		return nil, false, -1, fmt.Errorf("git %s: %w", args[0], caller.Err())
+	}
+	if ctx.Err() != nil {
+		return nil, false, -1, fmt.Errorf("git %s: %w", args[0], ErrTimeout)
+	}
+	msg := strings.TrimSpace(stderr.buf.String())
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		return stdout.buf.Bytes(), false, exitErr.ExitCode(), fmt.Errorf("git %s: exit status %d: %s", args[0], exitErr.ExitCode(), msg)
+	}
+	return nil, false, -1, fmt.Errorf("git %s: %v: %s", args[0], runErr, msg)
+}
+
+// env builds git's environment from scratch: nothing from the API's own
+// environment reaches git (no tokens), and there is no credential or network
+// configuration, since the reader never talks to a remote. GIT_DIR names the
+// mirror itself, so a mirror directory that is not a repository fails instead
+// of git searching the parent directories and reading whatever repository
+// encloses it. The mirror directories belong to the worker's user, so
+// safe.directory=* keeps git from refusing them.
+func (r *readRunner) env(gitDir string) []string {
+	return []string{
+		"GIT_DIR=" + gitDir,
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.TempDir(),
+		"LC_ALL=C",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		// /etc/gitconfig could otherwise change the output formats parsed here.
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		// Paths from clients are literal names, never glob or magic pathspecs.
+		"GIT_LITERAL_PATHSPECS=1",
+		// A partial clone must not turn a read into a network fetch.
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=safe.directory",
+		"GIT_CONFIG_VALUE_0=*",
+	}
+}
+
+// capWriter stores up to max bytes, drops the rest and calls onFull the first
+// time it drops any. Write always reports success, so git is not handed an
+// error to react to before onFull kills it.
+type capWriter struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+	onFull    func()
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	room := w.max - w.buf.Len()
+	if len(p) <= room {
+		w.buf.Write(p)
+		return len(p), nil
+	}
+	if room > 0 {
+		w.buf.Write(p[:room])
+	}
+	if !w.truncated {
+		w.truncated = true
+		if w.onFull != nil {
+			w.onFull()
+		}
+	}
+	return len(p), nil
+}

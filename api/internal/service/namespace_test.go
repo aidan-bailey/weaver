@@ -624,6 +624,23 @@ func TestCreateNamespace_ReservedSlug(t *testing.T) {
 	}
 }
 
+// "repositories" is the first segment of the code routes (/repositories/{id}),
+// so a namespace slug of that name must stay refused. The loop above would
+// pass if the slug were dropped from reservedSlugs.
+func TestCreateNamespace_RepositoriesSlugRefused(t *testing.T) {
+	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
+	enableNamespaces(settingsRepo)
+	info := nsUserAuthInfo(userRepo.addUser(model.RoleUser))
+
+	_, err := svc.CreateNamespace(context.Background(), info, "repositories", "Repositories")
+	if !errors.Is(err, model.ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+	if key, _ := model.ErrorKey(err); key != "namespace_slug_reserved" {
+		t.Errorf("key = %q, want namespace_slug_reserved", key)
+	}
+}
+
 func TestCreateNamespace_DuplicateSlug(t *testing.T) {
 	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
 	enableNamespaces(settingsRepo)

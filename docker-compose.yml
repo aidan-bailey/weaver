@@ -26,9 +26,14 @@ services:
       - STORAGE_BUCKET=${MINIO_BUCKET:-weaver-attachments}
       - NATS_URL=nats://nats:4222
       - OLLAMA_URL=http://ollama:11434
+      # Reads the worker's mirrors for the repository code endpoints;
+      # MIRROR_DIR= (empty) in .env turns them off.
+      - MIRROR_DIR=${MIRROR_DIR-/var/lib/weaver/mirrors}
     extra_hosts:
       # Lets the loom integration (LOOM_URL) reach a loom daemon on the host.
       - "host.docker.internal:host-gateway"
+    volumes:
+      - repomirrors:/var/lib/weaver/mirrors:ro
     restart: unless-stopped
     deploy:
       resources:

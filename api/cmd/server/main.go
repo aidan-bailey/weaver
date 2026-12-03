@@ -30,6 +30,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/service"
 	"github.com/aidan-bailey/weaver/internal/storage"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -285,6 +286,20 @@ func main() {
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
 	sourceRepoService.SetAuthSources(githubAppService)
 	sourceRepoService.SetMirrors(repository.NewRepoMirrorRepository(db))
+
+	// Repository code reads (assistant and MCP) come from the worker's mirrors.
+	// With mirroring off the Reader stays unset: a nil interface, not a typed
+	// nil *Reader, which the service could not tell from a real reader.
+	repoCodeDeps := service.RepoCodeDeps{
+		Repos:            sourceRepoRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		ProjectAccess:    projectSourceRepoRepo,
+		Mirrors:          repository.NewRepoMirrorRepository(db),
+	}
+	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
+		repoCodeDeps.Reader = gitmirror.NewReader(gitmirror.ReaderOptions{Root: mirrorCfg.Dir})
+	}
+	repoCodeHandler := handler.NewRepoCodeHandler(service.NewRepoCodeService(repoCodeDeps))
 
 	// Loom agent sessions (optional): start loom sessions from work items.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
@@ -560,6 +575,15 @@ func main() {
 
 			// Semantic search
 			r.Get("/search", search.Search)
+
+			// Repository code from read-only mirrors. Visibility spans a namespace
+			// and its projects, so the service checks it, not middleware.Namespace.
+			r.Route("/"+handler.PathRepositories+"/{repoId}", func(r chi.Router) {
+				r.Get("/branches", repoCodeHandler.Branches)
+				r.Get("/tree", repoCodeHandler.Tree)
+				r.Get("/file", repoCodeHandler.File)
+				r.Get("/search", repoCodeHandler.Search)
+			})
 
 			// Namespaces
 			r.Route("/namespaces", func(r chi.Router) {

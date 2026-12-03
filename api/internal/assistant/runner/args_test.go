@@ -107,11 +107,11 @@ func TestReadOnlyAndDisallowedLists(t *testing.T) {
 }
 
 func TestMCPConfigJSON(t *testing.T) {
-	user := uuid.MustParse("11111111-2222-3333-4444-555555555555")
+	conv := uuid.MustParse("11111111-2222-3333-4444-555555555555")
 	b, err := MCPConfigJSON(MCPConfigSpec{
 		WeaverMCPPath: "/usr/local/bin/weaver-mcp", WeaverURL: "http://api:8080", WeaverAPIKey: "wvk_secret",
 		Namespace: "acme", WeaverConfigDir: "/w/.assistant/weaver", SelfPath: "/usr/local/bin/assistant",
-		ApprovalSocket: "/tmp/a.sock", UserID: user,
+		ApprovalSocket: "/tmp/a.sock", ConversationID: conv,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestMCPConfigJSON(t *testing.T) {
 	}
 	a := cfg.MCPServers["assistant"]
 	if a.Command != "/usr/local/bin/assistant" || !slices.Equal(a.Args, []string{"mcp-approve"}) ||
-		a.Env["ASSISTANT_APPROVAL_SOCKET"] != "/tmp/a.sock" || a.Env["ASSISTANT_CONVERSATION"] != user.String() {
+		a.Env["ASSISTANT_APPROVAL_SOCKET"] != "/tmp/a.sock" || a.Env["ASSISTANT_CONVERSATION"] != conv.String() {
 		t.Fatalf("assistant server: %+v", a)
 	}
 	if len(cfg.MCPServers) != 2 {

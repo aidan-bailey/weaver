@@ -30,7 +30,7 @@ var (
 	ErrTurnInFlight = errors.New("a turn is already in flight")
 	// ErrKeyRequired is a turn that needs a Weaver key to start a process.
 	ErrKeyRequired = errors.New("a weaver key is required to start the conversation")
-	// ErrNoConversation is a user the runner has nothing for.
+	// ErrNoConversation is a conversation the runner has nothing for.
 	ErrNoConversation = errors.New("the runner has no such conversation")
 	// ErrApprovalGone is an answer to an approval that is no longer pending.
 	ErrApprovalGone = errors.New("the approval is no longer pending")
@@ -54,8 +54,8 @@ func NewClient(baseURL, token string) *Client {
 	}
 }
 
-func convPath(user uuid.UUID, rest string) string {
-	return "/v1/conversations/" + user.String() + rest
+func convPath(conv uuid.UUID, rest string) string {
+	return "/v1/conversations/" + conv.String() + rest
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body any) (*http.Request, error) {
@@ -141,27 +141,27 @@ func (c *Client) Live(ctx context.Context) (LiveList, error) {
 
 // SendTurn sends one user turn and returns the runner's epoch and where the
 // turn's events start.
-func (c *Client) SendTurn(ctx context.Context, user uuid.UUID, req TurnRequest) (TurnAccepted, error) {
+func (c *Client) SendTurn(ctx context.Context, conv uuid.UUID, req TurnRequest) (TurnAccepted, error) {
 	var acc TurnAccepted
-	err := c.do(ctx, http.MethodPost, convPath(user, "/turns"), req, &acc)
+	err := c.do(ctx, http.MethodPost, convPath(conv, "/turns"), req, &acc)
 	return acc, err
 }
 
 // Answer answers one pending approval.
-func (c *Client) Answer(ctx context.Context, user uuid.UUID, approvalID string, a ApprovalAnswer) error {
-	return c.do(ctx, http.MethodPost, convPath(user, "/approvals/"+approvalID), a, nil)
+func (c *Client) Answer(ctx context.Context, conv uuid.UUID, approvalID string, a ApprovalAnswer) error {
+	return c.do(ctx, http.MethodPost, convPath(conv, "/approvals/"+approvalID), a, nil)
 }
 
-// Stop ends the user's claude process; stopping none is not an error.
-func (c *Client) Stop(ctx context.Context, user uuid.UUID) error {
-	return c.do(ctx, http.MethodDelete, convPath(user, ""), nil, nil)
+// Stop ends the conversation's claude process; stopping none is not an error.
+func (c *Client) Stop(ctx context.Context, conv uuid.UUID) error {
+	return c.do(ctx, http.MethodDelete, convPath(conv, ""), nil, nil)
 }
 
-// Events streams the user's events after `after` to fn. It returns nil when
+// Events streams the conversation's events after `after` to fn. It returns nil when
 // the runner ends the stream, fn's error when fn fails, and ctx's error when
 // ctx ends.
-func (c *Client) Events(ctx context.Context, user uuid.UUID, after int64, fn func(Event) error) error {
-	req, err := c.request(ctx, http.MethodGet, convPath(user, "/events?after="+strconv.FormatInt(after, 10)), nil)
+func (c *Client) Events(ctx context.Context, conv uuid.UUID, after int64, fn func(Event) error) error {
+	req, err := c.request(ctx, http.MethodGet, convPath(conv, "/events?after="+strconv.FormatInt(after, 10)), nil)
 	if err != nil {
 		return err
 	}

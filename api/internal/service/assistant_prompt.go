@@ -18,6 +18,13 @@ type assistantPromptData struct {
 	UserName  string
 	UserEmail string
 	BaseURL   string
+	Item      *assistantPromptItem // set for an item conversation
+}
+
+// assistantPromptItem is the work item an item conversation is about.
+type assistantPromptItem struct {
+	DisplayID string
+	URL       string
 }
 
 // renderAssistantPrompt renders the system prompt appended to Claude Code's own.

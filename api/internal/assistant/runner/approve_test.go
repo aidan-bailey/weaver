@@ -50,14 +50,14 @@ type mcpClient struct {
 	id  int
 }
 
-func startApprovalMCP(t *testing.T, socket string, user uuid.UUID) *mcpClient {
+func startApprovalMCP(t *testing.T, socket string, conv uuid.UUID) *mcpClient {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		_ = ServeApprovalMCP(ctx, socket, user, inR, outW)
+		_ = ServeApprovalMCP(ctx, socket, conv, inR, outW)
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -126,9 +126,9 @@ func TestServeApprovalMCP_ListsApprove(t *testing.T) {
 }
 
 func TestServeApprovalMCP_AllowDeny(t *testing.T) {
-	user := uuid.New()
+	conv := uuid.New()
 	sock, seen := approvalSocket(t, approvalResponse{Allow: true}, approvalResponse{Allow: false, Message: "no thanks"})
-	c := startApprovalMCP(t, sock, user)
+	c := startApprovalMCP(t, sock, conv)
 
 	text, result := approveCall(t, c)
 	if _, ok := result["structuredContent"]; ok {
@@ -145,7 +145,7 @@ func TestServeApprovalMCP_AllowDeny(t *testing.T) {
 		t.Fatalf("updatedInput must echo the input: %s", text)
 	}
 	req := <-seen
-	if req.Conversation != user || req.ToolName != "mcp__weaver__delete_project" || !strings.Contains(string(req.Input), `"TF"`) {
+	if req.Conversation != conv || req.ToolName != "mcp__weaver__delete_project" || !strings.Contains(string(req.Input), `"TF"`) {
 		t.Fatalf("socket request %+v", req)
 	}
 

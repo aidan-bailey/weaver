@@ -8,7 +8,7 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 /** One turn the stub received, with the email of the Weaver key it acted with. */
 export interface StubTurn {
-  user_id: string;
+  conversation_id: string;
   text: string;
   system_prompt: string;
   namespace: string;

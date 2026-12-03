@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
 const (
@@ -25,32 +28,49 @@ const (
 	assistantSweepGrace = 2 * time.Minute
 	assistantMaxRetry   = 30 * time.Second
 	assistantPageLimit  = 200
+	// assistantMaxChatsPerUser is how many live claude processes one user may
+	// hold; errAssistantTooManyChats names it in its params.
+	assistantMaxChatsPerUser = 4
+
+	assistantKindGeneral = "general"
+	assistantKindItem    = "item"
 )
 
 // AssistantRunner is the assistant runner's API (*assistant.Client).
 type AssistantRunner interface {
 	Status(ctx context.Context) (assistant.Status, error)
 	Live(ctx context.Context) (assistant.LiveList, error)
-	SendTurn(ctx context.Context, user uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error)
-	Answer(ctx context.Context, user uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error
-	Stop(ctx context.Context, user uuid.UUID) error
-	Events(ctx context.Context, user uuid.UUID, after int64, fn func(assistant.Event) error) error
+	SendTurn(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (assistant.TurnAccepted, error)
+	Answer(ctx context.Context, conv uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error
+	Stop(ctx context.Context, conv uuid.UUID) error
+	Events(ctx context.Context, conv uuid.UUID, after int64, fn func(assistant.Event) error) error
 }
 
 // AssistantRepo persists conversations and transcripts (*repository.AssistantRepository).
+// A user's General conversation has the user's ID as its own.
 type AssistantRepo interface {
-	GetConversation(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
-	EnsureConversation(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
-	SetAPIKey(ctx context.Context, userID uuid.UUID, keyID *uuid.UUID) error
+	GetConversation(ctx context.Context, id uuid.UUID) (*model.AssistantConversation, error)
+	EnsureGeneral(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
+	GetItemConversation(ctx context.Context, userID, workItemID uuid.UUID) (*model.AssistantConversation, error)
+	// EnsureItemConversation creates the user's conversation on the item, or
+	// returns (and reopens) the existing one.
+	EnsureItemConversation(ctx context.Context, userID, workItemID uuid.UUID) (*model.AssistantConversation, error)
+	ListOpenItemConversations(ctx context.Context, userID uuid.UUID) ([]model.AssistantItemConversation, error)
+	// GetItemRef returns model.ErrNotFound for General or a deleted item.
+	GetItemRef(ctx context.Context, conversationID uuid.UUID) (*model.AssistantItemRef, error)
+	ListUserConversationIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	SetClosed(ctx context.Context, id uuid.UUID, closed bool) error
+	Touch(ctx context.Context, id uuid.UUID) error
+	SetAPIKey(ctx context.Context, id uuid.UUID, keyID *uuid.UUID) error
 	// ClearAPIKey clears api_key_id only while it still holds keyID.
-	ClearAPIKey(ctx context.Context, userID, keyID uuid.UUID) error
-	SetSession(ctx context.Context, userID uuid.UUID, sessionID string) error
-	SetProgress(ctx context.Context, userID uuid.UUID, epoch string, lastSeq int64) error
+	ClearAPIKey(ctx context.Context, id, keyID uuid.UUID) error
+	SetSession(ctx context.Context, id uuid.UUID, sessionID string) error
+	SetProgress(ctx context.Context, id uuid.UUID, epoch string, lastSeq int64) error
 	ListWithKeys(ctx context.Context) ([]model.AssistantConversation, error)
-	ResetConversation(ctx context.Context, userID uuid.UUID) error
+	ResetConversation(ctx context.Context, id uuid.UUID) error
 	AppendMessage(ctx context.Context, m *model.AssistantMessage) error
-	SetApprovalOutcome(ctx context.Context, userID uuid.UUID, approvalID, outcome string) error
-	ListMessages(ctx context.Context, userID uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error)
+	SetApprovalOutcome(ctx context.Context, conversationID uuid.UUID, approvalID, outcome string) error
+	ListMessages(ctx context.Context, conversationID uuid.UUID, before *uuid.UUID, limit int) ([]model.AssistantMessage, error)
 }
 
 // AssistantSettings reads system settings.
@@ -66,6 +86,16 @@ type AssistantSavedSearches interface {
 // AssistantProjects resolves a project by key.
 type AssistantProjects interface {
 	GetByKey(ctx context.Context, key string) (*model.Project, error)
+}
+
+// AssistantNamespaces resolves a namespace by slug.
+type AssistantNamespaces interface {
+	GetBySlug(ctx context.Context, slug string) (*model.Namespace, error)
+}
+
+// AssistantWorkItems resolves a work item by project and number.
+type AssistantWorkItems interface {
+	GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error)
 }
 
 // AssistantUsers loads a user, for the system prompt.
@@ -84,6 +114,8 @@ type AssistantDeps struct {
 	KeyRevoker    AgentKeyRevoker
 	SavedSearches AssistantSavedSearches
 	Projects      AssistantProjects
+	Namespaces    AssistantNamespaces
+	WorkItems     AssistantWorkItems
 	Users         AssistantUsers
 	BaseURL       string
 	Now           func() time.Time
@@ -91,7 +123,8 @@ type AssistantDeps struct {
 
 // AssistantService runs the AI assistant panel: it sends turns to the runner,
 // consumes each live conversation's events in the background, persists the
-// transcript, and fans events out to browser streams.
+// transcript, and fans events out to browser streams. Each user has a General
+// conversation and one per work item, each with its own claude process.
 type AssistantService struct {
 	repo          AssistantRepo
 	runner        AssistantRunner
@@ -100,6 +133,8 @@ type AssistantService struct {
 	revoker       AgentKeyRevoker
 	savedSearches AssistantSavedSearches
 	projects      AssistantProjects
+	namespaces    AssistantNamespaces
+	workItems     AssistantWorkItems
 	users         AssistantUsers
 	baseURL       string
 	now           func() time.Time
@@ -110,17 +145,24 @@ type AssistantService struct {
 	bg     context.Context
 	stopBg context.CancelFunc
 
+	// states, convLocks and views are keyed by conversation ID.
 	mu     sync.Mutex
 	states map[uuid.UUID]*assistantState
-	locks  map[uuid.UUID]*sync.Mutex
+	// convLocks serialise Send, NewChat, Close and process cleanup per
+	// conversation. capLocks, keyed by user, serialise the live-chat cap's
+	// decision. Take a conv lock before a cap lock, never the reverse. They are
+	// separate maps because a General conversation's ID is its user's ID.
+	convLocks map[uuid.UUID]*sync.Mutex
+	capLocks  map[uuid.UUID]*sync.Mutex
 	// views makes an event's stored message and its in-memory state appear
 	// together to Conversation, so a reader's LastSeq never runs ahead of
 	// (or behind) the messages it was given.
 	views map[uuid.UUID]*sync.RWMutex
 }
 
-// assistantState is the in-memory view of one user's live conversation.
+// assistantState is the in-memory view of one live conversation.
 type assistantState struct {
+	user         uuid.UUID // the conversation's owner, for the messages it stores
 	turnInFlight bool
 	turnGen      int // bumped by each Send, so cleanup can tell a newer turn apart
 	partial      strings.Builder
@@ -142,10 +184,11 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	bg, stop := context.WithCancel(context.Background())
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
-		savedSearches: d.SavedSearches, projects: d.Projects, users: d.Users,
-		baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
+		savedSearches: d.SavedSearches, projects: d.Projects, namespaces: d.Namespaces, workItems: d.WorkItems,
+		users: d.Users, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
-		locks: map[uuid.UUID]*sync.Mutex{}, views: map[uuid.UUID]*sync.RWMutex{},
+		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
+		views: map[uuid.UUID]*sync.RWMutex{},
 	}
 }
 
@@ -185,6 +228,12 @@ var (
 		"that approval is no longer waiting for an answer", nil)
 	errAssistantUnreachable = model.NewKeyedError(model.ErrUnavailable, "assistant_runner_unreachable",
 		"the assistant runner is unreachable", nil)
+	errAssistantConversationNotFound = model.NewKeyedError(model.ErrNotFound, "assistant_conversation_not_found",
+		"no such assistant conversation", nil)
+	errAssistantTooManyChats = model.NewKeyedError(model.ErrConflict, "assistant_too_many_chats",
+		"close or finish another assistant chat first", map[string]string{"max": strconv.Itoa(assistantMaxChatsPerUser)})
+	errAssistantGeneralNotClosable = model.NewKeyedError(model.ErrValidation, "assistant_general_not_closable",
+		"the general assistant chat cannot be closed", nil)
 )
 
 // gate checks the caller is a system admin and the assistant is available.
@@ -249,6 +298,56 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 	return v, nil
 }
 
+// GeneralID is the caller's General conversation's ID, which is their user ID.
+func (s *AssistantService) GeneralID(info *model.AuthInfo) uuid.UUID { return info.UserID }
+
+// assistantConv is a conversation the caller owns.
+type assistantConv struct {
+	id   uuid.UUID
+	user uuid.UUID
+	row  *model.AssistantConversation // nil: a General conversation not created yet
+	item *model.AssistantItemRef      // nil: General
+}
+
+// resolve finds the caller's conversation conv. General (conv is the caller's
+// ID) is created when ensure is set, and otherwise may have no row yet. Any
+// other ID must be the caller's conversation on an undeleted item, or it
+// answers errAssistantConversationNotFound, so IDs cannot be probed.
+func (s *AssistantService) resolve(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, ensure bool) (*assistantConv, error) {
+	c := &assistantConv{id: conv, user: info.UserID}
+	if conv == info.UserID {
+		var err error
+		if ensure {
+			c.row, err = s.repo.EnsureGeneral(ctx, conv)
+		} else if c.row, err = s.repo.GetConversation(ctx, conv); errors.Is(err, model.ErrNotFound) {
+			return c, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("loading assistant conversation: %w", err)
+		}
+		return c, nil
+	}
+	row, err := s.repo.GetConversation(ctx, conv)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, errAssistantConversationNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading assistant conversation: %w", err)
+	}
+	if row.UserID != info.UserID {
+		return nil, errAssistantConversationNotFound
+	}
+	ref, err := s.repo.GetItemRef(ctx, conv)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, errAssistantConversationNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading assistant conversation's item: %w", err)
+	}
+	c.row, c.item = row, ref
+	return c, nil
+}
+
 // AssistantConversationView is the stored transcript plus the live turn's state.
 type AssistantConversationView struct {
 	Messages         []model.AssistantMessage `json:"messages"`
@@ -259,19 +358,23 @@ type AssistantConversationView struct {
 	LastSeq          int64                    `json:"last_seq"`
 }
 
-// Conversation returns up to limit messages before the cursor (oldest first)
-// and the in-flight turn's state; open the stream after LastSeq.
-func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInfo, before *uuid.UUID, limit int) (*AssistantConversationView, error) {
+// Conversation returns up to limit of conv's messages before the cursor
+// (oldest first) and the in-flight turn's state; open the stream after LastSeq.
+func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, before *uuid.UUID, limit int) (*AssistantConversationView, error) {
 	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	c, err := s.resolve(ctx, info, conv, false)
+	if err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > assistantPageLimit {
 		limit = 50
 	}
-	view := s.viewLock(info.UserID)
+	view := s.viewLock(c.id)
 	view.RLock()
 	defer view.RUnlock()
-	msgs, err := s.repo.ListMessages(ctx, info.UserID, before, limit)
+	msgs, err := s.repo.ListMessages(ctx, c.id, before, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing assistant messages: %w", err)
 	}
@@ -281,7 +384,7 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 		v.NextCursor = &id
 	}
 	s.mu.Lock()
-	st := s.states[info.UserID]
+	st := s.states[c.id]
 	if st != nil {
 		v.TurnInFlight = st.turnInFlight
 		v.PartialText = st.partial.String()
@@ -290,10 +393,11 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	}
 	s.mu.Unlock()
 	if st == nil {
-		c, err := s.repo.GetConversation(ctx, info.UserID)
+		// Read again: the row resolve loaded predates the view lock.
+		row, err := s.repo.GetConversation(ctx, c.id)
 		switch {
 		case err == nil:
-			v.LastSeq = c.LastSeq
+			v.LastSeq = row.LastSeq
 		case !errors.Is(err, model.ErrNotFound):
 			return nil, fmt.Errorf("loading assistant conversation: %w", err)
 		}
@@ -301,41 +405,55 @@ func (s *AssistantService) Conversation(ctx context.Context, info *model.AuthInf
 	return v, nil
 }
 
-// userLock serialises Send, NewChat and process cleanup for one user.
-func (s *AssistantService) userLock(u uuid.UUID) *sync.Mutex {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	l := s.locks[u]
+func lockFor(m map[uuid.UUID]*sync.Mutex, id uuid.UUID) *sync.Mutex {
+	l := m[id]
 	if l == nil {
 		l = &sync.Mutex{}
-		s.locks[u] = l
+		m[id] = l
 	}
 	return l
 }
 
-func (s *AssistantService) viewLock(u uuid.UUID) *sync.RWMutex {
+// convLock serialises Send, NewChat, Close and process cleanup for one conversation.
+func (s *AssistantService) convLock(conv uuid.UUID) *sync.Mutex {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l := s.views[u]
+	return lockFor(s.convLocks, conv)
+}
+
+// capLock serialises one user's live-chat cap decisions. Take it after a
+// conv lock, never before one.
+func (s *AssistantService) capLock(user uuid.UUID) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return lockFor(s.capLocks, user)
+}
+
+func (s *AssistantService) viewLock(conv uuid.UUID) *sync.RWMutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.views[conv]
 	if l == nil {
 		l = &sync.RWMutex{}
-		s.views[u] = l
+		s.views[conv] = l
 	}
 	return l
 }
 
-func (s *AssistantService) state(u uuid.UUID) *assistantState {
-	st := s.states[u]
+func (s *AssistantService) state(conv uuid.UUID) *assistantState {
+	st := s.states[conv]
 	if st == nil {
 		st = &assistantState{toolSummary: map[string]string{}}
-		s.states[u] = st
+		s.states[conv] = st
 	}
 	return st
 }
 
-// Send sends one user turn. It mints the chat's Weaver key when no live
-// process holds one, and stores the user's text without the preamble.
-func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, text string, pc *model.AssistantPageContext) (*model.AssistantMessage, error) {
+// Send sends one user turn to conv. It mints the chat's Weaver key when no
+// live process holds one, making room under the live-chat cap first, and
+// stores the user's text without the preamble. An item conversation's
+// preamble always describes its item; pc is used only for General.
+func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, text string, pc *model.AssistantPageContext) (*model.AssistantMessage, error) {
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
 	}
@@ -347,19 +465,24 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, text 
 		return nil, model.NewKeyedError(model.ErrValidation, "assistant_text_too_long",
 			"the message is longer than 16 KiB", map[string]string{"max": "16384"})
 	}
-	user := info.UserID
-	lock := s.userLock(user)
+	c, err := s.resolve(ctx, info, conv, true)
+	if err != nil {
+		return nil, err
+	}
+	id, user := c.id, c.user
+	lock := s.convLock(id)
 	lock.Lock()
 	defer lock.Unlock()
 
 	s.mu.Lock()
-	st := s.state(user)
+	st := s.state(id)
 	if st.turnInFlight {
 		s.mu.Unlock()
 		return nil, errAssistantTurnInFlight
 	}
 	st.turnInFlight = true // claimed before SendTurn, so a fast turn_done cannot be lost
 	st.turnGen++
+	st.user = user
 	s.mu.Unlock()
 	sent := false
 	defer func() {
@@ -370,37 +493,62 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, text 
 		}
 	}()
 
-	conv, err := s.repo.EnsureConversation(ctx, user)
+	// Read the row again under the lock: a Send that held it may have
+	// recorded a newer key.
+	row, err := s.repo.GetConversation(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("ensuring assistant conversation: %w", err)
+		return nil, fmt.Errorf("loading assistant conversation: %w", err)
 	}
-	needKey := conv.APIKeyID == nil
+	// A message typed into a closed chat (a stale tab, or a Close that ran
+	// while this Send waited for the lock) reopens it, so a closed chat never
+	// has a live process.
+	if row.ClosedAt != nil {
+		if err := s.repo.SetClosed(ctx, id, false); err != nil {
+			return nil, fmt.Errorf("reopening assistant conversation: %w", err)
+		}
+		row.ClosedAt = nil
+	}
+	needKey := row.APIKeyID == nil
 	if !needKey {
 		live, err := s.runner.Live(ctx)
 		if err != nil {
 			return nil, runnerError("listing live conversations", err)
 		}
-		if !isLive(live, user) {
-			s.revoke(ctx, user, conv.APIKeyID)
+		if !isLive(live, id) {
+			s.revoke(ctx, id, row.APIKeyID)
 			needKey = true
 		}
 	}
+	if needKey {
+		// This turn starts a process. Hold the user's cap lock until the
+		// runner lists it, so two sends cannot both pass the check.
+		capLock := s.capLock(user)
+		capLock.Lock()
+		defer capLock.Unlock()
+		if err := s.makeRoom(ctx, user, id); err != nil {
+			return nil, err
+		}
+	}
 
-	req := assistant.TurnRequest{Namespace: "", ResumeSessionID: deref(conv.ClaudeSessionID)}
-	if pc != nil && validatePageContext(pc) != nil {
+	req := assistant.TurnRequest{ResumeSessionID: deref(row.ClaudeSessionID)}
+	if c.item != nil {
+		pc = &model.AssistantPageContext{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey,
+			Page: "item", ItemNumber: c.item.Number}
+		req.Namespace = c.item.Namespace
+	} else if pc != nil && validatePageContext(pc) != nil {
 		req.Namespace = pc.Namespace
 	}
 	req.Text = text
 	if pre := s.preambleFor(ctx, info, pc); pre != "" {
 		req.Text = pre + "\n\n" + text
 	}
-	if req.SystemPrompt, err = s.systemPrompt(ctx, info); err != nil {
+	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
 		return nil, err
 	}
 
 	var minted *uuid.UUID
 	mint := func() error {
-		key, secret, err := s.mintKey(ctx, user)
+		key, secret, err := s.mintKey(ctx, user, id)
 		if err != nil {
 			return err
 		}
@@ -412,21 +560,24 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, text 
 			return nil, err
 		}
 	}
-	acc, err := s.runner.SendTurn(ctx, user, req)
+	acc, err := s.runner.SendTurn(ctx, id, req)
 	if errors.Is(err, assistant.ErrKeyRequired) && minted == nil {
-		s.revoke(ctx, user, conv.APIKeyID)
+		s.revoke(ctx, id, row.APIKeyID)
 		if err := mint(); err != nil {
 			return nil, err
 		}
-		acc, err = s.runner.SendTurn(ctx, user, req)
+		acc, err = s.runner.SendTurn(ctx, id, req)
 	}
 	if err != nil {
 		if minted != nil {
-			s.revoke(ctx, user, minted)
+			s.revoke(ctx, id, minted)
 		}
 		return nil, runnerError("sending assistant turn", err)
 	}
 	sent = true
+	if err := s.repo.Touch(ctx, id); err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("touching assistant conversation")
+	}
 
 	// A new epoch (or a new chat, which clears the stored one) starts reading
 	// where this turn starts, so a runner's buffered events from before it
@@ -434,28 +585,115 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, text 
 	s.mu.Lock()
 	st.partial.Reset()
 	st.pending = nil
-	newEpoch := conv.RunnerEpoch == nil || *conv.RunnerEpoch != acc.Epoch
+	newEpoch := row.RunnerEpoch == nil || *row.RunnerEpoch != acc.Epoch
 	if newEpoch || (st.consumer == nil && st.lastSeq < acc.After) {
 		st.lastSeq = acc.After
 	}
 	st.epoch = acc.Epoch
 	s.mu.Unlock()
 	if newEpoch {
-		s.hub.reset(user) // sequence numbers restart with the epoch
-		if err := s.repo.SetProgress(ctx, user, acc.Epoch, acc.After); err != nil {
+		s.hub.reset(id) // sequence numbers restart with the epoch
+		if err := s.repo.SetProgress(ctx, id, acc.Epoch, acc.After); err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("recording assistant progress")
 		}
 	}
-	s.startConsumer(user, newEpoch, minted != nil)
+	s.startConsumer(id, newEpoch, minted != nil)
 
-	m := &model.AssistantMessage{UserID: user, Role: model.AssistantRoleUser, Content: mustJSON(map[string]any{"text": text})}
+	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
+		Content: mustJSON(map[string]any{"text": text})}
 	if err := s.repo.AppendMessage(ctx, m); err != nil {
 		return nil, fmt.Errorf("storing assistant message: %w", err)
 	}
 	return m, nil
 }
 
-func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInfo) (string, error) {
+// makeRoom keeps the user under assistantMaxChatsPerUser live processes before
+// conv starts one, stopping the least recently active idle chats. It answers
+// errAssistantTooManyChats when every live chat is busy. Call it holding the
+// user's cap lock.
+func (s *AssistantService) makeRoom(ctx context.Context, user, conv uuid.UUID) error {
+	live, err := s.runner.Live(ctx)
+	if err != nil {
+		return runnerError("listing live conversations", err)
+	}
+	ids, err := s.repo.ListUserConversationIDs(ctx, user)
+	if err != nil {
+		return fmt.Errorf("listing assistant conversations: %w", err)
+	}
+	mine := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		mine[id] = true
+	}
+	type candidate struct {
+		id         uuid.UUID
+		lastActive time.Time
+	}
+	var idle []candidate
+	count := 0
+	for _, lc := range live.Conversations {
+		if !mine[lc.ConversationID] {
+			continue
+		}
+		if lc.ConversationID == conv {
+			return nil // already live: it takes no new slot
+		}
+		count++
+		if lc.TurnInFlight {
+			continue
+		}
+		row, err := s.repo.GetConversation(ctx, lc.ConversationID)
+		if err != nil {
+			continue
+		}
+		idle = append(idle, candidate{id: lc.ConversationID, lastActive: row.LastActiveAt})
+	}
+	excess := count - (assistantMaxChatsPerUser - 1)
+	if excess <= 0 {
+		return nil
+	}
+	sort.Slice(idle, func(i, j int) bool { return idle[i].lastActive.Before(idle[j].lastActive) })
+	for _, c := range idle {
+		if excess == 0 {
+			break
+		}
+		if s.stopIdle(ctx, c.id) {
+			excess--
+		}
+	}
+	if excess > 0 {
+		return errAssistantTooManyChats
+	}
+	return nil
+}
+
+// stopIdle stops conv's process and revokes its key, as an idle exit would,
+// unless the conversation is busy: a turn in flight, an approval pending, or
+// its conv lock held (a Send, New chat or Close under way). It only tries the
+// conv lock, since its caller holds a cap lock, which a conv lock never waits
+// behind.
+func (s *AssistantService) stopIdle(ctx context.Context, conv uuid.UUID) bool {
+	lock := s.convLock(conv)
+	if !lock.TryLock() {
+		return false
+	}
+	defer lock.Unlock()
+	s.mu.Lock()
+	st := s.states[conv]
+	busy := st != nil && (st.turnInFlight || len(st.pending) > 0)
+	s.mu.Unlock()
+	if busy {
+		return false
+	}
+	if err := s.runner.Stop(ctx, conv); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+		log.Ctx(ctx).Warn().Err(err).Str("conversation_id", conv.String()).Msg("stopping assistant chat for the cap")
+		return false
+	}
+	s.dropState(conv)
+	s.revokeStored(ctx, conv)
+	return true
+}
+
+func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInfo, item *model.AssistantItemRef) (string, error) {
 	d := assistantPromptData{UserEmail: info.Email, BaseURL: s.baseURL}
 	if s.users != nil {
 		if u, err := s.users.GetByID(ctx, info.UserID); err == nil {
@@ -465,18 +703,22 @@ func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInf
 	if d.UserName == "" {
 		d.UserName = d.UserEmail
 	}
+	if item != nil {
+		d.Item = &assistantPromptItem{DisplayID: item.DisplayID(),
+			URL: weburl.WorkItem(s.baseURL, item.Namespace, item.ProjectKey, item.Number)}
+	}
 	return renderAssistantPrompt(d)
 }
 
-// mintKey creates the chat's key and records it at once, so the sweep can
-// always find it.
-func (s *AssistantService) mintKey(ctx context.Context, user uuid.UUID) (uuid.UUID, string, error) {
+// mintKey creates the chat's key for its owner and records it on conv at
+// once, so the sweep can always find it.
+func (s *AssistantService) mintKey(ctx context.Context, user, conv uuid.UUID) (uuid.UUID, string, error) {
 	exp := s.now().UTC().Add(assistantKeyLifetime)
 	key, secret, err := s.keys.CreateAPIKey(ctx, user, assistantKeyName, []string{"read", "write"}, &exp)
 	if err != nil {
 		return uuid.Nil, "", fmt.Errorf("minting assistant key: %w", err)
 	}
-	if err := s.repo.SetAPIKey(ctx, user, &key.ID); err != nil {
+	if err := s.repo.SetAPIKey(ctx, conv, &key.ID); err != nil {
 		_ = s.revoker.DeleteByID(ctx, key.ID)
 		return uuid.Nil, "", fmt.Errorf("recording assistant key: %w", err)
 	}
@@ -486,76 +728,267 @@ func (s *AssistantService) mintKey(ctx context.Context, user uuid.UUID) (uuid.UU
 // revoke deletes keyID (if any) and clears the conversation's api_key_id if
 // it still names keyID: a caller acting on an older read (the worker's sweep
 // runs in another process) must not forget a newer key a Send recorded.
-func (s *AssistantService) revoke(ctx context.Context, user uuid.UUID, keyID *uuid.UUID) {
+func (s *AssistantService) revoke(ctx context.Context, conv uuid.UUID, keyID *uuid.UUID) {
 	if keyID == nil {
 		return
 	}
 	if err := s.revoker.DeleteByID(ctx, *keyID); err != nil && !errors.Is(err, model.ErrNotFound) {
 		log.Ctx(ctx).Error().Err(err).Str("key_id", keyID.String()).Msg("revoking assistant key")
 	}
-	if err := s.repo.ClearAPIKey(ctx, user, *keyID); err != nil {
+	if err := s.repo.ClearAPIKey(ctx, conv, *keyID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("clearing assistant key")
 	}
 }
 
 // revokeStored revokes whatever key the conversation row holds.
-func (s *AssistantService) revokeStored(ctx context.Context, user uuid.UUID) {
-	c, err := s.repo.GetConversation(ctx, user)
+func (s *AssistantService) revokeStored(ctx context.Context, conv uuid.UUID) {
+	c, err := s.repo.GetConversation(ctx, conv)
 	if err != nil {
 		return
 	}
-	s.revoke(ctx, user, c.APIKeyID)
+	s.revoke(ctx, conv, c.APIKeyID)
 }
 
-// Answer forwards an approval answer to the runner.
-func (s *AssistantService) Answer(ctx context.Context, info *model.AuthInfo, approvalID string, a assistant.ApprovalAnswer) error {
+// Answer forwards an approval answer in conv to the runner.
+func (s *AssistantService) Answer(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error {
 	if err := s.gate(ctx, info); err != nil {
 		return err
 	}
-	if err := s.runner.Answer(ctx, info.UserID, approvalID, a); err != nil {
+	c, err := s.resolve(ctx, info, conv, false)
+	if err != nil {
+		return err
+	}
+	if err := s.runner.Answer(ctx, c.id, approvalID, a); err != nil {
 		return runnerError("answering assistant approval", err)
 	}
 	return nil
 }
 
-// NewChat stops the process, revokes its key and clears the transcript.
-func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo) error {
+// NewChat stops conv's process, revokes its key and clears its transcript.
+// An item conversation's row (its tab) stays.
+func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) error {
 	if err := s.gate(ctx, info); err != nil {
 		return err
 	}
-	user := info.UserID
-	lock := s.userLock(user)
+	c, err := s.resolve(ctx, info, conv, false)
+	if err != nil {
+		return err
+	}
+	lock := s.convLock(c.id)
 	lock.Lock()
 	defer lock.Unlock()
-	s.dropState(user)
-	if err := s.runner.Stop(ctx, user); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+	s.dropState(c.id)
+	if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
 		return runnerError("stopping assistant", err)
 	}
-	s.revokeStored(ctx, user)
-	if err := s.repo.ResetConversation(ctx, user); err != nil {
+	s.revokeStored(ctx, c.id)
+	if err := s.repo.ResetConversation(ctx, c.id); err != nil {
 		return fmt.Errorf("resetting assistant conversation: %w", err)
 	}
-	s.hub.reset(user)
+	s.hub.reset(c.id)
 	return nil
 }
 
-// dropState stops the user's consumer and forgets their live state.
-func (s *AssistantService) dropState(user uuid.UUID) {
+// dropState stops the conversation's consumer and forgets its live state.
+func (s *AssistantService) dropState(conv uuid.UUID) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if st := s.states[user]; st != nil && st.consumer != nil {
+	if st := s.states[conv]; st != nil && st.consumer != nil {
 		st.consumer()
 	}
-	delete(s.states, user)
+	delete(s.states, conv)
 }
 
-// Subscribe streams the caller's events after `after`: the hub's backlog, then live.
-func (s *AssistantService) Subscribe(info *model.AuthInfo, after int64) ([]assistant.Event, <-chan assistant.Event, func(), error) {
-	if err := s.gate(s.bg, info); err != nil {
+// Subscribe streams conv's events after `after`: the hub's backlog, then live.
+func (s *AssistantService) Subscribe(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func(), error) {
+	if err := s.gate(ctx, info); err != nil {
 		return nil, nil, nil, err
 	}
-	backlog, live, cancel := s.hub.subscribe(info.UserID, after)
+	c, err := s.resolve(ctx, info, conv, false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	backlog, live, cancel := s.hub.subscribe(c.id, after)
 	return backlog, live, cancel, nil
+}
+
+// AssistantTabItem is the work item an item conversation is about.
+type AssistantTabItem struct {
+	Namespace  string `json:"namespace"`
+	ProjectKey string `json:"project_key"`
+	Number     int    `json:"number"`
+	DisplayID  string `json:"display_id"`
+	Title      string `json:"title"`
+}
+
+// AssistantTabView is one conversation in the panel's tab list.
+type AssistantTabView struct {
+	ID               uuid.UUID         `json:"id"`
+	Kind             string            `json:"kind"` // "general" | "item"
+	Item             *AssistantTabItem `json:"item,omitempty"`
+	TurnInFlight     bool              `json:"turn_in_flight"`
+	AwaitingApproval bool              `json:"awaiting_approval"`
+	LastActiveAt     time.Time         `json:"last_active_at"`
+}
+
+func tabItem(ref model.AssistantItemRef) *AssistantTabItem {
+	return &AssistantTabItem{Namespace: ref.Namespace, ProjectKey: ref.ProjectKey, Number: ref.Number,
+		DisplayID: ref.DisplayID(), Title: ref.Title}
+}
+
+// tabView describes conv; row is nil for a General conversation not created yet.
+func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversation, item *AssistantTabItem) AssistantTabView {
+	v := AssistantTabView{ID: conv, Kind: assistantKindGeneral, Item: item}
+	if item != nil {
+		v.Kind = assistantKindItem
+	}
+	if row != nil {
+		v.LastActiveAt = row.LastActiveAt
+	}
+	s.mu.Lock()
+	if st := s.states[conv]; st != nil {
+		v.TurnInFlight, v.AwaitingApproval = st.turnInFlight, len(st.pending) > 0
+	}
+	s.mu.Unlock()
+	return v
+}
+
+// ListConversations returns the caller's tabs: General first, then their open
+// item conversations on undeleted items, oldest first.
+func (s *AssistantService) ListConversations(ctx context.Context, info *model.AuthInfo) ([]AssistantTabView, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	row, err := s.repo.GetConversation(ctx, info.UserID)
+	if errors.Is(err, model.ErrNotFound) {
+		row, err = nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("loading assistant conversation: %w", err)
+	}
+	items, err := s.repo.ListOpenItemConversations(ctx, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("listing assistant item conversations: %w", err)
+	}
+	out := make([]AssistantTabView, 0, len(items)+1)
+	out = append(out, s.tabView(info.UserID, row, nil))
+	for i := range items {
+		ic := &items[i]
+		out = append(out, s.tabView(ic.Conversation.ID, &ic.Conversation, tabItem(ic.Item)))
+	}
+	return out, nil
+}
+
+// OpenItemConversation returns the caller's conversation on the item, reopening
+// it if closed. With create it creates one if missing; without, a missing one
+// answers errAssistantConversationNotFound, as does an unknown or deleted item.
+func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model.AuthInfo, ref model.AssistantItemLookup, create bool) (*AssistantTabView, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	item, err := s.lookupItem(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	var row *model.AssistantConversation
+	if create {
+		if row, err = s.repo.EnsureItemConversation(ctx, info.UserID, item.WorkItemID); err != nil {
+			return nil, fmt.Errorf("ensuring assistant item conversation: %w", err)
+		}
+	} else {
+		row, err = s.repo.GetItemConversation(ctx, info.UserID, item.WorkItemID)
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errAssistantConversationNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("loading assistant item conversation: %w", err)
+		}
+		if row.ClosedAt != nil {
+			if err := s.repo.SetClosed(ctx, row.ID, false); err != nil {
+				return nil, fmt.Errorf("reopening assistant item conversation: %w", err)
+			}
+			row.ClosedAt = nil
+		}
+	}
+	v := s.tabView(row.ID, row, tabItem(*item))
+	return &v, nil
+}
+
+// lookupItem resolves a client's item reference: the namespace by slug first,
+// since project lookups are scoped by the context's namespace.
+func (s *AssistantService) lookupItem(ctx context.Context, ref model.AssistantItemLookup) (*model.AssistantItemRef, error) {
+	fail := func(what string, err error) error {
+		if errors.Is(err, model.ErrNotFound) {
+			return errAssistantConversationNotFound
+		}
+		return fmt.Errorf("resolving assistant item's %s: %w", what, err)
+	}
+	ns, err := s.namespaces.GetBySlug(ctx, ref.Namespace)
+	if err != nil {
+		return nil, fail("namespace", err)
+	}
+	nsCtx := model.ContextWithNamespaceID(ctx, ns.ID)
+	project, err := s.projects.GetByKey(nsCtx, ref.ProjectKey)
+	if err != nil {
+		return nil, fail("project", err)
+	}
+	wi, err := s.workItems.GetByProjectAndNumber(nsCtx, project.ID, ref.ItemNumber)
+	if err != nil {
+		return nil, fail("work item", err)
+	}
+	return &model.AssistantItemRef{WorkItemID: wi.ID, Namespace: ns.Slug, ProjectKey: project.Key,
+		Number: wi.ItemNumber, Title: wi.Title}, nil
+}
+
+// CloseConversation closes an item conversation's tab: it stops the process
+// (cancelling any pending approval), revokes the key and sets closed_at. The
+// transcript stays. General cannot be closed.
+func (s *AssistantService) CloseConversation(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) error {
+	if err := s.gate(ctx, info); err != nil {
+		return err
+	}
+	if conv == info.UserID {
+		return errAssistantGeneralNotClosable
+	}
+	c, err := s.resolve(ctx, info, conv, false)
+	if err != nil {
+		return err
+	}
+	lock := s.convLock(c.id)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// Under the view lock, so no event handler is midway through storing an
+	// approval this close would miss.
+	view := s.viewLock(c.id)
+	view.Lock()
+	s.mu.Lock()
+	var pending []string
+	if st := s.states[c.id]; st != nil {
+		for _, ev := range st.pending {
+			pending = append(pending, ev.ApprovalID)
+		}
+	}
+	s.mu.Unlock()
+	s.dropState(c.id)
+	view.Unlock()
+
+	if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+		return runnerError("stopping assistant", err)
+	}
+	// The stopped consumer will never record these, and the kept transcript
+	// must not offer them for approval.
+	for _, ap := range pending {
+		if err := s.repo.SetApprovalOutcome(ctx, c.id, ap, assistant.OutcomeCancelled); err != nil {
+			log.Ctx(ctx).Error().Err(err).Msg("cancelling assistant approval")
+		}
+	}
+	s.revokeStored(ctx, c.id)
+	if err := s.repo.SetClosed(ctx, c.id, true); err != nil {
+		return fmt.Errorf("closing assistant conversation: %w", err)
+	}
+	s.hub.reset(c.id)
+	return nil
 }
 
 // ResumeConsumers restarts a consumer for each process the runner still has
@@ -571,29 +1004,29 @@ func (s *AssistantService) ResumeConsumers(ctx context.Context) error {
 	}
 	resumed := map[uuid.UUID]bool{}
 	for _, lc := range live.Conversations {
-		c, err := s.repo.GetConversation(ctx, lc.UserID)
+		c, err := s.repo.GetConversation(ctx, lc.ConversationID)
 		if err != nil || c.RunnerEpoch == nil || *c.RunnerEpoch != live.Epoch {
 			continue
 		}
-		resumed[lc.UserID] = true
+		resumed[c.ID] = true
 		s.mu.Lock()
-		st := s.state(lc.UserID)
-		st.turnInFlight, st.lastSeq, st.epoch = lc.TurnInFlight, c.LastSeq, live.Epoch
+		st := s.state(c.ID)
+		st.user, st.turnInFlight, st.lastSeq, st.epoch = c.UserID, lc.TurnInFlight, c.LastSeq, live.Epoch
 		s.mu.Unlock()
-		s.startConsumer(lc.UserID, false, false)
+		s.startConsumer(c.ID, false, false)
 	}
 	rows, err := s.repo.ListWithKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("listing assistant keys: %w", err)
 	}
 	for _, c := range rows {
-		if resumed[c.UserID] {
+		if resumed[c.ID] {
 			continue
 		}
-		if isLive(live, c.UserID) {
-			_ = s.runner.Stop(ctx, c.UserID) // a process this API cannot follow
+		if isLive(live, c.ID) {
+			_ = s.runner.Stop(ctx, c.ID) // a process this API cannot follow
 		}
-		s.revoke(ctx, c.UserID, c.APIKeyID)
+		s.revoke(ctx, c.ID, c.APIKeyID)
 	}
 	return nil
 }
@@ -608,13 +1041,13 @@ func (s *AssistantService) StopAll(ctx context.Context) error {
 	var errs []error
 	for _, c := range rows {
 		if s.runner != nil {
-			if err := s.runner.Stop(ctx, c.UserID); err != nil &&
+			if err := s.runner.Stop(ctx, c.ID); err != nil &&
 				!errors.Is(err, assistant.ErrRunnerUnreachable) && !errors.Is(err, assistant.ErrNoConversation) {
-				errs = append(errs, fmt.Errorf("stopping assistant for %s: %w", c.UserID, err))
+				errs = append(errs, fmt.Errorf("stopping assistant conversation %s: %w", c.ID, err))
 			}
 		}
-		s.dropState(c.UserID)
-		s.revoke(ctx, c.UserID, c.APIKeyID)
+		s.dropState(c.ID)
+		s.revoke(ctx, c.ID, c.APIKeyID)
 	}
 	return errors.Join(errs...)
 }
@@ -636,32 +1069,32 @@ func (s *AssistantService) Sweep(ctx context.Context) error {
 	}
 	cutoff := s.now().Add(-assistantSweepGrace)
 	for _, c := range rows {
-		if isLive(live, c.UserID) || c.UpdatedAt.After(cutoff) {
+		if isLive(live, c.ID) || c.UpdatedAt.After(cutoff) {
 			continue
 		}
-		s.revoke(ctx, c.UserID, c.APIKeyID)
+		s.revoke(ctx, c.ID, c.APIKeyID)
 	}
 	return nil
 }
 
-func isLive(l assistant.LiveList, user uuid.UUID) bool {
+func isLive(l assistant.LiveList, conv uuid.UUID) bool {
 	for _, c := range l.Conversations {
-		if c.UserID == user {
+		if c.ConversationID == conv {
 			return true
 		}
 	}
 	return false
 }
 
-// startConsumer starts the user's background consumer from the state's epoch
+// startConsumer starts the conversation's background consumer from the state's epoch
 // and lastSeq. With one running it keeps it, asking it to read past a
 // process exit when newProcess (this Send started a process whose events
 // follow the old one's), or, with replace (a new epoch, whose old stream is
 // dead), cancels it and starts afresh. A turn on the same live process sets
 // no restart, so that process's exit still revokes its key.
-func (s *AssistantService) startConsumer(user uuid.UUID, replace, newProcess bool) {
+func (s *AssistantService) startConsumer(conv uuid.UUID, replace, newProcess bool) {
 	s.mu.Lock()
-	st := s.state(user)
+	st := s.state(conv)
 	if st.consumer != nil && !replace {
 		if newProcess {
 			st.restart = true
@@ -680,25 +1113,25 @@ func (s *AssistantService) startConsumer(user uuid.UUID, replace, newProcess boo
 	s.mu.Unlock()
 	go func() {
 		defer cancel()
-		s.consume(ctx, user, gen, epoch, from)
+		s.consume(ctx, conv, gen, epoch, from)
 	}()
 }
 
 var errProcessExited = errors.New("assistant process exited")
 
-// consume follows the user's runner events until the process exits, the
-// runner loses it, or ctx ends.
-func (s *AssistantService) consume(ctx context.Context, user uuid.UUID, gen int, epoch string, from int64) {
+// consume follows the conversation's runner events until the process exits,
+// the runner loses it, or ctx ends.
+func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int, epoch string, from int64) {
 	last := from
 	backoff := s.retryBase
 	for {
-		err := s.runner.Events(ctx, user, last, func(ev assistant.Event) error {
+		err := s.runner.Events(ctx, conv, last, func(ev assistant.Event) error {
 			if ev.Seq <= last || ctx.Err() != nil {
 				return nil // replayed after a reconnect, or this consumer is done
 			}
 			last = ev.Seq
 			backoff = s.retryBase
-			s.handle(ctx, user, gen, epoch, ev)
+			s.handle(ctx, conv, gen, epoch, ev)
 			if ev.Type == assistant.EventProcessExited {
 				return errProcessExited
 			}
@@ -710,7 +1143,7 @@ func (s *AssistantService) consume(ctx context.Context, user uuid.UUID, gen int,
 		crashed := false
 		if !errors.Is(err, errProcessExited) {
 			live, lerr := s.runner.Live(ctx)
-			if lerr != nil || (live.Epoch == epoch && isLive(live, user)) {
+			if lerr != nil || (live.Epoch == epoch && isLive(live, conv)) {
 				// Still live, or the runner cannot say yet: reconnect after a pause.
 				select {
 				case <-ctx.Done():
@@ -724,7 +1157,7 @@ func (s *AssistantService) consume(ctx context.Context, user uuid.UUID, gen int,
 		}
 
 		s.mu.Lock()
-		st := s.states[user]
+		st := s.states[conv]
 		if st == nil || st.gen != gen {
 			s.mu.Unlock()
 			return // dropped by a new chat or replaced
@@ -737,24 +1170,25 @@ func (s *AssistantService) consume(ctx context.Context, user uuid.UUID, gen int,
 		st.consumer = nil
 		inFlight, turnGen := st.turnInFlight, st.turnGen
 		s.mu.Unlock()
-		s.processGone(ctx, user, crashed, last, inFlight, turnGen)
+		s.processGone(ctx, conv, crashed, last, inFlight, turnGen)
 		return
 	}
 }
 
 // handle applies one runner event: transcript first, then in-memory state,
-// then the hub, all under the user's view lock.
-func (s *AssistantService) handle(ctx context.Context, user uuid.UUID, gen int, epoch string, ev assistant.Event) {
-	view := s.viewLock(user)
+// then the hub, all under the conversation's view lock.
+func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, epoch string, ev assistant.Event) {
+	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
 
 	s.mu.Lock()
-	st := s.states[user]
+	st := s.states[conv]
 	if st == nil || st.gen != gen {
 		s.mu.Unlock()
 		return
 	}
+	user := st.user
 	var msg *model.AssistantMessage
 	persist := true
 	switch ev.Type {
@@ -781,16 +1215,16 @@ func (s *AssistantService) handle(ctx context.Context, user uuid.UUID, gen int, 
 
 	switch {
 	case msg != nil:
-		msg.UserID = user
+		msg.ConversationID, msg.UserID = conv, user
 		if err := s.repo.AppendMessage(ctx, msg); err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("event", string(ev.Type)).Msg("storing assistant message")
 		}
 	case ev.Type == assistant.EventSession && ev.SessionID != "":
-		if err := s.repo.SetSession(ctx, user, ev.SessionID); err != nil {
+		if err := s.repo.SetSession(ctx, conv, ev.SessionID); err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("storing assistant session")
 		}
 	case ev.Type == assistant.EventApprovalResolved:
-		if err := s.repo.SetApprovalOutcome(ctx, user, ev.ApprovalID, ev.Outcome); err != nil {
+		if err := s.repo.SetApprovalOutcome(ctx, conv, ev.ApprovalID, ev.Outcome); err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("storing approval outcome")
 		}
 	}
@@ -812,10 +1246,10 @@ func (s *AssistantService) handle(ctx context.Context, user uuid.UUID, gen int, 
 		st.pending = nil
 	}
 	s.mu.Unlock()
-	s.hub.publish(user, ev)
+	s.hub.publish(conv, ev)
 
 	if persist {
-		if err := s.repo.SetProgress(ctx, user, epoch, ev.Seq); err != nil {
+		if err := s.repo.SetProgress(ctx, conv, epoch, ev.Seq); err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("recording assistant progress")
 		}
 	}
@@ -823,39 +1257,41 @@ func (s *AssistantService) handle(ctx context.Context, user uuid.UUID, gen int, 
 
 // processGone cleans up after a process ends. When the runner lost it
 // (crashed) with this process's turn still in flight, it closes the turn with
-// a claude_crashed error. It revokes the stored key unless the user is live
-// again, which only a later Send can cause and whose key it then is.
-func (s *AssistantService) processGone(ctx context.Context, user uuid.UUID, crashed bool, last int64, inFlight bool, turnGen int) {
-	lock := s.userLock(user)
+// a claude_crashed error. It revokes the stored key unless the conversation
+// is live again, which only a later Send can cause and whose key it then is.
+func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, crashed bool, last int64, inFlight bool, turnGen int) {
+	lock := s.convLock(conv)
 	lock.Lock()
 	defer lock.Unlock()
-	view := s.viewLock(user)
+	view := s.viewLock(conv)
 	view.Lock()
 
 	s.mu.Lock()
-	st := s.states[user]
+	st := s.states[conv]
 	crash := crashed && inFlight && st != nil && st.turnGen == turnGen && st.turnInFlight
+	var user uuid.UUID
 	if crash {
 		st.turnInFlight = false
 		st.partial.Reset()
 		st.pending = nil
+		user = st.user
 	}
 	s.mu.Unlock()
 	if crash {
 		code := assistant.ErrCodeClaudeCrashed
-		m := &model.AssistantMessage{UserID: user, Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": code})}
+		m := &model.AssistantMessage{ConversationID: conv, UserID: user, Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": code})}
 		if err := s.repo.AppendMessage(ctx, m); err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("storing assistant crash")
 		}
 		at := s.now().UTC()
-		s.hub.publish(user, assistant.Event{Seq: last + 1, Type: assistant.EventError, At: at, Code: code})
-		s.hub.publish(user, assistant.Event{Seq: last + 2, Type: assistant.EventTurnDone, At: at})
+		s.hub.publish(conv, assistant.Event{Seq: last + 1, Type: assistant.EventError, At: at, Code: code})
+		s.hub.publish(conv, assistant.Event{Seq: last + 2, Type: assistant.EventTurnDone, At: at})
 	}
 	view.Unlock()
-	if live, err := s.runner.Live(ctx); err == nil && isLive(live, user) {
+	if live, err := s.runner.Live(ctx); err == nil && isLive(live, conv) {
 		return
 	}
-	s.revokeStored(ctx, user)
+	s.revokeStored(ctx, conv)
 }
 
 func removeApproval(evs []assistant.Event, id string) []assistant.Event {

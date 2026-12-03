@@ -116,9 +116,14 @@ order, with `r.st` the session as just read from loom:
    - Exception: the session is `Paused` or `Recoverable` (someone paused it in loom) → `pausing`.
 3. **Not sent yet**, by `r.st.Status`:
    - `Ready` → send (5.2), then stay. Don't test for completion in the same run: a fresh read could
-     only be stale.
-   - `Running`, `Loading`, `Prompting` → stay: the agent is busy or waits on a person, and a message
-     sent now would queue behind that turn.
+     only be stale. Exception: when `now ≥ close_requested_at + agentWrapUpTimeout −
+     agentWrapUpMinWindow` (`agentWrapUpMinWindow` is 2 minutes) → `pausing` without sending: a
+     message sent that late could not be answered before the timeout.
+   - `Running`, `Loading` → stay: the agent is busy, and a message sent now would queue behind
+     that turn.
+   - `Prompting` → `pausing`: the agent waits on a person, who may take longer than the wrap-up
+     has, and a message sent now would queue behind that dialog. (After the send, `Prompting`
+     still stays, by step 2: the wrap-up turn itself is waiting on the person.)
    - `Paused`, `Recoverable`, or anything else → `pausing`: no agent is there to wrap up.
 4. **Finished test:** `r.st.Status == "Ready"`, `since` differs from `close_wrap_up_since`, and
    `since`, parsed as RFC3339, is after `close_wrap_up_sent_at` truncated to the second. A blank or
@@ -144,7 +149,10 @@ dependence on the two clocks agreeing.)*
 
 `agentWrapUpTimeout` is **10 minutes**, counted from `close_requested_at` so it bounds both the
 wait for idle and the wait for the turn. *(Builder's call within reason; 10 minutes leaves room for
-an agent filing several items through MCP.)*
+an agent filing several items through MCP.)* `agentWrapUpMinWindow` is **2 minutes**: the least
+time left before the timeout at which the message is still sent, so a session that only becomes
+idle near the timeout is not sent a message whose turn the timeout would cut off. *(Decided in the
+final review.)*
 
 The step's test for "resumed in loom" in the later steps is unchanged: `waiting_jobs` and `copying`
 still go back to `pausing`, never to `wrapping_up`.
@@ -223,9 +231,16 @@ select list, scan, `RequestClose` (reset the skip flag, keep `sent_at`) and a ne
 ### 5.5 Agent tab
 
 `AgentClosing.tsx`:
-- `wrapping_up` joins the steps with progress text: before the send, "Asking the agent to record
-  its rulings and deferred minors…"; after, "Waiting for the agent to record its rulings and
-  deferred minors…".
+- `wrapping_up` joins the steps with progress text, chosen by `closeStepKey(session, loomStatus)`
+  from what the close waits for. "Sent by this close" means `close_wrap_up_sent_at` is set and not
+  before `close_requested_at`, so a retry's earlier send counts as not sent.
+  - Skip chosen (`close_skip_wrap_up`): "Skipping the wrap-up…".
+  - Not sent by this close: loom `Running` or `Loading` → "Waiting for the agent's current turn to
+    finish before asking it to record its rulings and deferred minors…"; otherwise "Asking the
+    agent to record its rulings and deferred minors…".
+  - Sent by this close: loom `Prompting` → "The agent is waiting on a question or permission.
+    Answer it in loom, or skip the wrap-up."; otherwise "Waiting for the agent to record its
+    rulings and deferred minors…".
 - While the step is `wrapping_up`, a manager (owner, admin, member) sees **Skip wrap-up** with a
   confirm, like *Copy now*: "Close without waiting? Anything the agent hasn't recorded yet stays
   only in the archived chat."
@@ -239,7 +254,10 @@ select list, scan, `RequestClose` (reset the skip flag, keep `sent_at`) and a ne
 Service (next to `agent_session_close_test.go`):
 - Happy path: Ready → sends once with the milestone ID in the text → stays → loom reports `Ready`
   with a `since` after the send → `pausing`, and the close completes in later runs.
-- Busy at Close (`Running`, `Prompting`, `Loading`) → doesn't send; becomes `Ready` → sends.
+- Busy at Close (`Running`, `Loading`) → doesn't send; becomes `Ready` → sends.
+- `Prompting` before the send → `pausing` without sending; `Prompting` after it stays.
+- `Ready` at or after `close_requested_at + agentWrapUpTimeout − agentWrapUpMinWindow` → `pausing`
+  without sending; a second earlier it sends.
 - `Ready` with a `since` from before the send, or in the same second → not finished.
 - Blank `since` → not finished.
 - Paused/Recoverable before the send → `pausing` without sending; after the send → `pausing`.

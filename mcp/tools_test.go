@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -671,5 +672,166 @@ func TestSubItemToolsRejectUnknownChild(t *testing.T) {
 	}
 	if srv.reorderBody != nil {
 		t.Fatalf("expected no PATCH calls, got %v", srv.reorderBody)
+	}
+}
+
+// globalItemsServer serves the global and per-project work item lists and
+// records the path and query of every list request it receives.
+type globalItemsServer struct {
+	*httptest.Server
+	requests []string
+}
+
+func newGlobalItemsServer(t *testing.T) *globalItemsServer {
+	t.Helper()
+	srv := &globalItemsServer{}
+	srv.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.requests = append(srv.requests, r.URL.RequestURI())
+		switch r.URL.Path {
+		case "/api/v1/items":
+			writeData(t, w, []map[string]any{{
+				"display_id": "TF-1", "project_key": "TF", "item_number": 1, "type": "task",
+				"title": "Cross-project item", "status": "open", "priority": "low",
+				"namespace_slug": "team", "namespace_name": "Team", "project_name": "Test", "status_category": "todo",
+			}})
+		case "/api/v1/default/projects/TF/items", "/api/v1/personal/projects/TF/items":
+			writeData(t, w, []map[string]any{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func useGlobalItemsServer(t *testing.T, namespace string) *globalItemsServer {
+	t.Helper()
+	srv := newGlobalItemsServer(t)
+	useServerURL(t, srv.URL)
+	activeNamespace = namespace // useServerURL restores the previous value on cleanup
+	return srv
+}
+
+func TestListWorkItems_NoProjectCallsGlobalEndpoint(t *testing.T) {
+	srv := useGlobalItemsServer(t, "default")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{"limit": 5}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleListWorkItems: %v %s", err, resultText(t, result))
+	}
+	if len(srv.requests) != 1 || !strings.HasPrefix(srv.requests[0], "/api/v1/items") {
+		t.Fatalf("requests = %v, want one GET /api/v1/items", srv.requests)
+	}
+	if strings.Contains(srv.requests[0], "namespace=") {
+		t.Errorf("request %q must not narrow to the default namespace", srv.requests[0])
+	}
+	text := resultText(t, result)
+	for _, want := range []string{"team", "TF-1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestListWorkItems_NoProjectPassesActiveNamespace(t *testing.T) {
+	srv := useGlobalItemsServer(t, "personal")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleListWorkItems: %v %s", err, resultText(t, result))
+	}
+	if len(srv.requests) != 1 || !strings.HasPrefix(srv.requests[0], "/api/v1/items?") ||
+		!strings.Contains(srv.requests[0], "namespace=personal") {
+		t.Fatalf("requests = %v, want GET /api/v1/items with namespace=personal", srv.requests)
+	}
+}
+
+func TestListWorkItems_NoProjectStatusAndParentRejected(t *testing.T) {
+	for name, args := range map[string]map[string]any{
+		"status": {"status": []string{"open"}},
+		"parent": {"parent": "TF-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := useGlobalItemsServer(t, "default")
+
+			result, err := handleListWorkItems(context.Background(), toolRequest(args))
+			if err != nil {
+				t.Fatalf("handleListWorkItems: %v", err)
+			}
+			if !result.IsError || !strings.Contains(resultText(t, result), "status_category") {
+				t.Fatalf("want an error result naming status_category, got error=%v %q", result.IsError, resultText(t, result))
+			}
+			if len(srv.requests) != 0 {
+				t.Errorf("no request should be sent, got %v", srv.requests)
+			}
+		})
+	}
+}
+
+func TestListWorkItems_StatusCategoryPassed(t *testing.T) {
+	srv := useGlobalItemsServer(t, "default")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{
+		"status_category": []string{"in_progress", "todo"},
+		"assignee":        "me",
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleListWorkItems: %v %s", err, resultText(t, result))
+	}
+	if len(srv.requests) != 1 {
+		t.Fatalf("requests = %v", srv.requests)
+	}
+	u, err := url.Parse(srv.requests[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("status_category"); got != "in_progress,todo" {
+		t.Errorf("status_category = %q, want in_progress,todo", got)
+	}
+	if got := u.Query().Get("assignees"); got != "me" {
+		t.Errorf("assignees = %q, want me", got)
+	}
+}
+
+func TestListWorkItems_WithProjectUnchanged(t *testing.T) {
+	srv := useGlobalItemsServer(t, "personal")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{
+		"project":  "TF",
+		"status":   []string{"open"},
+		"priority": []string{"high"},
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleListWorkItems: %v %s", err, resultText(t, result))
+	}
+	if len(srv.requests) != 1 {
+		t.Fatalf("requests = %v", srv.requests)
+	}
+	u, err := url.Parse(srv.requests[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Path != "/api/v1/personal/projects/TF/items" {
+		t.Errorf("path = %q, want /api/v1/personal/projects/TF/items", u.Path)
+	}
+	if q := u.Query(); q.Get("status") != "open" || q.Get("priority") != "high" || q.Has("namespace") || q.Has("status_category") {
+		t.Errorf("query = %q", u.RawQuery)
+	}
+}
+
+func TestListWorkItems_StatusCategoryNeedsNoProject(t *testing.T) {
+	srv := useGlobalItemsServer(t, "default")
+
+	result, err := handleListWorkItems(context.Background(), toolRequest(map[string]any{
+		"project": "TF", "status_category": []string{"done"},
+	}))
+	if err != nil {
+		t.Fatalf("handleListWorkItems: %v", err)
+	}
+	if !result.IsError || !strings.Contains(resultText(t, result), "status_category") {
+		t.Fatalf("want an error result naming status_category, got %q", resultText(t, result))
+	}
+	if len(srv.requests) != 0 {
+		t.Errorf("no request should be sent, got %v", srv.requests)
 	}
 }

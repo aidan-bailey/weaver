@@ -162,6 +162,12 @@ type WorkItem struct {
 	ResolvedAt     *string           `json:"resolved_at,omitempty"`
 	CreatedAt      string            `json:"created_at"`
 	UpdatedAt      string            `json:"updated_at"`
+
+	// Set only on rows of the global list (GET /api/v1/items).
+	NamespaceSlug  string `json:"namespace_slug,omitempty"`
+	NamespaceName  string `json:"namespace_name,omitempty"`
+	ProjectName    string `json:"project_name,omitempty"`
+	StatusCategory string `json:"status_category,omitempty"`
 }
 
 type WorkItemList struct {
@@ -357,19 +363,21 @@ func (c *Client) GetProject(key string) (*Project, error) {
 }
 
 type ListWorkItemsParams struct {
-	Project      string
-	Statuses     []string
-	Priorities   []string
-	Types        []string
-	Assignee     string
-	Milestones   []string
-	Repositories []string
-	Parent       string
-	HasParent    *bool
-	HasSubItems  *bool
-	Dependency   string // "blocked" or "ready"
-	Search       string
-	Limit        int
+	Project          string // empty lists across every project the user can reach
+	Namespace        string // narrows a no-project list to one namespace; "" and "default" do not narrow
+	Statuses         []string
+	StatusCategories []string // no-project lists only; Statuses are per-workflow
+	Priorities       []string
+	Types            []string
+	Assignee         string
+	Milestones       []string
+	Repositories     []string
+	Parent           string
+	HasParent        *bool
+	HasSubItems      *bool
+	Dependency       string // "blocked" or "ready"
+	Search           string
+	Limit            int
 }
 
 func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error) {
@@ -411,7 +419,18 @@ func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error
 		q.Set("limit", fmt.Sprintf("%d", params.Limit))
 	}
 
-	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items", url.PathEscape(params.Project))
+	var path string
+	if params.Project == "" {
+		if len(params.StatusCategories) > 0 {
+			q.Set("status_category", strings.Join(params.StatusCategories, ","))
+		}
+		if params.Namespace != "" && params.Namespace != "default" {
+			q.Set("namespace", params.Namespace)
+		}
+		path = "/api/v1/items"
+	} else {
+		path = fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items", url.PathEscape(params.Project))
+	}
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}

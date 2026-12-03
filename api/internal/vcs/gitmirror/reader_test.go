@@ -123,6 +123,59 @@ func TestReader_Refs_Tags(t *testing.T) {
 	}
 }
 
+// A list cut at the output cap is reported as Truncated, whichever of the
+// branch and tag lists it is, and the line the cut left half-written is dropped.
+func TestReader_Refs_Truncated(t *testing.T) {
+	const refsCap = 100 // two or three ref lines at most; feature and main alone take 95 bytes
+	cases := []struct {
+		name     string
+		branches []string
+		tags     []string
+	}{
+		{name: "branches cut", branches: []string{"b1", "b2", "b3", "b4"}},
+		{name: "tags cut", tags: []string{"t1", "t2", "t3", "t4", "t5"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, id := newMirror(t)
+			dir := filepath.Join(root, id.String()+".git")
+			for _, b := range tc.branches {
+				gitT(t, dir, "branch", b, "refs/heads/main")
+			}
+			for _, tg := range tc.tags {
+				gitT(t, dir, "tag", tg, "refs/heads/main")
+			}
+			r := NewReader(ReaderOptions{Root: root})
+			full, err := r.Refs(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if full.Truncated {
+				t.Fatal("Truncated = true with the default cap, want false")
+			}
+
+			r.maxRefsOut = refsCap
+			cut, err := r.Refs(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !cut.Truncated {
+				t.Error("Truncated = false, want true")
+			}
+			if len(cut.Branches) >= len(full.Branches) && len(cut.Tags) >= len(full.Tags) {
+				t.Errorf("cut = %d branches, %d tags; want fewer than the full %d, %d", len(cut.Branches), len(cut.Tags), len(full.Branches), len(full.Tags))
+			}
+			for _, pair := range [][2][]model.CodeBranch{{cut.Branches, full.Branches}, {cut.Tags, full.Tags}} {
+				for _, ref := range pair[0] {
+					if !slices.Contains(pair[1], ref) {
+						t.Errorf("ref %+v is not a real ref; the cut left a partial record", ref)
+					}
+				}
+			}
+		})
+	}
+}
+
 // A tag named like a branch must not change the branch's name in the listing.
 func TestReader_Refs_TagWithBranchName(t *testing.T) {
 	root, id := newMirror(t)

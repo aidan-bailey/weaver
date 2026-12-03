@@ -88,6 +88,7 @@ type Reader struct {
 	maxMatches   int // search matches returned
 	maxPerFile   int // search matches taken from one file
 	maxTreeOut   int // bytes of ls-tree output read
+	maxRefsOut   int // bytes of for-each-ref output read, for each of the branch and tag lists
 	maxSearchOut int // bytes of grep output read
 }
 
@@ -121,6 +122,7 @@ func NewReader(opts ReaderOptions) *Reader {
 		maxMatches:   200,
 		maxPerFile:   20,
 		maxTreeOut:   4 << 20,
+		maxRefsOut:   4 << 20,
 		maxSearchOut: 1 << 20,
 		root:         opts.Root,
 		runner: &readRunner{
@@ -140,10 +142,6 @@ func (r *Reader) Exists(repoID uuid.UUID) bool {
 	fi, err := os.Stat(r.dir(repoID))
 	return err == nil && fi.IsDir()
 }
-
-// maxRefsOut bounds the bytes of for-each-ref output read for each of the
-// branch and tag lists.
-const maxRefsOut = 4 << 20
 
 // Refs returns the mirror's branches and tags by name, and its default branch
 // (HEAD's target, which is set even when the mirror has no commits yet). A
@@ -176,7 +174,7 @@ func (r *Reader) Refs(ctx context.Context, repoID uuid.UUID) (model.CodeRefList,
 // optionally the peeled object name, which wins when it is non-empty. It
 // reports whether the output was cut at the cap.
 func (r *Reader) listRefs(ctx context.Context, dir, prefix, format string) ([]model.CodeBranch, bool, error) {
-	out, truncated, code, err := r.runner.run(ctx, dir, maxRefsOut, "for-each-ref", format, prefix)
+	out, truncated, code, err := r.runner.run(ctx, dir, r.maxRefsOut, "for-each-ref", format, prefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("exit %d: %w", code, err)
 	}

@@ -1901,5 +1901,16 @@
   "workitems.startBlocked.hidden_other": "以及 {{count}} 个您无法查看的项",
   "workitems.startBlocked.bulkBody_one": "所选项中有 {{count}} 个被阻塞。",
   "workitems.startBlocked.bulkBody_other": "所选项中有 {{count}} 个被阻塞。",
-  "workitems.startBlocked.continue": "继续"
+  "workitems.startBlocked.continue": "继续",
+  "sidebar.allNamespaces": "所有命名空间",
+  "global.items.title": "条目",
+  "global.milestones.title": "里程碑",
+  "global.repositories.title": "代码仓库",
+  "global.agents.title": "代理会话",
+  "global.namespaceFilter": "命名空间",
+  "global.categories.todo": "待办",
+  "global.categories.in_progress": "进行中",
+  "global.categories.done": "已完成",
+  "global.categories.cancelled": "已取消",
+  "global.empty": "这里还没有内容。"
 }

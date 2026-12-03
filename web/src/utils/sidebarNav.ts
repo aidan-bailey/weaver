@@ -94,6 +94,22 @@ export function userNavItems(t: Translate): SidebarNavItem[] {
 }
 
 /**
+ * Namespace-level pages: the same Items, Milestones, Repositories (and Agents)
+ * pages as a project's, across every project of a namespace — or, in `d`,
+ * across all of the caller's namespaces. `nsBase` is the namespace-prefixed
+ * root without a trailing slash (e.g. `/d`). Hidden when `isCustomerOnly`;
+ * Agents is listed only when `agentsEnabled` (the loom integration is on).
+ */
+export function namespaceNavItems(t: Translate, nsBase: string, agentsEnabled = false): SidebarNavItem[] {
+  return [
+    { to: `${nsBase}/items`, label: t('sidebar.items'), icon: ClipboardList, end: false },
+    { to: `${nsBase}/milestones`, label: t('sidebar.milestones'), icon: Target, end: false },
+    { to: `${nsBase}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false },
+    ...(agentsEnabled ? [{ to: `${nsBase}/agents`, label: t('sidebar.agents'), icon: Bot, end: false }] : []),
+  ]
+}
+
+/**
  * Sections of the active project. `base` is the namespace-prefixed project root
  * (e.g. `/d/projects/TF`). Customers get Support and nothing else. Agents is
  * listed only when `agentsEnabled` (the loom integration is on).

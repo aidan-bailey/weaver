@@ -4,6 +4,7 @@ import type { CatalogNamespace, NavigationCatalogInput, NavigationEntry } from '
 import { matchNavigationItems } from './navigationSearch'
 import * as sidebarNav from './sidebarNav'
 import {
+  namespaceNavItems,
   preferencesNavItems,
   projectNavItems,
   systemSettingsNavItems,
@@ -196,6 +197,48 @@ describe('buildNavigationCatalog — the project list', () => {
   })
 })
 
+describe('buildNavigationCatalog — namespace pages', () => {
+  const nsRoutes = (entries: NavigationEntry[]) =>
+    inGroup(entries, 'namespacePages').map((e) => (e.target.kind === 'route' ? e.target.to : ''))
+
+  it('lists Items, Milestones and Repositories under the active namespace', () => {
+    const entries = inGroup(build(), 'namespacePages')
+    expect(labels(entries)).toEqual(['sidebar.items', 'sidebar.milestones', 'sidebar.repositories'])
+    expect(nsRoutes(build())).toEqual(['/d/items', '/d/milestones', '/d/repositories'])
+  })
+
+  it('prefixes the routes with a non-default namespace segment', () => {
+    const entries = build({ p: (path) => `/acme${path}` })
+    expect(nsRoutes(entries)).toEqual(['/acme/items', '/acme/milestones', '/acme/repositories'])
+  })
+
+  it('adds Agents only when agents are enabled', () => {
+    expect(nsRoutes(build({ agentsEnabled: false }))).not.toContain('/d/agents')
+    expect(nsRoutes(build({ agentsEnabled: true }))).toEqual([
+      '/d/items',
+      '/d/milestones',
+      '/d/repositories',
+      '/d/agents',
+    ])
+  })
+
+  it('is absent for a user who is a customer in every project', () => {
+    const customerOnly: NavUser = {
+      global_role: 'member',
+      total_project_count: 1,
+      portal_projects: [{ project_key: 'TF' }],
+    }
+    expect(inGroup(build({ user: customerOnly, agentsEnabled: true }), 'namespacePages')).toEqual([])
+  })
+
+  it('does not collide with the active project\'s own Items entry', () => {
+    const entries = build({ activeProjectKey: 'TF', agentsEnabled: true })
+    const routes = entries.flatMap((e) => (e.target.kind === 'route' ? [e.target.to] : []))
+    expect(routes).toContain('/d/items')
+    expect(routes).toContain('/d/projects/TF/items')
+  })
+})
+
 describe('buildNavigationCatalog — preferences', () => {
   it('lists the five preferences pages for every user', () => {
     expect(labels(inGroup(build(), 'preferences'))).toEqual([
@@ -278,9 +321,10 @@ describe('buildNavigationCatalog — translation', () => {
     expect(labels(french)).toContain('Profil')
 
     // "Éléments" is only reachable in French; "sidebar.items" only in English.
-    expect(matchNavigationItems(french, 'elem')).toHaveLength(1)
+    // Two rows each: the project's Items and the namespace-level Items.
+    expect(matchNavigationItems(french, 'elem')).toHaveLength(2)
     expect(matchNavigationItems(english, 'elem')).toHaveLength(0)
-    expect(matchNavigationItems(english, 'sidebar.items')).toHaveLength(1)
+    expect(matchNavigationItems(english, 'sidebar.items')).toHaveLength(2)
   })
 
   it('matches accented translated labels without the accents', () => {
@@ -307,6 +351,7 @@ describe('every shared sidebar builder is wired into the catalog', () => {
   const builderCalls: Record<string, () => SidebarNavItem[]> = {
     projectNavItems: () => projectNavItems(keyEcho, '/d/projects/TF', false, true),
     userNavItems: () => userNavItems(keyEcho),
+    namespaceNavItems: () => namespaceNavItems(keyEcho, '/d', true),
     preferencesNavItems: () => preferencesNavItems(keyEcho),
     systemSettingsNavItems: () => systemSettingsNavItems(keyEcho),
   }

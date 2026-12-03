@@ -108,7 +108,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   const navigate = useNavigate()
   const { guardedNavigate } = useNavigationGuard()
   const { segment } = useNamespacePath()
-  const { setActiveNamespace, showSwitcher } = useNamespaceContext()
+  const { activeNamespace, setActiveNamespace, showSwitcher } = useNamespaceContext()
   const { user } = useAuth()
 
   const lastProjectKey = useLastProjectKey()
@@ -313,11 +313,19 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
     [selectedIndex, rows, openRow, scrollSelectedIntoView, onClose],
   )
 
-  /** Heading for a navigation group; the project group names the project. */
-  const navGroupLabel = (group: NavigationEntry['group']) =>
-    group === 'project'
-      ? t('palette.group.project', { project: activeProjectKey ?? '' })
-      : t(`palette.group.${group}`)
+  /**
+   * Heading for a navigation group; the project group names the project and
+   * the namespace-pages group names the namespace, as the sidebar does.
+   */
+  const navGroupLabel = (group: NavigationEntry['group']) => {
+    if (group === 'project') return t('palette.group.project', { project: activeProjectKey ?? '' })
+    if (group === 'namespacePages') {
+      return !activeNamespace || activeNamespace.is_default
+        ? t('sidebar.allNamespaces')
+        : activeNamespace.display_name
+    }
+    return t(`palette.group.${group}`)
+  }
 
   const rowClass = (index: number) =>
     `w-full text-left flex items-center gap-3 px-3 py-2 rounded-md text-sm ${

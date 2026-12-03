@@ -1901,5 +1901,16 @@
   "workitems.startBlocked.hidden_other": "그리고 볼 수 없는 항목 {{count}}개",
   "workitems.startBlocked.bulkBody_one": "선택한 항목 중 {{count}}개가 차단되어 있습니다.",
   "workitems.startBlocked.bulkBody_other": "선택한 항목 중 {{count}}개가 차단되어 있습니다.",
-  "workitems.startBlocked.continue": "계속"
+  "workitems.startBlocked.continue": "계속",
+  "sidebar.allNamespaces": "모든 네임스페이스",
+  "global.items.title": "항목",
+  "global.milestones.title": "마일스톤",
+  "global.repositories.title": "저장소",
+  "global.agents.title": "에이전트 세션",
+  "global.namespaceFilter": "네임스페이스",
+  "global.categories.todo": "할 일",
+  "global.categories.in_progress": "진행 중",
+  "global.categories.done": "완료",
+  "global.categories.cancelled": "취소됨",
+  "global.empty": "아직 표시할 항목이 없습니다."
 }

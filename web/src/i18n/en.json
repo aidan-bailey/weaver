@@ -2006,5 +2006,16 @@
   "workitems.startBlocked.hidden_other": "and {{count}} you can't see",
   "workitems.startBlocked.bulkBody_one": "{{count}} of the selected items is blocked.",
   "workitems.startBlocked.bulkBody_other": "{{count}} of the selected items are blocked.",
-  "workitems.startBlocked.continue": "Continue"
+  "workitems.startBlocked.continue": "Continue",
+  "sidebar.allNamespaces": "All namespaces",
+  "global.items.title": "Items",
+  "global.milestones.title": "Milestones",
+  "global.repositories.title": "Repositories",
+  "global.agents.title": "Agent sessions",
+  "global.namespaceFilter": "Namespace",
+  "global.categories.todo": "To do",
+  "global.categories.in_progress": "In progress",
+  "global.categories.done": "Done",
+  "global.categories.cancelled": "Cancelled",
+  "global.empty": "Nothing to show here yet."
 }

@@ -86,8 +86,13 @@ test.describe('Command palette — navigation catalog', () => {
     await openPalette(page);
 
     // Active project sections, in the order AppSidebar renders them.
-    for (const label of ['Overview', 'Items', 'Milestones', 'Queues', 'Workflows', 'Settings']) {
+    for (const label of ['Overview', 'Queues', 'Workflows', 'Settings']) {
       await expect(navRow(page, label)).toHaveCount(1);
+    }
+    // Items and Milestones are listed twice: once for the project, once for the
+    // namespace-level pages.
+    for (const label of ['Items', 'Milestones']) {
+      await expect(navRow(page, label)).toHaveCount(2);
     }
     // Personal pages and preferences, which do not depend on a project.
     for (const label of ['Projects', 'Inbox', 'Watchlist', 'Feed', 'Profile', 'Appearance']) {
@@ -110,9 +115,10 @@ test.describe('Command palette — navigation catalog', () => {
 
     await openPaletteAndType(page, 'milestone');
 
-    const row = navRow(page, 'Milestones');
-    await expect(row).toHaveCount(1);
-    await row.click();
+    // The project's row comes first; the namespace-level Milestones follows it.
+    const rows = navRow(page, 'Milestones');
+    await expect(rows).toHaveCount(2);
+    await rows.first().click();
 
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/milestones$`), {
       timeout: 5000,

@@ -27,7 +27,8 @@ test.describe('Unified sidebar', () => {
 
     // Project section items should also be visible
     await expect(sidebar.getByText('Overview')).toBeVisible();
-    await expect(sidebar.getByText('Items')).toBeVisible();
+    // The namespace section has its own Items link; pick the project's by href.
+    await expect(sidebar.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
   });
 
   test('shows project context with badge in sidebar and name in top bar', async ({ page, testProject }) => {
@@ -116,7 +117,8 @@ test.describe('Unified sidebar', () => {
     // Sidebar should still show the project section from the last visited project
     await expect(sidebar.getByText(testProject.key)).toBeVisible();
     await expect(sidebar.getByText('Overview')).toBeVisible();
-    await expect(sidebar.getByText('Items')).toBeVisible();
+    // The namespace section has its own Items link; pick the project's by href.
+    await expect(sidebar.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
   });
 
   test('sidebar state shared between user and project pages', async ({ page, testProject }) => {

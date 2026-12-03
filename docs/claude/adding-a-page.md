@@ -8,7 +8,7 @@
 
 ## Procedure
 
-1. **A page in an existing sidebar section:** add its item to the right builder in `web/src/utils/sidebarNav.ts` (`userNavItems`, `projectNavItems`, `preferencesNavItems`, `systemSettingsNavItems`). The sidebar and the palette both pick it up; that is the whole navigation edit.
+1. **A page in an existing sidebar section:** add its item to the right builder in `web/src/utils/sidebarNav.ts` (`userNavItems`, `namespaceNavItems`, `projectNavItems`, `preferencesNavItems`, `systemSettingsNavItems`). The sidebar and the palette both pick it up; that is the whole navigation edit.
 2. **A page with no sidebar entry:** add a hand-written entry in `buildNavigationCatalog` (`web/src/utils/navigationCatalog.ts`).
 3. **A new sidebar section:** export a new `*NavItems` builder, wire it into `buildNavigationCatalog`, and add it to `builderCalls` in `web/src/utils/navigationCatalog.test.ts`. The test `covers every *NavItems builder sidebarNav exports` fails until you do.
 4. **Label it** with `t(...)`: add the key to `web/src/i18n/en.json` and every other locale file.

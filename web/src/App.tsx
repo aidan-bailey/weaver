@@ -17,6 +17,10 @@ import { VerifyEmailPage } from '@/pages/VerifyEmailPage'
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
 import UserPage from '@/pages/InboxPage'
+import { GlobalItemsPage } from '@/pages/GlobalItemsPage'
+import { GlobalMilestonesPage } from '@/pages/GlobalMilestonesPage'
+import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
+import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
 import { NamespaceSettingsPage } from '@/pages/NamespaceSettingsPage'
 
 /** Redirect to stored namespace or default */
@@ -49,6 +53,10 @@ export default function App() {
           <Route path="/:namespace" element={<NamespaceGuard />}>
             <Route path="projects" element={<ProjectListPage />} />
             <Route path="projects/:projectKey/*" element={<ProjectDetailPage />} />
+            <Route path="items" element={<GlobalItemsPage />} />
+            <Route path="milestones" element={<GlobalMilestonesPage />} />
+            <Route path="repositories" element={<GlobalRepositoriesPage />} />
+            <Route path="agents" element={<GlobalAgentsPage />} />
             <Route path="settings" element={<NamespaceSettingsPage />} />
           </Route>
           <Route path="/user/*" element={<UserPage />} />

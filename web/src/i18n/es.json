@@ -1901,5 +1901,16 @@
   "workitems.startBlocked.hidden_other": "y {{count}} que no puedes ver",
   "workitems.startBlocked.bulkBody_one": "{{count}} de los elementos seleccionados está bloqueado.",
   "workitems.startBlocked.bulkBody_other": "{{count}} de los elementos seleccionados están bloqueados.",
-  "workitems.startBlocked.continue": "Continuar"
+  "workitems.startBlocked.continue": "Continuar",
+  "sidebar.allNamespaces": "Todos los espacios de nombres",
+  "global.items.title": "Ítems",
+  "global.milestones.title": "Hitos",
+  "global.repositories.title": "Repositorios",
+  "global.agents.title": "Sesiones de agentes",
+  "global.namespaceFilter": "Espacio de nombres",
+  "global.categories.todo": "Por hacer",
+  "global.categories.in_progress": "En curso",
+  "global.categories.done": "Hecho",
+  "global.categories.cancelled": "Cancelado",
+  "global.empty": "Todavía no hay nada que mostrar."
 }

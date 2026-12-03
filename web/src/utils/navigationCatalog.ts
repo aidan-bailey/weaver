@@ -22,6 +22,7 @@ import {
   isCustomerOnly,
   isCustomerProject,
   isSystemAdmin,
+  namespaceNavItems,
   preferencesNavItems,
   projectNavItems,
   systemSettingsNavItems,
@@ -30,7 +31,7 @@ import {
 import type { NavUser, SidebarNavItem, Translate } from '@/utils/sidebarNav'
 
 /** Which section of the palette an entry belongs to. */
-export type NavigationGroupId = 'project' | 'user' | 'preferences' | 'admin' | 'namespace'
+export type NavigationGroupId = 'project' | 'namespacePages' | 'user' | 'preferences' | 'admin' | 'namespace'
 
 /**
  * What activating an entry does. `route` is an ordinary client-side navigation;
@@ -77,7 +78,7 @@ export interface NavigationCatalogInput {
   activeProjectKey?: string
   /** Namespaces the user has access to. */
   namespaces: readonly CatalogNamespace[]
-  /** Whether the loom integration is on, which adds the project's Agents page. */
+  /** Whether the loom integration is on, which adds the Agents pages. */
   agentsEnabled?: boolean
 }
 
@@ -93,7 +94,7 @@ function fromSidebar(group: NavigationGroupId, items: SidebarNavItem[]): Navigat
 
 /**
  * Build the full navigation catalog for a user. Order is stable: active project
- * sections, personal pages, preferences, system settings, namespaces.
+ * sections, namespace pages, personal pages, preferences, system settings, namespaces.
  */
 export function buildNavigationCatalog(input: NavigationCatalogInput): NavigationEntry[] {
   const { t, p, toSegment, user, activeProjectKey, namespaces, agentsEnabled } = input
@@ -106,6 +107,14 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
     entries.push(
       ...fromSidebar('project', projectNavItems(t, base, isCustomerProject(user, activeProjectKey), agentsEnabled)),
     )
+  }
+
+  // Namespace-level pages — hidden for users who are customers in every
+  // project, matching what AppSidebar does. `p('/')` is `/<segment>/`; the
+  // builder wants the base without the trailing slash.
+  if (!isCustomerOnly(user)) {
+    const nsBase = p('/').replace(/\/+$/, '')
+    entries.push(...fromSidebar('namespacePages', namespaceNavItems(t, nsBase, agentsEnabled)))
   }
 
   // The project list. Deliberately first in the `user` group and outside the

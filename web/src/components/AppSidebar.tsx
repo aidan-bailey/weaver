@@ -14,6 +14,7 @@ import { useLoomSettings } from '@/hooks/useAgentSession'
 import {
   isCustomerOnly as isCustomerOnlyUser,
   isCustomerProject as isCustomerInProject,
+  namespaceNavItems,
   projectNavItems,
   userNavItems,
 } from '@/utils/sidebarNav'
@@ -40,7 +41,7 @@ interface NavItem extends SidebarNavItem {
 
 export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSidebarProps) {
   const { t } = useTranslation()
-  const { p } = useNamespacePath()
+  const { p, segment } = useNamespacePath()
   const { collapsed, toggleCollapsed, mobileOpen, closeMobile } = useSidebar('app')
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const location = useLocation()
@@ -99,6 +100,11 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
 
   const projectBase = activeProjectKey ? p(`/projects/${activeProjectKey}`) : ''
   const { enabled: agentsEnabled } = useLoomSettings()
+
+  // Namespace-level pages: all namespaces in `d`, otherwise the active one.
+  const namespaceNav: NavItem[] = namespaceNavItems(t, `/${segment}`, agentsEnabled)
+  const namespaceHeading =
+    !activeNamespace || activeNamespace.is_default ? t('sidebar.allNamespaces') : activeNamespace.display_name
 
   const projectNav: NavItem[] = activeProjectKey
     ? projectNavItems(t, projectBase, isCustomerProject, agentsEnabled)
@@ -352,6 +358,23 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
 
         {/* Namespace banner */}
         {renderNamespaceBanner(showLabels)}
+
+        {/* Namespace-level pages — hidden when user is customer in all projects */}
+        {!isCustomerOnly && (
+          <>
+            {showLabels ? (
+              <div className="px-3 pt-1 pb-1 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
+                {namespaceHeading}
+              </div>
+            ) : (
+              <div className="border-t border-gray-200 dark:border-gray-700 my-1" />
+            )}
+            <ul className="space-y-1">
+              {namespaceNav.map((item) => renderNavItem(item, showLabels))}
+            </ul>
+            <div className="border-t border-gray-200 dark:border-gray-700 my-2" />
+          </>
+        )}
 
         {/* Projects section */}
         <ul className="space-y-1">

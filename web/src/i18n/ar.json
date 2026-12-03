@@ -1901,5 +1901,16 @@
   "workitems.startBlocked.hidden_other": "و{{count}} لا يمكنك رؤيتها",
   "workitems.startBlocked.bulkBody_one": "{{count}} من العناصر المحددة محظور.",
   "workitems.startBlocked.bulkBody_other": "{{count}} من العناصر المحددة محظورة.",
-  "workitems.startBlocked.continue": "متابعة"
+  "workitems.startBlocked.continue": "متابعة",
+  "sidebar.allNamespaces": "كل مساحات الأسماء",
+  "global.items.title": "العناصر",
+  "global.milestones.title": "المعالم",
+  "global.repositories.title": "المستودعات",
+  "global.agents.title": "جلسات الوكلاء",
+  "global.namespaceFilter": "مساحة الأسماء",
+  "global.categories.todo": "قيد الانتظار",
+  "global.categories.in_progress": "قيد التنفيذ",
+  "global.categories.done": "مكتمل",
+  "global.categories.cancelled": "ملغى",
+  "global.empty": "لا يوجد شيء لعرضه هنا بعد."
 }

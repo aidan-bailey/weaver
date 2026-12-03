@@ -103,14 +103,14 @@ test.describe('Customer role — project list and routing', () => {
     const sidebar = page.locator('nav.hidden.sm\\:block');
     await expect(sidebar.getByText('Support')).toBeVisible({ timeout: 5000 });
     await expect(sidebar.getByText('Overview')).not.toBeVisible();
-    await expect(sidebar.getByText('Items')).not.toBeVisible();
+    await expect(sidebar.locator(`a[href$="/projects/${custProjKey}/items"]`)).not.toBeVisible();
     await expect(sidebar.getByText('Settings')).not.toBeVisible();
 
     // Navigate to the owned project — should show full sidebar
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.waitForLoadState('domcontentloaded');
     await expect(sidebar.getByText('Overview')).toBeVisible({ timeout: 10000 });
-    await expect(sidebar.getByText('Items')).toBeVisible();
+    await expect(sidebar.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
     await expect(sidebar.getByText('Settings')).toBeVisible();
   });
 

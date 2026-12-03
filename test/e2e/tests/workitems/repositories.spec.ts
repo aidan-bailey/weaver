@@ -154,7 +154,7 @@ test.describe('Source repositories', () => {
       // Navigate from the project sidebar (Repositories is under Milestones).
       await page.goto(`/d/projects/${testProject.key}/`);
       await dismissWelcomeModal(page);
-      await page.getByRole('link', { name: 'Repositories', exact: true }).click();
+      await page.locator(`a[href$="/projects/${testProject.key}/repositories"]`).click();
       await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/repositories$`));
 
       // Empty state with Manage link for project owner.
@@ -195,7 +195,7 @@ test.describe('Source repositories', () => {
 
         await memberPage.goto(`/d/projects/${testProject.key}/`);
         await dismissWelcomeModal(memberPage);
-        await memberPage.getByRole('link', { name: 'Repositories', exact: true }).click();
+        await memberPage.locator(`a[href$="/projects/${testProject.key}/repositories"]`).click();
         await expect(memberPage).toHaveURL(new RegExp(`/d/projects/${testProject.key}/repositories$`));
         await expect(memberPage.getByText('No repositories are assigned to this project.')).toBeVisible({ timeout: 10000 });
         await expect(memberPage.getByRole('link', { name: 'Manage', exact: true })).toHaveCount(0);

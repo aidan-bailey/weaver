@@ -1901,5 +1901,16 @@
   "workitems.startBlocked.hidden_other": "ほか、表示できないアイテム {{count}} 件",
   "workitems.startBlocked.bulkBody_one": "選択したアイテムのうち {{count}} 件がブロックされています。",
   "workitems.startBlocked.bulkBody_other": "選択したアイテムのうち {{count}} 件がブロックされています。",
-  "workitems.startBlocked.continue": "続行"
+  "workitems.startBlocked.continue": "続行",
+  "sidebar.allNamespaces": "すべての名前空間",
+  "global.items.title": "アイテム",
+  "global.milestones.title": "マイルストーン",
+  "global.repositories.title": "リポジトリ",
+  "global.agents.title": "エージェントセッション",
+  "global.namespaceFilter": "名前空間",
+  "global.categories.todo": "未着手",
+  "global.categories.in_progress": "進行中",
+  "global.categories.done": "完了",
+  "global.categories.cancelled": "キャンセル",
+  "global.empty": "まだ表示するものはありません。"
 }

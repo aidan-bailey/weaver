@@ -52,3 +52,15 @@ type ActiveLoomSession struct {
 	RepoName     *string
 	RepoFullName *string
 }
+
+// NeedsYouLoomSession is a session waiting on its item's assignee (needs-you or done),
+// with what the Feed shows from its item, project, namespace and repository, and
+// the assignee's project role.
+type NeedsYouLoomSession struct {
+	ActiveLoomSession
+	ProjectKey    string
+	ProjectName   string
+	NamespaceSlug string
+	NamespaceName string // namespaces.display_name
+	Role          string // the user's project role
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ type asFakeSessions struct {
 	createErr, setKeyErr, setLoomErr error
 	deleted                          []uuid.UUID
 	clock                            func() time.Time
+	needsYou                         []model.NeedsYouLoomSession
+	needsYouUser                     uuid.UUID // the user NeedsYouForUser was last asked about
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -109,6 +112,10 @@ func (f *asFakeSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.A
 		}
 	}
 	return out, nil
+}
+func (f *asFakeSessions) NeedsYouForUser(_ context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	f.needsYouUser = userID
+	return f.needsYou, nil
 }
 func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
 	var out []model.LoomSession
@@ -853,6 +860,54 @@ func TestAgentSync_Disabled(t *testing.T) {
 }
 
 // --- active list ---
+
+func TestAgentSessionService_ListNeedsYou(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	want := []model.NeedsYouLoomSession{
+		{ActiveLoomSession: model.ActiveLoomSession{ItemNumber: 23, ItemTitle: "Fix login redirect"}, ProjectKey: "PROJ", NamespaceSlug: "acme", Role: model.ProjectRoleMember},
+		{ActiveLoomSession: model.ActiveLoomSession{ItemNumber: 7, ItemTitle: "Ship it"}, ProjectKey: "OTHER", NamespaceSlug: "acme", Role: model.ProjectRoleViewer},
+	}
+	e.sessions.needsYou = want
+	info := e.user(model.ProjectRoleMember)
+
+	rows, err := e.svc.ListNeedsYou(ctx, info)
+	if err != nil || !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	if e.sessions.needsYouUser != info.UserID {
+		t.Fatalf("asked about %v, want %v", e.sessions.needsYouUser, info.UserID)
+	}
+
+	if _, err := e.svc.ListNeedsYou(ctx, nil); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("no auth: %v", err)
+	}
+	system := &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}
+	if _, err := e.svc.ListNeedsYou(ctx, system); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("system key: %v", err)
+	}
+
+	e.sessions.needsYouUser = uuid.Nil
+	off := NewAgentSessionService(e.deps(nil))
+	rows, err = off.ListNeedsYou(ctx, info)
+	if err != nil || rows == nil || len(rows) != 0 {
+		t.Fatalf("loom off: %#v %v", rows, err)
+	}
+	if e.sessions.needsYouUser != uuid.Nil {
+		t.Fatal("a disabled integration must not read the store")
+	}
+}
+
+func TestCanAnswerAgent(t *testing.T) {
+	for role, want := range map[string]bool{
+		model.ProjectRoleOwner: true, model.ProjectRoleAdmin: true, model.ProjectRoleMember: true,
+		model.ProjectRoleViewer: false, "customer": false, "": false,
+	} {
+		if got := CanAnswerAgent(role); got != want {
+			t.Errorf("CanAnswerAgent(%q) = %v, want %v", role, got, want)
+		}
+	}
+}
 
 func TestAgentSessionService_ListActiveForProject(t *testing.T) {
 	e := newASEnv(t)

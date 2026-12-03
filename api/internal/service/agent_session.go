@@ -45,6 +45,7 @@ type AgentSessionRepository interface {
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
 	LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error)
 	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
+	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
 }
 
@@ -561,6 +562,31 @@ func (s *AgentSessionService) ListActiveForProject(ctx context.Context, info *mo
 		return nil, fmt.Errorf("listing the project's active agent sessions: %w", err)
 	}
 	return rows, nil
+}
+
+// ListNeedsYou returns the active sessions waiting on the user (needs-you, or
+// done and awaiting review) on work items assigned to them, across their
+// projects, from the rows the sync task keeps fresh; it never calls loom. It
+// returns an empty list while the integration is off. Refuses a missing or
+// system-key caller.
+func (s *AgentSessionService) ListNeedsYou(ctx context.Context, info *model.AuthInfo) ([]model.NeedsYouLoomSession, error) {
+	if info == nil || info.IsSystemKey() {
+		return nil, model.ErrForbidden
+	}
+	if !s.Enabled() {
+		return []model.NeedsYouLoomSession{}, nil
+	}
+	rows, err := s.sessions.NeedsYouForUser(ctx, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the user's waiting agent sessions: %w", err)
+	}
+	return rows, nil
+}
+
+// CanAnswerAgent reports whether a project role may answer an agent's
+// question or send it a message (the roles that may write to a session).
+func CanAnswerAgent(role string) bool {
+	return hasRole(role, agentWriteRoles)
 }
 
 // Turns relays a page of the active session's turns, passing only the

@@ -23,6 +23,7 @@ import (
 type ashSessions struct {
 	rows     map[uuid.UUID]*model.LoomSession
 	repoName *string
+	needsYou []model.NeedsYouLoomSession
 }
 
 func (f *ashSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -62,6 +63,9 @@ func (f *ashSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model
 		}
 	}
 	return nil, model.ErrNotFound
+}
+func (f *ashSessions) NeedsYouForUser(context.Context, uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	return f.needsYou, nil
 }
 func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
 func (f *ashSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {

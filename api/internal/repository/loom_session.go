@@ -268,3 +268,63 @@ func (r *LoomSessionRepository) ActiveForProject(ctx context.Context, projectID 
 	}
 	return out, nil
 }
+
+// needsYouForUserQuery lists the active sessions waiting on the user across
+// their projects: the session is needs-you, or done and awaiting review, and
+// its item is assigned to the user. Items and projects that are deleted are
+// left out, and so are projects the user is not a member of (a role that can
+// read is required, as the Agents page requires). The repository join keeps
+// the row when the repository was soft-deleted. Needs-you sessions come
+// first, then newest first.
+var needsYouForUserQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name,
+	p.key, p.name, ns.slug, ns.display_name, pm.role
+	FROM loom_sessions ls
+	JOIN work_items w ON w.id = ls.work_item_id
+	JOIN projects p ON p.id = w.project_id
+	JOIN namespaces ns ON ns.id = p.namespace_id
+	JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
+	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
+	WHERE ls.ended_at IS NULL AND w.assignee_id = $1
+	  AND w.deleted_at IS NULL AND p.deleted_at IS NULL
+	  AND pm.role IN ('owner', 'admin', 'member', 'viewer')
+	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
+	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+
+// needsYouLoomSessionScanner feeds scanLoomSession the session's columns and
+// keeps the nine joined columns that follow them.
+type needsYouLoomSessionScanner struct {
+	rows *sql.Rows
+	r    *model.NeedsYouLoomSession
+	repo *sql.NullString
+	full *sql.NullString
+}
+
+func (n needsYouLoomSessionScanner) Scan(dest ...any) error {
+	return n.rows.Scan(append(dest, &n.r.ItemNumber, &n.r.ItemTitle, n.repo, n.full,
+		&n.r.ProjectKey, &n.r.ProjectName, &n.r.NamespaceSlug, &n.r.NamespaceName, &n.r.Role)...)
+}
+
+// NeedsYouForUser returns the active sessions waiting on the user (see
+// needsYouForUserQuery), needs-you first, then newest first.
+func (r *LoomSessionRepository) NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, needsYouForUserQuery, userID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the user's waiting loom sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.NeedsYouLoomSession
+	for rows.Next() {
+		var s model.NeedsYouLoomSession
+		var repo, full sql.NullString
+		if err := scanLoomSession(needsYouLoomSessionScanner{rows: rows, r: &s, repo: &repo, full: &full}, &s.LoomSession); err != nil {
+			return nil, fmt.Errorf("scanning loom session: %w", err)
+		}
+		s.RepoName = sourceRepoNullString(repo)
+		s.RepoFullName = sourceRepoNullString(full)
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the user's waiting loom sessions: %w", err)
+	}
+	return out, nil
+}

@@ -12,6 +12,8 @@ export interface Column<T> {
   resizable?: boolean
   /** Hide this column on mobile (below sm breakpoint) */
   hiddenOnMobile?: boolean
+  /** Hide this column below the given breakpoint; wins over hiddenOnMobile. */
+  hiddenBelow?: 'xl' | '2xl'
 }
 
 interface DataTableProps<T> {
@@ -122,6 +124,8 @@ export function DataTable<T>({
   }, [handleResizeMove, handleResizeEnd])
 
   function mobileHideClass(col: Column<T>): string {
+    if (col.hiddenBelow === 'xl') return 'hidden xl:table-cell'
+    if (col.hiddenBelow === '2xl') return 'hidden 2xl:table-cell'
     return col.hiddenOnMobile ? 'hidden sm:table-cell' : ''
   }
 

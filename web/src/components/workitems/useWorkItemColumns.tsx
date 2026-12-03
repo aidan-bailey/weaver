@@ -158,7 +158,7 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
       key: 'assignee',
       header: t('global.items.assignee'),
       className: 'w-32',
-      hiddenOnMobile: true,
+      hiddenBelow: '2xl',
       render: (row) => <span className="text-gray-500 dark:text-gray-400">{assigneeLabel(row)}</span>,
     })
   }

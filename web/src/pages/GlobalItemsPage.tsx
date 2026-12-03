@@ -217,7 +217,7 @@ export function GlobalItemsPage() {
 
   const columns = useWorkItemColumns<GlobalWorkItem>({
     idCell: namespaceBadge,
-    idColumnClassName: 'w-56',
+    idColumnClassName: 'w-44',
     statusesFor,
     isCompleted,
     hrefFor: itemHref,

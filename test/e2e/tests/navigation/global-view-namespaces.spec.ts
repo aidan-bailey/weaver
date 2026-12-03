@@ -202,10 +202,33 @@ test.describe('Global view', () => {
     await expect(page.getByRole('link', { name: new RegExp(world.a.itemTitle) })).toBeVisible();
     await expect(page.getByRole('link', { name: new RegExp(world.b.itemTitle) })).toHaveCount(0);
 
-    // The namespace's own page is no way around it either.
+    // The namespace's own page is no way around it either. The list request is
+    // the barrier: asserting "no row" on a table that is still loading would pass
+    // whatever the endpoint returned, so wait for the page's own request and read
+    // what it got.
+    const nsListResponse = page.waitForResponse(
+      (r) => r.request().method() === 'GET' && /\/api\/v1\/items\?/.test(r.url()) && r.url().includes(`namespace=${world.b.slug}`),
+    );
     await page.goto(`/${world.b.slug}/items`);
+    const nsList = await nsListResponse;
+    expect(nsList.ok()).toBe(true);
+    expect(((await nsList.json()).data as Array<{ title: string }>).map((i) => i.title)).not.toContain(world.b.itemTitle);
     await expect(page.getByRole('heading', { name: /Items/ })).toBeVisible();
     await expect(row(page, world.b.itemTitle)).toHaveCount(0);
+
+    // The same request made directly, scoped to each namespace: B is empty of
+    // the customer's item, and A (where they are a member) still returns theirs,
+    // so an empty B is not just an empty endpoint.
+    const inB = await request.get(`${BASE_URL}/api/v1/items?namespace=${world.b.slug}`, {
+      headers: { Authorization: `Bearer ${testUser.token}` },
+    });
+    expect(inB.ok()).toBe(true);
+    expect(((await inB.json()).data as Array<{ title: string }>).map((i) => i.title)).not.toContain(world.b.itemTitle);
+    const inA = await request.get(`${BASE_URL}/api/v1/items?namespace=${world.a.slug}`, {
+      headers: { Authorization: `Bearer ${testUser.token}` },
+    });
+    expect(inA.ok()).toBe(true);
+    expect(((await inA.json()).data as Array<{ title: string }>).map((i) => i.title)).toContain(world.a.itemTitle);
 
     const res = await request.get(`${BASE_URL}/api/v1/items`, {
       headers: { Authorization: `Bearer ${testUser.token}` },

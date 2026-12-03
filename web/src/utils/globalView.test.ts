@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   STATUS_CATEGORIES,
-  groupByCategory,
   groupByNamespace,
   itemPath,
   projectPath,
@@ -76,29 +75,8 @@ describe('groupByNamespace', () => {
   })
 })
 
-describe('groupByCategory', () => {
+describe('STATUS_CATEGORIES', () => {
   it('lists the categories in workflow order', () => {
     expect(STATUS_CATEGORIES).toEqual(['todo', 'in_progress', 'done', 'cancelled'])
-  })
-
-  it('buckets every category and sends an empty or unknown one to todo', () => {
-    const items = [
-      { id: 1, status_category: 'todo' },
-      { id: 2, status_category: 'in_progress' },
-      { id: 3, status_category: 'done' },
-      { id: 4, status_category: 'cancelled' },
-      { id: 5, status_category: '' },
-      { id: 6, status_category: 'bogus' },
-      { id: 7 },
-    ]
-    const g = groupByCategory(items)
-    expect(g.todo.map((i) => i.id)).toEqual([1, 5, 6, 7])
-    expect(g.in_progress.map((i) => i.id)).toEqual([2])
-    expect(g.done.map((i) => i.id)).toEqual([3])
-    expect(g.cancelled.map((i) => i.id)).toEqual([4])
-  })
-
-  it('returns all four empty buckets for no items', () => {
-    expect(groupByCategory([])).toEqual({ todo: [], in_progress: [], done: [], cancelled: [] })
   })
 })

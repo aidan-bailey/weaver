@@ -1845,3 +1845,69 @@ func TestAssistantListConversations_FlagsAndOrder(t *testing.T) {
 		t.Fatalf("general tab after a send %+v", tabs[0])
 	}
 }
+
+func TestAssistantSend_ReopensClosedItemChat(t *testing.T) {
+	e := newAsvEnv(t)
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	_ = e.repo.SetClosed(context.Background(), conv, true)
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.repo.conv(conv).ClosedAt != nil || e.repo.closes[len(e.repo.closes)-1] != conv.String()+" false" {
+		t.Fatalf("not reopened: %v", e.repo.closes)
+	}
+	if len(e.runner.turnsCopy()) != 1 || e.runner.liveCount(conv) != 1 {
+		t.Fatal("turn not started")
+	}
+}
+
+// A chat is never closed with a live process: a Send after a Close reopens it,
+// including one that resolved the chat while open and then waited for the
+// conversation lock a Close held.
+func TestAssistantSend_AfterCloseNeverClosedAndLive(t *testing.T) {
+	ctx := context.Background()
+	t.Run("sequential", func(t *testing.T) {
+		e := newAsvEnv(t)
+		conv := e.itemConv(t, e.admin.UserID, 92)
+		if _, err := e.svc.Send(ctx, e.admin, conv, "one", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+			t.Fatal(err)
+		}
+		if e.repo.conv(conv).ClosedAt == nil || e.runner.liveCount(conv) != 0 {
+			t.Fatal("close left the chat open or live")
+		}
+		if _, err := e.svc.Send(ctx, e.admin, conv, "two", nil); err != nil {
+			t.Fatal(err)
+		}
+		if e.repo.conv(conv).ClosedAt != nil || e.runner.liveCount(conv) != 1 {
+			t.Fatalf("closed %v live %d", e.repo.conv(conv).ClosedAt, e.runner.liveCount(conv))
+		}
+	})
+	t.Run("send waiting on the close's lock", func(t *testing.T) {
+		e := newAsvEnv(t)
+		conv := e.itemConv(t, e.admin.UserID, 92)
+		lock := e.svc.convLock(conv)
+		lock.Lock() // as CloseConversation holds it
+		done := make(chan error, 1)
+		go func() {
+			_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+			done <- err
+		}()
+		time.Sleep(50 * time.Millisecond) // let Send resolve the open chat and block on the lock
+		_ = e.repo.SetClosed(ctx, conv, true)
+		lock.Unlock()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("send did not finish")
+		}
+		if e.repo.conv(conv).ClosedAt != nil || e.runner.liveCount(conv) != 1 {
+			t.Fatalf("closed %v live %d", e.repo.conv(conv).ClosedAt, e.runner.liveCount(conv))
+		}
+	})
+}

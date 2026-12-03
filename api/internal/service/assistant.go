@@ -498,6 +498,15 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if err != nil {
 		return nil, fmt.Errorf("loading assistant conversation: %w", err)
 	}
+	// A message typed into a closed chat (a stale tab, or a Close that ran
+	// while this Send waited for the lock) reopens it, so a closed chat never
+	// has a live process.
+	if row.ClosedAt != nil {
+		if err := s.repo.SetClosed(ctx, id, false); err != nil {
+			return nil, fmt.Errorf("reopening assistant conversation: %w", err)
+		}
+		row.ClosedAt = nil
+	}
 	needKey := row.APIKeyID == nil
 	if !needKey {
 		live, err := s.runner.Live(ctx)

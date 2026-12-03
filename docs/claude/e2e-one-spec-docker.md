@@ -32,6 +32,7 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 - **Start `worker`.** Without it, events never run: notifications, emails and repository syncs never happen.
 - **Mount `.auth`.** `setup` writes the admin token to `/e2e/.auth/admin.json`; each `compose run --rm` is a new container, so without the mount the next project finds no token.
 - **`--no-deps` skips `admin`, and with it the global settings `admin` specs leave behind.** A spec that relies on one passes in the full suite and fails here, or the reverse.
+- **A spec whose path contains `namespace` belongs to the `namespace` project, not `chromium`.** `playwright.config.ts` gives `chromium` a `testIgnore` of `/namespace/`, so `--project=chromium tests/.../x-namespace.spec.ts` reports `No tests found` or silently skips that file; run it with `--project=namespace --no-deps`. A spec that needs namespaces on should carry the word in its file name, so it finishes before `namespace-toggle` turns them off.
 
 ## What the gates won't tell you
 

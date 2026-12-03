@@ -2013,6 +2013,19 @@ export async function addMemberInNamespace(
   if (!res.ok()) throw new Error(`Add member in namespace failed (${res.status()}): ${await res.text()}`);
 }
 
+export async function removeMemberInNamespace(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  userId: string,
+  namespace: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/members/${userId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Remove member in namespace failed (${res.status()}): ${await res.text()}`);
+}
+
 // --- Source repositories ---
 
 export interface SourceRepoResponse {

@@ -190,8 +190,8 @@ test.describe('Command palette — navigation catalog', () => {
     await row.click();
 
     await expect(page).toHaveURL(/\/d\/projects\/?$/, { timeout: 5000 });
-    // The desktop table, not the `sm:hidden` card list that is also in the DOM.
-    await expect(page.getByRole('row', { name: new RegExp(other.name) })).toBeVisible({
+    // `/d/projects` lists projects as cards, each a link to the project.
+    await expect(page.getByRole('link', { name: new RegExp(other.name) })).toBeVisible({
       timeout: 10000,
     });
   });

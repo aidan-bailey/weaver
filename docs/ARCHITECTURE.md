@@ -124,8 +124,23 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   links the repository, else `pending`, `syncing`, `ok` or `error`). Work item responses
   leave it out. Sync (`POST …/repositories/{id}/sync`) also requests a mirror sync, and on a
   generic repository that is all it does.
-- Compose mounts the `repomirrors` volume in `worker` and sets `MIRROR_DIR`. `MIRROR_DIR=`
-  (empty) in `.env` turns mirroring off. E2E points `https://github.com/` and
+- **API read path** (`api/internal/service/repo_code.go`, `api/internal/handler/repo_code.go`):
+  `GET /api/v1/repositories/{repoId}/branches`, `/tree`, `/file` and `/search` read a mirror
+  through `gitmirror.Reader`, outside the namespace middleware (`repositories` is a reserved
+  namespace slug). A caller sees a repository if they are a system admin, a namespace member of
+  any role, or a member (any role but `customer`) of a non-deleted project in its namespace that
+  it is assigned to; anyone else, a system key and a deleted repository get 404. Answers are 409
+  `repo_not_mirrored`/`mirror_not_ready` until the mirror is `ok`, and 503 `mirror_unavailable`
+  when `MIRROR_DIR` is unset. Every response carries `ref`, `commit` and `synced_at`.
+- The reader's allowlist (`readAllowed`, `api/internal/vcs/gitmirror/reader.go`) is `for-each-ref`,
+  `rev-parse`, `symbolic-ref`, `ls-tree`, `cat-file` and `grep`, separate from the fetcher's, so
+  it can neither write nor reach the network. Its git runs with a minimal environment (no token,
+  no `insteadOf`), a 10 s deadline per call and at most 8 concurrent git processes per API
+  (`mirror_busy` beyond that). The API container therefore needs `git` and a read-only mount of
+  the worker's mirrors.
+- Compose mounts the `repomirrors` volume in `worker` (read-write) and `api` (`:ro`) and sets
+  `MIRROR_DIR` in both. `MIRROR_DIR=`
+  (empty) in `.env` turns mirroring and the API read path off. E2E points `https://github.com/` and
   `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
@@ -191,6 +206,10 @@ Claude credentials.
 - The panel sends the current page as context; `BuildPreamble`
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
   bracketed preamble ahead of the user's text.
+- Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
+  `read_repository_file`, `search_repository_code`) are in `assistant.ReadOnlyTools` and call the
+  API's `/repositories/{repoId}/…` routes (see "Read-only mirrors") with the user's key, so the
+  assistant sees only the repositories that user can see, at the mirror's last sync.
 
 ### Blocking dependencies
 

@@ -17,7 +17,9 @@ RUN CGO_ENABLED=0 go build -ldflags "-X main.commitSHA=${COMMIT_SHA}" -o /bin/we
 
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata
+# git (2.38 or newer): the code endpoints read the worker's read-only mirrors
+# (internal/vcs/gitmirror); the API never writes to them.
+RUN apk add --no-cache ca-certificates tzdata git
 
 COPY --from=builder /bin/weaver /bin/weaver
 

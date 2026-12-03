@@ -24,7 +24,7 @@ export function PreferencesPage() {
   ]
 
   return (
-    <div className={`${containerClass(true)} py-6 overflow-x-hidden`}>
+    <div className={`${containerClass(true)} py-6 overflow-x-clip`}>
       {/* Mobile top bar with navigation icons */}
       <nav className="flex sm:hidden mb-4 overflow-x-auto scrollbar-none -mx-4 px-4">
         {navItems.map((item) => (

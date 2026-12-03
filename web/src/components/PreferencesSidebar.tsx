@@ -46,7 +46,7 @@ export function PreferencesSidebar() {
     <>
       {/* Desktop sidebar */}
       <nav
-        className={`hidden sm:block shrink-0 transition-all duration-200 ${
+        className={`hidden sm:block shrink-0 sticky-below-header transition-all duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}
       >

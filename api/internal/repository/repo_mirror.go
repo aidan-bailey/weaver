@@ -19,8 +19,9 @@ const mirrorWantedSQL = `sr.deleted_at IS NULL AND EXISTS (
 	SELECT 1 FROM project_source_repositories psr JOIN projects p ON p.id = psr.project_id
 	WHERE psr.source_repository_id = sr.id AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id)`
 
-// claimDueQuery leases the wanted repository whose mirror is most overdue, in
-// one statement: the ON CONFLICT ... WHERE re-checks the lease, so two
+// claimDueQuery leases the wanted repository whose mirror is most overdue
+// (a sync requested since the last attempt first, then never attempted, then
+// oldest attempt), in one statement: the ON CONFLICT ... WHERE re-checks the lease, so two
 // workers racing for the same row cannot both win. $1 = stale-before time,
 // $2 = lease token, $3 = lease length in seconds.
 const claimDueQuery = `WITH candidate AS (
@@ -30,7 +31,7 @@ const claimDueQuery = `WITH candidate AS (
 	  AND (m.lease_until IS NULL OR m.lease_until < now())
 	  AND (m.source_repository_id IS NULL OR m.last_attempt_at IS NULL
 	       OR m.sync_requested_at > m.last_attempt_at OR m.last_attempt_at < $1)
-	ORDER BY m.last_attempt_at NULLS FIRST
+	ORDER BY (m.sync_requested_at IS NOT NULL AND (m.last_attempt_at IS NULL OR m.sync_requested_at > m.last_attempt_at)) DESC, m.last_attempt_at NULLS FIRST
 	LIMIT 1
 ), claimed AS (
 	INSERT INTO repository_mirrors (source_repository_id, lease_token, lease_until, last_attempt_at)

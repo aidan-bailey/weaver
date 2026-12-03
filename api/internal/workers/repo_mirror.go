@@ -83,7 +83,7 @@ func NewMirrorTask(store mirrorStore, git mirrorGit, creds credentialResolver, c
 
 // Run prunes mirrors no project links any more, then claims due mirrors for
 // every free pool slot and starts their syncs. It returns without waiting
-// for them.
+// for them; each pool goroutine goes on claiming due mirrors (see start).
 func (t *MirrorTask) Run(ctx context.Context) error {
 	if t.baseCtx.Err() != nil {
 		return nil // shut down
@@ -98,7 +98,7 @@ func (t *MirrorTask) Run(ctx context.Context) error {
 		default:
 			return errors.Join(errs...) // pool full
 		}
-		claim, err := t.store.ClaimDue(ctx, t.now().UTC().Add(-t.cfg.SyncInterval), t.cfg.FetchTimeout+time.Minute)
+		claim, err := t.claim(ctx)
 		if err != nil || claim == nil {
 			<-t.slots
 			if err != nil {
@@ -120,22 +120,57 @@ func (t *MirrorTask) Shutdown() {
 
 func (t *MirrorTask) wait() { t.wg.Wait() }
 
+func (t *MirrorTask) claim(ctx context.Context) (*model.MirrorClaim, error) {
+	return t.store.ClaimDue(ctx, t.now().UTC().Add(-t.cfg.SyncInterval), t.cfg.FetchTimeout+time.Minute)
+}
+
+// start runs claim's sync in a pool goroutine that holds one slot. When the
+// sync finishes, the goroutine claims the next due mirror itself and keeps
+// the slot until nothing is due, so a backlog drains at pool speed instead
+// of one claim per slot per tick.
 func (t *MirrorTask) start(claim *model.MirrorClaim) {
-	id := claim.Repo.ID
-	t.mu.Lock()
-	t.inFlight[id] = true
-	t.mu.Unlock()
+	t.setInFlight(claim.Repo.ID, true)
 	t.wg.Add(1)
 	go func() {
 		defer func() {
-			t.mu.Lock()
-			delete(t.inFlight, id)
-			t.mu.Unlock()
 			<-t.slots
 			t.wg.Done()
 		}()
-		t.sync(claim)
+		for claim != nil {
+			t.sync(claim)
+			t.setInFlight(claim.Repo.ID, false)
+			claim = t.claimNext()
+		}
 	}()
+}
+
+// claimNext claims another due mirror for the slot a sync just freed, or
+// returns nil when nothing is due or the task is shutting down.
+func (t *MirrorTask) claimNext() *model.MirrorClaim {
+	if t.baseCtx.Err() != nil {
+		return nil
+	}
+	claim, err := t.claim(t.baseCtx)
+	if err != nil {
+		if t.baseCtx.Err() == nil {
+			t.logger.Error().Err(err).Msg("claiming next due mirror failed")
+		}
+		return nil
+	}
+	if claim != nil {
+		t.setInFlight(claim.Repo.ID, true)
+	}
+	return claim
+}
+
+func (t *MirrorTask) setInFlight(id uuid.UUID, on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if on {
+		t.inFlight[id] = true
+	} else {
+		delete(t.inFlight, id)
+	}
 }
 
 func (t *MirrorTask) isInFlight(id uuid.UUID) bool {

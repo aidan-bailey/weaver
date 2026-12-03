@@ -44,6 +44,15 @@ func TestClaimDueQuery_Shape(t *testing.T) {
 	}
 }
 
+func TestClaimDueQuery_RequestedSyncsFirst(t *testing.T) {
+	// A Sync pressed on a recently synced repository must not queue behind
+	// every stale mirror.
+	want := "ORDER BY (m.sync_requested_at IS NOT NULL AND (m.last_attempt_at IS NULL OR m.sync_requested_at > m.last_attempt_at)) DESC, m.last_attempt_at NULLS FIRST"
+	if !strings.Contains(claimDueQuery, want) {
+		t.Errorf("claimDueQuery does not order requested syncs first; want %q", want)
+	}
+}
+
 func TestRecordQueries_CheckToken(t *testing.T) {
 	for name, q := range map[string]string{"recordOKQuery": recordOKQuery, "recordErrorQuery": recordErrorQuery} {
 		if !strings.Contains(q, "lease_token = $2") {

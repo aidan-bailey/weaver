@@ -394,3 +394,22 @@ func TestNewMirrorTask_ConcurrencyAtLeastOne(t *testing.T) {
 		t.Errorf("slots = %d, want 1", cap(task.slots))
 	}
 }
+
+func TestMirrorTask_FinishedSyncClaimsNextDue(t *testing.T) {
+	// A slot freed mid-interval claims the next due mirror at once instead
+	// of idling until the next tick.
+	a, b, c := mirrorClaim(), mirrorClaim(), mirrorClaim()
+	store := newFakeMirrorStore(a, b, c)
+	cfg := testMirrorCfg(t.TempDir())
+	cfg.Concurrency = 1
+	task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop())
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	task.wait()
+	for _, claim := range []*model.MirrorClaim{a, b, c} {
+		if _, ok := store.result(claim.Repo.ID); !ok {
+			t.Errorf("mirror %s never synced after one tick", claim.Repo.ID)
+		}
+	}
+}

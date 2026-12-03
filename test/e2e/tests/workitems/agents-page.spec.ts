@@ -1,0 +1,75 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext } from '@playwright/test';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { LOOM_WORKSPACE, ensureLoomAgent } from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+/** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it. */
+async function setUp(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
+  const adminToken = getAdminToken();
+  const botId = await ensureLoomAgent(request, adminToken);
+  await api.addMember(request, testUser.token, testProject.key, botId, 'member');
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
+    url: `https://git.example.test/e2e/agents-page-${suffix}`,
+    name: `agents-page-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+  const item = await api.createWorkItem(request, testUser.token, testProject.key, {
+    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id],
+  });
+  return { repo, item };
+}
+
+test.describe('Agents page', () => {
+  test('lists running sessions, links to the Agent tab, and drops ended ones', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(150000);
+    const { repo, item } = await setUp(request, testUser, testProject);
+    const displayId = `${testProject.key}-${item.item_number}`;
+    try {
+      // Reachable from the project's sidebar, between Repositories and Queues.
+      await page.goto(`/d/projects/${testProject.key}`);
+      const nav = page.getByRole('link', { name: 'Agents', exact: true }).filter({ visible: true }).first();
+      await nav.click();
+      await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/agents$`));
+      await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
+      await expect(page.getByText('No agents are running in this project.')).toBeVisible({ timeout: 10000 });
+
+      // Start a session behind the page's back, and let Weaver read loom's state.
+      const sessionUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`;
+      const headers = { Authorization: `Bearer ${testUser.token}` };
+      const started = await request.post(sessionUrl, { headers, data: {} });
+      expect(started.status()).toBe(201);
+      await expect.poll(async () => {
+        const res = await request.get(sessionUrl, { headers });
+        return (await res.json()).data.session.session_group;
+      }, { timeout: 15000 }).toBe('needs_you');
+
+      // The page picks it up on its own poll, without a reload.
+      const rows = page.getByTestId('agent-row');
+      await expect(rows).toHaveCount(1, { timeout: 45000 });
+      const row = rows.first();
+      await expect(row).toContainText(displayId);
+      await expect(row).toContainText('Fix login redirect');
+      await expect(row).toContainText(repo.name);
+      await expect(row).toContainText('Needs you', { timeout: 45000 });
+
+      // The item links to its Agent tab, the session view.
+      await row.getByRole('link').click();
+      await expect(page).toHaveURL(new RegExp(`/items/${item.item_number}\\?tab=agent$`));
+      await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+
+      // Deleting the item ends its session; the page drops it, again without a reload.
+      await page.goBack();
+      await expect(rows).toHaveCount(1);
+      await api.deleteWorkItem(request, testUser.token, testProject.key, item.item_number);
+      await expect(rows).toHaveCount(0, { timeout: 45000 });
+      await expect(page.getByText('No agents are running in this project.')).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+});

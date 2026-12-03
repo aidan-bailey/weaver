@@ -79,6 +79,32 @@ describe('buildNavigationCatalog — active project', () => {
     expect(project[3].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
   })
 
+  it('lists Agents between Repositories and Queues when agents are enabled', () => {
+    const project = inGroup(build({ activeProjectKey: 'TF', agentsEnabled: true }), 'project')
+    expect(labels(project)).toEqual([
+      'sidebar.overview',
+      'sidebar.items',
+      'sidebar.milestones',
+      'sidebar.repositories',
+      'sidebar.agents',
+      'sidebar.queues',
+      'sidebar.workflows',
+      'sidebar.settings',
+    ])
+    expect(project[4].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
+  })
+
+  it('leaves Agents out while agents are disabled', () => {
+    const routes = inGroup(build({ activeProjectKey: 'TF', agentsEnabled: false }), 'project').map((e) =>
+      e.target.kind === 'route' ? e.target.to : '',
+    )
+    expect(routes).not.toContain('/d/projects/TF/agents')
+  })
+
+  it('gives a customer Support only, even with agents enabled', () => {
+    expect(projectNavItems(keyEcho, '/d/projects/TF', true, true).map((i) => i.label)).toEqual(['sidebar.support'])
+  })
+
   it('omits the project group entirely when no project is active', () => {
     const entries = build()
     expect(inGroup(entries, 'project')).toEqual([])
@@ -279,7 +305,7 @@ describe('every shared sidebar builder is wired into the catalog', () => {
    * cannot add a sidebar section without deciding whether the palette lists it.
    */
   const builderCalls: Record<string, () => SidebarNavItem[]> = {
-    projectNavItems: () => projectNavItems(keyEcho, '/d/projects/TF', false),
+    projectNavItems: () => projectNavItems(keyEcho, '/d/projects/TF', false, true),
     userNavItems: () => userNavItems(keyEcho),
     preferencesNavItems: () => preferencesNavItems(keyEcho),
     systemSettingsNavItems: () => systemSettingsNavItems(keyEcho),
@@ -294,7 +320,7 @@ describe('every shared sidebar builder is wired into the catalog', () => {
 
   it('lists every destination those builders produce', () => {
     // An admin with an active project sees every group at once.
-    const routes = build({ user: ADMIN, activeProjectKey: 'TF' }).flatMap((e) =>
+    const routes = build({ user: ADMIN, activeProjectKey: 'TF', agentsEnabled: true }).flatMap((e) =>
       e.target.kind === 'route' ? [e.target.to] : [],
     )
     for (const [name, call] of Object.entries(builderCalls)) {

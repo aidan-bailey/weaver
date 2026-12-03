@@ -33,6 +33,7 @@ import {
   Plug,
   ToggleRight,
   FolderGit2,
+  Bot,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -94,9 +95,15 @@ export function userNavItems(t: Translate): SidebarNavItem[] {
 
 /**
  * Sections of the active project. `base` is the namespace-prefixed project root
- * (e.g. `/d/projects/TF`). Customers get Support and nothing else.
+ * (e.g. `/d/projects/TF`). Customers get Support and nothing else. Agents is
+ * listed only when `agentsEnabled` (the loom integration is on).
  */
-export function projectNavItems(t: Translate, base: string, customerProject: boolean): SidebarNavItem[] {
+export function projectNavItems(
+  t: Translate,
+  base: string,
+  customerProject: boolean,
+  agentsEnabled = false,
+): SidebarNavItem[] {
   if (customerProject) {
     return [{ to: `${base}/support`, label: t('sidebar.support'), icon: Headphones, end: false }]
   }
@@ -105,6 +112,7 @@ export function projectNavItems(t: Translate, base: string, customerProject: boo
     { to: `${base}/items`, label: t('sidebar.items'), icon: ClipboardList, end: false },
     { to: `${base}/milestones`, label: t('sidebar.milestones'), icon: Target, end: false },
     { to: `${base}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false },
+    ...(agentsEnabled ? [{ to: `${base}/agents`, label: t('sidebar.agents'), icon: Bot, end: false }] : []),
     { to: `${base}/queues`, label: t('sidebar.queues'), icon: SquareStack, end: false },
     { to: `${base}/workflows`, label: t('sidebar.workflows'), icon: Route, end: false },
     { to: `${base}/settings`, label: t('sidebar.settings'), icon: Settings, end: false },

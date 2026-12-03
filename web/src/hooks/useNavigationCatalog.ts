@@ -4,6 +4,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useLastProjectKey } from '@/hooks/useLastProjectKey'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { toUrlSegment } from '@/utils/namespaceUrl'
 import { buildNavigationCatalog } from '@/utils/navigationCatalog'
 import type { NavigationEntry } from '@/utils/navigationCatalog'
@@ -25,6 +26,7 @@ export function useNavigationCatalog(projectKey?: string): NavigationEntry[] {
   const { user } = useAuth()
   const { namespaces } = useNamespaceContext()
   const storedLastProjectKey = useLastProjectKey()
+  const { enabled: agentsEnabled } = useLoomSettings()
 
   const activeProjectKey = projectKey ?? storedLastProjectKey ?? undefined
 
@@ -37,7 +39,8 @@ export function useNavigationCatalog(projectKey?: string): NavigationEntry[] {
         user,
         activeProjectKey,
         namespaces,
+        agentsEnabled,
       }),
-    [t, p, user, activeProjectKey, namespaces],
+    [t, p, user, activeProjectKey, namespaces, agentsEnabled],
   )
 }

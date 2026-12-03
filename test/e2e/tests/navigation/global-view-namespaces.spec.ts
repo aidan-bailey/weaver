@@ -315,6 +315,25 @@ test.describe('Global view', () => {
     await expect(page).toHaveURL(new RegExp(`/${world.b.slug}/projects/${world.key}/items/1$`));
   });
 
+  test('a child item links to its parent in its own namespace', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.a.slug);
+    await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
+    await addItem(request, adminToken, world, world.a);
+    const parentB = await addItem(request, adminToken, world, world.b);
+    const childTitle = `Child of B ${world.b.itemTitle}`;
+    await api.createSubItem(request, adminToken, world.key, parentB.item_number, { title: childTitle, type: 'task' }, world.b.slug);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/d/items');
+
+    // The active namespace is `default`, so a chip built from it would point at
+    // /d/projects/<key>/items/<n>: a 404, or another item under the same key.
+    const chip = row(page, childTitle).getByTestId('parent-chip');
+    await expect(chip).toBeVisible();
+    await expect(chip).toHaveAttribute('href', `/${world.b.slug}/projects/${world.key}/items/${parentB.item_number}`);
+  });
+
   test('mobile shows item cards', async ({ page, request, testUser }) => {
     const adminToken = getAdminToken();
     await api.addMemberInNamespace(request, adminToken, world.key, testUser.id, 'owner', world.b.slug);
@@ -323,7 +342,10 @@ test.describe('Global view', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/d/items');
 
-    await expect(page.getByRole('button').filter({ hasText: world.b.itemTitle })).toBeVisible();
+    const card = page.getByRole('button').filter({ hasText: world.b.itemTitle });
+    await expect(card).toBeVisible();
+    // The key alone does not say which namespace the card is from.
+    await expect(card).toContainText(world.b.name);
     await expect(page.getByRole('table')).toHaveCount(0);
   });
 

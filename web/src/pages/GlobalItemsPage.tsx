@@ -211,12 +211,16 @@ export function GlobalItemsPage() {
 
   const statusesFor = (row: GlobalWorkItem) => categoryStatus(row.status, row.status_category)
   const isCompleted = (row: GlobalWorkItem) => strikethrough && isClosedCategory(row.status_category)
+  const namespaceOf = (row: GlobalWorkItem) => row.namespace_slug
+  // Dims with the rest of a completed row, as the project's mono ID does.
   const namespaceBadge = (row: GlobalWorkItem) => (
-    <NamespaceBadge slug={row.namespace_slug} name={row.namespace_name} icon={row.namespace_icon} color={row.namespace_color} displayId={row.display_id} />
+    <span className={`inline-flex min-w-0 max-w-full ${isCompleted(row) ? 'opacity-40' : ''}`}>
+      <NamespaceBadge slug={row.namespace_slug} name={row.namespace_name} icon={row.namespace_icon} color={row.namespace_color} displayId={row.display_id} />
+    </span>
   )
 
   const columns = useWorkItemColumns<GlobalWorkItem>({
-    idCell: namespaceBadge,
+    idBadge: namespaceBadge,
     idColumnClassName: 'w-44',
     statusesFor,
     isCompleted,
@@ -225,7 +229,7 @@ export function GlobalItemsPage() {
     agentSessions,
     watchedIds: watchedItemIdSet,
     inboxByWorkItemId,
-    watchNamespace: (row) => row.namespace_slug,
+    namespaceOf,
     assigneeLabel,
   })
 
@@ -335,6 +339,7 @@ export function GlobalItemsPage() {
                       key={item.id}
                       item={item}
                       namespaceSlug={item.namespace_slug}
+                      idBadge={namespaceBadge(item)}
                       statuses={statusesFor(item)}
                       showDates={showDates}
                       assigneeName={assigneeLabel(item)}
@@ -357,6 +362,7 @@ export function GlobalItemsPage() {
               hrefFor={itemHref}
               onOpen={openItem}
               idBadge={namespaceBadge}
+              namespaceOf={namespaceOf}
               statusesFor={statusesFor}
               strikethroughCompleted={strikethrough}
               agentSessions={agentSessions}

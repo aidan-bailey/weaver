@@ -15,7 +15,7 @@ import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import { isBlocked } from '@/utils/dependencies'
 import { isPlainLeftClick, middleClickProps, openInNewWindow } from '@/utils/middleClick'
-import { groupIntoColumns, isClosedCategory, type BoardColumn } from '@/utils/workItemBoard'
+import { descriptionPreview, groupIntoColumns, isClosedCategory, type BoardColumn } from '@/utils/workItemBoard'
 
 const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
 
@@ -49,8 +49,10 @@ export interface WorkItemBoardProps<T extends WorkItem> {
   onOpen: (item: T) => void
   /** Replaces the default mono display ID. */
   idBadge?: (item: T) => ReactNode
+  /** The item's namespace, for its parent chip (the global page: `item.namespace_slug`). Absent: the active namespace. */
+  namespaceOf?: (item: T) => string | undefined
   /** When set, the card shows a status badge resolved from these statuses. */
-  statusesFor?: (item: T) => WorkflowStatus[]
+  statusesFor?: (item: T) => WorkflowStatus[] | undefined
   strikethroughCompleted?: boolean
   /** Agent sessions by work item ID; an item with one shows its status. */
   agentSessions?: ReadonlyMap<string, AgentSession>
@@ -67,6 +69,7 @@ export function WorkItemBoard<T extends WorkItem>({
   hrefFor,
   onOpen,
   idBadge,
+  namespaceOf,
   statusesFor,
   strikethroughCompleted = true,
   agentSessions,
@@ -224,6 +227,7 @@ export function WorkItemBoard<T extends WorkItem>({
                       item={item}
                       href={hrefFor(item)}
                       idBadge={idBadge}
+                      namespaceSlug={namespaceOf?.(item)}
                       statuses={statusesFor?.(item)}
                       showStatus={statusesFor !== undefined}
                       agentSession={agentSessions?.get(item.id)}
@@ -254,6 +258,7 @@ function BoardCard<T extends WorkItem>({
   item,
   href,
   idBadge,
+  namespaceSlug,
   statuses,
   showStatus,
   agentSession,
@@ -268,6 +273,7 @@ function BoardCard<T extends WorkItem>({
   item: T
   href: string
   idBadge?: (item: T) => ReactNode
+  namespaceSlug?: string
   statuses?: WorkflowStatus[]
   showStatus: boolean
   agentSession?: AgentSession
@@ -377,13 +383,13 @@ function BoardCard<T extends WorkItem>({
         </a>
       </p>
       {item.description && (
-        <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{item.description}</p>
+        <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
       )}
       {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           <AgentIndicator session={agentSession} />
           <BlockedBadge summary={item.blocker_summary} />
-          <ParentChip parent={item.parent} isCompleted={isCompleted} />
+          <ParentChip parent={item.parent} isCompleted={isCompleted} namespaceSlug={namespaceSlug} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
           <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />
         </div>

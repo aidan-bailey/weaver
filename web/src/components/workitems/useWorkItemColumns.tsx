@@ -20,7 +20,7 @@ import type { AgentSession } from '@/api/agentSessions'
 
 export interface WorkItemColumnOptions<T extends WorkItem> {
   /** Replaces the default mono display ID. */
-  idCell?: (row: T) => ReactNode
+  idBadge?: (row: T) => ReactNode
   /** Class of the ID column (default `w-[102px]`). */
   idColumnClassName?: string
   /** Workflow statuses that resolve the row's status badge. */
@@ -34,8 +34,8 @@ export interface WorkItemColumnOptions<T extends WorkItem> {
   agentSessions: ReadonlyMap<string, AgentSession>
   watchedIds: ReadonlySet<string>
   inboxByWorkItemId: ReadonlyMap<string, string>
-  /** The namespace to post a watch toggle to (the global pages: `row.namespace_slug`). */
-  watchNamespace?: (row: T) => string | undefined
+  /** The row's namespace, for its watch toggle and parent chip (the global pages: `row.namespace_slug`). Absent: the active namespace. */
+  namespaceOf?: (row: T) => string | undefined
   /** Adds the checkbox column. */
   selection?: { selected: ReadonlySet<number>; toggle: (itemNumber: number) => void }
   /** Adds the assignee column after priority. */
@@ -46,8 +46,8 @@ export interface WorkItemColumnOptions<T extends WorkItem> {
 export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptions<T>): Column<T>[] {
   const { t } = useTranslation()
   const {
-    idCell, idColumnClassName = 'w-[102px]', statusesFor, isCompleted, hrefFor, onOpen,
-    agentSessions, watchedIds, inboxByWorkItemId, watchNamespace, selection, assigneeLabel,
+    idBadge, idColumnClassName = 'w-[102px]', statusesFor, isCompleted, hrefFor, onOpen,
+    agentSessions, watchedIds, inboxByWorkItemId, namespaceOf, selection, assigneeLabel,
   } = opts
 
   const columns: Column<T>[] = []
@@ -76,7 +76,7 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
       className: idColumnClassName,
       sortKey: 'item_number',
       render: (row) => {
-        if (idCell) return idCell(row)
+        if (idBadge) return idBadge(row)
         const done = isCompleted(row)
         return <span className={`font-mono ${done ? 'text-gray-400 dark:text-gray-500' : 'text-gray-500 dark:text-gray-400'}`}>{row.display_id}</span>
       },
@@ -122,12 +122,12 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
             </Tooltip>
             <AgentIndicator session={agentSessions.get(row.id)} />
             <BlockedBadge summary={row.blocker_summary} />
-            <ParentChip parent={row.parent} isCompleted={done} />
+            <ParentChip parent={row.parent} isCompleted={done} namespaceSlug={namespaceOf?.(row)} />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
               <span className={`${watching ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
-                <WatchButton projectKey={row.project_key} itemNumber={row.item_number} namespaceSlug={watchNamespace?.(row)} isWatching={watching} />
+                <WatchButton projectKey={row.project_key} itemNumber={row.item_number} namespaceSlug={namespaceOf?.(row)} isWatching={watching} />
               </span>
               <span className={`${inboxItemId ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
                 <InboxButton workItemId={row.id} inboxItemId={inboxItemId} />

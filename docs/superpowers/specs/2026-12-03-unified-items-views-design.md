@@ -1,6 +1,6 @@
 # Unified items list and board (global and project)
 
-Work item: ADEVT-108. Status: design.
+Work item: ADEVT-108. Status: implemented.
 
 ## Intent
 
@@ -234,9 +234,9 @@ The owner picked approach 1.
   from each page's link builder (`p()` on the project page, `itemPath` on the
   global page).
 - **The batched SLA method behaves like `ComputeSLAInfoBatch` on errors**: a
-  failed lookup omits `sla` from the rows rather than failing the list. SLA
-  is hidden on completed items in both views, through the shared completed
-  check.
+  failed lookup omits `sla` from the rows rather than failing the list. The
+  board and the mobile cards hide SLA on completed items; the table shows it
+  dimmed, as the project table always did.
 
 ## Left to the builder
 

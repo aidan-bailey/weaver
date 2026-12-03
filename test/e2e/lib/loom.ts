@@ -8,6 +8,7 @@ export const LOOM_AGENT_EMAIL = 'loom-agent@e2e.test';
 export const LOOM_WORKSPACE = 'weaver-e2e';
 export const LOOM_STUB_URL = process.env.LOOM_STUB_URL || 'http://localhost:7421';
 
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const PASSWORD = 'TestPass123!';
 
 /** The bot user LOOM_AGENT_USER names: created once, shared by every spec (never deactivated). */
@@ -57,6 +58,21 @@ export async function stubSessions(request: APIRequestContext): Promise<StubSess
   const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions`);
   if (!res.ok()) throw new Error(`Loom stub sessions failed (${res.status()})`);
   return res.json();
+}
+
+/** Replies to the item's agent session as the user does (POST .../agent-session/send). */
+export async function sendAgentReply(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  text: string,
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session/send`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { text },
+  });
+  if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
 /** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it. */

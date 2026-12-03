@@ -4,8 +4,11 @@
 // answers like loom:
 //   - one workspace, "weaver-e2e";
 //   - a created session waits on one question (needs_you) until it is
-//     answered, then it is your_turn; a reply adds a turn, and a reply of
-//     exactly "[e2e] finish" finishes the session (your_turn, verdict done);
+//     answered, then it is your_turn; every reply adds a turn and leaves the
+//     session Ready with a fresh `since` (as loom does when a turn ends); a
+//     reply of exactly "[e2e] finish" finishes the session (your_turn, verdict
+//     done); a reply of exactly "[e2e] busy" leaves it Running (working), as
+//     an agent mid-turn, and it stays so;
 //   - an unknown session is 404, a closed ask 409, a taken title 409;
 //   - closing: POST /pause sets the session Paused at once, GET /chats lists
 //     one conversation and one subagent, GET /turns?of=<conversation> pages
@@ -177,11 +180,21 @@ function reply(res, s, body) {
     s.status = 'Ready'
     s.group = 'your_turn'
     s.verdict = 'done'
+    s.since = now()
     s.lastMessage = 'Finished: PR is up'
     return send(res, 200, { notices: null })
   }
   addTurn(s, body.text, `Noted: ${body.text}`)
   s.lastMessage = `Noted: ${body.text}`
+  if (body.text.trim() === '[e2e] busy') {
+    s.status = 'Running'
+    s.group = 'working'
+    s.since = now()
+    return send(res, 200, { notices: null })
+  }
+  s.status = 'Ready'
+  s.group = 'your_turn'
+  s.since = now()
   send(res, 200, { notices: null })
 }
 

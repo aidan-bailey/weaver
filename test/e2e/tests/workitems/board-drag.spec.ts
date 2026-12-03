@@ -24,6 +24,23 @@ const card = (page: Page, columnName: string, title: string) =>
 
 const count = (page: Page, columnName: string) => column(page, columnName).locator('h3 + span');
 
+/** Collects the item updates the page sends to the project's items API (a drop sends one PATCH). */
+function recordItemPatches(page: Page, projectKey: string) {
+  const patches: string[] = [];
+  const itemUrl = new RegExp(`/projects/${projectKey}/items/\\d+$`);
+  page.on('request', (req) => {
+    if (req.method() === 'PATCH' && itemUrl.test(new URL(req.url()).pathname)) patches.push(req.url());
+  });
+  return patches;
+}
+
+/** Waits long enough for a PATCH or an error banner to show up if the drop had sent one. */
+async function expectNoUpdateAttempted(page: Page, patches: string[]) {
+  await page.waitForTimeout(1000);
+  expect(patches).toHaveLength(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+}
+
 async function openBoard(page: Page, projectKey: string) {
   await page.goto(`/d/projects/${projectKey}/items?view=board`);
   await expect(column(page, 'Open')).toBeVisible({ timeout: 10000 });
@@ -39,6 +56,7 @@ test.describe('Board drag and drop', () => {
     await expect(card(page, 'Open', 'Drag me forward')).toBeVisible({ timeout: 10000 });
     await expect(count(page, 'Open')).toHaveText('1');
     await expect(count(page, 'In Progress')).toHaveText('0');
+    const patches = recordItemPatches(page, testProject.key);
 
     await card(page, 'Open', 'Drag me forward').dragTo(column(page, 'In Progress'));
 
@@ -46,23 +64,26 @@ test.describe('Board drag and drop', () => {
     await expect(card(page, 'Open', 'Drag me forward')).toHaveCount(0);
     await expect(count(page, 'Open')).toHaveText('0');
     await expect(count(page, 'In Progress')).toHaveText('1');
+    expect(patches).toHaveLength(1);
     expect(await statusOf(request, testUser.token, testProject.key, item.item_number)).toBe('in_progress');
   });
 
   test('a drop on a column the workflow does not allow leaves the card in place', async ({ request, testUser, testProject, page }) => {
     await api.setPreference(request, testUser.token, 'welcome_dismissed', true);
-    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Stay in open', type: 'task' });
-    await setStatus(request, testUser.token, testProject.key, item.item_number, ['open']);
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Stay in progress', type: 'task' });
+    await setStatus(request, testUser.token, testProject.key, item.item_number, ['in_progress']);
 
     await openBoard(page, testProject.key);
-    await expect(card(page, 'Open', 'Stay in open')).toBeVisible({ timeout: 10000 });
+    await expect(card(page, 'In Progress', 'Stay in progress')).toBeVisible({ timeout: 10000 });
+    const patches = recordItemPatches(page, testProject.key);
 
-    // open -> in_review is not a transition of the Task Workflow.
-    await card(page, 'Open', 'Stay in open').dragTo(column(page, 'In Review'));
+    // in_progress -> open is not a transition of the Task Workflow: the board must not send the update.
+    await card(page, 'In Progress', 'Stay in progress').dragTo(column(page, 'Open'));
 
-    await expect(card(page, 'Open', 'Stay in open')).toBeVisible();
-    await expect(count(page, 'In Review')).toHaveText('0');
-    expect(await statusOf(request, testUser.token, testProject.key, item.item_number)).toBe('open');
+    await expectNoUpdateAttempted(page, patches);
+    await expect(card(page, 'In Progress', 'Stay in progress')).toBeVisible();
+    await expect(count(page, 'Open')).toHaveText('0');
+    expect(await statusOf(request, testUser.token, testProject.key, item.item_number)).toBe('in_progress');
   });
 
   test('a parent with incomplete sub-items cannot be dropped on a done column', async ({ request, testUser, testProject, page }) => {
@@ -73,9 +94,12 @@ test.describe('Board drag and drop', () => {
 
     await openBoard(page, testProject.key);
     await expect(card(page, 'In Review', 'Gated parent')).toBeVisible({ timeout: 10000 });
+    const patches = recordItemPatches(page, testProject.key);
 
+    // The server would refuse this with a 409; the board must not send the update at all.
     await card(page, 'In Review', 'Gated parent').dragTo(column(page, 'Done'));
 
+    await expectNoUpdateAttempted(page, patches);
     await expect(card(page, 'In Review', 'Gated parent')).toBeVisible();
     await expect(count(page, 'Done')).toHaveText('0');
     expect(await statusOf(request, testUser.token, testProject.key, parent.item_number)).toBe('in_review');
@@ -93,14 +117,18 @@ test.describe('Board drag and drop', () => {
 
     await openBoard(page, testProject.key);
     await expect(card(page, 'Open', 'Drag blocked')).toBeVisible({ timeout: 10000 });
+    const patches = recordItemPatches(page, testProject.key);
 
     await card(page, 'Open', 'Drag blocked').dragTo(column(page, 'In Progress'));
 
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Start a blocked item?', exact: true })).toBeVisible({ timeout: 5000 });
+    // Nothing is sent while the confirm is open.
+    expect(patches).toHaveLength(0);
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toHaveCount(0);
 
+    await expectNoUpdateAttempted(page, patches);
     await expect(card(page, 'Open', 'Drag blocked')).toBeVisible();
     await expect(count(page, 'In Progress')).toHaveText('0');
     expect(await statusOf(request, testUser.token, testProject.key, blocked.item_number)).toBe('open');
@@ -109,6 +137,7 @@ test.describe('Board drag and drop', () => {
     await card(page, 'Open', 'Drag blocked').dragTo(column(page, 'In Progress'));
     await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(card(page, 'In Progress', 'Drag blocked')).toBeVisible({ timeout: 10000 });
+    expect(patches).toHaveLength(1);
     expect(await statusOf(request, testUser.token, testProject.key, blocked.item_number)).toBe('in_progress');
   });
 });

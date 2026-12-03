@@ -22,6 +22,24 @@
   z-index: 30;
 }
 
+/* A page's title row that stays in view while its content scrolls under it.
+   It sticks just below the top bar; the -1.5rem margin and 1.5rem padding
+   cover the page container's py-6, so it sits where it did before the scroll
+   (no jump, level with sticky-below-header) and hides content in that gap too.
+   Its bottom padding replaces the page root's space-y-4 gap, so content stays
+   1rem below it whether stuck or not. Give it the page background
+   (bg-gray-50 dark:bg-gray-900), and make it a direct child of the page's
+   root: sticky holds only within its parent. z-20 keeps positioned page
+   content under it and sidebar tooltips (z-30) over it. */
+@utility sticky-page-header {
+  position: sticky;
+  top: var(--app-header-h);
+  /* Logical properties, the ones space-y-* sets, so this class overrides it. */
+  margin-block: -1.5rem 0;
+  padding-block: 1.5rem 1rem;
+  z-index: 20;
+}
+
 html {
   scroll-padding-top: var(--app-header-h);
   scrollbar-gutter: stable;

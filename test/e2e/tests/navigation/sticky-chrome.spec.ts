@@ -70,3 +70,49 @@ test.describe('Sticky top bar and sidebar', () => {
     await expectChromeInView(page);
   });
 });
+
+// The title row of a namespace-level page stays in view below the top bar while
+// its content scrolls under it (ADEVT-107).
+test.describe('Sticky page header on namespace-level pages', () => {
+  test.use({ viewport: { width: 1280, height: 720 } });
+
+  const pages = [
+    { path: 'items', title: 'Items' },
+    { path: 'milestones', title: 'Milestones' },
+    { path: 'repositories', title: 'Repositories' },
+    { path: 'agents', title: 'Agent sessions' },
+  ];
+
+  for (const { path, title } of pages) {
+    test(`${path}: the title stays in view when the page scrolls`, async ({ page }) => {
+      await page.goto(`/d/${path}`);
+      await waitForPageReady(page);
+      // The accessible name also holds the scope heading ("All namespaces").
+      const heading = page.getByRole('heading', { level: 1, name: new RegExp(`^${title}`) });
+      await expect(heading).toBeVisible();
+      const before = await heading.boundingBox();
+
+      // Long content lives inside the page's root, beside the title row: a
+      // sticky element sticks only within its parent.
+      await page.locator(SIDEBAR).locator('xpath=following-sibling::div[1]/*[1]').evaluate((root) => {
+        const filler = document.createElement('div');
+        filler.style.height = '4000px';
+        root.appendChild(filler);
+      });
+      await scrollDown(page);
+
+      await expect(heading).toBeInViewport();
+      const box = await heading.boundingBox();
+      // Where it sat before the scroll: below the top bar, with no jump.
+      expect(box!.y).toBeCloseTo(before!.y, 0);
+
+      // Nothing scrolled over it: the title is the topmost element at its centre.
+      const onTop = await heading.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
+        return hit !== null && el.contains(hit);
+      });
+      expect(onTop).toBe(true);
+    });
+  }
+});

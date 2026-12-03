@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -530,5 +531,207 @@ func TestMilestoneStats_AdminBypass(t *testing.T) {
 	}
 	if stats == nil {
 		t.Fatal("expected stats to be non-nil")
+	}
+}
+
+// --- EnsureNamed ---
+
+// scriptedMilestoneRepo wraps the shared mock to fail or observe specific calls.
+type scriptedMilestoneRepo struct {
+	*mockMilestoneRepo
+	creates   []*model.Milestone
+	createErr error
+	// onCreateFail runs before a failing Create returns, to simulate a
+	// concurrent caller winning the race.
+	onCreateFail func()
+	listErr      error
+}
+
+func (r *scriptedMilestoneRepo) Create(ctx context.Context, m *model.Milestone) error {
+	r.creates = append(r.creates, m)
+	if r.createErr != nil {
+		if r.onCreateFail != nil {
+			r.onCreateFail()
+		}
+		return r.createErr
+	}
+	return r.mockMilestoneRepo.Create(ctx, m)
+}
+
+func (r *scriptedMilestoneRepo) List(ctx context.Context, projectID uuid.UUID) ([]model.Milestone, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	return r.mockMilestoneRepo.List(ctx, projectID)
+}
+
+func newEnsureNamedService() (*MilestoneService, *scriptedMilestoneRepo) {
+	repo := &scriptedMilestoneRepo{mockMilestoneRepo: newMockMilestoneRepo()}
+	svc := NewMilestoneService(repo, newMockProjectRepo(), newMockProjectMemberRepo())
+	return svc, repo
+}
+
+func seedMilestone(repo *mockMilestoneRepo, projectID uuid.UUID, name, status string) *model.Milestone {
+	m := &model.Milestone{ID: uuid.New(), ProjectID: projectID, Name: name, Status: status}
+	repo.milestones[m.ID] = m
+	return m
+}
+
+func TestMilestoneEnsureNamed_ReusesCaseInsensitive(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	projectID := uuid.New()
+	existing := seedMilestone(repo.mockMilestoneRepo, projectID, "minors", model.MilestoneStatusOpen)
+
+	got, err := svc.EnsureNamed(context.Background(), projectID, "Minors", "desc")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if got.ID != existing.ID {
+		t.Fatalf("expected existing milestone %s, got %s", existing.ID, got.ID)
+	}
+	if len(repo.creates) != 0 {
+		t.Fatalf("expected no create, got %d", len(repo.creates))
+	}
+}
+
+func TestMilestoneEnsureNamed_ReusesClosed(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	projectID := uuid.New()
+	existing := seedMilestone(repo.mockMilestoneRepo, projectID, "Minors", model.MilestoneStatusClosed)
+
+	got, err := svc.EnsureNamed(context.Background(), projectID, "Minors", "desc")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if got.ID != existing.ID || got.Status != model.MilestoneStatusClosed {
+		t.Fatalf("expected the closed milestone back, got %+v", got)
+	}
+	if len(repo.creates) != 0 {
+		t.Fatalf("expected no create, got %d", len(repo.creates))
+	}
+}
+
+func TestMilestoneEnsureNamed_IgnoresOtherProjects(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	projectID := uuid.New()
+	seedMilestone(repo.mockMilestoneRepo, uuid.New(), "Minors", model.MilestoneStatusOpen)
+
+	got, err := svc.EnsureNamed(context.Background(), projectID, "Minors", "desc")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if got.ProjectID != projectID || len(repo.creates) != 1 {
+		t.Fatalf("expected a new milestone in the project, got %+v (%d creates)", got, len(repo.creates))
+	}
+}
+
+func TestMilestoneEnsureNamed_CreatesAndIndexes(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	pub := &mockPublisher{}
+	settings := &mockFlagSettings{settings: map[string]*model.SystemSetting{
+		"test_flag": {Key: "test_flag", Value: []byte("true")},
+	}}
+	svc.SetPublisher(pub)
+	svc.SetEmbedCache(NewFeatureFlagCache("test_flag", time.Hour, settings))
+	projectID := uuid.New()
+
+	got, err := svc.EnsureNamed(context.Background(), projectID, "Minors", "Small follow-ups")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if len(repo.creates) != 1 {
+		t.Fatalf("expected one create, got %d", len(repo.creates))
+	}
+	c := repo.creates[0]
+	if c.ProjectID != projectID || c.Name != "Minors" || c.Status != model.MilestoneStatusOpen {
+		t.Fatalf("unexpected created milestone %+v", c)
+	}
+	if c.Description == nil || *c.Description != "Small follow-ups" {
+		t.Fatalf("expected description %q, got %v", "Small follow-ups", c.Description)
+	}
+	if got.ID != c.ID {
+		t.Fatalf("expected the created milestone returned, got %s", got.ID)
+	}
+
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	if len(pub.events) != 1 || pub.events[0].subject != "embed.index" {
+		t.Fatalf("expected one embed.index event, got %+v", pub.events)
+	}
+	evt, ok := pub.events[0].payload.(model.EmbedIndexEvent)
+	if !ok || evt.EntityType != model.EntityTypeMilestone || evt.EntityID != c.ID {
+		t.Fatalf("unexpected embed.index payload %+v", pub.events[0].payload)
+	}
+}
+
+func TestMilestoneEnsureNamed_ConflictRelists(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	projectID := uuid.New()
+	var winner *model.Milestone
+	repo.createErr = fmt.Errorf("inserting milestone: %w", model.ErrConflict)
+	repo.onCreateFail = func() {
+		winner = seedMilestone(repo.mockMilestoneRepo, projectID, "Minors", model.MilestoneStatusOpen)
+	}
+
+	got, err := svc.EnsureNamed(context.Background(), projectID, "Minors", "desc")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if got.ID != winner.ID {
+		t.Fatalf("expected the concurrent milestone %s, got %s", winner.ID, got.ID)
+	}
+}
+
+func TestMilestoneEnsureNamed_UnclassifiedCreateErrorRelists(t *testing.T) {
+	// The real repository returns the driver's unique violation unclassified.
+	svc, repo := newEnsureNamedService()
+	projectID := uuid.New()
+	var winner *model.Milestone
+	repo.createErr = errors.New("pq: duplicate key value violates unique constraint")
+	repo.onCreateFail = func() {
+		winner = seedMilestone(repo.mockMilestoneRepo, projectID, "Minors", model.MilestoneStatusOpen)
+	}
+
+	got, err := svc.EnsureNamed(context.Background(), projectID, "Minors", "desc")
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if got.ID != winner.ID {
+		t.Fatalf("expected the concurrent milestone %s, got %s", winner.ID, got.ID)
+	}
+}
+
+func TestMilestoneEnsureNamed_CreateErrorWithNoMatch(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	boom := errors.New("db down")
+	repo.createErr = boom
+
+	_, err := svc.EnsureNamed(context.Background(), uuid.New(), "Minors", "desc")
+	if !errors.Is(err, boom) {
+		t.Fatalf("expected wrapped create error, got %v", err)
+	}
+}
+
+func TestMilestoneEnsureNamed_ConflictWithNoMatch(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	repo.createErr = model.ErrConflict
+
+	_, err := svc.EnsureNamed(context.Background(), uuid.New(), "Minors", "desc")
+	if !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("expected the conflict error when nothing matches, got %v", err)
+	}
+}
+
+func TestMilestoneEnsureNamed_ListError(t *testing.T) {
+	svc, repo := newEnsureNamedService()
+	boom := errors.New("db down")
+	repo.listErr = boom
+
+	_, err := svc.EnsureNamed(context.Background(), uuid.New(), "Minors", "desc")
+	if !errors.Is(err, boom) {
+		t.Fatalf("expected wrapped list error, got %v", err)
+	}
+	if len(repo.creates) != 0 {
+		t.Fatalf("expected no create after a list error, got %d", len(repo.creates))
 	}
 }

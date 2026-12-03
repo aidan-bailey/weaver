@@ -111,15 +111,8 @@ export function RepositoryPage() {
         </div>
       )
     }
-  } else if (redirect.pending) {
-    // A folder opened as a file fails path_not_found; hold the error back until the listing says whether to redirect.
-    body = (
-      <div className="flex items-center justify-center py-12">
-        <Spinner />
-      </div>
-    )
   } else if (parsed.mode === 'blob') {
-    body = <FileView repoId={repoId} base={base} refParam={refParam} path={parsed.path} line={line} />
+    body = <FileView repoId={repoId} base={base} refParam={refParam} path={parsed.path} line={line} settling={redirect.pending} />
   }
 
   const refList = refs.data

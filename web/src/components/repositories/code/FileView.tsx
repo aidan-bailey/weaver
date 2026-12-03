@@ -21,12 +21,18 @@ export function FileView({
   refParam,
   path,
   line,
+  settling = false,
 }: {
   repoId: string
   base: string
   refParam: string | undefined
   path: string
   line: number | null
+  /**
+   * The page is checking whether `path` is a folder opened as a file, and so may redirect: show a spinner
+   * instead of a read error. FileView stays mounted meanwhile, because mounting refetches a failed read.
+   */
+  settling?: boolean
 }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -44,7 +50,7 @@ export function FileView({
     [content, path],
   )
 
-  if (error) {
+  if (error && !settling) {
     return (
       <RepoCodeState
         error={error}

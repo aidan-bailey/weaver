@@ -6,6 +6,7 @@ import {
   itemPath,
   projectPath,
   scopeForNamespace,
+  scopeForRoute,
 } from './globalView'
 
 describe('scopeForNamespace', () => {
@@ -16,6 +17,17 @@ describe('scopeForNamespace', () => {
 
   it('narrows to any other namespace', () => {
     expect(scopeForNamespace('personal')).toEqual({ namespace: ['personal'] })
+  })
+})
+
+describe('scopeForRoute', () => {
+  it('narrows the default namespace by the namespace filter', () => {
+    expect(scopeForRoute('default', ['a', 'b'])).toEqual({ namespace: ['a', 'b'] })
+    expect(scopeForRoute('default', [])).toEqual({})
+  })
+
+  it('fixes any other namespace and ignores the filter', () => {
+    expect(scopeForRoute('personal', ['a', 'b'])).toEqual({ namespace: ['personal'] })
   })
 })
 

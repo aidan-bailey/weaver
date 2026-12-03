@@ -3,7 +3,6 @@ import {
   buildGlobalItemsParams,
   categoryStatus,
   parseGlobalItemsParams,
-  scopeForItems,
   toGlobalItemFilter,
 } from './globalItemsParams'
 
@@ -45,19 +44,6 @@ describe('buildGlobalItemsParams', () => {
     const p = { ...parseGlobalItemsParams(new URLSearchParams()), order: 'asc' as const }
     expect(buildGlobalItemsParams(p).get('order')).toBe('asc')
     expect(buildGlobalItemsParams(p).get('sort')).toBe('created_at')
-  })
-})
-
-describe('scopeForItems', () => {
-  const withNamespaces = parseGlobalItemsParams(new URLSearchParams('namespace=a,b'))
-
-  it('narrows the default namespace by the namespace filter', () => {
-    expect(scopeForItems('default', withNamespaces)).toEqual({ namespace: ['a', 'b'] })
-    expect(scopeForItems('default', parseGlobalItemsParams(new URLSearchParams()))).toEqual({})
-  })
-
-  it('fixes any other namespace and ignores the filter', () => {
-    expect(scopeForItems('personal', withNamespaces)).toEqual({ namespace: ['personal'] })
   })
 })
 

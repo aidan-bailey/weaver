@@ -1,11 +1,11 @@
 /**
  * Pure helpers for the global Items page: its URL filter state, and how that
- * state becomes an API scope and filter. Client-free (type-only imports of
+ * state becomes an API filter. Client-free (type-only imports of
  * `@/api/*`) so Vitest can import it.
  */
-import type { GlobalItemFilter, GlobalScope } from '@/api/global'
+import type { GlobalItemFilter } from '@/api/global'
 import type { WorkflowStatus } from '@/api/workflows'
-import { STATUS_CATEGORIES, scopeForNamespace, type StatusCategory } from './globalView'
+import { STATUS_CATEGORIES, type StatusCategory } from './globalView'
 
 export type ItemsViewMode = 'list' | 'board'
 export type SortOrder = 'asc' | 'desc'
@@ -76,17 +76,6 @@ export function buildGlobalItemsParams(params: GlobalItemsParams): URLSearchPara
     sp.set('order', params.order)
   }
   return sp
-}
-
-/**
- * The API scope: in the default namespace (`activeSlug` 'default') the
- * namespace filter narrows it; in any other namespace the route fixes it and
- * the filter is ignored.
- */
-export function scopeForItems(activeSlug: string, params: GlobalItemsParams): GlobalScope {
-  return activeSlug === 'default'
-    ? (params.namespace.length ? { namespace: params.namespace } : {})
-    : scopeForNamespace(activeSlug)
 }
 
 function isCategory(value: string): value is StatusCategory {

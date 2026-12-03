@@ -3,7 +3,7 @@ import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { fromUrlSegment } from '@/utils/namespaceUrl'
-import { scopeForNamespace } from '@/utils/globalView'
+import { scopeForRoute } from '@/utils/globalView'
 import { namespaceSectionLabel } from '@/utils/sidebarNav'
 import type { GlobalScope } from '@/api/global'
 
@@ -38,10 +38,7 @@ export function useGlobalScope() {
     [setSearchParams],
   )
 
-  const scope: GlobalScope = useMemo(
-    () => (isGlobal ? (selected.length ? { namespace: selected } : {}) : scopeForNamespace(activeSlug)),
-    [isGlobal, selected, activeSlug],
-  )
+  const scope: GlobalScope = useMemo(() => scopeForRoute(activeSlug, selected), [activeSlug, selected])
 
   const scopeLabel = namespaceSectionLabel(
     t,

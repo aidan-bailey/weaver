@@ -16,6 +16,15 @@ export function scopeForNamespace(slug: string | null): { namespace?: string[] }
   return slug === null || slug === DEFAULT_NAMESPACE ? {} : { namespace: [slug] }
 }
 
+/**
+ * The scope of a global page: in the default namespace the `namespace` filter
+ * (`selected` slugs) narrows it; in any other namespace the route fixes it and
+ * the filter is ignored.
+ */
+export function scopeForRoute(activeSlug: string, selected: string[]): { namespace?: string[] } {
+  return activeSlug === DEFAULT_NAMESPACE ? (selected.length ? { namespace: selected } : {}) : scopeForNamespace(activeSlug)
+}
+
 export function projectPath(namespaceSlug: string, projectKey: string): string {
   return `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}`
 }

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { LayoutGrid, LayoutList } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
-import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useGlobalScope } from '@/hooks/useGlobalScope'
 import { useGlobalItems, useGlobalMilestones, useGlobalRepositories } from '@/hooks/useGlobal'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Button } from '@/components/ui/Button'
@@ -26,15 +26,12 @@ import {
   buildGlobalItemsParams,
   categoryStatus,
   parseGlobalItemsParams,
-  scopeForItems,
   toGlobalItemFilter,
   type GlobalItemsParams,
   type ItemsViewMode,
 } from '@/utils/globalItemsParams'
 import { STATUS_CATEGORIES, itemPath } from '@/utils/globalView'
 import { isPlainLeftClick, openInNewWindow } from '@/utils/middleClick'
-import { fromUrlSegment } from '@/utils/namespaceUrl'
-import { namespaceSectionLabel } from '@/utils/sidebarNav'
 
 const SEARCH_DEBOUNCE_MS = 300
 // Sorts that read best ascending when first picked; the rest start newest or highest first.
@@ -44,16 +41,11 @@ export function GlobalItemsPage() {
   const { t } = useTranslation()
   const { user } = useAuth()
   const navigate = useNavigate()
-  const { namespace: routeSegment } = useParams<{ namespace: string }>()
-  const { namespaces } = useNamespaceContext()
+  const { isGlobal, activeSlug, scope, scopeLabel, namespaces } = useGlobalScope()
   const [searchParams, setSearchParams] = useSearchParams()
   const [showCreate, setShowCreate] = useState(false)
 
-  // `d` is the default namespace: there the namespace filter picks the scope.
-  const activeSlug = fromUrlSegment(routeSegment ?? 'd')
-  const isGlobal = activeSlug === 'default'
   const params = useMemo(() => parseGlobalItemsParams(searchParams), [searchParams])
-  const scope = useMemo(() => scopeForItems(activeSlug, params), [activeSlug, params])
 
   function updateParams(change: (current: GlobalItemsParams) => GlobalItemsParams) {
     setSearchParams((prev) => buildGlobalItemsParams(change(parseGlobalItemsParams(prev))), { replace: true })
@@ -160,8 +152,6 @@ export function GlobalItemsPage() {
     />
   ) : undefined
 
-  const scopeName = namespaceSectionLabel(t, routeSegment ?? 'd', namespaces.find((ns) => ns.slug === activeSlug)?.display_name)
-
   function openItem(item: GlobalWorkItem) {
     navigate(itemPath(item.namespace_slug, item.project_key, item.item_number))
   }
@@ -258,7 +248,7 @@ export function GlobalItemsPage() {
       <div className="flex items-center gap-4">
         <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
           {t('global.items.title')}
-          <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeName}</span>
+          <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>
         </h1>
         <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
           {viewButton('list', t('workitems.view.list'), LayoutList, 'rounded-l-md border')}

@@ -1,19 +1,20 @@
 import { useState } from 'react'
-import { Navigate, useParams, useSearchParams } from 'react-router-dom'
+import { Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { PanelLeft } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
+import { FileView } from '@/components/repositories/code/FileView'
 import { FolderListing } from '@/components/repositories/code/FolderListing'
 import { RepoCodeState } from '@/components/repositories/code/RepoCodeState'
 import { RepoBreadcrumbs } from '@/components/repositories/code/RepoBreadcrumbs'
 import { RepoHeader } from '@/components/repositories/code/RepoHeader'
 import { RepoTreeSidebar } from '@/components/repositories/code/RepoTreeSidebar'
 import { useProjectRepos } from '@/hooks/useRepositories'
-import { useRepoRefs, useRepoTree } from '@/hooks/useRepoCode'
+import { useRepoFile, useRepoRefs, useRepoTree } from '@/hooks/useRepoCode'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getErrorKey } from '@/utils/apiError'
-import { parseViewerSplat, repoViewerPath } from '@/utils/repoCode'
+import { parseLineHash, parseViewerSplat, repoViewerPath } from '@/utils/repoCode'
 import type { ViewerMode } from '@/utils/repoCode'
 
 /**
@@ -47,11 +48,13 @@ export function RepositoryPage() {
   const { t } = useTranslation()
   const { projectKey = '', repoId = '', '*': splat = '' } = useParams()
   const [searchParams] = useSearchParams()
+  const location = useLocation()
   const { p } = useNamespacePath()
 
   const base = p(`/projects/${projectKey}/repositories/${repoId}`)
   const parsed = parseViewerSplat(splat)
   const refParam = searchParams.get('ref') || undefined
+  const line = parseLineHash(location.hash)
 
   const { data: repos, isLoading: reposLoading, error: reposError } = useProjectRepos(projectKey)
   const repo = repos?.find((r) => r.id === repoId)
@@ -62,8 +65,10 @@ export function RepositoryPage() {
   const path = parsed?.path ?? ''
   const refs = useRepoRefs(repoId, readable)
   const tree = useRepoTree(repoId, refParam, path, readable && mode === 'tree')
-  // Task 5 passes the file read's error here; until then blob mode never redirects.
-  const redirect = useWrongModeRedirect(repoId, refParam, mode, path, undefined, readable)
+  // FileView reads the same query; sharing its key gives the header the file's commit without a second request.
+  const file = useRepoFile(repoId, refParam, path, readable && mode === 'blob')
+  const [fileError, setFileError] = useState<unknown>(null)
+  const redirect = useWrongModeRedirect(repoId, refParam, mode, path, fileError, readable)
   const [treeOpen, setTreeOpen] = useState(false)
 
   if (!parsed) return <Navigate to={base} replace />
@@ -107,13 +112,15 @@ export function RepositoryPage() {
         </div>
       )
     }
+  } else if (parsed.mode === 'blob') {
+    body = <FileView repoId={repoId} base={base} refParam={refParam} path={parsed.path} line={line} onError={setFileError} />
   }
 
   const showTree = !(refs.data && refs.data.branches.length === 0) && !refs.error
 
   return (
     <div className="space-y-4">
-      <RepoHeader repo={repo} commit={tree.data?.commit} />
+      <RepoHeader repo={repo} commit={mode === 'tree' ? tree.data?.commit : file.data?.commit} />
       <div className="flex items-center gap-3 min-w-0">
         {showTree && (
           <Button

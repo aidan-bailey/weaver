@@ -1916,5 +1916,10 @@
   "global.items.assignee": "担当者",
   "global.items.assigneeMe": "自分",
   "global.items.assigneeOther": "他のユーザー",
-  "global.items.loadError": "作業項目の読み込みに失敗しました。"
+  "global.items.loadError": "作業項目の読み込みに失敗しました。",
+  "global.milestones.loadError": "マイルストーンの読み込みに失敗しました。",
+  "global.repositories.loadError": "リポジトリの読み込みに失敗しました。",
+  "global.repositories.empty": "表示するリポジトリはまだありません。",
+  "global.repositories.projects": "プロジェクト:",
+  "global.agents.empty": "実行中のエージェントはありません。"
 }

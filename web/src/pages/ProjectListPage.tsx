@@ -1,11 +1,11 @@
-import { useState, useMemo, useRef, useEffect } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
+import { Link, useNavigate, useLocation, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Search, Plus, Check } from 'lucide-react'
 import { getLocalizedError } from '@/utils/apiError'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
-import { useProjects, useCreateProject, useOwnedProjectCount, useMaxProjects } from '@/hooks/useProjects'
+import { useProjects, useAllProjects, useCreateProject, useOwnedProjectCount, useMaxProjects } from '@/hooks/useProjects'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useSidebar } from '@/contexts/SidebarContext'
@@ -22,6 +22,8 @@ import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { Column } from '@/components/ui/DataTable'
 import type { Project } from '@/api/projects'
+import { groupByNamespace, projectPath } from '@/utils/globalView'
+import { fromUrlSegment } from '@/utils/namespaceUrl'
 
 function IconOpen({ className }: { className?: string }) {
   // Inbox/tray icon — items waiting to be picked up
@@ -66,7 +68,13 @@ export function ProjectListPage() {
   const { t } = useTranslation()
   const { collapsed } = useSidebar('app')
   const { containerClass } = useLayout()
-  const { data: projects, isLoading, error } = useProjects()
+  // `d` lists every namespace's projects, grouped by namespace; any other namespace lists its own.
+  const { namespace: routeSegment = 'd' } = useParams<{ namespace: string }>()
+  const activeSlug = fromUrlSegment(routeSegment)
+  const isGlobal = activeSlug === 'default'
+  const namespaceProjects = useProjects()
+  const allProjects = useAllProjects()
+  const { data: projects, isLoading, error } = isGlobal ? allProjects : namespaceProjects
   const { data: ownedCount } = useOwnedProjectCount()
   const { data: maxProjectsValue } = useMaxProjects()
   const { user } = useAuth()
@@ -86,6 +94,15 @@ export function ProjectListPage() {
 
   const location = useLocation()
 
+  /** Where a project opens: its overview, or Support for a customer. Global rows carry their own namespace. */
+  const projectUrl = useCallback(
+    (proj: Project): string => {
+      const base = isGlobal ? projectPath(proj.namespace_slug || 'default', proj.key) : p(`/projects/${proj.key}`)
+      return proj.member_role === 'customer' ? `${base}/support` : base
+    },
+    [isGlobal, p],
+  )
+
   // Auto-redirect: when arriving via login or namespace switch, if the user is
   // customer-only with exactly 1 project, go straight to that project's support page.
   useEffect(() => {
@@ -95,9 +112,9 @@ export function ProjectListPage() {
       && projects.length === 1
       && projects[0].member_role === 'customer'
     ) {
-      navigate(p(`/projects/${projects[0].key}/support`), { replace: true })
+      navigate(projectUrl(projects[0]), { replace: true })
     }
-  }, [projects, location.state, navigate, p])
+  }, [projects, location.state, navigate, projectUrl])
 
   const { namespaces, activeNamespace, showSwitcher } = useNamespaceContext()
 
@@ -116,25 +133,31 @@ export function ProjectListPage() {
   const selectedNs = namespaces.find((ns) => ns.slug === selectedNamespace) ?? activeNamespace
 
   const openCreateModal = () => {
-    setSelectedNamespace(activeNamespace?.slug ?? '')
+    // In `d` the picker starts on the default namespace, even before the namespace list has loaded.
+    setSelectedNamespace(isGlobal ? 'default' : (activeNamespace?.slug ?? ''))
     setShowCreate(true)
   }
 
   useKeyboardShortcut({ key: 'n' }, () => openCreateModal(), !isCustomerOnly)
   useKeyboardShortcut({ key: '/' }, () => searchRef.current?.focus())
 
-  const projectList = useMemo(() => {
+  const filteredProjects = useMemo(() => {
     const all = projects ?? []
     if (!searchInput.trim()) return all
     const q = searchInput.trim().toLowerCase()
     return all.filter((p) => p.name.toLowerCase().includes(q) || p.key.toLowerCase().includes(q))
   }, [projects, searchInput])
+  const projectGroups = useMemo(() => (isGlobal ? groupByNamespace(filteredProjects) : []), [isGlobal, filteredProjects])
+  // The keyboard walks projects in the order they show: grouped by namespace in `d`.
+  const projectList = useMemo(
+    () => (isGlobal ? projectGroups.flatMap((group) => group.rows) : filteredProjects),
+    [isGlobal, projectGroups, filteredProjects],
+  )
   useKeyboardShortcut([{ key: 'ArrowDown' }, { key: 'j' }], () => setActiveRow((prev) => Math.min(prev + 1, projectList.length - 1)))
   useKeyboardShortcut([{ key: 'ArrowUp' }, { key: 'k' }], () => setActiveRow((prev) => Math.max(prev - 1, 0)))
   useKeyboardShortcut([{ key: 'Enter' }, { key: 'o' }], () => {
     if (activeRow >= 0 && activeRow < projectList.length) {
-      const proj = projectList[activeRow]
-      navigate(p(`/projects/${proj.key}${proj.member_role === 'customer' ? '/support' : ''}`))
+      navigate(projectUrl(projectList[activeRow]))
     }
   }, activeRow >= 0)
   useKeyboardShortcut({ key: 'Escape' }, () => setActiveRow(-1), activeRow >= 0)
@@ -272,6 +295,78 @@ export function ProjectListPage() {
         />
       </div>
 
+      {isGlobal ? (
+        <div className="space-y-6">
+          {projectGroups.length === 0 ? (
+            <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('projects.empty')}</p>
+          ) : (
+            projectGroups.map((group) => {
+              const ns = namespaces.find((n) => n.slug === group.slug)
+              return (
+                <section key={group.slug} data-namespace={group.slug}>
+                  <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-gray-500 dark:text-gray-400">
+                    <NamespaceIcon icon={ns?.icon ?? group.rows[0].namespace_icon ?? 'globe'} color={ns?.color ?? group.rows[0].namespace_color} className="h-4 w-4 shrink-0" />
+                    {ns?.display_name ?? group.slug}
+                  </h2>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {group.rows.map((proj) => {
+                      const isCustomer = proj.member_role === 'customer'
+                      return (
+                        <Link
+                          key={proj.id}
+                          to={projectUrl(proj)}
+                          className={`block bg-white dark:bg-gray-800 rounded-lg shadow p-4 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors ${
+                            projectList[activeRow] === proj ? 'ring-2 ring-indigo-500' : ''
+                          }`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <ProjectKeyBadge>{proj.key}</ProjectKeyBadge>
+                            <span className="font-medium text-gray-900 dark:text-gray-100 truncate flex-1">{proj.name}</span>
+                            {proj.member_role && (
+                              <span className="text-xs text-gray-400 dark:text-gray-500 capitalize shrink-0">
+                                {t(`projects.settings.roles.${proj.member_role}`)}
+                              </span>
+                            )}
+                          </div>
+                          {!isCustomer && (
+                            <div className="flex items-center gap-4 mt-2.5 ml-1 text-xs text-gray-500 dark:text-gray-400">
+                              <Tooltip content={t('projects.table.open')}>
+                                <span className="inline-flex items-center gap-1">
+                                  <IconOpen className="w-3.5 h-3.5" />
+                                  {proj.open_count}
+                                </span>
+                              </Tooltip>
+                              <Tooltip content={t('projects.table.inProgress')}>
+                                <span className="inline-flex items-center gap-1">
+                                  <IconInProgress className="w-3.5 h-3.5" />
+                                  {proj.in_progress_count}
+                                </span>
+                              </Tooltip>
+                              <Tooltip content={t('projects.table.total')}>
+                                <span className="inline-flex items-center gap-1">
+                                  <IconTotal className="w-3.5 h-3.5" />
+                                  {proj.item_counter}
+                                </span>
+                              </Tooltip>
+                              <Tooltip content={t('projects.table.members')}>
+                                <span className="inline-flex items-center gap-1">
+                                  <IconMembers className="w-3.5 h-3.5" />
+                                  {proj.member_count}
+                                </span>
+                              </Tooltip>
+                            </div>
+                          )}
+                        </Link>
+                      )
+                    })}
+                  </div>
+                </section>
+              )
+            })
+          )}
+        </div>
+      ) : (
+      <>
       {/* Mobile card view */}
       <div className="sm:hidden space-y-3">
         {projectList.length === 0 ? (
@@ -338,6 +433,8 @@ export function ProjectListPage() {
           activeRowIndex={activeRow}
         />
       </div>
+      </>
+      )}
 
       <Modal
         open={showCreate}

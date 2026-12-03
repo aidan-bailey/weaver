@@ -1916,5 +1916,10 @@
   "global.items.assignee": "Responsável",
   "global.items.assigneeMe": "Eu",
   "global.items.assigneeOther": "Outra pessoa",
-  "global.items.loadError": "Falha ao carregar os itens de trabalho."
+  "global.items.loadError": "Falha ao carregar os itens de trabalho.",
+  "global.milestones.loadError": "Falha ao carregar os marcos.",
+  "global.repositories.loadError": "Falha ao carregar os repositórios.",
+  "global.repositories.empty": "Ainda não há repositórios.",
+  "global.repositories.projects": "Projetos:",
+  "global.agents.empty": "Nenhum agente em execução."
 }

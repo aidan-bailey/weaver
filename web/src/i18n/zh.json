@@ -1916,5 +1916,10 @@
   "global.items.assignee": "负责人",
   "global.items.assigneeMe": "我",
   "global.items.assigneeOther": "其他人",
-  "global.items.loadError": "加载工作项失败。"
+  "global.items.loadError": "加载工作项失败。",
+  "global.milestones.loadError": "无法加载里程碑。",
+  "global.repositories.loadError": "无法加载代码仓库。",
+  "global.repositories.empty": "暂无代码仓库。",
+  "global.repositories.projects": "项目：",
+  "global.agents.empty": "没有正在运行的智能体。"
 }

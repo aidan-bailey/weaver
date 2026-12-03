@@ -1916,5 +1916,10 @@
   "global.items.assignee": "المسؤول",
   "global.items.assigneeMe": "أنا",
   "global.items.assigneeOther": "شخص آخر",
-  "global.items.loadError": "فشل تحميل عناصر العمل."
+  "global.items.loadError": "فشل تحميل عناصر العمل.",
+  "global.milestones.loadError": "تعذّر تحميل المعالم.",
+  "global.repositories.loadError": "تعذّر تحميل المستودعات.",
+  "global.repositories.empty": "لا توجد مستودعات لعرضها بعد.",
+  "global.repositories.projects": "المشاريع:",
+  "global.agents.empty": "لا يوجد وكلاء قيد التشغيل."
 }

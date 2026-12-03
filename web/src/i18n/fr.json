@@ -1916,5 +1916,10 @@
   "global.items.assignee": "Assigné à",
   "global.items.assigneeMe": "Moi",
   "global.items.assigneeOther": "Quelqu'un d'autre",
-  "global.items.loadError": "Échec du chargement des éléments de travail."
+  "global.items.loadError": "Échec du chargement des éléments de travail.",
+  "global.milestones.loadError": "Échec du chargement des jalons.",
+  "global.repositories.loadError": "Échec du chargement des dépôts.",
+  "global.repositories.empty": "Aucun dépôt à afficher pour le moment.",
+  "global.repositories.projects": "Projets :",
+  "global.agents.empty": "Aucun agent en cours d'exécution."
 }

@@ -34,6 +34,7 @@ import {
 import { STATUS_CATEGORIES, itemPath } from '@/utils/globalView'
 import { isPlainLeftClick, openInNewWindow } from '@/utils/middleClick'
 import { fromUrlSegment } from '@/utils/namespaceUrl'
+import { namespaceSectionLabel } from '@/utils/sidebarNav'
 
 const SEARCH_DEBOUNCE_MS = 300
 // Sorts that read best ascending when first picked; the rest start newest or highest first.
@@ -159,9 +160,7 @@ export function GlobalItemsPage() {
     />
   ) : undefined
 
-  const scopeName = isGlobal
-    ? t('sidebar.allNamespaces')
-    : (namespaces.find((ns) => ns.slug === activeSlug)?.display_name ?? activeSlug)
+  const scopeName = namespaceSectionLabel(t, routeSegment ?? 'd', namespaces.find((ns) => ns.slug === activeSlug)?.display_name)
 
   function openItem(item: GlobalWorkItem) {
     navigate(itemPath(item.namespace_slug, item.project_key, item.item_number))

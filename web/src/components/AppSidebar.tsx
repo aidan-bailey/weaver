@@ -1,10 +1,10 @@
-import { NavLink, useLocation } from 'react-router-dom'
+import { NavLink, useLocation, useParams } from 'react-router-dom'
 import { useEffect, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
-import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
+import { useNamespacePath, toUrlSegment, fromUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useLastProjectKey, setLastProjectKey } from '@/hooks/useLastProjectKey'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
@@ -15,6 +15,7 @@ import {
   isCustomerOnly as isCustomerOnlyUser,
   isCustomerProject as isCustomerInProject,
   namespaceNavItems,
+  namespaceSectionLabel,
   projectNavItems,
   userNavItems,
 } from '@/utils/sidebarNav'
@@ -42,6 +43,7 @@ interface NavItem extends SidebarNavItem {
 export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSidebarProps) {
   const { t } = useTranslation()
   const { p, segment } = useNamespacePath()
+  const { namespace: routeSegment } = useParams<{ namespace: string }>()
   const { collapsed, toggleCollapsed, mobileOpen, closeMobile } = useSidebar('app')
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const location = useLocation()
@@ -101,10 +103,15 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
   const projectBase = activeProjectKey ? p(`/projects/${activeProjectKey}`) : ''
   const { enabled: agentsEnabled } = useLoomSettings()
 
-  // Namespace-level pages: all namespaces in `d`, otherwise the active one.
+  // Namespace-level pages: all namespaces in `d`, otherwise the active one. The
+  // heading follows the URL, which is right before the namespace list has loaded.
+  const urlSegment = routeSegment ?? segment
   const namespaceNav: NavItem[] = namespaceNavItems(t, `/${segment}`, agentsEnabled)
-  const namespaceHeading =
-    !activeNamespace || activeNamespace.is_default ? t('sidebar.allNamespaces') : activeNamespace.display_name
+  const namespaceHeading = namespaceSectionLabel(
+    t,
+    urlSegment,
+    namespaces.find((ns) => ns.slug === fromUrlSegment(urlSegment))?.display_name,
+  )
 
   const projectNav: NavItem[] = activeProjectKey
     ? projectNavItems(t, projectBase, isCustomerProject, agentsEnabled)

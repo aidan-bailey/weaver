@@ -1916,5 +1916,10 @@
   "global.items.assignee": "Asignado a",
   "global.items.assigneeMe": "Yo",
   "global.items.assigneeOther": "Otra persona",
-  "global.items.loadError": "Error al cargar los elementos de trabajo."
+  "global.items.loadError": "Error al cargar los elementos de trabajo.",
+  "global.milestones.loadError": "No se pudieron cargar los hitos.",
+  "global.repositories.loadError": "No se pudieron cargar los repositorios.",
+  "global.repositories.empty": "Todavía no hay repositorios.",
+  "global.repositories.projects": "Proyectos:",
+  "global.agents.empty": "No hay agentes en ejecución."
 }

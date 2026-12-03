@@ -1916,5 +1916,10 @@
   "global.items.assignee": "담당자",
   "global.items.assigneeMe": "나",
   "global.items.assigneeOther": "다른 사람",
-  "global.items.loadError": "작업 항목을 불러오지 못했습니다."
+  "global.items.loadError": "작업 항목을 불러오지 못했습니다.",
+  "global.milestones.loadError": "마일스톤을 불러오지 못했습니다.",
+  "global.repositories.loadError": "저장소를 불러오지 못했습니다.",
+  "global.repositories.empty": "표시할 저장소가 아직 없습니다.",
+  "global.repositories.projects": "프로젝트:",
+  "global.agents.empty": "실행 중인 에이전트가 없습니다."
 }

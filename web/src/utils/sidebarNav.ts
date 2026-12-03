@@ -110,6 +110,16 @@ export function namespaceNavItems(t: Translate, nsBase: string, agentsEnabled = 
 }
 
 /**
+ * Heading of the namespace-level pages: "All namespaces" in `d`, else the
+ * namespace's display name (its URL segment while the namespace list loads).
+ * Decided on the URL segment, not on `activeNamespace`, which is null until the
+ * list has loaded and would show "All namespaces" for a namespace page.
+ */
+export function namespaceSectionLabel(t: Translate, segment: string, displayName?: string): string {
+  return segment === 'd' ? t('sidebar.allNamespaces') : displayName || segment
+}
+
+/**
  * Sections of the active project. `base` is the namespace-prefixed project root
  * (e.g. `/d/projects/TF`). Customers get Support and nothing else. Agents is
  * listed only when `agentsEnabled` (the loom integration is on).

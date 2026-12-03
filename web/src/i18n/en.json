@@ -2021,5 +2021,10 @@
   "global.items.assignee": "Assignee",
   "global.items.assigneeMe": "Me",
   "global.items.assigneeOther": "Someone else",
-  "global.items.loadError": "Failed to load work items."
+  "global.items.loadError": "Failed to load work items.",
+  "global.milestones.loadError": "Failed to load milestones.",
+  "global.repositories.loadError": "Failed to load repositories.",
+  "global.repositories.empty": "No repositories to show yet.",
+  "global.repositories.projects": "Projects:",
+  "global.agents.empty": "No agents are running."
 }

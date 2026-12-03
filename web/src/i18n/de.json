@@ -1916,5 +1916,10 @@
   "global.items.assignee": "Zugewiesen an",
   "global.items.assigneeMe": "Ich",
   "global.items.assigneeOther": "Jemand anderes",
-  "global.items.loadError": "Arbeitselemente konnten nicht geladen werden."
+  "global.items.loadError": "Arbeitselemente konnten nicht geladen werden.",
+  "global.milestones.loadError": "Meilensteine konnten nicht geladen werden.",
+  "global.repositories.loadError": "Repositories konnten nicht geladen werden.",
+  "global.repositories.empty": "Noch keine Repositories vorhanden.",
+  "global.repositories.projects": "Projekte:",
+  "global.agents.empty": "Es laufen keine Agents."
 }

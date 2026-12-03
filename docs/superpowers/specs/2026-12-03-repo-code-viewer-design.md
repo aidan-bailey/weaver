@@ -153,9 +153,8 @@ their external link.
 └──────────────┴───────────────────────────────────────────────────────┘
 ```
 
-- **Header:** the repo name, an external link, `MirrorStatusBadge`, the
-  relative sync time (with the absolute time in a styled tooltip), and the short
-  commit.
+- **Header:** the repo name, an external link, `MirrorStatusBadge` (which
+  already shows the status and the last sync time), and the short commit.
 - **Toolbar:** the branch and tag switcher, then breadcrumbs. Each breadcrumb
   segment links to its folder at the current ref.
 - **Sidebar tree:**
@@ -204,9 +203,11 @@ their external link.
 - **Why not Shiki:** it gives nicer output, but it is several MB of
   grammars and WASM, and it is asynchronous. **Why not Prism:** it is weaker
   for Go and Nix and less maintained.
-- **Line rendering:** highlight once, split the HTML into lines while keeping
-  open spans balanced across line breaks, and render a two-column table (line
-  number, code).
+- **Line rendering:** highlight once, then parse the highlight.js output into
+  lines of tokens (text plus CSS class). React renders each token as a text
+  node, so file content is never inserted as HTML (no
+  `dangerouslySetInnerHTML`). The result is a two-column table (line number,
+  code).
 
 ### Markdown rendering (README and `.md` preview)
 

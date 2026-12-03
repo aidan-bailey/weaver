@@ -148,6 +148,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, CodeForbidden, "account is disabled")
 			return
 		}
+		if errors.Is(err, model.ErrTooManyLoginAttempts) {
+			writeError(w, http.StatusTooManyRequests, CodeRateLimitExceeded, "too many login attempts, try again later")
+			return
+		}
 		log.Ctx(r.Context()).Error().Err(err).Msg("login failed")
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
 		return

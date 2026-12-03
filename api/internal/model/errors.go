@@ -23,6 +23,7 @@ var (
 	ErrNamespaceNotEmpty       = errors.New("namespace is not empty")
 	ErrUnavailable             = errors.New("dependency unavailable")
 	ErrUnprocessable           = errors.New("unprocessable request")
+	ErrTooManyLoginAttempts    = errors.New("too many login attempts")
 )
 
 // KeyedError wraps an error with a stable error key and interpolation params

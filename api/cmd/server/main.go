@@ -156,6 +156,7 @@ func main() {
 		cfg.JWTSecret, cfg.JWTExpiry,
 		oauthProviders,
 	)
+	authService.SetLoginThrottle(service.NewLoginThrottle(cfg.LoginMaxFailures, cfg.LoginFailureWindow))
 	projectService := service.NewProjectService(projectRepo, projectMemberRepo, userRepo, workflowRepo, typeWorkflowRepo, systemSettingRepo, inviteRepo, inboxRepo, watcherRepo, userSettingRepo)
 	workflowService := service.NewWorkflowService(workflowRepo)
 	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo)
@@ -473,7 +474,7 @@ func main() {
 	// API v1 routes
 	r.Route("/api/v1", func(r chi.Router) {
 		// Public auth routes (rate-limited)
-		authLimiter := middleware.RateLimit(rate.Limit(cfg.AuthRateLimit)/60, cfg.AuthRateBurst)
+		authLimiter := middleware.RateLimit(rate.Limit(cfg.AuthRateLimit)/60, cfg.AuthRateBurst, cfg.TrustedProxies)
 		r.With(authLimiter).Post("/auth/login", auth.Login)
 		r.With(authLimiter).Post("/auth/register", auth.Register)
 		r.With(authLimiter).Post("/auth/verify-email", auth.VerifyEmail)

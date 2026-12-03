@@ -138,6 +138,7 @@ type AuthService struct {
 	jwtSecret          []byte
 	jwtExpiry          time.Duration
 	providers          map[string]OAuthProvider // static providers from env vars (fallback)
+	loginThrottle      *LoginThrottle           // per-account password login limit; nil disables it
 }
 
 // NewAuthService creates a new AuthService.
@@ -161,6 +162,12 @@ func NewAuthService(
 		jwtExpiry:     jwtExpiry,
 		providers:     pm,
 	}
+}
+
+// SetLoginThrottle sets the per-account limit on password login attempts.
+// Without one, Login relies on the per-IP rate limiter alone.
+func (s *AuthService) SetLoginThrottle(t *LoginThrottle) {
+	s.loginThrottle = t
 }
 
 // SetEmailVerification configures the email verification dependencies.
@@ -232,7 +239,24 @@ func (s *AuthService) getProvider(ctx context.Context, name string) OAuthProvide
 }
 
 // Login verifies credentials and returns a JWT token and user.
+//
+// Each attempt counts against the email's LoginThrottle, and an email over
+// its limit gets model.ErrTooManyLoginAttempts before the password is
+// checked, so a correct guess cannot be confirmed while throttled. A
+// successful login clears the count.
 func (s *AuthService) Login(ctx context.Context, email, password string) (string, *model.User, error) {
+	key := loginThrottleKey(email)
+	if !s.loginThrottle.Allow(key) {
+		return "", nil, model.ErrTooManyLoginAttempts
+	}
+	token, user, err := s.login(ctx, email, password)
+	if err == nil {
+		s.loginThrottle.Reset(key)
+	}
+	return token, user, err
+}
+
+func (s *AuthService) login(ctx context.Context, email, password string) (string, *model.User, error) {
 	user, err := s.users.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -941,6 +965,8 @@ func (s *AuthService) ResetPasswordWithToken(ctx context.Context, rawToken, pass
 	if err := s.users.UpdatePasswordHash(ctx, user.ID, string(hash), false); err != nil {
 		return "", nil, fmt.Errorf("updating password: %w", err)
 	}
+	// The reset proved control of the mailbox: lift any login throttle.
+	s.loginThrottle.Reset(loginThrottleKey(user.Email))
 
 	// Delete the used token
 	if err := s.passwordResets.DeleteByTokenHash(ctx, tokenHash); err != nil {

@@ -4,7 +4,8 @@
 // answers like loom:
 //   - one workspace, "weaver-e2e";
 //   - a created session waits on one question (needs_you) until it is
-//     answered, then it is your_turn; a reply adds a turn;
+//     answered, then it is your_turn; a reply adds a turn, and a reply of
+//     exactly "[e2e] finish" finishes the session (your_turn, verdict done);
 //   - an unknown session is 404, a closed ask 409, a taken title 409.
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions.
 import http from 'node:http'
@@ -119,6 +120,14 @@ function answer(res, s, ask, body) {
 function reply(res, s, body) {
   if (!body || typeof body.text !== 'string' || body.text.trim() === '') return send(res, 400, { error: 'text is required' })
   s.replies.push(body.text)
+  if (body.text.trim() === '[e2e] finish') {
+    addTurn(s, body.text, 'Finished: PR is up')
+    s.status = 'Ready'
+    s.group = 'your_turn'
+    s.verdict = 'done'
+    s.lastMessage = 'Finished: PR is up'
+    return send(res, 200, { notices: null })
+  }
   addTurn(s, body.text, `Noted: ${body.text}`)
   s.lastMessage = `Noted: ${body.text}`
   send(res, 200, { notices: null })

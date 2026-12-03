@@ -161,6 +161,12 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   first, joined with each one's item number and title and repository name, for the project's
   Agents page (`web/src/pages/ProjectAgentsPage.tsx`). It reads the same synced rows and is polled
   every 30 s too.
+- `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
+  sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
+  to them, in projects where they hold a read role, across namespaces. It never calls loom. The
+  Feed polls it every 30 s and the nav badge shares the query. Each Feed entry reads its item's
+  session live (5 s) and refreshes the list once loom shows it no longer waiting, because `Send`
+  and `Answer` don't store state.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

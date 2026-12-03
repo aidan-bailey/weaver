@@ -1,0 +1,104 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext } from '@playwright/test';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { LOOM_WORKSPACE, ensureLoomAgent, stubSessions } from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+/** A repository mapped to the stub's workspace and assigned to the project, the bot a member, and two items linked to it: one assigned to the user, one unassigned. */
+async function setUp(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
+  const adminToken = getAdminToken();
+  const botId = await ensureLoomAgent(request, adminToken);
+  await api.addMember(request, testUser.token, testProject.key, botId, 'member');
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
+    url: `https://git.example.test/e2e/feed-need-yous-${suffix}`,
+    name: `feed-need-yous-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+  const assigned = await api.createWorkItem(request, testUser.token, testProject.key, {
+    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+  });
+  const unassigned = await api.createWorkItem(request, testUser.token, testProject.key, {
+    title: 'Unassigned work', type: 'task', repository_ids: [repo.id],
+  });
+  return { repo, assigned, unassigned };
+}
+
+test.describe('Feed Need yous', () => {
+  test('lists the user\'s waiting sessions, answers one, and approves a finished one', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(180000);
+    const { repo, assigned, unassigned } = await setUp(request, testUser, testProject);
+    const displayId = `${testProject.key}-${assigned.item_number}`;
+    const headers = { Authorization: `Bearer ${testUser.token}` };
+    const sessionUrl = (itemNumber: number) =>
+      `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${itemNumber}/agent-session`;
+    const namespaces = await api.listNamespaces(request, getAdminToken());
+    const namespace = namespaces.find((n) => n.slug === 'default')?.display_name ?? 'Default';
+    try {
+      // Start both sessions and wait until loom shows each one waiting on a question.
+      for (const item of [assigned, unassigned]) {
+        const started = await request.post(sessionUrl(item.item_number), { headers, data: {} });
+        expect(started.status()).toBe(201);
+      }
+      for (const item of [assigned, unassigned]) {
+        await expect.poll(async () => {
+          const res = await request.get(sessionUrl(item.item_number), { headers });
+          return (await res.json()).data.session.session_group;
+        }, { timeout: 15000 }).toBe('needs_you');
+      }
+
+      // Only the session on the user's own item is listed.
+      await page.goto('/user/feed');
+      const entries = page.getByTestId('needs-you-entry');
+      await expect(entries).toHaveCount(1, { timeout: 45000 });
+      const entry = entries.first();
+      await expect(entry).toContainText(namespace);
+      await expect(entry).toContainText(testProject.key);
+      await expect(entry).toContainText(displayId);
+      await expect(entry).toContainText('Fix login redirect');
+      await expect(entry).toContainText(repo.name);
+      await expect(entry).toContainText('Needs you');
+      await expect(entry).toContainText('Which approach should I take?');
+      await expect(entry).not.toContainText('Unassigned work');
+
+      // The Feed nav item carries the count.
+      const feedLink = page.getByRole('link', { name: /Feed/ }).filter({ visible: true }).first();
+      await expect(feedLink).toContainText('1');
+
+      // Answering clears the entry and the badge.
+      await entry.getByText('Small fix').click();
+      await entry.getByRole('button', { name: 'Answer' }).click();
+      await expect(entries).toHaveCount(0, { timeout: 20000 });
+      await expect(feedLink).not.toContainText('1', { timeout: 45000 });
+
+      // A session that finishes waits for approval, as Done.
+      const finished = await request.post(`${sessionUrl(assigned.item_number)}/send`, { headers, data: { text: '[e2e] finish' } });
+      expect(finished.ok()).toBeTruthy();
+      await expect.poll(async () => {
+        const res = await request.get(sessionUrl(assigned.item_number), { headers });
+        return (await res.json()).data.loom?.verdict;
+      }, { timeout: 15000 }).toBe('done');
+      await page.reload();
+      await expect(entries).toHaveCount(1, { timeout: 60000 });
+      await expect(entry).toContainText('Done');
+      await expect(entry).toContainText('Finished: PR is up');
+
+      // Approve sends "Approve" to the session; the stub stays done, so the entry stays.
+      await entry.getByRole('button', { name: 'Approve' }).click();
+      await expect.poll(async () => {
+        const session = (await stubSessions(request)).find((s) => s.replies.includes('Approve'));
+        return session !== undefined;
+      }, { timeout: 15000 }).toBe(true);
+      await expect(entries).toHaveCount(1);
+
+      // The item link opens the Agent tab.
+      await entry.getByRole('link', { name: new RegExp(displayId) }).click();
+      await expect(page).toHaveURL(new RegExp(`/items/${assigned.item_number}\\?tab=agent$`));
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+});

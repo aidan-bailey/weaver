@@ -209,6 +209,38 @@ func (r *GitHubInstallationRepository) ListActiveForNamespace(ctx context.Contex
 	return scanGitHubInstallationRows(rows)
 }
 
+// ListActiveLoginsForNamespaces returns, for each of the given namespaces, the
+// account logins of its active granted installations, in one query.
+// Namespaces without one are absent from the map.
+func (r *GitHubInstallationRepository) ListActiveLoginsForNamespaces(ctx context.Context, namespaceIDs []uuid.UUID) (map[uuid.UUID][]string, error) {
+	out := map[uuid.UUID][]string{}
+	if len(namespaceIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT g.namespace_id, gi.account_login
+		 FROM github_installations gi
+		 JOIN namespace_github_installations g ON g.installation_id = gi.id
+		 WHERE g.namespace_id = ANY($1) AND gi.status = $2
+		 ORDER BY g.namespace_id, lower(gi.account_login)`, pq.Array(namespaceIDs), model.GitHubInstallationActive)
+	if err != nil {
+		return nil, fmt.Errorf("listing github installation logins for namespaces: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nsID uuid.UUID
+		var login string
+		if err := rows.Scan(&nsID, &login); err != nil {
+			return nil, fmt.Errorf("scanning github installation login: %w", err)
+		}
+		out[nsID] = append(out[nsID], login)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating github installation logins: %w", err)
+	}
+	return out, nil
+}
+
 // FindActiveGrantedInstallation returns the active installation granted to a
 // namespace whose account login is owner (case-insensitive).
 func (r *GitHubInstallationRepository) FindActiveGrantedInstallation(ctx context.Context, namespaceID uuid.UUID, owner string) (*model.GitHubInstallation, error) {

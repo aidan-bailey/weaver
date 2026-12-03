@@ -883,25 +883,107 @@ func TestListAcross_WithoutCatalogOnlyScopedProjectsLink(t *testing.T) {
 	}
 }
 
-func TestListAcross_AnnotatesAuthAndMirrorPerNamespace(t *testing.T) {
+// srCountingAuthSources counts how a service resolves auth sources.
+type srCountingAuthSources struct {
+	logins        map[uuid.UUID]map[string]bool
+	singleLookups int
+	batchLookups  int
+	batchedIDs    []uuid.UUID
+}
+
+func (f *srCountingAuthSources) AuthSources(_ context.Context, id uuid.UUID) (map[string]bool, error) {
+	f.singleLookups++
+	return f.logins[id], nil
+}
+
+func (f *srCountingAuthSources) AuthSourcesFor(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	f.batchLookups++
+	f.batchedIDs = ids
+	return f.logins, nil
+}
+
+// TestListAcross_AuthSourcesBatched pins that a page whose rows come from
+// several namespaces costs one installation lookup, not one per namespace.
+func TestListAcross_AuthSourcesBatched(t *testing.T) {
 	e := newSRTestEnv(t)
 	info := e.nsUser(model.NamespaceRoleMember)
-	repo := e.seedRepo(t, e.ns.ID, "https://github.com/acme/api")
+	other := e.addNamespace("other")
+	third := e.addNamespace("third")
+	app := e.seedRepo(t, e.ns.ID, "https://github.com/acme/api")
+	appOther := e.seedRepo(t, other.ID, "https://github.com/acme/web")
+	noneThird := e.seedRepo(t, third.ID, "https://github.com/acme/cli")
 	tok := "enc(x)"
 	withToken := e.seedRepo(t, e.ns.ID, "https://github.com/acme/tok")
-	withToken.TokenEnc = &tok
 	e.catalog.repos[withToken.ID].TokenEnc = &tok
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: other.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: third.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+	sources := &srCountingAuthSources{logins: map[uuid.UUID]map[string]bool{
+		e.ns.ID: {"acme": true}, other.ID: {"acme": true}, third.ID: {},
+	}}
+	e.svc.SetAuthSources(sources)
 
 	rows, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), nil, true, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if sources.batchLookups != 1 || sources.singleLookups != 0 {
+		t.Errorf("batched lookups = %d, per-namespace lookups = %d; want 1 and 0", sources.batchLookups, sources.singleLookups)
+	}
+	if !sameIDs(sources.batchedIDs, []uuid.UUID{e.ns.ID, other.ID, third.ID}) {
+		t.Errorf("batched namespaces = %v, want each page namespace once", sources.batchedIDs)
+	}
 	got := map[uuid.UUID]string{}
 	for _, r := range rows {
 		got[r.Repo.ID] = r.Repo.AuthSource
 	}
-	if got[repo.ID] != model.SourceRepoAuthNone || got[withToken.ID] != model.SourceRepoAuthToken {
-		t.Errorf("auth sources = %v, want none for the first and token for the second", got)
+	want := map[uuid.UUID]string{
+		app.ID: model.SourceRepoAuthApp, appOther.ID: model.SourceRepoAuthApp,
+		noneThird.ID: model.SourceRepoAuthNone, withToken.ID: model.SourceRepoAuthToken,
+	}
+	for id, w := range want {
+		if got[id] != w {
+			t.Errorf("repo %s: AuthSource = %q, want %q", id, got[id], w)
+		}
+	}
+}
+
+func TestListAcross_AuthSourcesFailureFallsBack(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.svc.SetAuthSources(srFakeAuthSources{err: errors.New("db down")})
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/acme/api")
+	rows, _, err := e.svc.ListAcross(context.Background(), e.nsUser(model.NamespaceRoleMember), scopeOf(false), nil, true, nil, 10)
+	if err != nil || len(rows) != 1 || rows[0].Repo.ID != repo.ID || rows[0].Repo.AuthSource != model.SourceRepoAuthNone {
+		t.Fatalf("rows = %+v, %v; want the repository listed without an app auth source", rows, err)
+	}
+}
+
+// slugLookupCounter counts GetBySlug calls on the namespace fake.
+type slugLookupCounter struct {
+	SourceRepoNamespaceLookup
+	getBySlug int
+}
+
+func (c *slugLookupCounter) GetBySlug(ctx context.Context, slug string) (*model.Namespace, error) {
+	c.getBySlug++
+	return c.SourceRepoNamespaceLookup.GetBySlug(ctx, slug)
+}
+
+func TestListAcross_NamespaceFilterResolvesSlugsWithoutPerSlugLookups(t *testing.T) {
+	e := newSRTestEnv(t)
+	other := e.addNamespace("other")
+	info := e.nsUser(model.NamespaceRoleMember)
+	e.nsMembers.Add(context.Background(), &model.NamespaceMember{NamespaceID: other.ID, UserID: info.UserID, Role: model.NamespaceRoleMember})
+	counter := &slugLookupCounter{SourceRepoNamespaceLookup: e.svc.namespaces}
+	e.svc.namespaces = counter
+
+	if _, _, err := e.svc.ListAcross(context.Background(), info, scopeOf(false), []string{"other", "acme", "nope"}, true, nil, 10); err != nil {
+		t.Fatal(err)
+	}
+	if counter.getBySlug != 0 {
+		t.Errorf("GetBySlug called %d times, want 0", counter.getBySlug)
+	}
+	if !sameIDs(e.catalog.acrossCatalogIDs, []uuid.UUID{other.ID, e.ns.ID}) {
+		t.Errorf("catalog namespaces = %v, want other and acme", e.catalog.acrossCatalogIDs)
 	}
 }
 

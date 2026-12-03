@@ -69,6 +69,8 @@ type SourceRepoEncryptor interface {
 // installations cover (GitHubAppService).
 type SourceRepoAuthSources interface {
 	AuthSources(ctx context.Context, namespaceID uuid.UUID) (map[string]bool, error)
+	// AuthSourcesFor does the same for several namespaces in one query.
+	AuthSourcesFor(ctx context.Context, namespaceIDs []uuid.UUID) (map[uuid.UUID]map[string]bool, error)
 }
 
 // SourceRepoMirrors reads repositories' mirror status and queues mirror
@@ -222,57 +224,51 @@ func (s *SourceRepoService) ListAcross(ctx context.Context, info *model.AuthInfo
 }
 
 // catalogNamespaceIDs returns the namespaces whose whole catalog the caller
-// may browse, narrowed to filter's slugs when given.
+// may browse, narrowed to filter's slugs when given. Slugs resolve against
+// one namespace listing, never one lookup per slug.
 func (s *SourceRepoService) catalogNamespaceIDs(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, filter []string) ([]uuid.UUID, error) {
-	if scope.AllProjects {
-		all, err := s.namespaces.List(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("listing namespaces: %w", err)
+	var member []uuid.UUID
+	if !scope.AllProjects {
+		var err error
+		if member, err = s.nsMembers.ListNamespaceIDsByUser(ctx, info.UserID); err != nil {
+			return nil, fmt.Errorf("listing namespace memberships: %w", err)
 		}
-		ids := make([]uuid.UUID, 0, len(all))
-		for _, ns := range all {
-			if len(filter) == 0 || slices.Contains(filter, ns.Slug) {
-				ids = append(ids, ns.ID)
-			}
+		if len(filter) == 0 {
+			return member, nil
 		}
-		return ids, nil
 	}
 
-	member, err := s.nsMembers.ListNamespaceIDsByUser(ctx, info.UserID)
+	all, err := s.namespaces.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("listing namespace memberships: %w", err)
+		return nil, fmt.Errorf("listing namespaces: %w", err)
 	}
-	if len(filter) == 0 {
-		return member, nil
-	}
-	var ids []uuid.UUID
-	for _, slug := range filter {
-		ns, err := s.namespaces.GetBySlug(ctx, slug)
-		if errors.Is(err, model.ErrNotFound) {
+	ids := make([]uuid.UUID, 0, len(all))
+	for _, ns := range all {
+		if len(filter) > 0 && !slices.Contains(filter, ns.Slug) {
 			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("resolving namespace %q: %w", slug, err)
+		if !scope.AllProjects && !slices.Contains(member, ns.ID) {
+			continue
 		}
-		if slices.Contains(member, ns.ID) && !slices.Contains(ids, ns.ID) {
-			ids = append(ids, ns.ID)
-		}
+		ids = append(ids, ns.ID)
 	}
 	return ids, nil
 }
 
-// annotateRows sets AuthSource and Mirror on each row's repository. A
-// namespace's App installations are looked up once for all its rows.
+// annotateRows sets AuthSource and Mirror on each row's repository. The App
+// installations of every namespace on the page are looked up in one query.
 func (s *SourceRepoService) annotateRows(ctx context.Context, rows []model.ScopedSourceRepo) {
-	logins := map[uuid.UUID]map[string]bool{}
+	var nsIDs []uuid.UUID
+	for i := range rows {
+		if ns := rows[i].Repo.NamespaceID; !slices.Contains(nsIDs, ns) {
+			nsIDs = append(nsIDs, ns)
+		}
+	}
+	logins := s.authLoginsFor(ctx, nsIDs)
 	repos := make([]model.SourceRepo, len(rows))
 	for i := range rows {
 		repo := rows[i].Repo
-		ns := repo.NamespaceID
-		if _, ok := logins[ns]; !ok {
-			logins[ns] = s.authLogins(ctx, &ns)
-		}
-		repo.AuthSource = authSourceFor(&repo, logins[ns])
+		repo.AuthSource = authSourceFor(&repo, logins[repo.NamespaceID])
 		repos[i] = repo
 	}
 	s.annotateMirrors(ctx, repos)
@@ -643,6 +639,20 @@ func (s *SourceRepoService) authLogins(ctx context.Context, namespaceID *uuid.UU
 		return nil
 	}
 	logins, err := s.authSources.AuthSources(ctx, *namespaceID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("resolving github app auth sources")
+		return nil
+	}
+	return logins
+}
+
+// authLoginsFor is authLogins for several namespaces in one query. A lookup
+// failure is logged and treated as none.
+func (s *SourceRepoService) authLoginsFor(ctx context.Context, namespaceIDs []uuid.UUID) map[uuid.UUID]map[string]bool {
+	if s.authSources == nil || len(namespaceIDs) == 0 {
+		return nil
+	}
+	logins, err := s.authSources.AuthSourcesFor(ctx, namespaceIDs)
 	if err != nil {
 		log.Ctx(ctx).Warn().Err(err).Msg("resolving github app auth sources")
 		return nil

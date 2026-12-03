@@ -296,6 +296,14 @@ func (f srHFakeAuthSources) AuthSources(context.Context, uuid.UUID) (map[string]
 	return f, nil
 }
 
+func (f srHFakeAuthSources) AuthSourcesFor(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]bool, error) {
+	out := map[uuid.UUID]map[string]bool{}
+	for _, id := range ids {
+		out[id] = f
+	}
+	return out, nil
+}
+
 func TestSourceRepoHandler_ResponseCarriesAuth(t *testing.T) {
 	e := newSRHandlerEnv(t)
 	e.h.repos.SetAuthSources(srHFakeAuthSources{"acme": true})

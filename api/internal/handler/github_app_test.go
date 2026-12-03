@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,16 @@ func (f *gaHFakeInstallations) ListActiveForNamespace(_ context.Context, ns uuid
 	for k := range f.grants {
 		if e := f.byID[k[1]]; k[0] == ns && e.Status == model.GitHubInstallationActive {
 			out = append(out, *e)
+		}
+	}
+	return out, nil
+}
+
+func (f *gaHFakeInstallations) ListActiveLoginsForNamespaces(_ context.Context, ids []uuid.UUID) (map[uuid.UUID][]string, error) {
+	out := map[uuid.UUID][]string{}
+	for k := range f.grants {
+		if e := f.byID[k[1]]; e.Status == model.GitHubInstallationActive && slices.Contains(ids, k[0]) {
+			out[k[0]] = append(out[k[0]], e.AccountLogin)
 		}
 	}
 	return out, nil

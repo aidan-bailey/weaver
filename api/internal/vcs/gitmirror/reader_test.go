@@ -554,8 +554,9 @@ func TestReader_Tree_FilePath(t *testing.T) {
 func TestReader_Tree_Submodule(t *testing.T) {
 	root, id := newMirror(t)
 	gitDir := filepath.Join(root, id.String()+".git")
-	// A gitlink entry (mode 160000) pointing at a commit not in the mirror.
-	main := revParse(t, root, id, "refs/heads/main")
+	// A gitlink entry (mode 160000) pointing at a commit that is not in the
+	// mirror, as a submodule's commit normally is not.
+	main := strings.Repeat("1", 40)
 	treeText := "160000 commit " + main + "\tsub\n"
 	cmd := exec.Command("git", "mktree")
 	cmd.Dir = gitDir
@@ -572,8 +573,11 @@ func TestReader_Tree_Submodule(t *testing.T) {
 		t.Errorf("tree = %+v, %v", got, err)
 	}
 	one, err := r.Tree(context.Background(), id, commit, "sub", false)
-	if err != nil || len(one.Entries) != 1 || one.Entries[0].Type != model.CodeEntrySubmodule {
+	if err != nil || len(one.Entries) != 1 || one.Entries[0].Path != "sub" || one.Entries[0].Type != model.CodeEntrySubmodule {
 		t.Errorf("tree of the submodule path = %+v, %v", one, err)
+	}
+	if _, err := r.File(context.Background(), id, commit, "sub", model.CodeFileRange{}); !errors.Is(err, ErrPathNotFound) {
+		t.Errorf("File(submodule) = %v, want ErrPathNotFound", err)
 	}
 }
 
@@ -670,6 +674,12 @@ func TestReader_BadPathAndMissingMirror(t *testing.T) {
 	unknown := strings.Repeat("1", 40)
 	if _, err := r.Tree(ctx, id, unknown, "", false); !errors.Is(err, ErrRefNotFound) {
 		t.Errorf("Tree(unknown commit) = %v, want ErrRefNotFound", err)
+	}
+	if _, err := r.Tree(ctx, id, unknown, "src", false); !errors.Is(err, ErrRefNotFound) {
+		t.Errorf("Tree(unknown commit, src) = %v, want ErrRefNotFound", err)
+	}
+	if _, err := r.File(ctx, id, unknown, "README.md", model.CodeFileRange{}); !errors.Is(err, ErrRefNotFound) {
+		t.Errorf("File(unknown commit) = %v, want ErrRefNotFound", err)
 	}
 }
 
@@ -1008,5 +1018,47 @@ func TestReader_ReadsFailWithoutARepository(t *testing.T) {
 	}
 	if _, err := r.Search(ctx, id, commit, "a", model.CodeSearchOptions{}); err == nil || errors.Is(err, ErrInvalidQuery) {
 		t.Errorf("Search = %v, want a git failure", err)
+	}
+}
+
+// A file name with a newline in it (git allows it) must not break Search for
+// the rest of the repository, and Tree and File must handle it.
+func TestReader_NewlineInPath(t *testing.T) {
+	const name = "dir/a\nb.txt"
+	root, id := newMirrorWith(t, map[string]string{name: "needle\n", "plain.txt": "needle\n"})
+	r, id, commit := readerFor(t, root, id)
+	ctx := context.Background()
+
+	res, err := r.Search(ctx, id, commit, "needle", model.CodeSearchOptions{})
+	if err != nil {
+		t.Fatalf("Search failed because of one odd file name: %v", err)
+	}
+	if len(res.Matches) == 0 || res.Matches[0].Path != "plain.txt" {
+		t.Errorf("Search = %+v, want the plain.txt match", res.Matches)
+	}
+	for _, m := range res.Matches {
+		if strings.Contains(m.Path, "\n") {
+			t.Errorf("match with a broken path %q", m.Path)
+		}
+	}
+
+	tree, err := r.Tree(ctx, id, commit, "dir", false)
+	if err != nil || len(tree.Entries) != 1 || tree.Entries[0].Path != name {
+		t.Errorf("Tree(dir) = %+v, %v", tree, err)
+	}
+	tree, err = r.Tree(ctx, id, commit, name, false)
+	if err != nil || len(tree.Entries) != 1 || tree.Entries[0].Path != name {
+		t.Errorf("Tree(file) = %+v, %v", tree, err)
+	}
+	rec, err := r.Tree(ctx, id, commit, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := entryByPath(rec.Entries, name); !ok {
+		t.Errorf("recursive tree lacks %q: %+v", name, rec.Entries)
+	}
+	file, err := r.File(ctx, id, commit, name, model.CodeFileRange{})
+	if err != nil || file.Content != "needle\n" {
+		t.Errorf("File = %+v, %v", file, err)
 	}
 }

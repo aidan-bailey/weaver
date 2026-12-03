@@ -248,29 +248,60 @@ func (r *Reader) readTarget(repoID uuid.UUID, commit, path string) (dir, clean s
 	return dir, clean, nil
 }
 
-// gitNotFound reports whether err is git saying an object name or a path in a
-// tree does not exist, as opposed to any other failure.
+// gitNotFound reports whether err is git saying the commit it was given is not
+// an object it can read as a tree (unknown, or not a commit), as opposed to any
+// other failure.
 func gitNotFound(code int, err error) bool {
 	if code != 128 || err == nil {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "Not a valid object name") ||
-		strings.Contains(msg, "does not exist in") ||
-		strings.Contains(msg, "exists on disk, but not in")
+	return strings.Contains(msg, "Not a valid object name") || strings.Contains(msg, "not a tree object")
 }
 
-// objectType returns the type of the object spec names (blob, tree or commit).
-// A spec that names nothing gives ErrPathNotFound.
-func (r *Reader) objectType(ctx context.Context, dir, spec string) (string, error) {
-	out, _, code, err := r.runner.run(ctx, dir, 64, "cat-file", "-t", spec)
+// treeRecord is one parsed `ls-tree --long -z` record.
+type treeRecord struct {
+	mode, typ, name string
+	size            int64 // -1 for anything but a blob
+}
+
+// parseTreeRecord parses "<mode> <type> <object> <size>\t<name>".
+func parseTreeRecord(rec string) (treeRecord, error) {
+	meta, name, ok := strings.Cut(rec, "\t")
+	fields := strings.Fields(meta)
+	if !ok || len(fields) != 4 {
+		return treeRecord{}, fmt.Errorf("listing a tree: unexpected record %q", rec)
+	}
+	tr := treeRecord{mode: fields[0], typ: fields[1], name: name, size: -1}
+	if fields[3] != "-" {
+		size, err := strconv.ParseInt(fields[3], 10, 64)
+		if err != nil {
+			return treeRecord{}, fmt.Errorf("listing a tree: bad size in %q", rec)
+		}
+		tr.size = size
+	}
+	return tr, nil
+}
+
+// lookup returns the entry for path (not the root) in commit, from its parent
+// tree's listing. The type comes from the listing rather than from asking git
+// about the object, because a submodule's commit is normally not in the mirror
+// and git cannot describe it. A path that names nothing gives ErrPathNotFound,
+// and a commit git does not know gives ErrRefNotFound.
+func (r *Reader) lookup(ctx context.Context, dir, commit, path string) (treeRecord, error) {
+	out, _, code, err := r.runner.run(ctx, dir, maxPathLen+256, "ls-tree", "--long", "-z", commit, "--", path)
 	if err != nil {
 		if gitNotFound(code, err) {
-			return "", ErrPathNotFound
+			return treeRecord{}, fmt.Errorf("%w: commit %s", ErrRefNotFound, commit)
 		}
-		return "", fmt.Errorf("reading an object type (exit %d): %w", code, err)
+		return treeRecord{}, fmt.Errorf("looking up a path (exit %d): %w", code, err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	// A literal pathspec matches the one entry, so there is at most one record.
+	rec, _, _ := strings.Cut(string(out), "\x00")
+	if rec == "" {
+		return treeRecord{}, fmt.Errorf("%w: %q", ErrPathNotFound, path)
+	}
+	return parseTreeRecord(rec)
 }
 
 // Tree lists the directory at path in commit. Entry paths are from the
@@ -281,38 +312,36 @@ func (r *Reader) Tree(ctx context.Context, repoID uuid.UUID, commit, path string
 	if err != nil {
 		return model.CodeTree{}, err
 	}
-	spec := commit + "^{tree}"
-	if path != "" {
-		spec = commit + ":" + path
-	}
-	kind, err := r.objectType(ctx, dir, spec)
-	if errors.Is(err, ErrPathNotFound) {
-		if path == "" {
-			return model.CodeTree{}, fmt.Errorf("%w: commit %s", ErrRefNotFound, commit)
-		}
-		return model.CodeTree{}, fmt.Errorf("%w: %q", ErrPathNotFound, path)
-	}
-	if err != nil {
-		return model.CodeTree{}, err
-	}
-
 	args := []string{"ls-tree", "--long", "-z"}
 	prefix := ""
-	if kind == "tree" {
+	switch {
+	case path == "":
 		if recursive {
 			args = append(args, "-r")
 		}
-		args = append(args, spec)
-		if path != "" {
-			prefix = path + "/"
+		args = append(args, commit+"^{tree}")
+	default:
+		rec, err := r.lookup(ctx, dir, commit, path)
+		if err != nil {
+			return model.CodeTree{}, err
 		}
-	} else {
-		// A blob or a submodule commit: its own entry, found by name in its
-		// parent. GIT_LITERAL_PATHSPECS keeps the name literal.
-		args = append(args, commit, "--", path)
+		if rec.typ == "tree" {
+			if recursive {
+				args = append(args, "-r")
+			}
+			args = append(args, commit+":"+path)
+			prefix = path + "/"
+		} else {
+			// A blob or a submodule: its own entry. GIT_LITERAL_PATHSPECS keeps
+			// the name literal.
+			args = append(args, commit, "--", path)
+		}
 	}
 	out, cut, code, err := r.runner.run(ctx, dir, r.maxTreeOut, args...)
 	if err != nil {
+		if path == "" && gitNotFound(code, err) {
+			return model.CodeTree{}, fmt.Errorf("%w: commit %s", ErrRefNotFound, commit)
+		}
 		return model.CodeTree{}, fmt.Errorf("listing a tree (exit %d): %w", code, err)
 	}
 	if cut {
@@ -337,16 +366,14 @@ func (r *Reader) Tree(ctx context.Context, repoID uuid.UUID, commit, path string
 	return tree, nil
 }
 
-// parseTreeEntry parses one `ls-tree --long -z` record,
-// "<mode> <type> <object> <size>\t<name>", and prefixes the name.
+// parseTreeEntry parses one `ls-tree --long -z` record and prefixes its name.
 func parseTreeEntry(rec, prefix string) (model.CodeTreeEntry, error) {
-	meta, name, ok := strings.Cut(rec, "\t")
-	fields := strings.Fields(meta)
-	if !ok || len(fields) != 4 {
-		return model.CodeTreeEntry{}, fmt.Errorf("listing a tree: unexpected record %q", rec)
+	tr, err := parseTreeRecord(rec)
+	if err != nil {
+		return model.CodeTreeEntry{}, err
 	}
-	entry := model.CodeTreeEntry{Path: prefix + name}
-	switch fields[0] {
+	entry := model.CodeTreeEntry{Path: prefix + tr.name}
+	switch tr.mode {
 	case "040000":
 		entry.Type = model.CodeEntryDir
 	case "120000":
@@ -355,14 +382,8 @@ func parseTreeEntry(rec, prefix string) (model.CodeTreeEntry, error) {
 		entry.Type = model.CodeEntrySubmodule
 	default:
 		entry.Type = model.CodeEntryFile
-	}
-	if fields[3] != "-" {
-		size, err := strconv.ParseInt(fields[3], 10, 64)
-		if err != nil {
-			return model.CodeTreeEntry{}, fmt.Errorf("listing a tree: bad size in %q", rec)
-		}
-		if entry.Type == model.CodeEntryFile {
-			entry.Size = &size
+		if tr.size >= 0 {
+			entry.Size = &tr.size
 		}
 	}
 	return entry, nil
@@ -382,25 +403,16 @@ func (r *Reader) File(ctx context.Context, repoID uuid.UUID, commit, path string
 	if path == "" {
 		return model.CodeFile{}, fmt.Errorf("%w: the repository root is not a file", ErrPathNotFound)
 	}
-	spec := commit + ":" + path
-	kind, err := r.objectType(ctx, dir, spec)
+	rec, err := r.lookup(ctx, dir, commit, path)
 	if err != nil {
-		if errors.Is(err, ErrPathNotFound) {
-			return model.CodeFile{}, fmt.Errorf("%w: %q", ErrPathNotFound, path)
-		}
 		return model.CodeFile{}, err
 	}
-	if kind != "blob" {
+	if rec.typ != "blob" {
+		// A directory or a submodule.
 		return model.CodeFile{}, fmt.Errorf("%w: %q is not a file", ErrPathNotFound, path)
 	}
-	out, _, code, err := r.runner.run(ctx, dir, 32, "cat-file", "-s", spec)
-	if err != nil {
-		return model.CodeFile{}, fmt.Errorf("reading a file size (exit %d): %w", code, err)
-	}
-	size, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil {
-		return model.CodeFile{}, fmt.Errorf("reading a file size: unexpected output %q", out)
-	}
+	size := rec.size
+	spec := commit + ":" + path
 	if size > r.maxBlob {
 		return model.CodeFile{}, fmt.Errorf("%w: %d bytes, limit %d", ErrFileTooLarge, size, r.maxBlob)
 	}
@@ -517,14 +529,17 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 		if len(rec) == 0 {
 			continue
 		}
+		// git writes a path raw, so a file name containing a newline breaks its
+		// record across lines. Those fragments do not parse and are skipped:
+		// one oddly named file in a repository must not fail every search.
 		parts := bytes.SplitN(rec, []byte{0}, 3)
 		if len(parts) != 3 {
-			return model.CodeSearchResult{}, fmt.Errorf("searching: unexpected output %q", rec)
+			continue
 		}
 		file, ok := strings.CutPrefix(string(parts[0]), commit+":")
 		lineNo, convErr := strconv.Atoi(string(parts[1]))
 		if !ok || convErr != nil {
-			return model.CodeSearchResult{}, fmt.Errorf("searching: unexpected output %q", rec)
+			continue
 		}
 		if perFile[file]++; perFile[file] > r.maxPerFile {
 			res.Truncated = true

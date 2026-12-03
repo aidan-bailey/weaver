@@ -82,6 +82,8 @@ type SessionState struct {
 	Group      string
 	Verdict    string
 	WaitReason string
+	// Since is when loom last changed the session's status, as loom wrote it.
+	Since string
 	// LiveJobs counts the session's jobs that are held, queued or running.
 	LiveJobs int
 }
@@ -185,6 +187,7 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 		Status  string `json:"status"`
 		Group   string `json:"group"`
 		Verdict string `json:"verdict"`
+		Since   string `json:"since"`
 		Wait    struct {
 			Reason string `json:"reason"`
 		} `json:"wait"`
@@ -202,7 +205,7 @@ func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, Sessio
 			live++
 		}
 	}
-	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, LiveJobs: live}, nil
+	return json.RawMessage(data), SessionState{Status: s.Status, Group: s.Group, Verdict: s.Verdict, WaitReason: s.Wait.Reason, Since: s.Since, LiveJobs: live}, nil
 }
 
 // Turns returns a page of the session's turns unchanged.

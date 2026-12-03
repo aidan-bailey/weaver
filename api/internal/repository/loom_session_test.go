@@ -112,7 +112,7 @@ func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
 func TestLoomSessionColumns_IncludeClose(t *testing.T) {
 	for _, want := range []string{
 		"close_requested_at", "close_requested_by", "close_step", "close_error",
-		"close_skip_jobs", "archive_zip_key", "archive_zip_bytes", "archived_at",
+		"close_skip_jobs", "close_wrap_up_sent_at", "close_wrap_up_since", "close_skip_wrap_up", "archive_zip_key", "archive_zip_bytes", "archived_at",
 	} {
 		if !strings.Contains(loomSessionColumns, want) {
 			t.Errorf("loomSessionColumns lacks %q", want)
@@ -129,7 +129,7 @@ func TestCloseWriters_GuardEndedAndRequested(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(src)
-	for _, fn := range []string{"SetCloseStep", "SetCloseError", "SetCloseSkipJobs", "FailClose", "SetArchived"} {
+	for _, fn := range []string{"SetCloseStep", "SetCloseError", "SetCloseSkipJobs", "SetWrapUpSent", "SetCloseSkipWrapUp", "FailClose", "SetArchived"} {
 		start := strings.Index(text, "func (r *LoomSessionRepository) "+fn+"(")
 		if start < 0 {
 			t.Fatalf("%s not found", fn)
@@ -157,6 +157,32 @@ func TestEndGoneQuery_Shape(t *testing.T) {
 	} {
 		if !strings.Contains(endGoneQuery, want) {
 			t.Errorf("endGoneQuery lacks %q", want)
+		}
+	}
+}
+
+// RequestClose restarts the wrap-up's skip flag but keeps what was sent, so a
+// retried close does not ask the agent to wrap up twice.
+func TestRequestClose_ResetsSkipWrapUpKeepsSent(t *testing.T) {
+	src, err := os.ReadFile("loom_session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "func (r *LoomSessionRepository) RequestClose(")
+	if start < 0 {
+		t.Fatal("RequestClose not found")
+	}
+	body := text[start:]
+	if end := strings.Index(body[1:], "\n}\n"); end >= 0 {
+		body = body[:end+1]
+	}
+	if !strings.Contains(body, "close_skip_wrap_up = false") {
+		t.Error("RequestClose does not clear close_skip_wrap_up")
+	}
+	for _, not := range []string{"close_wrap_up_sent_at", "close_wrap_up_since"} {
+		if strings.Contains(body, not) {
+			t.Errorf("RequestClose must leave %s untouched", not)
 		}
 	}
 }

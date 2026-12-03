@@ -31,6 +31,8 @@ export interface AgentSession {
   /** An error key (translate as `errors.<key>`) when the last close attempt failed. */
   close_error: string | null
   close_skip_jobs: boolean
+  close_wrap_up_sent_at: string | null
+  close_skip_wrap_up: boolean
   archived_at: string | null
 }
 

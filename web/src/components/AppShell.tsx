@@ -140,7 +140,7 @@ function AppShellContent() {
       keys: ['g', 'i'],
       callback: () => guardedNavigate('/user/inbox'),
     })
-  }, [registerSequentialCombo])
+  }, [guardedNavigate, registerSequentialCombo])
   useLayoutEffect(() => {
     if (!activeProjectKey) return
     return registerSequentialCombo({

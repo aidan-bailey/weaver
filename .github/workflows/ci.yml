@@ -58,7 +58,7 @@ jobs:
           echo "Installing npm@${NPM_VERSION}"
           npm install -g "npm@${NPM_VERSION}"
 
-      - name: Run tests and build
+      - name: Run lint, tests and build
         run: make test-web
 
   test-e2e:

@@ -65,10 +65,6 @@ export function StatsTimelineChart({ projectKey }: Props) {
     }
   }, [prefLoaded, savedRange, initialized])
 
-  // Feature toggle: hidden when explicitly disabled
-  const featureEnabled = publicSettings?.feature_stats_timeline !== false
-  if (!featureEnabled) return null
-
   const handlePreset = (r: StatsRange) => {
     setRange(r)
     setIsCustomActive(false)
@@ -110,6 +106,10 @@ export function StatsTimelineChart({ projectKey }: Props) {
       }
     })
   }, [points, range_])
+
+  // Feature toggle: hidden when explicitly disabled
+  const featureEnabled = publicSettings?.feature_stats_timeline !== false
+  if (!featureEnabled) return null
 
   const colors = {
     todo: isDark ? '#93c5fd' : '#3b82f6',        // blue

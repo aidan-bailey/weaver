@@ -505,7 +505,7 @@ export function WorkItemListPage() {
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
   const bulkMutation = useBulkUpdateWorkItems(projectKey ?? '')
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
-  const items = result?.data ?? []
+  const items = useMemo(() => result?.data ?? [], [result?.data])
 
   function toggleSelect(itemNumber: number) {
     setSelected((prev) => {

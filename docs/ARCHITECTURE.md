@@ -227,7 +227,9 @@ Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
 
 - `GET /api/v1/items`: work items; filters are the per-project list's, plus `status_category`
   (`todo`, `in_progress`, `done`, `cancelled`). `status` and a display-ID `parent` are rejected
-  with 400 (status names are per workflow, and a key is ambiguous across namespaces). Rows carry
+  with 400 (status names are per workflow, and a key is ambiguous across namespaces). The search
+  box's qualifiers `is:blocked`, `is:ready`, `has:parent` and `has:sub-items` apply as in a
+  project; a `parent:<id>` qualifier is a 400 (`parent_needs_project`). Rows carry
   no SLA info. The web shows a list and a board whose columns are the four categories.
 - `GET /api/v1/milestones`: milestones with progress.
 - `GET /api/v1/repositories`: repositories linked to an in-scope project, plus the whole catalog
@@ -238,9 +240,13 @@ Namespace middleware (`GlobalHandler`, `api/internal/handler/global.go`):
 Each takes optional `namespace=a,b` and `project=<namespace>/<KEY>,...`, which only narrow: an
 unknown or out-of-scope slug contributes nothing, and a bare key that matches projects in more
 than one namespace is a 400. Every row carries `namespace_slug`, `namespace_name`,
-`namespace_icon`, `namespace_color` and `project_name`, and the client builds links from them
-(`toUrlSegment(namespace_slug)`), since two namespaces can share a key. The MCP
-`list_work_items` calls `/items` when given no `project`.
+`namespace_icon` and `namespace_color`. Item, milestone and agent-session rows also carry
+`project_key` and `project_name`; repository rows carry `projects[]`
+instead, one entry (`namespace_slug`, `project_key`, `project_name`) per in-scope project that
+links the repository, since a catalog repository may link none. The client builds links from
+these (`toUrlSegment(namespace_slug)`), since two namespaces can share a key. The MCP
+`list_work_items` calls `/items` when given no `project`, adding `namespace=` for the namespace its
+project routes use (`set_namespace`, else `WEAVER_NAMESPACE`, else the saved login's) unless that is `default`.
 
 **Scope.** `ProjectService.ResolveScope` is the authorization boundary: the caller's projects
 where their `project_members` role is not `customer`. A global admin sees every non-deleted
@@ -252,7 +258,12 @@ request and never cached, so removing a member takes effect on the next request.
 the scope query (`ProjectRepository.ListScope`, returning each in-scope project with its
 namespace), then one list query filtered with `project_id = ANY(...)` over the scope's IDs.
 Namespace labels come from the scope, so the list SQL has no extra joins. Items add one lookup
-of the page's status categories (`work_item_categories`) for the board.
+of the page's status categories (`work_item_categories`) for the board, plus the batched
+sub-item, blocker and parent summaries. Repositories add, whatever the namespace count: one
+`namespace_members` lookup, one namespace listing when `namespace=` is given or the caller is
+an admin, one query for the page's GitHub App installations
+(`GitHubAppService.AuthSourcesFor`, `namespace_id = ANY($1)`) and one for mirror statuses;
+`TestListAcross_AuthSourcesBatched` pins the installation lookup.
 
 ### Identity and data patterns
 

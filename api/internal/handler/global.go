@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"cmp"
 	"net/http"
 	"net/url"
 	"slices"
@@ -154,8 +155,30 @@ type globalMilestoneResponse struct {
 	ProjectName    string `json:"project_name"`
 }
 
+// parseCursorLimit reads the cursor and limit paging parameters. A missing
+// cursor is nil and a missing limit is 0 (the repository applies its default);
+// a limit above maxLimit is clamped, not rejected. It returns a message when either
+// is invalid.
+func parseCursorLimit(q url.Values, maxLimit int) (cursor *uuid.UUID, limit int, msg string) {
+	if v := q.Get("cursor"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return nil, 0, "invalid cursor parameter"
+		}
+		cursor = &id
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return nil, 0, "invalid limit parameter"
+		}
+		limit = min(n, maxLimit)
+	}
+	return cursor, limit, ""
+}
+
 // parseMilestonePage reads status, cursor and limit; it returns a message when
-// one is invalid. A limit above the maximum is clamped, not rejected.
+// one is invalid.
 func parseMilestonePage(q url.Values) (model.MilestonePage, string) {
 	var page model.MilestonePage
 
@@ -163,20 +186,11 @@ func parseMilestonePage(q url.Values) (model.MilestonePage, string) {
 	if page.Status != "" && page.Status != model.MilestoneStatusOpen && page.Status != model.MilestoneStatusClosed {
 		return page, "invalid status parameter"
 	}
-	if v := q.Get("cursor"); v != "" {
-		id, err := uuid.Parse(v)
-		if err != nil {
-			return page, "invalid cursor parameter"
-		}
-		page.Cursor = &id
+	cursor, limit, msg := parseCursorLimit(q, model.MaxMilestonePageLimit)
+	if msg != "" {
+		return page, msg
 	}
-	if v := q.Get("limit"); v != "" {
-		limit, err := strconv.Atoi(v)
-		if err != nil || limit < 1 {
-			return page, "invalid limit parameter"
-		}
-		page.Limit = min(limit, model.MaxMilestonePageLimit)
-	}
+	page.Cursor, page.Limit = cursor, limit
 	return page, ""
 }
 
@@ -257,26 +271,6 @@ type globalRepositoryResponse struct {
 	Projects       []globalRepositoryProject `json:"projects"`
 }
 
-// parseRepositoryPage reads cursor and limit; it returns a message when one is
-// invalid. A limit above the maximum is clamped, not rejected.
-func parseRepositoryPage(q url.Values) (cursor *uuid.UUID, limit int, msg string) {
-	if v := q.Get("cursor"); v != "" {
-		id, err := uuid.Parse(v)
-		if err != nil {
-			return nil, 0, "invalid cursor parameter"
-		}
-		cursor = &id
-	}
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return nil, 0, "invalid limit parameter"
-		}
-		limit = min(n, model.MaxSourceRepoPageLimit)
-	}
-	return cursor, limit, ""
-}
-
 // Repositories handles GET /api/v1/repositories: repositories across the
 // caller's namespaces and projects, ordered by namespace slug and name and
 // paginated by cursor. A repository is listed when a project in the caller's
@@ -290,7 +284,7 @@ func (h *GlobalHandler) Repositories(w http.ResponseWriter, r *http.Request) {
 	}
 
 	q := r.URL.Query()
-	cursor, limit, msg := parseRepositoryPage(q)
+	cursor, limit, msg := parseCursorLimit(q, model.MaxSourceRepoPageLimit)
 	if msg != "" {
 		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
 		return
@@ -322,7 +316,7 @@ func (h *GlobalHandler) Repositories(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		slices.SortFunc(projects, func(a, b globalRepositoryProject) int {
-			return strings.Compare(a.NamespaceSlug+"/"+a.ProjectKey, b.NamespaceSlug+"/"+b.ProjectKey)
+			return cmp.Or(strings.Compare(a.NamespaceSlug, b.NamespaceSlug), strings.Compare(a.ProjectKey, b.ProjectKey))
 		})
 		rows[i] = globalRepositoryResponse{
 			sourceRepoResponse: toSourceRepoResponse(&repos[i].Repo),

@@ -541,7 +541,7 @@ func TestGlobalRepositories_CatalogOfMemberNamespace(t *testing.T) {
 	if projects, ok := row["projects"].([]interface{}); !ok || len(projects) != 0 {
 		t.Errorf("projects = %v, want an empty array", row["projects"])
 	}
-	if e.catalog.acrossCatalogIDs[0] != e.tf.NamespaceID || len(e.catalog.acrossCatalogIDs) != 1 {
+	if len(e.catalog.acrossCatalogIDs) != 1 || e.catalog.acrossCatalogIDs[0] != e.tf.NamespaceID {
 		t.Errorf("catalog namespaces = %v, want only team", e.catalog.acrossCatalogIDs)
 	}
 }
@@ -569,6 +569,34 @@ func TestGlobalRepositories_LinkedRepoOfNonMemberNamespace(t *testing.T) {
 	}
 	if len(e.catalog.acrossCatalogIDs) != 0 {
 		t.Errorf("catalog namespaces = %v, want none for a non-member", e.catalog.acrossCatalogIDs)
+	}
+}
+
+// A repository linked from namespaces "a" and "a-b" lists "a" first: the sort
+// compares slug then key, not the "slug/key" concatenation, where "-" sorts
+// before "/".
+func TestGlobalRepositories_LinkedProjectsSortBySlugThenKey(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := model.ScopedProject{ProjectID: uuid.New(), ProjectKey: "X", ProjectName: "X", NamespaceID: uuid.New(), NamespaceSlug: "a"}
+	ab := model.ScopedProject{ProjectID: uuid.New(), ProjectKey: "Y", ProjectName: "Y", NamespaceID: uuid.New(), NamespaceSlug: "a-b"}
+	e.scope.scopeRows = []model.ScopedProject{ab, a}
+	e.addRepo(e.tf, "api", ab, a)
+
+	w := e.getRepositories(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 {
+		t.Fatalf("data = %v, want one repository", body.Data)
+	}
+	projects, _ := body.Data[0]["projects"].([]interface{})
+	if len(projects) != 2 {
+		t.Fatalf("projects = %v, want both linking projects", body.Data[0]["projects"])
+	}
+	first, _ := projects[0].(map[string]interface{})
+	if first["namespace_slug"] != "a" {
+		t.Errorf("first project = %v, want namespace a before a-b", first)
 	}
 }
 

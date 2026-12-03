@@ -1,0 +1,288 @@
+package gitmirror
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aidan-bailey/weaver/internal/vcs"
+)
+
+func mirrorDir(t *testing.T) string { return filepath.Join(t.TempDir(), "mirrors", "repo.git") }
+
+func TestEnsure_CreatesReadOnlyBareMirror(t *testing.T) {
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if got := gitT(t, dir, "config", "core.bare"); got != "true" {
+		t.Errorf("core.bare = %q, want true", got)
+	}
+	if got := gitT(t, dir, "config", "remote.origin.pushurl"); got != "no-push://weaver-mirror-is-read-only" {
+		t.Errorf("pushurl = %q", got)
+	}
+	if got := gitT(t, dir, "config", "--get-all", "remote.origin.fetch"); got != "+refs/heads/*:refs/heads/*\n+refs/tags/*:refs/tags/*" {
+		t.Errorf("fetch refspecs = %q", got)
+	}
+	if out, _ := os.ReadFile(filepath.Join(dir, "config")); strings.Contains(string(out), "mirror = true") {
+		t.Error("remote.origin.mirror is set")
+	}
+	entries, _ := os.ReadDir(filepath.Dir(dir))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			t.Errorf("temp dir %s left behind", e.Name())
+		}
+	}
+	// Ensure on an existing mirror is a no-op.
+	if err := testMirror().Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatalf("second Ensure: %v", err)
+	}
+}
+
+func TestEnsure_UpdatesChangedURL(t *testing.T) {
+	up, up2 := newUpstream(t), newUpstream(t)
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Ensure(context.Background(), dir, fileURL(up2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitT(t, dir, "config", "remote.origin.url"); got != fileURL(up2) {
+		t.Errorf("url = %q, want %q", got, fileURL(up2))
+	}
+}
+
+func refs(t *testing.T, dir string) string {
+	return gitT(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags")
+}
+
+func TestFetch_FollowsUpstream(t *testing.T) {
+	ctx := context.Background()
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Fetch(ctx, dir, ""); err != nil {
+		t.Fatalf("first Fetch: %v", err)
+	}
+	if got, want := refs(t, dir), refs(t, up); got != want {
+		t.Fatalf("after first fetch refs = %q, want %q", got, want)
+	}
+	info, err := m.Inspect(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.DefaultBranch != "main" || info.BranchCount != 2 {
+		t.Errorf("first Inspect = %+v, want main with 2 branches", info)
+	}
+
+	// Force-push main, delete feature and v1, add next, move HEAD to next.
+	gitT(t, up, "commit", "--amend", "--allow-empty", "--quiet", "-m", "rewritten")
+	gitT(t, up, "branch", "-D", "feature")
+	gitT(t, up, "tag", "-d", "v1")
+	gitT(t, up, "branch", "next")
+	gitT(t, up, "commit", "--allow-empty", "--quiet", "-m", "on main only")
+	gitT(t, up, "symbolic-ref", "HEAD", "refs/heads/next")
+
+	if err := m.Fetch(ctx, dir, ""); err != nil {
+		t.Fatalf("second Fetch: %v", err)
+	}
+	if got, want := refs(t, dir), refs(t, up); got != want {
+		t.Errorf("after second fetch refs = %q, want %q", got, want)
+	}
+	info, err = m.Inspect(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.DefaultBranch != "next" {
+		t.Errorf("DefaultBranch = %q, want next", info.DefaultBranch)
+	}
+	if want := gitT(t, up, "rev-parse", "refs/heads/next"); info.HeadSHA != want {
+		t.Errorf("HeadSHA = %q, want %q", info.HeadSHA, want)
+	}
+	if info.BranchCount != 2 {
+		t.Errorf("BranchCount = %d, want 2", info.BranchCount)
+	}
+	if info.SizeBytes <= 0 {
+		t.Errorf("SizeBytes = %d, want > 0", info.SizeBytes)
+	}
+}
+
+func TestInspect_EmptyMirror(t *testing.T) {
+	up := t.TempDir()
+	gitT(t, up, "init", "--quiet")
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := m.Inspect(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+	if info.HeadSHA != "" || info.BranchCount != 0 {
+		t.Errorf("Inspect on empty mirror = %+v, want no head and no branches", info)
+	}
+}
+
+func TestFetch_ScrubsTokenFromErrors(t *testing.T) {
+	const token = "s3cr3t-token"
+	dir := mirrorDir(t)
+	m := testMirror()
+	// The token appears in the URL so that git's error output carries it.
+	if err := m.Ensure(context.Background(), dir, "file:///does/not/exist/"+token); err != nil {
+		t.Fatal(err)
+	}
+	err := m.Fetch(context.Background(), dir, token)
+	if err == nil {
+		t.Fatal("Fetch from a missing upstream: want error")
+	}
+	header := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), header) {
+		t.Errorf("error leaks the token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "***") {
+		t.Errorf("error = %v, want the token replaced with ***", err)
+	}
+}
+
+func TestFetch_TokenOnlyInEnv(t *testing.T) {
+	const token = "s3cr3t-token"
+	log := filepath.Join(t.TempDir(), "log")
+	git := fakeGit(t, `echo "ARGS: $*" >> `+log+`
+env | sed 's/^/ENV: /' >> `+log+`
+if [ "$1" = ls-remote ] && [ "$2" = --get-url ]; then echo https://example.com/r.git; fi
+exit 0`)
+	dir := t.TempDir()
+	m := New(Options{GitPath: git, Resolve: staticResolver("93.184.216.34")})
+	if err := m.Fetch(context.Background(), dir, token); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	out, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token))
+	var sawHeader, sawPin, sawFetch bool
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "ARGS: ") && strings.Contains(line, token) {
+			t.Errorf("token in argv: %s", line)
+		}
+		if strings.HasPrefix(line, "ARGS: fetch") {
+			sawFetch = true
+		}
+		if strings.HasPrefix(line, "ENV: GIT_CONFIG_VALUE_") && strings.HasSuffix(line, header) {
+			sawHeader = true
+		}
+		if strings.HasPrefix(line, "ENV: GIT_CONFIG_VALUE_") && strings.HasSuffix(line, "=example.com:443:93.184.216.34") {
+			sawPin = true
+		}
+		if strings.HasPrefix(line, "ENV: ") && strings.Contains(line, token) {
+			t.Errorf("raw token in env: %s", line)
+		}
+	}
+	if !sawFetch || !sawHeader || !sawPin {
+		t.Errorf("fetch=%v header=%v pin=%v, want all true; log:\n%s", sawFetch, sawHeader, sawPin, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config")); err == nil {
+		t.Error("Fetch wrote a config file")
+	}
+}
+
+func TestFetch_HostBlockedStartsNoFetch(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	git := fakeGit(t, `echo "$*" >> `+log+`
+if [ "$1" = ls-remote ] && [ "$2" = --get-url ]; then echo https://metadata.example/r.git; fi`)
+	m := New(Options{GitPath: git, Resolve: staticResolver("169.254.169.254")})
+	err := m.Fetch(context.Background(), t.TempDir(), "")
+	if !errors.Is(err, ErrHostBlocked) {
+		t.Fatalf("Fetch error = %v, want ErrHostBlocked", err)
+	}
+	out, _ := os.ReadFile(log)
+	if strings.Contains(string(out), "fetch") {
+		t.Errorf("git fetch ran for a blocked host:\n%s", out)
+	}
+}
+
+func TestFetch_Timeout(t *testing.T) {
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(context.Background(), dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if err := m.Fetch(ctx, dir, ""); !errors.Is(err, ErrTimeout) {
+		t.Errorf("Fetch error = %v, want ErrTimeout", err)
+	}
+}
+
+func TestFetch_NoSymrefFallsBack(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	// HEAD is unborn (rev-parse fails), ls-remote --symref prints no ref:
+	// line, and the mirror has branches develop and master.
+	git := fakeGit(t, `echo "$*" >> `+log+`
+case "$1" in
+ls-remote) [ "$2" = --get-url ] && echo https://example.com/r.git ;;
+rev-parse) exit 128 ;;
+for-each-ref) printf 'develop\nmaster\n' ;;
+esac
+exit 0`)
+	m := New(Options{GitPath: git, Resolve: staticResolver("93.184.216.34")})
+	if err := m.Fetch(context.Background(), t.TempDir(), ""); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	out, _ := os.ReadFile(log)
+	if !strings.Contains(string(out), "symbolic-ref HEAD refs/heads/master") {
+		t.Errorf("want HEAD pointed at master; log:\n%s", out)
+	}
+}
+
+func TestFetch_ClassifiesErrors(t *testing.T) {
+	tests := []struct {
+		name, stderr string
+		want         error
+	}{
+		{"github not found", "remote: Repository not found.", vcs.ErrNotFound},
+		{"http 404", "fatal: unable to access 'https://x/': The requested URL returned error: 404", vcs.ErrNotFound},
+		{"dumb http not found", "fatal: repository 'http://x/r/' not found", vcs.ErrNotFound},
+		{"auth failed", "fatal: Authentication failed for 'https://x/'", vcs.ErrAuth},
+		{"no username", "fatal: could not read Username for 'https://x': terminal prompts disabled", vcs.ErrAuth},
+		{"http 403", "The requested URL returned error: 403", vcs.ErrAuth},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			git := fakeGit(t, `case "$1" in
+ls-remote) echo https://example.com/r.git ;;
+fetch) echo "`+tt.stderr+`" >&2; exit 128 ;;
+esac`)
+			m := New(Options{GitPath: git, Resolve: staticResolver("93.184.216.34")})
+			err := m.Fetch(context.Background(), t.TempDir(), "")
+			if !errors.Is(err, tt.want) {
+				t.Errorf("Fetch error = %v, want %v", err, tt.want)
+			}
+		})
+	}
+	t.Run("other", func(t *testing.T) {
+		git := fakeGit(t, `case "$1" in
+ls-remote) echo https://example.com/r.git ;;
+fetch) echo "fatal: early EOF" >&2; exit 128 ;;
+esac`)
+		m := New(Options{GitPath: git, Resolve: staticResolver("93.184.216.34")})
+		err := m.Fetch(context.Background(), t.TempDir(), "")
+		if err == nil || errors.Is(err, vcs.ErrNotFound) || errors.Is(err, vcs.ErrAuth) || errors.Is(err, ErrTimeout) {
+			t.Errorf("Fetch error = %v, want an unclassified error", err)
+		}
+	})
+}

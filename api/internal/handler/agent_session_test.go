@@ -519,3 +519,10 @@ func TestToActiveAgentSessionResponse_RepositoryName(t *testing.T) {
 		}
 	}
 }
+
+// Stubs for the cross-namespace repository listing, which these tests never call.
+func (f ashNamespaces) List(_ context.Context) ([]model.Namespace, error) { return nil, nil }
+
+func (f ashNSMembers) ListNamespaceIDsByUser(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}

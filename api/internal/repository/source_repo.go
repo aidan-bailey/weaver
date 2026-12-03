@@ -155,6 +155,84 @@ func (r *SourceRepoRepository) ListByNamespace(ctx context.Context, namespaceID 
 	return scanSourceRepoRows(rows)
 }
 
+// sourceReposAcrossQuery lists non-deleted repositories that are in a catalog
+// namespace ($1) or linked to a project in scope ($2), one row per repository
+// with the in-scope linking projects aggregated. A deleted project's links do
+// not count (filtered in the ON clause so the left join keeps its rows).
+// Order and cursor share the key (ns.slug, sr.name, sr.id); the cursor
+// repository's own key is read by subquery, whether or not it was deleted
+// since, and an unknown cursor matches no rows.
+const sourceReposAcrossQuery = `SELECT ` + sourceRepoColumns + `,
+		ns.slug, ns.display_name, COALESCE(ns.icon, 'building2'), COALESCE(ns.color, 'slate'),
+		COALESCE(array_agg(p.id::text ORDER BY p.id) FILTER (WHERE p.id IS NOT NULL), '{}')
+	 FROM source_repositories sr
+	 JOIN namespaces ns ON ns.id = sr.namespace_id
+	 LEFT JOIN project_source_repositories psr
+		ON psr.source_repository_id = sr.id AND psr.project_id = ANY($2)
+	 LEFT JOIN projects p ON p.id = psr.project_id AND p.deleted_at IS NULL
+	 WHERE sr.deleted_at IS NULL
+	   AND (sr.namespace_id = ANY($1) OR p.id IS NOT NULL)
+	   AND ($3::uuid IS NULL OR (ns.slug, sr.name, sr.id) > (
+			SELECT cns.slug, c.name, c.id
+			FROM source_repositories c JOIN namespaces cns ON cns.id = c.namespace_id
+			WHERE c.id = $3::uuid))
+	 GROUP BY sr.id, ns.id
+	 ORDER BY ns.slug, sr.name, sr.id
+	 LIMIT $4`
+
+// ListAcross returns one keyset page of repositories that belong to a catalog
+// namespace in catalogNamespaceIDs or are linked to a project in projectIDs,
+// and whether more rows follow. LinkedProjectIDs holds only the linking
+// projects from projectIDs.
+func (r *SourceRepoRepository) ListAcross(ctx context.Context, catalogNamespaceIDs, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ScopedSourceRepo, bool, error) {
+	if limit < 1 {
+		limit = model.DefaultSourceRepoPageLimit
+	}
+	if limit > model.MaxSourceRepoPageLimit {
+		limit = model.MaxSourceRepoPageLimit
+	}
+
+	var cursorArg interface{}
+	if cursor != nil {
+		cursorArg = *cursor
+	}
+
+	rows, err := r.db.QueryContext(ctx, sourceReposAcrossQuery,
+		pq.Array(catalogNamespaceIDs), pq.Array(projectIDs), cursorArg, limit+1)
+	if err != nil {
+		return nil, false, fmt.Errorf("querying source repositories across namespaces: %w", err)
+	}
+	defer rows.Close()
+
+	result := make([]model.ScopedSourceRepo, 0, limit)
+	for rows.Next() {
+		var row model.ScopedSourceRepo
+		var linked pq.StringArray
+		if err := scanSourceRepo(rows, &row.Repo, &row.NamespaceSlug, &row.NamespaceName,
+			&row.NamespaceIcon, &row.NamespaceColor, &linked); err != nil {
+			return nil, false, fmt.Errorf("scanning source repository row: %w", err)
+		}
+		row.LinkedProjectIDs = make([]uuid.UUID, len(linked))
+		for i, v := range linked {
+			id, err := uuid.Parse(v)
+			if err != nil {
+				return nil, false, fmt.Errorf("parsing linked project ID %q: %w", v, err)
+			}
+			row.LinkedProjectIDs[i] = id
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterating source repositories: %w", err)
+	}
+
+	hasMore := len(result) > limit
+	if hasMore {
+		result = result[:limit]
+	}
+	return result, hasMore, nil
+}
+
 // Update writes the fields a client can change (name, token) and the sync
 // status the service resets alongside a token change.
 func (r *SourceRepoRepository) Update(ctx context.Context, repo *model.SourceRepo) error {

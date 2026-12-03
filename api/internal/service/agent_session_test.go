@@ -878,3 +878,10 @@ func TestAgentSessionService_ListActiveForProject(t *testing.T) {
 		t.Fatalf("unknown project: %v", err)
 	}
 }
+
+// Stubs for the cross-namespace repository listing, which these tests never call.
+func (f *asFakeNamespaces) List(_ context.Context) ([]model.Namespace, error) { return nil, nil }
+
+func (f *asFakeNSMembers) ListNamespaceIDsByUser(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+	return nil, nil
+}

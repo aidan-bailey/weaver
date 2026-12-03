@@ -116,3 +116,21 @@ type WorkItemRepoSummary struct {
 type RepositorySyncEvent struct {
 	RepositoryID uuid.UUID `json:"repository_id"`
 }
+
+// ScopedSourceRepo is a repository in a cross-namespace listing: the
+// repository, its namespace's display fields and the projects in the caller's
+// scope that link it (none for a catalog repository no scoped project uses).
+type ScopedSourceRepo struct {
+	Repo             SourceRepo
+	NamespaceSlug    string
+	NamespaceName    string
+	NamespaceIcon    string // COALESCE(ns.icon, 'building2')
+	NamespaceColor   string // COALESCE(ns.color, 'slate')
+	LinkedProjectIDs []uuid.UUID
+}
+
+// Page sizes of the cross-namespace repository listing.
+const (
+	DefaultSourceRepoPageLimit = 50
+	MaxSourceRepoPageLimit     = 100
+)

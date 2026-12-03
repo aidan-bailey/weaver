@@ -1072,6 +1072,8 @@ type mockMilestoneRepo struct {
 	acrossCalls int
 	acrossIDs   []uuid.UUID
 	acrossPage  model.MilestonePage
+	// acrossHasMore makes ListWithProgressAcross report more rows.
+	acrossHasMore bool
 }
 
 func newMockMilestoneRepo() *mockMilestoneRepo {
@@ -1138,7 +1140,7 @@ func (m *mockMilestoneRepo) ListWithProgressAcross(_ context.Context, projectIDs
 			result = append(result, model.MilestoneWithProgress{Milestone: *ms})
 		}
 	}
-	return result, false, nil
+	return result, m.acrossHasMore, nil
 }
 
 func (m *mockMilestoneRepo) Update(_ context.Context, ms *model.Milestone) error {

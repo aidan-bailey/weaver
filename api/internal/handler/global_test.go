@@ -23,6 +23,8 @@ type globalTestEnv struct {
 	info     *model.AuthInfo
 	itemRepo *mockWorkItemRepo
 	msRepo   *mockMilestoneRepo
+	catalog  *srFakeCatalog
+	nsMember *srFakeNSMembers
 	scope    *mockProjectRepo
 	adevt    model.ScopedProject
 	tf       model.ScopedProject
@@ -58,16 +60,31 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	}
 	projectRepo.scopeRows = []model.ScopedProject{adevt, tf}
 
-	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, nil, nil, "https://weaver.test")
+	personal := &model.Namespace{ID: adevt.NamespaceID, Slug: "personal", DisplayName: "Personal"}
+	team := &model.Namespace{ID: tf.NamespaceID, Slug: "team", DisplayName: "Team"}
+	catalog := newSRFakeCatalog()
+	catalog.namespaces = map[uuid.UUID]*model.Namespace{personal.ID: personal, team.ID: team}
+	catalog.links = map[uuid.UUID][]uuid.UUID{}
+	nsMembers := &srFakeNSMembers{roles: map[[2]uuid.UUID]string{}}
+	repoSvc := service.NewSourceRepoService(service.SourceRepoDeps{
+		Repos:      catalog,
+		Namespaces: &srFakeNamespaces{bySlug: map[string]*model.Namespace{"personal": personal, "team": team}},
+		NSMembers:  nsMembers,
+	})
+
+	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, repoSvc, nil, "https://weaver.test")
 	r := chi.NewRouter()
 	r.Get("/api/v1/items", h.Items)
 	r.Get("/api/v1/milestones", h.Milestones)
+	r.Get("/api/v1/repositories", h.Repositories)
 
 	return &globalTestEnv{
 		router:   r,
 		info:     &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser},
 		itemRepo: itemRepo,
 		msRepo:   msRepo,
+		catalog:  catalog,
+		nsMember: nsMembers,
 		scope:    projectRepo,
 		adevt:    adevt,
 		tf:       tf,
@@ -104,7 +121,8 @@ func (e *globalTestEnv) getPath(t *testing.T, path, query string, authed bool) *
 type globalItemsBody struct {
 	Data []map[string]interface{} `json:"data"`
 	Meta struct {
-		HasMore bool `json:"has_more"`
+		Cursor  string `json:"cursor"`
+		HasMore bool   `json:"has_more"`
 	} `json:"meta"`
 	Error struct {
 		Message  string `json:"message"`
@@ -449,5 +467,228 @@ func TestGlobalItems_StatusCategoryTrailingCommaDropped(t *testing.T) {
 	got := e.itemRepo.lastFilter.StatusCategories
 	if len(got) != 1 || got[0] != "todo" {
 		t.Errorf("StatusCategories = %v, want [todo]", got)
+	}
+}
+
+func TestGlobalMilestones_PagingMeta(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addMilestone(e.adevt, "v1", model.MilestoneStatusOpen)
+
+	// more rows follow: has_more is set and the cursor is the last row's ID
+	e.msRepo.acrossHasMore = true
+	body := decodeGlobalItems(t, e.getMilestones(t, ""))
+	if len(body.Data) != 1 {
+		t.Fatalf("data = %v, want one row", body.Data)
+	}
+	if !body.Meta.HasMore || body.Meta.Cursor != body.Data[0]["id"] {
+		t.Errorf("meta = %+v, want has_more with cursor %v", body.Meta, body.Data[0]["id"])
+	}
+
+	// the last page: no more rows and an empty cursor
+	e.msRepo.acrossHasMore = false
+	body = decodeGlobalItems(t, e.getMilestones(t, ""))
+	if body.Meta.HasMore || body.Meta.Cursor != "" {
+		t.Errorf("meta = %+v, want has_more false and an empty cursor", body.Meta)
+	}
+}
+
+// --- Repositories ---
+
+func (e *globalTestEnv) getRepositories(t *testing.T, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.getPath(t, "/api/v1/repositories", query, true)
+}
+
+// addRepo stores a catalog repository in the project's namespace and links it
+// to each of projects.
+func (e *globalTestEnv) addRepo(ns model.ScopedProject, name string, projects ...model.ScopedProject) *model.SourceRepo {
+	token := "enc(secret)"
+	r := &model.SourceRepo{
+		ID: uuid.New(), NamespaceID: ns.NamespaceID, Name: name, URL: "https://github.com/acme/" + name,
+		Provider: model.SourceRepoProviderGitHub, SyncStatus: model.SourceRepoSyncOK, TokenEnc: &token,
+	}
+	e.catalog.repos[r.ID] = r
+	for _, p := range projects {
+		e.catalog.links[r.ID] = append(e.catalog.links[r.ID], p.ProjectID)
+	}
+	return r
+}
+
+// makeMember gives the caller a namespace_members row in ns.
+func (e *globalTestEnv) makeMember(ns model.ScopedProject) {
+	e.nsMember.roles[[2]uuid.UUID{ns.NamespaceID, e.info.UserID}] = model.NamespaceRoleMember
+}
+
+func TestGlobalRepositories_CatalogOfMemberNamespace(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	// the caller belongs to team but has no project there
+	e.scope.scopeRows = []model.ScopedProject{e.adevt}
+	e.makeMember(e.tf)
+	r := e.addRepo(e.tf, "api")
+
+	w := e.getRepositories(t, "?namespace=team")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 || body.Data[0]["id"] != r.ID.String() {
+		t.Fatalf("data = %v, want team's catalog row", body.Data)
+	}
+	row := body.Data[0]
+	if row["namespace_slug"] != "team" || row["namespace_name"] != "Team" {
+		t.Errorf("row %v lacks the team labels", row)
+	}
+	if projects, ok := row["projects"].([]interface{}); !ok || len(projects) != 0 {
+		t.Errorf("projects = %v, want an empty array", row["projects"])
+	}
+	if e.catalog.acrossCatalogIDs[0] != e.tf.NamespaceID || len(e.catalog.acrossCatalogIDs) != 1 {
+		t.Errorf("catalog namespaces = %v, want only team", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func TestGlobalRepositories_LinkedRepoOfNonMemberNamespace(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	// the caller is no namespace member anywhere, but sees both projects
+	r := e.addRepo(e.tf, "api", e.tf)
+
+	w := e.getRepositories(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 || body.Data[0]["id"] != r.ID.String() {
+		t.Fatalf("data = %v, want the linked repository", body.Data)
+	}
+	projects, _ := body.Data[0]["projects"].([]interface{})
+	if len(projects) != 1 {
+		t.Fatalf("projects = %v, want the linking project", body.Data[0]["projects"])
+	}
+	p, _ := projects[0].(map[string]interface{})
+	if p["namespace_slug"] != "team" || p["project_key"] != "TF" || p["project_name"] != "Task Force" {
+		t.Errorf("project = %v, want team/TF Task Force", p)
+	}
+	if len(e.catalog.acrossCatalogIDs) != 0 {
+		t.Errorf("catalog namespaces = %v, want none for a non-member", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func TestGlobalRepositories_NonMemberCatalogNotListed(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.makeMember(e.adevt)
+	e.addRepo(e.adevt, "mine")
+	e.addRepo(e.tf, "theirs") // team's catalog, no link to a scoped project
+
+	body := decodeGlobalItems(t, e.getRepositories(t, ""))
+	if len(body.Data) != 1 || body.Data[0]["name"] != "mine" {
+		t.Fatalf("data = %v, want only personal's repository", body.Data)
+	}
+}
+
+func TestGlobalRepositories_ProjectFilterSkipsCatalog(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.makeMember(e.adevt)
+	e.makeMember(e.tf)
+	e.addRepo(e.adevt, "unlinked")
+	linked := e.addRepo(e.adevt, "linked", e.adevt)
+
+	body := decodeGlobalItems(t, e.getRepositories(t, "?project=personal/ADEVT"))
+	if len(body.Data) != 1 || body.Data[0]["id"] != linked.ID.String() {
+		t.Fatalf("data = %v, want only the repository linked to ADEVT", body.Data)
+	}
+	if len(e.catalog.acrossCatalogIDs) != 0 {
+		t.Errorf("catalog namespaces = %v, want none when project is given", e.catalog.acrossCatalogIDs)
+	}
+}
+
+func TestGlobalRepositories_AdminSeesEveryCatalog(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.info.GlobalRole = model.RoleAdmin
+	e.scope.scopeRows = nil
+	e.addRepo(e.adevt, "a")
+	e.addRepo(e.tf, "b")
+
+	body := decodeGlobalItems(t, e.getRepositories(t, ""))
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %v, want both catalogs for an admin", body.Data)
+	}
+}
+
+func TestGlobalRepositories_NoTokenInResponse(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addRepo(e.tf, "api", e.tf)
+
+	w := e.getRepositories(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	for _, leak := range []string{`"token":`, `"token_enc":`, "enc(secret)", "TokenEnc"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Errorf("response contains %q: %s", leak, w.Body.String())
+		}
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 || body.Data[0]["has_token"] != true {
+		t.Errorf("data = %v, want one row with has_token true", body.Data)
+	}
+}
+
+func TestGlobalRepositories_EmptyScopeNoMembership(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.scope.scopeRows = nil
+	e.addRepo(e.tf, "api")
+
+	w := e.getRepositories(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if got := w.Body.String(); !strings.Contains(got, `"data":[]`) {
+		t.Errorf("body = %s, want an empty data array", got)
+	}
+	if e.catalog.acrossCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.catalog.acrossCalls)
+	}
+}
+
+func TestGlobalRepositories_InvalidParams400(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	for _, query := range []string{"?cursor=nope", "?limit=0", "?limit=abc"} {
+		if w := e.getRepositories(t, query); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", query, w.Code)
+		}
+	}
+}
+
+func TestGlobalRepositories_UnknownNamespaceIsEmpty(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.makeMember(e.tf)
+	e.addRepo(e.tf, "api")
+
+	w := e.getRepositories(t, "?namespace=nope")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"data":[]`) {
+		t.Fatalf("status = %d, body %s, want 200 and an empty list", w.Code, w.Body.String())
+	}
+}
+
+func TestGlobalRepositories_PagingMeta(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addRepo(e.tf, "api", e.tf)
+
+	e.catalog.acrossHasMore = true
+	body := decodeGlobalItems(t, e.getRepositories(t, ""))
+	if !body.Meta.HasMore || len(body.Data) != 1 || body.Meta.Cursor != body.Data[0]["id"] {
+		t.Errorf("meta = %+v, data = %v, want has_more with the last row's ID as cursor", body.Meta, body.Data)
+	}
+
+	e.catalog.acrossHasMore = false
+	body = decodeGlobalItems(t, e.getRepositories(t, ""))
+	if body.Meta.HasMore || body.Meta.Cursor != "" {
+		t.Errorf("meta = %+v, want has_more false and an empty cursor", body.Meta)
+	}
+}
+
+func TestGlobalRepositories_Unauthenticated401(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	if w := e.getPath(t, "/api/v1/repositories", "", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", w.Code)
 	}
 }

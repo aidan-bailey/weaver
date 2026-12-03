@@ -195,6 +195,16 @@ func (r *mockNamespaceMemberRepo) CountByRole(_ context.Context, nsID uuid.UUID,
 	return count, nil
 }
 
+func (r *mockNamespaceMemberRepo) ListNamespaceIDsByUser(_ context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	for _, m := range r.members {
+		if m.UserID == userID {
+			ids = append(ids, m.NamespaceID)
+		}
+	}
+	return ids, nil
+}
+
 func (r *mockNamespaceMemberRepo) CountOwnedByUser(_ context.Context, _ uuid.UUID) (int, error) {
 	return 0, nil
 }

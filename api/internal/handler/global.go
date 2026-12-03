@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -231,6 +232,116 @@ func (h *GlobalHandler) Milestones(w http.ResponseWriter, r *http.Request) {
 		"data": rows,
 		"meta": map[string]interface{}{
 			"cursor":   cursor,
+			"has_more": hasMore,
+		},
+	})
+}
+
+// globalRepositoryProject names a project in the caller's scope that links a
+// repository.
+type globalRepositoryProject struct {
+	NamespaceSlug string `json:"namespace_slug"`
+	ProjectKey    string `json:"project_key"`
+	ProjectName   string `json:"project_name"`
+}
+
+// globalRepositoryResponse is a repository labelled with its namespace and the
+// in-scope projects that link it. It embeds the DTO, never model.SourceRepo,
+// which carries the encrypted token.
+type globalRepositoryResponse struct {
+	sourceRepoResponse
+	NamespaceSlug  string                    `json:"namespace_slug"`
+	NamespaceName  string                    `json:"namespace_name"`
+	NamespaceIcon  string                    `json:"namespace_icon"`
+	NamespaceColor string                    `json:"namespace_color"`
+	Projects       []globalRepositoryProject `json:"projects"`
+}
+
+// parseRepositoryPage reads cursor and limit; it returns a message when one is
+// invalid. A limit above the maximum is clamped, not rejected.
+func parseRepositoryPage(q url.Values) (cursor *uuid.UUID, limit int, msg string) {
+	if v := q.Get("cursor"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			return nil, 0, "invalid cursor parameter"
+		}
+		cursor = &id
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return nil, 0, "invalid limit parameter"
+		}
+		limit = min(n, model.MaxSourceRepoPageLimit)
+	}
+	return cursor, limit, ""
+}
+
+// Repositories handles GET /api/v1/repositories: repositories across the
+// caller's namespaces and projects, ordered by namespace slug and name and
+// paginated by cursor. A repository is listed when a project in the caller's
+// scope links it, or when it is in the catalog of a namespace the caller
+// belongs to. Naming a project lists only the repositories that project links.
+func (h *GlobalHandler) Repositories(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	q := r.URL.Query()
+	cursor, limit, msg := parseRepositoryPage(q)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
+		return
+	}
+
+	query := parseScopeQuery(q)
+	scope, err := h.projects.ResolveScope(r.Context(), info, query)
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to resolve project scope")
+		return
+	}
+
+	includeCatalog := len(query.Projects) == 0
+	repos, hasMore, err := h.repos.ListAcross(r.Context(), info, scope, query.Namespaces, includeCatalog, cursor, limit)
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to list source repositories")
+		return
+	}
+
+	byID := scope.ByID()
+	rows := make([]globalRepositoryResponse, len(repos))
+	for i := range repos {
+		projects := make([]globalRepositoryProject, 0, len(repos[i].LinkedProjectIDs))
+		for _, id := range repos[i].LinkedProjectIDs {
+			if sp, ok := byID[id]; ok {
+				projects = append(projects, globalRepositoryProject{
+					NamespaceSlug: sp.NamespaceSlug, ProjectKey: sp.ProjectKey, ProjectName: sp.ProjectName,
+				})
+			}
+		}
+		slices.SortFunc(projects, func(a, b globalRepositoryProject) int {
+			return strings.Compare(a.NamespaceSlug+"/"+a.ProjectKey, b.NamespaceSlug+"/"+b.ProjectKey)
+		})
+		rows[i] = globalRepositoryResponse{
+			sourceRepoResponse: toSourceRepoResponse(&repos[i].Repo),
+			NamespaceSlug:      repos[i].NamespaceSlug,
+			NamespaceName:      repos[i].NamespaceName,
+			NamespaceIcon:      repos[i].NamespaceIcon,
+			NamespaceColor:     repos[i].NamespaceColor,
+			Projects:           projects,
+		}
+	}
+
+	cursorOut := ""
+	if hasMore && len(repos) > 0 {
+		cursorOut = repos[len(repos)-1].Repo.ID.String()
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"data": rows,
+		"meta": map[string]interface{}{
+			"cursor":   cursorOut,
 			"has_more": hasMore,
 		},
 	})

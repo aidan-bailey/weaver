@@ -48,6 +48,28 @@ func (r *NamespaceMemberRepository) GetByNamespaceAndUser(ctx context.Context, n
 	return &m, nil
 }
 
+// ListNamespaceIDsByUser returns the IDs of the namespaces the user has a
+// namespace_members row in. Unlike NamespaceRepository.ListByUser, it leaves
+// out the default namespace and namespaces reached only through a project.
+func (r *NamespaceMemberRepository) ListNamespaceIDsByUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT namespace_id FROM namespace_members WHERE user_id = $1 ORDER BY namespace_id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("querying user namespace memberships: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning namespace membership: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // ListByNamespace returns all members of a namespace with their user details.
 func (r *NamespaceMemberRepository) ListByNamespace(ctx context.Context, namespaceID uuid.UUID) ([]model.NamespaceMemberWithUser, error) {
 	rows, err := r.db.QueryContext(ctx,

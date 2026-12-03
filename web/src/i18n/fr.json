@@ -419,6 +419,7 @@
   "errors.agent_archive_not_found": "Cette discussion archivée n'existe pas.",
   "errors.agent_repo_not_linked": "Choisissez un dépôt lié à cet élément.",
   "errors.agent_multiple_repos": "Un agent travaille dans un seul dépôt, et cet élément est lié à {{count}}. Divisez-le en un élément de travail par dépôt.",
+  "errors.agent_not_assignee": "Seule la personne assignée à l'élément peut démarrer un agent. Assignez-le-vous d'abord.",
   "errors.work_item_split_needs_repos": "Seul un élément lié à deux dépôts ou plus peut être divisé.",
   "errors.work_item_split_repo_unassigned": "{{name}} n'est plus attribué à ce projet. Supprimez le lien ou attribuez-le à nouveau, puis divisez.",
   "errors.work_item_split_repos_mismatch": "Les dépôts de cet élément ont changé. Rechargez et réessayez.",

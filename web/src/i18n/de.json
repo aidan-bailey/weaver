@@ -419,6 +419,7 @@
   "errors.agent_archive_not_found": "Dieser archivierte Chat existiert nicht.",
   "errors.agent_repo_not_linked": "Wähle ein Repository, das mit diesem Element verknüpft ist.",
   "errors.agent_multiple_repos": "Ein Agent arbeitet in einem Repository, dieses Element ist aber mit {{count}} verknüpft. Teile es in ein Element pro Repository auf.",
+  "errors.agent_not_assignee": "Nur die dem Element zugewiesene Person kann einen Agenten starten. Weisen Sie es sich zuerst zu.",
   "errors.work_item_split_needs_repos": "Nur ein Element, das mit zwei oder mehr Repositorys verknüpft ist, kann aufgeteilt werden.",
   "errors.work_item_split_repo_unassigned": "{{name}} ist diesem Projekt nicht mehr zugewiesen. Hebe die Verknüpfung auf oder weise es erneut zu und teile dann auf.",
   "errors.work_item_split_repos_mismatch": "Die Repositorys dieses Elements haben sich geändert. Lade neu und versuche es erneut.",

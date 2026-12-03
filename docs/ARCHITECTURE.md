@@ -182,7 +182,11 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   one active session per item), mints a read+write key for the bot user (`LOOM_AGENT_USER`,
   30-day backstop expiry) and stores its ID, then asks loom to create the session with the
   prompt (`agent_prompt.tmpl`) and an `mcp_servers` entry carrying the key. Each step's failure
-  undoes the ones before it.
+  undoes the ones before it. Only the item's assignee may start one, whatever their role
+  (`agent_not_assignee` otherwise). Once loom has the session, `WorkItemService.StartProgress`
+  (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
+  in-progress status its workflow allows, through `Update` and as the starter. The move is
+  best-effort: a failure is logged and the session stands.
 - A start needs exactly one linked repository (`agent_multiple_repos` otherwise): a session works
   in one repository's worktree. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,

@@ -547,6 +547,10 @@ func handleAgentSessionError(w http.ResponseWriter, r *http.Request, err error, 
 	case errors.Is(err, model.ErrNotFound):
 		writeErrorFromService(w, http.StatusNotFound, CodeNotFound, err)
 	case errors.Is(err, model.ErrForbidden):
+		if key, _ := model.ErrorKey(err); key != "" {
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err) // e.g. agent_not_assignee
+			return
+		}
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
 	case errors.Is(err, model.ErrUnprocessable):
 		writeErrorFromService(w, http.StatusUnprocessableEntity, CodeValidationError, err)

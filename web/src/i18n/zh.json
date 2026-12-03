@@ -419,6 +419,7 @@
   "errors.agent_archive_not_found": "该归档聊天不存在。",
   "errors.agent_repo_not_linked": "请选择与此事项关联的仓库。",
   "errors.agent_multiple_repos": "代理只在一个仓库中工作，而此事项关联了 {{count}} 个仓库。请将其拆分为每个仓库一个工作事项。",
+  "errors.agent_not_assignee": "只有该事项的负责人才能启动代理。请先将其分配给自己。",
   "errors.work_item_split_needs_repos": "只有关联了两个或更多仓库的事项才能拆分。",
   "errors.work_item_split_repo_unassigned": "{{name}} 已不再分配给此项目。请取消关联或重新分配，然后再拆分。",
   "errors.work_item_split_repos_mismatch": "此事项的仓库已更改。请刷新后重试。",

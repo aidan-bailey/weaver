@@ -419,6 +419,7 @@
   "errors.agent_archive_not_found": "هذه المحادثة المؤرشفة غير موجودة.",
   "errors.agent_repo_not_linked": "اختر مستودعًا مرتبطًا بهذا العنصر.",
   "errors.agent_multiple_repos": "يعمل الوكيل في مستودع واحد، وهذا العنصر مرتبط بـ {{count}}. قسّمه إلى عنصر عمل لكل مستودع.",
+  "errors.agent_not_assignee": "لا يمكن إلا للمكلَّف بالعنصر تشغيل وكيل. عيّنه لنفسك أولًا.",
   "errors.work_item_split_needs_repos": "لا يمكن تقسيم إلا عنصر مرتبط بمستودعين أو أكثر.",
   "errors.work_item_split_repo_unassigned": "لم يعد {{name}} مُسندًا إلى هذا المشروع. ألغِ ربطه أو أسنده مجددًا، ثم قسّم.",
   "errors.work_item_split_repos_mismatch": "تغيّرت مستودعات هذا العنصر. أعد التحميل وحاول مرة أخرى.",

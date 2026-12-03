@@ -419,6 +419,7 @@
   "errors.agent_archive_not_found": "そのアーカイブ済みチャットは存在しません。",
   "errors.agent_repo_not_linked": "このアイテムにリンクされたリポジトリを選んでください。",
   "errors.agent_multiple_repos": "エージェントは 1 つのリポジトリで作業しますが、このアイテムは {{count}} 個にリンクされています。リポジトリごとに 1 つのアイテムに分割してください。",
+  "errors.agent_not_assignee": "エージェントを開始できるのはこのアイテムの担当者だけです。まず自分に割り当ててください。",
   "errors.work_item_split_needs_repos": "分割できるのは、2 つ以上のリポジトリにリンクされたアイテムだけです。",
   "errors.work_item_split_repo_unassigned": "{{name}} はこのプロジェクトに割り当てられていません。リンクを解除するか再度割り当ててから分割してください。",
   "errors.work_item_split_repos_mismatch": "このアイテムのリポジトリが変更されました。再読み込みしてもう一度お試しください。",

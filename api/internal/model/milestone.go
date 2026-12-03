@@ -34,6 +34,22 @@ type MilestoneWithProgress struct {
 	TotalSpentSeconds     int `json:"total_spent_seconds"`
 }
 
+// Page bounds for MilestonePage.Limit.
+const (
+	DefaultMilestonePageLimit = 50
+	MaxMilestonePageLimit     = 100
+)
+
+// MilestonePage selects one keyset page of a cross-project milestone listing.
+// Status is "", MilestoneStatusOpen or MilestoneStatusClosed; Cursor is the ID
+// of the last milestone of the previous page; a Limit outside 1..max falls back
+// to the default (or the max).
+type MilestonePage struct {
+	Status string
+	Cursor *uuid.UUID
+	Limit  int
+}
+
 // MilestoneStats holds aggregate counts for a milestone's work items.
 type MilestoneStats struct {
 	ByType     map[string]StatusCount `json:"by_type"`

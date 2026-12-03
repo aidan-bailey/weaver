@@ -19,6 +19,7 @@ type MilestoneRepository interface {
 	GetByIDWithProgress(ctx context.Context, id uuid.UUID) (*model.MilestoneWithProgress, error)
 	List(ctx context.Context, projectID uuid.UUID) ([]model.Milestone, error)
 	ListWithProgress(ctx context.Context, projectID uuid.UUID) ([]model.MilestoneWithProgress, error)
+	ListWithProgressAcross(ctx context.Context, projectIDs []uuid.UUID, page model.MilestonePage) ([]model.MilestoneWithProgress, bool, error)
 	Update(ctx context.Context, m *model.Milestone) error
 	Delete(ctx context.Context, id uuid.UUID) error
 	Stats(ctx context.Context, milestoneID uuid.UUID) (*model.MilestoneStats, error)
@@ -144,6 +145,16 @@ func (s *MilestoneService) List(ctx context.Context, info *model.AuthInfo, proje
 	}
 
 	return s.milestones.ListWithProgress(ctx, project.ID)
+}
+
+// ListAcross returns one page of milestones with progress across every project
+// in scope. The scope is the authorization boundary (built by
+// ProjectService.ResolveScope), so no per-project membership check runs here.
+func (s *MilestoneService) ListAcross(ctx context.Context, scope *model.ProjectScope, page model.MilestonePage) ([]model.MilestoneWithProgress, bool, error) {
+	if len(scope.Projects) == 0 {
+		return []model.MilestoneWithProgress{}, false, nil
+	}
+	return s.milestones.ListWithProgressAcross(ctx, scope.IDs(), page)
 }
 
 // Update modifies a milestone.

@@ -1270,6 +1270,10 @@ func (m *mockMilestoneRepo) ListWithProgress(_ context.Context, projectID uuid.U
 	return result, nil
 }
 
+func (m *mockMilestoneRepo) ListWithProgressAcross(_ context.Context, projectIDs []uuid.UUID, page model.MilestonePage) ([]model.MilestoneWithProgress, bool, error) {
+	return nil, false, nil
+}
+
 func (m *mockMilestoneRepo) Update(_ context.Context, ms *model.Milestone) error {
 	if _, ok := m.milestones[ms.ID]; !ok {
 		return model.ErrNotFound

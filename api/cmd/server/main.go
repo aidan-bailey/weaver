@@ -603,6 +603,9 @@ func main() {
 			// Work items across every project the caller can see
 			r.Get("/"+handler.PathItems, globalHandler.Items)
 
+			// Milestones across every project the caller can see
+			r.Get("/"+handler.PathMilestones, globalHandler.Milestones)
+
 			// Projects (namespace-scoped)
 			r.Route("/{namespace}/"+handler.PathProjects, func(r chi.Router) {
 				r.Use(middleware.Namespace(namespaceService))

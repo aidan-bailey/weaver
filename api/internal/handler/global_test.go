@@ -22,6 +22,7 @@ type globalTestEnv struct {
 	router   chi.Router
 	info     *model.AuthInfo
 	itemRepo *mockWorkItemRepo
+	msRepo   *mockMilestoneRepo
 	scope    *mockProjectRepo
 	adevt    model.ScopedProject
 	tf       model.ScopedProject
@@ -37,10 +38,12 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	typeWorkflowRepo := newMockTypeWorkflowRepo()
 	projectSvc := service.NewProjectService(projectRepo, memberRepo, newMockUserRepo(), workflowRepo, typeWorkflowRepo,
 		newMockSystemSettingRepo(), newMockProjectInviteRepo(), noopInboxRepo{}, noopWatcherRepo{}, noopUserSettingRepo{})
+	msRepo := newMockMilestoneRepo()
+	milestoneSvc := service.NewMilestoneService(msRepo, projectRepo, memberRepo)
 	itemSvc := service.NewWorkItemService(
 		service.WithWorkItemRepos(itemRepo, newMockWorkItemEventRepo(), newMockCommentRepo(), newMockRelationRepo(),
 			newMockAttachmentRepo(), newMockTimeEntryRepo(), newMockWatcherRepo()),
-		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, newMockQueueRepo(), newMockMilestoneRepo()),
+		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, newMockQueueRepo(), msRepo),
 	)
 
 	adevt := model.ScopedProject{
@@ -55,14 +58,16 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	}
 	projectRepo.scopeRows = []model.ScopedProject{adevt, tf}
 
-	h := NewGlobalHandler(projectSvc, itemSvc, nil, nil, nil, "https://weaver.test")
+	h := NewGlobalHandler(projectSvc, itemSvc, milestoneSvc, nil, nil, "https://weaver.test")
 	r := chi.NewRouter()
 	r.Get("/api/v1/items", h.Items)
+	r.Get("/api/v1/milestones", h.Milestones)
 
 	return &globalTestEnv{
 		router:   r,
 		info:     &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser},
 		itemRepo: itemRepo,
+		msRepo:   msRepo,
 		scope:    projectRepo,
 		adevt:    adevt,
 		tf:       tf,
@@ -82,7 +87,12 @@ func (e *globalTestEnv) addItem(p model.ScopedProject, number int, status string
 
 func (e *globalTestEnv) get(t *testing.T, query string, authed bool) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/items"+query, nil)
+	return e.getPath(t, "/api/v1/items", query, authed)
+}
+
+func (e *globalTestEnv) getPath(t *testing.T, path, query string, authed bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path+query, nil)
 	if authed {
 		req = req.WithContext(model.ContextWithAuthInfo(context.Background(), e.info))
 	}
@@ -276,5 +286,168 @@ func TestGlobalItems_Unauthenticated401(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	if w := e.get(t, "", false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", w.Code)
+	}
+}
+
+// addMilestone stores a milestone in the given project's milestone repo.
+func (e *globalTestEnv) addMilestone(p model.ScopedProject, name, status string) *model.Milestone {
+	ms := &model.Milestone{ID: uuid.New(), ProjectID: p.ProjectID, Name: name, Status: status}
+	e.msRepo.milestones[ms.ID] = ms
+	return ms
+}
+
+func (e *globalTestEnv) getMilestones(t *testing.T, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.getPath(t, "/api/v1/milestones", query, true)
+}
+
+func TestGlobalMilestones_LabelsAndScope(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := e.addMilestone(e.adevt, "v1", model.MilestoneStatusOpen)
+	b := e.addMilestone(e.tf, "v2", model.MilestoneStatusOpen)
+
+	w := e.getMilestones(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 2 {
+		t.Fatalf("data = %d rows, want 2", len(body.Data))
+	}
+	if e.msRepo.acrossCalls != 1 || len(e.msRepo.acrossIDs) != 2 {
+		t.Fatalf("repo calls = %d, ids = %v, want 1 call with both projects", e.msRepo.acrossCalls, e.msRepo.acrossIDs)
+	}
+	for _, row := range body.Data {
+		switch row["id"] {
+		case a.ID.String():
+			assertLabels(t, row, "personal", "Personal", "user", "blue", "ADEVT", "Adev Tasks")
+		case b.ID.String():
+			assertLabels(t, row, "team", "Team", "building2", "green", "TF", "Task Force")
+		default:
+			t.Errorf("unexpected row %v", row)
+		}
+		if _, ok := row["open_count"]; !ok {
+			t.Errorf("row %v lacks the existing milestone fields", row)
+		}
+	}
+}
+
+func assertLabels(t *testing.T, row map[string]interface{}, slug, name, icon, color, key, projectName string) {
+	t.Helper()
+	want := map[string]string{
+		"namespace_slug": slug, "namespace_name": name, "namespace_icon": icon,
+		"namespace_color": color, "project_key": key, "project_name": projectName,
+	}
+	for field, v := range want {
+		if row[field] != v {
+			t.Errorf("%s = %v, want %q", field, row[field], v)
+		}
+	}
+}
+
+func TestGlobalMilestones_StatusFilter(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addMilestone(e.adevt, "open one", model.MilestoneStatusOpen)
+	closed := e.addMilestone(e.adevt, "closed one", model.MilestoneStatusClosed)
+
+	w := e.getMilestones(t, "?status=closed")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if e.msRepo.acrossPage.Status != "closed" {
+		t.Errorf("repo status = %q, want closed", e.msRepo.acrossPage.Status)
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 || body.Data[0]["id"] != closed.ID.String() {
+		t.Errorf("data = %v, want only the closed milestone", body.Data)
+	}
+}
+
+func TestGlobalMilestones_InvalidParams400(t *testing.T) {
+	for _, query := range []string{"?status=bogus", "?cursor=not-a-uuid", "?limit=abc", "?limit=0"} {
+		e := newGlobalTestEnv(t)
+		w := e.getMilestones(t, query)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400", query, w.Code)
+		}
+		if e.msRepo.acrossCalls != 0 {
+			t.Errorf("%s: repo was called", query)
+		}
+	}
+}
+
+func TestGlobalMilestones_InvalidStatus400(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	w := e.getMilestones(t, "?status=bogus")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+	if body := decodeGlobalItems(t, w); body.Error.Message == "" {
+		t.Errorf("body %s carries no error message", w.Body.String())
+	}
+}
+
+func TestGlobalMilestones_CursorAndLimitReachRepo(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	cursor := uuid.New()
+	w := e.getMilestones(t, "?cursor="+cursor.String()+"&limit=7")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if e.msRepo.acrossPage.Cursor == nil || *e.msRepo.acrossPage.Cursor != cursor || e.msRepo.acrossPage.Limit != 7 {
+		t.Errorf("page = %+v, want cursor %s and limit 7", e.msRepo.acrossPage, cursor)
+	}
+}
+
+func TestGlobalMilestones_EmptyScope(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.scope.scopeRows = nil
+
+	w := e.getMilestones(t, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if got := strings.TrimSpace(w.Body.String()); !strings.Contains(got, `"data":[]`) {
+		t.Errorf("body = %s, want an empty data array", got)
+	}
+	if e.msRepo.acrossCalls != 0 {
+		t.Errorf("repo called %d times, want 0", e.msRepo.acrossCalls)
+	}
+}
+
+func TestGlobalMilestones_NamespaceNarrows(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	e.addMilestone(e.adevt, "v1", model.MilestoneStatusOpen)
+	e.addMilestone(e.tf, "v2", model.MilestoneStatusOpen)
+
+	w := e.getMilestones(t, "?namespace=team")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	if len(e.msRepo.acrossIDs) != 1 || e.msRepo.acrossIDs[0] != e.tf.ProjectID {
+		t.Errorf("repo ids = %v, want only the team project", e.msRepo.acrossIDs)
+	}
+	body := decodeGlobalItems(t, w)
+	if len(body.Data) != 1 || body.Data[0]["namespace_slug"] != "team" {
+		t.Errorf("data = %v, want the team milestone only", body.Data)
+	}
+}
+
+func TestGlobalMilestones_Unauthenticated401(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	if w := e.getPath(t, "/api/v1/milestones", "", false); w.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", w.Code)
+	}
+}
+
+func TestGlobalItems_StatusCategoryTrailingCommaDropped(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	w := e.get(t, "?status_category=todo,", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", w.Code, w.Body.String())
+	}
+	got := e.itemRepo.lastFilter.StatusCategories
+	if len(got) != 1 || got[0] != "todo" {
+		t.Errorf("StatusCategories = %v, want [todo]", got)
 	}
 }

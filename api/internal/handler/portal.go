@@ -617,7 +617,7 @@ func (h *PortalHandler) UploadAttachment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, h.maxUploadSize+1024*1024)
+	r.Body = http.MaxBytesReader(w, r.Body, UploadMaxBodySize(h.maxUploadSize))
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		if err.Error() == "http: request body too large" {
 			writeError(w, http.StatusRequestEntityTooLarge, CodeFileTooLarge, "file exceeds maximum upload size")

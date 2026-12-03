@@ -16,25 +16,35 @@ become its first real content.
 
 ## Goals
 
-- The Feed shows a **Need yous** section, above the rest of the Feed, listing every active agent
-  session in loom's `needs_you` group in any project, in any namespace, where the user is an
-  owner, admin, member or viewer.
+- The Feed shows a **Need yous** section, above the rest of the Feed. It lists every active agent
+  session that is either **needs you** (loom's `needs_you` group) or **done** (loom's `your_turn`
+  group with verdict `done`, the "Done" badge), on a work item **assigned to the user**, in any
+  project and namespace. The user must also be an owner, admin, member or viewer of the project.
+- Needs-you entries come first, then done ones. Each shows its status ("Needs you" or "Done") so
+  the two read differently.
 - Each entry shows the namespace and project, the work item (display ID and title, linked to its
-  Agent tab), the repository, what the agent asks, and how long it has waited.
-- The user answers from the entry: questions through the question form, permission asks with
-  Approve / Deny, plan approvals with Approve plan / Reply with changes, and a prose ask with
-  **Approve** (sends `Approve`) or a reply box.
-- An entry leaves the Feed once the session stops needing the user: answered here or elsewhere,
-  or ended.
-- The Feed nav item shows a badge with the number of open Need yous, live, hidden at zero.
-- New Need yous appear without a reload.
+  Agent tab), the repository, what the agent asks or reports, and how long it has waited.
+- The user answers from the entry:
+  - questions through the question form;
+  - permission asks with Approve / Deny;
+  - plan approvals with Approve plan / Reply with changes;
+  - a prose ask, or a done session's result, with **Approve** (sends `Approve`) or a reply box.
+- An entry leaves the Feed once the session stops waiting on the user: answered here or
+  elsewhere, or ended.
+- The Feed nav item shows a badge with the number of open entries (needs-you and done), live,
+  hidden at zero.
+- New entries appear without a reload.
 
 ## Non-goals
 
 - Other Feed content (activity, comments, status changes): the "coming soon" placeholder stays
   below the section.
-- Sessions in loom's `your_turn` group (finished turns, `Done`): every finished session sits there
-  until closed, so they would flood the Feed.
+- Sessions on items assigned to someone else or to no one, even in the user's projects.
+- Dismissing a done entry. A done session stays on the Feed until it's answered or closed. After
+  **Approve**, the agent's reply usually ends in Done again, so the entry comes back; closing the
+  session is how it leaves (decided by the user).
+- Sessions in `your_turn` without verdict `done` (a plain "Your turn"), and sessions that are
+  working, starting or paused.
 - Answering from the MCP server or the Agents page.
 - Push delivery (SSE, websockets): Weaver polls everywhere else, and loom state reaches Weaver
   only through polling.
@@ -55,6 +65,10 @@ become its first real content.
   `ExitPlanMode` tool), **Asks you** (`Ready`, verdict `needs_you`: the agent stopped and its last
   message asks something, with a one-line `gist`), and **Flow asks** (a flow card, which Weaver
   has no UI for).
+- Loom's **Done** is `your_turn` with verdict `done` (`groupOf`; Weaver's `agentBadge` shows it as
+  `done`): the agent finished its turn and its classifier judged the work complete. A done session
+  stays done until someone replies or the session ends.
+- Work items carry one `assignee_id`. Starting an agent doesn't change it.
 - Project keys are unique per namespace, not globally, so every per-item call from the Feed must
   carry the namespace (`nsPrefix(slug)` in `web/src/api/client.ts`), and every query key must too.
 - Reading needs owner/admin/member/viewer (`agentReadRoles`). Answering and sending need
@@ -67,7 +81,7 @@ become its first real content.
 ## Approaches
 
 1. **List from Weaver's rows, load each entry live (picked).** A new user-level endpoint lists the
-   user's `needs_you` sessions across every project from `loom_sessions`, joined to item, project,
+   user's waiting sessions across every project from `loom_sessions`, joined to item, project,
    namespace and repository. The badge reads the same list. Both refresh every 30 s from the
    database alone. Each entry then reads the existing per-item `GET …/agent-session` (a live loom
    read that also refreshes the stored row) every 5 s while the Feed is open, and renders the
@@ -87,13 +101,17 @@ become its first real content.
 
 - **Repository:** `LoomSessionRepository.NeedsYouForUser(ctx, userID)` returns
   `[]model.NeedsYouLoomSession`, which is the `ActiveLoomSession` plus `ProjectKey`, `ProjectName`,
-  `NamespaceSlug`, `NamespaceName` and `Role` (the user's project role). Rows are
-  `ended_at IS NULL AND session_group = 'needs_you'`, on items and projects that aren't deleted, in
-  projects where `project_members.user_id = $1` with a role in `agentReadRoles`. The repository
-  join keeps `sr.deleted_at IS NULL` in its `ON` clause, as in `activeForProjectQuery`. Order is
-  newest session first.
-- **Access is project membership,** as for the Inbox and `ProjectRepository.ListByUser`. A system
-  admin sees the projects they're a member of, not every project on the instance.
+  `NamespaceSlug`, `NamespaceName` and `Role` (the user's project role). A row is included when:
+  - `ended_at IS NULL`;
+  - `session_group = 'needs_you' OR (session_group = 'your_turn' AND verdict = 'done')`;
+  - the work item's `assignee_id = $1`;
+  - the item and project aren't deleted;
+  - `project_members` has the user with a role in `agentReadRoles`.
+
+  The repository join keeps `sr.deleted_at IS NULL` in its `ON` clause, as in
+  `activeForProjectQuery`. Order is needs-you rows first, then done, each newest session first.
+- **Scope is assignment,** and membership is checked as well. A system admin is treated like
+  anyone else: only their assigned items, in projects they're a member of.
 - **Service:** `AgentSessionService.ListNeedsYou(ctx, info)` refuses a nil `info` or a system key
   (`model.ErrForbidden`, like `projectFor`), returns an empty list while loom is off, and else
   returns the repository's rows.
@@ -128,22 +146,25 @@ become its first real content.
 - **Entry** (`NeedsYouFeedEntry`, under `web/src/components/agent/`):
   - **Header:** namespace name, project key, item display ID and title linking to
     `/{toUrlSegment(slug)}/projects/{key}/items/{n}?tab=agent`, repository name or a dash, and
-    "waiting {relative time}" with an absolute-time tooltip.
+    "waiting {relative time}" with an absolute-time tooltip, and an `AgentStatusBadge` (Needs you /
+    Done).
   - **Live read:** `useAgentSession(key, n, { enabled, tabOpen: true, namespace: slug })`, so it
     refreshes every 5 s while live.
   - **Body**, by what the live view holds:
     - Loom's `Session` with asks: the existing `NeedsYou` box (reason, asks, "Open in Claude").
-    - Loom's `Session` with no asks (Asks you, Flow asks): the reason (`wait.reason`, else
-      `gist`), an **Approve** button that sends the text `Approve` through the send endpoint, and
-      `ReplyBox`.
+    - Loom's `Session` with no asks (Asks you, Flow asks, Done): the reason (`wait.reason`, else
+      `gist`, else the session's `last_message` for a done session), an **Approve** button that
+      sends the text `Approve` through the send endpoint, and `ReplyBox`.
     - While the live view loads, or when it carries `loom_error`: the row's `wait_reason` and a
       "can't reach loom" note, with no controls.
     - When `can_answer` is false: the reason and the link, with no answer controls.
   - **Waiting time** is loom's `session.since`, the time the session entered its current status.
     Before the live view arrives, the time shows as a dash.
-  - **Leaving:** the entry hides as soon as its live view shows it is no longer a Need you. That
-    means `view.session.ended_at` is set, or `view.loom` is present and `view.loom.group` isn't
-    `needs_you`. While the view holds `loom_error`, or no `loom` yet, the entry stays.
+  - **Leaving:** the entry hides as soon as its live view shows it is no longer waiting on the
+    user. That means `view.session.ended_at` is set, or `view.loom` is present and is neither
+    `group = 'needs_you'` nor `group = 'your_turn'` with `verdict = 'done'`. While the view holds
+    `loom_error`, or no `loom` yet, the entry stays. One pure helper defines "waiting on the user"
+    and serves both the row check and the live check.
   - **On hiding,** the entry invalidates the needs-you list query. This works because `Send` and
     `Answer` only relay to loom and never update the row; the entry's own `Get` is what stores the
     new state (`applyState`) just before it hides. The list refetch it triggers then reads the
@@ -163,26 +184,37 @@ become its first real content.
 
 ### Tests
 
-- **Repository** (`NeedsYouForUser`): rows across two namespaces. Excluded are other groups, ended
-  sessions, deleted items or projects, non-member projects and customer-role projects. A deleted
-  repository gives a null name.
+- **Repository** (`NeedsYouForUser`): needs-you and done rows across two namespaces, in that order.
+  Excluded are: plain `your_turn` and other groups, items assigned to someone else or no one,
+  ended sessions, deleted items or projects, non-member projects, and customer-role projects. A
+  deleted repository gives a null name.
 - **Service:** system key refused, loom off returns empty, rows passed through.
 - **Handler:** response shape, including `can_answer` for a viewer vs a member.
 - **Vitest (pure helpers):** what the entry shows from a view (asks / no asks / error /
-  read-only), whether the entry is still a Need you, the item link builder, and the badge value.
+  read-only, done), whether a session is waiting on the user (needs-you, done, plain your-turn,
+  ended), the item link builder, and the badge value.
 - **E2E** against the loom stub (`test/e2e/stubs/loom/server.mjs`, which creates sessions waiting
-  on one question): start an agent and open the Feed. The entry shows its item, project, namespace,
-  repository and question, and the badge shows 1. Answering it from the Feed makes the entry leave
-  and the badge hide. The link opens the Agent tab.
+  on one question):
+  - **Needs you:** on an item assigned to the test user, start an agent and open the Feed. The
+    entry shows its item, project, namespace, repository and question, and the badge shows 1.
+    Answering it from the Feed makes the entry leave and the badge hide. The link opens the
+    Agent tab.
+  - **Not assigned:** an agent on an unassigned item never appears.
+  - **Done:** a session the stub reports as done shows with the Done badge, and Approve sends
+    `Approve`. Today the stub's answer moves a session to `your_turn` / `waiting`, so it needs a
+    way to reach `done`, such as a reply text it treats as finishing.
 
 ## Calls made by the designer (not discussed)
 
 - The empty state shows a short line rather than hiding the section, so the user can tell the
   Feed checked.
 - Viewers see entries without controls, because answering needs member or above.
-- A system admin sees only the projects they're a member of.
-- The badge counts the same rows the Feed lists, including ones the user can only view.
-- The Approve button also shows on Flow asks entries, which have no asks Weaver can render.
+- "Done" is loom's Done (`your_turn` + verdict `done`); a plain "Your turn" is left out.
+- Needs-you entries sort above done ones.
+- The badge counts the same rows the Feed lists, needs-you and done alike, including ones the
+  user can only view.
+- The Approve button also shows on Flow asks and Done entries, which have no asks Weaver can
+  render.
 - Waiting time comes from loom's live `since`, so there's no column to store it.
 - An entry decides it has left from loom's live `group` (and `ended_at`), not from the stored
   row, and stays up while loom can't be read.

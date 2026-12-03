@@ -11,6 +11,7 @@ import { useProjectRepos } from '@/hooks/useRepositories'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { useLastProjectKey } from '@/hooks/useLastProjectKey'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNotification } from '@/contexts/NotificationContext'
 import { useStagedAttachments, uploadStagedAttachments } from '@/hooks/useStagedAttachments'
 import type { StagedUploadProgress } from '@/hooks/useStagedAttachments'
@@ -18,29 +19,28 @@ import { resolveStagedDescription } from '@/utils/stagedAttachments'
 import { updateWorkItem } from '@/api/workitems'
 import type { WorkItem } from '@/api/workitems'
 import { getLocalizedError } from '@/utils/apiError'
-
-// Roles that are allowed to create work items via the regular POST
-// /projects/{key}/items endpoint. Customers and viewers are rejected by the
-// API, so we filter them out of the project picker as well — customers must
-// open tickets through the Support page instead.
-const CREATABLE_ROLES = new Set(['owner', 'admin', 'member'])
+import { creatableProjects as filterCreatableProjects, initialProjectId, lockedProject } from '@/utils/projectSelection'
 
 interface CreateWorkItemModalProps {
   open: boolean
   onClose: () => void
   /** When set, the project selector is locked to this value. */
   lockedProjectKey?: string
+  /** Limits the project picker to this namespace's projects. */
+  namespaceSlug?: string
   /** Called after a work item is successfully created. Receives the new work item's id. */
   onCreated?: (workItemId: string) => void
 }
 
-export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated }: CreateWorkItemModalProps) {
+export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespaceSlug, onCreated }: CreateWorkItemModalProps) {
   const { t } = useTranslation()
   const { showNotification } = useNotification()
   const lastProjectKey = useLastProjectKey()
-  const [selectedProjectKey, setSelectedProjectKey] = useState(
-    lockedProjectKey ?? lastProjectKey ?? '',
-  )
+  const { activeNamespace } = useNamespaceContext()
+  // The id the user picked; null until they pick, so the remembered project
+  // can seed the selection once the project list has loaded. Keys repeat
+  // across namespaces, so the selection is an id.
+  const [pickedProjectId, setPickedProjectId] = useState<string | null>(null)
   const [type, setType] = useState('')
   // Attachments upload only once the item exists, so the Create button stays in
   // its pending state until they finish.
@@ -55,25 +55,27 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated
   const staged = useStagedAttachments(maxUploadSize)
 
   const creatableProjects = useMemo(
-    () => projects?.filter((p) => !p.member_role || CREATABLE_ROLES.has(p.member_role)),
-    [projects],
+    () => (projects ? filterCreatableProjects(projects, namespaceSlug) : undefined),
+    [projects, namespaceSlug],
   )
 
-  // Resolve the active project key against the creatable list. If the
-  // remembered selection belongs to a project the user can only access as
-  // customer/viewer (or no longer exists), clear it so we don't fire
-  // members/milestones requests that will 404. We intentionally do NOT
-  // auto-pick a fallback project — the picker should remain in its
+  // Resolve the selection against the creatable list. A remembered project
+  // seeds it only when exactly one creatable project has that key; a pick the
+  // user can only access as customer/viewer (or that no longer exists) resolves
+  // to nothing, so we don't fire members/milestones requests that will 404. We
+  // intentionally do NOT auto-pick a fallback project: the picker stays in its
   // "Select project" placeholder state until the user makes a choice.
-  const activeProjectKey = useMemo(() => {
-    if (lockedProjectKey) return lockedProjectKey
+  const selectedProjectId = useMemo(() => {
     if (!creatableProjects) return ''
-    if (!selectedProjectKey) return ''
-    if (creatableProjects.some((p) => p.key === selectedProjectKey)) return selectedProjectKey
-    return ''
-  }, [lockedProjectKey, creatableProjects, selectedProjectKey])
+    const id = pickedProjectId ?? initialProjectId(creatableProjects, lastProjectKey)
+    return creatableProjects.some((p) => p.id === id) ? id : ''
+  }, [creatableProjects, pickedProjectId, lastProjectKey])
 
-  const project = projects?.find((p) => p.key === activeProjectKey)
+  // A locked key names the project in the active namespace.
+  const project = lockedProjectKey
+    ? lockedProject(projects ?? [], lockedProjectKey, activeNamespace?.slug)
+    : creatableProjects?.find((p) => p.id === selectedProjectId)
+  const activeProjectKey = lockedProjectKey ? (project?.key ?? lockedProjectKey) : (project?.key ?? '')
 
   // The picker can select a project from any namespace, so every project-scoped
   // request must target the project's own namespace rather than whatever the
@@ -92,7 +94,7 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated
 
   function handleClose() {
     createMutation.reset()
-    setSelectedProjectKey(lockedProjectKey ?? lastProjectKey ?? '')
+    setPickedProjectId(null)
     setType('')
     staged.clear()
     setUploadingAttachments(false)
@@ -173,7 +175,6 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated
       onEscape={() => { if (!confirmDiscard) requestClose() }}
     >
       <WorkItemForm
-        projectKey={activeProjectKey}
         mode="create"
         members={members ?? []}
         milestones={milestones}
@@ -181,7 +182,8 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, onCreated
         allowedComplexityValues={project?.allowed_complexity_values}
         projects={lockedProjectKey ? undefined : creatableProjects}
         projectLocked={!!lockedProjectKey}
-        onProjectChange={setSelectedProjectKey}
+        projectId={selectedProjectId}
+        onProjectChange={setPickedProjectId}
         type={type}
         onTypeChange={setType}
         statuses={statuses}

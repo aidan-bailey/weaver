@@ -4,11 +4,14 @@ import type { Project } from '@/api/projects'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { groupByNamespace } from '@/utils/globalView'
+import { projectOptionLabel } from '@/utils/projectSelection'
 
 interface ProjectPickerProps {
   projects: Project[]
+  /** The selected project's id: keys repeat across namespaces, ids do not. */
   value: string
-  onChange: (projectKey: string) => void
+  onChange: (projectId: string) => void
   disabled?: boolean
   /** Validation message; also turns the control's border red. */
   error?: string
@@ -16,19 +19,29 @@ interface ProjectPickerProps {
 
 export function ProjectPicker({ projects, value, onChange, disabled, error }: ProjectPickerProps) {
   const { t } = useTranslation()
-  const { showSwitcher: showNamespaces } = useNamespaceContext()
+  const { showSwitcher: showNamespaces, namespaces } = useNamespaceContext()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const ref = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const selected = projects.find((p) => p.key === value)
+  const selected = projects.find((p) => p.id === value)
+
+  const namespaceName = (slug: string) => namespaces.find((ns) => ns.slug === slug)?.display_name || slug
 
   const filtered = projects.filter((p) => {
     if (!search) return true
     const q = search.toLowerCase()
-    return p.name.toLowerCase().includes(q) || p.key.toLowerCase().includes(q) || (p.namespace_slug ?? '').toLowerCase().includes(q)
+    return (
+      p.name.toLowerCase().includes(q) ||
+      p.key.toLowerCase().includes(q) ||
+      (p.namespace_slug ?? '').toLowerCase().includes(q) ||
+      namespaceName(p.namespace_slug || 'default').toLowerCase().includes(q)
+    )
   })
+  const groups = groupByNamespace(filtered)
+  // Headers only help when the list spans namespaces.
+  const showHeaders = groups.length > 1
 
   // Close on click outside
   useEffect(() => {
@@ -84,24 +97,30 @@ export function ProjectPicker({ projects, value, onChange, disabled, error }: Pr
             />
           </div>
           <ul className="max-h-48 overflow-auto">
-            {filtered.map((p) => (
-              <li key={p.key}>
-                <button
-                  type="button"
-                  className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
-                    p.key === value ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''
-                  }`}
-                  onClick={() => { onChange(p.key); setOpen(false); setSearch('') }}
-                >
-                  <ProjectKeyBadge size="icon">{p.key}</ProjectKeyBadge>
-                  <span className="text-gray-900 dark:text-gray-100 font-medium truncate">{p.name}</span>
-                  {showNamespaces && p.namespace_slug && (
-                    <span className="ml-auto flex items-center gap-1 text-[0.7rem] text-gray-400 dark:text-gray-500 shrink-0">
-                      <span>{p.namespace_slug}</span>
-                      <NamespaceIcon icon={p.namespace_icon ?? 'building2'} color={p.namespace_color ?? 'slate'} className="h-3 w-3" />
-                    </span>
-                  )}
-                </button>
+            {groups.map((group) => (
+              <li key={group.slug} role="presentation">
+                {showHeaders && (
+                  <div className="px-3 py-1 text-[0.7rem] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500 bg-gray-50 dark:bg-gray-900/40">
+                    {namespaceName(group.slug)}
+                  </div>
+                )}
+                <ul>
+                  {group.rows.map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        aria-label={projectOptionLabel(p, namespaceName(group.slug))}
+                        className={`w-full text-left flex items-center gap-2 px-3 py-2 text-sm hover:bg-gray-50 dark:hover:bg-gray-700 ${
+                          p.id === value ? 'bg-indigo-50 dark:bg-indigo-900/30' : ''
+                        }`}
+                        onClick={() => { onChange(p.id); setOpen(false); setSearch('') }}
+                      >
+                        <ProjectKeyBadge size="icon">{p.key}</ProjectKeyBadge>
+                        <span className="text-gray-900 dark:text-gray-100 font-medium truncate">{p.name}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </li>
             ))}
             {filtered.length === 0 && (

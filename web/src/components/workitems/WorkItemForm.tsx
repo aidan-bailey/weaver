@@ -27,7 +27,6 @@ const VISIBILITIES = ['internal', 'portal', 'public']
 const CLOSED_CATEGORIES = new Set(['done', 'cancelled'])
 
 interface WorkItemFormProps {
-  projectKey: string
   mode: 'create' | 'edit'
   members: ProjectMember[]
   milestones?: Milestone[]
@@ -35,7 +34,9 @@ interface WorkItemFormProps {
   allowedComplexityValues?: number[]
   projects?: Project[]
   projectLocked?: boolean
-  onProjectChange?: (projectKey: string) => void
+  /** Create mode: the picker's selection, by project id (keys repeat across namespaces). */
+  projectId?: string
+  onProjectChange?: (projectId: string) => void
   /**
    * Create mode: the selected work item type. Owned by the parent because the
    * type decides which workflow — and so which statuses — apply.
@@ -77,7 +78,6 @@ interface WorkItemFormProps {
 }
 
 export function WorkItemForm({
-  projectKey,
   mode,
   members,
   milestones = [],
@@ -85,6 +85,7 @@ export function WorkItemForm({
   allowedComplexityValues = [],
   projects,
   projectLocked,
+  projectId,
   onProjectChange,
   type = '',
   onTypeChange,
@@ -165,7 +166,7 @@ export function WorkItemForm({
   }
 
   const complexityError = validateComplexity(complexity)
-  const missingRequired = mode === 'create' && ((!!projects && !projectKey) || !type || !title.trim())
+  const missingRequired = mode === 'create' && ((!!projects && !projectId) || !type || !title.trim())
   const hasValidationErrors = !!complexityError
 
   // Anything the user typed or picked. The project is left out: it is
@@ -303,10 +304,10 @@ export function WorkItemForm({
   const projectField = mode === 'create' && projects && (
     <ProjectPicker
       projects={projects}
-      value={projectKey}
-      onChange={(key) => onProjectChange?.(key)}
+      value={projectId ?? ''}
+      onChange={(id) => onProjectChange?.(id)}
       disabled={projectLocked || locked}
-      error={showErrors && !projectKey ? t('workitems.form.requiredField') : undefined}
+      error={showErrors && !projectId ? t('workitems.form.requiredField') : undefined}
     />
   )
 

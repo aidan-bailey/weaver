@@ -37,7 +37,7 @@ export function AgentClosing({ projectKey, itemNumber, session, loom, canManage 
   // Before the first read of loom's jobs the count is 0: say so without a number.
   const stepText = () => {
     const jobs = liveJobCount(loom)
-    return session.close_step === 'waiting_jobs' && jobs === 0 ? t('agent.close.step.waiting_jobs_none') : t(closeStepKey(session), { count: jobs })
+    return session.close_step === 'waiting_jobs' && jobs === 0 ? t('agent.close.step.waiting_jobs_none') : t(closeStepKey(session, loom?.status), { count: jobs })
   }
 
   if (isClosing(session)) {

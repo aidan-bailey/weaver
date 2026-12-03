@@ -99,7 +99,8 @@ test.describe('Closing an agent session', () => {
       await dialog.getByRole('button', { name: 'Close session', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
 
-      await expect(page.getByText('Asking the agent to record its rulings and deferred minors…')).toBeVisible({ timeout: 15000 });
+      // The agent is mid-turn (loom Running), so the wrap-up cannot be asked yet.
+      await expect(page.getByText("Waiting for the agent's current turn to finish before asking it to record its rulings and deferred minors…")).toBeVisible({ timeout: 15000 });
       await page.getByRole('button', { name: 'Skip wrap-up', exact: true }).click();
       await page.getByRole('button', { name: 'Confirm', exact: true }).click();
 

@@ -2,13 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   answerAssistantApproval,
+  createItemConversation,
   getAssistantConversation,
   getAssistantStatus,
+  listAssistantTabs,
   newAssistantChat,
   sendAssistantMessage,
   streamAssistantEvents,
 } from '@/api/assistant'
-import type { AssistantPageContext } from '@/api/assistantTypes'
+import type { AssistantItemRef, AssistantPageContext } from '@/api/assistantTypes'
 import { assistantEventChangesData } from '@/utils/assistantRefresh'
 import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
 
@@ -26,6 +28,22 @@ export function useAssistantStatus(enabled: boolean) {
   })
 }
 
+export const ASSISTANT_TABS_KEY = ['assistant', 'tabs'] as const
+
+/** Pause between tab list refetches while a chat is replying or waiting for approval. */
+const TABS_POLL_MS = 5000
+
+/** The caller's open chats; polled while any of them is busy so the strip's markers stay current. */
+export function useAssistantTabs(enabled: boolean) {
+  return useQuery({
+    queryKey: ASSISTANT_TABS_KEY,
+    queryFn: listAssistantTabs,
+    enabled,
+    refetchInterval: (q) =>
+      q.state.data?.some((t) => t.turn_in_flight || t.awaiting_approval) ? TABS_POLL_MS : false,
+  })
+}
+
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const t = setTimeout(resolve, ms)
@@ -36,34 +54,42 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** What a draft tab shows: nothing yet. */
+const EMPTY_TRANSCRIPT: TranscriptState = { items: [], partial: '', turnInFlight: false, lastSeq: 0 }
+
 /**
- * The conversation while the panel is open: loads the transcript, streams
+ * One conversation while the panel is open: loads the transcript, streams
  * events after its last_seq, and on a dropped or ended stream reloads the
  * transcript (the server ends it on a new chat or a runner restart, when
- * sequence numbers start again) and reconnects.
+ * sequence numbers start again) and reconnects. A null id (a draft tab) has
+ * an empty transcript and no load or stream; a new id aborts the old loop.
  */
-export function useAssistantConversation(open: boolean) {
-  const [state, setState] = useState<TranscriptState | null>(null)
-  const [error, setError] = useState<unknown>(null)
+export function useAssistantConversation(open: boolean, conversationId: string | null) {
+  // Both are tagged with the conversation they belong to, so switching tabs
+  // never shows the previous tab's transcript or error while the next loads.
+  const [loaded, setLoaded] = useState<{ id: string; state: TranscriptState } | null>(null)
+  const [failed, setFailed] = useState<{ id: string; err: unknown } | null>(null)
   const [generation, setGeneration] = useState(0)
   const qc = useQueryClient()
 
   useEffect(() => {
-    if (!open) return
+    if (!open || conversationId === null) return
+    const id = conversationId
     const ctrl = new AbortController()
     void (async () => {
       while (!ctrl.signal.aborted) {
         let wait = RECONNECT_MS
         try {
-          const view = await getAssistantConversation()
+          const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
-          const loaded = transcriptFromView(view)
-          setState(loaded)
-          setError(null)
+          const initial = transcriptFromView(view)
+          setLoaded({ id, state: initial })
+          setFailed(null)
           await streamAssistantEvents(
-            loaded.lastSeq,
+            id,
+            initial.lastSeq,
             (e) => {
-              setState((s) => (s ? applyAssistantEvent(s, e) : s))
+              setLoaded((l) => (l && l.id === id ? { id, state: applyAssistantEvent(l.state, e) } : l))
               // The assistant edits Weaver through the API, behind React
               // Query's back: refetch what the open pages show.
               if (assistantEventChangesData(e)) {
@@ -74,51 +100,78 @@ export function useAssistantConversation(open: boolean) {
           )
         } catch (err) {
           if (ctrl.signal.aborted) return
-          setError(err)
+          setFailed({ id, err })
           wait = RETRY_MS
         }
         await pause(wait, ctrl.signal)
       }
     })()
     return () => ctrl.abort()
-  }, [open, generation, qc])
+  }, [open, conversationId, generation, qc])
 
   /** Reloads the transcript and reconnects (after a new chat). */
   const reload = useCallback(() => setGeneration((g) => g + 1), [])
+
+  const state =
+    conversationId === null ? EMPTY_TRANSCRIPT : loaded?.id === conversationId ? loaded.state : null
+  const error = failed?.id === conversationId ? failed.err : null
+
+  /** Applies `update` to this conversation's transcript, if it is loaded. */
+  const setState = useCallback(
+    (update: (s: TranscriptState) => TranscriptState) =>
+      setLoaded((l) => (l && l.id === conversationId ? { id: l.id, state: update(l.state) } : l)),
+    [conversationId],
+  )
 
   const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
   const olderCursor = state?.olderCursor
   /** Loads the page of messages before the first one shown. */
   const loadOlder = useCallback(async () => {
-    if (!olderCursor) return
+    if (!olderCursor || conversationId === null) return
     setOlderStatus('loading')
     try {
-      const v = await getAssistantConversation(olderCursor)
+      const v = await getAssistantConversation(conversationId, olderCursor)
       // A reload in between replaced the transcript; its cursor is its own.
-      setState((s) => (s && s.olderCursor === olderCursor ? prependOlder(s, v) : s))
+      setLoaded((l) =>
+        l && l.id === conversationId && l.state.olderCursor === olderCursor
+          ? { id: l.id, state: prependOlder(l.state, v) }
+          : l,
+      )
       setOlderStatus('idle')
     } catch {
       setOlderStatus('failed')
     }
-  }, [olderCursor])
+  }, [conversationId, olderCursor])
 
   return { state, setState, error, reload, loadOlder, olderStatus }
 }
 
+/** Sends a message, then refreshes the tab list so the chat shows as working. */
 export function useSendAssistantMessage() {
+  const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ text, context }: { text: string; context: AssistantPageContext | null }) =>
-      sendAssistantMessage(text, context),
+    mutationFn: ({ conversationId, text, context }: { conversationId: string; text: string; context: AssistantPageContext | null }) =>
+      sendAssistantMessage(conversationId, text, context),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
   })
 }
 
 export function useAnswerAssistantApproval() {
   return useMutation({
-    mutationFn: ({ id, allow, forChat }: { id: string; allow: boolean; forChat: boolean }) =>
-      answerAssistantApproval(id, allow, forChat),
+    mutationFn: ({ conversationId, approvalId, allow, forChat }: { conversationId: string; approvalId: string; allow: boolean; forChat: boolean }) =>
+      answerAssistantApproval(conversationId, approvalId, allow, forChat),
   })
 }
 
 export function useNewAssistantChat() {
-  return useMutation({ mutationFn: newAssistantChat })
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (conversationId: string) => newAssistantChat(conversationId),
+    onSettled: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
+  })
+}
+
+/** Creates (or reopens) an item's chat; the draft tab's first send does this. */
+export function useCreateItemConversation() {
+  return useMutation({ mutationFn: (item: AssistantItemRef) => createItemConversation(item) })
 }

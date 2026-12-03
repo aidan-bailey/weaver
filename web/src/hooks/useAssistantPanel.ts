@@ -1,5 +1,8 @@
 import { useContext, useEffect } from 'react'
 import { AssistantContext, type AssistantContextValue, type AssistantPageExtras } from '@/contexts/assistantPanelContext'
+import { initialTabState } from '@/utils/assistantTabs'
+
+const NO_UNREAD: ReadonlySet<string> = new Set()
 
 const closed: AssistantContextValue = {
   open: false,
@@ -8,6 +11,13 @@ const closed: AssistantContextValue = {
   available: false,
   extras: {},
   setExtras: () => {},
+  tabs: [],
+  tabState: initialTabState,
+  selectTab: () => {},
+  closeTab: () => Promise.resolve(),
+  adoptDraft: () => {},
+  unread: NO_UNREAD,
+  generalId: null,
 }
 
 /** The panel's state; closed and unavailable outside an AssistantProvider. */

@@ -1,4 +1,6 @@
 import { createContext } from 'react'
+import type { AssistantTab } from '@/api/assistantTypes'
+import type { TabState } from '@/utils/assistantTabs'
 
 export interface AssistantPageExtras {
   savedSearchId?: string | null
@@ -11,6 +13,19 @@ export interface AssistantContextValue {
   available: boolean
   extras: AssistantPageExtras
   setExtras: (e: AssistantPageExtras) => void
+  /** The caller's open chats (General and one per work item). */
+  tabs: AssistantTab[]
+  tabState: TabState
+  /** Activates a tab by conversation id; null = General. */
+  selectTab: (id: string | null) => void
+  /** Closes an item chat's tab; rejects when the API refuses. */
+  closeTab: (id: string) => Promise<void>
+  /** The draft's first send created its conversation: show the real tab. */
+  adoptDraft: (tab: AssistantTab) => void
+  /** Chats whose reply finished while another tab was shown. */
+  unread: ReadonlySet<string>
+  /** The General chat's conversation id, once the tab list has loaded. */
+  generalId: string | null
 }
 
 /** The assistant panel's state; provided by AssistantProvider. */

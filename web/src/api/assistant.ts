@@ -21,31 +21,44 @@ export async function getAssistantStatus(): Promise<AssistantStatusView> {
   return res.data.data
 }
 
-/** GET /assistant/conversation: the stored transcript and the live turn's state. */
-export async function getAssistantConversation(before?: string): Promise<AssistantConversationView> {
-  const res = await api.get<DataResponse<AssistantConversationView>>('/assistant/conversation', {
+function conversationPath(id: string): string {
+  return `/assistant/conversations/${encodeURIComponent(id)}`
+}
+
+/** GET /assistant/conversations/:id: the stored transcript and the live turn's state. */
+export async function getAssistantConversation(id: string, before?: string): Promise<AssistantConversationView> {
+  const res = await api.get<DataResponse<AssistantConversationView>>(conversationPath(id), {
     params: before ? { before } : undefined,
   })
   return res.data.data
 }
 
-/** POST /assistant/conversation/messages: sends one message with the page context. */
-export async function sendAssistantMessage(text: string, context: AssistantPageContext | null): Promise<AssistantMessage> {
-  const res = await api.post<DataResponse<AssistantMessage>>('/assistant/conversation/messages', {
+/** POST /assistant/conversations/:id/messages: sends one message (with the page context, in General). */
+export async function sendAssistantMessage(
+  id: string,
+  text: string,
+  context: AssistantPageContext | null,
+): Promise<AssistantMessage> {
+  const res = await api.post<DataResponse<AssistantMessage>>(`${conversationPath(id)}/messages`, {
     text,
     context: context ?? undefined,
   })
   return res.data.data
 }
 
-/** POST /assistant/conversation/approvals/:id: allow or deny one change. */
-export async function answerAssistantApproval(id: string, allow: boolean, forChat: boolean): Promise<void> {
-  await api.post(`/assistant/conversation/approvals/${encodeURIComponent(id)}`, { allow, for_chat: forChat })
+/** POST /assistant/conversations/:id/approvals/:approvalId: allow or deny one change. */
+export async function answerAssistantApproval(
+  id: string,
+  approvalId: string,
+  allow: boolean,
+  forChat: boolean,
+): Promise<void> {
+  await api.post(`${conversationPath(id)}/approvals/${encodeURIComponent(approvalId)}`, { allow, for_chat: forChat })
 }
 
-/** DELETE /assistant/conversation: new chat. */
-export async function newAssistantChat(): Promise<void> {
-  await api.delete('/assistant/conversation')
+/** DELETE /assistant/conversations/:id: new chat. */
+export async function newAssistantChat(id: string): Promise<void> {
+  await api.delete(conversationPath(id))
 }
 
 /** GET /assistant/conversations: the caller's open chat tabs. */
@@ -77,7 +90,7 @@ export async function createItemConversation(ref: AssistantItemRef): Promise<Ass
 
 /** POST /assistant/conversations/:id/close: closes an item chat's tab (the transcript is kept). */
 export async function closeAssistantConversation(id: string): Promise<void> {
-  await api.post(`/assistant/conversations/${encodeURIComponent(id)}/close`)
+  await api.post(`${conversationPath(id)}/close`)
 }
 
 /** A stream request the API refused; status is the HTTP status. */
@@ -90,16 +103,17 @@ export class AssistantStreamError extends Error {
 }
 
 /**
- * Streams the caller's events after `after` until the server ends the stream
+ * Streams the conversation's events after `after` until the server ends the stream
  * (a new chat or a runner restart: reload the conversation, then reconnect) or
  * `signal` aborts. Uses fetch, since EventSource cannot send the bearer token.
  */
 export async function streamAssistantEvents(
+  id: string,
   after: number,
   onEvent: (e: AssistantEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const res = await fetch(`/api/v1/assistant/conversation/stream?after=${after}`, {
+  const res = await fetch(`/api/v1${conversationPath(id)}/stream?after=${after}`, {
     headers: { Authorization: `Bearer ${getToken() ?? ''}`, Accept: 'text/event-stream' },
     signal,
   })

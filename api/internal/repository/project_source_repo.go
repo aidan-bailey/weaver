@@ -69,6 +69,30 @@ func (r *ProjectSourceRepoRepository) IsAssigned(ctx context.Context, projectID,
 	return ok, nil
 }
 
+// userProjectAccessQuery asks whether a user belongs, in any role but
+// customer, to a non-deleted project in the repository's namespace that the
+// repository is assigned to.
+const userProjectAccessQuery = `SELECT EXISTS (
+	SELECT 1 FROM project_source_repositories psr
+	JOIN source_repositories sr ON sr.id = psr.source_repository_id
+	JOIN projects p ON p.id = psr.project_id
+	JOIN project_members pm ON pm.project_id = p.id
+	WHERE pm.user_id = $1 AND psr.source_repository_id = $2
+	  AND sr.deleted_at IS NULL
+	  AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id
+	  AND pm.role <> 'customer')`
+
+// UserHasProjectAccess reports whether the user may read a repository through
+// a project: a member in any role but customer of a non-deleted project in
+// the repository's namespace that the repository is assigned to.
+func (r *ProjectSourceRepoRepository) UserHasProjectAccess(ctx context.Context, userID, repoID uuid.UUID) (bool, error) {
+	var ok bool
+	if err := r.db.QueryRowContext(ctx, userProjectAccessQuery, userID, repoID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("checking project access to source repository: %w", err)
+	}
+	return ok, nil
+}
+
 // ListByProject returns the non-deleted repositories assigned to a project
 // that belong to the project's current namespace, by name.
 func (r *ProjectSourceRepoRepository) ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error) {

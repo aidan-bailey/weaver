@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { FolderGit2, GitBranch, Lock } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
@@ -7,28 +8,34 @@ import { MirrorStatusBadge } from '@/components/repositories/MirrorStatusBadge'
 import type { SourceRepo } from '@/api/repositories'
 import { repoHost, safeRepoHref } from '@/utils/sourceRepo'
 
+const NAME_CLASS =
+  'truncate text-sm font-medium text-gray-900 dark:text-gray-100 hover:text-indigo-600 dark:hover:text-indigo-400'
+
 interface RepositorySummaryProps {
   repo: SourceRepo
   /** Show the sync status line (catalog managers only). */
   showSync?: boolean
   /** Extra inline content after the metadata, e.g. a "not assigned" hint. */
   extra?: ReactNode
+  /** An in-app destination for the name; when set, the name links there instead of to the upstream repository. */
+  to?: string
 }
 
-export function RepositorySummary({ repo, showSync = false, extra }: RepositorySummaryProps) {
+export function RepositorySummary({ repo, showSync = false, extra, to }: RepositorySummaryProps) {
   const { t } = useTranslation()
   return (
     <div className="min-w-0 space-y-1">
       <div className="flex items-center gap-2 min-w-0">
         <FolderGit2 className="w-4 h-4 shrink-0 text-gray-400" aria-hidden="true" />
-        <a
-          href={safeRepoHref(repo.url)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="truncate text-sm font-medium text-gray-900 dark:text-gray-100 hover:text-indigo-600 dark:hover:text-indigo-400"
-        >
-          {repo.name}
-        </a>
+        {to ? (
+          <Link to={to} className={NAME_CLASS}>
+            {repo.name}
+          </Link>
+        ) : (
+          <a href={safeRepoHref(repo.url)} target="_blank" rel="noopener noreferrer" className={NAME_CLASS}>
+            {repo.name}
+          </a>
+        )}
         {repo.visibility && (
           <Badge color={repo.visibility === 'public' ? 'green' : 'yellow'}>{t(`repositories.visibility.${repo.visibility}`)}</Badge>
         )}

@@ -196,8 +196,13 @@ Weaver's MCP server. It runs in the `assistant` container (Compose profile `assi
 `docker/Dockerfile.assistant`), signed in to the operator's Claude account; Weaver never holds
 Claude credentials.
 
+- Conversations are private to their user: one General chat (its id is the user's id) plus one chat
+  per work item. A chat is a tab in the panel; the panel opens or drafts the tab for the item on
+  the current route, and a draft becomes a conversation on its first message. Design:
+  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
-  process per user (stream-json in and out, stopped after 15 idle minutes, started with
+  process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
+  after 15 idle minutes, started with
   `--model`/`--effort` from `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`) and is
   the only code that parses Claude's `stream-json`. Everything above it speaks `assistant.Event`
   (`api/internal/assistant/types.go`): session, text, tool, approval, turn and error events,
@@ -207,13 +212,21 @@ Claude credentials.
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
   the panel's answer.
 - `AssistantService` (`api/internal/service/assistant.go`) mints the user a 24 h read+write key
-  per process, runs a background consumer per live user that stores messages in
+  per process, runs a background consumer per live conversation that stores messages in
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
   browser's SSE stream through a hub. The worker's `assistant.sweep` (60 s) revokes the keys of
   processes the runner no longer has.
-- The panel sends the current page as context; `BuildPreamble`
+- The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
+  fifth process stops the user's least recently active idle chat first, and answers
+  `assistant_too_many_chats` when none is idle. Closing a tab
+  (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
+  but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
+  The per-conversation routes are under `/assistant/conversations`; the General routes under
+  `/assistant/conversation` remain for older clients.
+- A General chat's panel sends the current page as context; `BuildPreamble`
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
-  bracketed preamble ahead of the user's text.
+  bracketed preamble ahead of the user's text. An item chat ignores the page context: its preamble
+  always describes its bound item, and its system prompt gains a line naming that item.
 - Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
   `read_repository_file`, `search_repository_code`) are in `assistant.ReadOnlyTools` and call the
   API's `/repositories/{repoId}/…` routes (see "Read-only mirrors") with the user's key, so the

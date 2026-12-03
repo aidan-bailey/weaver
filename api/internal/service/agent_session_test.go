@@ -184,8 +184,15 @@ func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*m
 	}
 	return nil, model.ErrNotFound
 }
-func (f *asFakeSessions) ListArchivedForItem(context.Context, uuid.UUID) ([]model.LoomSession, error) {
-	return nil, nil
+func (f *asFakeSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.WorkItemID == itemID && r.ArchivedAt != nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
 }
 
 func asNilIfEmpty(s string) *string {
@@ -401,7 +408,6 @@ func (f *asFakeLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64,
 
 type asFakeChats struct {
 	rows []model.LoomSessionChat
-	errs int
 }
 
 func (f *asFakeChats) Upsert(_ context.Context, c *model.LoomSessionChat) error {

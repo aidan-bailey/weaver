@@ -77,7 +77,7 @@ func TestAgentArchives_Roles(t *testing.T) {
 	if _, err := e.svc.ArchivedChat(ctx, e.user(""), "PROJ", 23, row.ID, chat.ID); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("non-member chat: %v", err)
 	}
-	if _, _, err := e.svc.ArchiveZip(ctx, e.user(""), "PROJ", 23, row.ID); !errors.Is(err, model.ErrNotFound) {
+	if _, _, _, err := e.svc.ArchiveZip(ctx, e.user(""), "PROJ", 23, row.ID); !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("non-member zip: %v", err)
 	}
 	sysKey := &model.AuthInfo{Email: "k", GlobalRole: model.RoleUser, KeyType: model.KeyTypeSystem}
@@ -90,7 +90,7 @@ func TestAgentArchives_Roles(t *testing.T) {
 	if _, err := e.svc.ArchivedChat(ctx, sysKey, "PROJ", 23, row.ID, chat.ID); !errors.Is(err, model.ErrForbidden) {
 		t.Errorf("system key chat: %v", err)
 	}
-	if _, _, err := e.svc.ArchiveZip(ctx, sysKey, "PROJ", 23, row.ID); !errors.Is(err, model.ErrForbidden) {
+	if _, _, _, err := e.svc.ArchiveZip(ctx, sysKey, "PROJ", 23, row.ID); !errors.Is(err, model.ErrForbidden) {
 		t.Errorf("system key zip: %v", err)
 	}
 }
@@ -120,7 +120,7 @@ func TestAgentArchives_OtherItemRefused(t *testing.T) {
 	if _, err := e.svc.ArchivedChat(ctx, viewer, "PROJ", 23, other.ID, otherChat.ID); asKey(err) != "agent_archive_not_found" || !errors.Is(err, model.ErrNotFound) {
 		t.Errorf("other item's chat: %v", err)
 	}
-	if _, _, err := e.svc.ArchiveZip(ctx, viewer, "PROJ", 23, other.ID); asKey(err) != "agent_archive_not_found" {
+	if _, _, _, err := e.svc.ArchiveZip(ctx, viewer, "PROJ", 23, other.ID); asKey(err) != "agent_archive_not_found" {
 		t.Errorf("other item's zip: %v", err)
 	}
 
@@ -141,7 +141,7 @@ func TestAgentArchives_ZipAndNoZip(t *testing.T) {
 	viewer := e.user(model.ProjectRoleViewer)
 	row, _ := e.archivedRow(t, time.Hour, "x")
 
-	if _, _, err := e.svc.ArchiveZip(ctx, viewer, "PROJ", 23, row.ID); asKey(err) != "agent_archive_not_found" || !errors.Is(err, model.ErrNotFound) {
+	if _, _, _, err := e.svc.ArchiveZip(ctx, viewer, "PROJ", 23, row.ID); asKey(err) != "agent_archive_not_found" || !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("no zip key: %v", err)
 	}
 
@@ -151,12 +151,15 @@ func TestAgentArchives_ZipAndNoZip(t *testing.T) {
 	if _, err := e.store.Put(ctx, key, strings.NewReader(body), size, "application/zip"); err != nil {
 		t.Fatal(err)
 	}
-	rc, n, err := e.svc.ArchiveZip(ctx, viewer, "PROJ", 23, row.ID)
+	rc, n, title, err := e.svc.ArchiveZip(ctx, viewer, "PROJ", 23, row.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != size || readAll(t, rc) != body {
 		t.Errorf("zip size %d, want %d", n, size)
+	}
+	if title != row.Title {
+		t.Errorf("zip title %q, want the session's %q", title, row.Title)
 	}
 }
 
@@ -195,7 +198,7 @@ func TestAgentArchives_StorageNotWired(t *testing.T) {
 	if _, err := svc.ArchivedChat(ctx, viewer, "PROJ", 23, row.ID, chat.ID); err == nil {
 		t.Error("chat: want an error, got nil")
 	}
-	if _, _, err := svc.ArchiveZip(ctx, viewer, "PROJ", 23, row.ID); err == nil {
+	if _, _, _, err := svc.ArchiveZip(ctx, viewer, "PROJ", 23, row.ID); err == nil {
 		t.Error("zip: want an error, got nil")
 	}
 }

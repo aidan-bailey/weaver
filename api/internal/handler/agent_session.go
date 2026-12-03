@@ -420,35 +420,19 @@ func (h *AgentSessionHandler) ArchiveZip(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	projectKey := chi.URLParam(r, "projectKey")
-	rc, size, err := h.svc.ArchiveZip(r.Context(), info, projectKey, itemNumber, sessionID)
+	rc, size, title, err := h.svc.ArchiveZip(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, sessionID)
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to read agent session archive zip")
 		return
 	}
 	defer rc.Close()
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+archiveZipName(h.archiveTitle(r, info, projectKey, itemNumber, sessionID))+`"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+archiveZipName(title)+`"`)
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.Copy(w, rc); err != nil {
 		log.Ctx(r.Context()).Warn().Err(err).Msg("streaming agent session archive zip")
 	}
-}
-
-// archiveTitle returns the archived session's title for the download name,
-// or "" when it cannot be read: the zip is still worth sending.
-func (h *AgentSessionHandler) archiveTitle(r *http.Request, info *model.AuthInfo, projectKey string, itemNumber int, sessionID uuid.UUID) string {
-	archives, err := h.svc.ListArchives(r.Context(), info, projectKey, itemNumber)
-	if err != nil {
-		return ""
-	}
-	for i := range archives {
-		if archives[i].Session.ID == sessionID {
-			return archives[i].Session.Title
-		}
-	}
-	return ""
 }
 
 // archiveZipName is the download name for a session's chats zip: the title

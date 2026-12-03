@@ -67,24 +67,25 @@ func (s *AgentSessionService) ArchivedChat(ctx context.Context, info *model.Auth
 }
 
 // ArchiveZip opens the stored zip of all of the item's session's chats and
-// returns its size as the object store reports it. The caller closes the reader.
-func (s *AgentSessionService) ArchiveZip(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, sessionID uuid.UUID) (io.ReadCloser, int64, error) {
+// returns its size as the object store reports it and the session's title,
+// for naming the download. The caller closes the reader.
+func (s *AgentSessionService) ArchiveZip(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, sessionID uuid.UUID) (io.ReadCloser, int64, string, error) {
 	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
 	row, err := s.sessions.GetForItem(ctx, sessionID, item.ID)
 	if err != nil {
-		return nil, 0, archiveLookupErr(err, "resolving archived session")
+		return nil, 0, "", archiveLookupErr(err, "resolving archived session")
 	}
 	if row.ArchiveZipKey == nil {
-		return nil, 0, errAgentArchiveNotFound()
+		return nil, 0, "", errAgentArchiveNotFound()
 	}
 	rc, obj, err := s.openArchiveObject(ctx, *row.ArchiveZipKey)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
-	return rc, obj.Size, nil
+	return rc, obj.Size, row.Title, nil
 }
 
 func archiveLookupErr(err error, what string) error {

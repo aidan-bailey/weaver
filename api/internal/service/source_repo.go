@@ -63,6 +63,15 @@ type SourceRepoAuthSources interface {
 	AuthSources(ctx context.Context, namespaceID uuid.UUID) (map[string]bool, error)
 }
 
+// SourceRepoMirrors reads repositories' mirror status and queues mirror
+// syncs (repository.RepoMirrorRepository).
+type SourceRepoMirrors interface {
+	Statuses(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error)
+	// RequestSync queues a sync when the repository is mirrored (linked to a
+	// project), reporting whether it did.
+	RequestSync(ctx context.Context, id uuid.UUID) (bool, error)
+}
+
 // SourceRepoDeps groups SourceRepoService's dependencies.
 type SourceRepoDeps struct {
 	Repos       SourceRepoRepository
@@ -87,6 +96,7 @@ type SourceRepoService struct {
 	encryptor   SourceRepoEncryptor
 	publisher   EventPublisher
 	authSources SourceRepoAuthSources
+	mirrors     SourceRepoMirrors
 }
 
 // NewSourceRepoService creates a SourceRepoService.
@@ -111,6 +121,13 @@ func (s *SourceRepoService) SetPublisher(p EventPublisher) {
 // Without it, repositories report only "token" or "none".
 func (s *SourceRepoService) SetAuthSources(a SourceRepoAuthSources) {
 	s.authSources = a
+}
+
+// SetMirrors configures mirror status on catalog and project responses and
+// mirror syncs from the Sync action. Without it, responses carry no mirror
+// status.
+func (s *SourceRepoService) SetMirrors(m SourceRepoMirrors) {
+	s.mirrors = m
 }
 
 // CreateSourceRepoInput is the input for registering a repository.
@@ -323,8 +340,10 @@ func (s *SourceRepoService) DeleteNamespaceRepo(ctx context.Context, info *model
 }
 
 // SyncNamespaceRepo marks a repository pending and queues a metadata sync,
-// so clients polling while a repository is pending see the refresh land.
-// Requires namespace owner/admin.
+// so clients polling while a repository is pending see the refresh land, and
+// queues a mirror sync when the repository is linked to a project. A generic
+// repository has no metadata, so only its mirror is synced. Requires
+// namespace owner/admin.
 func (s *SourceRepoService) SyncNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID) error {
 	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
 	if err != nil {
@@ -335,8 +354,23 @@ func (s *SourceRepoService) SyncNamespaceRepo(ctx context.Context, info *model.A
 		return err
 	}
 	if repo.Provider != model.SourceRepoProviderGitHub {
+		// No metadata to fetch, but a linked repository still has a mirror.
+		if s.mirrors != nil {
+			requested, err := s.mirrors.RequestSync(ctx, repo.ID)
+			if err != nil {
+				return fmt.Errorf("requesting mirror sync: %w", err)
+			}
+			if requested {
+				return nil
+			}
+		}
 		return model.NewKeyedError(model.ErrValidation, "repo_sync_unsupported",
 			"metadata can only be fetched for GitHub repositories", nil)
+	}
+	if s.mirrors != nil {
+		if _, err := s.mirrors.RequestSync(ctx, repo.ID); err != nil {
+			return fmt.Errorf("requesting mirror sync: %w", err)
+		}
 	}
 	repo.SyncStatus = model.SourceRepoSyncPending
 	repo.SyncError = nil
@@ -519,17 +553,44 @@ func (s *SourceRepoService) authLogins(ctx context.Context, namespaceID *uuid.UU
 	return logins
 }
 
-// annotateAuth sets AuthSource on repos, which all belong to namespaceID.
+// annotateAuth sets AuthSource and Mirror on repos, which all belong to
+// namespaceID.
 func (s *SourceRepoService) annotateAuth(ctx context.Context, namespaceID *uuid.UUID, repos []model.SourceRepo) {
 	logins := s.authLogins(ctx, namespaceID)
 	for i := range repos {
 		repos[i].AuthSource = authSourceFor(&repos[i], logins)
 	}
+	s.annotateMirrors(ctx, repos)
 }
 
-// annotateRepo sets AuthSource on one repository.
+// annotateRepo sets AuthSource and Mirror on one repository.
 func (s *SourceRepoService) annotateRepo(ctx context.Context, repo *model.SourceRepo) {
 	repo.AuthSource = authSourceFor(repo, s.authLogins(ctx, &repo.NamespaceID))
+	one := []model.SourceRepo{*repo}
+	s.annotateMirrors(ctx, one)
+	repo.Mirror = one[0].Mirror
+}
+
+// annotateMirrors sets Mirror on repos. A lookup failure is logged and
+// leaves Mirror nil, so listings still work.
+func (s *SourceRepoService) annotateMirrors(ctx context.Context, repos []model.SourceRepo) {
+	if s.mirrors == nil || len(repos) == 0 {
+		return
+	}
+	ids := make([]uuid.UUID, len(repos))
+	for i := range repos {
+		ids[i] = repos[i].ID
+	}
+	statuses, err := s.mirrors.Statuses(ctx, ids)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("reading repository mirror statuses")
+		return
+	}
+	for i := range repos {
+		if m, ok := statuses[repos[i].ID]; ok {
+			repos[i].Mirror = &m
+		}
+	}
 }
 
 // authSourceFor applies the precedence: the repository's own token, then a

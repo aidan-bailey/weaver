@@ -282,6 +282,7 @@ func main() {
 	}
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
 	sourceRepoService.SetAuthSources(githubAppService)
+	sourceRepoService.SetMirrors(repository.NewRepoMirrorRepository(db))
 
 	// Loom agent sessions (optional): start loom sessions from work items.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -356,3 +357,79 @@ func TestSourceRepoHandler_UpdateLoomWorkspace(t *testing.T) {
 		t.Fatalf("a non-string must be 400, got %d", w.Code)
 	}
 }
+
+type srHFakeMirrors struct {
+	statuses map[uuid.UUID]model.SourceRepoMirror
+	wanted   map[uuid.UUID]bool
+}
+
+func (f srHFakeMirrors) Statuses(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error) {
+	out := map[uuid.UUID]model.SourceRepoMirror{}
+	for _, id := range ids {
+		if m, ok := f.statuses[id]; ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+func (f srHFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
+	return f.wanted[id], nil
+}
+
+func TestSourceRepoHandler_ListNamespace_MirrorField(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	syncing := e.seed("https://github.com/a/syncing")
+	none := e.seed("https://github.com/a/none")
+	attempt := time.Date(2026, 12, 3, 10, 0, 0, 0, time.FixedZone("x", 3600))
+	e.h.repos.SetMirrors(srHFakeMirrors{statuses: map[uuid.UUID]model.SourceRepoMirror{
+		syncing.ID: {Status: model.MirrorStatusSyncing, HeadSHA: srHStr("abc123"), LastAttemptAt: &attempt},
+		none.ID:    {Status: model.MirrorStatusNone},
+	}})
+	w := httptest.NewRecorder()
+	e.h.ListNamespace(w, srRequest(http.MethodGet, "/", "", e.nsUser(model.NamespaceRoleMember), map[string]string{"slug": "acme"}))
+	var got []map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || len(got) != 2 {
+		t.Fatalf("status %d, %d repos", w.Code, len(got))
+	}
+	byURL := map[string]map[string]any{}
+	for _, r := range got {
+		byURL[r["url"].(string)] = r
+	}
+	m, ok := byURL[syncing.URL]["mirror"].(map[string]any)
+	if !ok || m["status"] != "syncing" || m["head_sha"] != "abc123" || m["last_attempt_at"] != "2026-12-03T09:00:00Z" {
+		t.Errorf("syncing repo mirror = %v, want status syncing, head abc123, UTC attempt time", byURL[syncing.URL]["mirror"])
+	}
+	if _, present := m["error"]; !present {
+		t.Error("mirror.error key missing; want it present as null")
+	}
+	if n, ok := byURL[none.URL]["mirror"].(map[string]any); !ok || n["status"] != "none" {
+		t.Errorf("unlinked repo mirror = %v, want status none", byURL[none.URL]["mirror"])
+	}
+}
+
+func TestToSourceRepoResponse_OmitsMirrorWhenNotAnnotated(t *testing.T) {
+	b, err := json.Marshal(toSourceRepoResponse(&model.SourceRepo{ID: uuid.New()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"mirror"`) {
+		t.Fatalf("mirror present without annotation: %s", b)
+	}
+}
+
+func TestSourceRepoHandler_SyncNamespace_GenericWanted(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://gitlab.com/a/b")
+	e.catalog.repos[repo.ID].Provider = model.SourceRepoProviderGeneric
+	e.h.repos.SetMirrors(srHFakeMirrors{wanted: map[uuid.UUID]bool{repo.ID: true}})
+	w := httptest.NewRecorder()
+	e.h.SyncNamespace(w, srRequest(http.MethodPost, "/", "", e.nsUser(model.NamespaceRoleOwner),
+		map[string]string{"slug": "acme", "repoId": repo.ID.String()}))
+	if w.Code != http.StatusAccepted || len(e.publisher.subjects) != 0 {
+		t.Fatalf("status %d, published %v; want 202 with no metadata event", w.Code, e.publisher.subjects)
+	}
+}
+
+func srHStr(s string) *string { return &s }

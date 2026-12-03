@@ -61,8 +61,42 @@ type sourceRepoResponse struct {
 	SyncError     *string    `json:"sync_error"`
 	LastSyncedAt  *time.Time `json:"last_synced_at"`
 	LoomWorkspace *string    `json:"loom_workspace"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// Mirror is set on catalog and project responses and left out of work
+	// item responses; status "none" means no project links the repository.
+	Mirror    *mirrorResponse `json:"mirror,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// mirrorResponse is the API shape of a repository's read-only mirror.
+type mirrorResponse struct {
+	Status        string     `json:"status"` // none, pending, syncing, ok or error
+	Error         *string    `json:"error"`  // an error key, translated as errors.<key>
+	DefaultBranch *string    `json:"default_branch"`
+	HeadSHA       *string    `json:"head_sha"`
+	BranchCount   *int       `json:"branch_count"`
+	SizeBytes     *int64     `json:"size_bytes"`
+	LastSyncedAt  *time.Time `json:"last_synced_at"`
+	LastAttemptAt *time.Time `json:"last_attempt_at"`
+}
+
+func toMirrorResponse(m *model.SourceRepoMirror) *mirrorResponse {
+	if m == nil {
+		return nil
+	}
+	return &mirrorResponse{
+		Status: m.Status, Error: m.ErrorKey, DefaultBranch: m.DefaultBranch, HeadSHA: m.HeadSHA,
+		BranchCount: m.BranchCount, SizeBytes: m.SizeBytes,
+		LastSyncedAt: utcPtr(m.LastSyncedAt), LastAttemptAt: utcPtr(m.LastAttemptAt),
+	}
+}
+
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }
 
 func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
@@ -83,6 +117,7 @@ func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
 		SyncStatus:    r.SyncStatus,
 		SyncError:     r.SyncError,
 		LoomWorkspace: r.LoomWorkspace,
+		Mirror:        toMirrorResponse(r.Mirror),
 		CreatedAt:     r.CreatedAt.UTC(),
 		UpdatedAt:     r.UpdatedAt.UTC(),
 	}

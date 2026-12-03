@@ -564,3 +564,152 @@ func TestUpdateNamespaceRepo_LoomWorkspace(t *testing.T) {
 		t.Fatalf("clear with blank: %+v, %v", got, err)
 	}
 }
+
+// --- Mirrors ---
+
+type srFakeMirrors struct {
+	statuses  map[uuid.UUID]model.SourceRepoMirror
+	err       error
+	wanted    map[uuid.UUID]bool
+	requested []uuid.UUID
+	reqErr    error
+}
+
+func (f *srFakeMirrors) Statuses(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.SourceRepoMirror, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[uuid.UUID]model.SourceRepoMirror{}
+	for _, id := range ids {
+		if m, ok := f.statuses[id]; ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+func (f *srFakeMirrors) RequestSync(_ context.Context, id uuid.UUID) (bool, error) {
+	if f.reqErr != nil {
+		return false, f.reqErr
+	}
+	if !f.wanted[id] {
+		return false, nil
+	}
+	f.requested = append(f.requested, id)
+	return true, nil
+}
+
+func TestListNamespaceRepos_AnnotatesMirrors(t *testing.T) {
+	e := newSRTestEnv(t)
+	linked := e.seedRepo(t, e.ns.ID, "https://github.com/a/linked")
+	unlinked := e.seedRepo(t, e.ns.ID, "https://github.com/a/unlinked")
+	e.svc.SetMirrors(&srFakeMirrors{statuses: map[uuid.UUID]model.SourceRepoMirror{
+		linked.ID:   {Status: model.MirrorStatusOK, HeadSHA: strPtrSR("abc")},
+		unlinked.ID: {Status: model.MirrorStatusNone},
+	}})
+	repos, err := e.svc.ListNamespaceRepos(context.Background(), e.nsUser(model.NamespaceRoleMember), "acme", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[uuid.UUID]*model.SourceRepoMirror{}
+	for i := range repos {
+		got[repos[i].ID] = repos[i].Mirror
+	}
+	if m := got[linked.ID]; m == nil || m.Status != model.MirrorStatusOK || *m.HeadSHA != "abc" {
+		t.Errorf("linked mirror = %+v, want ok with head abc", m)
+	}
+	if m := got[unlinked.ID]; m == nil || m.Status != model.MirrorStatusNone {
+		t.Errorf("unlinked mirror = %+v, want none", m)
+	}
+}
+
+func TestSourceRepoService_MirrorAnnotationOnSingleRepoPaths(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.svc.SetMirrors(&srFakeMirrors{statuses: map[uuid.UUID]model.SourceRepoMirror{repo.ID: {Status: model.MirrorStatusPending}}})
+	got, err := e.svc.GetNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleMember), "acme", repo.ID)
+	if err != nil || got.Mirror == nil || got.Mirror.Status != model.MirrorStatusPending {
+		t.Fatalf("GetNamespaceRepo mirror = %+v, err %v", got, err)
+	}
+	assigned, _, err := e.svc.AssignProjectRepo(context.Background(), e.projectUser(model.ProjectRoleOwner), "TEST", repo.ID)
+	if err != nil || assigned.Mirror == nil || assigned.Mirror.Status != model.MirrorStatusPending {
+		t.Fatalf("AssignProjectRepo mirror = %+v, err %v", assigned, err)
+	}
+	listed, err := e.svc.ListProjectRepos(context.Background(), e.projectUser(model.ProjectRoleMember), "TEST")
+	if err != nil || len(listed) != 1 || listed[0].Mirror == nil {
+		t.Fatalf("ListProjectRepos = %+v, err %v", listed, err)
+	}
+}
+
+func TestListNamespaceRepos_MirrorErrorIsNotFatal(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.svc.SetMirrors(&srFakeMirrors{err: errors.New("db down")})
+	repos, err := e.svc.ListNamespaceRepos(context.Background(), e.nsUser(model.NamespaceRoleMember), "acme", false)
+	if err != nil || len(repos) != 1 || repos[0].Mirror != nil {
+		t.Fatalf("repos = %+v, err = %v; want the list without mirror status", repos, err)
+	}
+}
+
+func TestListNamespaceRepos_NoMirrorsLeavesMirrorNil(t *testing.T) {
+	e := newSRTestEnv(t)
+	e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	repos, err := e.svc.ListNamespaceRepos(context.Background(), e.nsUser(model.NamespaceRoleMember), "acme", false)
+	if err != nil || repos[0].Mirror != nil {
+		t.Fatalf("repos = %+v, err = %v; want Mirror nil without SetMirrors", repos, err)
+	}
+}
+
+func TestSyncNamespaceRepo_GitHubRequestsMirror(t *testing.T) {
+	e := newSRTestEnv(t)
+	gh := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	mirrors := &srFakeMirrors{wanted: map[uuid.UUID]bool{gh.ID: true}}
+	e.svc.SetMirrors(mirrors)
+	if err := e.svc.SyncNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", gh.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.publisher.subjects) != 1 || len(mirrors.requested) != 1 || mirrors.requested[0] != gh.ID {
+		t.Fatalf("published %v, mirror requests %v; want one of each", e.publisher.subjects, mirrors.requested)
+	}
+	if e.catalog.repos[gh.ID].SyncStatus != model.SourceRepoSyncPending {
+		t.Fatal("metadata status not marked pending")
+	}
+}
+
+func TestSyncNamespaceRepo_GitHubRequestError(t *testing.T) {
+	e := newSRTestEnv(t)
+	gh := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.svc.SetMirrors(&srFakeMirrors{reqErr: errors.New("db down")})
+	if err := e.svc.SyncNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", gh.ID); err == nil {
+		t.Fatal("want the mirror request error returned")
+	}
+}
+
+func TestSyncNamespaceRepo_GenericWanted(t *testing.T) {
+	e := newSRTestEnv(t)
+	generic := e.seedRepo(t, e.ns.ID, "https://gitlab.com/a/b")
+	e.catalog.repos[generic.ID].Provider = model.SourceRepoProviderGeneric
+	e.catalog.repos[generic.ID].SyncStatus = model.SourceRepoSyncUnsupported
+	mirrors := &srFakeMirrors{wanted: map[uuid.UUID]bool{generic.ID: true}}
+	e.svc.SetMirrors(mirrors)
+	if err := e.svc.SyncNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", generic.ID); err != nil {
+		t.Fatalf("SyncNamespaceRepo: %v", err)
+	}
+	if len(mirrors.requested) != 1 || len(e.publisher.subjects) != 0 {
+		t.Fatalf("mirror requests %v, published %v; want one request and no publish", mirrors.requested, e.publisher.subjects)
+	}
+	if e.catalog.repos[generic.ID].SyncStatus != model.SourceRepoSyncUnsupported {
+		t.Fatal("metadata status of a generic repo changed")
+	}
+}
+
+func TestSyncNamespaceRepo_GenericNotWanted(t *testing.T) {
+	e := newSRTestEnv(t)
+	generic := e.seedRepo(t, e.ns.ID, "https://gitlab.com/a/b")
+	e.catalog.repos[generic.ID].Provider = model.SourceRepoProviderGeneric
+	e.svc.SetMirrors(&srFakeMirrors{})
+	err := e.svc.SyncNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", generic.ID)
+	if srErrKey(err) != "repo_sync_unsupported" {
+		t.Fatalf("error = %v, want repo_sync_unsupported", err)
+	}
+}

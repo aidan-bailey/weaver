@@ -44,6 +44,7 @@ type AgentSessionRepository interface {
 	Delete(ctx context.Context, id uuid.UUID) error
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
 	LatestForProject(ctx context.Context, projectID uuid.UUID) ([]model.LoomSession, error)
+	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
 }
 
@@ -542,6 +543,22 @@ func (s *AgentSessionService) ListForProject(ctx context.Context, info *model.Au
 	rows, err := s.sessions.LatestForProject(ctx, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the project's agent sessions: %w", err)
+	}
+	return rows, nil
+}
+
+// ListActiveForProject returns the project's active sessions, newest first,
+// with their work item's number and title and their repository's names, from
+// the rows the sync task keeps fresh; it never calls loom. Requires project
+// owner/admin/member/viewer.
+func (s *AgentSessionService) ListActiveForProject(ctx context.Context, info *model.AuthInfo, projectKey string) ([]model.ActiveLoomSession, error) {
+	project, err := s.projectFor(ctx, info, projectKey, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.sessions.ActiveForProject(ctx, project.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the project's active agent sessions: %w", err)
 	}
 	return rows, nil
 }

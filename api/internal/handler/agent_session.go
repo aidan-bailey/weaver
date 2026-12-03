@@ -65,6 +65,27 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 	}
 }
 
+// activeAgentSessionResponse is a row of the Agents page: the session with
+// its work item's number and title and its repository's display name (the
+// full name when set, else the name; null when the repository is gone).
+type activeAgentSessionResponse struct {
+	agentSessionResponse
+	ItemNumber     int     `json:"item_number"`
+	ItemTitle      string  `json:"item_title"`
+	RepositoryName *string `json:"repository_name"`
+}
+
+func toActiveAgentSessionResponse(s *model.ActiveLoomSession) activeAgentSessionResponse {
+	repo := s.RepoFullName
+	if repo == nil {
+		repo = s.RepoName
+	}
+	return activeAgentSessionResponse{
+		agentSessionResponse: toAgentSessionResponse(&s.LoomSession),
+		ItemNumber:           s.ItemNumber, ItemTitle: s.ItemTitle, RepositoryName: repo,
+	}
+}
+
 type agentSessionViewResponse struct {
 	Session   agentSessionResponse `json:"session"`
 	Loom      json.RawMessage      `json:"loom"`
@@ -108,6 +129,26 @@ func (h *AgentSessionHandler) ListProject(w http.ResponseWriter, r *http.Request
 	out := make([]agentSessionResponse, 0, len(rows))
 	for i := range rows {
 		out = append(out, toAgentSessionResponse(&rows[i]))
+	}
+	writeData(w, http.StatusOK, out)
+}
+
+// ListActive handles GET /api/v1/{namespace}/projects/{projectKey}/agent-sessions/active:
+// the project's active sessions with their item and repository, for the Agents page.
+func (h *AgentSessionHandler) ListActive(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	rows, err := h.svc.ListActiveForProject(r.Context(), info, chi.URLParam(r, "projectKey"))
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to list active agent sessions")
+		return
+	}
+	out := make([]activeAgentSessionResponse, 0, len(rows))
+	for i := range rows {
+		out = append(out, toActiveAgentSessionResponse(&rows[i]))
 	}
 	writeData(w, http.StatusOK, out)
 }

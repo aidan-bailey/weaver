@@ -55,26 +55,40 @@ html:where(.dark) { --inbox-highlight-color: rgb(67 56 202 / 0.2); }
   color: inherit;
 }
 
-/* ADEVT-25: syntax highlighting tokens for the repository code viewer (GitHub-like palettes) */
-.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-doctag { color: #cf222e; }
-.hljs-built_in, .hljs-type { color: #953800; }
-.hljs-number, .hljs-meta, .hljs-attr, .hljs-attribute, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo { color: #0550ae; }
-.hljs-string, .hljs-regexp, .hljs-meta .hljs-string { color: #0a3069; }
-.hljs-comment, .hljs-doc { color: #57606a; }
-.hljs-title, .hljs-title.function_, .hljs-title.class_, .hljs-section { color: #6639ba; }
-.hljs-variable, .hljs-params, .hljs-symbol { color: #953800; }
+/* ADEVT-25: syntax highlighting tokens for the repository code viewer (GitHub-like palettes).
+   Order matters. The viewer flattens nested hljs spans onto one element (class="hljs-tag hljs-attr"),
+   and every rule here has equal specificity, so the LAST matching rule wins. Container kinds
+   (tag, name, meta, comment, doc, section, addition, deletion) therefore come first and leaf kinds
+   (keyword, attr, string, ...) after them, so the innermost token's colour wins. Keep that order. */
+
+/* Containers */
 .hljs-name, .hljs-tag { color: #116329; }
-.hljs-section { font-weight: 700; }
+.hljs-meta { color: #0550ae; }
+.hljs-comment, .hljs-doc { color: #57606a; }
+.hljs-section { color: #6639ba; font-weight: 700; }
 .hljs-addition { color: #116329; background-color: #dafbe1; }
 .hljs-deletion { color: #82071e; background-color: #ffebe9; }
 
-html:where(.dark) .hljs-keyword, html:where(.dark) .hljs-literal, html:where(.dark) .hljs-selector-tag, html:where(.dark) .hljs-doctag { color: #ff7b72; }
-html:where(.dark) .hljs-built_in, html:where(.dark) .hljs-type { color: #ffa657; }
-html:where(.dark) .hljs-number, html:where(.dark) .hljs-meta, html:where(.dark) .hljs-attr, html:where(.dark) .hljs-attribute, html:where(.dark) .hljs-selector-attr, html:where(.dark) .hljs-selector-class, html:where(.dark) .hljs-selector-id, html:where(.dark) .hljs-selector-pseudo { color: #79c0ff; }
-html:where(.dark) .hljs-string, html:where(.dark) .hljs-regexp, html:where(.dark) .hljs-meta .hljs-string { color: #a5d6ff; }
-html:where(.dark) .hljs-comment, html:where(.dark) .hljs-doc { color: #8b949e; }
-html:where(.dark) .hljs-title, html:where(.dark) .hljs-title.function_, html:where(.dark) .hljs-title.class_, html:where(.dark) .hljs-section { color: #d2a8ff; }
-html:where(.dark) .hljs-variable, html:where(.dark) .hljs-params, html:where(.dark) .hljs-symbol { color: #ffa657; }
+/* Leaves */
+.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-doctag { color: #cf222e; }
+.hljs-built_in, .hljs-type { color: #953800; }
+.hljs-number, .hljs-attr, .hljs-attribute, .hljs-selector-attr, .hljs-selector-class, .hljs-selector-id, .hljs-selector-pseudo { color: #0550ae; }
+.hljs-string, .hljs-regexp { color: #0a3069; }
+.hljs-title, .hljs-title.function_, .hljs-title.class_ { color: #6639ba; }
+.hljs-variable, .hljs-params, .hljs-symbol { color: #953800; }
+
+/* Containers (dark) */
 html:where(.dark) .hljs-name, html:where(.dark) .hljs-tag { color: #7ee787; }
+html:where(.dark) .hljs-meta { color: #79c0ff; }
+html:where(.dark) .hljs-comment, html:where(.dark) .hljs-doc { color: #8b949e; }
+html:where(.dark) .hljs-section { color: #d2a8ff; }
 html:where(.dark) .hljs-addition { color: #7ee787; background-color: rgb(46 160 67 / 0.25); }
 html:where(.dark) .hljs-deletion { color: #ffa198; background-color: rgb(248 81 73 / 0.25); }
+
+/* Leaves (dark) */
+html:where(.dark) .hljs-keyword, html:where(.dark) .hljs-literal, html:where(.dark) .hljs-selector-tag, html:where(.dark) .hljs-doctag { color: #ff7b72; }
+html:where(.dark) .hljs-built_in, html:where(.dark) .hljs-type { color: #ffa657; }
+html:where(.dark) .hljs-number, html:where(.dark) .hljs-attr, html:where(.dark) .hljs-attribute, html:where(.dark) .hljs-selector-attr, html:where(.dark) .hljs-selector-class, html:where(.dark) .hljs-selector-id, html:where(.dark) .hljs-selector-pseudo { color: #79c0ff; }
+html:where(.dark) .hljs-string, html:where(.dark) .hljs-regexp { color: #a5d6ff; }
+html:where(.dark) .hljs-title, html:where(.dark) .hljs-title.function_, html:where(.dark) .hljs-title.class_ { color: #d2a8ff; }
+html:where(.dark) .hljs-variable, html:where(.dark) .hljs-params, html:where(.dark) .hljs-symbol { color: #ffa657; }

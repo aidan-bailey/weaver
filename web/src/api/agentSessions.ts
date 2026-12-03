@@ -167,6 +167,12 @@ export async function copyAgentNow(projectKey: string, itemNumber: number) {
   return res.data.data
 }
 
+/** Stops a close waiting on the agent's wrap-up from waiting any longer (202). */
+export async function skipAgentWrapUp(projectKey: string, itemNumber: number) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close/skip-wrap-up`)
+  return res.data.data
+}
+
 /** The item's closed sessions with their archived chats, newest first. */
 export async function listAgentArchives(projectKey: string, itemNumber: number) {
   const res = await api.get<DataResponse<AgentArchive[]>>(`${sessionPath(projectKey, itemNumber)}/archives`)

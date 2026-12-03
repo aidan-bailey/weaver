@@ -380,6 +380,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Post("/asks/{ask}/answer", e.h.Answer)
 		r.Post("/close", e.h.Close)
 		r.Post("/close/copy-now", e.h.CopyNow)
+		r.Post("/close/skip-wrap-up", e.h.SkipWrapUp)
 		r.Get("/archives", e.h.ListArchives)
 		r.Get("/archives/{sessionId}/chats/{chatId}", e.h.ArchivedChat)
 		r.Get("/archives/{sessionId}/zip", e.h.ArchiveZip)
@@ -806,6 +807,45 @@ func TestAgentSessionHandler_CopyNow(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusAccepted || view.Session["close_skip_jobs"] != true || view.Session["close_step"] != "waiting_jobs" {
 		t.Fatalf("copy-now: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_SkipWrapUp(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+
+	w := e.serve(http.MethodPost, ashBase+"/close/skip-wrap-up", "", member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_session_not_closing" {
+		t.Fatalf("skip-wrap-up before close: %d %s", w.Code, w.Body.String())
+	}
+	if w = e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	if w = e.serve(http.MethodPost, ashBase+"/close/skip-wrap-up", "", e.user(model.ProjectRoleViewer)); w.Code != http.StatusForbidden {
+		t.Fatalf("viewer skip-wrap-up: %d %s", w.Code, w.Body.String())
+	}
+
+	var before struct {
+		Session map[string]any `json:"session"`
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", member)
+	srData(t, w, &before)
+	for _, key := range []string{"close_skip_wrap_up", "close_wrap_up_sent_at"} {
+		if _, ok := before.Session[key]; !ok {
+			t.Errorf("session JSON lacks %s: %s", key, w.Body.String())
+		}
+	}
+
+	w = e.serve(http.MethodPost, ashBase+"/close/skip-wrap-up", "", member)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusAccepted || view.Session["close_skip_wrap_up"] != true || view.Session["close_step"] != "wrapping_up" {
+		t.Fatalf("skip-wrap-up: %d %s", w.Code, w.Body.String())
+	}
+	if sent, ok := view.Session["close_wrap_up_sent_at"]; !ok || sent != nil {
+		t.Errorf("close_wrap_up_sent_at must be present and null for a fresh close: %v (present %v)", sent, ok)
 	}
 }
 

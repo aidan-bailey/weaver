@@ -170,6 +170,40 @@ func TestAgentCopyNow(t *testing.T) {
 	}
 }
 
+func TestAgentSkipWrapUp(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	member := e.user(model.ProjectRoleMember)
+	row := e.sessions.rows[e.start(t).ID]
+	if _, err := e.svc.SkipWrapUp(ctx, member, "PROJ", 23); asKey(err) != "agent_session_not_closing" {
+		t.Errorf("not closing: %v", err)
+	}
+	if _, err := e.svc.SkipWrapUp(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("viewer: %v", err)
+	}
+	at, step := e.now, model.LoomCloseStepWrappingUp
+	row.CloseRequestedAt, row.CloseStep = &at, &step
+	view, err := e.svc.SkipWrapUp(ctx, member, "PROJ", 23)
+	if err != nil || !row.CloseSkipWrapUp || !view.Session.CloseSkipWrapUp {
+		t.Errorf("wrapping_up: %v, skip %v", err, row.CloseSkipWrapUp)
+	}
+	// Already set: no second store call, still returned.
+	e.sessions.setSkipWrapUpErr = errors.New("must not be called")
+	if view, err = e.svc.SkipWrapUp(ctx, member, "PROJ", 23); err != nil || !view.Session.CloseSkipWrapUp {
+		t.Errorf("already skipped: %v", err)
+	}
+}
+
+func TestAgentSkipWrapUp_PastStepUnchanged(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.sessions.setSkipWrapUpErr = errors.New("must not be called")
+	view, err := e.svc.SkipWrapUp(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23)
+	if err != nil || row.CloseSkipWrapUp || view.Session.CloseSkipWrapUp {
+		t.Errorf("copying must be unchanged: %v, skip %v", err, row.CloseSkipWrapUp)
+	}
+}
+
 // --- the step machine ---
 
 func TestAgentClose_HappyPathOneRun(t *testing.T) {
@@ -478,6 +512,14 @@ func TestAgentClose_StoreErrorBranches(t *testing.T) {
 		e.sessions.setSkipJobsErr = errors.New("db down")
 		if _, err := e.svc.CopyNow(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err == nil || row.CloseSkipJobs {
 			t.Errorf("err %v skip %v", err, row.CloseSkipJobs)
+		}
+	})
+	t.Run("SkipWrapUp", func(t *testing.T) {
+		e := newASEnv(t)
+		row := e.closingRow(t, model.LoomCloseStepWrappingUp)
+		e.sessions.setSkipWrapUpErr = errors.New("db down")
+		if _, err := e.svc.SkipWrapUp(ctx, e.user(model.ProjectRoleMember), "PROJ", 23); err == nil || row.CloseSkipWrapUp {
+			t.Errorf("err %v skip %v", err, row.CloseSkipWrapUp)
 		}
 	})
 	t.Run("ChatTurns", func(t *testing.T) {

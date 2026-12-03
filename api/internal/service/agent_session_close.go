@@ -99,6 +99,26 @@ func (s *AgentSessionService) CopyNow(ctx context.Context, info *model.AuthInfo,
 	return &AgentSessionView{Session: row}, nil
 }
 
+// SkipWrapUp stops a closing session waiting for the agent's wrap-up: the
+// close goes on to the next step at the next loom.close run. A close past the
+// wrap-up step is returned as it is. Requires project owner/admin/member.
+func (s *AgentSessionService) SkipWrapUp(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return nil, err
+	}
+	if !row.Closing() {
+		return nil, errAgentSessionNotClosing()
+	}
+	if row.CloseStep != nil && *row.CloseStep == model.LoomCloseStepWrappingUp && !row.CloseSkipWrapUp {
+		if err := s.sessions.SetCloseSkipWrapUp(ctx, row.ID, s.now().UTC()); err != nil {
+			return nil, fmt.Errorf("skipping the agent's wrap-up: %w", err)
+		}
+		row.CloseSkipWrapUp = true
+	}
+	return &AgentSessionView{Session: row}, nil
+}
+
 // --- the step machine ---
 
 // closeRun is one advanceClose call's working state.

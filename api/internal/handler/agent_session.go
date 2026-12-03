@@ -366,6 +366,21 @@ func (h *AgentSessionHandler) CopyNow(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
 }
 
+// SkipWrapUp handles POST …/agent-session/close/skip-wrap-up: a closing
+// session stops waiting for the agent's wrap-up.
+func (h *AgentSessionHandler) SkipWrapUp(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.svc.SkipWrapUp(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to skip agent session wrap-up")
+		return
+	}
+	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+}
+
 // ListArchives handles GET …/agent-session/archives
 func (h *AgentSessionHandler) ListArchives(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)

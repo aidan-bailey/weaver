@@ -22,16 +22,21 @@ interface AgentArchivesProps {
 export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchivesProps): ReactElement | null {
   const { t, i18n } = useTranslation()
   const [sessionId, setSessionId] = useState('')
-  const [chatId, setChatId] = useState('')
+  // The chat the user picked, and the archive it belongs to: a pick in another archive no longer applies.
+  const [picked, setPicked] = useState({ sessionId: '', chatId: '' })
   const [downloadFailed, setDownloadFailed] = useState(false)
   const date = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(i18n.language) : '')
   const archive = archives.find((a) => a.session.id === sessionId) ?? archives[0]
+  const groups = groupArchiveChats(archive?.chats ?? [])
+  // Until the user picks one, the archive's current conversation (else its first) is open.
+  const conversations = groups.map((g) => g.conversation).filter((c) => c.id !== '')
+  const defaultChatId = (conversations.find((c) => c.is_current) ?? conversations[0])?.id ?? ''
+  const chatId = archive && picked.sessionId === archive.session.id ? picked.chatId : defaultChatId
   const chat = useArchivedChat(projectKey, itemNumber, archive?.session.id ?? '', chatId)
   if (!archive) return null
 
   const sessionLabel = (a: AgentArchive) =>
     t('agent.archives.session', { title: a.session.title, date: date(a.session.archived_at ?? a.session.ended_at) })
-  const groups = groupArchiveChats(archive.chats)
 
   async function download() {
     setDownloadFailed(false)
@@ -41,10 +46,11 @@ export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchive
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
       if (!res.ok) throw new Error(String(res.status))
+      const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? 'chats.zip'
       const blobUrl = URL.createObjectURL(await res.blob())
       const a = document.createElement('a')
       a.href = blobUrl
-      a.download = `${archive.session.title || 'agent-session'}.zip`
+      a.download = name
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -56,7 +62,7 @@ export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchive
 
   const chatButton = (c: AgentChat, label: string, indent: boolean) => (
     <li key={c.id} className={indent ? 'pl-5' : ''}>
-      <Button variant={c.id === chatId ? 'primary' : 'ghost'} size="sm" aria-pressed={c.id === chatId} onClick={() => setChatId(c.id)}>
+      <Button variant={c.id === chatId ? 'primary' : 'ghost'} size="sm" aria-pressed={c.id === chatId} onClick={() => setPicked({ sessionId: archive.session.id, chatId: c.id })}>
         {label}
       </Button>
       <span className={`ml-2 text-xs ${MUTED}`}>{t('agent.archives.turns', { count: c.turn_count })}</span>
@@ -74,10 +80,7 @@ export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchive
         <Select
           label={t('agent.archives.title')}
           value={archive.session.id}
-          onChange={(e) => {
-            setSessionId(e.target.value)
-            setChatId('')
-          }}
+          onChange={(e) => setSessionId(e.target.value)}
         >
           {archives.map((a) => (
             <option key={a.session.id} value={a.session.id}>{sessionLabel(a)}</option>
@@ -112,7 +115,7 @@ export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchive
           {chat.data && (
             chat.data.turns.length === 0
               ? <p className={`text-sm ${MUTED}`}>{t('agent.turns.empty')}</p>
-              : <TurnList turns={chat.data.turns} live={false} remote={chat.data.remote_url} />
+              : <TurnList turns={chat.data.turns} live={false} remote={chat.data.remote_url ?? ''} />
           )}
         </div>
       )}

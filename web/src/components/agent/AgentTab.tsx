@@ -86,6 +86,12 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
       )}
       {!live ? (
         <div className="space-y-3">
+          {session.close_step === 'failed' && session.close_error && (
+            // A close_error's key may carry a {{message}} placeholder (loom_rejected) it has no value for.
+            <p className={`text-sm ${ERROR_TEXT}`}>
+              {t('agent.close.failed', { reason: t(`errors.${session.close_error}`, { message: '' }) })}
+            </p>
+          )}
           <p className={`text-sm ${MUTED}`}>{t('agent.ended')}</p>
           {canStart && <Button onClick={() => setStarting(true)}>{t('agent.startAgain')}</Button>}
         </div>

@@ -32,13 +32,19 @@ export function AgentClosing({ projectKey, itemNumber, session, loom, canManage 
   // A close_error's key may carry a {{message}} placeholder (loom_rejected) that it has no value for.
   const closeError = session.close_error ? t(`errors.${session.close_error}`, { message: '' }) : ''
 
+  // Before the first read of loom's jobs the count is 0: say so without a number.
+  const stepText = (step: string) => {
+    const jobs = liveJobCount(loom)
+    return step === 'waiting_jobs' && jobs === 0 ? t('agent.close.step.waiting_jobs_none') : t(`agent.close.step.${step}`, { count: jobs })
+  }
+
   if (isClosing(session)) {
     const step = session.close_step
     return (
       <section className={`space-y-2 rounded-md border p-3 text-sm ${ATTENTION}`} aria-live="polite">
-        {step && STEP_TEXT.has(step) && <p>{t(`agent.close.step.${step}`, { count: liveJobCount(loom) })}</p>}
+        {step && STEP_TEXT.has(step) && <p>{stepText(step)}</p>}
         {closeError && <p>{closeError}</p>}
-        {step === 'waiting_jobs' && canManage && (
+        {step === 'waiting_jobs' && canManage && !session.close_skip_jobs && (
           confirmingCopy ? (
             <div className="space-y-2">
               <p>{t('agent.close.copyNowConfirm')}</p>

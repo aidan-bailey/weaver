@@ -63,7 +63,7 @@ export interface AgentArchive {
 export interface ArchivedChatFile {
   conversation: string
   agent: string | null
-  remote_url: string
+  remote_url: string | null
   turns: Turn[]
 }
 

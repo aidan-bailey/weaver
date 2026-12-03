@@ -6,7 +6,7 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 test.describe('Closing an agent session', () => {
   test('close a session, then read its archived chats and download the zip', async ({ page, request, testUser, testProject }) => {
-    // The worker's loom.sync ticks every 30 s and runs a whole close against the stub in one tick.
+    // The worker's loom.close ticks every 30 s and runs a whole close against the stub in one tick.
     test.setTimeout(150000);
     const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
     try {
@@ -50,7 +50,11 @@ test.describe('Closing an agent session', () => {
       await expect(archives.getByText('Subagent looked around.')).toBeVisible({ timeout: 15000 });
 
       // The zip, and what the stub saw: paused, then killed.
-      await expect(archives.getByRole('button', { name: 'Download zip', exact: true })).toBeVisible();
+      const downloadZip = archives.getByRole('button', { name: 'Download zip', exact: true });
+      await expect(downloadZip).toBeVisible();
+      const download = page.waitForEvent('download');
+      await downloadZip.click();
+      expect((await download).suggestedFilename()).toMatch(/-chats\.zip$/);
       const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
       expect(sent).toBeTruthy();
       expect(sent!.paused).toBe(true);

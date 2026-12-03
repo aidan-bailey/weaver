@@ -22,3 +22,17 @@ func TestUserProjectAccessQuery_Shape(t *testing.T) {
 		}
 	}
 }
+
+func TestUserProjectWriteAccessQuery_ExcludesViewerAndCustomer(t *testing.T) {
+	for _, want := range []string{
+		"pm.role NOT IN ('customer', 'viewer')",
+		"sr.deleted_at IS NULL",
+		"p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id",
+		"pm.user_id = $1",
+		"psr.source_repository_id = $2",
+	} {
+		if !strings.Contains(userProjectWriteAccessQuery, want) {
+			t.Errorf("userProjectWriteAccessQuery lacks %q", want)
+		}
+	}
+}

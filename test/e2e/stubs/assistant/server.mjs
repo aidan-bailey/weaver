@@ -33,7 +33,7 @@ const WIDE_REPLY = [
   'https://weaver.example.test/' + 'z'.repeat(150),
 ].join('\n')
 
-// user id → { seq, events, subs, proc, inFlight, pending }
+// conversation id → { seq, events, subs, proc, inFlight, pending }
 // proc is the stand-in for a running claude process: { key, email, approveAll, gone }.
 const convs = new Map()
 let turns = []
@@ -61,11 +61,11 @@ function readBody(req) {
   })
 }
 
-function conv(user) {
-  let c = convs.get(user)
+function conv(id) {
+  let c = convs.get(id)
   if (!c) {
     c = { seq: 0, events: [], subs: new Set(), proc: null, inFlight: false, pending: new Map() }
-    convs.set(user, c)
+    convs.set(id, c)
   }
   return c
 }
@@ -136,16 +136,16 @@ async function playTurn(c, proc, record) {
   emit(c, { type: 'turn_done' })
 }
 
-async function turn(res, user, body) {
+async function turn(res, id, body) {
   if (!body || typeof body.text !== 'string') return send(res, 400, { error: 'bad_body' })
-  const c = conv(user)
+  const c = conv(id)
   if (c.inFlight) return send(res, 409, { error: 'turn_in_flight' })
   if (!c.proc) {
     if (!body.weaver_api_key) return send(res, 409, { error: 'key_required' })
     c.proc = { key: body.weaver_api_key, email: '', approveAll: false, gone: false }
   }
   const record = {
-    user_id: user,
+    conversation_id: id,
     text: body.text,
     system_prompt: body.system_prompt ?? '',
     namespace: body.namespace ?? '',
@@ -159,8 +159,8 @@ async function turn(res, user, body) {
   playTurn(c, c.proc, record)
 }
 
-function events(req, res, user, url) {
-  const c = convs.get(user)
+function events(req, res, id, url) {
+  const c = convs.get(id)
   if (!c || (!c.proc && c.events.length === 0)) return send(res, 404, { error: 'no_conversation' })
   const after = Number(url.searchParams.get('after') || 0)
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
@@ -173,21 +173,21 @@ function events(req, res, user, url) {
   })
 }
 
-function answer(res, user, id, body) {
-  const c = convs.get(user)
-  const resolve = c?.pending.get(id)
+function answer(res, convId, approvalId, body) {
+  const c = convs.get(convId)
+  const resolve = c?.pending.get(approvalId)
   if (!resolve) return send(res, 409, { error: 'approval_gone' })
-  c.pending.delete(id)
+  c.pending.delete(approvalId)
   if (body?.allow && body?.for_chat && c.proc) c.proc.approveAll = true
   resolve(body?.allow ? 'allowed' : 'denied')
   res.writeHead(204)
   res.end()
 }
 
-// stop ends the user's "process" the way the runner does: open approvals are
-// cancelled, then process_exited.
-function stop(res, user) {
-  const c = convs.get(user)
+// stop ends the conversation's "process" the way the runner does: open
+// approvals are cancelled, then process_exited.
+function stop(res, id) {
+  const c = convs.get(id)
   if (c?.proc) {
     c.proc.gone = true
     for (const [id, resolve] of c.pending) {
@@ -222,17 +222,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && path === '/v1/conversations') {
       const live = [...convs.entries()]
         .filter(([, c]) => c.proc)
-        .map(([user_id, c]) => ({ user_id, last_seq: c.seq, turn_in_flight: c.inFlight }))
+        .map(([conversation_id, c]) => ({ conversation_id, last_seq: c.seq, turn_in_flight: c.inFlight }))
       return send(res, 200, { epoch: EPOCH, conversations: live })
     }
     const m = path.match(/^\/v1\/conversations\/([0-9a-f-]{36})(\/.*)?$/)
     if (!m) return send(res, 404, { error: 'not_found' })
-    const [, user, rest = ''] = m
-    if (req.method === 'POST' && rest === '/turns') return turn(res, user, await readBody(req))
-    if (req.method === 'GET' && rest === '/events') return events(req, res, user, url)
+    const [, convId, rest = ''] = m
+    if (req.method === 'POST' && rest === '/turns') return turn(res, convId, await readBody(req))
+    if (req.method === 'GET' && rest === '/events') return events(req, res, convId, url)
     const ap = rest.match(/^\/approvals\/([^/]+)$/)
-    if (req.method === 'POST' && ap) return answer(res, user, decodeURIComponent(ap[1]), await readBody(req))
-    if (req.method === 'DELETE' && (rest === '' || rest === '/')) return stop(res, user)
+    if (req.method === 'POST' && ap) return answer(res, convId, decodeURIComponent(ap[1]), await readBody(req))
+    if (req.method === 'DELETE' && (rest === '' || rest === '/')) return stop(res, convId)
     return send(res, 404, { error: 'not_found' })
   } catch (err) {
     send(res, 400, { error: 'bad_body', detail: String(err) })

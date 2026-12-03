@@ -1,5 +1,5 @@
 // Package runner is the AI assistant's runner: it owns one headless Claude
-// Code process per user, turns Claude Code's stream-json into
+// Code process per conversation, turns Claude Code's stream-json into
 // assistant.Event, and serves the approval tool Claude Code calls through
 // --permission-prompt-tool. testdata/SPIKE.md records the CLI behaviour this
 // package relies on.
@@ -106,7 +106,7 @@ func ClaudeArgs(s ProcessSpec) []string {
 type MCPConfigSpec struct {
 	WeaverMCPPath, WeaverURL, WeaverAPIKey, Namespace, WeaverConfigDir string
 	SelfPath, ApprovalSocket                                           string
-	UserID                                                             uuid.UUID
+	ConversationID                                                     uuid.UUID
 }
 
 type mcpServer struct {
@@ -127,7 +127,7 @@ func MCPConfigJSON(s MCPConfigSpec) ([]byte, error) {
 		}},
 		approvalServer: {Command: s.SelfPath, Args: []string{"mcp-approve"}, Env: map[string]string{
 			"ASSISTANT_APPROVAL_SOCKET": s.ApprovalSocket,
-			"ASSISTANT_CONVERSATION":    s.UserID.String(),
+			"ASSISTANT_CONVERSATION":    s.ConversationID.String(),
 		}},
 	}}
 	b, err := json.Marshal(cfg)

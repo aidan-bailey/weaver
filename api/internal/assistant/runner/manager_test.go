@@ -114,7 +114,7 @@ type harness struct {
 	m    *Manager
 	cfg  Config
 	log  string
-	user uuid.UUID
+	conv uuid.UUID
 }
 
 func newHarness(t *testing.T, mut func(*Config)) *harness {
@@ -149,12 +149,12 @@ func newHarness(t *testing.T, mut func(*Config)) *harness {
 		m.Shutdown(ctx)
 		_ = srv.Shutdown(ctx)
 	})
-	return &harness{m: m, cfg: cfg, log: logPath, user: uuid.New()}
+	return &harness{m: m, cfg: cfg, log: logPath, conv: uuid.New()}
 }
 
 func (h *harness) send(t *testing.T, text, resume string) {
 	t.Helper()
-	_, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{
+	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{
 		Text: text, SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Namespace: "acme", ResumeSessionID: resume,
 	})
 	if err != nil {
@@ -196,7 +196,12 @@ type recorder struct {
 
 func (h *harness) record(t *testing.T, after int64) *recorder {
 	t.Helper()
-	backlog, live, cancel, err := h.m.Subscribe(context.Background(), h.user, after)
+	return h.recordConv(t, h.conv, after)
+}
+
+func (h *harness) recordConv(t *testing.T, conv uuid.UUID, after int64) *recorder {
+	t.Helper()
+	backlog, live, cancel, err := h.m.Subscribe(context.Background(), conv, after)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
@@ -271,11 +276,11 @@ func TestManager_TextTurn(t *testing.T) {
 	if len(st) != 1 {
 		t.Fatalf("want one process start, got %d", len(st))
 	}
-	if st[0].Cwd != filepath.Join(h.cfg.WorkRoot, h.user.String()) {
+	if st[0].Cwd != filepath.Join(h.cfg.WorkRoot, h.conv.String()) {
 		t.Fatalf("cwd %q", st[0].Cwd)
 	}
 	wantArgs := ClaudeArgs(ProcessSpec{
-		MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.user.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
+		MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
 		Model: "opus", Effort: "medium",
 	})
 	if !slices.Equal(st[0].Args, wantArgs) {
@@ -286,7 +291,7 @@ func TestManager_TextTurn(t *testing.T) {
 func TestManager_TurnInFlight(t *testing.T) {
 	h := newHarness(t, nil)
 	h.send(t, "slow", "")
-	_, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "again", WeaverAPIKey: "k"})
+	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "again", WeaverAPIKey: "k"})
 	if !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("got %v, want ErrTurnInFlight", err)
 	}
@@ -294,7 +299,7 @@ func TestManager_TurnInFlight(t *testing.T) {
 
 func TestManager_KeyRequired(t *testing.T) {
 	h := newHarness(t, nil)
-	_, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "hello"})
+	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "hello"})
 	if !errors.Is(err, ErrKeyRequired) {
 		t.Fatalf("got %v, want ErrKeyRequired", err)
 	}
@@ -308,7 +313,7 @@ func TestManager_SecondTurnReusesProcess(t *testing.T) {
 	h.send(t, "one", "")
 	r := h.record(t, 0)
 	first := r.waitFor(t, assistant.EventTurnDone, 1)
-	after, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "two"})
+	after, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "two"})
 	if err != nil {
 		t.Fatalf("second turn on a live process needs no key: %v", err)
 	}
@@ -360,7 +365,7 @@ func startWrite(t *testing.T, h *harness) (*recorder, assistant.Event) {
 func TestManager_ApprovalAllow(t *testing.T) {
 	h := newHarness(t, nil)
 	r, req := startWrite(t, h)
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
 	evs := r.waitFor(t, assistant.EventTurnDone, 1)
@@ -375,7 +380,7 @@ func TestManager_ApprovalAllow(t *testing.T) {
 func TestManager_ApprovalDeny(t *testing.T) {
 	h := newHarness(t, nil)
 	r, req := startWrite(t, h)
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: false}); err != nil {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: false}); err != nil {
 		t.Fatal(err)
 	}
 	evs := r.waitFor(t, assistant.EventTurnDone, 1)
@@ -403,7 +408,7 @@ func TestManager_ApprovalTimeout(t *testing.T) {
 func TestManager_ApproveAllForChat(t *testing.T) {
 	h := newHarness(t, nil)
 	r, req := startWrite(t, h)
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventTurnDone, 1)
@@ -420,11 +425,11 @@ func TestManager_ApproveAllForChat(t *testing.T) {
 func TestManager_ApproveAllClearedOnRestart(t *testing.T) {
 	h := newHarness(t, nil)
 	r, req := startWrite(t, h)
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventTurnDone, 1)
-	if err := h.m.Stop(context.Background(), h.user); err != nil {
+	if err := h.m.Stop(context.Background(), h.conv); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventProcessExited, 1)
@@ -435,13 +440,13 @@ func TestManager_ApproveAllClearedOnRestart(t *testing.T) {
 func TestManager_ApprovalGone(t *testing.T) {
 	h := newHarness(t, nil)
 	r, req := startWrite(t, h)
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: false}); !errors.Is(err, ErrApprovalGone) {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: false}); !errors.Is(err, ErrApprovalGone) {
 		t.Fatalf("second answer: %v, want ErrApprovalGone", err)
 	}
-	if err := h.m.Answer(context.Background(), h.user, "nope", assistant.ApprovalAnswer{}); !errors.Is(err, ErrApprovalGone) {
+	if err := h.m.Answer(context.Background(), h.conv, "nope", assistant.ApprovalAnswer{}); !errors.Is(err, ErrApprovalGone) {
 		t.Fatalf("unknown id: %v", err)
 	}
 	r.waitFor(t, assistant.EventTurnDone, 1)
@@ -450,14 +455,14 @@ func TestManager_ApprovalGone(t *testing.T) {
 func TestManager_StopCancelsApproval(t *testing.T) {
 	h := newHarness(t, nil)
 	r, _ := startWrite(t, h)
-	if err := h.m.Stop(context.Background(), h.user); err != nil {
+	if err := h.m.Stop(context.Background(), h.conv); err != nil {
 		t.Fatal(err)
 	}
 	evs := r.waitFor(t, assistant.EventProcessExited, 1)
 	if res := lastOf(evs, assistant.EventApprovalResolved); res.Outcome != assistant.OutcomeCancelled {
 		t.Fatalf("resolved %+v", res)
 	}
-	if err := h.m.Stop(context.Background(), h.user); err != nil {
+	if err := h.m.Stop(context.Background(), h.conv); err != nil {
 		t.Fatalf("stop is idempotent: %v", err)
 	}
 }
@@ -469,7 +474,7 @@ func TestManager_IdleNotDuringApproval(t *testing.T) {
 	if live := h.m.Live(); len(live.Conversations) != 1 || !live.Conversations[0].TurnInFlight {
 		t.Fatalf("process must stay live while an approval is pending: %+v", live)
 	}
-	if err := h.m.Answer(context.Background(), h.user, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventProcessExited, 1)
@@ -485,7 +490,7 @@ func TestManager_Crash(t *testing.T) {
 		evs[n-2].Type != assistant.EventTurnDone {
 		t.Fatalf("crash events %v", types(evs))
 	}
-	if _, err := h.m.Send(context.Background(), h.user, assistant.TurnRequest{Text: "after", WeaverAPIKey: "k"}); err != nil {
+	if _, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "after", WeaverAPIKey: "k"}); err != nil {
 		t.Fatalf("a crash must not leave the turn in flight: %v", err)
 	}
 }
@@ -498,7 +503,7 @@ func TestManager_SubscribeBacklog(t *testing.T) {
 	h.send(t, "two", "")
 	all := r.waitFor(t, assistant.EventTurnDone, 2)
 	k := all[2].Seq
-	backlog, _, cancel, err := h.m.Subscribe(context.Background(), h.user, k)
+	backlog, _, cancel, err := h.m.Subscribe(context.Background(), h.conv, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +530,7 @@ func TestManager_BufferKeepsLastTurns(t *testing.T) {
 	r.waitFor(t, assistant.EventTurnDone, 1)
 	h.send(t, "two", "")
 	r.waitFor(t, assistant.EventTurnDone, 2)
-	backlog, _, cancel, err := h.m.Subscribe(context.Background(), h.user, 0)
+	backlog, _, cancel, err := h.m.Subscribe(context.Background(), h.conv, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +542,7 @@ func TestManager_BufferKeepsLastTurns(t *testing.T) {
 
 func TestManager_NoConversation(t *testing.T) {
 	h := newHarness(t, nil)
-	if _, _, _, err := h.m.Subscribe(context.Background(), h.user, 0); !errors.Is(err, ErrNoConversation) {
+	if _, _, _, err := h.m.Subscribe(context.Background(), h.conv, 0); !errors.Is(err, ErrNoConversation) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -547,7 +552,7 @@ func TestManager_MCPConfigPerms(t *testing.T) {
 	h.send(t, "hello", "")
 	r := h.record(t, 0)
 	r.waitFor(t, assistant.EventTurnDone, 1)
-	path := filepath.Join(h.cfg.WorkRoot, h.user.String(), ".assistant", "mcp.json")
+	path := filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json")
 	fi, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -559,7 +564,7 @@ func TestManager_MCPConfigPerms(t *testing.T) {
 	if !strings.Contains(string(b), "wvk_key") {
 		t.Fatal("config should carry the key")
 	}
-	if err := h.m.Stop(context.Background(), h.user); err != nil {
+	if err := h.m.Stop(context.Background(), h.conv); err != nil {
 		t.Fatal(err)
 	}
 	r.waitFor(t, assistant.EventProcessExited, 1)
@@ -581,7 +586,61 @@ func TestManager_LiveAndEpoch(t *testing.T) {
 		t.Fatalf("live %+v", live)
 	}
 	c := live.Conversations[0]
-	if c.UserID != h.user || c.LastSeq != evs[len(evs)-1].Seq || c.TurnInFlight {
+	if c.ConversationID != h.conv || c.LastSeq != evs[len(evs)-1].Seq || c.TurnInFlight {
 		t.Fatalf("live conversation %+v", c)
+	}
+}
+
+// Two conversations run side by side: each gets its own process in its own
+// work dir, and a subscriber sees only its own conversation's events.
+func TestManager_TwoConversationsRunAtOnce(t *testing.T) {
+	h := newHarness(t, nil)
+	convA, convB := uuid.New(), uuid.New()
+	for conv, resume := range map[uuid.UUID]string{convA: "sess-a", convB: "sess-b"} {
+		// "slow" keeps each fake process busy long enough for both turns to overlap.
+		if _, err := h.m.Send(context.Background(), conv, assistant.TurnRequest{
+			Text: "slow", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Namespace: "acme", ResumeSessionID: resume,
+		}); err != nil {
+			t.Fatalf("send on %s: %v", conv, err)
+		}
+	}
+	recA, recB := h.recordConv(t, convA, 0), h.recordConv(t, convB, 0)
+
+	live := h.m.Live()
+	inFlight := map[uuid.UUID]bool{}
+	for _, c := range live.Conversations {
+		inFlight[c.ConversationID] = c.TurnInFlight
+	}
+	if len(live.Conversations) != 2 || !inFlight[convA] || !inFlight[convB] {
+		t.Fatalf("live %+v, want both conversations with a turn in flight", live)
+	}
+
+	// The fake logs its cwd as it starts, so the log may lag the sends.
+	wantCwds := []string{filepath.Join(h.cfg.WorkRoot, convA.String()), filepath.Join(h.cfg.WorkRoot, convB.String())}
+	slices.Sort(wantCwds)
+	var cwds []string
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		cwds = cwds[:0]
+		for _, s := range h.starts(t) {
+			cwds = append(cwds, s.Cwd)
+		}
+		slices.Sort(cwds)
+		if slices.Equal(cwds, wantCwds) {
+			break
+		}
+	}
+	if !slices.Equal(cwds, wantCwds) {
+		t.Fatalf("claude cwds %v, want %v", cwds, wantCwds)
+	}
+
+	// The fake echoes --resume as the session id, which tells the two apart.
+	for rec, want := range map[*recorder]string{recA: "sess-a", recB: "sess-b"} {
+		evs := rec.waitFor(t, assistant.EventTurnDone, 1)
+		if got := count(evs, assistant.EventTurnDone); got != 1 {
+			t.Fatalf("%s: %d turn_done events, want 1: %v", want, got, types(evs))
+		}
+		if got := lastOf(evs, assistant.EventSession).SessionID; got != want {
+			t.Fatalf("subscriber for %s saw session %q", want, got)
+		}
 	}
 }

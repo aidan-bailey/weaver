@@ -24,7 +24,7 @@ var (
 	ErrTurnInFlight = errors.New("a turn is already in flight")
 	// ErrKeyRequired is a turn that would start a process without a Weaver key.
 	ErrKeyRequired = errors.New("a weaver key is required to start the conversation")
-	// ErrNoConversation is a user with no process and no buffered events.
+	// ErrNoConversation is a conversation with no process and no buffered events.
 	ErrNoConversation = errors.New("no such conversation")
 	// ErrApprovalGone is an answer to an approval that is not pending.
 	ErrApprovalGone = errors.New("the approval is no longer pending")
@@ -37,7 +37,7 @@ type Config struct {
 	ClaudePath, WeaverMCPPath, WeaverURL, SelfPath string
 	// Model and Effort go to every claude process as --model and --effort.
 	Model, Effort string
-	// WorkRoot holds one directory per user, the claude process's cwd; it is
+	// WorkRoot holds one directory per conversation, the claude process's cwd; it is
 	// stable so a process resumed later finds its session.
 	WorkRoot        string
 	ApprovalSocket  string
@@ -65,7 +65,7 @@ type process struct {
 }
 
 type conversation struct {
-	user       uuid.UUID
+	conv       uuid.UUID
 	proc       *process
 	seq        int64
 	events     []assistant.Event
@@ -78,7 +78,7 @@ type conversation struct {
 	idle       *time.Timer
 }
 
-// Manager owns one claude process per user.
+// Manager owns one claude process per conversation.
 type Manager struct {
 	cfg   Config
 	epoch string
@@ -100,11 +100,11 @@ func NewManager(cfg Config) *Manager {
 // Epoch identifies this manager's lifetime; sequence numbers restart with it.
 func (m *Manager) Epoch() string { return m.epoch }
 
-func (m *Manager) conv(user uuid.UUID) *conversation {
-	c := m.convs[user]
+func (m *Manager) conv(conv uuid.UUID) *conversation {
+	c := m.convs[conv]
 	if c == nil {
-		c = &conversation{user: user, subs: map[int]chan assistant.Event{}, pending: map[string]*pendingApproval{}}
-		m.convs[user] = c
+		c = &conversation{conv: conv, subs: map[int]chan assistant.Event{}, pending: map[string]*pendingApproval{}}
+		m.convs[conv] = c
 	}
 	return c
 }
@@ -139,11 +139,11 @@ func (m *Manager) startTurn(c *conversation) {
 	}
 }
 
-// Send delivers one user turn, starting the user's process when none runs.
-func (m *Manager) Send(ctx context.Context, user uuid.UUID, req assistant.TurnRequest) (int64, error) {
+// Send delivers one user turn, starting the conversation's process when none runs.
+func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c := m.conv(user)
+	c := m.conv(conv)
 	if c.inFlight {
 		return 0, ErrTurnInFlight
 	}
@@ -174,7 +174,7 @@ func (m *Manager) Send(ctx context.Context, user uuid.UUID, req assistant.TurnRe
 
 // start launches claude for c. Caller holds m.mu.
 func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRequest) (*process, error) {
-	dir := filepath.Join(m.cfg.WorkRoot, c.user.String())
+	dir := filepath.Join(m.cfg.WorkRoot, c.conv.String())
 	private := filepath.Join(dir, ".assistant")
 	weaverDir := filepath.Join(private, "weaver")
 	if err := os.MkdirAll(weaverDir, 0o700); err != nil {
@@ -184,7 +184,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 	cfg, err := MCPConfigJSON(MCPConfigSpec{
 		WeaverMCPPath: m.cfg.WeaverMCPPath, WeaverURL: m.cfg.WeaverURL, WeaverAPIKey: req.WeaverAPIKey,
 		Namespace: req.Namespace, WeaverConfigDir: weaverDir, SelfPath: m.cfg.SelfPath,
-		ApprovalSocket: m.cfg.ApprovalSocket, UserID: c.user,
+		ApprovalSocket: m.cfg.ApprovalSocket, ConversationID: c.conv,
 	})
 	if err != nil {
 		return nil, err
@@ -242,7 +242,7 @@ func (m *Manager) read(c *conversation, p *process, stdout io.Reader) {
 		m.mu.Unlock()
 	}
 	if err := p.cmd.Wait(); err != nil {
-		log.Debug().Err(err).Str("user", c.user.String()).Msg("claude exited")
+		log.Debug().Err(err).Str("conversation", c.conv.String()).Msg("claude exited")
 	}
 	_ = os.Remove(p.cfgPath)
 
@@ -279,7 +279,7 @@ func (m *Manager) armIdle(c *conversation, p *process) {
 		stillIdle := c.proc == p && !c.inFlight && len(c.pending) == 0
 		m.mu.Unlock()
 		if stillIdle {
-			_ = m.Stop(context.Background(), c.user)
+			_ = m.Stop(context.Background(), c.conv)
 		}
 	})
 }
@@ -294,10 +294,10 @@ func (m *Manager) cancelPending(c *conversation, message string) {
 }
 
 // Subscribe returns buffered events after `after`, then live ones.
-func (m *Manager) Subscribe(_ context.Context, user uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func(), error) {
+func (m *Manager) Subscribe(_ context.Context, conv uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c := m.convs[user]
+	c := m.convs[conv]
 	if c == nil || (c.proc == nil && len(c.events) == 0) {
 		return nil, nil, nil, ErrNoConversation
 	}
@@ -326,10 +326,10 @@ func (m *Manager) Subscribe(_ context.Context, user uuid.UUID, after int64) ([]a
 }
 
 // Answer resolves a pending approval.
-func (m *Manager) Answer(_ context.Context, user uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error {
+func (m *Manager) Answer(_ context.Context, conv uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c := m.convs[user]
+	c := m.convs[conv]
 	if c == nil {
 		return ErrApprovalGone
 	}
@@ -352,9 +352,9 @@ func (m *Manager) Answer(_ context.Context, user uuid.UUID, approvalID string, a
 
 // RequestApproval asks the user about one tool call and blocks until they
 // answer, the approval times out, the process stops, or ctx ends.
-func (m *Manager) RequestApproval(ctx context.Context, user uuid.UUID, tool string, input json.RawMessage) (bool, string) {
+func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool string, input json.RawMessage) (bool, string) {
 	m.mu.Lock()
-	c := m.convs[user]
+	c := m.convs[conv]
 	if c == nil || c.proc == nil {
 		m.mu.Unlock()
 		return false, "no active conversation"
@@ -395,10 +395,10 @@ func (m *Manager) expire(c *conversation, id string, p *pendingApproval, outcome
 	return false, message
 }
 
-// Stop ends the user's process, if any, and waits for it to exit.
-func (m *Manager) Stop(ctx context.Context, user uuid.UUID) error {
+// Stop ends the conversation's process, if any, and waits for it to exit.
+func (m *Manager) Stop(ctx context.Context, conv uuid.UUID) error {
 	m.mu.Lock()
-	c := m.convs[user]
+	c := m.convs[conv]
 	if c == nil || c.proc == nil {
 		m.mu.Unlock()
 		return nil
@@ -416,7 +416,7 @@ func (m *Manager) Stop(ctx context.Context, user uuid.UUID) error {
 	}
 }
 
-// Live lists the users with a running process.
+// Live lists the conversations with a running process.
 func (m *Manager) Live() assistant.LiveList {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -424,7 +424,7 @@ func (m *Manager) Live() assistant.LiveList {
 	for _, c := range m.convs {
 		if c.proc != nil {
 			out.Conversations = append(out.Conversations, assistant.LiveConversation{
-				UserID: c.user, LastSeq: c.seq, TurnInFlight: c.inFlight,
+				ConversationID: c.conv, LastSeq: c.seq, TurnInFlight: c.inFlight,
 			})
 		}
 	}
@@ -434,16 +434,16 @@ func (m *Manager) Live() assistant.LiveList {
 // Shutdown stops every process.
 func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
-	users := make([]uuid.UUID, 0, len(m.convs))
-	for u, c := range m.convs {
+	convs := make([]uuid.UUID, 0, len(m.convs))
+	for id, c := range m.convs {
 		if c.proc != nil {
-			users = append(users, u)
+			convs = append(convs, id)
 		}
 	}
 	m.mu.Unlock()
-	for _, u := range users {
-		if err := m.Stop(ctx, u); err != nil {
-			log.Warn().Err(err).Str("user", u.String()).Msg("stopping claude at shutdown")
+	for _, id := range convs {
+		if err := m.Stop(ctx, id); err != nil {
+			log.Warn().Err(err).Str("conversation", id.String()).Msg("stopping claude at shutdown")
 		}
 	}
 }

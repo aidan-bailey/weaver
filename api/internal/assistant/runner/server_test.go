@@ -106,7 +106,7 @@ func waitIdle(t *testing.T, h *harness) int64 {
 
 func TestServer_Auth(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	u := h.user.String()
+	u := h.conv.String()
 	routes := [][2]string{
 		{"GET", "/v1/status"}, {"GET", "/v1/conversations"},
 		{"POST", "/v1/conversations/" + u + "/turns"}, {"GET", "/v1/conversations/" + u + "/events"},
@@ -137,7 +137,7 @@ func TestServer_StatusAndLive(t *testing.T) {
 
 func TestServer_TurnAndEvents(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	resp := do(t, srv, "POST", "/v1/conversations/"+h.user.String()+"/turns", testToken, turnBody("hello", "wvk_1"))
+	resp := do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken, turnBody("hello", "wvk_1"))
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("turn: %d", resp.StatusCode)
 	}
@@ -146,7 +146,7 @@ func TestServer_TurnAndEvents(t *testing.T) {
 	if acc.Epoch != h.m.Epoch() || acc.After != 0 {
 		t.Fatalf("accepted %+v", acc)
 	}
-	stream := do(t, srv, "GET", "/v1/conversations/"+h.user.String()+"/events?after=0", testToken, "")
+	stream := do(t, srv, "GET", "/v1/conversations/"+h.conv.String()+"/events?after=0", testToken, "")
 	if stream.StatusCode != http.StatusOK || !strings.HasPrefix(stream.Header.Get("Content-Type"), "text/event-stream") {
 		t.Fatalf("stream: %d %s", stream.StatusCode, stream.Header.Get("Content-Type"))
 	}
@@ -178,7 +178,7 @@ func jsonInt(n int64) string {
 
 func TestServer_TurnInFlight(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	path := "/v1/conversations/" + h.user.String() + "/turns"
+	path := "/v1/conversations/" + h.conv.String() + "/turns"
 	if resp := do(t, srv, "POST", path, testToken, turnBody("slow", "wvk_1")); resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("first turn %d", resp.StatusCode)
 	}
@@ -190,7 +190,7 @@ func TestServer_TurnInFlight(t *testing.T) {
 
 func TestServer_KeyRequiredAndBadBody(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	path := "/v1/conversations/" + h.user.String() + "/turns"
+	path := "/v1/conversations/" + h.conv.String() + "/turns"
 	resp := do(t, srv, "POST", path, testToken, turnBody("hello", ""))
 	if resp.StatusCode != http.StatusConflict || errorBody(t, resp) != "key_required" {
 		t.Fatalf("no key: %d", resp.StatusCode)
@@ -199,13 +199,13 @@ func TestServer_KeyRequiredAndBadBody(t *testing.T) {
 		t.Fatalf("bad body: %d", resp.StatusCode)
 	}
 	if resp := do(t, srv, "POST", "/v1/conversations/not-a-uuid/turns", testToken, turnBody("x", "k")); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("bad user: %d", resp.StatusCode)
+		t.Fatalf("bad conversation id: %d", resp.StatusCode)
 	}
 }
 
 func TestServer_NoConversation(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	resp := do(t, srv, "GET", "/v1/conversations/"+h.user.String()+"/events", testToken, "")
+	resp := do(t, srv, "GET", "/v1/conversations/"+h.conv.String()+"/events", testToken, "")
 	if resp.StatusCode != http.StatusNotFound || errorBody(t, resp) != "no_conversation" {
 		t.Fatalf("got %d", resp.StatusCode)
 	}
@@ -213,9 +213,9 @@ func TestServer_NoConversation(t *testing.T) {
 
 func TestServer_EventsHeartbeat(t *testing.T) {
 	h, srv := newServerHarness(t, 20*time.Millisecond, 0)
-	do(t, srv, "POST", "/v1/conversations/"+h.user.String()+"/turns", testToken, turnBody("hello", "wvk_1"))
+	do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken, turnBody("hello", "wvk_1"))
 	last := waitIdle(t, h)
-	stream := do(t, srv, "GET", "/v1/conversations/"+h.user.String()+"/events?after="+jsonInt(last), testToken, "")
+	stream := do(t, srv, "GET", "/v1/conversations/"+h.conv.String()+"/events?after="+jsonInt(last), testToken, "")
 	if f := readFrame(t, bufio.NewReader(stream.Body)); !f.comment {
 		t.Fatalf("first frame should be a ping, got %+v", f)
 	}
@@ -223,9 +223,9 @@ func TestServer_EventsHeartbeat(t *testing.T) {
 
 func TestServer_EventsClearsWriteDeadline(t *testing.T) {
 	h, srv := newServerHarness(t, 20*time.Millisecond, 100*time.Millisecond)
-	do(t, srv, "POST", "/v1/conversations/"+h.user.String()+"/turns", testToken, turnBody("hello", "wvk_1"))
+	do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken, turnBody("hello", "wvk_1"))
 	last := waitIdle(t, h)
-	stream := do(t, srv, "GET", "/v1/conversations/"+h.user.String()+"/events?after="+jsonInt(last), testToken, "")
+	stream := do(t, srv, "GET", "/v1/conversations/"+h.conv.String()+"/events?after="+jsonInt(last), testToken, "")
 	r := bufio.NewReader(stream.Body)
 	start := time.Now()
 	for time.Since(start) < 300*time.Millisecond {
@@ -237,7 +237,7 @@ func TestServer_EventsClearsWriteDeadline(t *testing.T) {
 
 func TestServer_ApprovalGoneAndDelete(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	u := h.user.String()
+	u := h.conv.String()
 	resp := do(t, srv, "POST", "/v1/conversations/"+u+"/approvals/nope", testToken, `{"allow":true}`)
 	if resp.StatusCode != http.StatusConflict || errorBody(t, resp) != "approval_gone" {
 		t.Fatalf("approval: %d", resp.StatusCode)
@@ -251,7 +251,7 @@ func TestServer_ApprovalGoneAndDelete(t *testing.T) {
 
 func TestServer_ApprovalAnswered(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
-	u := h.user.String()
+	u := h.conv.String()
 	do(t, srv, "POST", "/v1/conversations/"+u+"/turns", testToken, turnBody("write it", "wvk_1"))
 	r := h.record(t, 0)
 	req := lastOf(r.waitFor(t, assistant.EventApprovalRequested, 1), assistant.EventApprovalRequested)

@@ -87,7 +87,7 @@ func NewApprovalSocketHandler(m *Manager) http.Handler {
 // "assistant": one tool, approve, which --permission-prompt-tool calls
 // before every non-allowlisted tool. It replies with one text block and no
 // structured content, as Claude Code requires.
-func ServeApprovalMCP(ctx context.Context, socketPath string, user uuid.UUID, in io.Reader, out io.Writer) error {
+func ServeApprovalMCP(ctx context.Context, socketPath string, conv uuid.UUID, in io.Reader, out io.Writer) error {
 	s := server.NewMCPServer("assistant", "1.0.0", server.WithToolCapabilities(false))
 	tool := mcp.NewTool("approve",
 		mcp.WithDescription("Asks the Weaver user to approve a tool call."),
@@ -102,7 +102,7 @@ func ServeApprovalMCP(ctx context.Context, socketPath string, user uuid.UUID, in
 		if err != nil || string(input) == "null" {
 			input = []byte("{}")
 		}
-		resp, err := requestApproval(ctx, socketPath, approvalRequest{Conversation: user, ToolName: name, Input: input})
+		resp, err := requestApproval(ctx, socketPath, approvalRequest{Conversation: conv, ToolName: name, Input: input})
 		var decision any
 		switch {
 		case err != nil:

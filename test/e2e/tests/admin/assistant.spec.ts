@@ -47,7 +47,7 @@ async function freshChat(request: APIRequestContext): Promise<number> {
 
 /** The turns the stub received from the spec's admin, after the first `skip`. */
 async function adminTurns(request: APIRequestContext, skip = 0): Promise<StubTurn[]> {
-  return (await stubTurns(request)).filter((t) => t.user_id === specAdmin().id).slice(skip);
+  return (await stubTurns(request)).filter((t) => t.key_email === specAdmin().email).slice(skip);
 }
 
 function projectKey(): string {

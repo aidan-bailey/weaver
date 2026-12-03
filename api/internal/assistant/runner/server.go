@@ -35,7 +35,7 @@ func NewServer(m *Manager, token string, heartbeat time.Duration, status func(co
 	r.Use(s.auth)
 	r.Get("/v1/status", s.getStatus)
 	r.Get("/v1/conversations", s.live)
-	r.Route("/v1/conversations/{user}", func(r chi.Router) {
+	r.Route("/v1/conversations/{conv}", func(r chi.Router) {
 		r.Post("/turns", s.turn)
 		r.Get("/events", s.events)
 		r.Post("/approvals/{approval}", s.answer)
@@ -66,13 +66,13 @@ func writeJSONError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]string{"error": code})
 }
 
-func userParam(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
-	u, err := uuid.Parse(chi.URLParam(r, "user"))
+func convParam(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(chi.URLParam(r, "conv"))
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad_user")
+		writeJSONError(w, http.StatusBadRequest, "bad_conversation")
 		return uuid.Nil, false
 	}
-	return u, true
+	return id, true
 }
 
 func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
@@ -86,7 +86,7 @@ func (s *runnerServer) live(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
-	user, ok := userParam(w, r)
+	conv, ok := convParam(w, r)
 	if !ok {
 		return
 	}
@@ -95,7 +95,7 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_body")
 		return
 	}
-	after, err := s.m.Send(r.Context(), user, req)
+	after, err := s.m.Send(r.Context(), conv, req)
 	switch {
 	case errors.Is(err, ErrTurnInFlight):
 		writeJSONError(w, http.StatusConflict, "turn_in_flight")
@@ -119,12 +119,12 @@ func writeEvent(w io.Writer, ev assistant.Event) error {
 }
 
 func (s *runnerServer) events(w http.ResponseWriter, r *http.Request) {
-	user, ok := userParam(w, r)
+	conv, ok := convParam(w, r)
 	if !ok {
 		return
 	}
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
-	backlog, live, cancel, err := s.m.Subscribe(r.Context(), user, after)
+	backlog, live, cancel, err := s.m.Subscribe(r.Context(), conv, after)
 	if errors.Is(err, ErrNoConversation) {
 		writeJSONError(w, http.StatusNotFound, "no_conversation")
 		return
@@ -170,7 +170,7 @@ func (s *runnerServer) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *runnerServer) answer(w http.ResponseWriter, r *http.Request) {
-	user, ok := userParam(w, r)
+	conv, ok := convParam(w, r)
 	if !ok {
 		return
 	}
@@ -179,7 +179,7 @@ func (s *runnerServer) answer(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_body")
 		return
 	}
-	if err := s.m.Answer(r.Context(), user, chi.URLParam(r, "approval"), a); err != nil {
+	if err := s.m.Answer(r.Context(), conv, chi.URLParam(r, "approval"), a); err != nil {
 		writeJSONError(w, http.StatusConflict, "approval_gone")
 		return
 	}
@@ -187,13 +187,13 @@ func (s *runnerServer) answer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *runnerServer) stop(w http.ResponseWriter, r *http.Request) {
-	user, ok := userParam(w, r)
+	conv, ok := convParam(w, r)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	if err := s.m.Stop(ctx, user); err != nil {
+	if err := s.m.Stop(ctx, conv); err != nil {
 		log.Ctx(r.Context()).Warn().Err(err).Msg("stopping an assistant conversation")
 	}
 	w.WriteHeader(http.StatusNoContent)

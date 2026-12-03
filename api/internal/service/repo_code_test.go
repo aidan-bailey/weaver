@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -391,4 +393,48 @@ func TestRepoCode_FileRangeValidation(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Access is checked before the line range, so a caller without it learns
+// nothing from a 400, and a missing repository is the bare sentinel.
+func TestRepoCode_FileRangeValidation_AfterAccess(t *testing.T) {
+	bad := model.CodeFileRange{StartLine: 5, EndLine: 3}
+	t.Run("outsider", func(t *testing.T) {
+		f := newRCFixture()
+		f.members.err = model.ErrNotFound
+		_, _, err := f.svc.File(context.Background(), f.user, f.repoID, "main", "a", bad)
+		if !errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("err = %v, want ErrNotFound", err)
+		}
+		if key, _ := model.ErrorKey(err); key != "" {
+			t.Errorf("key = %q, want none", key)
+		}
+	})
+	t.Run("missing repository", func(t *testing.T) {
+		f := newRCFixture()
+		f.repos.repo, f.repos.err = nil, model.ErrNotFound
+		_, _, err := f.svc.File(context.Background(), f.user, f.repoID, "main", "a", bad)
+		if err != model.ErrNotFound {
+			t.Errorf("err = %#v, want the bare model.ErrNotFound", err)
+		}
+	})
+}
+
+func TestRepoCode_MissingRepositoryIsBareNotFound(t *testing.T) {
+	f := newRCFixture()
+	f.repos.repo, f.repos.err = nil, model.ErrNotFound
+	_, err := f.svc.Branches(context.Background(), f.user, f.repoID)
+	if err != model.ErrNotFound {
+		t.Errorf("err = %#v, want the bare model.ErrNotFound", err)
+	}
+}
+
+func TestRepoCode_InvalidQueryMessageCarriesGitsReason(t *testing.T) {
+	f := newRCFixture()
+	f.reader.err = fmt.Errorf("searching: %w", gitmirror.NewInvalidQueryError("'(': Unmatched ( or \\("))
+	_, _, err := f.svc.Search(context.Background(), f.user, f.repoID, "main", "(", model.CodeSearchOptions{Regex: true})
+	wantKeyed(t, err, model.ErrValidation, "invalid_query")
+	if !strings.Contains(err.Error(), "Unmatched ( or") {
+		t.Errorf("message %q lacks git's reason", err.Error())
+	}
 }

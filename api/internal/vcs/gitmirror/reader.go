@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,32 @@ var (
 	ErrBusy          = errors.New("mirror reader busy")
 	ErrMirrorMissing = errors.New("mirror missing on disk")
 )
+
+// invalidQueryError is ErrInvalidQuery with the reason git gave for it.
+type invalidQueryError struct{ reason string }
+
+func (e *invalidQueryError) Error() string { return ErrInvalidQuery.Error() + ": " + e.reason }
+func (e *invalidQueryError) Unwrap() error { return ErrInvalidQuery }
+
+// maxQueryReason bounds the reason kept from git, which ends up in a response.
+const maxQueryReason = 200
+
+// NewInvalidQueryError returns an error for which errors.Is(err,
+// ErrInvalidQuery) holds and QueryReason returns reason, cut to its first line
+// and a bounded length.
+func NewInvalidQueryError(reason string) error {
+	reason, _, _ = strings.Cut(strings.TrimSpace(reason), "\n")
+	return &invalidQueryError{reason: cutText(strings.TrimSpace(reason), maxQueryReason)}
+}
+
+// QueryReason returns the reason an ErrInvalidQuery error carries, or "".
+func QueryReason(err error) string {
+	var qe *invalidQueryError
+	if errors.As(err, &qe) {
+		return qe.reason
+	}
+	return ""
+}
 
 // readAllowed is every git subcommand the reader will start. All of them only
 // read the object database and refs; none touches the network or writes. It is
@@ -348,7 +375,7 @@ func (r *Reader) Tree(ctx context.Context, repoID uuid.UUID, commit, path string
 		// Drop the record the cut left half-written.
 		out = out[:bytes.LastIndexByte(out, 0)+1]
 	}
-	tree := model.CodeTree{Entries: []model.CodeTreeEntry{}, Truncated: cut}
+	tree := model.CodeTree{Path: path, Entries: []model.CodeTreeEntry{}, Truncated: cut}
 	for _, rec := range bytes.Split(out, []byte{0}) {
 		if len(rec) == 0 {
 			continue
@@ -491,7 +518,13 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 		return model.CodeSearchResult{}, err
 	}
 	if query == "" || len(query) > maxQueryLen || strings.IndexByte(query, 0) >= 0 {
-		return model.CodeSearchResult{}, fmt.Errorf("%w: length must be 1 to %d bytes, without NUL", ErrInvalidQuery, maxQueryLen)
+		return model.CodeSearchResult{}, NewInvalidQueryError(fmt.Sprintf("length must be 1 to %d bytes, without NUL", maxQueryLen))
+	}
+	if path != "" {
+		// Without this a path that names nothing is a search with no matches.
+		if _, err := r.lookup(ctx, dir, commit, path); err != nil {
+			return model.CodeSearchResult{}, err
+		}
 	}
 	mode := "-F"
 	if opts.Regex {
@@ -500,6 +533,9 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 	// One more than the per-file limit, so a file with more matches than that
 	// shows as cut.
 	args := []string{"grep", "-n", "-I", "--no-color", "--null", "--max-count=" + strconv.Itoa(r.maxPerFile+1), mode}
+	// One thread: git grep otherwise starts one per core, and a search must
+	// not take every core from the API on a repository's say-so.
+	args = slices.Insert(args, 1, "--threads=1")
 	if opts.IgnoreCase {
 		args = append(args, "-i")
 	}
@@ -515,7 +551,7 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 		}
 		// git reports a pattern it cannot compile as "fatal: -e option, '<pattern>': <why>".
 		if _, why, ok := strings.Cut(err.Error(), "fatal: -e option, "); opts.Regex && code == 128 && ok {
-			return model.CodeSearchResult{}, fmt.Errorf("%w: %s", ErrInvalidQuery, why)
+			return model.CodeSearchResult{}, NewInvalidQueryError(why)
 		}
 		return model.CodeSearchResult{}, fmt.Errorf("searching (exit %d): %w", code, err)
 	}
@@ -651,6 +687,8 @@ func (r *readRunner) env(gitDir string) []string {
 		"HOME=" + os.TempDir(),
 		"LC_ALL=C",
 		"GIT_CONFIG_GLOBAL=/dev/null",
+		// /etc/gitconfig could otherwise change the output formats parsed here.
+		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		// Paths from clients are literal names, never glob or magic pathspecs.
 		"GIT_LITERAL_PATHSPECS=1",

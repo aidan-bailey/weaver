@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,8 +236,19 @@ func TestReader_RejectsUnlistedSubcommands(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a process was started for a refused subcommand")
 	}
-	// The six listed subcommands do start.
-	for _, sub := range []string{"for-each-ref", "rev-parse", "symbolic-ref", "ls-tree", "cat-file", "grep"} {
+	// The six listed subcommands do start, and they are the whole list: a
+	// seventh must fail here until someone has judged it can neither write nor
+	// reach the network.
+	listed := []string{"for-each-ref", "rev-parse", "symbolic-ref", "ls-tree", "cat-file", "grep"}
+	if len(readAllowed) != len(listed) {
+		t.Errorf("readAllowed has %d subcommands, want exactly %v", len(readAllowed), listed)
+	}
+	for _, sub := range listed {
+		if !readAllowed[sub] {
+			t.Errorf("readAllowed lacks %q", sub)
+		}
+	}
+	for _, sub := range listed {
 		os.Remove(marker)
 		if _, _, _, err := r.runner.run(context.Background(), t.TempDir(), 1024, sub); err != nil {
 			t.Errorf("run(%q): %v", sub, err)
@@ -264,7 +276,7 @@ func TestReader_EnvHasNoCredentialsOrNetworkConfig(t *testing.T) {
 	}
 	for _, want := range []string{
 		"GIT_LITERAL_PATHSPECS=1", "GIT_NO_LAZY_FETCH=1", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_COUNT=1",
 		"GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*",
 		// git is pointed at the mirror, so it never searches parent directories.
 		"GIT_DIR=/mirrors/x.git",
@@ -508,6 +520,9 @@ func TestReader_Tree_Subdir(t *testing.T) {
 		tree, err := r.Tree(context.Background(), id, commit, path, false)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if tree.Path != "src" {
+			t.Errorf("Tree(%q).Path = %q, want the cleaned src", path, tree.Path)
 		}
 		var paths []string
 		for _, e := range tree.Entries {
@@ -834,8 +849,8 @@ func TestReader_PathspecMagicIsLiteral(t *testing.T) {
 		t.Errorf("Tree = %+v, %v", tree, err)
 	}
 	res, err := r.Search(ctx, id, commit, "magic", model.CodeSearchOptions{Path: ":(glob)**"})
-	if err != nil || len(res.Matches) != 0 {
-		t.Errorf("Search with a magic path = %+v, %v; want nothing", res, err)
+	if !errors.Is(err, ErrPathNotFound) {
+		t.Errorf("Search with a magic path = %+v, %v; want ErrPathNotFound (no file has that name)", res, err)
 	}
 	res, err = r.Search(ctx, id, commit, "magic", model.CodeSearchOptions{Path: "weird/:(glob)x.txt"})
 	if err != nil || len(res.Matches) != 1 {
@@ -1060,5 +1075,48 @@ func TestReader_NewlineInPath(t *testing.T) {
 	file, err := r.File(ctx, id, commit, name, model.CodeFileRange{})
 	if err != nil || file.Content != "needle\n" {
 		t.Errorf("File = %+v, %v", file, err)
+	}
+}
+
+func TestReader_Search_RunsGrepOnOneThread(t *testing.T) {
+	argv := filepath.Join(t.TempDir(), "argv")
+	r := NewReader(ReaderOptions{Root: t.TempDir(), GitPath: fakeGit(t, `printf '%s\n' "$@" > `+argv+"\nexit 1")})
+	id := uuid.New()
+	if err := os.MkdirAll(r.dir(id), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Exit 1 is grep's "no match", which Search reports as an empty result.
+	if _, err := r.Search(context.Background(), id, strings.Repeat("a", 40), "x", model.CodeSearchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(argv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(strings.Split(string(got), "\n"), "--threads=1") {
+		t.Errorf("git grep args lack --threads=1: %q", got)
+	}
+}
+
+func TestReader_Search_MissingPathIsNotFound(t *testing.T) {
+	r, id, commit := readerAt(t)
+	_, err := r.Search(context.Background(), id, commit, "package", model.CodeSearchOptions{Path: "nope/dir"})
+	if !errors.Is(err, ErrPathNotFound) {
+		t.Errorf("err = %v, want ErrPathNotFound", err)
+	}
+}
+
+func TestReader_Search_InvalidRegexCarriesGitsReason(t *testing.T) {
+	r, id, commit := readerAt(t)
+	_, err := r.Search(context.Background(), id, commit, "(", model.CodeSearchOptions{Regex: true})
+	if !errors.Is(err, ErrInvalidQuery) {
+		t.Fatalf("err = %v", err)
+	}
+	reason := QueryReason(err)
+	if reason == "" || strings.Contains(reason, "\n") || strings.Contains(reason, r.root) || strings.Contains(reason, "fatal") {
+		t.Errorf("QueryReason = %q, want git's one-line reason without paths or the fatal prefix", reason)
+	}
+	if got := QueryReason(ErrInvalidQuery); got != "" {
+		t.Errorf("QueryReason of the bare sentinel = %q, want empty", got)
 	}
 }

@@ -170,6 +170,10 @@ func (s *RepoCodeService) at(ctx context.Context, info *model.AuthInfo, repoID u
 func (s *RepoCodeService) visibleRepo(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (*model.SourceRepo, error) {
 	repo, err := s.repos.GetByID(ctx, repoID)
 	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			// Bare, so no text tells a missing repository from a forbidden one.
+			return nil, model.ErrNotFound
+		}
 		return nil, fmt.Errorf("loading source repository: %w", err)
 	}
 	if info.GlobalRole == model.RoleAdmin {
@@ -236,7 +240,11 @@ func mapRepoCodeError(err error) error {
 	case errors.Is(err, gitmirror.ErrInvalidPath):
 		return model.NewKeyedError(model.ErrValidation, "invalid_path", "invalid path", nil)
 	case errors.Is(err, gitmirror.ErrInvalidQuery):
-		return model.NewKeyedError(model.ErrValidation, "invalid_query", "invalid search query", nil)
+		msg := "invalid search query"
+		if why := gitmirror.QueryReason(err); why != "" {
+			msg += ": " + why
+		}
+		return model.NewKeyedError(model.ErrValidation, "invalid_query", msg, nil)
 	case errors.Is(err, gitmirror.ErrFileTooLarge):
 		return model.NewKeyedError(model.ErrValidation, "file_too_large", "file is too large to read", nil)
 	case errors.Is(err, gitmirror.ErrBusy), errors.Is(err, gitmirror.ErrTimeout):

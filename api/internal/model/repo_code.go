@@ -30,9 +30,10 @@ type CodeTreeEntry struct {
 	Size *int64
 }
 
-// CodeTree is a directory listing. Truncated is set when the listing was cut
+// CodeTree is a directory listing of Path. Truncated is set when the listing was cut
 // at the entry limit.
 type CodeTree struct {
+	Path      string // the listed path, cleaned; "" is the repository root
 	Entries   []CodeTreeEntry
 	Truncated bool
 }

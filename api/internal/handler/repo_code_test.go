@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -198,6 +199,7 @@ func TestRepoCodeHandler_Branches_EmptyIsArray(t *testing.T) {
 func TestRepoCodeHandler_Tree(t *testing.T) {
 	size := int64(7)
 	f := &fakeRepoCode{at: repoCodeAt(), tree: &model.CodeTree{
+		Path: "docs",
 		Entries: []model.CodeTreeEntry{
 			{Path: "src", Type: model.CodeEntryDir},
 			{Path: "README.md", Type: model.CodeEntryFile, Size: &size},
@@ -369,4 +371,41 @@ func TestRepoCodeHandler_StatusCodes(t *testing.T) {
 			t.Errorf("body leaks internals: %s", body)
 		}
 	})
+}
+
+// A caller must not be able to tell a repository that does not exist from one
+// they may not read, or from a malformed ID: the three 404 bodies are the same.
+func TestRepoCodeHandler_NotFoundBodiesRevealNothing(t *testing.T) {
+	info := &model.AuthInfo{UserID: uuid.New()}
+	for _, route := range []string{"branches", "tree", "file?path=a", "search?q=a"} {
+		t.Run(route, func(t *testing.T) {
+			// What the service returns for a repository that is deleted or
+			// missing, and for one the caller cannot read.
+			missing := serveRepoCode(&fakeRepoCode{err: fmt.Errorf("loading source repository: %w", model.ErrNotFound)}, info, repoCodeURL(uuid.New(), route))
+			outsider := serveRepoCode(&fakeRepoCode{err: model.ErrNotFound}, info, repoCodeURL(uuid.New(), route))
+			malformed := serveRepoCode(&fakeRepoCode{}, info, "/api/v1/"+PathRepositories+"/not-a-uuid/"+route)
+			for name, w := range map[string]*httptest.ResponseRecorder{"missing": missing, "outsider": outsider, "malformed": malformed} {
+				if w.Code != http.StatusNotFound {
+					t.Fatalf("%s: status = %d, body %s", name, w.Code, w.Body)
+				}
+			}
+			if outsider.Body.String() != missing.Body.String() {
+				t.Errorf("outsider body %s != missing body %s", outsider.Body, missing.Body)
+			}
+			if outsider.Body.String() != malformed.Body.String() {
+				t.Errorf("outsider body %s != malformed body %s", outsider.Body, malformed.Body)
+			}
+		})
+	}
+}
+
+func TestRepoCodeHandler_Tree_EchoesTheCleanedPath(t *testing.T) {
+	f := &fakeRepoCode{at: repoCodeAt(), tree: &model.CodeTree{Path: "src"}}
+	data := repoCodeData(t, serveRepoCode(f, &model.AuthInfo{UserID: uuid.New()}, repoCodeURL(uuid.New(), "tree")+"?path=src/"))
+	if data["path"] != "src" {
+		t.Errorf("path = %v, want src", data["path"])
+	}
+	if f.path != "src/" {
+		t.Errorf("service got path %q, want the raw request path", f.path)
+	}
 }

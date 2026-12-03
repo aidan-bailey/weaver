@@ -109,7 +109,14 @@ func repoCodeFlag(r *http.Request, name string) bool {
 func handleRepoCodeError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
 	switch {
 	case errors.Is(err, model.ErrNotFound):
-		writeErrorFromService(w, http.StatusNotFound, CodeNotFound, err)
+		if key, _ := model.ErrorKey(err); key != "" {
+			// ref_not_found and path_not_found: the caller already has access.
+			writeErrorFromService(w, http.StatusNotFound, CodeNotFound, err)
+			return
+		}
+		// Anything else is about the repository itself, and its text would
+		// tell a missing repository from one the caller may not read.
+		writeError(w, http.StatusNotFound, CodeNotFound, "repository not found")
 	case errors.Is(err, model.ErrValidation):
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 	case errors.Is(err, model.ErrConflict):
@@ -169,8 +176,7 @@ func (h *RepoCodeHandler) Tree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	path := q.Get("path")
-	at, tree, err := h.svc.Tree(r.Context(), info, id, q.Get("ref"), path, repoCodeFlag(r, "recursive"))
+	at, tree, err := h.svc.Tree(r.Context(), info, id, q.Get("ref"), q.Get("path"), repoCodeFlag(r, "recursive"))
 	if err != nil {
 		handleRepoCodeError(w, r, err, "repository tree")
 		return
@@ -180,7 +186,7 @@ func (h *RepoCodeHandler) Tree(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, repoCodeEntryJSON{Path: e.Path, Type: e.Type, Size: e.Size})
 	}
 	writeData(w, http.StatusOK, repoCodeTreeResponse{
-		Ref: at.Ref, Commit: at.Commit, Path: path,
+		Ref: at.Ref, Commit: at.Commit, Path: tree.Path,
 		Entries: entries, Truncated: tree.Truncated, SyncedAt: repoCodeTime(at.SyncedAt),
 	})
 }

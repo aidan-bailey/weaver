@@ -1,11 +1,34 @@
 import { describe, it, expect } from 'vitest'
-import { hasPendingSync, syncErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
+import type { RepoMirror, RepoMirrorStatus } from '@/api/repositories'
+import { hasPendingSync, syncErrorI18nKey, mirrorErrorI18nKey, selectableRepos, safeRepoHref, repoHost, diffRepoSelection, itemRepoOptions } from './sourceRepo'
 
 describe('hasPendingSync', () => {
   it('is true only while some repository waits for a sync', () => {
     expect(hasPendingSync([])).toBe(false)
     expect(hasPendingSync([{ sync_status: 'ok' }, { sync_status: 'error' }])).toBe(false)
     expect(hasPendingSync([{ sync_status: 'ok' }, { sync_status: 'pending' }])).toBe(true)
+  })
+
+  it('is true while a mirror waits for or runs a sync', () => {
+    const mirror = (status: RepoMirrorStatus): RepoMirror => ({
+      status, error: null, default_branch: null, head_sha: null, branch_count: null,
+      size_bytes: null, last_synced_at: null, last_attempt_at: null,
+    })
+    expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('syncing') }])).toBe(true)
+    expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('pending') }])).toBe(true)
+    expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('none') }])).toBe(false)
+    expect(hasPendingSync([{ sync_status: 'ok', mirror: mirror('ok') }, { sync_status: 'error' }])).toBe(false)
+  })
+})
+
+describe('mirrorErrorI18nKey', () => {
+  it('maps a failed mirror sync to its errors.* key', () => {
+    expect(mirrorErrorI18nKey({ status: 'error', error: 'mirror_timeout' })).toBe('errors.mirror_timeout')
+  })
+
+  it('is null when the mirror did not fail or carries no key', () => {
+    expect(mirrorErrorI18nKey({ status: 'ok', error: 'mirror_timeout' })).toBeNull()
+    expect(mirrorErrorI18nKey({ status: 'error', error: null })).toBeNull()
   })
 })
 

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { FolderGit2, GitBranch, Lock } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { SyncStatusBadge } from '@/components/repositories/SyncStatusBadge'
+import { MirrorStatusBadge } from '@/components/repositories/MirrorStatusBadge'
 import type { SourceRepo } from '@/api/repositories'
 import { repoHost, safeRepoHref } from '@/utils/sourceRepo'
 
@@ -45,6 +46,7 @@ export function RepositorySummary({ repo, showSync = false, extra }: RepositoryS
         )}
         {repo.stars != null && <span>{t('repositories.stars', { n: repo.stars })}</span>}
         {showSync && <SyncStatusBadge repo={repo} />}
+        {repo.mirror && <MirrorStatusBadge mirror={repo.mirror} />}
         {extra}
       </div>
       {repo.description && <p className="text-xs text-gray-500 dark:text-gray-400 line-clamp-2">{repo.description}</p>}

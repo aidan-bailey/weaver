@@ -1,8 +1,18 @@
-import type { SourceRepo } from '@/api/repositories'
+import type { RepoMirror, SourceRepo } from '@/api/repositories'
 
-/** True while any repository waits for the worker's first or a requested sync. */
-export function hasPendingSync(repos: Pick<SourceRepo, 'sync_status'>[]): boolean {
-  return repos.some((r) => r.sync_status === 'pending')
+/**
+ * True while any repository waits for the worker's first or a requested
+ * metadata sync, or its mirror waits for or runs a sync.
+ */
+export function hasPendingSync(repos: Pick<SourceRepo, 'sync_status' | 'mirror'>[]): boolean {
+  return repos.some(
+    (r) => r.sync_status === 'pending' || r.mirror?.status === 'pending' || r.mirror?.status === 'syncing',
+  )
+}
+
+/** The i18n key for a failed mirror sync's error (`errors.<key>`), or null. */
+export function mirrorErrorI18nKey(m: Pick<RepoMirror, 'status' | 'error'>): string | null {
+  return m.status === 'error' && m.error ? `errors.${m.error}` : null
 }
 
 /** The i18n key for a failed sync's error (`errors.<key>`), or null. */

@@ -8,6 +8,24 @@ export type RepoProvider = 'github' | 'generic'
 export type RepoSyncStatus = 'pending' | 'ok' | 'error' | 'unsupported'
 export type RepoVisibility = 'public' | 'private' | 'internal'
 
+/** A read-only mirror's state; 'none' means no project links the repository. */
+export type RepoMirrorStatus = 'none' | 'pending' | 'syncing' | 'ok' | 'error'
+
+/** The repository's read-only git mirror inside Weaver. */
+export interface RepoMirror {
+  status: RepoMirrorStatus
+  /** An error key (translate as `errors.<key>`), set when status is 'error'. */
+  error: string | null
+  default_branch: string | null
+  head_sha: string | null
+  branch_count: number | null
+  size_bytes: number | null
+  /** The last successful sync. */
+  last_synced_at: string | null
+  /** The last try, successful or not. */
+  last_attempt_at: string | null
+}
+
 /** Where a repository's GitHub credentials come from. */
 export type RepoAuth = 'token' | 'app' | 'none'
 
@@ -33,6 +51,8 @@ export interface SourceRepo {
   last_synced_at: string | null
   /** The loom workspace agent sessions for this repository run in; null when unmapped. */
   loom_workspace: string | null
+  /** Set on catalog and project responses; absent on work item responses. */
+  mirror?: RepoMirror
   created_at: string
   updated_at: string
 }

@@ -76,6 +76,7 @@ export function useProjectRepos(projectKey: string, namespaceSlug?: string) {
     queryKey: projectReposKey(projectKey, namespaceSlug),
     queryFn: () => listProjectRepos(projectKey, namespaceSlug),
     enabled: !!projectKey,
+    refetchInterval: (query) => (hasPendingSync(query.state.data ?? []) ? PENDING_POLL_MS : false),
   })
 }
 

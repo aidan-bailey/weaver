@@ -1,0 +1,396 @@
+package workers
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+)
+
+type fakeMirrorStore struct {
+	mu          sync.Mutex
+	claims      []*model.MirrorClaim
+	claimCalls  int
+	staleBefore time.Time
+	lease       time.Duration
+	results     map[uuid.UUID]model.MirrorSyncResult
+	tokens      map[uuid.UUID]uuid.UUID
+	recordErr   error
+	claimErr    error
+	prunableErr error
+	idsErr      error
+	prunable    []uuid.UUID
+	ids         map[uuid.UUID]bool
+	deleted     []uuid.UUID
+}
+
+func newFakeMirrorStore(claims ...*model.MirrorClaim) *fakeMirrorStore {
+	return &fakeMirrorStore{claims: claims, results: map[uuid.UUID]model.MirrorSyncResult{}, tokens: map[uuid.UUID]uuid.UUID{}, ids: map[uuid.UUID]bool{}}
+}
+
+func (s *fakeMirrorStore) ClaimDue(_ context.Context, staleBefore time.Time, lease time.Duration) (*model.MirrorClaim, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimCalls++
+	s.staleBefore, s.lease = staleBefore, lease
+	if s.claimErr != nil {
+		return nil, s.claimErr
+	}
+	if len(s.claims) == 0 {
+		return nil, nil
+	}
+	c := s.claims[0]
+	s.claims = s.claims[1:]
+	return c, nil
+}
+
+func (s *fakeMirrorStore) RecordResult(_ context.Context, id, token uuid.UUID, res model.MirrorSyncResult) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recordErr != nil {
+		return s.recordErr
+	}
+	s.results[id] = res
+	s.tokens[id] = token
+	return nil
+}
+
+func (s *fakeMirrorStore) ListPrunable(context.Context) ([]uuid.UUID, error) {
+	return s.prunable, s.prunableErr
+}
+
+func (s *fakeMirrorStore) Delete(_ context.Context, id uuid.UUID) error {
+	s.deleted = append(s.deleted, id)
+	return nil
+}
+
+func (s *fakeMirrorStore) ListIDs(context.Context) (map[uuid.UUID]bool, error) {
+	return s.ids, s.idsErr
+}
+
+func (s *fakeMirrorStore) result(id uuid.UUID) (model.MirrorSyncResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.results[id]
+	return r, ok
+}
+
+type fakeMirrorGit struct {
+	mu                         sync.Mutex
+	ensureErr, fetchErr, inErr error
+	info                       model.MirrorInfo
+	block                      chan struct{} // when set, Fetch waits on it or ctx
+	started                    chan uuid.UUID
+	calls                      []string
+}
+
+func (g *fakeMirrorGit) record(s string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, s)
+}
+
+func (g *fakeMirrorGit) Ensure(_ context.Context, dir, url string) error {
+	g.record("ensure " + dir + " " + url)
+	return g.ensureErr
+}
+
+func (g *fakeMirrorGit) Fetch(ctx context.Context, dir, token string) error {
+	g.record("fetch " + dir + " " + token)
+	if g.started != nil {
+		g.started <- uuid.MustParse(strings.TrimSuffix(filepath.Base(dir), ".git"))
+	}
+	if g.block != nil {
+		select {
+		case <-g.block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return g.fetchErr
+}
+
+func (g *fakeMirrorGit) Inspect(_ context.Context, dir string) (model.MirrorInfo, error) {
+	g.record("inspect " + dir)
+	return g.info, g.inErr
+}
+
+type fakeCreds struct {
+	token string
+	err   error
+}
+
+func (c fakeCreds) Resolve(context.Context, *model.SourceRepo) (string, error) { return c.token, c.err }
+
+func mirrorClaim() *model.MirrorClaim {
+	return &model.MirrorClaim{Repo: model.SourceRepo{ID: uuid.New(), URL: "https://github.com/acme/api"}, Token: uuid.New()}
+}
+
+func testMirrorCfg(dir string) MirrorConfig {
+	return MirrorConfig{Dir: dir, SyncInterval: 15 * time.Minute, FetchTimeout: 10 * time.Minute, Concurrency: 2}
+}
+
+func newTestMirrorTask(store mirrorStore, git mirrorGit, creds credentialResolver, cfg MirrorConfig, logger zerolog.Logger) *MirrorTask {
+	t := NewMirrorTask(store, git, creds, cfg, logger)
+	t.now = func() time.Time { return srFixedNow }
+	return t
+}
+
+func TestMirrorTask_RecordsSuccess(t *testing.T) {
+	dir := t.TempDir()
+	claim := mirrorClaim()
+	store := newFakeMirrorStore(claim)
+	info := model.MirrorInfo{DefaultBranch: "main", HeadSHA: "abc", BranchCount: 2, SizeBytes: 2048}
+	git := &fakeMirrorGit{info: info}
+	task := newTestMirrorTask(store, git, fakeCreds{token: "ghs_x"}, testMirrorCfg(dir), zerolog.Nop())
+
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	task.wait()
+
+	repoDir := filepath.Join(dir, claim.Repo.ID.String()+".git")
+	want := []string{"ensure " + repoDir + " https://github.com/acme/api", "fetch " + repoDir + " ghs_x", "inspect " + repoDir}
+	if strings.Join(git.calls, "|") != strings.Join(want, "|") {
+		t.Errorf("git calls = %v, want %v", git.calls, want)
+	}
+	res, ok := store.result(claim.Repo.ID)
+	if !ok || res.Status != model.MirrorStatusOK || res.Info == nil || *res.Info != info || res.ErrorKey != nil {
+		t.Fatalf("result = %+v, want ok with info", res)
+	}
+	if store.tokens[claim.Repo.ID] != claim.Token {
+		t.Error("RecordResult did not carry the claim's token")
+	}
+	if !store.staleBefore.Equal(srFixedNow.Add(-15*time.Minute)) || store.lease != 11*time.Minute {
+		t.Errorf("ClaimDue(staleBefore=%v, lease=%v)", store.staleBefore, store.lease)
+	}
+}
+
+func TestMirrorTask_ErrorKeys(t *testing.T) {
+	tests := []struct {
+		name  string
+		creds fakeCreds
+		git   *fakeMirrorGit
+		want  string
+	}{
+		{"credential", fakeCreds{err: &CredentialError{Key: model.SourceRepoErrAppUnavailable, Err: vcs.ErrInstallationGone}}, &fakeMirrorGit{}, model.SourceRepoErrAppUnavailable},
+		{"credential lookup", fakeCreds{err: errors.New("db down")}, &fakeMirrorGit{}, model.SourceRepoErrFetchFailed},
+		{"timeout", fakeCreds{}, &fakeMirrorGit{fetchErr: gitmirror.ErrTimeout}, model.SourceRepoErrMirrorTimeout},
+		{"host blocked", fakeCreds{}, &fakeMirrorGit{fetchErr: gitmirror.ErrHostBlocked}, model.SourceRepoErrMirrorHostBlocked},
+		{"not found", fakeCreds{}, &fakeMirrorGit{fetchErr: vcs.ErrNotFound}, model.SourceRepoErrNotFound},
+		{"auth", fakeCreds{}, &fakeMirrorGit{fetchErr: vcs.ErrAuth}, model.SourceRepoErrAuthFailed},
+		{"other fetch", fakeCreds{}, &fakeMirrorGit{fetchErr: errors.New("early EOF")}, model.SourceRepoErrFetchFailed},
+		{"ensure", fakeCreds{}, &fakeMirrorGit{ensureErr: errors.New("disk full")}, model.SourceRepoErrFetchFailed},
+		{"inspect", fakeCreds{}, &fakeMirrorGit{inErr: errors.New("corrupt")}, model.SourceRepoErrFetchFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claim := mirrorClaim()
+			store := newFakeMirrorStore(claim)
+			task := newTestMirrorTask(store, tt.git, tt.creds, testMirrorCfg(t.TempDir()), zerolog.Nop())
+			if err := task.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			task.wait()
+			res, ok := store.result(claim.Repo.ID)
+			if !ok || res.Status != model.MirrorStatusError || res.ErrorKey == nil || *res.ErrorKey != tt.want || res.Info != nil {
+				t.Fatalf("result = %+v, want error %s without info", res, tt.want)
+			}
+		})
+	}
+}
+
+func TestMirrorTask_RunDoesNotBlock(t *testing.T) {
+	a, b, c := mirrorClaim(), mirrorClaim(), mirrorClaim()
+	store := newFakeMirrorStore(a, b, c)
+	git := &fakeMirrorGit{block: make(chan struct{}), started: make(chan uuid.UUID, 3)}
+	task := newTestMirrorTask(store, git, fakeCreds{}, testMirrorCfg(t.TempDir()), zerolog.Nop())
+
+	done := make(chan error, 1)
+	go func() { done <- task.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run blocked on in-flight fetches")
+	}
+	<-git.started
+	<-git.started
+	if store.claimCalls != 2 {
+		t.Fatalf("ClaimDue called %d times with 2 slots, want 2", store.claimCalls)
+	}
+
+	git.block <- struct{}{} // finish one fetch, freeing a slot
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, okA := store.result(a.Repo.ID); okA {
+			break
+		}
+		if _, okB := store.result(b.Repo.ID); okB {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("finished fetch never recorded")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(10 * time.Millisecond) // let the finished goroutine release its slot
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-git.started; got != c.Repo.ID {
+		t.Fatalf("third fetch started for %s, want %s", got, c.Repo.ID)
+	}
+	close(git.block)
+	task.wait()
+}
+
+func TestMirrorTask_PruneSkipsLeased(t *testing.T) {
+	dir := t.TempDir()
+	prunable, kept, orphan, inFlightOrphan, inFlightPrunable := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{prunable, kept, orphan, inFlightOrphan, inFlightPrunable} {
+		if err := os.Mkdir(filepath.Join(dir, id.String()+".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{".tmp-fresh", ".tmp-stale", "not-a-mirror"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, ".tmp-stale"), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newFakeMirrorStore()
+	store.prunable = []uuid.UUID{prunable, inFlightPrunable}
+	store.ids = map[uuid.UUID]bool{prunable: true, kept: true, inFlightPrunable: true}
+	task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, testMirrorCfg(dir), zerolog.Nop())
+	task.inFlight[inFlightOrphan] = true
+	task.inFlight[inFlightPrunable] = true
+
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	exists := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
+	for name, want := range map[string]bool{
+		prunable.String() + ".git":         false,
+		kept.String() + ".git":             true,
+		orphan.String() + ".git":           false,
+		inFlightOrphan.String() + ".git":   true,
+		inFlightPrunable.String() + ".git": true,
+		".tmp-fresh":                       true,
+		".tmp-stale":                       false,
+		"not-a-mirror":                     true,
+	} {
+		if got := exists(name); got != want {
+			t.Errorf("%s exists = %v, want %v", name, got, want)
+		}
+	}
+	if len(store.deleted) != 1 || store.deleted[0] != prunable {
+		t.Errorf("deleted rows = %v, want only %s", store.deleted, prunable)
+	}
+}
+
+func TestMirrorTask_StaleTokenWriteIsNoop(t *testing.T) {
+	var buf bytes.Buffer
+	store := newFakeMirrorStore(mirrorClaim())
+	store.recordErr = model.ErrNotFound
+	task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, testMirrorCfg(t.TempDir()), zerolog.New(&buf))
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	task.wait()
+	if !strings.Contains(buf.String(), "lease") || strings.Contains(buf.String(), `"level":"error"`) {
+		t.Errorf("log = %s, want an info line about the lost lease and no error", buf.String())
+	}
+}
+
+func TestMirrorTask_ShutdownCancelsInFlight(t *testing.T) {
+	claim := mirrorClaim()
+	store := newFakeMirrorStore(claim)
+	git := &fakeMirrorGit{block: make(chan struct{}), started: make(chan uuid.UUID, 1)}
+	task := newTestMirrorTask(store, git, fakeCreds{}, testMirrorCfg(t.TempDir()), zerolog.Nop())
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-git.started
+	claimsBefore := store.claimCalls
+
+	done := make(chan struct{})
+	go func() { task.Shutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Shutdown did not cancel the in-flight fetch")
+	}
+	if _, ok := store.result(claim.Repo.ID); ok {
+		t.Error("a fetch cancelled by shutdown recorded a result; it should leave the lease to expire")
+	}
+	if err := task.Run(context.Background()); err != nil || store.claimCalls != claimsBefore {
+		t.Errorf("Run after Shutdown: err=%v claimCalls=%d (was %d), want no new claims", err, store.claimCalls, claimsBefore)
+	}
+}
+
+func TestMirrorTask_RunReportsErrors(t *testing.T) {
+	boom := errors.New("db down")
+	tests := []struct {
+		name  string
+		setup func(*fakeMirrorStore, *MirrorConfig)
+		want  string
+	}{
+		{"prunable", func(s *fakeMirrorStore, _ *MirrorConfig) { s.prunableErr = boom }, "listing prunable mirrors"},
+		{"ids", func(s *fakeMirrorStore, _ *MirrorConfig) { s.idsErr = boom }, "listing mirrors"},
+		{"claim", func(s *fakeMirrorStore, _ *MirrorConfig) { s.claimErr = boom }, "claiming due mirror"},
+		{"missing dir", func(_ *fakeMirrorStore, c *MirrorConfig) { c.Dir = filepath.Join(c.Dir, "missing") }, "reading mirror dir"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newFakeMirrorStore()
+			cfg := testMirrorCfg(t.TempDir())
+			tt.setup(store, &cfg)
+			task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop())
+			err := task.Run(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Run error = %v, want it to mention %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestMirrorTask_RecordFailureIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	store := newFakeMirrorStore(mirrorClaim())
+	store.recordErr = errors.New("db down")
+	task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, testMirrorCfg(t.TempDir()), zerolog.New(&buf))
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	task.wait()
+	if !strings.Contains(buf.String(), `"level":"error"`) || !strings.Contains(buf.String(), "recording mirror sync result failed") {
+		t.Errorf("log = %s, want an error line", buf.String())
+	}
+}
+
+func TestNewMirrorTask_ConcurrencyAtLeastOne(t *testing.T) {
+	cfg := testMirrorCfg(t.TempDir())
+	cfg.Concurrency = 0
+	if task := NewMirrorTask(newFakeMirrorStore(), &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop()); cap(task.slots) != 1 {
+		t.Errorf("slots = %d, want 1", cap(task.slots))
+	}
+}

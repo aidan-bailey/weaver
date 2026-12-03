@@ -55,28 +55,28 @@ type installationReconciler interface {
 // the outcome. Both RepoSyncTask and RepoRefreshTask use it.
 type RepoSyncer struct {
 	store     repoSyncStore
-	decryptor repoTokenDecryptor
+	creds     *RepoCredentials
 	providers map[string]vcs.Provider
 	now       func() time.Time
 	logger    zerolog.Logger
-
-	installations repoInstallationStore // nil unless the GitHub App is configured
-	tokens        InstallationTokens
 }
 
 // NewRepoSyncer creates a RepoSyncer. providers is keyed by provider name;
 // repositories whose provider has no entry are never synced.
 func NewRepoSyncer(store repoSyncStore, decryptor repoTokenDecryptor, providers map[string]vcs.Provider, logger zerolog.Logger) *RepoSyncer {
-	return &RepoSyncer{store: store, decryptor: decryptor, providers: providers, now: time.Now, logger: logger}
+	return &RepoSyncer{store: store, creds: NewRepoCredentials(decryptor, logger), providers: providers, now: time.Now, logger: logger}
 }
 
 // SetGitHubApp lets the syncer authenticate as the GitHub App for
 // repositories without their own token. Call it only when the App is
 // configured: without it, such repositories sync anonymously.
 func (s *RepoSyncer) SetGitHubApp(installations repoInstallationStore, tokens InstallationTokens) {
-	s.installations = installations
-	s.tokens = tokens
+	s.creds.SetGitHubApp(installations, tokens)
 }
+
+// Credentials returns the credential resolver the syncer uses, for the
+// mirror task to share.
+func (s *RepoSyncer) Credentials() *RepoCredentials { return s.creds }
 
 // Sync syncs the repository with the given ID. It returns nil when there is
 // nothing to do or the sync succeeded, an error matching a vcs sentinel
@@ -116,64 +116,17 @@ func (s *RepoSyncer) syncRepo(ctx context.Context, repo *model.SourceRepo) error
 	})
 }
 
-// resolveToken picks the repository's credential: its own token, else a
-// token for the active installation granted to its namespace that covers its
-// owner, else none. A failure is recorded before it is returned, wrapped so
-// isPermanentSyncError classifies it.
+// resolveToken resolves the repository's credential, recording a credential
+// failure on its metadata sync status before returning it.
 func (s *RepoSyncer) resolveToken(ctx context.Context, repo *model.SourceRepo) (string, error) {
-	if repo.HasToken() {
-		plain, err := s.decryptor.Decrypt(*repo.TokenEnc)
-		if err != nil {
-			if recErr := s.record(ctx, repo.ID, failure(model.SourceRepoErrAuthFailed, s.now())); recErr != nil {
-				return "", recErr
-			}
-			return "", fmt.Errorf("%w: decrypting token: %v", vcs.ErrAuth, err)
+	token, err := s.creds.Resolve(ctx, repo)
+	var ce *CredentialError
+	if errors.As(err, &ce) {
+		if recErr := s.record(ctx, repo.ID, failure(ce.Key, s.now())); recErr != nil {
+			return "", recErr
 		}
-		return plain, nil
 	}
-	if s.tokens == nil || repo.Provider != model.SourceRepoProviderGitHub {
-		return "", nil
-	}
-	owner, ok := vcs.GitHubOwner(repo.URL)
-	if !ok {
-		return "", nil
-	}
-	inst, err := s.installations.FindActiveGrantedInstallation(ctx, repo.NamespaceID, owner)
-	if errors.Is(err, model.ErrNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("finding github app installation for repository %s: %w", repo.ID, err)
-	}
-
-	token, err := s.tokens.Token(ctx, inst.InstallationID)
-	if err == nil {
-		return token, nil
-	}
-	key := model.SourceRepoErrFetchFailed
-	switch {
-	case errors.Is(err, vcs.ErrInstallationGone):
-		key = model.SourceRepoErrAppUnavailable
-		s.setInstallationStatus(ctx, inst, model.GitHubInstallationRemoved)
-	case errors.Is(err, vcs.ErrInstallationSuspended):
-		key = model.SourceRepoErrAppUnavailable
-		s.setInstallationStatus(ctx, inst, model.GitHubInstallationSuspended)
-	case errors.Is(err, vcs.ErrAppAuth):
-		key = model.SourceRepoErrAppUnavailable
-		s.logger.Error().Err(err).Msg("GitHub rejected the GitHub App's credentials; check GITHUB_APP_CLIENT_ID and the private key")
-	case errors.Is(err, vcs.ErrRateLimited):
-		key = model.SourceRepoErrRateLimited
-	}
-	if recErr := s.record(ctx, repo.ID, failure(key, s.now())); recErr != nil {
-		return "", recErr
-	}
-	return "", fmt.Errorf("minting installation token for repository %s: %w", repo.ID, err)
-}
-
-func (s *RepoSyncer) setInstallationStatus(ctx context.Context, inst *model.GitHubInstallation, status string) {
-	if err := s.installations.SetStatus(ctx, inst.ID, status); err != nil {
-		s.logger.Warn().Err(err).Int64("installation_id", inst.InstallationID).Msg("failed to record github app installation status")
-	}
+	return token, err
 }
 
 // record stores a result. A repository deleted mid-sync is not an error.

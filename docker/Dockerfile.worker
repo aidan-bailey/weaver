@@ -16,7 +16,8 @@ RUN CGO_ENABLED=0 go build -o /bin/weaver-worker ./cmd/worker
 
 FROM alpine:3.20
 
-RUN apk add --no-cache ca-certificates tzdata
+# git: the repository.mirror task keeps read-only mirrors (internal/vcs/gitmirror).
+RUN apk add --no-cache ca-certificates tzdata git
 
 COPY --from=builder /bin/weaver-worker /bin/weaver-worker
 

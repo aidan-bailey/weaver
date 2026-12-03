@@ -1,0 +1,265 @@
+package workers
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/rs/zerolog"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/vcs"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
+)
+
+// mirrorStore is the persistence MirrorTask needs (repository.RepoMirrorRepository).
+type mirrorStore interface {
+	ClaimDue(ctx context.Context, staleBefore time.Time, lease time.Duration) (*model.MirrorClaim, error)
+	RecordResult(ctx context.Context, id, token uuid.UUID, res model.MirrorSyncResult) error
+	ListPrunable(ctx context.Context) ([]uuid.UUID, error)
+	Delete(ctx context.Context, id uuid.UUID) error
+	ListIDs(ctx context.Context) (map[uuid.UUID]bool, error)
+}
+
+// mirrorGit keeps the bare mirrors on disk (*gitmirror.Mirror).
+type mirrorGit interface {
+	Ensure(ctx context.Context, dir, url string) error
+	Fetch(ctx context.Context, dir, token string) error
+	Inspect(ctx context.Context, dir string) (model.MirrorInfo, error)
+}
+
+// credentialResolver picks a repository's token (*RepoCredentials).
+type credentialResolver interface {
+	Resolve(ctx context.Context, repo *model.SourceRepo) (string, error)
+}
+
+// MirrorConfig configures MirrorTask.
+type MirrorConfig struct {
+	Dir          string
+	SyncInterval time.Duration
+	FetchTimeout time.Duration
+	Concurrency  int
+}
+
+// MirrorTask is the repository.mirror periodic task: it keeps a read-only
+// mirror of every repository linked to a project. Run never waits on a
+// fetch, because the scheduler runs it synchronously: syncs run in a pool of
+// Concurrency goroutines, each under a database lease so that other worker
+// replicas skip the repository.
+type MirrorTask struct {
+	store  mirrorStore
+	git    mirrorGit
+	creds  credentialResolver
+	cfg    MirrorConfig
+	logger zerolog.Logger
+	now    func() time.Time
+
+	slots    chan struct{}
+	mu       sync.Mutex
+	inFlight map[uuid.UUID]bool
+	wg       sync.WaitGroup
+	baseCtx  context.Context
+	cancel   context.CancelFunc
+}
+
+// NewMirrorTask creates a MirrorTask. Call Shutdown when the worker stops.
+func NewMirrorTask(store mirrorStore, git mirrorGit, creds credentialResolver, cfg MirrorConfig, logger zerolog.Logger) *MirrorTask {
+	if cfg.Concurrency < 1 {
+		cfg.Concurrency = 1
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &MirrorTask{
+		store: store, git: git, creds: creds, cfg: cfg, logger: logger, now: time.Now,
+		slots: make(chan struct{}, cfg.Concurrency), inFlight: map[uuid.UUID]bool{},
+		baseCtx: ctx, cancel: cancel,
+	}
+}
+
+// Run prunes mirrors no project links any more, then claims due mirrors for
+// every free pool slot and starts their syncs. It returns without waiting
+// for them.
+func (t *MirrorTask) Run(ctx context.Context) error {
+	if t.baseCtx.Err() != nil {
+		return nil // shut down
+	}
+	var errs []error
+	if err := t.prune(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	for ctx.Err() == nil && t.baseCtx.Err() == nil {
+		select {
+		case t.slots <- struct{}{}:
+		default:
+			return errors.Join(errs...) // pool full
+		}
+		claim, err := t.store.ClaimDue(ctx, t.now().UTC().Add(-t.cfg.SyncInterval), t.cfg.FetchTimeout+time.Minute)
+		if err != nil || claim == nil {
+			<-t.slots
+			if err != nil {
+				errs = append(errs, fmt.Errorf("claiming due mirror: %w", err))
+			}
+			break
+		}
+		t.start(claim)
+	}
+	return errors.Join(errs...)
+}
+
+// Shutdown cancels in-flight syncs and waits for them. A cancelled sync
+// records nothing; its lease expires and a later run retries it.
+func (t *MirrorTask) Shutdown() {
+	t.cancel()
+	t.wait()
+}
+
+func (t *MirrorTask) wait() { t.wg.Wait() }
+
+func (t *MirrorTask) start(claim *model.MirrorClaim) {
+	id := claim.Repo.ID
+	t.mu.Lock()
+	t.inFlight[id] = true
+	t.mu.Unlock()
+	t.wg.Add(1)
+	go func() {
+		defer func() {
+			t.mu.Lock()
+			delete(t.inFlight, id)
+			t.mu.Unlock()
+			<-t.slots
+			t.wg.Done()
+		}()
+		t.sync(claim)
+	}()
+}
+
+func (t *MirrorTask) isInFlight(id uuid.UUID) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.inFlight[id]
+}
+
+func (t *MirrorTask) dir(id uuid.UUID) string {
+	return filepath.Join(t.cfg.Dir, id.String()+".git")
+}
+
+func (t *MirrorTask) sync(claim *model.MirrorClaim) {
+	repo := &claim.Repo
+	log := t.logger.With().Str("repository_id", repo.ID.String()).Logger()
+	ctx, cancel := context.WithTimeout(t.baseCtx, t.cfg.FetchTimeout)
+	defer cancel()
+
+	res := t.syncOne(ctx, repo, log)
+	if t.baseCtx.Err() != nil {
+		log.Info().Msg("mirror sync cancelled by shutdown; its lease will expire")
+		return
+	}
+	err := t.store.RecordResult(t.baseCtx, repo.ID, claim.Token, res)
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		log.Info().Msg("mirror sync result dropped: the lease was lost or the mirror was removed")
+	case err != nil:
+		log.Error().Err(err).Msg("recording mirror sync result failed")
+	}
+}
+
+func (t *MirrorTask) syncOne(ctx context.Context, repo *model.SourceRepo, log zerolog.Logger) model.MirrorSyncResult {
+	dir := t.dir(repo.ID)
+	token, err := t.creds.Resolve(ctx, repo)
+	if err == nil {
+		err = t.git.Ensure(ctx, dir, repo.URL)
+	}
+	if err == nil {
+		err = t.git.Fetch(ctx, dir, token)
+	}
+	var info model.MirrorInfo
+	if err == nil {
+		info, err = t.git.Inspect(ctx, dir)
+	}
+	if err != nil {
+		key := mirrorErrorKey(err)
+		log.Warn().Err(err).Str("error_key", key).Msg("mirror sync failed")
+		return model.MirrorSyncResult{Status: model.MirrorStatusError, ErrorKey: &key}
+	}
+	return model.MirrorSyncResult{Status: model.MirrorStatusOK, Info: &info}
+}
+
+func mirrorErrorKey(err error) string {
+	var ce *CredentialError
+	switch {
+	case errors.As(err, &ce):
+		return ce.Key
+	case errors.Is(err, gitmirror.ErrTimeout):
+		return model.SourceRepoErrMirrorTimeout
+	case errors.Is(err, gitmirror.ErrHostBlocked):
+		return model.SourceRepoErrMirrorHostBlocked
+	case errors.Is(err, vcs.ErrNotFound):
+		return model.SourceRepoErrNotFound
+	case errors.Is(err, vcs.ErrAuth):
+		return model.SourceRepoErrAuthFailed
+	default:
+		return model.SourceRepoErrFetchFailed
+	}
+}
+
+// prune removes mirrors no project links any more (skipping any with a live
+// lease, or in flight here), mirror directories with no row (a repository
+// hard-deleted with its namespace), and temp directories a crashed Ensure
+// left behind.
+func (t *MirrorTask) prune(ctx context.Context) error {
+	var errs []error
+	ids, err := t.store.ListPrunable(ctx)
+	if err != nil {
+		return fmt.Errorf("listing prunable mirrors: %w", err)
+	}
+	for _, id := range ids {
+		if t.isInFlight(id) {
+			continue
+		}
+		if err := os.RemoveAll(t.dir(id)); err != nil {
+			errs = append(errs, fmt.Errorf("removing mirror %s: %w", id, err))
+			continue
+		}
+		if err := t.store.Delete(ctx, id); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	// Read the directory before the rows: a claim inserts its row before
+	// Ensure creates the directory, so every directory listed here whose
+	// repository is being mirrored has a row by the time ListIDs runs.
+	entries, err := os.ReadDir(t.cfg.Dir)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("reading mirror dir: %w", err))...)
+	}
+	known, err := t.store.ListIDs(ctx)
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("listing mirrors: %w", err))...)
+	}
+	for _, e := range entries {
+		name := e.Name()
+		path := filepath.Join(t.cfg.Dir, name)
+		if strings.HasPrefix(name, ".tmp-") {
+			// File times are wall-clock, so age them with time.Since, not t.now.
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > t.cfg.FetchTimeout {
+				if err := os.RemoveAll(path); err != nil {
+					errs = append(errs, fmt.Errorf("removing %s: %w", name, err))
+				}
+			}
+			continue
+		}
+		id, err := uuid.Parse(strings.TrimSuffix(name, ".git"))
+		if err != nil || !strings.HasSuffix(name, ".git") || known[id] || t.isInFlight(id) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, fmt.Errorf("removing orphan mirror %s: %w", name, err))
+		}
+	}
+	return errors.Join(errs...)
+}

@@ -24,6 +24,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
+	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
 	"github.com/aidan-bailey/weaver/internal/workers"
 )
 
@@ -326,6 +327,29 @@ func main() {
 		Fn:       repoRefresh.Run,
 	})
 
+	// Read-only repository mirrors (optional): keep a bare git mirror of every
+	// repository linked to a project, in MIRROR_DIR.
+	var mirrorTask *workers.MirrorTask
+	if mirrorCfg := config.LoadMirror(os.Getenv); mirrorCfg.Enabled() {
+		if err := os.MkdirAll(mirrorCfg.Dir, 0o750); err != nil {
+			log.Fatal().Err(err).Str("dir", mirrorCfg.Dir).Msg("failed to create MIRROR_DIR")
+		}
+		mirrorTask = workers.NewMirrorTask(
+			repository.NewRepoMirrorRepository(db), gitmirror.New(gitmirror.Options{}), repoSyncer.Credentials(),
+			workers.MirrorConfig{
+				Dir: mirrorCfg.Dir, SyncInterval: mirrorCfg.SyncInterval,
+				FetchTimeout: mirrorCfg.FetchTimeout, Concurrency: mirrorCfg.Concurrency,
+			}, log.Logger)
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "repository.mirror",
+			Interval: mirrorCfg.PollInterval,
+			Fn:       mirrorTask.Run,
+		})
+		log.Info().Str("dir", mirrorCfg.Dir).Msg("repository mirroring enabled")
+	} else {
+		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")
+	}
+
 	// Loom agent sessions (optional): refresh their state, end gone ones and
 	// revoke their keys.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
@@ -388,6 +412,9 @@ func main() {
 
 	dispatcher.Shutdown(shutdownCtx)
 	scheduler.Shutdown()
+	if mirrorTask != nil {
+		mirrorTask.Shutdown()
+	}
 
 	log.Info().Msg("worker stopped")
 }

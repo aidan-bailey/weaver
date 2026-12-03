@@ -60,7 +60,7 @@ func TestReadRepositoryFile(t *testing.T) {
 	if result.IsError {
 		t.Fatalf("unexpected tool error: %s", text)
 	}
-	for _, want := range []string{"cmd/app.go", "main", "0123456", "     3\tfoo", "     4\tbar", "start_line=5", "40"} {
+	for _, want := range []string{"cmd/app.go", "main", "0123456", "     3\tfoo", "     4\tbar", "start_line=5", "40", "Mirror last synced: 2026-12-03T07:30:00Z"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output missing %q:\n%s", want, text)
 		}
@@ -79,6 +79,9 @@ func TestReadRepositoryFile_NotTruncatedHasNoContinuation(t *testing.T) {
 	_, text := callTool(t, handleReadRepositoryFile, map[string]any{"repository_id": repoTestID, "path": "a.txt"})
 	if strings.Contains(text, "start_line=") {
 		t.Errorf("complete file should not suggest continuing:\n%s", text)
+	}
+	if !strings.Contains(text, "Mirror last synced: unknown") {
+		t.Errorf("null synced_at should read unknown:\n%s", text)
 	}
 	if !strings.Contains(text, "     1\tx") {
 		t.Errorf("missing numbered line:\n%s", text)
@@ -118,7 +121,7 @@ func TestReadRepositoryFile_Binary(t *testing.T) {
 func TestListRepositoryFiles(t *testing.T) {
 	body := `{"data":{"ref":"main","commit":"0123456789abcdef","path":"src","entries":[
 		{"path":"src/pkg","type":"dir"},{"path":"src/main.go","type":"file","size":1234},{"path":"src/link","type":"symlink"}],
-		"truncated":true,"synced_at":null}}`
+		"truncated":true,"synced_at":"2026-12-03T08:00:00Z"}}`
 	srv := codeAPIServer(t, "/api/v1/repositories/"+repoTestID+"/tree", map[string]string{
 		"path": "src", "ref": "main", "recursive": "true",
 	}, 200, body)
@@ -127,7 +130,7 @@ func TestListRepositoryFiles(t *testing.T) {
 	_, text := callTool(t, handleListRepositoryFiles, map[string]any{
 		"repository_id": repoTestID, "path": "src", "ref": "main", "recursive": true,
 	})
-	for _, want := range []string{"dir  src/pkg", "file src/main.go (1234 bytes)", "symlink src/link", "truncated"} {
+	for _, want := range []string{"dir  src/pkg", "file src/main.go (1234 bytes)", "symlink src/link", "truncated", "Mirror last synced: 2026-12-03T08:00:00Z"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output missing %q:\n%s", want, text)
 		}
@@ -143,11 +146,14 @@ func TestListRepositoryFiles_Empty(t *testing.T) {
 	if !strings.Contains(strings.ToLower(text), "no entries") {
 		t.Errorf("empty listing should say so:\n%s", text)
 	}
+	if !strings.Contains(text, "Mirror last synced: unknown") {
+		t.Errorf("empty listing should still show freshness:\n%s", text)
+	}
 }
 
 func TestSearchRepositoryCode(t *testing.T) {
 	body := `{"data":{"ref":"main","commit":"0123456789abcdef","matches":[
-		{"path":"a/b.go","line":12,"text":"func Foo() {"},{"path":"c.go","line":3,"text":"Foo()"}],"truncated":true,"synced_at":null}}`
+		{"path":"a/b.go","line":12,"text":"func Foo() {"},{"path":"c.go","line":3,"text":"Foo()"}],"truncated":true,"synced_at":"2026-12-03T09:00:00Z"}}`
 	srv := codeAPIServer(t, "/api/v1/repositories/"+repoTestID+"/search", map[string]string{
 		"q": "Foo", "ref": "dev", "path": "a", "regex": "true", "ignore_case": "true",
 	}, 200, body)
@@ -156,7 +162,7 @@ func TestSearchRepositoryCode(t *testing.T) {
 	_, text := callTool(t, handleSearchRepositoryCode, map[string]any{
 		"repository_id": repoTestID, "query": "Foo", "ref": "dev", "path": "a", "regex": true, "ignore_case": true,
 	})
-	for _, want := range []string{"a/b.go:12: func Foo() {", "c.go:3: Foo()", "truncated"} {
+	for _, want := range []string{"a/b.go:12: func Foo() {", "c.go:3: Foo()", "truncated", "Mirror last synced: 2026-12-03T09:00:00Z"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output missing %q:\n%s", want, text)
 		}
@@ -174,6 +180,9 @@ func TestSearchRepositoryCode_NoMatches(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(text), "no matches") {
 		t.Errorf("output should say no matches:\n%s", text)
+	}
+	if !strings.Contains(text, "Mirror last synced: unknown") {
+		t.Errorf("no-match result should still show freshness:\n%s", text)
 	}
 }
 
@@ -195,6 +204,9 @@ func TestListRepositoryBranches(t *testing.T) {
 	}
 	if !strings.Contains(mainLine, "default") {
 		t.Errorf("default branch not marked, main line %q in:\n%s", mainLine, text)
+	}
+	if !strings.Contains(text, "Mirror last synced: 2026-12-03T07:30:00Z") {
+		t.Errorf("synced_at missing:\n%s", text)
 	}
 	if devLine == "" || strings.Contains(devLine, "default") {
 		t.Errorf("dev line %q should exist and not be marked default", devLine)

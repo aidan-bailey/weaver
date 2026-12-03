@@ -27,6 +27,7 @@ type RepoBranch struct {
 type RepoBranches struct {
 	DefaultBranch string       `json:"default_branch"`
 	Branches      []RepoBranch `json:"branches"`
+	SyncedAt      *string      `json:"synced_at"`
 }
 
 type RepoTreeEntry struct {
@@ -41,19 +42,21 @@ type RepoTree struct {
 	Path      string          `json:"path"`
 	Entries   []RepoTreeEntry `json:"entries"`
 	Truncated bool            `json:"truncated"`
+	SyncedAt  *string         `json:"synced_at"`
 }
 
 type RepoFile struct {
-	Ref        string `json:"ref"`
-	Commit     string `json:"commit"`
-	Path       string `json:"path"`
-	Size       int64  `json:"size"`
-	Binary     bool   `json:"binary"`
-	Content    string `json:"content"`
-	TotalLines int    `json:"total_lines"`
-	StartLine  int    `json:"start_line"`
-	EndLine    int    `json:"end_line"`
-	Truncated  bool   `json:"truncated"`
+	Ref        string  `json:"ref"`
+	Commit     string  `json:"commit"`
+	Path       string  `json:"path"`
+	Size       int64   `json:"size"`
+	Binary     bool    `json:"binary"`
+	Content    string  `json:"content"`
+	TotalLines int     `json:"total_lines"`
+	StartLine  int     `json:"start_line"`
+	EndLine    int     `json:"end_line"`
+	Truncated  bool    `json:"truncated"`
+	SyncedAt   *string `json:"synced_at"`
 }
 
 type RepoSearchMatch struct {
@@ -67,6 +70,7 @@ type RepoSearch struct {
 	Commit    string            `json:"commit"`
 	Matches   []RepoSearchMatch `json:"matches"`
 	Truncated bool              `json:"truncated"`
+	SyncedAt  *string           `json:"synced_at"`
 }
 
 // repoGet calls a repository-scoped code route and decodes the response's
@@ -153,6 +157,15 @@ func setIfNotEmpty(q url.Values, key, value string) {
 	}
 }
 
+// syncedLine says when the mirror last synced, so a reader can judge how fresh
+// the code it saw is.
+func syncedLine(syncedAt *string) string {
+	if syncedAt == nil || *syncedAt == "" {
+		return "Mirror last synced: unknown"
+	}
+	return "Mirror last synced: " + *syncedAt
+}
+
 func shortCommit(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]
@@ -215,11 +228,11 @@ func handleListRepositoryBranches(_ context.Context, request mcp.CallToolRequest
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to list branches: %v", err)), nil
 	}
 	if len(res.Branches) == 0 {
-		return mcp.NewToolResultText("The repository has no branches."), nil
+		return mcp.NewToolResultText("The repository has no branches.\n" + syncedLine(res.SyncedAt) + "\n"), nil
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Branches (%d), default: %s\n\n", len(res.Branches), res.DefaultBranch)
+	fmt.Fprintf(&sb, "Branches (%d), default: %s\n%s\n\n", len(res.Branches), res.DefaultBranch, syncedLine(res.SyncedAt))
 	for _, b := range res.Branches {
 		fmt.Fprintf(&sb, "- %s %s", b.Name, shortCommit(b.Commit))
 		if b.Name == res.DefaultBranch {
@@ -250,11 +263,11 @@ func handleListRepositoryFiles(_ context.Context, request mcp.CallToolRequest) (
 		where = "/"
 	}
 	if len(res.Entries) == 0 {
-		return mcp.NewToolResultText(fmt.Sprintf("No entries at %s on %s (%s).", where, res.Ref, shortCommit(res.Commit))), nil
+		return mcp.NewToolResultText(fmt.Sprintf("No entries at %s on %s (%s).\n%s\n", where, res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))), nil
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s on %s (%s), %d entries:\n\n", where, res.Ref, shortCommit(res.Commit), len(res.Entries))
+	fmt.Fprintf(&sb, "%s on %s (%s), %d entries:\n%s\n\n", where, res.Ref, shortCommit(res.Commit), len(res.Entries), syncedLine(res.SyncedAt))
 	for _, e := range res.Entries {
 		// Pad the type so paths line up for the common dir/file case.
 		fmt.Fprintf(&sb, "%-4s %s", e.Type, e.Path)
@@ -289,7 +302,7 @@ func handleReadRepositoryFile(_ context.Context, request mcp.CallToolRequest) (*
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s on %s (%s)\n", res.Path, res.Ref, shortCommit(res.Commit))
+	fmt.Fprintf(&sb, "%s on %s (%s)\n%s\n", res.Path, res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))
 	if res.Binary {
 		fmt.Fprintf(&sb, "This file is binary (%d bytes); its content is not shown.\n", res.Size)
 		return mcp.NewToolResultText(sb.String()), nil
@@ -330,11 +343,11 @@ func handleSearchRepositoryCode(_ context.Context, request mcp.CallToolRequest) 
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to search: %v", err)), nil
 	}
 	if len(res.Matches) == 0 {
-		return mcp.NewToolResultText(fmt.Sprintf("No matches for %q on %s (%s).", query, res.Ref, shortCommit(res.Commit))), nil
+		return mcp.NewToolResultText(fmt.Sprintf("No matches for %q on %s (%s).\n%s\n", query, res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))), nil
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%d matches for %q on %s (%s):\n\n", len(res.Matches), query, res.Ref, shortCommit(res.Commit))
+	fmt.Fprintf(&sb, "%d matches for %q on %s (%s):\n%s\n\n", len(res.Matches), query, res.Ref, shortCommit(res.Commit), syncedLine(res.SyncedAt))
 	for _, m := range res.Matches {
 		fmt.Fprintf(&sb, "%s:%d: %s\n", m.Path, m.Line, m.Text)
 	}

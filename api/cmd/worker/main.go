@@ -21,6 +21,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/repository"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/storage"
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	vcsgithub "github.com/aidan-bailey/weaver/internal/vcs/github"
 	ghapp "github.com/aidan-bailey/weaver/internal/vcs/github/app"
@@ -357,8 +358,18 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid loom configuration")
 	}
 	if loomCfg != nil {
+		// Closing a session copies its chats into object storage.
+		archiveStore, err := storage.NewMinIOStorage(
+			cfg.StorageEndpoint, cfg.StorageAccessKey, cfg.StorageSecretKey,
+			cfg.StorageBucket, cfg.StorageRegion, cfg.StorageUseSSL,
+		)
+		if err != nil {
+			log.Fatal().Err(err).Msg("failed to initialize storage")
+		}
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
 			Sessions:   repository.NewLoomSessionRepository(db),
+			Chats:      repository.NewLoomSessionChatRepository(db),
+			Storage:    archiveStore,
 			Loom:       loom.New(loomCfg.URL, loomCfg.Token),
 			KeyRevoker: repository.NewAPIKeyRepository(db),
 		})

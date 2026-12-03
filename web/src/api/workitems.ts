@@ -308,7 +308,8 @@ function appendHierarchyFilterParams(params: URLSearchParams, filter: WorkItemFi
   if (hasSubItems !== undefined) params.set('has_sub_items', String(hasSubItems))
 }
 
-export async function listWorkItems(projectKey: string, filter: WorkItemFilter = {}) {
+/** The query string for a work item list: every filter field the list endpoints share. */
+export function workItemFilterParams(filter: WorkItemFilter): URLSearchParams {
   const params = new URLSearchParams()
   if (filter.q) params.set('q', filter.q)
   if (filter.type?.length) params.set('type', filter.type.join(','))
@@ -325,6 +326,11 @@ export async function listWorkItems(projectKey: string, filter: WorkItemFilter =
   if (filter.limit) params.set('limit', String(filter.limit))
   if (filter.sort) params.set('sort', filter.sort)
   if (filter.order) params.set('order', filter.order)
+  return params
+}
+
+export async function listWorkItems(projectKey: string, filter: WorkItemFilter = {}) {
+  const params = workItemFilterParams(filter)
   const res = await api.get<WorkItemListResponse>(`${nsPrefix()}/projects/${projectKey}/items`, { params })
   return res.data
 }

@@ -180,6 +180,9 @@ func TestRequestClose_ResetsSkipWrapUpKeepsSent(t *testing.T) {
 	if !strings.Contains(body, "close_skip_wrap_up = false") {
 		t.Error("RequestClose does not clear close_skip_wrap_up")
 	}
+	if !strings.Contains(body, "model.LoomCloseStepWrappingUp") {
+		t.Error("RequestClose must start the close at the wrapping_up step")
+	}
 	for _, not := range []string{"close_wrap_up_sent_at", "close_wrap_up_since"} {
 		if strings.Contains(body, not) {
 			t.Errorf("RequestClose must leave %s untouched", not)

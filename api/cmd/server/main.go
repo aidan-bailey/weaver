@@ -321,6 +321,9 @@ func main() {
 		Users:             userRepo,
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
+		Milestones:        milestoneService,
+		WrapUpItems:       workItemRepo,
+		WrapUpProjects:    projectRepo,
 		BaseURL:           cfg.BaseURL,
 	}
 	if loomCfg != nil {

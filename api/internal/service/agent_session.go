@@ -57,6 +57,8 @@ type AgentSessionRepository interface {
 	SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error
 	SetCloseError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetCloseSkipJobs(ctx context.Context, id uuid.UUID, at time.Time) error
+	SetWrapUpSent(ctx context.Context, id uuid.UUID, sentAt time.Time, since string, at time.Time) error
+	SetCloseSkipWrapUp(ctx context.Context, id uuid.UUID, at time.Time) error
 	FailClose(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetArchived(ctx context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error
 	EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error
@@ -129,10 +131,30 @@ type AgentKeyRevoker interface {
 	DeleteByID(ctx context.Context, id uuid.UUID) error
 }
 
+// AgentMilestones finds or creates a project's milestone by name, as the
+// system (*MilestoneService.EnsureNamed).
+type AgentMilestones interface {
+	EnsureNamed(ctx context.Context, projectID uuid.UUID, name, description string) (*model.Milestone, error)
+}
+
+// AgentWrapUpItems loads the work item a closing session works on
+// (*repository.WorkItemRepository).
+type AgentWrapUpItems interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItem, error)
+}
+
+// AgentWrapUpProjects loads the project of that work item
+// (*repository.ProjectRepository).
+type AgentWrapUpProjects interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
+}
+
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
-// Loom, KeyRevoker, Chats, Storage and Now.
+// Loom, KeyRevoker, Chats, Storage, Milestones, WrapUpItems, WrapUpProjects
+// and Now. A close without Milestones, WrapUpItems or WrapUpProjects skips the
+// wrap-up rather than block.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
@@ -151,6 +173,9 @@ type AgentSessionDeps struct {
 	AgentUserEmail    string
 	AgentWeaverURL    string
 	AgentMCPCommand   string
+	Milestones        AgentMilestones
+	WrapUpItems       AgentWrapUpItems
+	WrapUpProjects    AgentWrapUpProjects
 	BaseURL           string           // Weaver's web URL, for the item link in the prompt
 	Now               func() time.Time // defaults to time.Now
 }
@@ -176,6 +201,9 @@ type AgentSessionService struct {
 	agentWeaverURL    string
 	agentMCPCommand   string
 	baseURL           string
+	milestones        AgentMilestones
+	wrapUpItems       AgentWrapUpItems
+	wrapUpProjects    AgentWrapUpProjects
 	now               func() time.Time
 }
 
@@ -190,7 +218,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		baseURL: d.BaseURL, now: now,
+		baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
 	}
 }
 

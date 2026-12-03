@@ -162,15 +162,17 @@ func (r *LoomSessionRepository) End(ctx context.Context, id uuid.UUID, at time.T
 }
 
 // RequestClose marks the session as closing from `at`, starting at the
-// pausing step with no error and the skip-jobs flag cleared. It returns
-// model.ErrNotFound when the row is absent or already ended.
+// wrapping_up step with no error and the skip-jobs and skip-wrap-up flags
+// cleared. A wrap-up message sent by an earlier close request stays recorded,
+// so a retried close never asks the agent twice. It returns model.ErrNotFound
+// when the row is absent or already ended.
 func (r *LoomSessionRepository) RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE loom_sessions
 		 SET close_requested_at = $2, close_requested_by = $3, close_step = $4, close_error = NULL,
 		     close_skip_jobs = false, close_skip_wrap_up = false, updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`,
-		id, at.UTC(), by, model.LoomCloseStepPausing)
+		id, at.UTC(), by, model.LoomCloseStepWrappingUp)
 	if err != nil {
 		return fmt.Errorf("requesting loom session close: %w", err)
 	}

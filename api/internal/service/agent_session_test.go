@@ -37,6 +37,10 @@ type asFakeSessions struct {
 	setCloseStepErr                  error
 	requestCloseErr                  error
 	setSkipJobsErr                   error
+	setWrapUpSentErr                 error
+	setSkipWrapUpErr                 error
+	wrapUpSentCalls                  int
+	steps                            []string // every step SetCloseStep stored, in order
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -159,14 +163,16 @@ func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at ti
 	if r == nil || r.EndedAt != nil {
 		return model.ErrNotFound
 	}
-	step := model.LoomCloseStepPausing
+	step := model.LoomCloseStepWrappingUp
 	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep, r.CloseError, r.CloseSkipJobs = &at, &by, &step, nil, false
+	r.CloseSkipWrapUp = false // what was sent stays: a retry never asks twice
 	return nil
 }
 func (f *asFakeSessions) SetCloseStep(_ context.Context, id uuid.UUID, step string, _ time.Time) error {
 	if f.setCloseStepErr != nil {
 		return f.setCloseStepErr
 	}
+	f.steps = append(f.steps, step)
 	f.rows[id].CloseStep, f.rows[id].CloseError = &step, nil
 	return nil
 }
@@ -179,6 +185,21 @@ func (f *asFakeSessions) SetCloseSkipJobs(_ context.Context, id uuid.UUID, _ tim
 		return f.setSkipJobsErr
 	}
 	f.rows[id].CloseSkipJobs = true
+	return nil
+}
+func (f *asFakeSessions) SetWrapUpSent(_ context.Context, id uuid.UUID, sentAt time.Time, since string, _ time.Time) error {
+	f.wrapUpSentCalls++
+	if f.setWrapUpSentErr != nil {
+		return f.setWrapUpSentErr
+	}
+	f.rows[id].CloseWrapUpSentAt, f.rows[id].CloseWrapUpSince = &sentAt, asNilIfEmpty(since)
+	return nil
+}
+func (f *asFakeSessions) SetCloseSkipWrapUp(_ context.Context, id uuid.UUID, _ time.Time) error {
+	if f.setSkipWrapUpErr != nil {
+		return f.setSkipWrapUpErr
+	}
+	f.rows[id].CloseSkipWrapUp = true
 	return nil
 }
 func (f *asFakeSessions) FailClose(_ context.Context, id uuid.UUID, key string, _ time.Time) error {
@@ -247,6 +268,15 @@ func (f *asFakeProjects) GetByKey(_ context.Context, key string) (*model.Project
 	return nil, model.ErrNotFound
 }
 
+func (f *asFakeProjects) GetByID(_ context.Context, id uuid.UUID) (*model.Project, error) {
+	for _, p := range f.byKey {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
 type asFakeMembers struct{ roles map[[2]uuid.UUID]string }
 
 func (f *asFakeMembers) GetByProjectAndUser(_ context.Context, projectID, userID uuid.UUID) (*model.ProjectMember, error) {
@@ -263,6 +293,33 @@ func (f *asFakeItems) GetByProjectAndNumber(_ context.Context, _ uuid.UUID, n in
 		return it, nil
 	}
 	return nil, model.ErrNotFound
+}
+
+func (f *asFakeItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	for _, it := range f.byNumber {
+		if it.ID == id {
+			return it, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+// asFakeMilestones records the EnsureNamed calls and hands back one milestone.
+type asFakeMilestones struct {
+	milestone *model.Milestone
+	err       error
+	calls     []string // "<projectID>|<name>|<description>" per call
+}
+
+func (f *asFakeMilestones) EnsureNamed(_ context.Context, projectID uuid.UUID, name, description string) (*model.Milestone, error) {
+	f.calls = append(f.calls, projectID.String()+"|"+name+"|"+description)
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.milestone == nil {
+		f.milestone = &model.Milestone{ID: uuid.New(), ProjectID: projectID, Name: name}
+	}
+	return f.milestone, nil
 }
 
 type asFakeLinks struct{ links []model.WorkItemSourceRepo }
@@ -526,22 +583,23 @@ func (f *asFakeStorage) Get(_ context.Context, key string) (io.ReadCloser, *stor
 // --- env ---
 
 type asEnv struct {
-	svc       *AgentSessionService
-	sessions  *asFakeSessions
-	members   *asFakeMembers
-	nsMembers *asFakeNSMembers
-	links     *asFakeLinks
-	users     *asFakeUsers
-	keys      *asFakeKeys
-	loom      *asFakeLoom
-	chats     *asFakeChats
-	store     *asFakeStorage
-	ns        *model.Namespace
-	project   *model.Project
-	item      *model.WorkItem
-	repo      model.SourceRepo
-	bot       *model.User
-	now       time.Time
+	svc        *AgentSessionService
+	sessions   *asFakeSessions
+	members    *asFakeMembers
+	nsMembers  *asFakeNSMembers
+	links      *asFakeLinks
+	users      *asFakeUsers
+	keys       *asFakeKeys
+	loom       *asFakeLoom
+	chats      *asFakeChats
+	store      *asFakeStorage
+	milestones *asFakeMilestones
+	ns         *model.Namespace
+	project    *model.Project
+	item       *model.WorkItem
+	repo       model.SourceRepo
+	bot        *model.User
+	now        time.Time
 }
 
 func newASEnv(t *testing.T) *asEnv {
@@ -564,18 +622,21 @@ func newASEnv(t *testing.T) *asEnv {
 	e.loom = newASFakeLoom()
 	e.chats = &asFakeChats{}
 	e.store = newASFakeStorage()
+	e.milestones = &asFakeMilestones{}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	return e
 }
 
 func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
+	projects := &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}}
+	items := &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}}
 	d := AgentSessionDeps{
 		Sessions:          e.sessions,
 		Chats:             e.chats,
 		Storage:           e.store,
-		Projects:          &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+		Projects:          projects,
 		Members:           e.members,
-		Items:             &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
+		Items:             items,
 		RepoLinks:         e.links,
 		ProjectNamespaces: &asFakeNSResolver{slug: "acme"},
 		Namespaces:        &asFakeNamespaces{ns: e.ns},
@@ -587,6 +648,9 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		AgentWeaverURL:    "http://localhost:8080",
 		AgentMCPCommand:   "weaver-mcp",
 		BaseURL:           "http://weaver.test",
+		Milestones:        e.milestones,
+		WrapUpItems:       items,
+		WrapUpProjects:    projects,
 		Now:               func() time.Time { return e.now },
 	}
 	if client != nil {

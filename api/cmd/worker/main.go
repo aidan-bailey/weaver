@@ -366,12 +366,20 @@ func main() {
 		if err != nil {
 			log.Fatal().Err(err).Msg("failed to initialize storage")
 		}
+		// The wrap-up files the Minors milestone as the system, and indexes
+		// it for semantic search as the API does.
+		milestoneService := service.NewMilestoneService(milestoneRepo, projectRepo, memberRepo)
+		milestoneService.SetPublisher(eventPublisher)
+		milestoneService.SetEmbedCache(service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo))
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
-			Sessions:   repository.NewLoomSessionRepository(db),
-			Chats:      repository.NewLoomSessionChatRepository(db),
-			Storage:    archiveStore,
-			Loom:       loom.New(loomCfg.URL, loomCfg.Token),
-			KeyRevoker: repository.NewAPIKeyRepository(db),
+			Sessions:       repository.NewLoomSessionRepository(db),
+			Chats:          repository.NewLoomSessionChatRepository(db),
+			Storage:        archiveStore,
+			Loom:           loom.New(loomCfg.URL, loomCfg.Token),
+			KeyRevoker:     repository.NewAPIKeyRepository(db),
+			Milestones:     milestoneService,
+			WrapUpItems:    workItemRepo,
+			WrapUpProjects: projectRepo,
 		})
 		scheduler.Add(workers.PeriodicTask{
 			Name:     "loom.sync",

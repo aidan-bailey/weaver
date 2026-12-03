@@ -103,9 +103,20 @@ func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.Loom
 
 func (f *ashSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
 	r := f.rows[id]
-	step := model.LoomCloseStepPausing
+	step := model.LoomCloseStepWrappingUp
 	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep = &at, &by, &step
-	r.CloseError, r.CloseSkipJobs = nil, false
+	r.CloseError, r.CloseSkipJobs, r.CloseSkipWrapUp = nil, false, false
+	return nil
+}
+func (f *ashSessions) SetWrapUpSent(_ context.Context, id uuid.UUID, sentAt time.Time, since string, _ time.Time) error {
+	f.rows[id].CloseWrapUpSentAt = &sentAt
+	if since != "" {
+		f.rows[id].CloseWrapUpSince = &since
+	}
+	return nil
+}
+func (f *ashSessions) SetCloseSkipWrapUp(_ context.Context, id uuid.UUID, _ time.Time) error {
+	f.rows[id].CloseSkipWrapUp = true
 	return nil
 }
 func (f *ashSessions) SetCloseStep(_ context.Context, id uuid.UUID, step string, _ time.Time) error {
@@ -763,8 +774,8 @@ func TestAgentSessionHandler_Close(t *testing.T) {
 		Session map[string]any `json:"session"`
 	}
 	srData(t, w, &view)
-	if w.Code != http.StatusAccepted || view.Session["close_step"] != "pausing" ||
-		view.Session["close_requested_at"] == nil || view.Session["close_skip_jobs"] != false ||
+	if w.Code != http.StatusAccepted || view.Session["close_step"] != "wrapping_up" ||
+		view.Session["close_requested_at"] == nil || view.Session["close_skip_jobs"] != false || view.Session["close_skip_wrap_up"] != false ||
 		view.Session["close_error"] != nil || view.Session["archived_at"] != nil {
 		t.Fatalf("close: %d %s", w.Code, w.Body.String())
 	}

@@ -1,0 +1,156 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+const (
+	// agentWrapUpTimeout bounds the whole wrapping_up step, counted from the
+	// close request: the wait for the agent to be idle and the wait for its
+	// wrap-up turn. It leaves room for an agent filing several items.
+	agentWrapUpTimeout = 10 * time.Minute
+
+	// The milestone the wrap-up asks the agent to file deferred minors in.
+	minorsMilestoneName        = "Minors"
+	minorsMilestoneDescription = "Small follow-ups deferred from agent sessions."
+)
+
+// Loom session statuses the wrap-up reads, besides the at-rest pair.
+const (
+	loomStatusReady     = "Ready"
+	loomStatusRunning   = "Running"
+	loomStatusLoading   = "Loading"
+	loomStatusPrompting = "Prompting"
+)
+
+// closeWrappingUp asks the agent, once, to record its rulings and deferred
+// minors, and waits for that turn to end. It hands the close to pausing when
+// the wrap-up is skipped, timed out, already sent by an earlier close, or
+// finished, and when there is no agent to ask. It never tests for completion
+// in the run that sent the message: a fresh read could only be stale.
+func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) bool {
+	row := r.row
+	now := s.now().UTC()
+	sent := row.CloseWrapUpSentAt
+	switch {
+	case row.CloseSkipWrapUp:
+		return s.wrapUpDone(ctx, row, "skipped")
+	case !now.Before(row.CloseRequestedAt.Add(agentWrapUpTimeout)):
+		return s.wrapUpDone(ctx, row, "timed out")
+	case sent != nil && sent.Before(*row.CloseRequestedAt):
+		// A retry of a failed close: the message is never sent twice.
+		return s.wrapUpDone(ctx, row, "sent by an earlier close")
+	case sent != nil && wrapUpFinished(r.st, *sent, row.CloseWrapUpSince):
+		return s.wrapUpDone(ctx, row, "finished")
+	case sent != nil && atRest(r.st.Status):
+		return s.wrapUpDone(ctx, row, "paused in loom")
+	case sent != nil:
+		return s.closeWait(ctx, row)
+	}
+
+	switch r.st.Status {
+	case loomStatusReady:
+		return s.sendWrapUp(ctx, r)
+	case loomStatusRunning, loomStatusLoading, loomStatusPrompting:
+		// Busy or waiting on a person: a message sent now would queue behind
+		// that turn.
+		return s.closeWait(ctx, row)
+	default:
+		return s.wrapUpDone(ctx, row, "no agent to wrap up")
+	}
+}
+
+// wrapUpDone ends the wrapping_up step, moving the close to pausing.
+func (s *AgentSessionService) wrapUpDone(ctx context.Context, row *model.LoomSession, reason string) bool {
+	log.Ctx(ctx).Info().Str("loom_session_row", row.ID.String()).Str("reason", reason).Msg("closing an agent session: wrap-up over")
+	return s.moveTo(ctx, row, model.LoomCloseStepPausing)
+}
+
+// wrapUpFinished reports whether the wrap-up turn has ended: loom is Ready
+// again, and its `since` (when it last changed status) is a new one, after the
+// second the message was sent in. A blank or unparseable `since` is "not
+// finished": after a loom restart it stays blank until the next transition,
+// which the wrap-up turn itself supplies. prevSince is the `since` read just
+// before the send; matching it means no transition happened, whatever the two
+// clocks say.
+func wrapUpFinished(st loom.SessionState, sentAt time.Time, prevSince *string) bool {
+	if st.Status != loomStatusReady || st.Since == "" {
+		return false
+	}
+	if prevSince != nil && st.Since == *prevSince {
+		return false
+	}
+	since, err := time.Parse(time.RFC3339, st.Since)
+	if err != nil {
+		return false
+	}
+	return since.After(sentAt.Truncate(time.Second))
+}
+
+// sendWrapUp sends the wrap-up message and records the send. It always reports
+// false: the step stays until a later run sees the turn end.
+func (s *AgentSessionService) sendWrapUp(ctx context.Context, r *closeRun) bool {
+	row := r.row
+	if s.milestones == nil || s.wrapUpItems == nil || s.wrapUpProjects == nil {
+		log.Ctx(ctx).Error().Str("loom_session_row", row.ID.String()).Msg("closing an agent session: the wrap-up is not configured; skipping it")
+		return s.moveTo(ctx, row, model.LoomCloseStepPausing)
+	}
+	item, err := s.wrapUpItems.GetByID(ctx, row.WorkItemID)
+	if err != nil {
+		return s.closeStoreFailure(ctx, row, fmt.Errorf("loading the work item to wrap up: %w", err))
+	}
+	project, err := s.wrapUpProjects.GetByID(ctx, item.ProjectID)
+	if err != nil {
+		return s.closeStoreFailure(ctx, row, fmt.Errorf("loading the project to wrap up: %w", err))
+	}
+	minors, err := s.milestones.EnsureNamed(ctx, item.ProjectID, minorsMilestoneName, minorsMilestoneDescription)
+	if err != nil {
+		return s.closeStoreFailure(ctx, row, fmt.Errorf("ensuring the %s milestone: %w", minorsMilestoneName, err))
+	}
+	msg, err := renderAgentWrapUp(agentWrapUpData{
+		DisplayID:     fmt.Sprintf("%s-%d", project.Key, item.ItemNumber),
+		ProjectKey:    project.Key,
+		MilestoneName: minors.Name,
+		MilestoneID:   minors.ID.String(),
+	})
+	if err != nil {
+		return s.closeStoreFailure(ctx, row, err)
+	}
+	body, err := json.Marshal(map[string]string{"text": msg})
+	if err != nil {
+		return s.closeStoreFailure(ctx, row, fmt.Errorf("encoding the wrap-up message: %w", err))
+	}
+
+	sentAt := s.now().UTC()
+	var rej *loom.RejectedError
+	switch err := s.loom.Send(ctx, *row.LoomSessionID, body); {
+	case err == nil:
+	case errors.As(err, &rej):
+		// Loom refuses a session it cannot take a message for (not started,
+		// paused, loading): the next run's status decides what to do.
+		log.Ctx(ctx).Info().Err(err).Str("loom_session_row", row.ID.String()).Msg("closing an agent session: loom refused the wrap-up message")
+		return s.closeWait(ctx, row)
+	default:
+		return s.closeLoomFailure(ctx, row, err)
+	}
+
+	if err := s.sessions.SetWrapUpSent(ctx, row.ID, sentAt, r.st.Since, s.now().UTC()); err != nil {
+		// The message went out but is not recorded: the next run sends it
+		// again, an accepted, rare duplicate, preferred to recording a send
+		// that did not happen.
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording the wrap-up send")
+		return false
+	}
+	row.CloseWrapUpSentAt = &sentAt
+	row.CloseWrapUpSince = nilIfBlank(r.st.Since)
+	return s.closeWait(ctx, row)
+}

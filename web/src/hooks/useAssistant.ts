@@ -94,6 +94,10 @@ export function useAssistantConversation(open: boolean, conversationId: string |
             initial.lastSeq,
             (e) => {
               setLoaded((l) => (l && l.id === id ? { id, state: applyAssistantEvent(l.state, e) } : l))
+              // The strip's busy and approval markers follow the stream.
+              if (e.type === 'turn_done' || e.type === 'approval_requested' || e.type === 'approval_resolved') {
+                void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+              }
               // The assistant edits Weaver through the API, behind React
               // Query's back: refetch what the open pages show.
               if (assistantEventChangesData(e)) {
@@ -127,12 +131,14 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     [conversationId],
   )
 
-  const [olderStatus, setOlderStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  // Tagged with the conversation it belongs to, like `loaded` and `failed`.
+  const [older, setOlder] = useState<{ id: string; status: 'loading' | 'failed' } | null>(null)
+  const olderStatus: 'idle' | 'loading' | 'failed' = older?.id === conversationId ? older.status : 'idle'
   const olderCursor = state?.olderCursor
   /** Loads the page of messages before the first one shown. */
   const loadOlder = useCallback(async () => {
     if (!olderCursor || conversationId === null) return
-    setOlderStatus('loading')
+    setOlder({ id: conversationId, status: 'loading' })
     try {
       const v = await getAssistantConversation(conversationId, olderCursor)
       // A reload in between replaced the transcript; its cursor is its own.
@@ -141,9 +147,9 @@ export function useAssistantConversation(open: boolean, conversationId: string |
           ? { id: l.id, state: prependOlder(l.state, v) }
           : l,
       )
-      setOlderStatus('idle')
+      setOlder((o) => (o?.id === conversationId ? null : o))
     } catch {
-      setOlderStatus('failed')
+      setOlder({ id: conversationId, status: 'failed' })
     }
   }, [conversationId, olderCursor])
 

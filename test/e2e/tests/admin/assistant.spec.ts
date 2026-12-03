@@ -79,15 +79,6 @@ async function say(panel: Panel, text: string, nth: number): Promise<void> {
   await expect(input).toBeEnabled({ timeout: 15000 });
 }
 
-/**
- * Waits until no tab shows the replying marker. The reply is on screen a moment
- * before the tab list (polled) learns the turn is over, and closing a tab in
- * between asks to stop the reply.
- */
-async function tabsSettled(panel: Panel): Promise<void> {
-  await expect(panel.getByTestId('assistant-tab').getByText('Replying', { exact: true })).toHaveCount(0, { timeout: 15000 });
-}
-
 /** Opens the panel on the page the test is on. */
 async function openPanel(page: Page): Promise<Panel> {
   await page.getByTestId('assistant-toggle').click();
@@ -250,10 +241,11 @@ test.describe('AI assistant (admin)', () => {
     await page.goto(a.url);
     const panel = await openPanel(page);
     await say(panel, 'first', 1);
-    await tabsSettled(panel);
 
+    // Closing right after the reply asks nothing: the finished chat is not busy, though the polled tab list may not know yet.
     await itemTab(panel, a.displayId).locator('xpath=..').getByRole('button', { name: 'Close tab', exact: true }).click();
     await expect(itemTab(panel, a.displayId)).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     // Closing the active tab falls back to General; a message there refetches the tab list.
     await panel.getByRole('tab', { name: 'General', exact: true }).click();
     await say(panel, 'general', 1);

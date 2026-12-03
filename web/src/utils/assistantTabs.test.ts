@@ -139,6 +139,19 @@ describe('stripModel', () => {
     expect(strip.map((t) => t.marker)).toEqual([null, 'approval', 'busy', 'unread', null])
   })
 
+  it('stripModel lets the open transcript override the list for its own chat only', () => {
+    const tabs = [
+      general(),
+      itemTab('a', refA, { turn_in_flight: true }),
+      itemTab('b', refB, { turn_in_flight: true }),
+    ]
+    const live = { id: 'a', turnInFlight: false, awaitingApproval: false }
+    const strip = stripModel(tabs, initialTabState, new Set(), 'General', live)
+    expect(strip.map((t) => t.marker)).toEqual([null, null, 'busy'])
+    const asking = stripModel(tabs, initialTabState, new Set(), 'General', { ...live, awaitingApproval: true })
+    expect(asking[1].marker).toBe('approval')
+  })
+
   it('General is never closable', () => {
     const strip = stripModel([general(), tabA], { activeId: 'a', draft: null, beforeDraft: null }, new Set(), 'General')
     expect(strip.map((t) => [t.kind, t.closable, t.active])).toEqual([

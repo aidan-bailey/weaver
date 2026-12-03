@@ -112,7 +112,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       try {
         found = await openItemConversation(requested)
       } catch {
-        return // no tab for this item; General stays as it is
+        return // no tab for this item; the active tab stays as it is
       }
       if (found) await seedTab(found)
       commit(onLookup(stateRef.current, requested, routeItemRef.current, found))

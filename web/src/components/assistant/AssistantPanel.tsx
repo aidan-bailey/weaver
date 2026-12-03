@@ -71,7 +71,22 @@ export function AssistantPanel(): ReactElement {
   const [actionError, setActionError] = useState<string | null>(null)
   const [confirmNew, setConfirmNew] = useState(false)
   const [closing, setClosing] = useState<AssistantTab | null>(null)
-  const strip = useMemo(() => stripModel(tabs, tabState, unread, t('assistant.tabs.general')), [tabs, tabState, unread, t])
+  // The open transcript knows whether its chat is busy sooner than the polled
+  // tab list does: a reply that just ended must not look busy.
+  const transcriptLoaded = state !== null
+  const liveInFlight = state?.turnInFlight ?? false
+  const pendingApproval = state?.items.some((i) => i.role === 'approval' && i.pending) ?? false
+  const liveBusy = useMemo(
+    () =>
+      conversationId !== null && transcriptLoaded
+        ? { id: conversationId, turnInFlight: liveInFlight, awaitingApproval: pendingApproval }
+        : null,
+    [conversationId, transcriptLoaded, liveInFlight, pendingApproval],
+  )
+  const strip = useMemo(
+    () => stripModel(tabs, tabState, unread, t('assistant.tabs.general'), liveBusy),
+    [tabs, tabState, unread, t, liveBusy],
+  )
 
   // The width follows the user like the open state; while dragging, the local
   // value leads so the panel tracks the pointer without waiting on the API.
@@ -192,7 +207,9 @@ export function AssistantPanel(): ReactElement {
   const onCloseTab = (tab: StripTab) => {
     const open = tabs.find((x) => x.id === tab.id)
     if (!open) return
-    if (open.turn_in_flight || open.awaiting_approval) setClosing(open)
+    const busy =
+      liveBusy?.id === open.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : open.turn_in_flight || open.awaiting_approval
+    if (busy) setClosing(open)
     else void closeNow(open.id)
   }
 

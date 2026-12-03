@@ -96,13 +96,30 @@ function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): StripTab['mar
   return unread.has(tab.id) ? 'unread' : null
 }
 
-/** The strip to render: General, the open item chats in list order, then the draft. */
+/** What the open transcript knows about one chat, fresher than the tab list. */
+export interface LiveTabState {
+  id: string
+  turnInFlight: boolean
+  awaitingApproval: boolean
+}
+
+/**
+ * The strip to render: General, the open item chats in list order, then the
+ * draft. `live` overrides the busy flags of the chat whose transcript is open:
+ * its stream knows a reply ended before the polled list does.
+ */
 export function stripModel(
   tabs: AssistantTab[],
   s: TabState,
   unread: ReadonlySet<string>,
   generalLabel: string,
+  live: LiveTabState | null = null,
 ): StripTab[] {
+  if (live) {
+    tabs = tabs.map((t) =>
+      t.id === live.id ? { ...t, turn_in_flight: live.turnInFlight, awaiting_approval: live.awaitingApproval } : t,
+    )
+  }
   const generalTab = tabs.find((t) => t.kind === 'general')
   const out: StripTab[] = [
     {

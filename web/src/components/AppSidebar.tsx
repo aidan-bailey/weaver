@@ -295,6 +295,10 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
             <div className="px-3 py-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
               {t('namespaces.title')}
             </div>
+            {/* The sidebar is sticky, so the page can't scroll the
+                dropdown's end into view: the list scrolls instead,
+                keeping Create namespace on screen. */}
+            <div className="max-h-[40dvh] overflow-y-auto">
             {namespaces.map((ns) => (
               <button
                 key={ns.slug}
@@ -333,6 +337,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
                 )}
               </button>
             ))}
+            </div>
             <div className="border-t border-gray-100 dark:border-gray-700 mt-1 pt-1">
               <button
                 onClick={() => {
@@ -436,7 +441,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
     <>
       {/* Desktop sidebar */}
       <nav
-        className={`hidden sm:block shrink-0 transition-all duration-200 ${
+        className={`hidden sm:block shrink-0 sticky-below-header transition-all duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}
       >

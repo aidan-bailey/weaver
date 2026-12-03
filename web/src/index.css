@@ -3,7 +3,27 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* The app shell's top bar is sticky: h-14 plus its 1px bottom border. Anchor
+   jumps and scrollIntoView stop below it rather than under it. */
+:root {
+  --app-header-h: calc(3.5rem + 1px);
+}
+
+/* A desktop sidebar that stays in view while the page scrolls: it sticks
+   below the top bar, offset by the page container's py-6, and self-start keeps
+   the flex row from stretching it to the content's height (which would leave
+   it nothing to stick within). z-30 keeps its tooltips above positioned page
+   content and below the top bar (z-40) and modals (z-50). Any ancestor with
+   overflow other than visible or clip turns this off. */
+@utility sticky-below-header {
+  position: sticky;
+  top: calc(var(--app-header-h) + 1.5rem);
+  align-self: flex-start;
+  z-index: 30;
+}
+
 html {
+  scroll-padding-top: var(--app-header-h);
   scrollbar-gutter: stable;
   scrollbar-color: #d1d5db #f9fafb;
   background-color: #f9fafb;

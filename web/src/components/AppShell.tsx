@@ -172,7 +172,7 @@ function AppShellContent() {
 
   return (
     <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
-      <nav className="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
+      <nav className="sticky top-0 z-40 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
         <div className={containerClass(true)}>
           <div className="flex justify-between h-14 relative">
             <div className="flex items-center gap-6 min-w-0">
@@ -278,6 +278,10 @@ function AppShellContent() {
                       <div className="px-3 py-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
                         {t('namespaces.title')}
                       </div>
+                      {/* The top bar is sticky, so the page can't scroll the
+                          dropdown's end into view: the list scrolls instead,
+                          keeping Create namespace on screen. */}
+                      <div className="max-h-[40dvh] overflow-y-auto">
                       {namespaces.map((ns) => (
                         <button
                           key={ns.slug}
@@ -316,6 +320,7 @@ function AppShellContent() {
                           )}
                         </button>
                       ))}
+                      </div>
                       <div className="border-t border-gray-100 dark:border-gray-700 mt-1 pt-1">
                         <button
                           onClick={() => {

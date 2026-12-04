@@ -53,6 +53,10 @@ const updateTransitionActionQuery = `UPDATE workflow_transition_actions
 
 const deleteTransitionActionQuery = `DELETE FROM workflow_transition_actions WHERE id = $1 AND transition_id = $2`
 
+// countTransitionActionsQuery runs under the transition lock, so Reorder
+// can tell an order that misses an action created since the service's check.
+const countTransitionActionsQuery = `SELECT COUNT(*) FROM workflow_transition_actions WHERE transition_id = $1`
+
 const reorderTransitionActionQuery = `UPDATE workflow_transition_actions
 	SET position = $1, updated_at = now()
 	WHERE id = $2 AND transition_id = $3`
@@ -169,8 +173,9 @@ func (r *TransitionActionRepository) Delete(ctx context.Context, transitionID, a
 }
 
 // Reorder sets each action's position to its index in ids in one
-// transaction, returning ErrNotFound (and changing nothing) if any ID is not
-// one of the transition's actions.
+// transaction, returning ErrNotFound (and changing nothing) unless ids holds
+// exactly as many IDs as the transition has actions and each is one of them.
+// The caller checks ids for duplicates.
 func (r *TransitionActionRepository) Reorder(ctx context.Context, transitionID uuid.UUID, ids []uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -180,6 +185,13 @@ func (r *TransitionActionRepository) Reorder(ctx context.Context, transitionID u
 
 	if err := lockTransition(ctx, tx, transitionID); err != nil {
 		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, countTransitionActionsQuery, transitionID).Scan(&count); err != nil {
+		return fmt.Errorf("counting transition actions: %w", err)
+	}
+	if count != len(ids) {
+		return model.ErrNotFound
 	}
 	for i, id := range ids {
 		res, err := tx.ExecContext(ctx, reorderTransitionActionQuery, i, id, transitionID)

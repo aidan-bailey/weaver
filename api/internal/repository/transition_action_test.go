@@ -82,3 +82,11 @@ func TestReplaceTransitionsQueries_KeepSurvivingRows(t *testing.T) {
 		"RETURNING id",
 	)
 }
+
+// TestCountTransitionActionsQuery_Shape pins the count Reorder compares with
+// the new order inside its locked transaction, so an action created after
+// the service's check still makes the order incomplete.
+func TestCountTransitionActionsQuery_Shape(t *testing.T) {
+	requireAll(t, "countTransitionActionsQuery", countTransitionActionsQuery,
+		"SELECT COUNT(*) FROM workflow_transition_actions WHERE transition_id = $1")
+}

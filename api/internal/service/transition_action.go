@@ -31,7 +31,8 @@ type TransitionActionRepository interface {
 	// Update stores every field but position and created_by.
 	Update(ctx context.Context, a *model.TransitionAction) error
 	Delete(ctx context.Context, transitionID, actionID uuid.UUID) error
-	// Reorder sets each action's position to its index in ids, atomically.
+	// Reorder sets each action's position to its index in ids, atomically,
+	// returning ErrNotFound unless ids covers the transition's actions exactly.
 	Reorder(ctx context.Context, transitionID uuid.UUID, ids []uuid.UUID) error
 	// ActionsFor returns the enabled actions on a system-wide workflow's
 	// from→to transition, by position.
@@ -195,7 +196,7 @@ func (s *TransitionActionService) Reorder(ctx context.Context, info *model.AuthI
 	}
 	if err := s.repo.Reorder(ctx, transitionID, ids); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
-			// An action was deleted between the check and the update.
+			// An action was created or deleted between the check and the update.
 			return nil, model.NewKeyedError(model.ErrValidation, "transition_action_reorder_mismatch",
 				"the new order must list each of the transition's actions exactly once", nil)
 		}

@@ -390,10 +390,10 @@ export function useRemoveWatcher(projectKey: string, itemNumber: number) {
   })
 }
 
-export function useToggleWatch(projectKey: string, itemNumber: number) {
+export function useToggleWatch(projectKey: string, itemNumber: number, namespaceSlug?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: () => toggleWatch(projectKey, itemNumber),
+    mutationFn: () => toggleWatch(projectKey, itemNumber, namespaceSlug),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', itemNumber, 'watchers'] })
       qc.invalidateQueries({ queryKey: ['watchedItems'] })

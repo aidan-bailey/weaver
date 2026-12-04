@@ -1369,6 +1369,9 @@ func newMockSLARepo() *mockSLARepo { return &mockSLARepo{} }
 func (m *mockSLARepo) ListTargetsByProject(_ context.Context, _ uuid.UUID) ([]model.SLAStatusTarget, error) {
 	return nil, nil
 }
+func (m *mockSLARepo) ListTargetsByProjects(_ context.Context, _ []uuid.UUID) ([]model.SLAStatusTarget, error) {
+	return nil, nil
+}
 func (m *mockSLARepo) ListTargetsByProjectAndType(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID) ([]model.SLAStatusTarget, error) {
 	return nil, nil
 }

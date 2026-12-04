@@ -10,29 +10,18 @@ import { useProjectRepos } from '@/hooks/useRepositories'
 import { useUserSetting, useSetUserSetting } from '@/hooks/useUserSettings'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
-import { DataTable, type Column } from '@/components/ui/DataTable'
+import { DataTable } from '@/components/ui/DataTable'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { Modal } from '@/components/ui/Modal'
-import { PriorityBadge } from '@/components/workitems/PriorityBadge'
-import { TypeBadge } from '@/components/workitems/TypeBadge'
-import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { BoardView } from '@/components/workitems/BoardView'
-import { RepoTags } from '@/components/workitems/RepoTags'
-import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
-import { BlockedBadge } from '@/components/workitems/BlockedBadge'
-import { AgentIndicator } from '@/components/agent/AgentIndicator'
 import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
-import { SLAIndicator } from '@/components/SLAIndicator'
-import { Tooltip } from '@/components/ui/Tooltip'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
-import { X, LayoutList, LayoutGrid } from 'lucide-react'
-import { Input } from '@/components/ui/Input'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useAuth } from '@/contexts/AuthContext'
 import { useInboxItems } from '@/hooks/useInbox'
@@ -40,8 +29,9 @@ import { useSavedSearches, useCreateSavedSearch, useUpdateSavedSearch, useDelete
 import { SavedSearchSelector } from '@/components/workitems/SavedSearchSelector'
 import { openInNewWindow } from '@/utils/middleClick'
 import { SaveSearchModal } from '@/components/workitems/SaveSearchModal'
-import { InboxButton } from '@/components/workitems/InboxButton'
-import { WatchButton } from '@/components/workitems/WatchButton'
+import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
+import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
+import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 
 import type { SavedSearch } from '@/api/savedSearches'
@@ -119,39 +109,6 @@ function buildUrlParams(filter: WorkItemFilter, search: string, view: ViewMode, 
     sp.set('order', order)
   }
   return sp
-}
-
-function WorkItemSearchBar({ search, onSearchChange }: { search: string; onSearchChange: (v: string) => void }) {
-  const { t } = useTranslation()
-  const searchRef = useRef<HTMLInputElement>(null)
-  useKeyboardShortcut({ key: '/' }, () => searchRef.current?.focus())
-  return (
-    <div className="relative">
-      <Input
-        ref={searchRef}
-        placeholder={t('workitems.filters.search')}
-        value={search}
-        onChange={(e) => onSearchChange(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Escape') searchRef.current?.blur() }}
-        className="pr-8"
-      />
-      {search && (
-        <button
-          onClick={() => { onSearchChange(''); searchRef.current?.focus() }}
-          className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-          aria-label={t('common.clear')}
-        >
-          <X className="h-4 w-4" />
-        </button>
-      )}
-    </div>
-  )
-}
-
-function getDescriptionPreview(description: string): string {
-  const line = description.split('\n').find(l => l.trim() !== '')
-  if (!line) return ''
-  return line.trim().replace(/^#+\s+/, '').replace(/[*_~`[\]]/g, '')
 }
 
 export function WorkItemListPage() {
@@ -353,7 +310,6 @@ export function WorkItemListPage() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [bulkError, setBulkError] = useState<string | null>(null)
-  const [activeRow, setActiveRow] = useState(-1)
   const activeRowStorageKey = `weaver_activeRow_${projectKey}`
   const filterStorageKey = `weaver_listParams_${projectKey}`
   /** Build current params from state (avoids stale searchParams from useSearchParams). */
@@ -594,6 +550,23 @@ export function WorkItemListPage() {
     return [...items, ...loadedPages.flat()]
   }, [items, loadedPages])
 
+  function itemHref(item: WorkItem): string {
+    return p(`/projects/${projectKey}/items/${item.item_number}`)
+  }
+
+  /** Remember the row and the filters, then open the item: shared by a row click, the title link and Enter. */
+  function openItem(item: WorkItem) {
+    sessionStorage.setItem(activeRowStorageKey, String(item.item_number))
+    sessionStorage.setItem(filterStorageKey, currentParamsString())
+    navigate(itemHref(item))
+  }
+
+  const [activeRow, setActiveRow] = useListKeyboardNav({
+    count: allItems.length,
+    enabled: viewMode === 'list',
+    onOpen: (index) => openItem(allItems[index]),
+  })
+
   const filterKey = JSON.stringify(activeFilter)
   const [prevFilterKey, setPrevFilterKey] = useState(filterKey)
   if (filterKey !== prevFilterKey) {
@@ -616,16 +589,7 @@ export function WorkItemListPage() {
     restoredRef.current = true
   }, [allItems, activeRowStorageKey])
 
-  // List navigation: arrows + j/k (vim), o/Enter to open, x to select, # to delete, Escape to deselect
-  useKeyboardShortcut([{ key: 'ArrowDown' }, { key: 'j' }], () => setActiveRow((prev) => Math.min(prev + 1, allItems.length - 1)), viewMode === 'list')
-  useKeyboardShortcut([{ key: 'ArrowUp' }, { key: 'k' }], () => setActiveRow((prev) => Math.max(prev - 1, 0)), viewMode === 'list')
-  useKeyboardShortcut([{ key: 'Enter' }, { key: 'o' }], () => {
-    if (activeRow >= 0 && activeRow < allItems.length) {
-      sessionStorage.setItem(activeRowStorageKey, String(allItems[activeRow].item_number))
-      sessionStorage.setItem(filterStorageKey, currentParamsString())
-      navigate(p(`/projects/${projectKey}/items/${allItems[activeRow].item_number}`))
-    }
-  }, activeRow >= 0)
+  // x selects and # deletes the active row; the hook above owns movement, open and Escape.
   useKeyboardShortcut({ key: 'x' }, () => {
     if (activeRow >= 0 && activeRow < allItems.length) {
       toggleSelect(allItems[activeRow].item_number)
@@ -647,8 +611,6 @@ export function WorkItemListPage() {
   const { data: watchedIds } = useWatchedItemIDs(projectKey ?? '')
   const watchedItemIdSet = useMemo(() => new Set(watchedIds ?? []), [watchedIds])
 
-  useKeyboardShortcut({ key: 'Escape' }, () => setActiveRow(-1), activeRow >= 0)
-
   // Items targeted for deletion: selected checkboxes take priority, otherwise highlighted row
   const deleteTargets = useMemo(() => {
     if (selected.size > 0) return Array.from(selected)
@@ -656,155 +618,34 @@ export function WorkItemListPage() {
     return []
   }, [selected, activeRow, allItems])
 
-  const columns: Column<WorkItem>[] = [
-    ...(!readOnly ? [{
-      key: 'select',
-      header: '',
-      className: 'w-10',
-      resizable: false,
-      render: (row: WorkItem) => (
-        <input
-          type="checkbox"
-          checked={selected.has(row.item_number)}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { e.stopPropagation(); toggleSelect(row.item_number) }}
-          onClick={(e: React.MouseEvent) => e.stopPropagation()}
-        />
-      ),
-    }] as Column<WorkItem>[] : []),
-    {
-      key: 'display_id',
-      header: t('workitems.table.id'),
-      className: 'w-[102px]',
-      sortKey: 'item_number',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={`font-mono ${done ? 'text-gray-400 dark:text-gray-500' : 'text-gray-500 dark:text-gray-400'}`}>{row.display_id}</span>
-      },
-    },
-    {
-      key: 'type',
-      header: t('workitems.table.type'),
-      className: 'w-20',
-      sortKey: 'type',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'opacity-40' : ''}><TypeBadge type={row.type} /></span>
-      },
-    },
-    {
-      key: 'title',
-      header: t('workitems.table.title'),
-      className: 'lg:!pr-2',
-      resizable: false,
-      sortKey: 'title',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return (
-          <div className="flex items-center gap-1 min-w-0">
-            <Tooltip content={row.title} className="relative block min-w-0 flex-1">
-              <span className={`truncate block ${!done && row.description ? 'text-gray-400 dark:text-gray-500' : ''}`}>
-                <span className={done ? 'line-through text-gray-400 dark:text-gray-500' : 'font-medium text-gray-900 dark:text-gray-100'}>{row.title}</span>
-                {row.description && !done && (
-                  <span className="font-normal text-xs"> – {getDescriptionPreview(row.description)}</span>
-                )}
-              </span>
-            </Tooltip>
-            <AgentIndicator session={agentSessions.get(row.id)} />
-            <BlockedBadge summary={row.blocker_summary} />
-            <ParentChip parent={row.parent} isCompleted={done} />
-            <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
-            <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
-            <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-              <span className={`${watchedItemIdSet.has(row.id) ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
-                <WatchButton projectKey={projectKey ?? ''} itemNumber={row.item_number} isWatching={watchedItemIdSet.has(row.id)} />
-              </span>
-              <span className={`${inboxByWorkItemId.get(row.id) ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
-                <InboxButton workItemId={row.id} inboxItemId={inboxByWorkItemId.get(row.id)} />
-              </span>
-            </span>
-          </div>
-        )
-      },
-    },
-    {
-      key: 'status',
-      header: t('workitems.table.status'),
-      className: 'w-24 lg:!pl-3',
-      sortKey: 'status',
-      render: (row) => <StatusBadge status={row.status} statuses={allStatuses ?? statuses} />,
-    },
-    {
-      key: 'priority',
-      header: t('workitems.table.priority'),
-      className: 'w-28',
-      sortKey: 'priority',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'opacity-40' : ''}><PriorityBadge priority={row.priority} /></span>
-      },
-    },
-    {
-      key: 'sla',
-      header: t('sla.columnHeader'),
-      className: 'w-[110px]',
-      sortKey: 'sla_target_at',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'opacity-40' : ''}><SLAIndicator sla={row.sla} /></span>
-      },
-    },
-    {
-      key: 'updated',
-      header: t('workitems.table.updated'),
-      className: 'w-[130px]',
-      sortKey: 'updated_at',
-      render: (row) => {
-        const done = strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses)
-        return <span className={done ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}>{new Date(row.updated_at).toLocaleDateString()}</span>
-      },
-    },
-  ]
+  const columns = useWorkItemColumns<WorkItem>({
+    statusesFor: () => allStatuses ?? statuses,
+    isCompleted: (row) => strikethroughEnabled && isItemCompleted(row.status, allStatuses ?? statuses),
+    hrefFor: itemHref,
+    onOpen: openItem,
+    agentSessions,
+    watchedIds: watchedItemIdSet,
+    inboxByWorkItemId,
+    selection: readOnly ? undefined : { selected, toggle: toggleSelect },
+  })
 
   return (
     <div className="space-y-4">
       {startBlockedDialog}
-      <div className="sticky-page-header flex items-center gap-4">
-        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
-          <span className="lg:hidden">{t('workitems.titleShort')}</span>
-          <span className="hidden lg:inline">{t('workitems.title')}</span>
-        </h2>
-        <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
-          <button
-            className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-l-md border ${
-              viewMode === 'list' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
-            }`}
-            onClick={() => handleViewChange('list')}
-          >
-            <LayoutList className="h-4 w-4" />
-            {t('workitems.view.list')}
-          </button>
-          <button
-            className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${
-              viewMode === 'board' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
-            }`}
-            onClick={() => handleViewChange('board')}
-          >
-            <LayoutGrid className="h-4 w-4" />
-            {t('workitems.view.board')}
-          </button>
-        </div>
-        <div className="flex items-center gap-2 flex-1 justify-end">
-          <div className="hidden lg:block flex-1 min-w-0 max-w-lg">
-            <WorkItemSearchBar search={search} onSearchChange={handleSearchChange} />
-          </div>
-          {!readOnly && (
-            <Button onClick={() => setShowCreate(true)} className="border border-transparent">
-              <span className="lg:hidden">{t('workitems.newShort')}</span>
-              <span className="hidden lg:inline">{t('workitems.new')}</span>
-            </Button>
-          )}
-        </div>
-      </div>
+      <ItemsPageHeader
+        title={
+          <>
+            <span className="lg:hidden">{t('workitems.titleShort')}</span>
+            <span className="hidden lg:inline">{t('workitems.title')}</span>
+          </>
+        }
+        headingLevel={2}
+        viewMode={viewMode}
+        onViewChange={handleViewChange}
+        search={search}
+        onSearchChange={handleSearchChange}
+        onNew={readOnly ? undefined : () => setShowCreate(true)}
+      />
 
       <WorkItemFilters
         filter={filter}
@@ -949,14 +790,8 @@ export function WorkItemListPage() {
             <DataTable
               columns={columns}
               data={allItems}
-              onRowClick={(row) => {
-                sessionStorage.setItem(activeRowStorageKey, String(row.item_number))
-                sessionStorage.setItem(filterStorageKey, currentParamsString())
-                navigate(p(`/projects/${projectKey}/items/${row.item_number}`))
-              }}
-              onRowMiddleClick={(row) => {
-                openInNewWindow(p(`/projects/${projectKey}/items/${row.item_number}`))
-              }}
+              onRowClick={openItem}
+              onRowMiddleClick={(row) => openInNewWindow(itemHref(row))}
               emptyMessage={t('workitems.empty')}
               sortBy={sort}
               sortOrder={order}
@@ -989,14 +824,8 @@ export function WorkItemListPage() {
                     isWatching={watchedItemIdSet.has(item.id)}
                     agentSession={agentSessions.get(item.id)}
                     isCompleted={strikethroughEnabled && isItemCompleted(item.status, allStatuses ?? statuses)}
-                    onClick={() => {
-                      sessionStorage.setItem(activeRowStorageKey, String(item.item_number))
-                      sessionStorage.setItem(filterStorageKey, currentParamsString())
-                      navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
-                    }}
-                    onMiddleClick={() => {
-                      openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
-                    }}
+                    onClick={() => openItem(item)}
+                    onMiddleClick={() => openInNewWindow(itemHref(item))}
                   />
                 )
               })
@@ -1030,11 +859,9 @@ export function WorkItemListPage() {
           agentSessions={agentSessions}
           onItemClick={(item) => {
             sessionStorage.setItem(filterStorageKey, currentParamsString())
-            navigate(p(`/projects/${projectKey}/items/${item.item_number}`))
+            navigate(itemHref(item))
           }}
-          onItemMiddleClick={(item) => {
-            openInNewWindow(p(`/projects/${projectKey}/items/${item.item_number}`))
-          }}
+          hrefFor={itemHref}
         />
       )}
 

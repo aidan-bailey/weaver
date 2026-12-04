@@ -47,13 +47,3 @@ export function groupByNamespace<T extends { namespace_slug?: string }>(rows: T[
     .sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
     .map(([slug, grouped]) => ({ slug, rows: grouped }))
 }
-
-/** Bucket items by workflow category; an empty or unknown category goes to `todo`. */
-export function groupByCategory<T extends { status_category?: string }>(items: T[]): Record<StatusCategory, T[]> {
-  const out: Record<StatusCategory, T[]> = { todo: [], in_progress: [], done: [], cancelled: [] }
-  for (const item of items) {
-    const category = STATUS_CATEGORIES.find((c) => c === item.status_category) ?? 'todo'
-    out[category].push(item)
-  }
-  return out
-}

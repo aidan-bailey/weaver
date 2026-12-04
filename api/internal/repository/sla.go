@@ -20,14 +20,47 @@ func NewSLARepository(db *sql.DB) *SLARepository {
 	return &SLARepository{db: db}
 }
 
+const slaTargetColumns = `id, project_id, work_item_type, workflow_id, status_name, priority, target_seconds, calendar_mode, created_at, updated_at`
+
+const listSLATargetsByProjectQuery = `SELECT ` + slaTargetColumns + `
+	 FROM sla_status_targets WHERE project_id = $1
+	 ORDER BY work_item_type, status_name, priority`
+
+// listSLATargetsByProjectsQuery is listSLATargetsByProjectQuery over many
+// projects at once, so a cross-project list makes one query, not one per project.
+const listSLATargetsByProjectsQuery = `SELECT ` + slaTargetColumns + `
+	 FROM sla_status_targets WHERE project_id = ANY($1)
+	 ORDER BY work_item_type, status_name, priority`
+
 // ListTargetsByProject returns all SLA targets for a project.
 func (r *SLARepository) ListTargetsByProject(ctx context.Context, projectID uuid.UUID) ([]model.SLAStatusTarget, error) {
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, project_id, work_item_type, workflow_id, status_name, priority, target_seconds, calendar_mode, created_at, updated_at
-		 FROM sla_status_targets WHERE project_id = $1
-		 ORDER BY work_item_type, status_name, priority`, projectID)
+	rows, err := r.db.QueryContext(ctx, listSLATargetsByProjectQuery, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("querying SLA targets: %w", err)
+	}
+	defer rows.Close()
+
+	var targets []model.SLAStatusTarget
+	for rows.Next() {
+		var t model.SLAStatusTarget
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.WorkItemType, &t.WorkflowID,
+			&t.StatusName, &t.Priority, &t.TargetSeconds, &t.CalendarMode, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scanning SLA target: %w", err)
+		}
+		targets = append(targets, t)
+	}
+	return targets, rows.Err()
+}
+
+// ListTargetsByProjects returns the SLA targets of every given project in one query.
+func (r *SLARepository) ListTargetsByProjects(ctx context.Context, projectIDs []uuid.UUID) ([]model.SLAStatusTarget, error) {
+	if len(projectIDs) == 0 {
+		return nil, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, listSLATargetsByProjectsQuery, uuidArray(projectIDs))
+	if err != nil {
+		return nil, fmt.Errorf("querying SLA targets across projects: %w", err)
 	}
 	defer rows.Close()
 

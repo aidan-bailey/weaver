@@ -322,4 +322,61 @@ test.describe('Filter Persistence', () => {
     // Saved search should still be selected
     await expect(page.getByText('Auth Test Search').first()).toBeVisible({ timeout: 10000 });
   });
+
+  test('title link keeps the highlighted row and filters on Back', async ({ request, testUser, testProject, page }) => {
+    await dismissWelcome(request, testUser.token);
+
+    // Newest first: 'Bug second' is row 0, 'Bug first' is row 1. The task is filtered out.
+    const first = await api.createWorkItem(request, testUser.token, testProject.key, {
+      title: 'Bug first',
+      type: 'bug',
+    });
+    await api.createWorkItem(request, testUser.token, testProject.key, {
+      title: 'Bug second',
+      type: 'bug',
+    });
+    await api.createWorkItem(request, testUser.token, testProject.key, {
+      title: 'Task filtered out',
+      type: 'task',
+    });
+
+    await api.createSavedSearch(request, testUser.token, testProject.key, {
+      name: 'Back Test Filter',
+      filters: { type: ['bug'] },
+      view_mode: 'list',
+      shared: false,
+    });
+
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await waitForTable(page);
+
+    await openSelector(page);
+    await page.getByRole('button', { name: 'Back Test Filter' }).click();
+    await expect(page).toHaveURL(/type=bug/, { timeout: 10000 });
+
+    const rows = page.locator('tbody tr');
+    await expect(rows).toHaveCount(2, { timeout: 10000 });
+    await expect(rows.nth(1)).toContainText('Bug first');
+
+    // j twice highlights the second row
+    await page.keyboard.press('j');
+    await page.keyboard.press('j');
+    await expect(rows.nth(1)).toHaveAttribute('data-active', 'true');
+
+    // The title is a link to the detail page; a plain click opens it in the app
+    const link = rows.nth(1).getByRole('link', { name: 'Bug first' });
+    await expect(link).toHaveAttribute('href', new RegExp(`items/${first.item_number}$`));
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`items/${first.item_number}`), { timeout: 10000 });
+
+    await page.goBack();
+    await waitForTable(page);
+
+    // The filter is still applied and the same row is still highlighted
+    await expect(page).toHaveURL(/type=bug/, { timeout: 10000 });
+    await expect(rows).toHaveCount(2, { timeout: 10000 });
+    await expect(page.getByRole('table').getByText('Task filtered out')).toHaveCount(0);
+    await expect(rows.nth(1)).toHaveAttribute('data-active', 'true', { timeout: 10000 });
+    await expect(rows.nth(0)).toHaveAttribute('data-active', 'false');
+  });
 });

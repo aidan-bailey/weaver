@@ -1378,6 +1378,8 @@ func newMockStorage() *mockStorage {
 type mockSLARepo struct {
 	targets map[uuid.UUID]*model.SLAStatusTarget
 	elapsed map[string]*model.SLAElapsed // key: "workItemID:statusName"
+
+	listTargetsErr error // returned by ListTargetsByProjects when set
 }
 
 func newMockSLARepo() *mockSLARepo {
@@ -1400,6 +1402,23 @@ func (m *mockSLARepo) ListTargetsByProject(_ context.Context, projectID uuid.UUI
 	}
 	return result, nil
 }
+func (m *mockSLARepo) ListTargetsByProjects(_ context.Context, projectIDs []uuid.UUID) ([]model.SLAStatusTarget, error) {
+	if m.listTargetsErr != nil {
+		return nil, m.listTargetsErr
+	}
+	idSet := make(map[uuid.UUID]bool, len(projectIDs))
+	for _, id := range projectIDs {
+		idSet[id] = true
+	}
+	var result []model.SLAStatusTarget
+	for _, t := range m.targets {
+		if idSet[t.ProjectID] {
+			result = append(result, *t)
+		}
+	}
+	return result, nil
+}
+
 func (m *mockSLARepo) ListTargetsByProjectAndType(_ context.Context, projectID uuid.UUID, workItemType string, workflowID uuid.UUID) ([]model.SLAStatusTarget, error) {
 	var result []model.SLAStatusTarget
 	for _, t := range m.targets {

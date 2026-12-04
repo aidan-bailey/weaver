@@ -40,6 +40,20 @@ func (m *inMemorySLARepo) ListTargetsByProject(_ context.Context, projectID uuid
 	return result, nil
 }
 
+func (m *inMemorySLARepo) ListTargetsByProjects(_ context.Context, projectIDs []uuid.UUID) ([]model.SLAStatusTarget, error) {
+	idSet := make(map[uuid.UUID]bool, len(projectIDs))
+	for _, id := range projectIDs {
+		idSet[id] = true
+	}
+	var result []model.SLAStatusTarget
+	for _, t := range m.targets {
+		if idSet[t.ProjectID] {
+			result = append(result, *t)
+		}
+	}
+	return result, nil
+}
+
 func (m *inMemorySLARepo) ListTargetsByProjectAndType(_ context.Context, projectID uuid.UUID, workItemType string, workflowID uuid.UUID) ([]model.SLAStatusTarget, error) {
 	var result []model.SLAStatusTarget
 	for _, t := range m.targets {

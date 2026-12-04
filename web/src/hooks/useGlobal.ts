@@ -13,13 +13,14 @@ import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
 // Each hook pages by cursor: read `data.pages`, and call `fetchNextPage` while `hasNextPage`.
 
 /** The caller's work items across projects. A `cursor` in `filter` is ignored; paging supplies it. */
-export function useGlobalItems(scope: GlobalScope, filter: GlobalItemFilter = {}) {
+export function useGlobalItems(scope: GlobalScope, filter: GlobalItemFilter = {}, opts: { refetchInterval?: number } = {}) {
   const rest = { ...filter, cursor: undefined }
   return useInfiniteQuery({
     queryKey: ['global', 'items', scope, rest],
     queryFn: ({ pageParam }) => listGlobalItems(scope, { ...rest, cursor: pageParam || undefined }),
     initialPageParam: '',
     getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
+    refetchInterval: opts.refetchInterval || false,
   })
 }
 

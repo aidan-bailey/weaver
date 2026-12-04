@@ -28,6 +28,9 @@ type ProjectRepository interface {
 	ListAll(ctx context.Context) ([]model.Project, error)
 	ListScope(ctx context.Context, userID uuid.UUID, all bool) ([]model.ScopedProject, error)
 	GetSummaries(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectSummary, error)
+	// GetBusinessHours returns each live project's business hours in one query;
+	// a project without a configuration maps to nil.
+	GetBusinessHours(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]*model.BusinessHoursConfig, error)
 	CountByOwner(ctx context.Context, userID uuid.UUID) (int, error)
 	Update(ctx context.Context, project *model.Project) error
 	Delete(ctx context.Context, id uuid.UUID) error

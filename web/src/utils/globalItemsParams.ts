@@ -97,6 +97,8 @@ export function toGlobalItemFilter(params: GlobalItemsParams): GlobalItemFilter 
     status_category: categories.length ? categories : undefined,
     sort: params.sort,
     order: params.order,
+    // The API clamps limit to 100, as it does for the project board.
+    limit: params.view === 'board' ? 200 : 50,
   }
 }
 

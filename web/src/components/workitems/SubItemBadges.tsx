@@ -4,19 +4,24 @@ import { Link } from 'react-router-dom'
 import type { ParentSummary, SubItemSummary } from '@/api/workitems'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { itemPath } from '@/utils/globalView'
 
 interface ParentChipProps {
   parent?: ParentSummary | null
   isCompleted?: boolean
   className?: string
+  /** The parent's namespace, when it is not the active one (the global pages). Absent: the active namespace. */
+  namespaceSlug?: string
 }
 
 /** Compact clickable chip linking to a work item's direct parent. */
-export function ParentChip({ parent, isCompleted = false, className = '' }: ParentChipProps) {
+export function ParentChip({ parent, isCompleted = false, className = '', namespaceSlug }: ParentChipProps) {
   const { p } = useNamespacePath()
   if (!parent) return null
 
-  const parentPath = p(`/projects/${parent.project_key}/items/${parent.item_number}`)
+  const parentPath = namespaceSlug
+    ? itemPath(namespaceSlug, parent.project_key, parent.item_number)
+    : p(`/projects/${parent.project_key}/items/${parent.item_number}`)
 
   return (
     <Tooltip content={`${parent.display_id}: ${parent.title}`} className="relative inline-flex shrink-0">

@@ -23,6 +23,9 @@ type mockProjectRepo struct {
 	scopeRows        []model.ScopedProject // returned by ListScope
 	scopeAll         *bool                 // the all argument of the last ListScope call
 	scopeErr         error
+
+	getByKeyCalls         int // GetByKey calls, to assert a cross-project path never resolves keys
+	getBusinessHoursCalls int
 }
 
 func newMockProjectRepo() *mockProjectRepo {
@@ -42,6 +45,7 @@ func (m *mockProjectRepo) Create(_ context.Context, project *model.Project) erro
 }
 
 func (m *mockProjectRepo) GetByKey(_ context.Context, key string) (*model.Project, error) {
+	m.getByKeyCalls++
 	p, ok := m.byKey[key]
 	if !ok || p.DeletedAt != nil {
 		return nil, model.ErrNotFound
@@ -122,6 +126,17 @@ func (m *mockProjectRepo) GetSummaries(_ context.Context, projectIDs []uuid.UUID
 	result := make(map[uuid.UUID]model.ProjectSummary, len(projectIDs))
 	for _, id := range projectIDs {
 		result[id] = model.ProjectSummary{}
+	}
+	return result, nil
+}
+
+func (m *mockProjectRepo) GetBusinessHours(_ context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]*model.BusinessHoursConfig, error) {
+	m.getBusinessHoursCalls++
+	result := make(map[uuid.UUID]*model.BusinessHoursConfig, len(projectIDs))
+	for _, id := range projectIDs {
+		if p, ok := m.projects[id]; ok && p.DeletedAt == nil {
+			result[id] = p.BusinessHours
+		}
 	}
 	return result, nil
 }

@@ -1,24 +1,31 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { LayoutGrid, LayoutList } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
-import { useGlobalItems, useGlobalMilestones, useGlobalRepositories } from '@/hooks/useGlobal'
+import { useGlobalAgentSessions, useGlobalItems, useGlobalMilestones, useGlobalRepositories } from '@/hooks/useGlobal'
+import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useColumnWidths } from '@/hooks/useColumnWidths'
+import { useInboxItems } from '@/hooks/useInbox'
+import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
+import { usePreference, useSetPreference } from '@/hooks/usePreferences'
+import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Button } from '@/components/ui/Button'
-import { DataTable, type Column } from '@/components/ui/DataTable'
-import { Input } from '@/components/ui/Input'
+import { DataTable } from '@/components/ui/DataTable'
 import { MultiSelect } from '@/components/ui/MultiSelect'
+import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { Spinner } from '@/components/ui/Spinner'
-import { CategoryBoardView } from '@/components/workitems/CategoryBoardView'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
-import { PriorityBadge } from '@/components/workitems/PriorityBadge'
-import { StatusBadge } from '@/components/workitems/StatusBadge'
+import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
+import { WorkItemBoard } from '@/components/workitems/WorkItemBoard'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
+import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
+import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import type { GlobalWorkItem } from '@/api/global'
 import type { WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
+import { sessionsByItem } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import {
   DEFAULT_ORDER,
@@ -31,7 +38,8 @@ import {
   type ItemsViewMode,
 } from '@/utils/globalItemsParams'
 import { STATUS_CATEGORIES, itemPath } from '@/utils/globalView'
-import { isPlainLeftClick, openInNewWindow } from '@/utils/middleClick'
+import { openInNewWindow } from '@/utils/middleClick'
+import { categoryBoardColumns, categoryColumnOf, isClosedCategory } from '@/utils/workItemBoard'
 
 const SEARCH_DEBOUNCE_MS = 300
 // Sorts that read best ascending when first picked; the rest start newest or highest first.
@@ -73,7 +81,20 @@ export function GlobalItemsPage() {
     }, SEARCH_DEBOUNCE_MS)
   }
 
-  const itemsQuery = useGlobalItems(scope, toGlobalItemFilter(params))
+  const { data: refreshIntervalPref } = usePreference<number>('workitems_refresh_interval')
+  const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(0)
+  useEffect(() => {
+    if (refreshIntervalPref != null) setRefreshInterval(refreshIntervalPref as RefreshInterval)
+  }, [refreshIntervalPref])
+  const setPreferenceMutation = useSetPreference()
+  const { data: showDatesPref } = usePreference<boolean>('showDates')
+  const showDates = showDatesPref ?? true
+  const { data: strikethroughPref } = usePreference<boolean>('strikethrough_completed')
+  const strikethrough = strikethroughPref ?? true
+  const { columnWidths, onColumnResize, resetColumnWidth } = useColumnWidths('globalItems')
+
+  const itemFilter = useMemo(() => toGlobalItemFilter(params), [params])
+  const itemsQuery = useGlobalItems(scope, itemFilter, { refetchInterval: refreshInterval })
   const items = useMemo(() => itemsQuery.data?.pages.flatMap((page) => page.data) ?? [], [itemsQuery.data])
 
   // The filter dropdowns list every milestone and repository in scope, so read all their pages.
@@ -141,6 +162,7 @@ export function GlobalItemsPage() {
 
   function handleViewChange(view: ItemsViewMode) {
     updateParams((p) => ({ ...p, view }))
+    setActiveRow(-1)
   }
 
   const namespaceFilter = isGlobal ? (
@@ -152,8 +174,12 @@ export function GlobalItemsPage() {
     />
   ) : undefined
 
+  function itemHref(item: GlobalWorkItem): string {
+    return itemPath(item.namespace_slug, item.project_key, item.item_number)
+  }
+
   function openItem(item: GlobalWorkItem) {
-    navigate(itemPath(item.namespace_slug, item.project_key, item.item_number))
+    navigate(itemHref(item))
   }
 
   function assigneeLabel(item: GlobalWorkItem): string {
@@ -161,114 +187,94 @@ export function GlobalItemsPage() {
     return item.assignee_id === user?.id ? t('global.items.assigneeMe') : t('global.items.assigneeOther')
   }
 
-  const columns: Column<GlobalWorkItem>[] = [
-    {
-      key: 'id',
-      header: t('workitems.table.id'),
-      className: 'w-56',
-      render: (row) => (
-        <NamespaceBadge slug={row.namespace_slug} name={row.namespace_name} icon={row.namespace_icon} color={row.namespace_color} displayId={row.display_id} />
-      ),
-    },
-    {
-      key: 'title',
-      header: t('workitems.table.title'),
-      sortKey: 'title',
-      render: (row) => {
-        const done = row.status_category === 'done' || row.status_category === 'cancelled'
-        const href = itemPath(row.namespace_slug, row.project_key, row.item_number)
-        return (
-          <a
-            href={href}
-            onClick={(e: MouseEvent<HTMLAnchorElement>) => {
-              // The row also handles clicks; this link takes them over so a click navigates once.
-              e.stopPropagation()
-              if (!isPlainLeftClick(e)) return
-              e.preventDefault()
-              openItem(row)
-            }}
-            className={`block truncate hover:underline ${done ? 'line-through text-gray-400 dark:text-gray-500' : 'font-medium text-gray-900 dark:text-gray-100'}`}
-          >
-            {row.title}
-          </a>
-        )
-      },
-    },
-    {
-      key: 'status',
-      header: t('workitems.table.status'),
-      className: 'w-32',
-      sortKey: 'status',
-      render: (row) => <StatusBadge status={row.status} statuses={categoryStatus(row.status, row.status_category)} />,
-    },
-    {
-      key: 'priority',
-      header: t('workitems.table.priority'),
-      className: 'w-28',
-      sortKey: 'priority',
-      render: (row) => <PriorityBadge priority={row.priority} />,
-    },
-    {
-      key: 'assignee',
-      header: t('global.items.assignee'),
-      className: 'w-32',
-      hiddenOnMobile: true,
-      render: (row) => <span className="text-gray-500 dark:text-gray-400">{assigneeLabel(row)}</span>,
-    },
-    {
-      key: 'updated',
-      header: t('workitems.table.updated'),
-      className: 'w-[130px]',
-      sortKey: 'updated_at',
-      hiddenOnMobile: true,
-      render: (row) => <span className="text-gray-500 dark:text-gray-400">{new Date(row.updated_at).toLocaleDateString()}</span>,
-    },
-  ]
+  // Agent sessions span every page of the scope, so read them all.
+  const { enabled: loomEnabled } = useLoomSettings()
+  const agentSessionsQuery = useGlobalAgentSessions(scope, loomEnabled)
+  const { hasNextPage: moreSessions, isFetchingNextPage: fetchingSessions, fetchNextPage: fetchSessions } = agentSessionsQuery
+  useEffect(() => {
+    if (moreSessions && !fetchingSessions) void fetchSessions()
+  }, [moreSessions, fetchingSessions, fetchSessions])
+  const agentSessions = useMemo(
+    () => sessionsByItem(agentSessionsQuery.data?.pages.flatMap((page) => page.data)),
+    [agentSessionsQuery.data],
+  )
 
-  const viewButton = (view: ItemsViewMode, label: string, icon: typeof LayoutList, rounded: string) => {
-    const Icon = icon
-    const active = params.view === view
-    return (
-      <button
-        type="button"
-        aria-pressed={active}
-        className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium ${rounded} ${
-          active ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
-        }`}
-        onClick={() => handleViewChange(view)}
-      >
-        <Icon className="h-4 w-4" />
-        {label}
-      </button>
-    )
+  const { data: inboxData } = useInboxItems()
+  const inboxByWorkItemId = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of inboxData?.items ?? []) map.set(item.work_item_id, item.id)
+    return map
+  }, [inboxData])
+
+  const { data: watchedIds } = useWatchedItemIDs()
+  const watchedItemIdSet = useMemo(() => new Set(watchedIds ?? []), [watchedIds])
+
+  const statusesFor = (row: GlobalWorkItem) => categoryStatus(row.status, row.status_category)
+  const isCompleted = (row: GlobalWorkItem) => strikethrough && isClosedCategory(row.status_category)
+  const namespaceOf = (row: GlobalWorkItem) => row.namespace_slug
+  // Dims with the rest of a completed row, as the project's mono ID does.
+  const namespaceBadge = (row: GlobalWorkItem) => (
+    <span className={`inline-flex min-w-0 max-w-full ${isCompleted(row) ? 'opacity-40' : ''}`}>
+      <NamespaceBadge slug={row.namespace_slug} name={row.namespace_name} icon={row.namespace_icon} color={row.namespace_color} displayId={row.display_id} />
+    </span>
+  )
+
+  const columns = useWorkItemColumns<GlobalWorkItem>({
+    idBadge: namespaceBadge,
+    idColumnClassName: 'w-44',
+    statusesFor,
+    isCompleted,
+    hrefFor: itemHref,
+    onOpen: openItem,
+    agentSessions,
+    watchedIds: watchedItemIdSet,
+    inboxByWorkItemId,
+    namespaceOf,
+    assigneeLabel,
+  })
+
+  const [activeRow, setActiveRow] = useListKeyboardNav({
+    count: items.length,
+    enabled: params.view === 'list',
+    onOpen: (index) => openItem(items[index]),
+  })
+
+  // A different query shows different rows, so the highlighted row no longer points at anything.
+  const queryKey = JSON.stringify([scope, itemFilter])
+  const [prevQueryKey, setPrevQueryKey] = useState(queryKey)
+  if (queryKey !== prevQueryKey) {
+    setPrevQueryKey(queryKey)
+    setActiveRow(-1)
   }
+
+  const refreshButton = (
+    <RefreshButton
+      interval={refreshInterval}
+      onIntervalChange={(val) => {
+        setRefreshInterval(val)
+        setPreferenceMutation.mutate({ key: 'workitems_refresh_interval', value: val })
+      }}
+      onRefresh={() => void itemsQuery.refetch()}
+      isRefreshing={itemsQuery.isFetching}
+    />
+  )
 
   return (
     <div className="space-y-4">
-      <div className="sticky-page-header flex items-center gap-4">
-        <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
-          {t('global.items.title')}
-          <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>
-        </h1>
-        <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
-          {viewButton('list', t('workitems.view.list'), LayoutList, 'rounded-l-md border')}
-          {viewButton('board', t('workitems.view.board'), LayoutGrid, 'rounded-r-md border-t border-r border-b')}
-        </div>
-        <div className="flex items-center gap-2 flex-1 justify-end">
-          <div className="hidden lg:block flex-1 min-w-0 max-w-lg">
-            <Input
-              placeholder={t('workitems.filters.search')}
-              aria-label={t('workitems.filters.search')}
-              value={search}
-              onChange={(e) => handleSearchChange(e.target.value)}
-            />
-          </div>
-          <Button onClick={() => setShowCreate(true)} className="border border-transparent">
-            <span className="lg:hidden">{t('workitems.newShort')}</span>
-            <span className="hidden lg:inline">{t('workitems.new')}</span>
-          </Button>
-        </div>
-      </div>
+      <ItemsPageHeader
+        title={
+          <>
+            {t('global.items.title')}
+            <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>
+          </>
+        }
+        headingLevel={1}
+        viewMode={params.view}
+        onViewChange={handleViewChange}
+        search={search}
+        onSearchChange={handleSearchChange}
+        onNew={() => setShowCreate(true)}
+      />
 
       <WorkItemFilters
         filter={filter}
@@ -285,6 +291,10 @@ export function GlobalItemsPage() {
         onClearFilters={handleClearFilters}
         leadingContent={namespaceFilter}
         leadingContentMobileButton={namespaceFilter && <div className="w-36">{namespaceFilter}</div>}
+        showDates={showDates}
+        onShowDatesChange={(v) => setPreferenceMutation.mutate({ key: 'showDates', value: v })}
+        trailingContent={refreshButton}
+        trailingContentMobileButton={refreshButton}
       />
 
       {itemsQuery.isLoading ? (
@@ -298,21 +308,65 @@ export function GlobalItemsPage() {
       ) : (
         <>
           {params.view === 'list' ? (
-            <div className="border dark:border-gray-700 rounded-lg overflow-hidden">
-              <DataTable
-                columns={columns}
-                data={items}
-                onRowClick={openItem}
-                onRowMiddleClick={(row) => openInNewWindow(itemPath(row.namespace_slug, row.project_key, row.item_number))}
-                emptyMessage={t('workitems.empty')}
-                sortBy={params.sort}
-                sortOrder={params.order}
-                onSort={handleSort}
-                alwaysShowHeader
-              />
-            </div>
+            <>
+              {/* Desktop: table view */}
+              <div className="hidden lg:block border dark:border-gray-700 rounded-lg overflow-hidden">
+                <DataTable
+                  columns={columns}
+                  data={items}
+                  onRowClick={openItem}
+                  onRowMiddleClick={(row) => openInNewWindow(itemHref(row))}
+                  emptyMessage={t('workitems.empty')}
+                  sortBy={params.sort}
+                  sortOrder={params.order}
+                  onSort={handleSort}
+                  alwaysShowHeader
+                  activeRowIndex={activeRow}
+                  resizable
+                  columnWidths={columnWidths}
+                  onColumnResize={onColumnResize}
+                  onColumnResetWidth={resetColumnWidth}
+                />
+              </div>
+
+              {/* Mobile: card view */}
+              <div className="lg:hidden space-y-2">
+                {items.length === 0 ? (
+                  <p className="text-center text-sm text-gray-500 dark:text-gray-400 py-12">{t('workitems.empty')}</p>
+                ) : (
+                  items.map((item) => (
+                    <WorkItemMobileCard
+                      key={item.id}
+                      item={item}
+                      namespaceSlug={item.namespace_slug}
+                      idBadge={namespaceBadge(item)}
+                      statuses={statusesFor(item)}
+                      showDates={showDates}
+                      assigneeName={assigneeLabel(item)}
+                      inboxItemId={inboxByWorkItemId.get(item.id)}
+                      isWatching={watchedItemIdSet.has(item.id)}
+                      agentSession={agentSessions.get(item.id)}
+                      isCompleted={isCompleted(item)}
+                      onClick={() => openItem(item)}
+                      onMiddleClick={() => openInNewWindow(itemHref(item))}
+                    />
+                  ))
+                )}
+              </div>
+            </>
           ) : (
-            <CategoryBoardView items={items} onItemClick={openItem} />
+            <WorkItemBoard<GlobalWorkItem>
+              items={items}
+              columns={categoryBoardColumns((c) => t(`global.categories.${c}`))}
+              columnOf={categoryColumnOf}
+              hrefFor={itemHref}
+              onOpen={openItem}
+              idBadge={namespaceBadge}
+              namespaceOf={namespaceOf}
+              statusesFor={statusesFor}
+              strikethroughCompleted={strikethrough}
+              agentSessions={agentSessions}
+            />
           )}
           {itemsQuery.hasNextPage && (
             <div className="flex justify-center pt-2">

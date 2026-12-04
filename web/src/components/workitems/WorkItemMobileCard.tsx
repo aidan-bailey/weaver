@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { User, History } from 'lucide-react'
 import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
@@ -14,17 +15,16 @@ import { WatchButton } from '@/components/workitems/WatchButton'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { formatRelativeTime } from '@/utils/duration'
 import { middleClickProps } from '@/utils/middleClick'
+import { descriptionPreview } from '@/utils/workItemBoard'
 import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 
-function getDescriptionPreview(description: string): string {
-  const line = description.split('\n').find(l => l.trim() !== '')
-  if (!line) return ''
-  return line.trim().replace(/^#+\s+/, '').replace(/[*_~`[\]]/g, '')
-}
-
 interface WorkItemMobileCardProps {
   item: WorkItem
+  /** The item's namespace, when it is not the current one (the global pages). */
+  namespaceSlug?: string
+  /** Replaces the mono display ID (the global page: the namespace badge). */
+  idBadge?: ReactNode
   statuses: WorkflowStatus[]
   showDates: boolean
   assigneeName: string
@@ -37,7 +37,7 @@ interface WorkItemMobileCardProps {
   onMiddleClick?: () => void
 }
 
-export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, agentSession, onClick, onMiddleClick }: WorkItemMobileCardProps) {
+export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, showDates, assigneeName, inboxItemId, isWatching, isCompleted = false, agentSession, onClick, onMiddleClick }: WorkItemMobileCardProps) {
   return (
     <div
       className="relative w-full text-left rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-3 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-600 transition-colors cursor-pointer"
@@ -54,10 +54,12 @@ export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, in
     >
       <span className="absolute top-2 right-2 flex flex-col items-center gap-2" onClick={(e) => e.stopPropagation()}>
         <InboxButton workItemId={item.id} inboxItemId={inboxItemId} />
-        <WatchButton projectKey={item.project_key} itemNumber={item.item_number} isWatching={isWatching} />
+        <WatchButton projectKey={item.project_key} itemNumber={item.item_number} namespaceSlug={namespaceSlug} isWatching={isWatching} />
       </span>
       <ScrollableRow className="mr-5">
-        <span className={`shrink-0 font-mono text-sm font-semibold ${isCompleted ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>{item.display_id}</span>
+        {idBadge ?? (
+          <span className={`shrink-0 font-mono text-sm font-semibold ${isCompleted ? 'text-gray-400 dark:text-gray-500' : 'text-gray-700 dark:text-gray-300'}`}>{item.display_id}</span>
+        )}
         <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><TypeBadge type={item.type} /></span>
         <span className="shrink-0 inline-flex"><StatusBadge status={item.status} statuses={statuses} /></span>
         <span className={`shrink-0 inline-flex ${isCompleted ? 'opacity-40' : ''}`}><PriorityBadge priority={item.priority} /></span>
@@ -80,13 +82,13 @@ export function WorkItemMobileCard({ item, statuses, showDates, assigneeName, in
       )}
       <p className={`mt-1.5 text-sm font-medium truncate ${isCompleted ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-900 dark:text-gray-100'}`}>{item.title}</p>
       {item.description && (
-        <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{getDescriptionPreview(item.description)}</p>
+        <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
       )}
       {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           <AgentIndicator session={agentSession} />
           <BlockedBadge summary={item.blocker_summary} />
-          <ParentChip parent={item.parent} isCompleted={isCompleted} />
+          <ParentChip parent={item.parent} isCompleted={isCompleted} namespaceSlug={namespaceSlug} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
           <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />
         </div>

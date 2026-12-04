@@ -120,6 +120,16 @@ func (m *mockProjectRepo) GetSummaries(_ context.Context, projectIDs []uuid.UUID
 	return result, nil
 }
 
+func (m *mockProjectRepo) GetBusinessHours(_ context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]*model.BusinessHoursConfig, error) {
+	result := make(map[uuid.UUID]*model.BusinessHoursConfig, len(projectIDs))
+	for _, id := range projectIDs {
+		if p, ok := m.projects[id]; ok && p.DeletedAt == nil {
+			result[id] = p.BusinessHours
+		}
+	}
+	return result, nil
+}
+
 func (m *mockProjectRepo) CountByOwner(_ context.Context, _ uuid.UUID) (int, error) {
 	count := 0
 	for _, p := range m.projects {

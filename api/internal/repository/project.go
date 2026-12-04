@@ -272,6 +272,42 @@ func (r *ProjectRepository) GetSummaries(ctx context.Context, projectIDs []uuid.
 	return result, rows.Err()
 }
 
+// projectBusinessHoursQuery reads the business hours of live projects, one row per project.
+const projectBusinessHoursQuery = `SELECT id, business_hours FROM projects WHERE id = ANY($1) AND deleted_at IS NULL`
+
+// GetBusinessHours returns the business hours of each given live project in one
+// query. A project with no configuration maps to nil; a deleted or unknown
+// project is absent.
+func (r *ProjectRepository) GetBusinessHours(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]*model.BusinessHoursConfig, error) {
+	result := make(map[uuid.UUID]*model.BusinessHoursConfig, len(projectIDs))
+	if len(projectIDs) == 0 {
+		return result, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, projectBusinessHoursQuery, uuidArray(projectIDs))
+	if err != nil {
+		return nil, fmt.Errorf("querying project business hours: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id uuid.UUID
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, fmt.Errorf("scanning project business hours: %w", err)
+		}
+		var bh *model.BusinessHoursConfig
+		if len(raw) > 0 && string(raw) != "null" {
+			var cfg model.BusinessHoursConfig
+			if err := json.Unmarshal(raw, &cfg); err == nil {
+				bh = &cfg
+			}
+		}
+		result[id] = bh
+	}
+	return result, rows.Err()
+}
+
 // uuidArray converts a slice of UUIDs to a PostgreSQL-compatible array literal.
 func uuidArray(ids []uuid.UUID) string {
 	s := "{"

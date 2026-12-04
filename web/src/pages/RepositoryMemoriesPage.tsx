@@ -2,17 +2,20 @@ import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { isAxiosError } from 'axios'
-import { PanelLeft } from 'lucide-react'
+import { Check, PanelLeft } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { RepoCodeState } from '@/components/repositories/code/RepoCodeState'
 import { RepoHeader } from '@/components/repositories/code/RepoHeader'
 import { MemoryAuthorBadge } from '@/components/repositories/memories/MemoryAuthorBadge'
 import { MemoryContentView } from '@/components/repositories/memories/MemoryContentView'
+import { MemoryDeletedView } from '@/components/repositories/memories/MemoryDeletedView'
 import { MemoryEmptyState } from '@/components/repositories/memories/MemoryEmptyState'
+import { MemoryHistory, type HistoryNav } from '@/components/repositories/memories/MemoryHistory'
 import { MemoryIndexPanel } from '@/components/repositories/memories/MemoryIndexPanel'
 import { MemorySidebar } from '@/components/repositories/memories/MemorySidebar'
 import { MemoryTime } from '@/components/repositories/memories/MemoryTime'
+import { useFlash } from '@/hooks/useFlash'
 import { useMemoryList } from '@/hooks/useMemories'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
@@ -55,27 +58,48 @@ function FileHeader({ path, version, author, iso }: { path: string; version: num
   )
 }
 
-/** The pane for a file that exists: header, tab bar, then the Content view or (until it is built) History. */
-function LiveFilePane({
-  file,
-  historyActive,
-  contentHref,
-  historyHref,
-}: {
-  file: MemoryFile
+/** The success check after a restore, with the reminder that Claude reads it from the next session. */
+function RestoredNote() {
+  const { t } = useTranslation()
+  return (
+    <p role="status" className="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-300">
+      <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
+      {t('memories.restore.done')}
+    </p>
+  )
+}
+
+/** What the History tab and the panes' content views need from the page. */
+interface PaneProps {
+  repoId: string
   /** Whether the viewer may write; the edit, delete and restore controls gate on it. */
   canWrite: boolean
   historyActive: boolean
   contentHref: string
   historyHref: string
-}) {
-  const { t } = useTranslation()
+  nav: HistoryNav
+  /** True for about 2 s after a restore, to show the success check. */
+  restored: boolean
+  onRestored: () => void
+}
+
+/** The pane for a file that exists: header, tab bar, then the Content view or History. */
+function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, restored, onRestored }: PaneProps & { file: MemoryFile }) {
   return (
     <div className="space-y-4 min-w-0">
       <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} />
+      {restored && <RestoredNote />}
       <TabBar contentHref={contentHref} historyHref={historyHref} historyActive={historyActive} />
       {historyActive ? (
-        <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.historyPending')}</p>
+        <MemoryHistory
+          repoId={repoId}
+          path={file.path}
+          canWrite={canWrite}
+          currentVersionId={file.version_id}
+          currentContent={file.content}
+          nav={nav}
+          onRestored={onRestored}
+        />
       ) : (
         // A flex row with one child: room beside the file for the facts ADEVT-88 adds.
         <div className="flex gap-4 items-start">
@@ -88,32 +112,24 @@ function LiveFilePane({
   )
 }
 
-/** The pane for a file whose latest version is a deletion; the last live content and Restore come with History. */
-function DeletedFilePane({
-  file,
-  historyActive,
-  contentHref,
-  historyHref,
-}: {
-  file: MemoryDeletedFile
-  /** Whether the viewer may write; the edit, delete and restore controls gate on it. */
-  canWrite: boolean
-  historyActive: boolean
-  contentHref: string
-  historyHref: string
-}) {
-  const { t } = useTranslation()
+/** The pane for a file whose latest version is a deletion: the last live content, and History. */
+function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored }: Omit<PaneProps, 'restored'> & { file: MemoryDeletedFile }) {
   return (
     <div className="space-y-4 min-w-0">
       <FileHeader path={file.path} version={file.version} author={file.author} iso={file.deleted_at} />
       <TabBar contentHref={contentHref} historyHref={historyHref} historyActive={historyActive} />
       {historyActive ? (
-        <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.historyPending')}</p>
+        <MemoryHistory
+          repoId={repoId}
+          path={file.path}
+          canWrite={canWrite}
+          currentVersionId={null}
+          currentContent={null}
+          nav={nav}
+          onRestored={onRestored}
+        />
       ) : (
-        <div className="flex items-center gap-2 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 p-3 text-sm text-red-800 dark:text-red-300">
-          <span>{t('memories.deletedAt')}</span>
-          <MemoryTime iso={file.deleted_at} />
-        </div>
+        <MemoryDeletedView repoId={repoId} file={file} canWrite={canWrite} onRestored={onRestored} />
       )}
     </div>
   )
@@ -125,6 +141,8 @@ export function RepositoryMemoriesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { p } = useNamespacePath()
   const [filesOpen, setFilesOpen] = useState(false)
+  // The path just restored: the live pane that replaces a deleted one shows the check.
+  const [restoredPath, flashRestored] = useFlash<string>()
 
   const base = p(`/projects/${projectKey}/repositories/${repoId}`)
   const showDeleted = searchParams.get('deleted') === '1'
@@ -160,6 +178,22 @@ export function RepositoryMemoriesPage() {
   const deletedFile = showDeleted ? list.data?.deleted_files?.find((f) => f.path === path) : undefined
   const contentHref = memoriesPath(base, path, keep)
   const historyHref = memoriesPath(base, path, { ...keep, tab: 'history' })
+  const compareParam = searchParams.get('compare')
+  const nav: HistoryNav = {
+    selectedId: searchParams.get('v'),
+    compare: compareParam === 'previous' || compareParam === 'current' ? compareParam : null,
+    versionHref: (v, compare) =>
+      memoriesPath(base, path, { ...keep, tab: 'history', v: v ?? '', compare: v && compare ? compare : '' }),
+  }
+  const pane = {
+    repoId,
+    canWrite,
+    historyActive,
+    contentHref,
+    historyHref,
+    nav,
+    onRestored: () => flashRestored(path),
+  }
 
   let body
   if (list.error) {
@@ -178,9 +212,9 @@ export function RepositoryMemoriesPage() {
       </div>
     )
   } else if (live) {
-    body = <LiveFilePane file={live} canWrite={canWrite} historyActive={historyActive} contentHref={contentHref} historyHref={historyHref} />
+    body = <LiveFilePane file={live} {...pane} restored={restoredPath === path} />
   } else if (deletedFile) {
-    body = <DeletedFilePane file={deletedFile} canWrite={canWrite} historyActive={historyActive} contentHref={contentHref} historyHref={historyHref} />
+    body = <DeletedFilePane file={deletedFile} {...pane} />
   } else {
     body = (
       <div

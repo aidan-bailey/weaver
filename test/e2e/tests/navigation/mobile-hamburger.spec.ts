@@ -134,4 +134,20 @@ test.describe('Mobile hamburger menu', () => {
     // Menu should close after navigation
     await expect(dropdown).not.toBeVisible();
   });
+
+  test('greys out project-only pages in the hamburger menu under All', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto('/d/items');
+    await dismissWelcomeModal(page);
+
+    await page.getByRole('button', { name: /menu/i }).click();
+
+    const dropdown = page.locator('.fixed.inset-0.z-40');
+    await expect(dropdown).toBeVisible();
+    await expect(dropdown.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await expect(dropdown.locator('a[href="/d/items"]')).toBeVisible();
+  });
 });

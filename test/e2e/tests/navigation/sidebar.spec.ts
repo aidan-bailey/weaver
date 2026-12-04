@@ -80,6 +80,40 @@ test.describe('Unified sidebar', () => {
     await expect(sidebar.getByText(testProject.key)).toHaveCount(0);
     await expect(sidebar.locator(`a[href*="/projects/${testProject.key}"]`)).toHaveCount(0);
     await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute('href', '/d/items');
+    // A project-only page is listed greyed out, not linked.
+    await expect(sidebar.getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+  });
+
+  test('greyed-out entries under All are not links', async ({ page }) => {
+    await page.goto('/d/items');
+    await waitForPageReady(page);
+
+    const sidebar = page.locator('nav.hidden.sm\\:block');
+    const names = ['Overview', 'Queues', 'Workflows', 'Settings'];
+
+    for (const name of names) {
+      const entry = sidebar.getByRole('link', { name, exact: true });
+      await expect(entry).toHaveAttribute('aria-disabled', 'true');
+      expect(await entry.getAttribute('href')).toBeNull();
+      await entry.click({ force: true });
+      await expect(page).toHaveURL(/\/d\/items$/);
+    }
+
+    // The hint is a tooltip: hidden until the entry is hovered. The opacity is
+    // on the tooltip span, the hint span's parent (the hint's own is always 1).
+    const tooltip = sidebar.getByText('Pick a project to open this page').first().locator('..');
+    await expect(tooltip).toHaveCSS('opacity', '0');
+    await sidebar.getByRole('link', { name: 'Overview', exact: true }).hover();
+    await expect(tooltip).toHaveCSS('opacity', '1');
+
+    // Collapsed, the entry keeps its name and stays disabled.
+    await sidebar.getByRole('button', { name: /collapse/i }).click();
+    const collapsed = sidebar.getByRole('link', { name: 'Overview', exact: true });
+    await expect(collapsed).toHaveAttribute('aria-disabled', 'true');
+    expect(await collapsed.getAttribute('href')).toBeNull();
   });
 
   test('switching projects updates sidebar and top bar', async ({ request, testUser, testProject, page }) => {

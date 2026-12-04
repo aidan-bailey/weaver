@@ -103,6 +103,25 @@ test.describe('Command palette — navigation catalog', () => {
     ).toBeVisible();
   });
 
+  test('under All the palette leaves out the greyed-out pages', async ({ page }) => {
+    await page.goto('/d/items');
+    await dismissWelcomeModal(page);
+    await expect(page.getByRole('heading', { name: /items/i })).toBeVisible({ timeout: 5000 });
+
+    await openPalette(page);
+
+    // Project-only pages are greyed out in the sidebar, so not offered here.
+    for (const label of ['Overview', 'Queues', 'Workflows', 'Settings']) {
+      await expect(navRow(page, label)).toHaveCount(0);
+    }
+    for (const label of ['Items', 'Milestones']) {
+      await expect(navRow(page, label)).toHaveCount(1);
+    }
+
+    await navRow(page, 'Items').click();
+    await expect(page).toHaveURL(/\/d\/items$/, { timeout: 5000 });
+  });
+
   test('filtering on "milestone" reaches the active project milestones page', async ({
     page,
     testProject,

@@ -160,6 +160,7 @@ func main() {
 	authService.SetLoginThrottle(service.NewLoginThrottle(cfg.LoginMaxFailures, cfg.LoginFailureWindow))
 	projectService := service.NewProjectService(projectRepo, projectMemberRepo, userRepo, workflowRepo, typeWorkflowRepo, systemSettingRepo, inviteRepo, inboxRepo, watcherRepo, userSettingRepo)
 	workflowService := service.NewWorkflowService(workflowRepo)
+	transitionActionService := service.NewTransitionActionService(repository.NewTransitionActionRepository(db))
 	queueService := service.NewQueueService(queueRepo, queueCategoryRepo, queueTeamRepo, projectRepo, projectMemberRepo)
 	teamService := service.NewTeamService(teamRepo, projectRepo, projectMemberRepo)
 	oncallRepo := repository.NewOncallRotationRepository(db)
@@ -463,6 +464,7 @@ func main() {
 	auth := handler.NewAuthHandler(authService, projectService, projectMemberRepo, namespaceMemberRepo, cfg.BaseURL)
 	projects := handler.NewProjectHandler(projectService, cfg.BaseURL)
 	workflows := handler.NewWorkflowHandler(workflowService, projectService)
+	transitionActions := handler.NewTransitionActionHandler(transitionActionService)
 	queues := handler.NewQueueHandler(queueService)
 	teams := handler.NewTeamHandler(teamService)
 	oncall := handler.NewOncallHandler(oncallService)
@@ -943,7 +945,10 @@ func main() {
 					r.Post("/", workflows.Create)
 					r.Route("/{workflowId}", func(r chi.Router) {
 						r.Get("/", workflows.Get)
-						r.Get("/transitions", workflows.ListTransitions)
+						r.Route("/transitions", func(r chi.Router) {
+							r.Get("/", workflows.ListTransitions)
+							r.Route("/{transitionId}/"+handler.PathTransitionActions, transitionActions.Routes)
+						})
 						r.Patch("/", workflows.Update)
 						r.Delete("/", workflows.Delete)
 					})

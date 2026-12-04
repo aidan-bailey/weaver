@@ -256,11 +256,15 @@ Claude credentials.
   `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
-  after 15 idle minutes, started with
-  `--model`/`--effort` from `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`) and is
-  the only code that parses Claude's `stream-json`. Everything above it speaks `assistant.Event`
-  (`api/internal/assistant/types.go`): session, text, tool, approval, turn and error events,
-  numbered per conversation within one runner epoch.
+  after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
+  it speaks `assistant.Event` (`api/internal/assistant/types.go`): session, text, tool, approval,
+  turn and error events, numbered per conversation within one runner epoch.
+- A process starts with `--model`/`--effort` from the `assistant_model`/`assistant_effort` system
+  settings (the Features card), which the API sends with every turn, else from the runner's
+  `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. Only a turn that starts a
+  process applies them, so a running chat keeps what it started with. Both values become argv:
+  the API checks them on save and the runner again on each turn, against the validators in
+  `api/internal/assistant/models.go`.
 - Reads (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for

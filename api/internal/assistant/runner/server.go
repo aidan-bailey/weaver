@@ -95,6 +95,15 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_body")
 		return
 	}
+	// Both become claude's argv: check them here, whatever the caller checked.
+	if req.Model != "" && !assistant.ValidModel(req.Model) {
+		writeJSONError(w, http.StatusBadRequest, "bad_model")
+		return
+	}
+	if req.Effort != "" && !assistant.ValidEffort(req.Effort) {
+		writeJSONError(w, http.StatusBadRequest, "bad_effort")
+		return
+	}
 	after, err := s.m.Send(r.Context(), conv, req)
 	switch {
 	case errors.Is(err, ErrTurnInFlight):

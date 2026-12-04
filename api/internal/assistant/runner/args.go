@@ -8,8 +8,6 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -40,14 +38,8 @@ const (
 	DefaultEffort = "medium"
 )
 
-// efforts are the --effort levels the runner accepts (Claude Code's, less
-// ultracode, which turns on multi-agent workflows).
-var efforts = []string{"low", "medium", "high", "xhigh", "max"}
-
-// modelName is a model alias or ID: opus, sonnet[1m], claude-opus-5-5.
-var modelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$`)
-
-// ModelSettings is the model and effort every claude process starts with.
+// ModelSettings is the model and effort a claude process starts with unless
+// its turn names its own.
 type ModelSettings struct {
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
@@ -63,11 +55,11 @@ func LoadModelSettings(get func(string) string) (ModelSettings, error) {
 	if ms.Effort == "" {
 		ms.Effort = DefaultEffort
 	}
-	if !modelName.MatchString(ms.Model) {
+	if !assistant.ValidModel(ms.Model) {
 		return ModelSettings{}, fmt.Errorf("ASSISTANT_MODEL %q is not a model alias or ID", ms.Model)
 	}
-	if !slices.Contains(efforts, ms.Effort) {
-		return ModelSettings{}, fmt.Errorf("ASSISTANT_EFFORT %q must be one of %s", ms.Effort, strings.Join(efforts, ", "))
+	if !assistant.ValidEffort(ms.Effort) {
+		return ModelSettings{}, fmt.Errorf("ASSISTANT_EFFORT %q must be one of %s", ms.Effort, strings.Join(assistant.Efforts, ", "))
 	}
 	return ms, nil
 }

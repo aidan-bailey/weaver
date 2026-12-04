@@ -272,6 +272,7 @@ type asvRunner struct {
 	streams   map[uuid.UUID]chan assistant.Event // per conversation
 	streamErr error
 	after     int64 // TurnAccepted.After for the next turns
+	statusErr error
 }
 
 func newAsvRunner() *asvRunner {
@@ -280,6 +281,11 @@ func newAsvRunner() *asvRunner {
 }
 
 func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.statusErr != nil {
+		return assistant.Status{}, r.statusErr
+	}
 	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium"}, nil
 }
 
@@ -440,9 +446,21 @@ func (k *asvKeys) wasRevoked(id uuid.UUID) bool {
 	return false
 }
 
-type asvSettings struct{ enabled *bool }
+// asvSettings answers assistant_enabled from enabled, and any other key from
+// errs, then values. Tests fill the maps before the first Send.
+type asvSettings struct {
+	enabled *bool
+	values  map[string]json.RawMessage
+	errs    map[string]error
+}
 
 func (s asvSettings) Get(_ context.Context, key string) (*model.SystemSetting, error) {
+	if err := s.errs[key]; err != nil {
+		return nil, err
+	}
+	if v, ok := s.values[key]; ok {
+		return &model.SystemSetting{Key: key, Value: v}, nil
+	}
 	if key != model.SettingAssistantEnabled || s.enabled == nil {
 		return nil, model.ErrNotFound
 	}
@@ -503,6 +521,7 @@ func (asvUsers) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
 
 type asvEnv struct {
 	svc      *AssistantService
+	settings asvSettings
 	repo     *asvRepo
 	runner   *asvRunner
 	keys     *asvKeys
@@ -528,12 +547,13 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		saved: asvSaved{},
 		projects: asvProjects{"TF": {ID: asvProjectID, Key: "TF"},
 			"ADEVT": {ID: asvItemProject, Key: "ADEVT", NamespaceID: &acme}},
-		items: &asvWorkItems{},
-		admin: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
-		now:   time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
+		items:    &asvWorkItems{},
+		admin:    &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
+		now:      time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
+		settings: asvSettings{enabled: &on, values: map[string]json.RawMessage{}, errs: map[string]error{}},
 	}
 	e.svc = NewAssistantService(AssistantDeps{
-		Repo: e.repo, Runner: e.runner, Settings: asvSettings{enabled: &on},
+		Repo: e.repo, Runner: e.runner, Settings: e.settings,
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
@@ -675,8 +695,95 @@ func TestAssistant_Status(t *testing.T) {
 	e := newAsvEnv(t)
 	st, err := e.svc.Status(context.Background(), e.admin)
 	if err != nil || !st.Configured || !st.Enabled || !st.Reachable || !st.SignedIn || st.Version != "2.1.334" ||
-		st.Model != "opus" || st.Effort != "medium" || st.WebURL != "https://weaver.example" {
+		st.Model != "opus" || st.Effort != "medium" || st.WebURL != "https://weaver.example" ||
+		st.ModelSetting != "" || st.EffortSetting != "" {
 		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+func TestAssistant_StatusReportsModelSettings(t *testing.T) {
+	e := newAsvEnv(t)
+	e.settings.values[model.SettingAssistantModel] = json.RawMessage(`"sonnet"`)
+	e.settings.values[model.SettingAssistantEffort] = json.RawMessage(`"high"`)
+	st, err := e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.Model != "opus" || st.Effort != "medium" || st.ModelSetting != "sonnet" || st.EffortSetting != "high" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	// The settings still show while the runner is down.
+	e.runner.mu.Lock()
+	e.runner.statusErr = assistant.ErrRunnerUnreachable
+	e.runner.mu.Unlock()
+	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.Reachable || st.ModelSetting != "sonnet" || st.EffortSetting != "high" {
+		t.Fatalf("unreachable: %+v %v", st, err)
+	}
+}
+
+func TestAssistant_SendCarriesModelSettings(t *testing.T) {
+	e := newAsvEnv(t)
+	e.settings.values[model.SettingAssistantModel] = json.RawMessage(`"sonnet"`)
+	e.settings.values[model.SettingAssistantEffort] = json.RawMessage(`"high"`)
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "first", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.finishTurn(t, 1)
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "second", nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, turn := range e.runner.turnsCopy() {
+		if turn.Model != "sonnet" || turn.Effort != "high" {
+			t.Fatalf("turn %d sent model %q effort %q", i, turn.Model, turn.Effort)
+		}
+	}
+}
+
+func TestAssistant_SendWithoutModelSettingsSendsEmpty(t *testing.T) {
+	e := newAsvEnv(t)
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if turn := e.runner.turnsCopy()[0]; turn.Model != "" || turn.Effort != "" {
+		t.Fatalf("sent model %q effort %q", turn.Model, turn.Effort)
+	}
+}
+
+// A stored value that no longer validates, or a failed read, falls back to the
+// runner's default for that field alone; the chat still starts.
+func TestAssistant_SendDropsInvalidModelSettings(t *testing.T) {
+	cases := map[string]struct {
+		model, effort         json.RawMessage
+		modelErr, effortErr   error
+		wantModel, wantEffort string
+	}{
+		"bad effort":         {model: json.RawMessage(`"sonnet"`), effort: json.RawMessage(`"turbo"`), wantModel: "sonnet"},
+		"bad model":          {model: json.RawMessage(`"-x"`), effort: json.RawMessage(`"high"`), wantEffort: "high"},
+		"not a string":       {model: json.RawMessage(`5`), effort: json.RawMessage(`"max"`), wantEffort: "max"},
+		"model read error":   {modelErr: errors.New("db down"), effort: json.RawMessage(`"low"`), wantEffort: "low"},
+		"effort read error":  {model: json.RawMessage(`"opus"`), effortErr: errors.New("db down"), wantModel: "opus"},
+		"empty string model": {model: json.RawMessage(`""`), effort: json.RawMessage(`"xhigh"`), wantEffort: "xhigh"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			if tc.model != nil {
+				e.settings.values[model.SettingAssistantModel] = tc.model
+			}
+			if tc.effort != nil {
+				e.settings.values[model.SettingAssistantEffort] = tc.effort
+			}
+			if tc.modelErr != nil {
+				e.settings.errs[model.SettingAssistantModel] = tc.modelErr
+			}
+			if tc.effortErr != nil {
+				e.settings.errs[model.SettingAssistantEffort] = tc.effortErr
+			}
+			if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
+				t.Fatal(err)
+			}
+			if turn := e.runner.turnsCopy()[0]; turn.Model != tc.wantModel || turn.Effort != tc.wantEffort {
+				t.Fatalf("sent model %q effort %q, want %q %q", turn.Model, turn.Effort, tc.wantModel, tc.wantEffort)
+			}
+		})
 	}
 }
 

@@ -33,6 +33,8 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 - **Start `worker`.** Without it, events never run: notifications, emails and repository syncs never happen.
 - **Mount `.auth`.** `setup` writes the admin token to `/e2e/.auth/admin.json`; each `compose run --rm` is a new container, so without the mount the next project finds no token.
 - **`--no-deps` skips `admin`, and with it the global settings `admin` specs leave behind.** A spec that relies on one passes in the full suite and fails here, or the reverse.
+- **A spec under `tests/admin/` belongs to the `admin` project, which needs only `setup`.** Run `$R --project=setup`, then `$R --project=admin --no-deps tests/admin/<spec>.spec.ts`; `chromium-setup` is not needed.
+- **The `playwright` container writes its report and test-results directories into `test/e2e/` as root.** Both are git-ignored, but `rm -rf` from the host fails with `Permission denied`; remove them with `docker run --rm -v "$PWD/test/e2e:/x" alpine rm -rf /x/playwright-report /x/test-results`.
 - **A spec whose path contains `namespace` belongs to the `namespace` project, not `chromium`.** `test/e2e/playwright.config.ts` gives `chromium` a `testIgnore` of `/namespace/`, so `--project=chromium tests/.../x-namespace.spec.ts` reports `No tests found` or silently skips that file; run it with `--project=namespace --no-deps`. A spec that needs namespaces on should carry the word in its file name, so it finishes before `namespace-toggle` turns them off.
 
 ## What the gates won't tell you

@@ -94,6 +94,11 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 		}
 	}
 
+	// The assistant's model and effort become argv on the runner.
+	if _, _, err := assistantModelSetting(key, value); err != nil {
+		return nil, err
+	}
+
 	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
 		return nil, err
 	}

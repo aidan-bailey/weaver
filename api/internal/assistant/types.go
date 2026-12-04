@@ -61,14 +61,17 @@ type Event struct {
 	Code       string    `json:"code,omitempty"`
 }
 
-// TurnRequest is one user turn sent to the runner. WeaverAPIKey, Namespace
-// and SystemPrompt are used only when the turn starts a new claude process.
+// TurnRequest is one user turn sent to the runner. WeaverAPIKey, Namespace,
+// SystemPrompt, Model and Effort are used only when the turn starts a new
+// claude process; an empty Model or Effort leaves the runner's default.
 type TurnRequest struct {
 	Text            string `json:"text"`
 	SystemPrompt    string `json:"system_prompt"`
 	WeaverAPIKey    string `json:"weaver_api_key"`
 	Namespace       string `json:"namespace"`
 	ResumeSessionID string `json:"resume_session_id,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Effort          string `json:"effort,omitempty"`
 }
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event

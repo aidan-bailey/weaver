@@ -70,9 +70,12 @@ export interface AssistantStatusView {
   signed_in: boolean
   version?: string
   error?: string
-  /** What the runner starts Claude Code with (ASSISTANT_MODEL, ASSISTANT_EFFORT). */
+  /** The runner's defaults (ASSISTANT_MODEL, ASSISTANT_EFFORT). */
   model?: string
   effort?: string
+  /** The admin's assistant_model and assistant_effort settings, which override model and effort for new chats; absent when unset. */
+  model_setting?: string
+  effort_setting?: string
   /** Weaver's configured BASE_URL, which the assistant's links are built from. */
   web_url?: string
 }

@@ -63,6 +63,12 @@ async function adminTurns(request: APIRequestContext, skip = 0): Promise<StubTur
   return (await stubTurns(request)).filter((t) => t.key_email === specAdmin().email).slice(skip);
 }
 
+/** Deletes the assistant_model and assistant_effort settings, so new chats use the stub runner's defaults. */
+async function clearModelSettings(request: APIRequestContext): Promise<void> {
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_model');
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_effort');
+}
+
 function projectKey(): string {
   return 'A' + randomUUID().replace(/[^a-f0-9]/g, '').slice(0, 4).toUpperCase();
 }
@@ -128,6 +134,7 @@ test.describe('AI assistant (admin)', () => {
 
   test.afterAll(async ({ request }) => {
     await setAssistantEnabled(request, getAdminToken(), false);
+    await clearModelSettings(request);
   });
 
   test('the admin turns the assistant on under Features and sees Claude Code signed in', async ({ page, request }) => {
@@ -145,6 +152,57 @@ test.describe('AI assistant (admin)', () => {
     await expect(card.getByText('Claude Code stub', { exact: true })).toBeVisible();
     await expect(card.getByTestId('assistant-model')).toHaveText('Model: opus · effort medium');
     await expect(page.getByTestId('assistant-toggle')).toBeVisible({ timeout: 10000 });
+  });
+
+  test('the admin sets the effort and model on the Features card and a new chat starts with them', async ({ page, request }) => {
+    await clearModelSettings(request);
+    const seen = await freshChat(request);
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    const line = card.getByTestId('assistant-model');
+    await expect(line).toHaveText('Model: opus · effort medium', { timeout: 10000 });
+    await expect(card.getByTestId('assistant-effort').locator('option').first()).toHaveText('Default (medium)');
+
+    await card.getByTestId('assistant-effort').selectOption('high');
+    await expect(line).toHaveText('Model: opus · effort high');
+    await card.getByTestId('assistant-model-input').fill('  sonnet ');
+    await card.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(line).toHaveText('Model: sonnet · effort high');
+    await expect(card.getByTestId('assistant-model-input')).toHaveValue('sonnet');
+
+    const panel = await openPanel(page);
+    await say(panel, 'hello', 1);
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].effort).toBe('high');
+    expect(turns[0].model).toBe('sonnet');
+    await page.getByTestId('assistant-toggle').click();
+    await expect(panel).toBeHidden();
+
+    // Back to the runner's defaults through the card: Default deletes the effort, an empty model deletes the model.
+    await card.getByTestId('assistant-effort').selectOption('');
+    await expect(line).toHaveText('Model: sonnet · effort medium');
+    await card.getByTestId('assistant-model-input').fill('');
+    await card.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(line).toHaveText('Model: opus · effort medium');
+    await page.reload();
+    await expect(line).toHaveText('Model: opus · effort medium', { timeout: 10000 });
+    await expect(card.getByTestId('assistant-effort')).toHaveValue('');
+    await expect(card.getByTestId('assistant-model-input')).toHaveValue('');
+  });
+
+  test('choosing Default after another admin already reset the effort shows no error', async ({ page, request }) => {
+    await clearModelSettings(request);
+    await setAssistantEnabled(request, getAdminToken(), true);
+    await api.setSystemSetting(request, getAdminToken(), 'assistant_effort', 'high');
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    const line = card.getByTestId('assistant-model');
+    await expect(line).toHaveText('Model: opus · effort high', { timeout: 10000 });
+    await clearModelSettings(request); // another admin, in another tab
+    await card.getByTestId('assistant-effort').selectOption('');
+    await expect(line).toHaveText('Model: opus · effort medium');
+    await expect(card.getByTestId('assistant-setting-error')).toHaveCount(0);
   });
 
   test('chat on a work item: the agent gets the page and acts as the admin after approval', async ({ page, request }) => {

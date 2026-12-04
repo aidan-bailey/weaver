@@ -257,8 +257,8 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
    |---|---|
    | `ASSISTANT_URL` | `http://assistant:7431` |
    | `ASSISTANT_TOKEN` | A long random secret, e.g. `openssl rand -hex 32` |
-   | `ASSISTANT_MODEL` | Optional; a model alias (`opus`, `sonnet`, `haiku`, `opus[1m]`) or full model ID. Default `opus` |
-   | `ASSISTANT_EFFORT` | Optional; `low`, `medium`, `high`, `xhigh` or `max`. Default `medium` |
+   | `ASSISTANT_MODEL` | Optional; a model alias (`opus`, `sonnet`, `haiku`, `opus[1m]`) or full model ID. Default `opus`; the AI assistant card under System Settings → Features overrides it |
+   | `ASSISTANT_EFFORT` | Optional; `low`, `medium`, `high`, `xhigh` or `max`. Default `medium`; the AI assistant card under System Settings → Features overrides it |
 
    Use `ASSISTANT_TOKEN`, not `ASSISTANT_TOKEN_FILE`: Compose passes the same value to the API and the container, and the container reads only `ASSISTANT_TOKEN`.
 

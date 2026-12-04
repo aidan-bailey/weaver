@@ -347,6 +347,26 @@ ADEVT-136 session with the owner's approval:
 - **ADEVT-136:** the nav list, the `sidebarNav` builders, greyed-out entries,
   the palette catalog and its four specs.
 
+ADEVT-136 confirmed the split. What it changes, so the merge goes cleanly:
+- **`AppSidebar.tsx`:** it replaces the namespace and project sections with
+  one scoped list (`scopedNavItems(t, scope, user, agentsEnabled)`, read via
+  `useScope()`), drops the `customerProject` prop (the builder applies the
+  customer gate from the user), and adds a `DisabledNavItem` for greyed-out
+  entries. It leaves `renderNamespaceBanner` and its call alone for 138 to
+  remove. It keeps the `projectKey` prop and the `setLastProjectKey` effect,
+  which 138 retires when it lifts the sidebar (the write moves to
+  `NamespaceGuard`, as above). It doesn't touch the `mobileOnly` branch, the
+  desktop `<nav>` wrapper, the collapse toggle or `createModal`.
+- **`AppShell.tsx`:** in the effect that calls `clearLastProjectKey()` on a
+  404/403, it also resets the remembered scope's project to All when that
+  project is the dead key. 138 keeps that behaviour when it reworks the top bar.
+- **`mobile-hamburger.spec.ts`:** it fixes a comment and adds "greys out
+  project-only pages in the hamburger menu under All". 138's new tests go
+  beside it.
+- **Also 136's:** `CommandPalette.tsx`, `useNavigationCatalog.ts`,
+  `sidebarNav.ts`, `navigationCatalog.ts`, `sidebar.spec.ts`,
+  `command-palette.spec.ts`.
+
 **Base and order** *(my call)*: build on this branch as it is (`main` with
 ADEVT-134), without waiting for ADEVT-136. Whichever lands second merges the
 other's `AppSidebar.tsx` changes; both items move the sidebar's own project

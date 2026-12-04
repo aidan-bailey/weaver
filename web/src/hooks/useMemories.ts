@@ -1,0 +1,126 @@
+import { useCallback } from 'react'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { isAxiosError } from 'axios'
+import { memoriesApi } from '@/api/memories'
+import { getErrorKey } from '@/utils/apiError'
+import { decideWrite, type WriteCheck } from '@/utils/memoryWriteCheck'
+
+export const memoryKeys = {
+  all: (repoId: string) => ['memories', repoId] as const,
+  list: (repoId: string, includeDeleted: boolean) => [...memoryKeys.all(repoId), 'list', includeDeleted] as const,
+  file: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'file', path] as const,
+  versions: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'versions', path] as const,
+  version: (repoId: string, id: string) => [...memoryKeys.all(repoId), 'version', id] as const,
+}
+
+/** Retry once on a network or server failure, never on a 4xx: the answer won't change. */
+function retryUnlessClientError(failureCount: number, error: unknown): boolean {
+  const status = isAxiosError(error) ? error.response?.status : undefined
+  if (status !== undefined && status >= 400 && status < 500) return false
+  return failureCount < 1
+}
+
+export function useMemoryList(repoId: string, includeDeleted: boolean) {
+  return useQuery({
+    queryKey: memoryKeys.list(repoId, includeDeleted),
+    queryFn: () => memoriesApi.list(repoId, includeDeleted),
+    retry: retryUnlessClientError,
+  })
+}
+
+export function useMemoryFile(repoId: string, path: string, enabled: boolean) {
+  return useQuery({
+    queryKey: memoryKeys.file(repoId, path),
+    queryFn: () => memoriesApi.getFile(repoId, path),
+    enabled,
+    retry: retryUnlessClientError,
+  })
+}
+
+export function useMemoryVersions(repoId: string, path: string, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: memoryKeys.versions(repoId, path),
+    queryFn: ({ pageParam }) => memoriesApi.listVersions(repoId, path, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (p) => p.next_cursor ?? undefined,
+    enabled,
+    retry: retryUnlessClientError,
+  })
+}
+
+export function useMemoryVersion(repoId: string, versionId: string | null) {
+  return useQuery({
+    queryKey: memoryKeys.version(repoId, versionId ?? ''),
+    queryFn: () => memoriesApi.getVersion(repoId, versionId as string),
+    enabled: versionId !== null,
+    // A version is immutable, so a cached one never goes stale.
+    staleTime: Infinity,
+    retry: retryUnlessClientError,
+  })
+}
+
+export type WriteResult = { kind: 'done'; created: boolean } | { kind: 'blocked'; check: WriteCheck }
+
+/**
+ * Writes guarded by a fresh read: unless `force`, each call fetches the file's current head and
+ * returns `blocked` when `decideWrite` does not say `ok`. Errors are thrown for the caller to show.
+ */
+export function useMemoryWrite(repoId: string) {
+  const qc = useQueryClient()
+
+  const invalidateAll = useCallback(
+    () => qc.invalidateQueries({ queryKey: memoryKeys.all(repoId) }),
+    [qc, repoId],
+  )
+
+  /** Run a write; on a 403 `memory_write_forbidden`, refresh the list so `can_write` follows. */
+  const guarded = useCallback(
+    async <T,>(run: () => Promise<T>): Promise<T> => {
+      try {
+        return await run()
+      } catch (err) {
+        if (isAxiosError(err) && err.response?.status === 403 && getErrorKey(err) === 'memory_write_forbidden') {
+          await qc.invalidateQueries({ queryKey: [...memoryKeys.all(repoId), 'list'] })
+        }
+        throw err
+      }
+    },
+    [qc, repoId],
+  )
+
+  const checkThenPut = useCallback(
+    (
+      path: string,
+      content: string,
+      intent: 'update' | 'create',
+      expectedVersionId: string | null,
+      force = false,
+    ): Promise<WriteResult> =>
+      guarded(async () => {
+        if (!force) {
+          const check = decideWrite(intent, expectedVersionId, await memoriesApi.freshFile(repoId, path))
+          if (check.kind !== 'ok') return { kind: 'blocked', check }
+        }
+        const { created } = await memoriesApi.putFile(repoId, path, content)
+        await invalidateAll()
+        return { kind: 'done', created }
+      }),
+    [guarded, invalidateAll, repoId],
+  )
+
+  const checkThenDelete = useCallback(
+    (path: string, expectedVersionId: string, force = false): Promise<WriteResult> =>
+      guarded(async () => {
+        if (!force) {
+          const check = decideWrite('update', expectedVersionId, await memoriesApi.freshFile(repoId, path))
+          if (check.kind !== 'ok') return { kind: 'blocked', check }
+        }
+        await memoriesApi.deleteFile(repoId, path)
+        await invalidateAll()
+        return { kind: 'done', created: false }
+      }),
+    [guarded, invalidateAll, repoId],
+  )
+
+  return { checkThenPut, checkThenDelete }
+}

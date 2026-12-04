@@ -1627,6 +1627,7 @@
   "sidebar.agents": "에이전트",
   "sidebar.overview": "개요",
   "sidebar.projects": "프로젝트",
+  "sidebar.pickProject": "이 페이지를 열려면 프로젝트를 선택하세요",
   "sidebar.queues": "큐",
   "sidebar.settings": "설정",
   "sidebar.support": "지원",

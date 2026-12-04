@@ -1,25 +1,18 @@
-import { NavLink, useLocation, useParams } from 'react-router-dom'
-import { useEffect, useState, useRef } from 'react'
+import { NavLink, useLocation } from 'react-router-dom'
+import { useEffect, useId, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
-import { useNamespacePath, toUrlSegment, fromUrlSegment } from '@/hooks/useNamespacePath'
+import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useScope } from '@/hooks/useScope'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
-import {
-  isCustomerOnly as isCustomerOnlyUser,
-  isCustomerProject as isCustomerInProject,
-  namespaceNavItems,
-  namespaceSectionLabel,
-  projectNavItems,
-  userNavItems,
-} from '@/utils/sidebarNav'
-import type { SidebarNavItem } from '@/utils/sidebarNav'
+import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
+import type { ScopedNavItem, SidebarNavItem } from '@/utils/sidebarNav'
 import {
   FolderKanban,
   Settings,
@@ -37,10 +30,49 @@ interface NavItem extends SidebarNavItem {
   badge?: number
 }
 
+/**
+ * A project-only page while Project is All: greyed out and not a link, with
+ * the reason on hover. A `role="link"` span (no `href`, not focusable) keeps
+ * the entry in the accessibility tree as a disabled link named by its label,
+ * described by the hint. The tooltip is `aria-hidden`, so it adds nothing to
+ * the name; collapsed, the label has its own `sr-only` span for the name.
+ */
+function DisabledNavItem({ item, showLabels }: { item: ScopedNavItem; showLabels: boolean }) {
+  const { t } = useTranslation()
+  const hintId = useId()
+
+  return (
+    <li>
+      <span
+        role="link"
+        aria-disabled="true"
+        aria-describedby={hintId}
+        className={`group/nav relative flex items-center gap-3 rounded-md text-sm font-medium min-w-0 cursor-not-allowed text-gray-400 dark:text-gray-600 ${
+          !showLabels ? 'justify-center px-0 py-2' : 'px-3 py-2'
+        }`}
+      >
+        <item.icon className="h-5 w-5 shrink-0" />
+        {showLabels ? (
+          <span className="flex-1 truncate">{item.label}</span>
+        ) : (
+          <span className="sr-only">{item.label}</span>
+        )}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50"
+        >
+          {!showLabels && <span className="block">{item.label}</span>}
+          <span id={hintId}>{t('sidebar.pickProject')}</span>
+        </span>
+      </span>
+    </li>
+  )
+}
+
 export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const { t } = useTranslation()
-  const { p, segment } = useNamespacePath()
-  const { namespace: routeSegment } = useParams<{ namespace: string }>()
+  const { p } = useNamespacePath()
+  const { scope } = useScope()
   const { collapsed, toggleCollapsed, mobileOpen, closeMobile } = useSidebar('app')
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const location = useLocation()
@@ -63,13 +95,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
     return () => document.removeEventListener('mousedown', handler)
   }, [nsDropdownOpen])
 
-  // The URL's project on a scoped page, the remembered one elsewhere.
-  const { scope } = useScope()
-  const activeProjectKey = scope.projectKey ?? undefined
   const { user } = useAuth()
-
-  // Customer project: the user's portal_projects name the active project
-  const isCustomerProject = isCustomerInProject(user, activeProjectKey)
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
   const isCustomerOnly = isCustomerOnlyUser(user)
@@ -90,26 +116,15 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
     return item
   })
 
-  const projectBase = activeProjectKey ? p(`/projects/${activeProjectKey}`) : ''
   const { enabled: agentsEnabled } = useLoomSettings()
 
-  // Namespace-level pages: all namespaces in `d`, otherwise the active one. The
-  // heading follows the URL, which is right before the namespace list has loaded.
-  const urlSegment = routeSegment ?? segment
-  const namespaceNav: NavItem[] = namespaceNavItems(t, `/${segment}`, agentsEnabled)
-  const namespaceHeading = namespaceSectionLabel(
-    t,
-    urlSegment,
-    namespaces.find((ns) => ns.slug === fromUrlSegment(urlSegment))?.display_name,
-  )
+  // One list for the current scope: a project's pages, or under Project = All
+  // the namespace's; project-only pages are greyed out, in builder order.
+  const scopedNav = scopedNavItems(t, scope, user, agentsEnabled)
 
-  const projectNav: NavItem[] = activeProjectKey
-    ? projectNavItems(t, projectBase, isCustomerProject, agentsEnabled)
-    : []
-
-  function renderNavItem(item: NavItem, showLabels: boolean) {
+  function renderNavItem(item: NavItem, showLabels: boolean, key: string = item.to) {
     return (
-      <li key={item.to}>
+      <li key={key}>
         <NavLink
           to={item.to}
           end={item.end}
@@ -159,7 +174,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
 
   function renderProjectsLink(showLabels: boolean) {
     // When a project is active: expanded shows icon + Projects + badge right-aligned; collapsed shows full-width badge
-    if (activeProjectKey) {
+    if (scope.projectKey) {
       if (!showLabels) {
         // Collapsed: full-width project key badge
         return (
@@ -181,7 +196,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
                 }`
               }
             >
-              {activeProjectKey}
+              {scope.projectKey}
               <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50">
                 {t('sidebar.projects')}
               </span>
@@ -213,7 +228,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
             <FolderKanban className="h-5 w-5 shrink-0" />
             <span className="flex-1 truncate">{t('sidebar.projects')}</span>
             <span className="ml-auto inline-flex items-center justify-center rounded-md bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold px-1.5 py-1 shrink-0">
-              {activeProjectKey}
+              {scope.projectKey}
             </span>
           </NavLink>
         </li>
@@ -361,32 +376,22 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
         {/* Namespace banner */}
         {renderNamespaceBanner(showLabels)}
 
-        {/* Namespace-level pages — hidden when user is customer in all projects */}
-        {!isCustomerOnly && (
-          <>
-            {showLabels ? (
-              <div className="px-3 pt-1 pb-1 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
-                {namespaceHeading}
-              </div>
-            ) : (
-              <div className="border-t border-gray-200 dark:border-gray-700 my-1" />
-            )}
-            <ul className="space-y-1">
-              {namespaceNav.map((item) => renderNavItem(item, showLabels))}
-            </ul>
-            <div className="border-t border-gray-200 dark:border-gray-700 my-2" />
-          </>
-        )}
-
         {/* Projects section */}
         <ul className="space-y-1">
           {renderProjectsLink(showLabels)}
         </ul>
 
-        {/* Active project context */}
-        {activeProjectKey && projectNav.length > 0 && (
+        {/* The current scope's pages */}
+        {scopedNav.length > 0 && (
           <ul className="space-y-1 mt-1">
-            {projectNav.map((item) => renderNavItem(item, showLabels))}
+            {/* Keyed by page: every disabled entry has `to: ''`. */}
+            {scopedNav.map((item) =>
+              item.disabled ? (
+                <DisabledNavItem key={item.page} item={item} showLabels={showLabels} />
+              ) : (
+                renderNavItem(item, showLabels, item.page)
+              ),
+            )}
           </ul>
         )}
       </>

@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { useNamespacePath, toUrlSegment, fromUrlSegment } from '@/hooks/useNamespacePath'
+import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useAuth } from '@/contexts/AuthContext'
@@ -27,6 +27,7 @@ import { useDebounce } from '@/hooks/useDebounce'
 import { usePreference } from '@/hooks/usePreferences'
 import { useLastProjectKey } from '@/hooks/useLastProjectKey'
 import { useNavigationCatalog } from '@/hooks/useNavigationCatalog'
+import { useScope } from '@/hooks/useScope'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import {
   composePalette,
@@ -109,10 +110,8 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   const navigate = useNavigate()
   const { guardedNavigate } = useNavigationGuard()
   const { segment } = useNamespacePath()
-  const { namespace: routeSegment } = useParams<{ namespace: string }>()
   const { namespaces, setActiveNamespace, showSwitcher } = useNamespaceContext()
-  // The namespace-pages heading follows the URL, which is right before the namespace list has loaded.
-  const urlSegment = routeSegment ?? segment
+  const { scope } = useScope()
   const { user } = useAuth()
 
   const lastProjectKey = useLastProjectKey()
@@ -136,7 +135,7 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   const { data: strikethroughPref } = usePreference<boolean>('strikethrough_completed')
   const strikethroughEnabled = strikethroughPref ?? true
 
-  const catalog = useNavigationCatalog(activeProjectKey)
+  const catalog = useNavigationCatalog()
   // Namespace rows are meaningless on an instance with namespaces turned off,
   // the same condition AppSidebar hides its switcher under.
   const navEntries = useMemo(
@@ -318,16 +317,16 @@ export function CommandPalette({ open, onClose, projectKey }: CommandPaletteProp
   )
 
   /**
-   * Heading for a navigation group; the project group names the project and
-   * the namespace-pages group names the namespace, as the sidebar does.
+   * Heading for a navigation group; the scope group names the scope's project,
+   * or under Project = All its namespace (All namespaces in Global).
    */
   const navGroupLabel = (group: NavigationEntry['group']) => {
-    if (group === 'project') return t('palette.group.project', { project: activeProjectKey ?? '' })
-    if (group === 'namespacePages') {
+    if (group === 'scope') {
+      if (scope.projectKey) return t('palette.group.project', { project: scope.projectKey })
       return namespaceSectionLabel(
         t,
-        urlSegment,
-        namespaces.find((ns) => ns.slug === fromUrlSegment(urlSegment))?.display_name,
+        toUrlSegment(scope.namespace),
+        namespaces.find((ns) => ns.slug === scope.namespace)?.display_name,
       )
     }
     return t(`palette.group.${group}`)

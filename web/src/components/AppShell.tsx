@@ -10,6 +10,7 @@ import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useProject, useAllProjects } from '@/hooks/useProjects'
 import { useLastProjectKey, clearLastProjectKey } from '@/hooks/useLastProjectKey'
+import { getRememberedScope, rememberScope } from '@/hooks/useRememberedScope'
 import { Avatar } from '@/components/ui/Avatar'
 import { Modal } from '@/components/ui/Modal'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
@@ -111,6 +112,12 @@ function AppShellContent() {
     const status = (activeProjectError as { response?: { status?: number } })?.response?.status
     if (status === 404 || status === 403) {
       clearLastProjectKey()
+      // The remembered scope names the same dead project, which would keep the
+      // sidebar listing its pages on user pages.
+      const remembered = getRememberedScope()
+      if (remembered.projectKey === lastProjectKey) {
+        rememberScope({ namespace: remembered.namespace, projectKey: null })
+      }
     }
   }, [routeProjectKey, lastProjectKey, customerActiveProject, activeProjectError])
 

@@ -89,10 +89,8 @@ test.describe('Command palette — navigation catalog', () => {
     for (const label of ['Overview', 'Queues', 'Workflows', 'Settings']) {
       await expect(navRow(page, label)).toHaveCount(1);
     }
-    // Items and Milestones are listed twice: once for the project, once for the
-    // namespace-level pages.
     for (const label of ['Items', 'Milestones']) {
-      await expect(navRow(page, label)).toHaveCount(2);
+      await expect(navRow(page, label)).toHaveCount(1);
     }
     // Personal pages and preferences, which do not depend on a project.
     for (const label of ['Projects', 'Inbox', 'Watchlist', 'Feed', 'Profile', 'Appearance']) {
@@ -105,6 +103,25 @@ test.describe('Command palette — navigation catalog', () => {
     ).toBeVisible();
   });
 
+  test('under All the palette leaves out the greyed-out pages', async ({ page }) => {
+    await page.goto('/d/items');
+    await dismissWelcomeModal(page);
+    await expect(page.getByRole('heading', { name: /items/i })).toBeVisible({ timeout: 5000 });
+
+    await openPalette(page);
+
+    // Project-only pages are greyed out in the sidebar, so not offered here.
+    for (const label of ['Overview', 'Queues', 'Workflows', 'Settings']) {
+      await expect(navRow(page, label)).toHaveCount(0);
+    }
+    for (const label of ['Items', 'Milestones']) {
+      await expect(navRow(page, label)).toHaveCount(1);
+    }
+
+    await navRow(page, 'Items').click();
+    await expect(page).toHaveURL(/\/d\/items$/, { timeout: 5000 });
+  });
+
   test('filtering on "milestone" reaches the active project milestones page', async ({
     page,
     testProject,
@@ -115,9 +132,8 @@ test.describe('Command palette — navigation catalog', () => {
 
     await openPaletteAndType(page, 'milestone');
 
-    // The project's row comes first; the namespace-level Milestones follows it.
     const rows = navRow(page, 'Milestones');
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(1);
     await rows.first().click();
 
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/milestones$`), {

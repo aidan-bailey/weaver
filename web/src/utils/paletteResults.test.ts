@@ -3,6 +3,8 @@ import en from '@/i18n/en.json'
 import { buildNavigationCatalog } from './navigationCatalog'
 import type { CatalogNamespace, NavigationEntry } from './navigationCatalog'
 import type { NavUser } from './sidebarNav'
+import { GLOBAL_SCOPE } from './scope'
+import type { Scope } from './scope'
 import {
   composePalette,
   dedupeSemanticResults,
@@ -31,6 +33,8 @@ function t(key: string, params?: Record<string, unknown>): string {
 const MEMBER: NavUser = { global_role: 'member', total_project_count: 3 }
 const ADMIN: NavUser = { global_role: 'admin', total_project_count: 3 }
 
+const TF: Scope = { namespace: 'default', projectKey: 'TF' }
+
 const ACME: CatalogNamespace = {
   slug: 'acme',
   display_name: 'Acme',
@@ -40,14 +44,14 @@ const ACME: CatalogNamespace = {
 }
 
 function catalog(
-  overrides: { user?: NavUser | null; activeProjectKey?: string; namespaces?: CatalogNamespace[] } = {},
+  overrides: { user?: NavUser | null; scope?: Scope; namespaces?: CatalogNamespace[] } = {},
 ): NavigationEntry[] {
   return buildNavigationCatalog({
     t,
     p: (path) => `/d${path}`,
     toSegment: (slug) => (slug === 'default' ? 'd' : slug),
     user: overrides.user === undefined ? MEMBER : overrides.user,
-    activeProjectKey: overrides.activeProjectKey,
+    scope: overrides.scope ?? GLOBAL_SCOPE,
     namespaces: overrides.namespaces ?? [],
   })
 }
@@ -72,16 +76,16 @@ const rowLabels = (rows: readonly PaletteRow[]) => rows.map(rowLabel)
 
 describe('groupNavigationEntries', () => {
   it('splits the catalog into contiguous runs, one per group', () => {
-    const sections = groupNavigationEntries(catalog({ activeProjectKey: 'TF', namespaces: [ACME] }))
-    expect(sections.map((s) => s.group)).toEqual(['project', 'namespacePages', 'user', 'preferences', 'namespace'])
-    expect(sections[0].entries.every((e) => e.group === 'project')).toBe(true)
+    const sections = groupNavigationEntries(catalog({ scope: TF, namespaces: [ACME] }))
+    expect(sections.map((s) => s.group)).toEqual(['scope', 'user', 'preferences', 'namespace'])
+    expect(sections[0].entries.every((e) => e.group === 'scope')).toBe(true)
   })
 
   it('keeps the admin run for an admin and drops it for a member', () => {
     expect(groupNavigationEntries(catalog({ user: ADMIN })).map((s) => s.group))
-      .toEqual(['namespacePages', 'user', 'preferences', 'admin'])
+      .toEqual(['scope', 'user', 'preferences', 'admin'])
     expect(groupNavigationEntries(catalog({ user: MEMBER })).map((s) => s.group))
-      .toEqual(['namespacePages', 'user', 'preferences'])
+      .toEqual(['scope', 'user', 'preferences'])
   })
 
   it('returns nothing for an empty match', () => {
@@ -131,28 +135,26 @@ describe('dedupeSemanticResults', () => {
 describe('composePalette — result composition', () => {
   it('puts navigation above entity results', () => {
     const { rows } = composePalette({
-      navEntries: catalog({ activeProjectKey: 'TF' }),
+      navEntries: catalog({ scope: TF }),
       query: 'milestone',
       ftsResults: [result('milestone', 'Q3 milestone')],
     })
-    // The project's Milestones and the namespace-level Milestones, then the hit.
-    expect(rowLabels(rows)).toEqual(['Milestones', 'Milestones', 'Q3 milestone'])
+    expect(rowLabels(rows)).toEqual(['Milestones', 'Q3 milestone'])
     expect(rows[0].kind).toBe('nav')
-    expect(rows[1].kind).toBe('nav')
-    expect(rows[2].kind).toBe('entity')
+    expect(rows[1].kind).toBe('entity')
   })
 
   it('offers the active project\'s Milestones section for "milestone"', () => {
     const { navSections } = composePalette({
-      navEntries: catalog({ activeProjectKey: 'TF' }),
+      navEntries: catalog({ scope: TF }),
       query: 'milestone',
     })
-    expect(navSections.map((s) => s.group)).toEqual(['project', 'namespacePages'])
+    expect(navSections.map((s) => s.group)).toEqual(['scope'])
+    expect(navSections[0].entries).toHaveLength(1)
     expect(navSections[0].entries[0].target).toEqual({
       kind: 'route',
       to: '/d/projects/TF/milestones',
     })
-    expect(navSections[1].entries[0].target).toEqual({ kind: 'route', to: '/d/milestones' })
   })
 
   it('offers Preferences → Appearance for "appearance"', () => {
@@ -175,7 +177,7 @@ describe('composePalette — result composition', () => {
 
   it('matches navigation from the very first character, below the entity floor', () => {
     const { navSections, ftsSections } = composePalette({
-      navEntries: catalog({ activeProjectKey: 'TF' }),
+      navEntries: catalog({ scope: TF }),
       query: 'm',
       // useSearch returns nothing below two characters, so nothing is passed.
     })
@@ -184,7 +186,7 @@ describe('composePalette — result composition', () => {
   })
 
   it('shows the whole catalog and no entity results for an empty query', () => {
-    const entries = catalog({ user: ADMIN, activeProjectKey: 'TF', namespaces: [ACME] })
+    const entries = catalog({ user: ADMIN, scope: TF, namespaces: [ACME] })
     const { rows, navSections, ftsSections, semanticSections } = composePalette({
       navEntries: entries,
       query: '',
@@ -192,7 +194,7 @@ describe('composePalette — result composition', () => {
     expect(rows).toHaveLength(entries.length)
     expect(rows.every((r) => r.kind === 'nav')).toBe(true)
     expect(navSections.map((s) => s.group)).toEqual([
-      'project', 'namespacePages', 'user', 'preferences', 'admin', 'namespace',
+      'scope', 'user', 'preferences', 'admin', 'namespace',
     ])
     expect(ftsSections).toEqual([])
     expect(semanticSections).toEqual([])
@@ -218,7 +220,7 @@ describe('composePalette — result composition', () => {
 
   it('gives every row a unique, stable id', () => {
     const { rows } = composePalette({
-      navEntries: catalog({ user: ADMIN, activeProjectKey: 'TF', namespaces: [ACME] }),
+      navEntries: catalog({ user: ADMIN, scope: TF, namespaces: [ACME] }),
       query: '',
       ftsResults: [result('work_item', 'a')],
     })
@@ -253,8 +255,8 @@ describe('composePalette — the project scope carve-out', () => {
 
 describe('moveSelection — one selection across the group boundary', () => {
   const rows = composePalette({
-    // Project entries only: the one navigation row these cases cross over from.
-    navEntries: catalog({ activeProjectKey: 'TF' }).filter((e) => e.group === 'project'),
+    // Scope entries only: the one navigation row these cases cross over from.
+    navEntries: catalog({ scope: TF }).filter((e) => e.group === 'scope'),
     query: 'milestone',
     ftsResults: [result('milestone', 'Q3 milestone'), result('milestone', 'Q4 milestone')],
   }).rows

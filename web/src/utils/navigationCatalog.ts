@@ -20,18 +20,17 @@ import { Building2, FolderKanban, Settings } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
   isCustomerOnly,
-  isCustomerProject,
   isSystemAdmin,
-  namespaceNavItems,
   preferencesNavItems,
-  projectNavItems,
+  scopedNavItems,
   systemSettingsNavItems,
   userNavItems,
 } from '@/utils/sidebarNav'
 import type { NavUser, SidebarNavItem, Translate } from '@/utils/sidebarNav'
+import type { Scope } from '@/utils/scope'
 
 /** Which section of the palette an entry belongs to. */
-export type NavigationGroupId = 'project' | 'namespacePages' | 'user' | 'preferences' | 'admin' | 'namespace'
+export type NavigationGroupId = 'scope' | 'user' | 'preferences' | 'admin' | 'namespace'
 
 /**
  * What activating an entry does. `route` is an ordinary client-side navigation;
@@ -74,8 +73,8 @@ export interface NavigationCatalogInput {
   /** Maps a namespace slug to its URL segment (`toUrlSegment`). */
   toSegment: (slug: string) => string
   user: NavUser | null | undefined
-  /** Project whose sections to list; omit when no project is active. */
-  activeProjectKey?: string
+  /** The current scope; its pages are the `scope` group. */
+  scope: Scope
   /** Namespaces the user has access to. */
   namespaces: readonly CatalogNamespace[]
   /** Whether the loom integration is on, which adds the Agents pages. */
@@ -93,33 +92,27 @@ function fromSidebar(group: NavigationGroupId, items: SidebarNavItem[]): Navigat
 }
 
 /**
- * Build the full navigation catalog for a user. Order is stable: active project
- * sections, namespace pages, personal pages, preferences, system settings, namespaces.
+ * Build the full navigation catalog for a user. Order is stable: the scope's
+ * pages, personal pages, preferences, system settings, namespaces.
  */
 export function buildNavigationCatalog(input: NavigationCatalogInput): NavigationEntry[] {
-  const { t, p, toSegment, user, activeProjectKey, namespaces, agentsEnabled } = input
+  const { t, p, toSegment, user, scope, namespaces, agentsEnabled } = input
   const entries: NavigationEntry[] = []
 
-  // Active project sections — absent entirely when no project is active.
-  // A customer in that project gets Support and nothing else.
-  if (activeProjectKey) {
-    const base = p(`/projects/${activeProjectKey}`)
-    entries.push(
-      ...fromSidebar('project', projectNavItems(t, base, isCustomerProject(user, activeProjectKey), agentsEnabled)),
-    )
-  }
-
-  // Namespace-level pages — hidden for users who are customers in every
-  // project, matching what AppSidebar does. `p('/')` is `/<segment>/`; the
-  // builder wants the base without the trailing slash.
-  if (!isCustomerOnly(user)) {
-    const nsBase = p('/').replace(/\/+$/, '')
-    entries.push(...fromSidebar('namespacePages', namespaceNavItems(t, nsBase, agentsEnabled)))
-  }
+  // The scope's pages, the sidebar's list minus its greyed-out entries (a
+  // palette row that can't be opened has no use). The builder applies both
+  // customer gates: a customer in the scope's project gets Support and nothing
+  // else, and a customer in every project gets nothing under All.
+  entries.push(
+    ...fromSidebar(
+      'scope',
+      scopedNavItems(t, scope, user, agentsEnabled).filter((item) => !item.disabled),
+    ),
+  )
 
   // The project list. Deliberately first in the `user` group and outside the
   // `isCustomerOnly` gate, mirroring AppSidebar, which links `/projects` for
-  // everyone. It must not depend on `activeProjectKey`: with `g p` retired,
+  // everyone. It must not depend on the scope's project: with `g p` retired,
   // the palette is the only way to reach the list, including from a session
   // that has never opened a project.
   entries.push(

@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
+
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
@@ -189,7 +191,9 @@ func (r *WorkflowRepository) Update(ctx context.Context, wf *model.Workflow) err
 	return nil
 }
 
-// ReplaceStatusesAndTransitions replaces all statuses and transitions for a workflow.
+// ReplaceStatusesAndTransitions replaces all statuses and transitions for a
+// workflow. Transitions are matched by their from→to pair: one the new set
+// keeps keeps its ID (and its transition actions), one it drops is deleted.
 func (r *WorkflowRepository) ReplaceStatusesAndTransitions(ctx context.Context, wf *model.Workflow) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -205,10 +209,17 @@ func (r *WorkflowRepository) ReplaceStatusesAndTransitions(ctx context.Context, 
 		return fmt.Errorf("updating workflow: %w", err)
 	}
 
-	// Delete existing statuses and transitions (cascading via FK)
-	_, err = tx.ExecContext(ctx, `DELETE FROM workflow_transitions WHERE workflow_id = $1`, wf.ID)
+	// Delete only the transitions the new set drops: the ones it keeps hold
+	// their IDs, and with them their transition actions, which cascade from
+	// workflow_transitions.
+	from := make([]string, len(wf.Transitions))
+	to := make([]string, len(wf.Transitions))
+	for i, t := range wf.Transitions {
+		from[i], to[i] = t.FromStatus, t.ToStatus
+	}
+	_, err = tx.ExecContext(ctx, deleteRemovedTransitionsQuery, wf.ID, pq.Array(from), pq.Array(to))
 	if err != nil {
-		return fmt.Errorf("deleting transitions: %w", err)
+		return fmt.Errorf("deleting removed transitions: %w", err)
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM workflow_statuses WHERE workflow_id = $1`, wf.ID)
 	if err != nil {
@@ -231,24 +242,35 @@ func (r *WorkflowRepository) ReplaceStatusesAndTransitions(ctx context.Context, 
 		}
 	}
 
-	// Re-insert transitions
+	// Insert new transitions and rename kept ones; a kept one keeps its ID.
 	for i := range wf.Transitions {
 		t := &wf.Transitions[i]
 		if t.ID == uuid.Nil {
 			t.ID = uuid.New()
 		}
 		t.WorkflowID = wf.ID
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO workflow_transitions (id, workflow_id, from_status, to_status, name)
-			 VALUES ($1, $2, $3, $4, $5)`,
-			t.ID, t.WorkflowID, t.FromStatus, t.ToStatus, t.Name)
+		err = tx.QueryRowContext(ctx, upsertTransitionQuery,
+			t.ID, t.WorkflowID, t.FromStatus, t.ToStatus, t.Name).Scan(&t.ID)
 		if err != nil {
-			return fmt.Errorf("inserting workflow transition %q->%q: %w", t.FromStatus, t.ToStatus, err)
+			return fmt.Errorf("upserting workflow transition %q->%q: %w", t.FromStatus, t.ToStatus, err)
 		}
 	}
 
 	return tx.Commit()
 }
+
+// deleteRemovedTransitionsQuery deletes a workflow's transitions whose
+// from→to pair is not in the new set ($2 and $3 hold the pairs' halves).
+const deleteRemovedTransitionsQuery = `DELETE FROM workflow_transitions
+	WHERE workflow_id = $1
+	  AND (from_status, to_status) NOT IN (SELECT * FROM unnest($2::text[], $3::text[]))`
+
+// upsertTransitionQuery inserts a transition, or renames the existing one
+// with the same from→to pair; either way it returns the row's ID.
+const upsertTransitionQuery = `INSERT INTO workflow_transitions (id, workflow_id, from_status, to_status, name)
+	VALUES ($1, $2, $3, $4, $5)
+	ON CONFLICT (workflow_id, from_status, to_status) DO UPDATE SET name = EXCLUDED.name
+	RETURNING id`
 
 // Delete removes a workflow and all its statuses and transitions.
 func (r *WorkflowRepository) Delete(ctx context.Context, id uuid.UUID) error {

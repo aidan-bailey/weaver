@@ -1,0 +1,77 @@
+package model
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Transition action types: what an action does to the work item's agent session.
+const (
+	TransitionActionStartSession  = "start_session"
+	TransitionActionPromptSession = "prompt_session"
+	TransitionActionEndSession    = "end_session"
+)
+
+// Session policies: how an action treats the work item's active agent session.
+// A work item has at most one active session (loom_sessions_active).
+const (
+	// SessionPolicyNew ends any active session, then starts a new one.
+	SessionPolicyNew = "new"
+	// SessionPolicyReuse prompts the active session, and fails without one.
+	SessionPolicyReuse = "reuse"
+	// SessionPolicyReuseOrNew prompts the active session, or starts one.
+	SessionPolicyReuseOrNew = "reuse_or_new"
+	// SessionPolicyEnd optionally sends a final prompt, then ends the active session.
+	SessionPolicyEnd = "end"
+)
+
+// TransitionActionContextFields lists the work item data an action can send
+// along with its prompt, in display order.
+var TransitionActionContextFields = []string{
+	"title",
+	"description",
+	"comments",
+	"repositories",
+	"relations",
+	"labels",
+	"sub_items",
+}
+
+// TransitionActionPlaceholders lists the names a prompt template may use as
+// {{name}}: every context field, plus the item's scalar fields and the
+// transition being taken.
+var TransitionActionPlaceholders = append(append([]string{}, TransitionActionContextFields...),
+	"display_id",
+	"type",
+	"status",
+	"priority",
+	"from_status",
+	"to_status",
+	"project_key",
+	"url",
+)
+
+// TransitionAction is an agentic action attached to a workflow transition,
+// run when a human moves a work item across that transition.
+type TransitionAction struct {
+	ID                  uuid.UUID  `json:"id"`
+	TransitionID        uuid.UUID  `json:"transition_id"`
+	ActionType          string     `json:"action_type"`
+	Prompt              *string    `json:"prompt,omitempty"`
+	ContextFields       []string   `json:"context_fields"`
+	SessionPolicy       string     `json:"session_policy"`
+	PostOutputAsComment bool       `json:"post_output_as_comment"`
+	Enabled             bool       `json:"enabled"`
+	Position            int        `json:"position"`
+	CreatedBy           *uuid.UUID `json:"created_by,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+}
+
+// TransitionScope is a transition together with its workflow's scope, which
+// decides whether actions may attach to it.
+type TransitionScope struct {
+	Transition        WorkflowTransition
+	WorkflowProjectID *uuid.UUID
+}

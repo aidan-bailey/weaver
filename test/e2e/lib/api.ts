@@ -673,7 +673,7 @@ export async function getWorkflow(
   request: APIRequestContext,
   adminToken: string,
   workflowId: string,
-): Promise<{ id: string; name: string; statuses: { name: string; category: string }[]; transitions: { from_status: string; to_status: string }[] }> {
+): Promise<WorkflowDetail> {
   const res = await request.get(`${BASE_URL}/api/v1/admin/workflows/${workflowId}`, {
     headers: { Authorization: `Bearer ${adminToken}` },
   });
@@ -764,6 +764,92 @@ export async function setProjectTypeWorkflow(
     },
   );
   if (!res.ok()) throw new Error(`Set type workflow failed (${res.status()}): ${await res.text()}`);
+}
+
+export interface WorkflowDetail {
+  id: string;
+  project_id?: string;
+  name: string;
+  statuses: { name: string; category: string }[];
+  transitions: { id: string; from_status: string; to_status: string; name?: string | null }[];
+}
+
+/** Replaces an admin workflow's statuses and transitions (PATCH /admin/workflows/:id). */
+export async function updateWorkflow(
+  request: APIRequestContext,
+  adminToken: string,
+  workflowId: string,
+  input: Partial<CreateWorkflowInput>,
+): Promise<WorkflowDetail> {
+  const res = await request.patch(`${BASE_URL}/api/v1/admin/workflows/${workflowId}`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: input,
+  });
+  if (!res.ok()) throw new Error(`Update workflow failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+/** Creates a project-scoped workflow and returns its detail, transitions included. */
+export async function createProjectWorkflow(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  input: CreateWorkflowInput,
+  namespaceSlug = 'default',
+): Promise<WorkflowDetail> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespaceSlug}/projects/${projectKey}/workflows`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: input,
+  });
+  if (!res.ok()) throw new Error(`Create project workflow failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+// --- Transition actions (admin) ---
+
+export interface TransitionAction {
+  id: string;
+  transition_id: string;
+  action_type: 'start_session' | 'prompt_session' | 'end_session';
+  prompt: string | null;
+  context_fields: string[];
+  session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end';
+  post_output_as_comment: boolean;
+  enabled: boolean;
+  position: number;
+  created_by: string | null;
+}
+
+export function transitionActionsUrl(workflowId: string, transitionId: string): string {
+  return `${BASE_URL}/api/v1/admin/workflows/${workflowId}/transitions/${transitionId}/actions`;
+}
+
+export async function listTransitionActions(
+  request: APIRequestContext,
+  adminToken: string,
+  workflowId: string,
+  transitionId: string,
+): Promise<TransitionAction[]> {
+  const res = await request.get(transitionActionsUrl(workflowId, transitionId), {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`List transition actions failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
+}
+
+export async function createTransitionAction(
+  request: APIRequestContext,
+  adminToken: string,
+  workflowId: string,
+  transitionId: string,
+  input: Partial<Omit<TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>>,
+): Promise<TransitionAction> {
+  const res = await request.post(transitionActionsUrl(workflowId, transitionId), {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: input,
+  });
+  if (!res.ok()) throw new Error(`Create transition action failed (${res.status()}): ${await res.text()}`);
+  return (await res.json()).data;
 }
 
 // --- Preferences ---

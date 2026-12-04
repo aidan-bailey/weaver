@@ -1,0 +1,571 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// mockTransitionActionRepo keeps transitions and actions in memory. Its
+// ActionsFor mirrors the SQL: enabled actions of a system-wide workflow's
+// transition, by position.
+type mockTransitionActionRepo struct {
+	scopes  map[uuid.UUID]model.TransitionScope // by transition ID
+	actions map[uuid.UUID]*model.TransitionAction
+	created int
+}
+
+func newMockTransitionActionRepo() *mockTransitionActionRepo {
+	return &mockTransitionActionRepo{
+		scopes:  make(map[uuid.UUID]model.TransitionScope),
+		actions: make(map[uuid.UUID]*model.TransitionAction),
+	}
+}
+
+func (m *mockTransitionActionRepo) addTransition(workflowID uuid.UUID, projectID *uuid.UUID, from, to string) uuid.UUID {
+	id := uuid.New()
+	m.scopes[id] = model.TransitionScope{
+		Transition:        model.WorkflowTransition{ID: id, WorkflowID: workflowID, FromStatus: from, ToStatus: to},
+		WorkflowProjectID: projectID,
+	}
+	return id
+}
+
+func (m *mockTransitionActionRepo) GetTransitionScope(_ context.Context, workflowID, transitionID uuid.UUID) (*model.TransitionScope, error) {
+	sc, ok := m.scopes[transitionID]
+	if !ok || sc.Transition.WorkflowID != workflowID {
+		return nil, model.ErrNotFound
+	}
+	return &sc, nil
+}
+
+func (m *mockTransitionActionRepo) sorted(keep func(*model.TransitionAction) bool) []model.TransitionAction {
+	var out []model.TransitionAction
+	for _, a := range m.actions {
+		if keep(a) {
+			out = append(out, *a)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Position != out[j].Position {
+			return out[i].Position < out[j].Position
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out
+}
+
+func (m *mockTransitionActionRepo) ListByTransition(_ context.Context, transitionID uuid.UUID) ([]model.TransitionAction, error) {
+	return m.sorted(func(a *model.TransitionAction) bool { return a.TransitionID == transitionID }), nil
+}
+
+func (m *mockTransitionActionRepo) GetByID(_ context.Context, transitionID, actionID uuid.UUID) (*model.TransitionAction, error) {
+	a, ok := m.actions[actionID]
+	if !ok || a.TransitionID != transitionID {
+		return nil, model.ErrNotFound
+	}
+	cp := *a
+	return &cp, nil
+}
+
+func (m *mockTransitionActionRepo) Create(_ context.Context, a *model.TransitionAction) error {
+	pos := 0
+	for _, other := range m.actions {
+		if other.TransitionID == a.TransitionID && other.Position >= pos {
+			pos = other.Position + 1
+		}
+	}
+	m.created++
+	a.Position = pos
+	a.CreatedAt = time.Unix(int64(m.created), 0).UTC()
+	a.UpdatedAt = a.CreatedAt
+	cp := *a
+	m.actions[a.ID] = &cp
+	return nil
+}
+
+func (m *mockTransitionActionRepo) Update(_ context.Context, a *model.TransitionAction) error {
+	if _, ok := m.actions[a.ID]; !ok {
+		return model.ErrNotFound
+	}
+	cp := *a
+	m.actions[a.ID] = &cp
+	return nil
+}
+
+func (m *mockTransitionActionRepo) Delete(_ context.Context, transitionID, actionID uuid.UUID) error {
+	a, ok := m.actions[actionID]
+	if !ok || a.TransitionID != transitionID {
+		return model.ErrNotFound
+	}
+	delete(m.actions, actionID)
+	return nil
+}
+
+func (m *mockTransitionActionRepo) Reorder(_ context.Context, transitionID uuid.UUID, ids []uuid.UUID) error {
+	for i, id := range ids {
+		a, ok := m.actions[id]
+		if !ok || a.TransitionID != transitionID {
+			return model.ErrNotFound
+		}
+		a.Position = i
+	}
+	return nil
+}
+
+func (m *mockTransitionActionRepo) ActionsFor(_ context.Context, workflowID uuid.UUID, from, to string) ([]model.TransitionAction, error) {
+	return m.sorted(func(a *model.TransitionAction) bool {
+		sc := m.scopes[a.TransitionID]
+		return a.Enabled && sc.WorkflowProjectID == nil && sc.Transition.WorkflowID == workflowID &&
+			sc.Transition.FromStatus == from && sc.Transition.ToStatus == to
+	}), nil
+}
+
+type transitionActionFixture struct {
+	svc          *TransitionActionService
+	repo         *mockTransitionActionRepo
+	admin        *model.AuthInfo
+	workflowID   uuid.UUID
+	transitionID uuid.UUID
+}
+
+func newTransitionActionFixture() transitionActionFixture {
+	repo := newMockTransitionActionRepo()
+	wf := uuid.New()
+	return transitionActionFixture{
+		svc:          NewTransitionActionService(repo),
+		repo:         repo,
+		admin:        &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
+		workflowID:   wf,
+		transitionID: repo.addTransition(wf, nil, "open", "in_progress"),
+	}
+}
+
+func (f transitionActionFixture) create(t *testing.T, in CreateTransitionActionInput) *model.TransitionAction {
+	t.Helper()
+	a, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	return a
+}
+
+func startInput(prompt string) CreateTransitionActionInput {
+	return CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: &prompt}
+}
+
+// wantKey fails unless err is a validation error carrying the given key.
+func wantKey(t *testing.T, err error, sentinel error, key string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error %q, got nil", key)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected %v, got %v", sentinel, err)
+	}
+	if got, _ := model.ErrorKey(err); got != key {
+		t.Fatalf("expected key %q, got %q (%v)", key, got, err)
+	}
+}
+
+func TestTransitionActionCreate_DefaultsAndAppends(t *testing.T) {
+	f := newTransitionActionFixture()
+
+	first := f.create(t, CreateTransitionActionInput{
+		ActionType:    model.TransitionActionStartSession,
+		Prompt:        strPtr("Work on {{display_id}}: {{ title }}"),
+		ContextFields: []string{"description", "comments"},
+	})
+	if first.SessionPolicy != model.SessionPolicyReuseOrNew {
+		t.Errorf("session_policy = %q, want reuse_or_new", first.SessionPolicy)
+	}
+	if !first.Enabled || !first.PostOutputAsComment {
+		t.Errorf("enabled=%v post_output_as_comment=%v, want both true", first.Enabled, first.PostOutputAsComment)
+	}
+	if first.Position != 0 {
+		t.Errorf("first position = %d, want 0", first.Position)
+	}
+	if first.CreatedBy == nil || *first.CreatedBy != f.admin.UserID {
+		t.Errorf("created_by = %v, want %s", first.CreatedBy, f.admin.UserID)
+	}
+	if first.TransitionID != f.transitionID {
+		t.Errorf("transition_id = %s, want %s", first.TransitionID, f.transitionID)
+	}
+
+	second := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionEndSession})
+	if second.SessionPolicy != model.SessionPolicyEnd {
+		t.Errorf("end_session default policy = %q, want end", second.SessionPolicy)
+	}
+	if second.Position != 1 {
+		t.Errorf("second position = %d, want 1", second.Position)
+	}
+	if second.ContextFields == nil {
+		t.Error("context_fields is nil, want an empty list")
+	}
+}
+
+func TestTransitionActionCreate_ExplicitFlags(t *testing.T) {
+	f := newTransitionActionFixture()
+	in := startInput("go")
+	in.SessionPolicy = model.SessionPolicyNew
+	in.Enabled = ptr(false)
+	in.PostOutputAsComment = ptr(false)
+
+	a := f.create(t, in)
+	if a.SessionPolicy != model.SessionPolicyNew || a.Enabled || a.PostOutputAsComment {
+		t.Errorf("got policy=%q enabled=%v post=%v", a.SessionPolicy, a.Enabled, a.PostOutputAsComment)
+	}
+}
+
+func TestTransitionActionCreate_SystemKeyHasNoCreator(t *testing.T) {
+	f := newTransitionActionFixture()
+	info := &model.AuthInfo{GlobalRole: model.RoleAdmin, KeyType: "system"}
+	a, err := f.svc.Create(context.Background(), info, f.workflowID, f.transitionID, startInput("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.CreatedBy != nil {
+		t.Errorf("created_by = %v, want nil for a caller without a user", a.CreatedBy)
+	}
+}
+
+func TestTransitionActionCreate_Validation(t *testing.T) {
+	long := strings.Repeat("x", maxTransitionActionPromptLength+1)
+	cases := []struct {
+		name string
+		in   CreateTransitionActionInput
+		key  string
+	}{
+		{"unknown type", CreateTransitionActionInput{ActionType: "launch", Prompt: strPtr("x")}, "transition_action_invalid_type"},
+		{"unknown policy", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SessionPolicy: "sometimes"}, "transition_action_invalid_policy"},
+		{"start with reuse", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyReuse}, "transition_action_policy_mismatch"},
+		{"start with end", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyEnd}, "transition_action_policy_mismatch"},
+		{"prompt with new", CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyNew}, "transition_action_policy_mismatch"},
+		{"end with reuse", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, SessionPolicy: model.SessionPolicyReuse}, "transition_action_policy_mismatch"},
+		{"start without prompt", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession}, "transition_action_prompt_required"},
+		{"prompt_session without prompt", CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession}, "transition_action_prompt_required"},
+		{"blank prompt", CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("  \n ")}, "transition_action_prompt_required"},
+		{"prompt too long", CreateTransitionActionInput{ActionType: model.TransitionActionPromptSession, Prompt: &long}, "transition_action_prompt_too_long"},
+		{"unknown context field", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, ContextFields: []string{"title", "secrets"}}, "transition_action_unknown_context_field"},
+		{"duplicate context field", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, ContextFields: []string{"title", "title"}}, "transition_action_duplicate_context_field"},
+		{"unknown placeholder", startInput("Do {{titel}}"), "transition_action_unknown_placeholder"},
+		{"empty placeholder", startInput("Do {{ }}"), "transition_action_unknown_placeholder"},
+		{"unclosed placeholder", startInput("Do {{title"), "transition_action_malformed_placeholder"},
+		{"nested braces", startInput("Do {{{title}}}"), "transition_action_malformed_placeholder"},
+		{"stray closing braces", startInput("Do title}}"), "transition_action_malformed_placeholder"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransitionActionFixture()
+			_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, tc.in)
+			wantKey(t, err, model.ErrValidation, tc.key)
+			if len(f.repo.actions) != 0 {
+				t.Error("an invalid action was stored")
+			}
+		})
+	}
+}
+
+func TestTransitionActionCreate_ValidCombinations(t *testing.T) {
+	cases := []CreateTransitionActionInput{
+		{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyNew},
+		{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyReuseOrNew},
+		{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyReuse},
+		{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyReuseOrNew},
+		{ActionType: model.TransitionActionEndSession, SessionPolicy: model.SessionPolicyEnd},
+		{ActionType: model.TransitionActionEndSession, Prompt: strPtr("Wrap up: {{comments}}")},
+	}
+	for _, in := range cases {
+		f := newTransitionActionFixture()
+		if _, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in); err != nil {
+			t.Errorf("%s/%s: %v", in.ActionType, in.SessionPolicy, err)
+		}
+	}
+}
+
+func TestTransitionActionCreate_EveryKnownPlaceholderAccepted(t *testing.T) {
+	f := newTransitionActionFixture()
+	var b strings.Builder
+	for _, p := range model.TransitionActionPlaceholders {
+		b.WriteString("{{" + p + "}} ")
+	}
+	f.create(t, startInput(b.String()))
+}
+
+func TestTransitionActionCreate_BlankEndPromptStoredAsNil(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, Prompt: strPtr("   ")})
+	if a.Prompt != nil {
+		t.Errorf("prompt = %q, want nil", *a.Prompt)
+	}
+}
+
+func TestTransitionActionCreate_ProjectWorkflowRejected(t *testing.T) {
+	f := newTransitionActionFixture()
+	projectWF := uuid.New()
+	tr := f.repo.addTransition(projectWF, ptr(uuid.New()), "open", "done")
+
+	_, err := f.svc.Create(context.Background(), f.admin, projectWF, tr, startInput("x"))
+	wantKey(t, err, model.ErrValidation, "transition_action_project_workflow")
+}
+
+func TestTransitionActionCreate_TransitionOfAnotherWorkflow(t *testing.T) {
+	f := newTransitionActionFixture()
+	_, err := f.svc.Create(context.Background(), f.admin, uuid.New(), f.transitionID, startInput("x"))
+	wantKey(t, err, model.ErrNotFound, "transition_not_found")
+}
+
+func TestTransitionAction_NonAdminRejected(t *testing.T) {
+	f := newTransitionActionFixture()
+	existing := f.create(t, startInput("x"))
+	ctx := context.Background()
+
+	for _, info := range []*model.AuthInfo{nil, {UserID: uuid.New(), GlobalRole: model.RoleUser}} {
+		calls := map[string]error{}
+		_, calls["list"] = f.svc.List(ctx, info, f.workflowID, f.transitionID)
+		_, calls["create"] = f.svc.Create(ctx, info, f.workflowID, f.transitionID, startInput("x"))
+		_, calls["update"] = f.svc.Update(ctx, info, f.workflowID, f.transitionID, existing.ID, UpdateTransitionActionInput{Enabled: ptr(false)})
+		calls["delete"] = f.svc.Delete(ctx, info, f.workflowID, f.transitionID, existing.ID)
+		_, calls["reorder"] = f.svc.Reorder(ctx, info, f.workflowID, f.transitionID, []uuid.UUID{existing.ID})
+		for op, err := range calls {
+			if !errors.Is(err, model.ErrForbidden) {
+				t.Errorf("%s as %v: got %v, want forbidden", op, info, err)
+			}
+		}
+	}
+	if len(f.repo.actions) != 1 || !f.repo.actions[existing.ID].Enabled {
+		t.Error("a rejected call changed the stored actions")
+	}
+}
+
+func TestTransitionActionList_OrderedByPosition(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("a"))
+	b := f.create(t, startInput("b"))
+	// Another transition's action stays out of the list.
+	other := f.repo.addTransition(f.workflowID, nil, "in_progress", "done")
+	if _, err := f.svc.Create(context.Background(), f.admin, f.workflowID, other, startInput("c")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.svc.List(context.Background(), f.admin, f.workflowID, f.transitionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != a.ID || got[1].ID != b.ID {
+		t.Fatalf("got %v, want [a b]", ids(got))
+	}
+}
+
+func TestTransitionActionList_ProjectWorkflowRejected(t *testing.T) {
+	f := newTransitionActionFixture()
+	projectWF := uuid.New()
+	tr := f.repo.addTransition(projectWF, ptr(uuid.New()), "open", "done")
+	_, err := f.svc.List(context.Background(), f.admin, projectWF, tr)
+	wantKey(t, err, model.ErrValidation, "transition_action_project_workflow")
+}
+
+func TestTransitionActionUpdate_MergesFields(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{
+		ActionType:    model.TransitionActionStartSession,
+		Prompt:        strPtr("start {{title}}"),
+		ContextFields: []string{"title"},
+	})
+
+	got, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType:    ptr(model.TransitionActionEndSession),
+		SessionPolicy: ptr(model.SessionPolicyEnd),
+		Prompt:        strPtr(""),
+		ContextFields: []string{},
+		Enabled:       ptr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ActionType != model.TransitionActionEndSession || got.SessionPolicy != model.SessionPolicyEnd {
+		t.Errorf("type/policy = %s/%s", got.ActionType, got.SessionPolicy)
+	}
+	if got.Prompt != nil {
+		t.Errorf("prompt = %q, want cleared", *got.Prompt)
+	}
+	if len(got.ContextFields) != 0 || got.ContextFields == nil {
+		t.Errorf("context_fields = %v, want empty", got.ContextFields)
+	}
+	if got.Enabled || !got.PostOutputAsComment {
+		t.Errorf("enabled=%v post=%v, want false/true", got.Enabled, got.PostOutputAsComment)
+	}
+	if got.Position != a.Position || got.CreatedBy == nil || *got.CreatedBy != *a.CreatedBy {
+		t.Error("update changed position or created_by")
+	}
+	if stored := f.repo.actions[a.ID]; stored.Enabled {
+		t.Error("update was not stored")
+	}
+}
+
+func TestTransitionActionUpdate_OmittedFieldsKept(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{
+		ActionType:    model.TransitionActionStartSession,
+		Prompt:        strPtr("start"),
+		ContextFields: []string{"labels"},
+	})
+	got, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		PostOutputAsComment: ptr(false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Prompt == nil || *got.Prompt != "start" || len(got.ContextFields) != 1 || got.PostOutputAsComment {
+		t.Errorf("got prompt=%v fields=%v post=%v", got.Prompt, got.ContextFields, got.PostOutputAsComment)
+	}
+}
+
+func TestTransitionActionUpdate_ValidatesMergedResult(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("start"))
+
+	// Clearing a start_session's prompt leaves an action that cannot run.
+	_, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{Prompt: strPtr("")})
+	wantKey(t, err, model.ErrValidation, "transition_action_prompt_required")
+
+	// Switching the type without a policy that suits it is refused, not guessed.
+	_, err = f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{ActionType: ptr(model.TransitionActionEndSession)})
+	wantKey(t, err, model.ErrValidation, "transition_action_policy_mismatch")
+
+	if stored := f.repo.actions[a.ID]; stored.Prompt == nil || stored.ActionType != model.TransitionActionStartSession {
+		t.Error("a refused update changed the stored action")
+	}
+}
+
+func TestTransitionActionUpdate_ActionOfAnotherTransition(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("x"))
+	other := f.repo.addTransition(f.workflowID, nil, "in_progress", "done")
+
+	_, err := f.svc.Update(context.Background(), f.admin, f.workflowID, other, a.ID, UpdateTransitionActionInput{Enabled: ptr(false)})
+	wantKey(t, err, model.ErrNotFound, "transition_action_not_found")
+}
+
+func TestTransitionActionDelete(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("x"))
+
+	if err := f.svc.Delete(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.repo.actions) != 0 {
+		t.Error("action not deleted")
+	}
+	err := f.svc.Delete(context.Background(), f.admin, f.workflowID, f.transitionID, a.ID)
+	wantKey(t, err, model.ErrNotFound, "transition_action_not_found")
+}
+
+func TestTransitionActionReorder(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("a"))
+	b := f.create(t, startInput("b"))
+	c := f.create(t, startInput("c"))
+
+	got, err := f.svc.Reorder(context.Background(), f.admin, f.workflowID, f.transitionID, []uuid.UUID{c.ID, a.ID, b.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []uuid.UUID{c.ID, a.ID, b.ID}
+	for i := range want {
+		if got[i].ID != want[i] || got[i].Position != i {
+			t.Fatalf("got %v, want c a b at positions 0..2", ids(got))
+		}
+	}
+}
+
+func TestTransitionActionReorder_RequiresExactSet(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("a"))
+	b := f.create(t, startInput("b"))
+
+	for name, order := range map[string][]uuid.UUID{
+		"missing one": {a.ID},
+		"duplicate":   {a.ID, a.ID},
+		"foreign id":  {a.ID, uuid.New()},
+		"extra id":    {a.ID, b.ID, uuid.New()},
+		"empty":       {},
+	} {
+		_, err := f.svc.Reorder(context.Background(), f.admin, f.workflowID, f.transitionID, order)
+		if got, _ := model.ErrorKey(err); got != "transition_action_reorder_mismatch" || !errors.Is(err, model.ErrValidation) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	if f.repo.actions[a.ID].Position != 0 || f.repo.actions[b.ID].Position != 1 {
+		t.Error("a refused reorder changed positions")
+	}
+}
+
+func TestTransitionActionActionsFor_EnabledInPositionOrder(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("a"))
+	disabled := startInput("off")
+	disabled.Enabled = ptr(false)
+	f.create(t, disabled)
+	c := f.create(t, startInput("c"))
+	if _, err := f.svc.Reorder(context.Background(), f.admin, f.workflowID, f.transitionID, []uuid.UUID{c.ID, a.ID, f.idAt(t, 1)}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := f.svc.ActionsFor(context.Background(), f.workflowID, "open", "in_progress")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != c.ID || got[1].ID != a.ID {
+		t.Fatalf("got %v, want [c a]", ids(got))
+	}
+
+	none, err := f.svc.ActionsFor(context.Background(), f.workflowID, "open", "done")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("unconfigured transition: got %v, %v", none, err)
+	}
+}
+
+// idAt returns the ID of the fixture transition's action at a position.
+func (f transitionActionFixture) idAt(t *testing.T, pos int) uuid.UUID {
+	t.Helper()
+	for _, a := range f.repo.actions {
+		if a.TransitionID == f.transitionID && a.Position == pos {
+			return a.ID
+		}
+	}
+	t.Fatalf("no action at position %d", pos)
+	return uuid.Nil
+}
+
+func ids(actions []model.TransitionAction) []uuid.UUID {
+	out := make([]uuid.UUID, len(actions))
+	for i, a := range actions {
+		out[i] = a.ID
+	}
+	return out
+}
+
+// reorderRacesDelete fails Reorder as the repository does when an action is
+// deleted between the service's set check and the update.
+type reorderRacesDelete struct{ *mockTransitionActionRepo }
+
+func (reorderRacesDelete) Reorder(context.Context, uuid.UUID, []uuid.UUID) error {
+	return model.ErrNotFound
+}
+
+func TestTransitionActionReorder_ConcurrentDeleteIsAMismatch(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, startInput("a"))
+	svc := NewTransitionActionService(reorderRacesDelete{f.repo})
+
+	_, err := svc.Reorder(context.Background(), f.admin, f.workflowID, f.transitionID, []uuid.UUID{a.ID})
+	wantKey(t, err, model.ErrValidation, "transition_action_reorder_mismatch")
+}

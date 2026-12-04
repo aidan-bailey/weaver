@@ -410,6 +410,8 @@
   "errors.assistant_conversation_not_found": "Esse chat não existe mais.",
   "errors.assistant_too_many_chats": "Você tem {{max}} chats do assistente em andamento. Aguarde um terminar ou feche uma aba e tente novamente.",
   "errors.assistant_general_not_closable": "O chat Geral não pode ser fechado.",
+  "errors.assistant_effort_invalid": "O esforço deve ser um destes valores: {{allowed}}.",
+  "errors.assistant_model_invalid": "Insira um alias ou ID de modelo, como opus ou claude-opus-5-5.",
   "errors.agent_session_not_found": "Este item não tem sessão de agente.",
   "errors.agent_session_gone": "O loom não tem mais esta sessão de agente.",
   "errors.agent_session_active": "Este item já tem uma sessão de agente ativa.",

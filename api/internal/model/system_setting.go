@@ -48,6 +48,11 @@ const (
 	SettingNamespacesEnabled     = "namespaces_enabled"
 	// SettingAssistantEnabled turns the AI assistant panel on (with ASSISTANT_URL set).
 	SettingAssistantEnabled = "assistant_enabled"
+	// SettingAssistantModel and SettingAssistantEffort (JSON strings) are the
+	// model and effort new assistant processes start with; unset means the
+	// runner's ASSISTANT_MODEL and ASSISTANT_EFFORT.
+	SettingAssistantModel  = "assistant_model"
+	SettingAssistantEffort = "assistant_effort"
 )
 
 // SMTPEncryption constants for the Encryption field of SMTPConfig.

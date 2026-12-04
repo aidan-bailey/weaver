@@ -209,6 +209,60 @@ func TestSystemSettingSetHandler(t *testing.T) {
 	}
 }
 
+// The assistant's model and effort become claude's argv on the runner, so a
+// bad value is refused with its own key when an admin saves it.
+func TestSystemSettingSetHandler_AssistantModelSettings(t *testing.T) {
+	cases := []struct {
+		key, body string
+		status    int
+		errKey    string
+	}{
+		{"assistant_effort", `{"value":"high"}`, http.StatusOK, ""},
+		{"assistant_effort", `{"value":"turbo"}`, http.StatusBadRequest, "assistant_effort_invalid"},
+		{"assistant_effort", `{"value":"HIGH"}`, http.StatusBadRequest, "assistant_effort_invalid"},
+		{"assistant_effort", `{"value":3}`, http.StatusBadRequest, "assistant_effort_invalid"},
+		{"assistant_model", `{"value":"claude-opus-5-5"}`, http.StatusOK, ""},
+		{"assistant_model", `{"value":"-rm"}`, http.StatusBadRequest, "assistant_model_invalid"},
+		{"assistant_model", `{"value":""}`, http.StatusBadRequest, "assistant_model_invalid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key+" "+tc.body, func(t *testing.T) {
+			h, repo := systemSettingTestSetup(t)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/"+tc.key, bytes.NewBufferString(tc.body))
+			req = req.WithContext(withChiParam(sysAdminCtx(), "key", tc.key))
+			w := httptest.NewRecorder()
+
+			h.Set(w, req)
+
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			stored, ok := repo.settings[tc.key]
+			if tc.errKey == "" {
+				var sent struct {
+					Value json.RawMessage `json:"value"`
+				}
+				_ = json.Unmarshal([]byte(tc.body), &sent)
+				if !ok || string(stored.Value) != string(sent.Value) {
+					t.Fatalf("stored %v, want %s", stored, sent.Value)
+				}
+				return
+			}
+			var resp struct {
+				Error struct {
+					ErrorKey string `json:"error_key"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.ErrorKey != tc.errKey {
+				t.Fatalf("error_key %q, want %q (%v): %s", resp.Error.ErrorKey, tc.errKey, err, w.Body.String())
+			}
+			if ok {
+				t.Fatalf("a refused value was stored: %s", stored.Value)
+			}
+		})
+	}
+}
+
 func TestSystemSettingSetHandler_Forbidden(t *testing.T) {
 	h, _ := systemSettingTestSetup(t)
 

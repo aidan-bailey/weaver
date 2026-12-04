@@ -410,6 +410,8 @@
   "errors.assistant_conversation_not_found": "该聊天已不存在。",
   "errors.assistant_too_many_chats": "你有 {{max}} 个助手聊天正在运行。请等待其中一个完成或关闭一个标签页，然后重试。",
   "errors.assistant_general_not_closable": "无法关闭“通用”聊天。",
+  "errors.assistant_effort_invalid": "推理强度必须是以下之一：{{allowed}}。",
+  "errors.assistant_model_invalid": "请输入模型别名或 ID，例如 opus 或 claude-opus-5-5。",
   "errors.agent_session_not_found": "此事项没有代理会话。",
   "errors.agent_session_gone": "loom 中已不存在此代理会话。",
   "errors.agent_session_active": "此事项已有一个活动的代理会话。",

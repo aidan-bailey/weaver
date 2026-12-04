@@ -79,6 +79,8 @@
   "errors.assistant_conversation_not_found": "That chat no longer exists.",
   "errors.assistant_too_many_chats": "You have {{max}} assistant chats running. Wait for one to finish or close a tab, then try again.",
   "errors.assistant_general_not_closable": "The General chat can't be closed.",
+  "errors.assistant_effort_invalid": "Effort must be one of {{allowed}}.",
+  "errors.assistant_model_invalid": "Enter a model alias or ID, such as opus or claude-opus-5-5.",
   "errors.agent_session_not_found": "This item has no agent session.",
   "errors.agent_session_gone": "Loom no longer has this agent session.",
   "errors.agent_session_active": "This item already has an active agent session.",

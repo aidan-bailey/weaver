@@ -220,6 +220,64 @@ func (s *AssistantService) enabled(ctx context.Context) bool {
 }
 
 var (
+	errAssistantEffortInvalid = model.NewKeyedError(model.ErrValidation, "assistant_effort_invalid",
+		"assistant_effort must be one of "+strings.Join(assistant.Efforts, ", "),
+		map[string]string{"allowed": strings.Join(assistant.Efforts, ", ")})
+	errAssistantModelInvalid = model.NewKeyedError(model.ErrValidation, "assistant_model_invalid",
+		"assistant_model must be a model alias or ID, such as opus or claude-opus-5-5", nil)
+)
+
+// assistantModelSetting decodes and checks a value of assistant_model or
+// assistant_effort against the runner's own validators. ok is false for any
+// other key; err is the keyed refusal for a value that is not a valid string.
+func assistantModelSetting(key string, raw json.RawMessage) (value string, ok bool, err error) {
+	var valid func(string) bool
+	var refusal error
+	switch key {
+	case model.SettingAssistantModel:
+		valid, refusal = assistant.ValidModel, errAssistantModelInvalid
+	case model.SettingAssistantEffort:
+		valid, refusal = assistant.ValidEffort, errAssistantEffortInvalid
+	default:
+		return "", false, nil
+	}
+	if json.Unmarshal(raw, &value) != nil || !valid(value) {
+		return "", true, refusal
+	}
+	return value, true, nil
+}
+
+// modelSettings is the model and effort a new claude process starts with:
+// the admin's settings, each empty when unset or unusable, which leaves the
+// runner's default.
+func (s *AssistantService) modelSettings(ctx context.Context) (modelName, effort string) {
+	return s.modelSetting(ctx, model.SettingAssistantModel), s.modelSetting(ctx, model.SettingAssistantEffort)
+}
+
+// modelSetting reads one of the two settings. A read error or a stored value
+// that fails validation logs a warning and falls back, so a broken setting
+// never stops a chat from starting.
+func (s *AssistantService) modelSetting(ctx context.Context, key string) string {
+	if s.settings == nil {
+		return ""
+	}
+	st, err := s.settings.Get(ctx, key)
+	if errors.Is(err, model.ErrNotFound) {
+		return ""
+	}
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("key", key).Msg("reading an assistant setting; using the runner's default")
+		return ""
+	}
+	v, _, err := assistantModelSetting(key, st.Value)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("key", key).Msg("stored assistant setting is invalid; using the runner's default")
+		return ""
+	}
+	return v
+}
+
+var (
 	errAssistantUnavailable = model.NewKeyedError(model.ErrConflict, "assistant_unavailable",
 		"the AI assistant is not available", nil)
 	errAssistantTurnInFlight = model.NewKeyedError(model.ErrConflict, "assistant_turn_in_flight",
@@ -269,10 +327,15 @@ type AssistantStatusView struct {
 	SignedIn   bool   `json:"signed_in"`
 	Version    string `json:"version,omitempty"`
 	Error      string `json:"error,omitempty"`
-	// Model and Effort are what the runner starts Claude Code with
-	// (ASSISTANT_MODEL, ASSISTANT_EFFORT on the assistant container).
+	// Model and Effort are the runner's defaults (ASSISTANT_MODEL,
+	// ASSISTANT_EFFORT on the assistant container).
 	Model  string `json:"model,omitempty"`
 	Effort string `json:"effort,omitempty"`
+	// ModelSetting and EffortSetting are the admin's assistant_model and
+	// assistant_effort settings, which override Model and Effort for new
+	// processes; empty when unset.
+	ModelSetting  string `json:"model_setting,omitempty"`
+	EffortSetting string `json:"effort_setting,omitempty"`
 	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
 	// the panel opens links on it in the app, on whatever origin it runs.
 	WebURL string `json:"web_url,omitempty"`
@@ -288,6 +351,7 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 	if !v.Configured {
 		return v, nil
 	}
+	v.ModelSetting, v.EffortSetting = s.modelSettings(ctx)
 	st, err := s.runner.Status(ctx)
 	if err != nil {
 		v.Error = err.Error()
@@ -545,6 +609,7 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
 		return nil, err
 	}
+	req.Model, req.Effort = s.modelSettings(ctx)
 
 	var minted *uuid.UUID
 	mint := func() error {

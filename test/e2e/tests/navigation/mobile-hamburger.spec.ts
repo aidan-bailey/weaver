@@ -1,4 +1,6 @@
 import { test, expect } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { randomUUID } from 'crypto';
 
 async function dismissWelcomeModal(page: import('@playwright/test').Page) {
   const welcomeHeading = page.getByRole('heading', { name: 'Welcome' });
@@ -149,5 +151,55 @@ test.describe('Mobile hamburger menu', () => {
       'true',
     );
     await expect(dropdown.locator('a[href="/d/items"]')).toBeVisible();
+  });
+
+  test('shows the scope dropdowns at the top of the hamburger menu', async ({ page, testProject }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await dismissWelcomeModal(page);
+
+    await page.getByRole('button', { name: /menu/i }).click();
+
+    // The hidden desktop sidebar holds the same trigger, so look inside the menu.
+    const dropdown = page.locator('.fixed.inset-0.z-40');
+    await expect(dropdown).toBeVisible();
+    await expect(dropdown.getByTestId('project-switcher-badge')).toBeVisible();
+  });
+
+  test('switching project from the hamburger menu keeps the menu open and the page', async ({
+    page,
+    request,
+    testUser,
+    testProject,
+  }) => {
+    let target: { key: string } | undefined;
+    for (let attempt = 0; attempt < 3 && !target; attempt++) {
+      const suffix = randomUUID().slice(0, 4).toUpperCase();
+      try {
+        target = await api.createProject(request, testUser.token, `F${suffix}`, `E2E Target ${suffix}`);
+      } catch (err: any) {
+        if (attempt === 2 || !err.message?.includes('already in use')) throw err;
+      }
+    }
+    if (!target) throw new Error('unreachable');
+
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await dismissWelcomeModal(page);
+
+    await page.getByRole('button', { name: /menu/i }).click();
+    const dropdown = page.locator('.fixed.inset-0.z-40');
+    await expect(dropdown).toBeVisible();
+
+    await dropdown.getByTestId('project-switcher-badge').click();
+    const list = dropdown.getByTestId('scope-project-list');
+    await list.getByRole('textbox', { name: /search projects/i }).fill(target.key);
+    await list.getByRole('button', { name: new RegExp(target.key, 'i') }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${target.key}/items$`), { timeout: 5000 });
+    // The menu stays open across the switch, now listing the new project's pages.
+    await page.waitForLoadState('networkidle');
+    await expect(dropdown).toBeVisible();
+    await expect(dropdown.locator(`a[href$="/projects/${target.key}/items"]`)).toBeVisible();
   });
 });

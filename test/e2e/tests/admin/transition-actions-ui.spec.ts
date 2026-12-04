@@ -100,3 +100,54 @@ base('a non-admin is sent away from the agentic actions page', async ({ page }) 
   await expect(page).toHaveURL(/\/projects/);
   await expect(page.getByRole('heading', { name: /^Agentic actions/ })).toHaveCount(0);
 });
+
+adminTest('admin disables, reorders and deletes actions, and the changes persist', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    const transitionId = tid(wf, 'in_progress', 'in_review');
+    const a1 = await api.createTransitionAction(request, adminToken, wf.id, transitionId, {
+      action_type: 'prompt_session',
+      prompt: 'First {{title}}',
+      session_policy: 'reuse_or_new',
+    });
+    await api.createTransitionAction(request, adminToken, wf.id, transitionId, {
+      action_type: 'prompt_session',
+      prompt: 'Second {{title}}',
+      session_policy: 'reuse_or_new',
+    });
+
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const s = section(page, 'In Progress', 'In Review');
+    await expand(s);
+    const items = s.getByRole('listitem');
+    await expect(items).toHaveText([/First/, /Second/]);
+
+    await items.nth(0).getByRole('switch', { name: 'Enabled' }).click();
+    await expect(items.nth(0).getByRole('switch', { name: 'Enabled' })).toHaveAttribute('aria-checked', 'false');
+    await expect(items.nth(0)).toContainText('Off');
+
+    await items.nth(1).getByRole('button', { name: 'Move up' }).click();
+    await expect(items).toHaveText([/Second/, /First/]);
+    await expect(items.nth(0).getByRole('button', { name: 'Move up' })).toBeDisabled();
+
+    await items.nth(0).getByRole('button', { name: 'Delete action' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Delete action', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(items).toHaveCount(1);
+
+    await page.reload();
+    await expand(s);
+    await expect(s).toContainText('1 action');
+    await expect(items).toHaveText([/First/]);
+    await expect(items.nth(0).getByRole('switch', { name: 'Enabled' })).toHaveAttribute('aria-checked', 'false');
+
+    const saved = await api.listTransitionActions(request, adminToken, wf.id, transitionId);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ id: a1.id, enabled: false });
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});

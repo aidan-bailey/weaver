@@ -5,6 +5,10 @@ import { Spinner } from '@/components/ui/Spinner'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 import type { TransitionAction } from '@/api/transitionActions'
 import { transitionLabel } from '@/utils/workflowStatus'
+import { moveId } from '@/utils/transitionActions'
+import { getLocalizedError } from '@/utils/apiError'
+import { useNotification } from '@/contexts/NotificationContext'
+import { useUpdateTransitionAction, useReorderTransitionActions } from '@/hooks/useTransitionActions'
 import { TransitionBadges } from './TransitionBadges'
 import { TransitionActionRow } from './TransitionActionRow'
 
@@ -15,18 +19,46 @@ interface TransitionActionsSectionProps {
   actions: TransitionAction[] | undefined
   failed: boolean
   savedId: string | null
+  onDelete: (transition: WorkflowTransition, action: TransitionAction) => void
+  onSaved: (actionId: string) => void
 }
 
 export function TransitionActionsSection({
+  workflowId,
   transition,
   statuses,
   actions,
   failed,
   savedId,
+  onDelete,
+  onSaved,
 }: TransitionActionsSectionProps) {
   const { t } = useTranslation()
+  const { showNotification } = useNotification()
   const [open, setOpen] = useState(false)
   const sorted = actions ? [...actions].sort((a, b) => a.position - b.position) : []
+  const update = useUpdateTransitionAction(workflowId)
+  const reorder = useReorderTransitionActions(workflowId)
+
+  function move(action: TransitionAction, index: number, delta: -1 | 1) {
+    reorder.mutate(
+      { transitionId: transition.id, actionIds: moveId(sorted.map((a) => a.id), index, delta) },
+      {
+        onSuccess: () => onSaved(action.id),
+        onError: (err) => showNotification(getLocalizedError(err, t, 'admin.workflowActions.reorderError'), 'error'),
+      },
+    )
+  }
+
+  function toggle(action: TransitionAction, enabled: boolean) {
+    update.mutate(
+      { transitionId: transition.id, actionId: action.id, patch: { enabled } },
+      {
+        onSuccess: () => onSaved(action.id),
+        onError: (err) => showNotification(getLocalizedError(err, t, 'admin.workflowActions.updateError'), 'error'),
+      },
+    )
+  }
 
   return (
     <section
@@ -62,7 +94,18 @@ export function TransitionActionsSection({
           {sorted.length > 0 ? (
             <ul className="divide-y divide-gray-200 dark:divide-gray-700">
               {sorted.map((action, i) => (
-                <TransitionActionRow key={action.id} action={action} index={i} saved={savedId === action.id} />
+                <TransitionActionRow
+                  key={action.id}
+                  action={action}
+                  index={i}
+                  saved={savedId === action.id}
+                  isFirst={i === 0}
+                  isLast={i === sorted.length - 1}
+                  busy={reorder.isPending}
+                  onMove={(delta) => move(action, i, delta)}
+                  onToggle={(enabled) => toggle(action, enabled)}
+                  onDelete={() => onDelete(transition, action)}
+                />
               ))}
             </ul>
           ) : (

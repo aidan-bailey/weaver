@@ -1,20 +1,63 @@
+import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft } from 'lucide-react'
 import { useWorkflow } from '@/hooks/useWorkflows'
-import { useTransitionActionLists } from '@/hooks/useTransitionActions'
+import { useTransitionActionLists, useDeleteTransitionAction } from '@/hooks/useTransitionActions'
 import { Spinner } from '@/components/ui/Spinner'
+import { Modal } from '@/components/ui/Modal'
+import { Button } from '@/components/ui/Button'
+import { useNotification } from '@/contexts/NotificationContext'
+import { getLocalizedError } from '@/utils/apiError'
+import { transitionLabel } from '@/utils/workflowStatus'
+import type { WorkflowTransition } from '@/api/workflows'
+import type { TransitionAction } from '@/api/transitionActions'
 import { TransitionActionsSection } from '@/components/transitionActions/TransitionActionsSection'
 
 export function SystemWorkflowActionsPage() {
   const { t } = useTranslation()
   const { workflowId = '' } = useParams<{ workflowId: string }>()
-  const { data: workflow, isLoading, isError } = useWorkflow(workflowId)
+  const { showNotification } = useNotification()
+  const { data: workflow, isLoading } = useWorkflow(workflowId)
   const transitions = workflow?.transitions ?? []
   const { lists, failed } = useTransitionActionLists(
     workflowId,
     transitions.map((tr) => tr.id),
   )
+  const deleteAction = useDeleteTransitionAction(workflowId)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    transition: WorkflowTransition
+    action: TransitionAction
+  } | null>(null)
+  const [savedId, setSavedId] = useState<string | null>(null)
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (savedTimer.current) clearTimeout(savedTimer.current)
+    },
+    [],
+  )
+
+  function flashSaved(actionId: string) {
+    if (savedTimer.current) clearTimeout(savedTimer.current)
+    setSavedId(actionId)
+    savedTimer.current = setTimeout(() => setSavedId(null), 2000)
+  }
+
+  function confirmDelete() {
+    if (!deleteTarget) return
+    deleteAction.mutate(
+      { transitionId: deleteTarget.transition.id, actionId: deleteTarget.action.id },
+      {
+        onSuccess: () => setDeleteTarget(null),
+        onError: (err) => {
+          showNotification(getLocalizedError(err, t, 'admin.workflowActions.deleteError'), 'error')
+          setDeleteTarget(null)
+        },
+      },
+    )
+  }
 
   let body
   if (isLoading) {
@@ -23,7 +66,7 @@ export function SystemWorkflowActionsPage() {
         <Spinner />
       </div>
     )
-  } else if (isError || !workflow) {
+  } else if (!workflow) {
     body = <p className="text-sm text-red-600 dark:text-red-400">{t('admin.workflowActions.loadError')}</p>
   } else if (workflow.project_id) {
     body = (
@@ -46,7 +89,9 @@ export function SystemWorkflowActionsPage() {
             statuses={workflow.statuses}
             actions={lists[transition.id]}
             failed={failed.has(transition.id)}
-            savedId={null}
+            savedId={savedId}
+            onDelete={(tr, action) => setDeleteTarget({ transition: tr, action })}
+            onSaved={flashSaved}
           />
         ))}
       </div>
@@ -69,6 +114,33 @@ export function SystemWorkflowActionsPage() {
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.workflowActions.description')}</p>
       </div>
       {body}
+      <Modal
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        title={t('admin.workflowActions.deleteConfirmTitle')}
+      >
+        {deleteTarget && workflow && (
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            {t('admin.workflowActions.deleteConfirmBody', {
+              type: t(`admin.workflowActions.types.${deleteTarget.action.action_type}`),
+              transition: transitionLabel(
+                t,
+                deleteTarget.transition.from_status,
+                deleteTarget.transition.to_status,
+                workflow.statuses,
+              ),
+            })}
+          </p>
+        )}
+        <div className="mt-6 flex justify-end gap-3">
+          <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
+            {t('common.cancel')}
+          </Button>
+          <Button variant="danger" onClick={confirmDelete} disabled={deleteAction.isPending}>
+            {deleteAction.isPending ? t('common.deleting') : t('common.delete')}
+          </Button>
+        </div>
+      </Modal>
     </div>
   )
 }

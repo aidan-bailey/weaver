@@ -1,15 +1,37 @@
 import { useTranslation } from 'react-i18next'
-import { Check } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
+import { Toggle } from '@/components/ui/Toggle'
+import { Tooltip } from '@/components/ui/Tooltip'
 import type { TransitionAction } from '@/api/transitionActions'
 
 interface TransitionActionRowProps {
   action: TransitionAction
   index: number
   saved: boolean
+  isFirst: boolean
+  isLast: boolean
+  /** A reorder is in flight: the order buttons wait for it. */
+  busy: boolean
+  onMove: (delta: -1 | 1) => void
+  onToggle: (enabled: boolean) => void
+  onDelete: () => void
 }
 
-export function TransitionActionRow({ action, index, saved }: TransitionActionRowProps) {
+const iconButton =
+  'rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent focus:outline-none focus:ring-2 focus:ring-indigo-500'
+
+export function TransitionActionRow({
+  action,
+  index,
+  saved,
+  isFirst,
+  isLast,
+  busy,
+  onMove,
+  onToggle,
+  onDelete,
+}: TransitionActionRowProps) {
   const { t } = useTranslation()
   const firstLine = action.prompt?.split('\n')[0] ?? ''
   const fieldCount = action.context_fields.length
@@ -37,6 +59,41 @@ export function TransitionActionRow({ action, index, saved }: TransitionActionRo
         )}
       </div>
       {saved && <Check className="h-5 w-5 shrink-0 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
+      <div className="flex shrink-0 items-center gap-1">
+        <Tooltip content={t('admin.workflowActions.moveUp')}>
+          <button
+            type="button"
+            aria-label={t('admin.workflowActions.moveUp')}
+            disabled={isFirst || busy}
+            onClick={() => onMove(-1)}
+            className={iconButton}
+          >
+            <ChevronUp className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </Tooltip>
+        <Tooltip content={t('admin.workflowActions.moveDown')}>
+          <button
+            type="button"
+            aria-label={t('admin.workflowActions.moveDown')}
+            disabled={isLast || busy}
+            onClick={() => onMove(1)}
+            className={iconButton}
+          >
+            <ChevronDown className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </Tooltip>
+        <Toggle enabled={action.enabled} onChange={onToggle} label={t('admin.workflowActions.enabled')} />
+        <Tooltip content={t('admin.workflowActions.delete')}>
+          <button
+            type="button"
+            aria-label={t('admin.workflowActions.delete')}
+            onClick={onDelete}
+            className="rounded-md p-1.5 text-red-500 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-900/20 dark:hover:text-red-300 focus:outline-none focus:ring-2 focus:ring-red-500"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </Tooltip>
+      </div>
     </li>
   )
 }

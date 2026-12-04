@@ -86,3 +86,16 @@ func TestMemoryQueries_HistoryOmitsContent(t *testing.T) {
 		}
 	}
 }
+
+// ever_written must stay true once every file is deleted, so the query
+// counts tombstoned rows: it never filters on deleted_at.
+func TestMemoryQueries_EverWrittenCountsDeleted(t *testing.T) {
+	for _, want := range []string{"SELECT EXISTS", "FROM memory_files", "source_repository_id = $1"} {
+		if !strings.Contains(everWrittenQuery, want) {
+			t.Errorf("everWrittenQuery lacks %q: %s", want, everWrittenQuery)
+		}
+	}
+	if strings.Contains(everWrittenQuery, "deleted_at") {
+		t.Errorf("everWrittenQuery filters on deleted_at: %s", everWrittenQuery)
+	}
+}

@@ -170,6 +170,19 @@ func TestMemoryHandler_ListCanWrite(t *testing.T) {
 	}
 }
 
+// ever_written is always sent, false included: Loom reads a reply without
+// it as an older Weaver's and skips its one-time import.
+func TestMemoryHandler_ListEverWritten(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		f := &fakeMemory{set: &service.MemorySet{EverWritten: want}}
+		rec := serveMemory(f, http.MethodGet, memBase(uuid.New()), "", false)
+		got, ok := decodeData(t, rec)["ever_written"]
+		if !ok || got != want {
+			t.Errorf("ever_written = %v (present %v), want %v", got, ok, want)
+		}
+	}
+}
+
 func tombstone(path string) model.MemoryVersion {
 	v := *sampleVersion(nil)
 	v.Path, v.Deleted, v.Content = path, true, nil

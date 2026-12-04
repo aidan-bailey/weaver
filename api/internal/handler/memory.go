@@ -59,13 +59,16 @@ type memoryDeletedJSON struct {
 	DeletedAt string `json:"deleted_at"`
 }
 
-// memoryListResponse is the live files. DeletedFiles is nil, and its key
-// absent, unless include_deleted=true was asked, then a non-nil slice.
+// memoryListResponse is the live files. EverWritten is always sent, false
+// included: Loom reads a reply without it as an older Weaver's. DeletedFiles
+// is nil, and its key absent, unless include_deleted=true was asked, then a
+// non-nil slice.
 type memoryListResponse struct {
 	Files          []memoryFileJSON     `json:"files"`
 	Index          string               `json:"index"`
 	IndexTruncated bool                 `json:"index_truncated"`
 	CanWrite       bool                 `json:"can_write"`
+	EverWritten    bool                 `json:"ever_written"`
 	DeletedFiles   *[]memoryDeletedJSON `json:"deleted_files,omitempty"`
 }
 
@@ -222,7 +225,10 @@ func (h *MemoryHandler) List(w http.ResponseWriter, r *http.Request) {
 			ContentHash: f.ContentHash, Author: f.Author, UpdatedAt: memoryTime(f.CreatedAt),
 		})
 	}
-	resp := memoryListResponse{Files: files, Index: set.Index, IndexTruncated: set.IndexTruncated, CanWrite: set.CanWrite}
+	resp := memoryListResponse{
+		Files: files, Index: set.Index, IndexTruncated: set.IndexTruncated, CanWrite: set.CanWrite,
+		EverWritten: set.EverWritten,
+	}
 	if includeDeleted {
 		deleted := make([]memoryDeletedJSON, 0, len(set.Deleted))
 		for _, d := range set.Deleted {

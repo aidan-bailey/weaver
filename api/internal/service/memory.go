@@ -14,6 +14,7 @@ import (
 type MemoryStore interface {
 	ListCurrent(ctx context.Context, repoID uuid.UUID) ([]model.MemoryVersion, error)
 	ListDeleted(ctx context.Context, repoID uuid.UUID) ([]model.MemoryVersion, error)
+	EverWritten(ctx context.Context, repoID uuid.UUID) (bool, error)
 	GetCurrent(ctx context.Context, repoID uuid.UUID, path string) (*model.MemoryVersion, error)
 	Put(ctx context.Context, w model.MemoryWrite) (*model.MemoryVersion, bool, error)
 	Delete(ctx context.Context, d model.MemoryDelete) (*model.MemoryVersion, error)
@@ -64,13 +65,17 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 }
 
 // MemorySet is a repository's live memory files and the index generated from
-// them. CanWrite says whether the caller may change them. Deleted holds the
-// tombstones of deleted files, and is nil unless the caller asked for them.
+// them. CanWrite says whether the caller may change them. EverWritten says
+// whether the repository ever held a file, deleted ones included: Loom
+// imports its local memories only into a store that was never written.
+// Deleted holds the tombstones of deleted files, and is nil unless the
+// caller asked for them.
 type MemorySet struct {
 	Files          []model.MemoryVersion
 	Index          string
 	IndexTruncated bool
 	CanWrite       bool
+	EverWritten    bool
 	Deleted        []model.MemoryVersion
 }
 
@@ -146,8 +151,9 @@ func (s *MemoryService) author(ctx context.Context, info *model.AuthInfo) (strin
 }
 
 // List returns the repository's live memory files and the generated
-// MEMORY.md, and whether the caller may write. With includeDeleted it also
-// returns the tombstones of deleted files, never mixed into Files.
+// MEMORY.md, whether the caller may write, and whether the repository ever
+// held a file. With includeDeleted it also returns the tombstones of deleted
+// files, never mixed into Files.
 func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*MemorySet, error) {
 	if err := s.canRead(ctx, info, repoID); err != nil {
 		return nil, err
@@ -160,8 +166,14 @@ func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID u
 	if err != nil {
 		return nil, fmt.Errorf("listing memories: %w", err)
 	}
+	// A separate read: a write landing between the two can only leave files
+	// empty beside ever_written true, which Loom takes as "don't import".
+	ever, err := s.store.EverWritten(ctx, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("checking whether memories were ever written: %w", err)
+	}
 	index, truncated := buildMemoryIndex(files)
-	set := &MemorySet{Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite}
+	set := &MemorySet{Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite, EverWritten: ever}
 	if includeDeleted {
 		if set.Deleted, err = s.store.ListDeleted(ctx, repoID); err != nil {
 			return nil, fmt.Errorf("listing deleted memories: %w", err)

@@ -25,12 +25,16 @@ export interface MemoryDeletedFile {
   deleted_at: string
 }
 
-/** The memory list. `deleted_files` is present only when the request asked for deleted files. */
+/**
+ * The memory list. `ever_written` is true once the repository held any file, deleted ones included.
+ * `deleted_files` is present only when the request asked for deleted files.
+ */
 export interface MemoryList {
   files: MemoryFile[]
   index: string
   index_truncated: boolean
   can_write: boolean
+  ever_written: boolean
   deleted_files?: MemoryDeletedFile[]
 }
 

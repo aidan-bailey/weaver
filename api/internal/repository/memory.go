@@ -48,6 +48,11 @@ var (
 	WHERE f.source_repository_id = $1 AND f.deleted_at IS NOT NULL
 	ORDER BY f.path`
 
+	// everWrittenQuery reports whether the repository ever held a file. It
+	// counts deleted (tombstoned) rows too: never filter it on deleted_at,
+	// or an emptied store reads as never written and Loom refills it.
+	everWrittenQuery = `SELECT EXISTS (SELECT 1 FROM memory_files WHERE source_repository_id = $1)`
+
 	getCurrentQuery = `SELECT ` + memoryVersionColumns("v.content") + ` FROM memory_files f
 	JOIN memory_file_versions v ON f.current_version_id = v.id
 	LEFT JOIN users u ON u.id = v.user_id
@@ -152,6 +157,17 @@ func (r *MemoryRepository) ListDeleted(ctx context.Context, repoID uuid.UUID) ([
 		return nil, fmt.Errorf("listing deleted memory files: %w", err)
 	}
 	return scanMemoryVersions(rows)
+}
+
+// EverWritten reports whether any file was ever written to the repository,
+// deleted files included. Put creates a file row only in the transaction
+// that writes its first version, so a row means a version was committed.
+func (r *MemoryRepository) EverWritten(ctx context.Context, repoID uuid.UUID) (bool, error) {
+	var ever bool
+	if err := r.db.QueryRowContext(ctx, everWrittenQuery, repoID).Scan(&ever); err != nil {
+		return false, fmt.Errorf("checking whether memories were ever written: %w", err)
+	}
+	return ever, nil
 }
 
 // GetCurrent returns a live file's current version, with content;

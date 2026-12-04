@@ -10,8 +10,8 @@ import type { ScopeProjectOption } from '@/utils/scopeProjects'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
 
 const ROW_CLASS = 'w-full text-left px-3 py-2 text-sm flex items-center gap-2.5'
-const CURRENT_TEXT_CLASS = 'text-indigo-700 dark:text-indigo-300'
-const OTHER_TEXT_CLASS = 'text-gray-700 dark:text-gray-300'
+const CURRENT_ROW_CLASS = 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
+const OTHER_ROW_CLASS = 'text-gray-700 dark:text-gray-300'
 
 /**
  * The Project half of the sidebar's scope switcher: the scope's project on the
@@ -103,10 +103,17 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
   }
 
   const triggerName = label ? (label.name ?? label.key) : t('scope.allProjects')
-  const rowClass = (index: number, current: boolean) =>
-    `${ROW_CLASS} ${current ? CURRENT_TEXT_CLASS : OTHER_TEXT_CLASS} ${
-      index === highlighted ? 'bg-indigo-50 dark:bg-indigo-900/30' : 'hover:bg-gray-100 dark:hover:bg-gray-700'
-    }`
+  // The current entry has the indigo background, as in the namespace list; the
+  // keyboard highlight is gray so it can't be mistaken for it.
+  const rowClass = (index: number, current: boolean) => {
+    const highlight = index === highlighted
+    const surface = current
+      ? highlight
+        ? 'bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300'
+        : CURRENT_ROW_CLASS
+      : `${OTHER_ROW_CLASS} ${highlight ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`
+    return `${ROW_CLASS} ${surface}`
+  }
 
   let rowIndex = showAll ? 1 : 0
 

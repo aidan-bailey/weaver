@@ -188,3 +188,8 @@ export function dropWarnings<T extends TransitionPair & { id: string }>(
   }
   return warnings
 }
+
+/** The first non-blank line of a prompt, trimmed; '' when there is none. */
+export function promptSummary(prompt: string | null): string {
+  return (prompt ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? ''
+}

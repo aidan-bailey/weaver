@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Toggle } from '@/components/ui/Toggle'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { TransitionAction } from '@/api/transitionActions'
+import { promptSummary } from '@/utils/transitionActions'
 
 interface TransitionActionRowProps {
   action: TransitionAction
@@ -35,7 +36,7 @@ export function TransitionActionRow({
   onDelete,
 }: TransitionActionRowProps) {
   const { t } = useTranslation()
-  const firstLine = action.prompt?.split('\n')[0] ?? ''
+  const summary = promptSummary(action.prompt)
   const fieldCount = action.context_fields.length
 
   return (
@@ -50,7 +51,7 @@ export function TransitionActionRow({
           {!action.enabled && <Badge color="yellow">{t('admin.workflowActions.off')}</Badge>}
         </div>
         <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">
-          {firstLine || t('admin.workflowActions.noPrompt')}
+          {summary || t('admin.workflowActions.noPrompt')}
         </p>
         {(fieldCount > 0 || action.post_output_as_comment) && (
           <p className="mt-0.5 text-xs text-gray-400 dark:text-gray-500">

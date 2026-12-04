@@ -364,6 +364,13 @@ adminTest('the workflow editor warns before a save drops transitions with action
     await expect(dialog.getByRole('listitem')).toHaveCount(2);
     await expect(dialog.getByRole('listitem', { name: 'In Progress → In Review' })).toContainText('1 action');
     await expect(dialog.getByRole('listitem', { name: 'In Review → Done' })).toContainText('1 action');
+    // Escape acts like "Back to editing": the editor stays open with its edits
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Edit Workflow', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /In Review/, pressed: false })).toBeVisible();
+    await save.click();
+    await expect(dialog.getByRole('heading', { name: 'Remove agentic actions?', exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: 'Back to editing' }).click();
     await expect(dialog.getByRole('heading', { name: 'Edit Workflow', exact: true })).toBeVisible();
     // every edit is still there

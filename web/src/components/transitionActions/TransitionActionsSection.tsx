@@ -114,8 +114,10 @@ export function TransitionActionsSection({
                 />
               ))}
             </ul>
+          ) : failed ? (
+            <p className="p-4 text-sm text-red-600 dark:text-red-400">{t('admin.workflowActions.loadActionsError')}</p>
           ) : (
-            !failed && actions && (
+            actions && (
               <p className="p-4 text-sm text-gray-500 dark:text-gray-400">{t('admin.workflowActions.noActions')}</p>
             )
           )}

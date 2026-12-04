@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, promptRequired, promptLength, validatePrompt, promptError,
-  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings,
+  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -147,5 +147,18 @@ describe('dropped transitions', () => {
       { transition: original[2], count: 3 },
     ])
     expect(dropWarnings(original, original, { t1: 2, t2: 1, t3: 3 })).toEqual([])
+  })
+})
+
+describe('promptSummary', () => {
+  it('is empty for no prompt, an empty prompt or an all-blank one', () => {
+    expect(promptSummary(null)).toBe('')
+    expect(promptSummary('')).toBe('')
+    expect(promptSummary('  \n \n')).toBe('')
+  })
+
+  it('is the first non-blank line, trimmed', () => {
+    expect(promptSummary('Work on {{title}}\nmore')).toBe('Work on {{title}}')
+    expect(promptSummary('\n  \n  Work on {{title}}  \nmore')).toBe('Work on {{title}}')
   })
 })

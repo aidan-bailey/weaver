@@ -527,6 +527,7 @@ function SystemWorkflowEditorModal({
     <Modal
       open
       onClose={onClose}
+      onEscape={pendingDrops ? () => setPendingDrops(null) : undefined}
       title={
         pendingDrops
           ? t('admin.workflowActions.dropTitle')

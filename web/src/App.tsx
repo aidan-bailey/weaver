@@ -12,6 +12,7 @@ import { PreferencesPage } from '@/pages/PreferencesPage'
 import { SystemSettingsPage } from '@/pages/SystemSettingsPage'
 import { SystemGeneralPage } from '@/pages/SystemGeneralPage'
 import { SystemWorkflowsPage } from '@/pages/SystemWorkflowsPage'
+import { SystemWorkflowActionsPage } from '@/pages/SystemWorkflowActionsPage'
 import { SystemIntegrationsPage } from '@/pages/SystemIntegrationsPage'
 import { SystemAuthenticationPage } from '@/pages/SystemAuthenticationPage'
 import { SystemFeaturesPage } from '@/pages/SystemFeaturesPage'
@@ -81,6 +82,7 @@ export default function App() {
             <Route path="users" element={<Navigate to="/admin/directory?tab=users" replace />} />
             <Route path="project-overview" element={<Navigate to="/admin/directory?tab=projects" replace />} />
             <Route path="workflows" element={<SystemWorkflowsPage />} />
+            <Route path="workflows/:workflowId/actions" element={<SystemWorkflowActionsPage />} />
             <Route path="integrations" element={<SystemIntegrationsPage />} />
             <Route path="repositories" element={<SystemRepositoriesPage />} />
             <Route path="authentication" element={<SystemAuthenticationPage />} />

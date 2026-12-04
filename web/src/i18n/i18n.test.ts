@@ -89,6 +89,9 @@ const SAME_VALUE_ALLOWED = new Set([
   'admin.users.name',
   'admin.users.status',
   'admin.workflows.title',
+  'admin.workflowActions.back', // de, fr: "Workflows" is the loanword, as in admin.workflows.title
+  'admin.workflowActions.count_one', // fr: "{{count}} action" is the French word too
+  'admin.workflowActions.count_other', // fr: "{{count}} actions" is the French word too
   'common.description',
   'common.experimental',
   'escalation.name',

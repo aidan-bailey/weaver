@@ -15,17 +15,12 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
-import { Plus, Pencil, Trash2, ArrowRight, Check, Eye } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Plus, Pencil, Trash2, ArrowRight, Check, Eye, Bot } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { WorkflowStatus } from '@/api/workflows'
 import { getLocalizedError } from '@/utils/apiError'
-
-const CATEGORY_COLORS: Record<string, 'blue' | 'indigo' | 'green' | 'gray'> = {
-  todo: 'blue',
-  in_progress: 'indigo',
-  done: 'green',
-  cancelled: 'gray',
-}
+import { CATEGORY_COLORS } from '@/utils/workflowStatus'
 
 export function SystemWorkflowsPage() {
   const { t } = useTranslation()
@@ -115,6 +110,15 @@ export function SystemWorkflowsPage() {
                 </div>
                 <div className="flex items-center gap-1">
                   {savedId === wf.id && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
+                  <Tooltip content={t('admin.workflowActions.open')}>
+                    <Link
+                      to={`/admin/workflows/${wf.id}/actions`}
+                      aria-label={t('admin.workflowActions.openFor', { name: wf.name })}
+                      className="inline-flex items-center justify-center font-medium rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-900 px-2.5 py-1.5 text-xs text-gray-700 hover:bg-gray-100 focus:ring-indigo-500 dark:text-gray-300 dark:hover:bg-gray-700"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                    </Link>
+                  </Tooltip>
                   <Tooltip content={t('workflows.viewDetails')}>
                     <Button variant="ghost" size="sm" onClick={() => setViewingWorkflowId(wf.id)}>
                       <Eye className="h-3.5 w-3.5" />

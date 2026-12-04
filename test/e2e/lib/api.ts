@@ -134,6 +134,20 @@ export async function addMember(
   if (!res.ok()) throw new Error(`Add member failed (${res.status()}): ${await res.text()}`);
 }
 
+export async function updateMemberRole(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  userId: string,
+  role: string,
+): Promise<void> {
+  const res = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}/members/${userId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { role },
+  });
+  if (!res.ok()) throw new Error(`Update member role failed (${res.status()}): ${await res.text()}`);
+}
+
 export async function removeMember(
   request: APIRequestContext,
   token: string,

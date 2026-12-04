@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { splitMemory } from './memoryFrontmatter'
+import { NEW_MEMORY_TEMPLATE, splitMemory } from './memoryFrontmatter'
 
 describe('splitMemory', () => {
   it('reports none when there is no frontmatter', () => {
@@ -76,5 +76,17 @@ describe('splitMemory', () => {
     const r = splitMemory('---\n---\nbody')
     expect(r.frontmatter).toEqual({ status: 'ok', fields: [], name: '', description: '' })
     expect(r.body).toBe('body')
+  })
+
+  it('reads the new-file template as frontmatter with empty fields', () => {
+    expect(splitMemory(NEW_MEMORY_TEMPLATE).frontmatter).toEqual({
+      status: 'ok',
+      fields: [
+        { key: 'name', value: '' },
+        { key: 'description', value: '' },
+      ],
+      name: '',
+      description: '',
+    })
   })
 })

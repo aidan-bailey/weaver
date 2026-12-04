@@ -22,4 +22,5 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`query-error-remount-loop.md`](query-error-remount-loop.md) | A page that spins or flickers forever on a 4xx; swapping a query's owner for a spinner while the query is in error |
 | [`adding-an-enforce-test.md`](adding-an-enforce-test.md) | A rule a `CLAUDE.md` states was broken a second time |
 | [`datatable-column-widths.md`](datatable-column-widths.md) | Adding a column to a `DataTable`; a Title column squeezed to a few characters at 1280px |
+| [`unsaved-changes-guard.md`](unsaved-changes-guard.md) | Adding an editor or form page that must ask before a link, reload or tab close discards a draft; `useBlocker` throwing about a data router |
 | [`auditing-claude-md-currency.md`](auditing-claude-md-currency.md) | After a refactor, a deletion, a long merge, or monthly: checking the docs still tell the truth |

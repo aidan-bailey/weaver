@@ -18,6 +18,9 @@ function memoryScalar(raw: string): string {
   return v.trim()
 }
 
+/** What a new file starts with: the frontmatter block the index reads, with the fields empty. */
+export const NEW_MEMORY_TEMPLATE = '---\nname: \ndescription: \n---\n\n'
+
 export function splitMemory(content: string): { frontmatter: Frontmatter; body: string } {
   const text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
   const lines = text.split('\n')

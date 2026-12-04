@@ -11,6 +11,11 @@ export function utf8ByteLength(s: string): number {
   return new TextEncoder().encode(s).length
 }
 
+/** Whether `text` is over the size a memory file may have. */
+export function isMemoryTooLarge(text: string): boolean {
+  return utf8ByteLength(text) > MEMORY_MAX_CONTENT_BYTES
+}
+
 /** The error key the server returns for a path it refuses, or null for a storable one. */
 export function validateMemoryPath(p: string): 'memory_path_invalid' | 'memory_index_not_storable' | null {
   if (p.toLowerCase() === 'memory.md') return 'memory_index_not_storable'
@@ -37,4 +42,22 @@ export function memoryPathConflict(p: string, livePaths: readonly string[]): 'pa
 
 export function isLivePath(p: string, livePaths: readonly string[]): boolean {
   return livePaths.includes(p)
+}
+
+export type MemoryPathProblem =
+  | { kind: 'invalid'; key: 'memory_path_invalid' | 'memory_index_not_storable' }
+  | { kind: 'exists' }
+  | { kind: 'conflict'; reason: 'parent_is_file' | 'is_directory' }
+
+/**
+ * Why `p` can't be the path of a new file, or null when it can. The checks run in this order: the
+ * server's path rules, a live file already at `p`, then a file/directory name clash. A path that
+ * only has a deleted file is fine: creating it brings the file back with its history.
+ */
+export function memoryPathProblem(p: string, livePaths: readonly string[]): MemoryPathProblem | null {
+  const key = validateMemoryPath(p)
+  if (key) return { kind: 'invalid', key }
+  if (isLivePath(p, livePaths)) return { kind: 'exists' }
+  const reason = memoryPathConflict(p, livePaths)
+  return reason ? { kind: 'conflict', reason } : null
 }

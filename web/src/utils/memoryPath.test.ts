@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest'
 import {
   MEMORY_MAX_CONTENT_BYTES,
   isLivePath,
+  isMemoryTooLarge,
   memoryPathConflict,
+  memoryPathProblem,
   utf8ByteLength,
   validateMemoryPath,
 } from './memoryPath'
@@ -84,6 +86,16 @@ describe('isLivePath', () => {
   })
 })
 
+describe('isMemoryTooLarge', () => {
+  it('allows exactly the limit and refuses a byte more', () => {
+    expect(isMemoryTooLarge('a'.repeat(MEMORY_MAX_CONTENT_BYTES))).toBe(false)
+    expect(isMemoryTooLarge('a'.repeat(MEMORY_MAX_CONTENT_BYTES + 1))).toBe(true)
+  })
+  it('counts bytes, not characters', () => {
+    expect(isMemoryTooLarge('é'.repeat(MEMORY_MAX_CONTENT_BYTES / 2 + 1))).toBe(true)
+  })
+})
+
 describe('utf8ByteLength', () => {
   it('counts UTF-8 bytes', () => {
     expect(utf8ByteLength('é')).toBe(2)
@@ -92,5 +104,30 @@ describe('utf8ByteLength', () => {
   })
   it('matches the content limit for 256 KiB of ASCII', () => {
     expect(utf8ByteLength('a'.repeat(262144))).toBe(MEMORY_MAX_CONTENT_BYTES)
+  })
+})
+
+describe('memoryPathProblem', () => {
+  const live = ['a.md', 'dir/b.md']
+  it('is null for a free, valid path', () => {
+    expect(memoryPathProblem('c.md', live)).toBeNull()
+    expect(memoryPathProblem('dir/c.md', live)).toBeNull()
+  })
+  it('reports the server rule first, even for a live path', () => {
+    expect(memoryPathProblem('MEMORY.md', ['MEMORY.md'])).toEqual({ kind: 'invalid', key: 'memory_index_not_storable' })
+    expect(memoryPathProblem('no-suffix', live)).toEqual({ kind: 'invalid', key: 'memory_path_invalid' })
+    expect(memoryPathProblem('', live)).toEqual({ kind: 'invalid', key: 'memory_path_invalid' })
+  })
+  it('reports a live file before a name clash', () => {
+    expect(memoryPathProblem('a.md', live)).toEqual({ kind: 'exists' })
+    expect(memoryPathProblem('a.md', ['a.md', 'a.md/b.md'])).toEqual({ kind: 'exists' })
+  })
+  it('reports a name clash with a live file or directory', () => {
+    expect(memoryPathProblem('a.md/c.md', live)).toEqual({ kind: 'conflict', reason: 'parent_is_file' })
+    expect(memoryPathProblem('dir', ['dir/b.md'])).toEqual({ kind: 'invalid', key: 'memory_path_invalid' })
+    expect(memoryPathProblem('x.md', ['x.md/y.md'])).toEqual({ kind: 'conflict', reason: 'is_directory' })
+  })
+  it('allows a path that only has a deleted file', () => {
+    expect(memoryPathProblem('gone.md', live)).toBeNull()
   })
 })

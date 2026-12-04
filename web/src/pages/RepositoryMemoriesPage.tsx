@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { useState, type MouseEvent } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { isAxiosError } from 'axios'
 import { Check, PanelLeft } from 'lucide-react'
@@ -10,15 +10,22 @@ import { RepoHeader } from '@/components/repositories/code/RepoHeader'
 import { MemoryAuthorBadge } from '@/components/repositories/memories/MemoryAuthorBadge'
 import { MemoryContentView } from '@/components/repositories/memories/MemoryContentView'
 import { MemoryDeletedView } from '@/components/repositories/memories/MemoryDeletedView'
+import { DeleteMemoryModal } from '@/components/repositories/memories/DeleteMemoryModal'
+import { ChangedSinceModal } from '@/components/repositories/memories/ChangedSinceModal'
 import { MemoryEmptyState } from '@/components/repositories/memories/MemoryEmptyState'
 import { MemoryHistory, type HistoryNav } from '@/components/repositories/memories/MemoryHistory'
+import { MemoryFileEdit } from '@/components/repositories/memories/MemoryFileEdit'
 import { MemoryIndexPanel } from '@/components/repositories/memories/MemoryIndexPanel'
+import { MemoryNewFile } from '@/components/repositories/memories/MemoryNewFile'
 import { MemorySidebar } from '@/components/repositories/memories/MemorySidebar'
 import { MemoryTime } from '@/components/repositories/memories/MemoryTime'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFlash } from '@/hooks/useFlash'
-import { useMemoryList } from '@/hooks/useMemories'
+import { useGuardedWrite } from '@/hooks/useGuardedWrite'
+import { useMemoryList, useMemoryWrite } from '@/hooks/useMemories'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
+import { NEW_MEMORY_TEMPLATE } from '@/utils/memoryFrontmatter'
 import { memoriesPath } from '@/utils/memoryUrls'
 import type { MemoryDeletedFile, MemoryFile } from '@/utils/memoryTypes'
 
@@ -45,26 +52,39 @@ function TabBar({ contentHref, historyHref, historyActive }: { contentHref: stri
   )
 }
 
-function FileHeader({ path, version, author, iso }: { path: string; version: number; author: string; iso: string }) {
+/** The file's path and latest version, with the read-only note for a viewer who can't write. */
+function FileHeader({ path, version, author, iso, readOnly }: { path: string; version: number; author: string; iso: string; readOnly: boolean }) {
+  const { t } = useTranslation()
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-      <h3 className="font-mono text-sm font-semibold text-gray-900 dark:text-gray-100 break-all">{path}</h3>
-      <span className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-        <span>v{version}</span>
-        <MemoryAuthorBadge author={author} />
-        <MemoryTime iso={iso} />
-      </span>
+    <div className="space-y-1 min-w-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+        <h3 className="font-mono text-sm font-semibold text-gray-900 dark:text-gray-100 break-all">{path}</h3>
+        <span className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+          <span>v{version}</span>
+          <MemoryAuthorBadge author={author} />
+          <MemoryTime iso={iso} />
+        </span>
+      </div>
+      {readOnly && <p className="text-xs text-gray-500 dark:text-gray-400">{t('memories.readOnly')}</p>}
     </div>
   )
 }
 
-/** The success check after a restore, with the reminder that Claude reads it from the next session. */
-function RestoredNote() {
+/** What a write just did, shown for about 2 s under the file header. */
+type NoteKind = 'restored' | 'saved' | 'unchanged'
+const NOTE_KEY: Record<NoteKind, string> = {
+  restored: 'memories.restore.done',
+  saved: 'memories.save.done',
+  unchanged: 'memories.save.unchanged',
+}
+
+/** The success check after a restore or save, with the reminder that Claude reads it from the next session. */
+function WriteNote({ kind }: { kind: NoteKind }) {
   const { t } = useTranslation()
   return (
     <p role="status" className="flex items-center gap-1.5 text-sm text-gray-600 dark:text-gray-300">
-      <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
-      {t('memories.restore.done')}
+      {kind !== 'unchanged' && <Check className="h-4 w-4 text-green-500" aria-hidden="true" />}
+      {t(NOTE_KEY[kind])}
     </p>
   )
 }
@@ -78,17 +98,64 @@ interface PaneProps {
   contentHref: string
   historyHref: string
   nav: HistoryNav
-  /** True for about 2 s after a restore, to show the success check. */
-  restored: boolean
   onRestored: () => void
 }
 
+/** The editing state and actions the page owns, so its links can ask before discarding a draft. */
+interface EditProps {
+  /** The draft of this file while it is being edited; null otherwise. */
+  draft: { text: string; startedVersionId: string } | null
+  onStart: () => void
+  onChange: (text: string) => void
+  onCancel: () => void
+  /** `created` is false when the text was unchanged. */
+  onSaved: (created: boolean) => void
+  onDeleted: () => void
+}
+
 /** The pane for a file that exists: header, tab bar, then the Content view or History. */
-function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, restored, onRestored }: PaneProps & { file: MemoryFile }) {
+function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
+  const { t } = useTranslation()
+  const { checkThenDelete } = useMemoryWrite(repoId)
+  const del = useGuardedWrite('memories.delete.failed')
+  // The version the delete confirmation was opened against.
+  const [confirm, setConfirm] = useState<{ expectedId: string } | null>(null)
+
+  const runDelete = (expectedId: string, force: boolean) =>
+    void del.attempt(async () => {
+      const result = await checkThenDelete(file.path, expectedId, force)
+      // Already deleted by someone else: the goal is met.
+      if (result.kind === 'blocked' && result.check.kind === 'gone') return { kind: 'done' as const, created: false }
+      return result
+    }, () => {
+      setConfirm(null)
+      edit.onDeleted()
+    })
+
   return (
     <div className="space-y-4 min-w-0">
-      <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} />
-      {restored && <RestoredNote />}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} readOnly={!canWrite} />
+        {canWrite && !edit.draft && (
+          <div className="flex gap-2 shrink-0">
+            <Button size="sm" variant="secondary" onClick={edit.onStart}>
+              {t('common.edit')}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="text-red-600 dark:text-red-400"
+              onClick={() => {
+                del.clearError()
+                setConfirm({ expectedId: file.version_id })
+              }}
+            >
+              {t('common.delete')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {note && <WriteNote kind={note} />}
       <TabBar contentHref={contentHref} historyHref={historyHref} historyActive={historyActive} />
       {historyActive ? (
         <MemoryHistory
@@ -104,19 +171,54 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
         // A flex row with one child: room beside the file for the facts ADEVT-88 adds.
         <div className="flex gap-4 items-start">
           <div className="min-w-0 flex-1">
-            <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
+            {edit.draft ? (
+              <MemoryFileEdit
+                repoId={repoId}
+                path={file.path}
+                startedVersionId={edit.draft.startedVersionId}
+                draft={edit.draft.text}
+                onDraftChange={edit.onChange}
+                onSaved={edit.onSaved}
+                onCancel={edit.onCancel}
+              />
+            ) : (
+              <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
+            )}
           </div>
         </div>
+      )}
+      <DeleteMemoryModal
+        open={confirm !== null && del.blocked === null}
+        path={file.path}
+        busy={del.busy}
+        error={del.error}
+        onConfirm={() => confirm && runDelete(confirm.expectedId, false)}
+        onClose={() => setConfirm(null)}
+      />
+      {del.blocked && (
+        <ChangedSinceModal
+          open
+          action="delete"
+          check={del.blocked}
+          onOverwrite={() => {
+            del.setBlocked(null)
+            if (confirm) runDelete(confirm.expectedId, true)
+          }}
+          onCancel={() => {
+            del.setBlocked(null)
+            setConfirm(null)
+          }}
+        />
       )}
     </div>
   )
 }
 
 /** The pane for a file whose latest version is a deletion: the last live content, and History. */
-function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored }: Omit<PaneProps, 'restored'> & { file: MemoryDeletedFile }) {
+function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored }: PaneProps & { file: MemoryDeletedFile }) {
   return (
     <div className="space-y-4 min-w-0">
-      <FileHeader path={file.path} version={file.version} author={file.author} iso={file.deleted_at} />
+      <FileHeader path={file.path} version={file.version} author={file.author} iso={file.deleted_at} readOnly={!canWrite} />
       <TabBar contentHref={contentHref} historyHref={historyHref} historyActive={historyActive} />
       {historyActive ? (
         <MemoryHistory
@@ -135,6 +237,11 @@ function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, h
   )
 }
 
+/** The unsaved text of the file being edited, or of the new file being written. */
+type Draft =
+  | { mode: 'edit'; path: string; startedVersionId: string; baseline: string; text: string }
+  | { mode: 'new'; path: string; text: string }
+
 export function RepositoryMemoriesPage() {
   const { t } = useTranslation()
   const { projectKey = '', repoId = '', '*': path = '' } = useParams()
@@ -142,7 +249,10 @@ export function RepositoryMemoriesPage() {
   const { p } = useNamespacePath()
   const [filesOpen, setFilesOpen] = useState(false)
   // The path just restored: the live pane that replaces a deleted one shows the check.
-  const [restoredPath, flashRestored] = useFlash<string>()
+  // The write just done, and the path whose pane shows its note.
+  const [flash, flashNote] = useFlash<{ path: string; kind: NoteKind }>()
+  const navigate = useNavigate()
+  const [draft, setDraft] = useState<Draft | null>(null)
 
   const base = p(`/projects/${projectKey}/repositories/${repoId}`)
   const showDeleted = searchParams.get('deleted') === '1'
@@ -153,6 +263,22 @@ export function RepositoryMemoriesPage() {
   const list = useMemoryList(repoId, showDeleted)
   // Write controls gate on this; false until the list says otherwise.
   const canWrite = list.data?.can_write ?? false
+  const live = list.data?.files.find((f) => f.path === path)
+
+  // The draft follows the address: it starts when `edit=1` or `new=1` opens and ends when the page
+  // leaves it. Set during render, so the first frame of the editor already holds the text.
+  const editing = canWrite && !historyActive && searchParams.get('edit') === '1' && live !== undefined
+  const creating = canWrite && path === '' && searchParams.get('new') === '1'
+  if (editing && (draft?.mode !== 'edit' || draft.path !== path)) {
+    setDraft({ mode: 'edit', path, startedVersionId: live.version_id, baseline: live.content, text: live.content })
+  } else if (creating && draft?.mode !== 'new') {
+    setDraft({ mode: 'new', path: '', text: NEW_MEMORY_TEMPLATE })
+  } else if (!editing && !creating && draft) {
+    setDraft(null)
+  }
+  const dirty =
+    draft !== null && (draft.mode === 'edit' ? draft.text !== draft.baseline : draft.path !== '' || draft.text !== NEW_MEMORY_TEMPLATE)
+  const { guard, modal: discardModal } = useDirtyGuard(dirty)
 
   if (reposLoading) {
     return (
@@ -165,16 +291,25 @@ export function RepositoryMemoriesPage() {
   if (!repo) return <RepoCodeState />
   if (isAxiosError(list.error) && list.error.response?.status === 404) return <RepoCodeState />
 
-  const setShowDeleted = (show: boolean) => {
-    const next = new URLSearchParams(searchParams)
-    if (show) next.set('deleted', '1')
-    else next.delete('deleted')
-    setSearchParams(next, { replace: true })
+  const setShowDeleted = (show: boolean) =>
+    guard(() => {
+      const next = new URLSearchParams(searchParams)
+      if (show) next.set('deleted', '1')
+      else next.delete('deleted')
+      setSearchParams(next, { replace: true })
+    })
+
+  // With unsaved text, a click on any link of the page (sidebar, tabs, header, New file) asks first.
+  const guardLinkClick = (e: MouseEvent) => {
+    if (!dirty || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    const a = (e.target as Element).closest?.('a[href]') as HTMLAnchorElement | null
+    if (!a || a.target === '_blank' || a.hasAttribute('download') || a.origin !== window.location.origin) return
+    e.preventDefault()
+    guard(() => navigate(a.pathname + a.search + a.hash))
   }
 
   const keep: Record<string, string> = showDeleted ? { deleted: '1' } : {}
   const rootHref = memoriesPath(base, '', keep)
-  const live = list.data?.files.find((f) => f.path === path)
   const deletedFile = showDeleted ? list.data?.deleted_files?.find((f) => f.path === path) : undefined
   const contentHref = memoriesPath(base, path, keep)
   const historyHref = memoriesPath(base, path, { ...keep, tab: 'history' })
@@ -185,6 +320,20 @@ export function RepositoryMemoriesPage() {
     versionHref: (v, compare) =>
       memoriesPath(base, path, { ...keep, tab: 'history', v: v ?? '', compare: v && compare ? compare : '' }),
   }
+  const fileHref = (p: string) => memoriesPath(base, p, keep)
+  const newFileHref = canWrite ? memoriesPath(base, '', { ...keep, new: '1' }) : undefined
+  const afterWrite = (to: string, kind: NoteKind) => {
+    flashNote({ path: to, kind })
+    navigate(fileHref(to))
+  }
+  const edit: EditProps = {
+    draft: draft?.mode === 'edit' && draft.path === path ? draft : null,
+    onStart: () => navigate(memoriesPath(base, path, { ...keep, edit: '1' })),
+    onChange: (text) => setDraft((d) => (d?.mode === 'edit' ? { ...d, text } : d)),
+    onCancel: () => guard(() => navigate(contentHref)),
+    onSaved: (created) => afterWrite(path, created ? 'saved' : 'unchanged'),
+    onDeleted: () => navigate(rootHref),
+  }
   const pane = {
     repoId,
     canWrite,
@@ -192,7 +341,7 @@ export function RepositoryMemoriesPage() {
     contentHref,
     historyHref,
     nav,
-    onRestored: () => flashRestored(path),
+    onRestored: () => flashNote({ path, kind: 'restored' }),
   }
 
   let body
@@ -204,15 +353,30 @@ export function RepositoryMemoriesPage() {
         <Spinner />
       </div>
     )
+  } else if (path === '' && draft?.mode === 'new') {
+    body = (
+      <MemoryNewFile
+        repoId={repoId}
+        livePaths={list.data.files.map((f) => f.path)}
+        path={draft.path}
+        text={draft.text}
+        onPathChange={(p) => setDraft((d) => (d?.mode === 'new' ? { ...d, path: p } : d))}
+        onTextChange={(text) => setDraft((d) => (d?.mode === 'new' ? { ...d, text } : d))}
+        fileHref={fileHref}
+        onCreated={(created, made) => afterWrite(created, made ? 'saved' : 'unchanged')}
+        onOpenExisting={(p) => guard(() => navigate(fileHref(p)))}
+        onCancel={() => guard(() => navigate(rootHref))}
+      />
+    )
   } else if (path === '') {
     body = (
       <div className="space-y-6">
-        {list.data.files.length === 0 && <MemoryEmptyState />}
+        {list.data.files.length === 0 && <MemoryEmptyState newFileHref={newFileHref} />}
         <MemoryIndexPanel index={list.data.index} truncated={list.data.index_truncated} />
       </div>
     )
   } else if (live) {
-    body = <LiveFilePane file={live} {...pane} restored={restoredPath === path} />
+    body = <LiveFilePane file={live} {...pane} note={flash?.path === path ? flash.kind : null} edit={edit} />
   } else if (deletedFile) {
     body = <DeletedFilePane file={deletedFile} {...pane} />
   } else {
@@ -228,7 +392,8 @@ export function RepositoryMemoriesPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" onClickCapture={guardLinkClick}>
+      {discardModal}
       <div className="space-y-1">
         <RepoHeader repo={repo} active="memories" base={base} />
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.nextSession')}</p>
@@ -253,6 +418,7 @@ export function RepositoryMemoriesPage() {
             currentPath={path}
             showDeleted={showDeleted}
             onShowDeletedChange={setShowDeleted}
+            newFileHref={newFileHref}
           />
         </aside>
         <div className="min-w-0 flex-1 w-full">{body}</div>

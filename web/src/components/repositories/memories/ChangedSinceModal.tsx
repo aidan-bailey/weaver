@@ -11,7 +11,9 @@ import type { WriteCheck } from '@/utils/memoryWriteCheck'
  * deleted) or `exists` (a file to create is already there). It names who changed the file and
  * when, from `check.current`. Overwrite writes anyway; Cancel closes. For `exists` the Cancel
  * button reads "Open file": the caller shows the existing file in `onCancel`. `onReview`, when
- * given, adds "Review changes" for a `changed` file. An `ok` check renders nothing.
+ * given, adds "Review changes" for a `changed` file. `action` is 'delete' when the blocked write
+ * was a delete: the text and the button then say the file is deleted anyway. An `ok` check
+ * renders nothing.
  */
 export function ChangedSinceModal({
   open,
@@ -19,12 +21,14 @@ export function ChangedSinceModal({
   onOverwrite,
   onCancel,
   onReview,
+  action = 'save',
 }: {
   open: boolean
   check: WriteCheck
   onOverwrite: () => void
   onCancel: () => void
   onReview?: () => void
+  action?: 'save' | 'delete'
 }) {
   const { t } = useTranslation()
   if (check.kind === 'ok') return null
@@ -33,11 +37,18 @@ export function ChangedSinceModal({
   const body =
     check.kind === 'gone'
       ? t('memories.changed.gone')
-      : t(check.kind === 'changed' ? 'memories.changed.changed' : 'memories.changed.exists', {
-          who: actorName(check.current, t),
-          version: check.current.version,
-          when: formatRelativeTime(check.current.created_at),
-        })
+      : t(
+          check.kind === 'changed'
+            ? action === 'delete'
+              ? 'memories.changed.changedDelete'
+              : 'memories.changed.changed'
+            : 'memories.changed.exists',
+          {
+            who: actorName(check.current, t),
+            version: check.current.version,
+            when: formatRelativeTime(check.current.created_at),
+          },
+        )
 
   return (
     <Modal open={open} onClose={onCancel} title={t('memories.changed.title')}>
@@ -56,7 +67,7 @@ export function ChangedSinceModal({
             </Button>
           )}
           <Button variant="danger" onClick={onOverwrite}>
-            {t('memories.changed.overwrite')}
+            {action === 'delete' ? t('memories.changed.deleteAnyway') : t('memories.changed.overwrite')}
           </Button>
         </div>
       </div>

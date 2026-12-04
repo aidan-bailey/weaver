@@ -404,6 +404,7 @@
   "sidebar.expand": "Expand sidebar",
   "sidebar.menu": "Menu",
   "sidebar.projects": "Projects",
+  "sidebar.pickProject": "Pick a project to open this page",
 
   "workitems.title": "Work Items",
   "workitems.titleShort": "Items",

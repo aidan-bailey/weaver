@@ -1627,6 +1627,7 @@
   "sidebar.agents": "Agentes",
   "sidebar.overview": "Resumen",
   "sidebar.projects": "Proyectos",
+  "sidebar.pickProject": "Elige un proyecto para abrir esta página",
   "sidebar.queues": "Colas",
   "sidebar.settings": "Configuración",
   "sidebar.support": "Soporte",

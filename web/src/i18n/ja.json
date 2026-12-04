@@ -1627,6 +1627,7 @@
   "sidebar.agents": "エージェント",
   "sidebar.overview": "概要",
   "sidebar.projects": "プロジェクト",
+  "sidebar.pickProject": "このページを開くにはプロジェクトを選択してください",
   "sidebar.queues": "キュー",
   "sidebar.settings": "設定",
   "sidebar.support": "サポート",

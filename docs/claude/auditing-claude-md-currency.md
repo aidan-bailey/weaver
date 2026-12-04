@@ -23,6 +23,7 @@
 
 - **Write sweeps as bash scripts in the scratchpad**, run with `bash`. zsh doesn't word-split an unquoted `$var`, so `for f in $files` loops once.
 - **Keep the scratchpad outside the worktree**: a broad `git add` commits it.
+- **A local `.claude/` dir fails the lint on the root `CLAUDE.md`** (`.claude/CLAUDE.md: path not found`). The lint checks a backticked path only when its first segment exists (`repoAnchored` in `tools/claudemd/idents.go`), and Claude Code creates the ignored `.claude/` for its own state (`scheduled_tasks.lock` after a scheduled wakeup). Check the committed tree instead: `git archive HEAD | tar -x -C <scratchpad>/head`, then run the lint from that copy's `tools/`.
 - **The symbol report skips short and spaced tokens** (under four characters, or holding whitespace or most punctuation), and a test family written with ASCII dots (`TestX_...`) is never checked; `tools/CLAUDE.md` lists the lint's blind spots.
 
 ## When

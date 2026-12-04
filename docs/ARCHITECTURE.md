@@ -363,6 +363,25 @@ an admin, one query for the page's GitHub App installations
 (`GitHubAppService.AuthSourcesFor`, `namespace_id = ANY($1)`) and one for mirror statuses;
 `TestListAcross_AuthSourcesBatched` pins the installation lookup.
 
+### Transition actions
+
+Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per
+action, `ON DELETE CASCADE` from `workflow_transitions`), run when a human moves a work item
+across that transition. `TransitionActionService` (`api/internal/service/transition_action.go`)
+manages them for system admins under
+`/api/v1/admin/workflows/{workflowId}/transitions/{transitionId}/actions` (list, create, `PATCH`
+and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project_id IS NULL`).
+
+- `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
+  `prompt_session` with `reuse` or `reuse_or_new`, and `end_session` with `end`; a CHECK holds
+  the same pairs. Start and prompt actions need a prompt.
+- A prompt is a template whose `{{placeholders}}` must name an entry of
+  `model.TransitionActionPlaceholders`; `context_fields` must come from
+  `model.TransitionActionContextFields`. Both lists live in `api/internal/model/transition_action.go`.
+- `ActionsFor(workflowID, from, to)` is the trigger engine's lookup: enabled actions, by `position`.
+- A workflow edit keeps the transitions it still lists, matched by from→to pair, so their IDs and
+  actions survive it; a dropped transition takes its actions with it.
+
 ### Identity and data patterns
 
 - URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.

@@ -288,6 +288,42 @@ func TestManager_TextTurn(t *testing.T) {
 	}
 }
 
+// A turn's model and effort override the runner's config, each on its own.
+func TestManager_RequestModelSettingsOverrideConfig(t *testing.T) {
+	cases := map[string]struct {
+		model, effort         string
+		wantModel, wantEffort string
+	}{
+		"both":        {"sonnet", "high", "sonnet", "high"},
+		"effort only": {"", "max", "opus", "max"},
+		"model only":  {"claude-opus-5-5", "", "claude-opus-5-5", "medium"},
+		"neither":     {"", "", "opus", "medium"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil) // config: opus at medium
+			_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{
+				Text: "hello", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Model: tc.model, Effort: tc.effort,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.record(t, 0).waitFor(t, assistant.EventTurnDone, 1)
+			st := h.starts(t)
+			if len(st) != 1 {
+				t.Fatalf("want one process start, got %d", len(st))
+			}
+			wantArgs := ClaudeArgs(ProcessSpec{
+				MCPConfigPath: filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json"), SystemPrompt: "prompt",
+				Model: tc.wantModel, Effort: tc.wantEffort,
+			})
+			if !slices.Equal(st[0].Args, wantArgs) {
+				t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
+			}
+		})
+	}
+}
+
 func TestManager_TurnInFlight(t *testing.T) {
 	h := newHarness(t, nil)
 	h.send(t, "slow", "")

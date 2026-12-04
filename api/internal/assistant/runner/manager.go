@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,7 +36,8 @@ const subscriberBuffer = 64
 // Config configures a Manager.
 type Config struct {
 	ClaudePath, WeaverMCPPath, WeaverURL, SelfPath string
-	// Model and Effort go to every claude process as --model and --effort.
+	// Model and Effort go to a claude process as --model and --effort unless
+	// the turn that starts it names its own.
 	Model, Effort string
 	// WorkRoot holds one directory per conversation, the claude process's cwd; it is
 	// stable so a process resumed later finds its session.
@@ -198,7 +200,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 	// The process outlives the request that started it, so it is not bound to ctx.
 	cmd := exec.Command(m.cfg.ClaudePath, ClaudeArgs(ProcessSpec{
 		MCPConfigPath: cfgPath, SystemPrompt: req.SystemPrompt, ResumeSessionID: req.ResumeSessionID,
-		Model: m.cfg.Model, Effort: m.cfg.Effort,
+		Model: cmp.Or(req.Model, m.cfg.Model), Effort: cmp.Or(req.Effort, m.cfg.Effort),
 	})...)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()

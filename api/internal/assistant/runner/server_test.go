@@ -203,6 +203,31 @@ func TestServer_KeyRequiredAndBadBody(t *testing.T) {
 	}
 }
 
+// The model and effort become claude's argv, so the turn route refuses a bad
+// value itself rather than trusting the API to have checked it.
+func TestServer_TurnRejectsBadModelSettings(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	path := "/v1/conversations/" + h.conv.String() + "/turns"
+	body := func(model, effort string) string {
+		b, _ := json.Marshal(assistant.TurnRequest{Text: "x", WeaverAPIKey: "k", Model: model, Effort: effort})
+		return string(b)
+	}
+	for _, tc := range []struct{ model, effort, want string }{
+		{"-rm", "", "bad_model"},
+		{"--dangerously-skip-permissions", "high", "bad_model"},
+		{"opus", "turbo", "bad_effort"},
+		{"", "HIGH", "bad_effort"},
+	} {
+		resp := do(t, srv, "POST", path, testToken, body(tc.model, tc.effort))
+		if resp.StatusCode != http.StatusBadRequest || errorBody(t, resp) != tc.want {
+			t.Fatalf("model %q effort %q: %d, want 400 %s", tc.model, tc.effort, resp.StatusCode, tc.want)
+		}
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("a refused turn started claude: %v", st)
+	}
+}
+
 func TestServer_NoConversation(t *testing.T) {
 	h, srv := newServerHarness(t, time.Second, 0)
 	resp := do(t, srv, "GET", "/v1/conversations/"+h.conv.String()+"/events", testToken, "")

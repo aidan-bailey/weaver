@@ -27,7 +27,7 @@ test.describe('Mobile hamburger menu', () => {
     const dropdown = page.locator('.fixed.inset-0.z-40');
     await expect(dropdown).toBeVisible();
     await expect(dropdown.getByText('Inbox')).toBeVisible();
-    await expect(dropdown.getByText('Projects')).toBeVisible();
+    await expect(dropdown.getByText('Projects', { exact: true })).toBeVisible();
   });
 
   test('shows hamburger menu on system settings page', async ({ page }) => {
@@ -46,7 +46,7 @@ test.describe('Mobile hamburger menu', () => {
     const dropdown = page.locator('.fixed.inset-0.z-40');
     await expect(dropdown).toBeVisible();
     await expect(dropdown.getByText('Inbox')).toBeVisible();
-    await expect(dropdown.getByText('Projects')).toBeVisible();
+    await expect(dropdown.getByText('Projects', { exact: true })).toBeVisible();
   });
 
   test('hamburger menu navigates from preferences to inbox', async ({ page }) => {
@@ -95,7 +95,7 @@ test.describe('Mobile hamburger menu', () => {
     const dropdown = page.locator('.fixed.inset-0.z-40');
     await expect(dropdown).toBeVisible();
     await expect(dropdown.getByText('Inbox')).toBeVisible();
-    await expect(dropdown.getByText('Projects')).toBeVisible();
+    await expect(dropdown.getByText('Projects', { exact: true })).toBeVisible();
   });
 
   test('shows project context navigation items in hamburger menu', async ({ page, testProject }) => {

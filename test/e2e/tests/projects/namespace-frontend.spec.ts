@@ -52,7 +52,7 @@ test.describe('Namespace Frontend UI', () => {
     await page.goto('/d/projects');
     await page.waitForLoadState('networkidle');
 
-    // The namespace switcher should be visible
+    // The sidebar's Namespace dropdown trigger should be visible
     const switcher = page.getByTestId('namespace-switcher');
     await expect(switcher).toBeVisible();
 
@@ -73,7 +73,7 @@ test.describe('Namespace Frontend UI', () => {
     await switcher.click();
 
     // Click "Create namespace" in the dropdown
-    await page.getByText('Create namespace').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: 'Create namespace' }).click();
 
     // Should see the create namespace modal
     const dialog = page.getByRole('dialog');
@@ -112,7 +112,7 @@ test.describe('Namespace Frontend UI', () => {
     await switcher.click();
 
     // Click "Create namespace" in the dropdown
-    await page.getByText('Create namespace').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: 'Create namespace' }).click();
 
     // Fill in the form
     const createSlug = uniqueSlug();
@@ -209,20 +209,22 @@ test.describe('Namespace Frontend UI', () => {
 
     // Verify we're on the project page
     expect(page.url()).toContain(`/d/projects/${projKey}`);
-    // The project name should be visible in the nav bar (desktop)
-    await expect(page.locator('nav').getByText('Switch Clear Project')).toBeVisible();
+    // The project name should be visible in the sidebar's Project trigger (desktop)
+    await expect(page.getByTestId('app-sidebar').getByText('Switch Clear Project')).toBeVisible();
     await attach(page, testInfo, '11-project-active');
 
-    // Switch namespace via the switcher dropdown
+    // Switch namespace via the Namespace dropdown
     const switcher = page.getByTestId('namespace-switcher');
     await switcher.click();
-    await page.getByText('Switch Clear NS').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: /Switch Clear NS/ }).click();
     await page.waitForLoadState('networkidle');
 
-    // Should have navigated to /<slug>/projects (not a project detail page)
-    await expect(page).toHaveURL(new RegExp(`/${slug}/projects$`));
-    // The project name should no longer be in the nav
-    await expect(page.locator('nav').getByText('Switch Clear Project')).not.toBeVisible();
+    // The page is kept (Items) and Project resets to All, so the URL is the
+    // namespace's items list, not a project detail page
+    await expect(page).toHaveURL(new RegExp(`/${slug}/items$`));
+    // The project name should no longer be in the sidebar's Project trigger
+    await expect(page.getByTestId('project-switcher-badge')).toContainText('All projects');
+    await expect(page.getByTestId('app-sidebar').getByText('Switch Clear Project')).not.toBeVisible();
     await attach(page, testInfo, '12-project-cleared');
 
     // Cleanup
@@ -247,8 +249,8 @@ test.describe('Namespace Frontend UI', () => {
     // Switch to the new namespace
     const switcher = page.getByTestId('namespace-switcher');
     await switcher.click();
-    await page.getByText(nsName).click();
-    await page.waitForLoadState('networkidle');
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: new RegExp(nsName) }).click();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/projects$`));
 
     // Open the New Project modal
     await page.getByRole('button', { name: /new project/i }).click();
@@ -383,6 +385,48 @@ test.describe('Namespace Frontend UI', () => {
     await api.deleteNamespace(request, adminToken, slug);
   });
 
+  test('namespace dropdown caps its height, scrolls inside and keeps Create namespace reachable', async ({ page, request }, testInfo) => {
+    const adminToken = getAdminToken();
+    const slugs = Array.from({ length: 6 }, () => uniqueSlug());
+    for (const [i, slug] of slugs.entries()) {
+      await api.createNamespace(request, adminToken, slug, `Height Cap NS ${i}`);
+    }
+
+    // A short viewport, so the sticky sidebar's dropdown can't fit its rows.
+    const viewportHeight = 480;
+    await page.setViewportSize({ width: 1280, height: viewportHeight });
+    await page.goto('/d/projects');
+    await page.waitForLoadState('networkidle');
+
+    await page.getByTestId('namespace-switcher').click();
+    const list = page.getByTestId('scope-namespace-list');
+    await expect(list).toBeVisible();
+    const scroller = list.locator('div.overflow-y-auto');
+    await expect(scroller).toBeVisible();
+
+    // The rows are capped at 40dvh and scroll inside the list.
+    const metrics = await scroller.evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }));
+    expect(metrics.client).toBeLessThanOrEqual(viewportHeight * 0.4 + 1);
+    expect(metrics.scroll).toBeGreaterThan(metrics.client);
+    await attach(page, testInfo, 'namespace-list-capped');
+
+    // Create namespace sits outside the scroller and stays on screen.
+    const create = list.getByRole('button', { name: 'Create namespace' });
+    await expect(create).toBeVisible();
+    await expect(create).toBeInViewport({ ratio: 1 });
+    expect(await scroller.getByRole('button', { name: 'Create namespace' }).count()).toBe(0);
+
+    // The last row is reachable by scrolling the list.
+    const lastRow = scroller.getByRole('button', { name: /Height Cap NS/ }).last();
+    await lastRow.scrollIntoViewIfNeeded();
+    await expect(lastRow).toBeInViewport({ ratio: 1 });
+
+    // Cleanup
+    for (const slug of slugs) {
+      await api.deleteNamespace(request, adminToken, slug).catch(() => {});
+    }
+  });
+
   test('namespace settings icon grid is properly spaced on mobile', async ({ page, request }, testInfo) => {
     const adminToken = getAdminToken();
     const slug = uniqueSlug();
@@ -434,7 +478,7 @@ test.describe('Namespace Frontend UI', () => {
     await api.deleteNamespace(request, adminToken, slug);
   });
 
-  test('project switcher all-namespaces toggle filters projects', async ({ page, request }, testInfo) => {
+  test('project dropdown lists every namespace under Global and only its own under a namespace', async ({ page, request }, testInfo) => {
     const adminToken = getAdminToken();
     const slug = uniqueSlug();
     const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -446,57 +490,33 @@ test.describe('Namespace Frontend UI', () => {
     const projName = `ToggleNSProject ${uid}`;
     await api.createProject(request, adminToken, projKey, projName, slug);
 
-    // A default-namespace project too: `g p` is retired (TF-431), so the
-    // switcher opens from the nav project badge, which needs an active project
-    // — and it guarantees at least one row survives the all-namespaces filter.
+    // A default-namespace project too, so Global lists rows from both namespaces.
     const defProjKey = `TD${uid}`;
-    await api.createProject(request, adminToken, defProjKey, `ToggleDefaultProject ${uid}`);
+    const defProjName = `ToggleDefaultProject ${uid}`;
+    await api.createProject(request, adminToken, defProjKey, defProjName);
 
     // Navigate fresh to pick up the new project
     await page.goto(`/d/projects/${defProjKey}`);
     await page.waitForLoadState('networkidle');
 
-    const dialog = await openProjectSwitcher(page);
+    // Under Global the dropdown lists every namespace's projects, and there is no toggle
+    const list = await openProjectSwitcher(page);
+    await expect(list.getByText(projName)).toBeVisible();
+    await expect(list.getByText(defProjName)).toBeVisible();
+    await expect(list.getByText('Toggle NS', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('all-namespaces-toggle')).toHaveCount(0);
+    await attach(page, testInfo, '01-global-lists-all-namespaces');
 
-    // The all-namespaces toggle should be visible
-    const toggle = dialog.getByTestId('all-namespaces-toggle');
-    await expect(toggle).toBeVisible();
-
-    // The project from the other namespace should be visible when "All namespaces" is on
-    await expect(dialog.getByText(projName)).toBeVisible();
-    await attach(page, testInfo, '01-all-namespaces-on');
-
-    // Count projects with all namespaces enabled
-    const allCount = await dialog.locator('ul > li').count();
-
-    // Uncheck the toggle to filter to current namespace only
-    await toggle.locator('input[type="checkbox"]').uncheck();
-    await page.waitForTimeout(300);
-
-    // The project from the other namespace should be hidden
-    await expect(dialog.getByText(projName)).not.toBeVisible();
-
-    // Fewer projects should be visible
-    const filteredCount = await dialog.locator('ul > li').count();
-    expect(filteredCount).toBeLessThan(allCount);
-    await attach(page, testInfo, '02-all-namespaces-off');
-
-    // Re-check to show all again
-    await toggle.locator('input[type="checkbox"]').check();
-    await page.waitForTimeout(300);
-    await expect(dialog.getByText(projName)).toBeVisible();
-    await attach(page, testInfo, '03-all-namespaces-on-again');
-
-    // Close, reopen — preference should persist (uncheck then close)
-    await toggle.locator('input[type="checkbox"]').uncheck();
-    await page.waitForTimeout(300);
+    // Pick the namespace: its dropdown lists only its own projects
     await page.keyboard.press('Escape');
-    await expect(dialog).not.toBeVisible();
+    await page.getByTestId('namespace-switcher').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: /Toggle NS/ }).click();
+    await expect(page).toHaveURL(new RegExp(`/${slug}/`));
 
-    await openProjectSwitcher(page);
-    // Should still be unchecked (persisted preference)
-    await expect(dialog.getByText(projName)).not.toBeVisible();
-    await attach(page, testInfo, '04-persisted');
+    const nsList = await openProjectSwitcher(page);
+    await expect(nsList.getByText(projName)).toBeVisible();
+    await expect(nsList.getByText(defProjName)).not.toBeVisible();
+    await attach(page, testInfo, '02-namespace-lists-its-own');
 
     // Cleanup (best effort — namespace may have residual state from retries)
     await request.delete(`${BASE_URL}/api/v1/${slug}/projects/${projKey}`, {
@@ -538,7 +558,7 @@ userTest.describe('Namespace Switcher for Regular Users', () => {
 
     const switcher = page.getByTestId('namespace-switcher');
     await switcher.click();
-    await expect(page.getByText(nsName)).toBeVisible();
+    await expect(page.getByTestId('scope-namespace-list').getByText(nsName)).toBeVisible();
 
     await attach(page, testInfo, 'regular-user-ns-in-switcher');
 
@@ -557,7 +577,7 @@ userTest.describe('Namespace Switcher for Regular Users', () => {
     await switcher.click();
 
     // Click "Create namespace"
-    await page.getByText('Create namespace').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: 'Create namespace' }).click();
 
     // Fill in the form
     const createSlug = uniqueSlug();
@@ -577,8 +597,7 @@ userTest.describe('Namespace Switcher for Regular Users', () => {
     // Now open the switcher and verify the new namespace appears in the dropdown
     const switcherAfter = page.getByTestId('namespace-switcher');
     await switcherAfter.click();
-    // Scope to the dropdown container (sibling of the switcher button)
-    const dropdown = switcherAfter.locator('..').locator('div.absolute');
+    const dropdown = page.getByTestId('scope-namespace-list');
     await expect(dropdown).toBeVisible();
     await expect(dropdown.getByText(nsName)).toBeVisible();
 

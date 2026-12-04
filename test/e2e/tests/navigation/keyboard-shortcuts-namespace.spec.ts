@@ -60,8 +60,6 @@ test.describe('g-o shortcut after namespace switch (TF-345)', () => {
     await api.createProject(request, adminToken, sharedKey, `NS Proj ${sharedKey}`, nsSlug);
 
     await api.setPreference(request, adminToken, 'welcome_dismissed', true);
-    // Make sure the project switcher shows both namespaces' projects.
-    await api.setPreference(request, adminToken, 'project_switcher_all_namespaces', true);
   });
 
   test.afterAll(async ({ request }) => {
@@ -84,15 +82,21 @@ test.describe('g-o shortcut after namespace switch (TF-345)', () => {
     await expect(page).toHaveURL(new RegExp(`/${nsSlug}/projects/${sharedKey}/items`), { timeout: 5000 });
     await expect(page.getByRole('heading', { name: /items/i })).toBeVisible({ timeout: 5000 });
 
-    // 2. Open the same project key in the *default* namespace via the project
-    //    switcher (SPA nav). `activeProjectKey` stays equal to `sharedKey`, but
-    //    the namespace segment flips from `<nsSlug>` to `d`, so `p` changes.
-    // `g p` is retired (TF-431) — the switcher opens from the nav project badge.
-    const modal = await openProjectSwitcher(page);
-    const searchInput = modal.getByRole('textbox', { name: /search projects/i });
+    // 2. Open the same project key in the *default* namespace via the scope
+    //    dropdowns (SPA nav). The Project dropdown lists only the current
+    //    namespace's projects, so first pick Global in the Namespace dropdown,
+    //    then the default-namespace project. The namespace segment flips from
+    //    `<nsSlug>` to `d`, so `p` changes. (Picking Global resets Project to
+    //    All, so `activeProjectKey` no longer stays equal across the switch;
+    //    the stale `p` is still the dependency under test.)
+    await page.getByTestId('namespace-switcher').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: 'Global', exact: true }).click();
+    await expect(page).toHaveURL(/\/d\/items/, { timeout: 5000 });
+    const list = await openProjectSwitcher(page);
+    const searchInput = list.getByRole('textbox', { name: /search projects/i });
     // Search the unique project name so only the default-namespace row matches.
     await searchInput.fill(`Default Proj ${sharedKey}`);
-    const defaultRow = modal.getByRole('button', { name: new RegExp(`Default Proj ${sharedKey}`, 'i') });
+    const defaultRow = list.getByRole('button', { name: new RegExp(`Default Proj ${sharedKey}`, 'i') });
     await expect(defaultRow).toBeVisible({ timeout: 3000 });
     await defaultRow.click();
     await expect(page).toHaveURL(new RegExp(`/d/projects/${sharedKey}`), { timeout: 5000 });

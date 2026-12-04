@@ -41,8 +41,8 @@ test.describe('Unified sidebar', () => {
 
     const sidebar = page.locator('nav.hidden.sm\\:block');
 
-    // Project key badge should be visible in the sidebar Projects link
-    await expect(sidebar.getByText(testProject.key)).toBeVisible();
+    // Project key badge should be visible on the sidebar's Project dropdown trigger
+    await expect(sidebar.getByTestId('project-switcher-badge')).toContainText(testProject.key);
 
     // Project name should be visible in the top bar, not sidebar
     const topBar = page.locator('nav').first();
@@ -131,14 +131,14 @@ test.describe('Unified sidebar', () => {
     const topBar = page.locator('nav').first();
 
     // Verify first project key in sidebar and name in top bar
-    await expect(sidebar.getByText(testProject.key)).toBeVisible();
+    await expect(sidebar.getByTestId('project-switcher-badge')).toContainText(testProject.key);
     await expect(topBar.getByText(testProject.name)).toBeVisible();
 
     // Navigate to second project
     await page.goto(`/d/projects/${secondKey}/items`);
 
     // Verify sidebar and top bar now show second project
-    await expect(sidebar.getByText(secondKey)).toBeVisible({ timeout: 5000 });
+    await expect(sidebar.getByTestId('project-switcher-badge')).toContainText(secondKey, { timeout: 5000 });
     await expect(topBar.getByText(secondName)).toBeVisible({ timeout: 5000 });
   });
 
@@ -153,7 +153,7 @@ test.describe('Unified sidebar', () => {
     await expect(page).toHaveURL(/\/user\/inbox/, { timeout: 5000 });
 
     // Sidebar should still show the project section from the last visited project
-    await expect(sidebar.getByText(testProject.key)).toBeVisible();
+    await expect(sidebar.getByTestId('project-switcher-badge')).toContainText(testProject.key);
     await expect(sidebar.getByText('Overview')).toBeVisible();
     // The one Items link is the remembered project's.
     await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute(

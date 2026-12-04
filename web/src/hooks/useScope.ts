@@ -3,7 +3,7 @@ import { useLocation } from 'react-router-dom'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useRememberedScope, rememberScope } from '@/hooks/useRememberedScope'
-import { pageFromPath, sameScope, scopeFromPath, scopeTarget } from '@/utils/scope'
+import { SCOPE_SWITCH_STATE, carryParams, pageFromPath, sameScope, scopeFromPath, scopeTarget } from '@/utils/scope'
 import type { Scope } from '@/utils/scope'
 
 /**
@@ -17,11 +17,14 @@ import type { Scope } from '@/utils/scope'
  * `setScope` on a scoped route navigates client-side, through the
  * unsaved-changes guard, to the same page in the new scope, or to Items where
  * that page doesn't exist; the route change refetches the data (see
- * `NamespaceGuard`). The query string is not carried over. On an unscoped page
- * it only updates the remembered scope and the active namespace, staying put.
+ * `NamespaceGuard`). The query string's params that still mean something in the
+ * new scope carry over (see `carryParams`), and the navigation carries
+ * `SCOPE_SWITCH_STATE` so the destination can tell a scope switch from any
+ * other navigation. On an unscoped page it only updates the remembered scope
+ * and the active namespace, staying put.
  */
 export function useScope(): { scope: Scope; fromUrl: boolean; setScope: (next: Scope) => void } {
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const { guardedNavigate } = useNavigationGuard()
   const { syncFromUrl } = useNamespaceContext()
   const remembered = useRememberedScope()
@@ -40,13 +43,15 @@ export function useScope(): { scope: Scope; fromUrl: boolean; setScope: (next: S
     (next: Scope) => {
       if (sameScope(next, scope)) return
       if (urlScope) {
-        guardedNavigate(scopeTarget(next, pageFromPath(pathname)))
+        const page = pageFromPath(pathname)
+        const qs = carryParams(scope, next, page, search)
+        guardedNavigate(scopeTarget(next, page) + (qs ? '?' + qs : ''), { state: SCOPE_SWITCH_STATE })
         return
       }
       rememberScope(next)
       syncFromUrl(next.namespace)
     },
-    [scope, urlScope, pathname, guardedNavigate, syncFromUrl],
+    [scope, urlScope, pathname, search, guardedNavigate, syncFromUrl],
   )
 
   return { scope, fromUrl: urlScope !== null, setScope }

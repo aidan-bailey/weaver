@@ -66,6 +66,14 @@ describe('scopedNavItems', () => {
       }
     }
   })
+  it('disables an entry exactly when it has no path, in every scope', () => {
+    for (const scope of [GLOBAL_SCOPE, NS_ALL, PROJECT]) {
+      for (const agents of [false, true]) {
+        const items = scopedNavItems(t, scope, MEMBER, agents)
+        expect(items.every((i) => i.disabled === (i.to === ''))).toBe(true)
+      }
+    }
+  })
   it("gives a customer in the scope's project Support only", () => {
     const customer: NavUser = { global_role: 'member', total_project_count: 3, portal_projects: [{ project_key: 'ADEVT' }] }
     expect(scopedNavItems(t, PROJECT, customer, true)).toEqual([

@@ -162,8 +162,10 @@ export function scopedNavItems(
   }
   if (!scope.projectKey && isCustomerOnly(user)) return []
   return SCOPED_PAGES.filter(({ page }) => agentsEnabled || page !== 'agents').map(({ page, labelKey, icon, end }) => {
-    const disabled = !scope.projectKey && PROJECT_ONLY_PAGES.includes(page)
-    return { page, to: disabled ? '' : (scopePath(scope, page) ?? ''), label: t(labelKey), icon, end, disabled }
+    // Disabled iff there is no path, so `to === ''` never makes an enabled link.
+    const projectOnlyUnderAll = !scope.projectKey && PROJECT_ONLY_PAGES.includes(page)
+    const path = projectOnlyUnderAll ? null : scopePath(scope, page)
+    return { page, to: path ?? '', label: t(labelKey), icon, end, disabled: path === null }
   })
 }
 

@@ -97,7 +97,8 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
     return () => document.removeEventListener('mousedown', handler)
   }, [nsDropdownOpen])
 
-  // Remember the last active project so sidebar persists on /projects and /user pages.
+  // Remember the last active project for the top bar's project switcher, the palette's entity
+  // search and the New Item dialog. The sidebar list follows the scope, not this key.
   // Backed by useSyncExternalStore in useLastProjectKey so all components stay in sync
   // when the stored key is cleared (e.g. the remembered project no longer exists).
   const storedLastProjectKey = useLastProjectKey()

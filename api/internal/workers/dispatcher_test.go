@@ -32,18 +32,38 @@ func startTestNATS(t *testing.T) (*server.Server, string) {
 	return srv, srv.ClientURL()
 }
 
+// testTask records the payload it ran with and then signals done. Signalling
+// last means a test that has received from done can read payload: the send
+// happens after the store, so the store is visible to the receiver.
 type testTask struct {
-	name     string
-	executed atomic.Int32
-	payload  atomic.Value
-	err      error
+	name    string
+	payload atomic.Value
+	done    chan struct{}
+	err     error
+}
+
+func newTestTask(name string) *testTask {
+	return &testTask{name: name, done: make(chan struct{}, 1)}
 }
 
 func (t *testTask) Name() string { return t.name }
 func (t *testTask) Execute(_ context.Context, payload []byte) error {
-	t.executed.Add(1)
 	t.payload.Store(payload)
+	select {
+	case t.done <- struct{}{}:
+	default: // a signal is already pending, e.g. from a redelivery
+	}
 	return t.err
+}
+
+// waitExecuted blocks until task has finished an execution, or fails the test.
+func waitExecuted(t *testing.T, task *testTask) {
+	t.Helper()
+	select {
+	case <-task.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("task was not executed within timeout")
+	}
 }
 
 func TestDispatcher_RegisterAndProcess(t *testing.T) {
@@ -62,7 +82,7 @@ func TestDispatcher_RegisterAndProcess(t *testing.T) {
 		t.Fatalf("creating dispatcher: %v", err)
 	}
 
-	task := &testTask{name: "test.echo"}
+	task := newTestTask("test.echo")
 	dispatcher.Register(task)
 
 	if err := dispatcher.Start(context.Background()); err != nil {
@@ -77,19 +97,13 @@ func TestDispatcher_RegisterAndProcess(t *testing.T) {
 	}
 
 	// Wait for processing
-	deadline := time.After(3 * time.Second)
-	for {
-		if task.executed.Load() > 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("task was not executed within timeout")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitExecuted(t, task)
 
-	if got := task.payload.Load().([]byte); string(got) != "hello" {
+	got, ok := task.payload.Load().([]byte)
+	if !ok {
+		t.Fatalf("payload = %v, want []byte", task.payload.Load())
+	}
+	if string(got) != "hello" {
 		t.Errorf("payload = %q, want %q", string(got), "hello")
 	}
 
@@ -112,7 +126,7 @@ func TestDispatcher_AckOnSuccess(t *testing.T) {
 		t.Fatalf("creating dispatcher: %v", err)
 	}
 
-	task := &testTask{name: "test.ack"}
+	task := newTestTask("test.ack")
 	dispatcher.Register(task)
 
 	if err := dispatcher.Start(context.Background()); err != nil {
@@ -126,17 +140,7 @@ func TestDispatcher_AckOnSuccess(t *testing.T) {
 	}
 
 	// Wait for processing
-	deadline := time.After(3 * time.Second)
-	for {
-		if task.executed.Load() > 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("task was not executed within timeout")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitExecuted(t, task)
 
 	// Give time for ack to propagate
 	time.Sleep(100 * time.Millisecond)
@@ -170,7 +174,7 @@ func TestDispatcher_Shutdown(t *testing.T) {
 		t.Fatalf("creating dispatcher: %v", err)
 	}
 
-	task := &testTask{name: "test.shutdown"}
+	task := newTestTask("test.shutdown")
 	dispatcher.Register(task)
 
 	if err := dispatcher.Start(context.Background()); err != nil {

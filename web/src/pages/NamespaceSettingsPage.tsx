@@ -18,9 +18,6 @@ import {
   useCreateNamespaceEmailInvite,
   useDeleteNamespaceInvite,
 } from '@/hooks/useNamespaces'
-import { useSidebar } from '@/contexts/SidebarContext'
-import { useLayout } from '@/contexts/LayoutContext'
-import { AppSidebar } from '@/components/AppSidebar'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
@@ -46,8 +43,6 @@ export function NamespaceSettingsPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const { user } = useAuth()
-  const { collapsed } = useSidebar('app')
-  const { containerClass } = useLayout()
   const { setActiveNamespace, namespaces } = useNamespaceContext()
 
   const { data: namespace, isLoading } = useNamespace(slug ?? '')
@@ -95,13 +90,8 @@ export function NamespaceSettingsPage() {
 
   if (isLoading || !namespace) {
     return (
-      <div className={`${containerClass(true)} py-6`}>
-        <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-          <AppSidebar />
-          <div className="flex-1 min-w-0 flex items-center justify-center py-24">
-            <Spinner size="lg" />
-          </div>
-        </div>
+      <div className="flex items-center justify-center py-24">
+        <Spinner size="lg" />
       </div>
     )
   }
@@ -235,10 +225,6 @@ export function NamespaceSettingsPage() {
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
 
   return (
-    <div className={`${containerClass(true)} py-6`}>
-      <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-        <AppSidebar />
-        <div className="flex-1 min-w-0">
           <div className="max-w-3xl mx-auto space-y-6">
             {/* Page Header */}
           <div className="sticky-page-header [--page-header-gap:1.5rem]">
@@ -572,8 +558,5 @@ export function NamespaceSettingsPage() {
             </div>
           </Modal>
           </div>
-        </div>
-      </div>
-    </div>
   )
 }

@@ -661,7 +661,7 @@ test.describe('Watchers', () => {
     await expect(page.getByText('Proj filter item beta').first()).toBeVisible({ timeout: 10000 });
 
     // Open the project MultiSelect and select only the second project
-    const projectFilter = page.getByText('All Projects');
+    const projectFilter = page.getByText('All Projects', { exact: true });
     await expect(projectFilter).toBeVisible({ timeout: 5000 });
     await projectFilter.click();
     await page.waitForTimeout(300);

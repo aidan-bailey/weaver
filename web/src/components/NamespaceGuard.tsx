@@ -3,6 +3,7 @@ import { Outlet, useLocation, useParams } from 'react-router-dom'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { fromUrlSegment } from '@/hooks/useNamespacePath'
 import { rememberScope } from '@/hooks/useRememberedScope'
+import { setLastProjectKey } from '@/hooks/useLastProjectKey'
 import { setNamespaceSlug } from '@/api/client'
 import { scopeFromPath } from '@/utils/scope'
 
@@ -33,7 +34,12 @@ export function NamespaceGuard() {
   const scopeNamespace = urlScope?.namespace
   const scopeProjectKey = urlScope?.projectKey ?? null
   useEffect(() => {
-    if (scopeNamespace !== undefined) rememberScope({ namespace: scopeNamespace, projectKey: scopeProjectKey })
+    if (scopeNamespace === undefined) return
+    rememberScope({ namespace: scopeNamespace, projectKey: scopeProjectKey })
+    // The stored key still feeds the command palette's entity search, the New
+    // Item dialog, the `g o` shortcut and AppShell's clear-on-404/403 effect.
+    // The sidebar list follows useScope(), not this key.
+    if (scopeProjectKey !== null) setLastProjectKey(scopeProjectKey)
   }, [scopeNamespace, scopeProjectKey])
 
   return <Outlet />

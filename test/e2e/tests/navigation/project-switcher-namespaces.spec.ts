@@ -57,8 +57,6 @@ test.describe('Project switcher — cross-namespace', () => {
 
     // Dismiss welcome modal
     await api.setPreference(request, adminToken, 'welcome_dismissed', true);
-    // The switcher must list both namespaces' projects for these assertions.
-    await api.setPreference(request, adminToken, 'project_switcher_all_namespaces', true);
   });
 
   test.afterAll(async ({ request }) => {
@@ -67,38 +65,37 @@ test.describe('Project switcher — cross-namespace', () => {
     await api.deleteNamespace(request, adminToken, nsSlug).catch(() => {});
   });
 
-  test('project switcher shows projects from all namespaces with namespace info', async ({ page }) => {
+  test('project dropdown under Global shows projects from all namespaces under namespace headings', async ({ page }) => {
     // Start on the default-namespace project: `g p` is retired, so the switcher
     // opens from the nav project badge, which needs an active project.
     await page.goto(`/d/projects/${defaultProjectKey}`);
     await page.waitForLoadState('networkidle');
 
-    const modal = await openProjectSwitcher(page);
-    await expect(modal.getByRole('heading', { name: 'Switch Project' })).toBeVisible({ timeout: 5000 });
+    // /d is Global, so the dropdown lists every namespace's projects.
+    const list = await openProjectSwitcher(page);
 
-    // Both projects should be visible in the modal (match by button containing the key)
-    const defaultRow = modal.getByRole('button', { name: new RegExp(defaultProjectKey) });
-    const nsRow = modal.getByRole('button', { name: new RegExp(nsProjectKey) });
+    // Both projects should be visible in the list (match by button containing the key)
+    const defaultRow = list.getByRole('button', { name: new RegExp(defaultProjectKey) });
+    const nsRow = list.getByRole('button', { name: new RegExp(nsProjectKey) });
 
     await expect(defaultRow).toBeVisible({ timeout: 5000 });
     await expect(nsRow).toBeVisible({ timeout: 5000 });
 
-    // The namespace slugs should be visible in each row
-    await expect(defaultRow.getByText('default', { exact: true })).toBeVisible();
-    await expect(nsRow.getByText(nsSlug, { exact: true })).toBeVisible();
+    // The other namespace's projects sit under its display-name heading
+    await expect(list.getByText(`Test NS ${nsSlug}`, { exact: true })).toBeVisible();
   });
 
-  test('search filters by namespace slug', async ({ page }) => {
+  test('search filters the list by project key', async ({ page }) => {
     await page.goto(`/d/projects/${defaultProjectKey}`);
     await page.waitForLoadState('networkidle');
 
-    const modal = await openProjectSwitcher(page);
-    const searchInput = modal.getByRole('textbox', { name: /search projects/i });
+    const list = await openProjectSwitcher(page);
+    const searchInput = list.getByRole('textbox', { name: /search projects/i });
 
-    // Search by namespace slug — only the NS project should remain
-    await searchInput.fill(nsSlug);
-    await expect(modal.getByRole('button', { name: new RegExp(nsProjectKey) })).toBeVisible({ timeout: 3000 });
-    await expect(modal.getByRole('button', { name: new RegExp(defaultProjectKey) })).not.toBeVisible({ timeout: 3000 });
+    // Search by the NS project's key — only that project should remain
+    await searchInput.fill(nsProjectKey);
+    await expect(list.getByRole('button', { name: new RegExp(nsProjectKey) })).toBeVisible({ timeout: 3000 });
+    await expect(list.getByRole('button', { name: new RegExp(defaultProjectKey) })).not.toBeVisible({ timeout: 3000 });
   });
 
   test('selecting a project from another namespace navigates correctly', async ({ page }) => {
@@ -106,12 +103,12 @@ test.describe('Project switcher — cross-namespace', () => {
     await page.goto(`/d/projects/${defaultProjectKey}`);
     await page.waitForLoadState('networkidle');
 
-    const modal = await openProjectSwitcher(page);
-    const searchInput = modal.getByRole('textbox', { name: /search projects/i });
+    const list = await openProjectSwitcher(page);
+    const searchInput = list.getByRole('textbox', { name: /search projects/i });
 
     // Search for the NS project and select it
     await searchInput.fill(nsProjectKey);
-    const nsProjectRow = modal.getByRole('button', { name: new RegExp(nsProjectKey, 'i') });
+    const nsProjectRow = list.getByRole('button', { name: new RegExp(nsProjectKey, 'i') });
     await expect(nsProjectRow).toBeVisible({ timeout: 3000 });
     await nsProjectRow.click();
 
@@ -123,14 +120,16 @@ test.describe('Project switcher — cross-namespace', () => {
     // First, visit the default project to populate the TanStack Query cache
     await page.goto(`/d/projects/${defaultProjectKey}`);
     await page.waitForLoadState('networkidle');
-    await expect(page.getByText(`Default Project ${defaultProjectKey}`)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('scope-project-label').getByText(`Default Project ${defaultProjectKey}`)).toBeVisible({
+      timeout: 5000,
+    });
 
     // Open project switcher and navigate to project in the other namespace
-    const modal = await openProjectSwitcher(page);
-    const searchInput = modal.getByRole('textbox', { name: /search projects/i });
+    const list = await openProjectSwitcher(page);
+    const searchInput = list.getByRole('textbox', { name: /search projects/i });
 
     await searchInput.fill(nsProjectKey);
-    const nsProjectRow = modal.getByRole('button', { name: new RegExp(nsProjectKey, 'i') });
+    const nsProjectRow = list.getByRole('button', { name: new RegExp(nsProjectKey, 'i') });
     await expect(nsProjectRow).toBeVisible({ timeout: 3000 });
     await nsProjectRow.click();
 
@@ -141,6 +140,8 @@ test.describe('Project switcher — cross-namespace', () => {
     await expect(page.getByText('Project not found.')).not.toBeVisible({ timeout: 3000 });
 
     // The project name should appear in the overview
-    await expect(page.getByText(`NS Project ${nsProjectKey}`)).toBeVisible({ timeout: 5000 });
+    await expect(page.getByTestId('scope-project-label').getByText(`NS Project ${nsProjectKey}`)).toBeVisible({
+      timeout: 5000,
+    });
   });
 });

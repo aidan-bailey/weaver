@@ -1,29 +1,24 @@
 import { NavLink, useLocation } from 'react-router-dom'
-import { useEffect, useId, useState, useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
-import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
-import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useLastProjectKey, setLastProjectKey } from '@/hooks/useLastProjectKey'
+import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useScope } from '@/hooks/useScope'
-import { NamespaceIcon } from '@/components/NamespaceIcon'
-import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
+import { ScopeSwitcher } from '@/components/ScopeSwitcher'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
+import { isScopeSwitch } from '@/utils/scope'
 import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
 import type { ScopedNavItem, SidebarNavItem } from '@/utils/sidebarNav'
 import {
   FolderKanban,
-  Settings,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
 } from 'lucide-react'
 
 interface AppSidebarProps {
-  projectKey?: string
   /** Render only the mobile overlay (used in AppShell for global availability) */
   mobileOnly?: boolean
 }
@@ -71,53 +66,32 @@ function DisabledNavItem({ item, showLabels }: { item: ScopedNavItem; showLabels
   )
 }
 
-export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
+export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const { t } = useTranslation()
   const { p } = useNamespacePath()
   const { scope } = useScope()
   const { collapsed, toggleCollapsed, mobileOpen, closeMobile } = useSidebar('app')
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const location = useLocation()
-  const { namespaces, activeNamespace, setActiveNamespace, showSwitcher } = useNamespaceContext()
   const { data: inboxCount } = useInboxCount()
   const needsYouCount = useNeedsYouCount()
-  const [nsDropdownOpen, setNsDropdownOpen] = useState(false)
-  const [nsCreateOpen, setNsCreateOpen] = useState(false)
-  const nsRef = useRef<HTMLDivElement>(null)
-
-  // Close namespace dropdown on click outside
-  useEffect(() => {
-    if (!nsDropdownOpen) return
-    const handler = (e: MouseEvent) => {
-      if (nsRef.current && !nsRef.current.contains(e.target as Node)) {
-        setNsDropdownOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [nsDropdownOpen])
-
-  // Remember the last active project for the top bar's project switcher, the palette's entity
-  // search and the New Item dialog. The sidebar list follows the scope, not this key.
-  // Backed by useSyncExternalStore in useLastProjectKey so all components stay in sync
-  // when the stored key is cleared (e.g. the remembered project no longer exists).
-  const storedLastProjectKey = useLastProjectKey()
-
-  useEffect(() => {
-    if (projectKey && projectKey !== storedLastProjectKey) {
-      setLastProjectKey(projectKey)
-    }
-  }, [projectKey, storedLastProjectKey])
-
   const { user } = useAuth()
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
   const isCustomerOnly = isCustomerOnlyUser(user)
 
-  // Close mobile sidebar and namespace dropdown on route change
+  // A scope switch (Namespace/Project dropdown) navigates with a marker in the
+  // location state; the menu stays open across it so the user sees the new
+  // scope's nav. The marker is read through a ref, not the effect's deps: a
+  // later setSearchParams(..., { replace: true }) clears the state without
+  // changing the pathname and must not close the menu.
+  const scopeSwitchRef = useRef<boolean>(false)
+  scopeSwitchRef.current = isScopeSwitch(location.state)
+
+  // Close the mobile sidebar on route change
   useEffect(() => {
+    if (scopeSwitchRef.current) return
     closeMobile()
-    setNsDropdownOpen(false)
   }, [location.pathname, closeMobile])
 
   // Nav definitions are shared with the command palette's navigation catalog —
@@ -282,99 +256,11 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
     )
   }
 
-  function renderNamespaceBanner(showLabels: boolean) {
-    if (!showSwitcher || !activeNamespace) return null
-
-    return (
-      <div className="relative mb-1" ref={nsRef}>
-        <button
-          onClick={() => setNsDropdownOpen(!nsDropdownOpen)}
-          className={`group/ns w-full flex items-center gap-2.5 rounded-md text-sm font-semibold transition-colors ${
-            showLabels ? 'px-3 py-2' : 'justify-center py-2'
-          } text-gray-900 dark:text-gray-100 hover:bg-gray-100 dark:hover:bg-gray-800`}
-          aria-label={t('namespaces.switchNamespace')}
-        >
-          <NamespaceIcon icon={activeNamespace.icon} color={activeNamespace.color} className="h-5 w-5 shrink-0" />
-          {showLabels && (
-            <span className="flex-1 truncate text-left">{activeNamespace.display_name}</span>
-          )}
-          {!showLabels && (
-            <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/ns:opacity-100 dark:bg-gray-700 z-50">
-              {activeNamespace.display_name}
-            </span>
-          )}
-        </button>
-        {nsDropdownOpen && (
-          <div className={`absolute z-50 w-64 bg-white/40 dark:bg-gray-800/40 backdrop-blur-sm rounded-md shadow-lg border border-gray-200 dark:border-gray-600 py-1 ${
-            showLabels ? 'left-0 top-full mt-1' : 'left-full top-0 ml-2'
-          }`}>
-            <div className="px-3 py-1.5 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-              {t('namespaces.title')}
-            </div>
-            {/* The sidebar is sticky, so the page can't scroll the
-                dropdown's end into view: the list scrolls instead,
-                keeping Create namespace on screen. */}
-            <div className="max-h-[40dvh] overflow-y-auto">
-            {namespaces.map((ns) => (
-              <button
-                key={ns.slug}
-                onClick={() => {
-                  setNsDropdownOpen(false)
-                  if (ns.slug !== activeNamespace.slug) {
-                    setActiveNamespace(ns.slug)
-                  }
-                }}
-                className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2.5 ${
-                  ns.slug === activeNamespace.slug
-                    ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
-                    : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700'
-                }`}
-              >
-                <NamespaceIcon icon={ns.icon} color={ns.color} className="h-4 w-4 shrink-0" />
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium truncate">{ns.display_name}</div>
-                  {!ns.is_default && <div className="text-xs text-gray-400 dark:text-gray-500">{ns.slug}</div>}
-                </div>
-                {ns.slug === activeNamespace.slug && (
-                  <span className="text-xs text-indigo-600 dark:text-indigo-400 shrink-0">{t('common.current')}</span>
-                )}
-                {!ns.is_default && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setNsDropdownOpen(false)
-                      guardedNavigate(`/${toUrlSegment(ns.slug)}/settings`)
-                    }}
-                    className="p-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 shrink-0"
-                    aria-label={t('namespaces.settings')}
-                  >
-                    <Settings className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </button>
-            ))}
-            </div>
-            <div className="border-t border-gray-100 dark:border-gray-700 mt-1 pt-1">
-              <button
-                onClick={() => {
-                  setNsDropdownOpen(false)
-                  setNsCreateOpen(true)
-                }}
-                className="w-full text-left px-3 py-2 text-sm text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2.5"
-              >
-                <Plus className="h-4 w-4" />
-                {t('namespaces.createNew')}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    )
-  }
-
   function renderContent(showLabels: boolean) {
     return (
       <>
+        <ScopeSwitcher showLabels={showLabels} />
+
         {/* User section — hidden when user is customer in all projects */}
         {!isCustomerOnly && (
           <>
@@ -386,9 +272,6 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
             <div className="border-t border-gray-200 dark:border-gray-700 my-2" />
           </>
         )}
-
-        {/* Namespace banner */}
-        {renderNamespaceBanner(showLabels)}
 
         {/* Projects section */}
         <ul className="space-y-1">
@@ -412,18 +295,6 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
     )
   }
 
-  const createModal = (
-    <CreateNamespaceModal
-      open={nsCreateOpen}
-      onClose={() => setNsCreateOpen(false)}
-      onCreated={(ns) => {
-        setNsCreateOpen(false)
-        setActiveNamespace(ns.slug)
-        guardedNavigate(`/${toUrlSegment(ns.slug)}/settings`)
-      }}
-    />
-  )
-
   if (mobileOnly) {
     // Render only the mobile dropdown overlay (used in AppShell for global availability)
     return (
@@ -431,14 +302,13 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
         {mobileOpen && (
           <div className="fixed inset-0 z-40 sm:hidden" onClick={closeMobile}>
             <nav
-              className="absolute right-4 top-14 w-52 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
+              className="absolute right-4 top-14 w-72 max-w-[calc(100vw-2rem)] bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
               onClick={(e) => e.stopPropagation()}
             >
               {renderContent(true)}
             </nav>
           </div>
         )}
-        {createModal}
       </>
     )
   }
@@ -447,6 +317,7 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
     <>
       {/* Desktop sidebar */}
       <nav
+        data-testid="app-sidebar"
         className={`hidden sm:block shrink-0 sticky-below-header transition-all duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}
@@ -481,7 +352,6 @@ export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
           </button>
         </div>
       </nav>
-      {createModal}
     </>
   )
 }

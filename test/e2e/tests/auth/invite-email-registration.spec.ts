@@ -82,6 +82,6 @@ test.describe('Invite + Email Registration', () => {
     await dismissWelcomeModal(page);
 
     // Verify we're on the project page
-    await expect(page.getByText(`Invite Test ${uniqueId}`)).toBeVisible();
+    await expect(page.getByTestId('scope-project-label').getByText(`Invite Test ${uniqueId}`)).toBeVisible();
   });
 });

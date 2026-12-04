@@ -26,8 +26,10 @@ function getServerSnapshot(): string | null {
 /**
  * React hook returning the last-active project key from localStorage.
  * Components using this hook re-render whenever the stored key is changed
- * via `setLastProjectKey` or `clearLastProjectKey`, keeping the sidebar and
- * top bar in sync even across sibling subtrees.
+ * via `setLastProjectKey` or `clearLastProjectKey`, even across sibling
+ * subtrees. Readers: the top bar's project label and its clear-on-404/403
+ * effect, the command palette's entity search, the New Item dialog and the
+ * `g o` shortcut. The sidebar follows `useScope()` instead.
  */
 export function useLastProjectKey(): string | null {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)

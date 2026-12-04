@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import {
   GLOBAL_SCOPE,
+  SCOPE_SWITCH_STATE,
+  carryParams,
+  isScopeSwitch,
   landingPath,
   pageFromPath,
   parseStoredScope,
@@ -195,5 +198,108 @@ describe('landingPath', () => {
     expect(landingPath({ namespace: 'default', projectKey: 'D' }, projects, [])).toBe('/d/projects/D')
     // Unknown (logged out, or the list failed): the namespace isn't judged.
     expect(landingPath({ namespace: 'gone', projectKey: null }, null, null)).toBe('/gone/projects')
+  })
+})
+
+describe('carryParams', () => {
+  const q = (s: string) => Object.fromEntries(new URLSearchParams(s))
+  const GLOBAL: Scope = { namespace: 'default', projectKey: null }
+  const NS1: Scope = { namespace: 'acme', projectKey: null }
+  const NS2: Scope = { namespace: 'beta', projectKey: null }
+  const PA: Scope = { namespace: 'acme', projectKey: 'ALPHA' }
+  const PB: Scope = { namespace: 'acme', projectKey: 'BRAVO' }
+  const PD: Scope = { namespace: 'default', projectKey: 'DELTA' }
+
+  it('carries nothing from a page other than items', () => {
+    expect(carryParams(NS1, PA, 'milestones', 'view=board')).toBe('')
+    expect(carryParams(NS1, PA, null, 'view=board')).toBe('')
+  })
+
+  it('carries nothing when the source has no params', () => {
+    expect(carryParams(NS1, PA, 'items', '')).toBe('')
+  })
+
+  it('carries search, view, type, priority and sort at every level', () => {
+    const pairs: [Scope, Scope][] = [
+      [NS1, PA],
+      [PA, NS1],
+      [PA, PB],
+      [GLOBAL, NS1],
+      [NS1, GLOBAL],
+    ]
+    for (const [a, b] of pairs) {
+      expect(q(carryParams(a, b, 'items', 'q=bug&view=board&type=task&priority=high&sort=title&order=asc'))).toEqual({
+        q: 'bug',
+        view: 'board',
+        type: 'task',
+        priority: 'high',
+        sort: 'title',
+        order: 'asc',
+      })
+    }
+  })
+
+  it('accepts a leading question mark', () => {
+    expect(q(carryParams(NS1, PA, 'items', '?view=board'))).toEqual({ view: 'board' })
+  })
+
+  it("keeps only me and unassigned of an assignee filter, under the target page's name", () => {
+    expect(q(carryParams(PA, NS1, 'items', 'assignee=me,u-123,unassigned'))).toEqual({ assignees: 'me,unassigned' })
+    expect(q(carryParams(NS1, PA, 'items', 'assignees=me'))).toEqual({ assignee: 'me' })
+    expect(q(carryParams(PA, PB, 'items', 'assignee=u-123'))).toEqual({})
+    expect(q(carryParams(PA, PB, 'items', 'assignee=unassigned'))).toEqual({ assignee: 'unassigned' })
+  })
+
+  it('carries status categories between namespace-level pages only', () => {
+    expect(q(carryParams(GLOBAL, NS1, 'items', 'status_category=todo,done'))).toEqual({ status_category: 'todo,done' })
+    expect(q(carryParams(NS1, PA, 'items', 'status_category=todo'))).toEqual({})
+    expect(q(carryParams(PA, NS1, 'items', 'status=open'))).toEqual({})
+    expect(q(carryParams(PA, PB, 'items', 'status=open'))).toEqual({})
+  })
+
+  it('carries milestone and repository IDs only into a scope that contains the old one', () => {
+    const both = { milestones: 'm1', repositories: 'r1' }
+    expect(q(carryParams(PA, NS1, 'items', 'milestone=m1&repositories=r1'))).toEqual(both)
+    expect(q(carryParams(PA, GLOBAL, 'items', 'milestone=m1&repositories=r1'))).toEqual(both)
+    expect(q(carryParams(PD, GLOBAL, 'items', 'milestone=m1'))).toEqual({ milestones: 'm1' })
+    expect(q(carryParams(NS1, GLOBAL, 'items', 'milestones=m1&repositories=r1'))).toEqual(both)
+    expect(q(carryParams(GLOBAL, NS1, 'items', 'milestones=m1'))).toEqual({})
+    expect(q(carryParams(NS1, NS2, 'items', 'milestones=m1'))).toEqual({})
+    expect(q(carryParams(PA, PB, 'items', 'milestone=m1'))).toEqual({})
+    expect(q(carryParams(NS1, PA, 'items', 'milestones=m1'))).toEqual({})
+  })
+
+  it('keeps the namespace filter only when the target is Global', () => {
+    expect(q(carryParams(NS1, GLOBAL, 'items', 'namespace=acme'))).toEqual({ namespace: 'acme' })
+    expect(q(carryParams(GLOBAL, NS1, 'items', 'namespace=acme'))).toEqual({})
+    expect(q(carryParams(GLOBAL, PA, 'items', 'namespace=acme'))).toEqual({})
+  })
+
+  it('carries label between namespace-level pages only', () => {
+    expect(q(carryParams(GLOBAL, NS1, 'items', 'label=x'))).toEqual({ label: 'x' })
+    expect(q(carryParams(NS1, PA, 'items', 'label=x'))).toEqual({})
+  })
+
+  it('carries hierarchy and dependency between projects only', () => {
+    expect(q(carryParams(PA, PB, 'items', 'hierarchy=top&dependency=blocked'))).toEqual({
+      hierarchy: 'top',
+      dependency: 'blocked',
+    })
+    expect(q(carryParams(PA, NS1, 'items', 'hierarchy=top&dependency=blocked'))).toEqual({})
+  })
+
+  it('drops params it does not know', () => {
+    expect(q(carryParams(NS1, PA, 'items', 'foo=1&view=board'))).toEqual({ view: 'board' })
+  })
+})
+
+describe('isScopeSwitch', () => {
+  it('recognises the marker', () => {
+    expect(isScopeSwitch(SCOPE_SWITCH_STATE)).toBe(true)
+    expect(isScopeSwitch({ scopeSwitch: true })).toBe(true)
+  })
+
+  it('rejects anything else', () => {
+    for (const v of [null, undefined, 'x', {}, { scopeSwitch: false }]) expect(isScopeSwitch(v)).toBe(false)
   })
 })

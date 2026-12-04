@@ -217,8 +217,8 @@ test.describe('Command palette — navigation catalog', () => {
     await dismissWelcomeModal(page);
     await expect(page.getByRole('heading', { name: /items/i })).toBeVisible({ timeout: 5000 });
 
-    const modal = await openProjectSwitcher(page);
-    await expect(modal.getByRole('heading', { name: 'Switch Project' })).toBeVisible();
+    const list = await openProjectSwitcher(page);
+    await expect(list.getByRole('textbox', { name: /search projects/i })).toBeVisible();
   });
 });
 

@@ -25,6 +25,8 @@ import { useGuardedWrite } from '@/hooks/useGuardedWrite'
 import { useMemoryList, useMemoryWrite } from '@/hooks/useMemories'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
+import { getLocalizedError } from '@/utils/apiError'
+import { toEditorText, toStoredText, usesCrlf } from '@/utils/memoryEol'
 import { NEW_MEMORY_TEMPLATE } from '@/utils/memoryFrontmatter'
 import { memoriesPath } from '@/utils/memoryUrls'
 import type { MemoryDeletedFile, MemoryFile } from '@/utils/memoryTypes'
@@ -52,20 +54,16 @@ function TabBar({ contentHref, historyHref, historyActive }: { contentHref: stri
   )
 }
 
-/** The file's path and latest version, with the read-only note for a viewer who can't write. */
-function FileHeader({ path, version, author, iso, readOnly }: { path: string; version: number; author: string; iso: string; readOnly: boolean }) {
-  const { t } = useTranslation()
+/** The file's path and latest version. */
+function FileHeader({ path, version, author, iso }: { path: string; version: number; author: string; iso: string }) {
   return (
-    <div className="space-y-1 min-w-0">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
-        <h3 className="font-mono text-sm font-semibold text-gray-900 dark:text-gray-100 break-all">{path}</h3>
-        <span className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-          <span>v{version}</span>
-          <MemoryAuthorBadge author={author} />
-          <MemoryTime iso={iso} />
-        </span>
-      </div>
-      {readOnly && <p className="text-xs text-gray-500 dark:text-gray-400">{t('memories.readOnly')}</p>}
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+      <h3 className="font-mono text-sm font-semibold text-gray-900 dark:text-gray-100 break-all">{path}</h3>
+      <span className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+        <span>v{version}</span>
+        <MemoryAuthorBadge author={author} />
+        <MemoryTime iso={iso} />
+      </span>
     </div>
   )
 }
@@ -104,7 +102,7 @@ interface PaneProps {
 /** The editing state and actions the page owns, so its links can ask before discarding a draft. */
 interface EditProps {
   /** The draft of this file while it is being edited; null otherwise. */
-  draft: { text: string; startedVersionId: string } | null
+  draft: { text: string; startedVersionId: string; crlf: boolean } | null
   onStart: () => void
   onChange: (text: string) => void
   onCancel: () => void
@@ -135,7 +133,7 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
   return (
     <div className="space-y-4 min-w-0">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} readOnly={!canWrite} />
+        <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} />
         {canWrite && !edit.draft && (
           <div className="flex gap-2 shrink-0">
             <Button size="sm" variant="secondary" onClick={edit.onStart}>
@@ -177,6 +175,7 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
                 path={file.path}
                 startedVersionId={edit.draft.startedVersionId}
                 draft={edit.draft.text}
+                crlf={edit.draft.crlf}
                 canWrite={canWrite}
                 onDraftChange={edit.onChange}
                 onSaved={edit.onSaved}
@@ -219,7 +218,7 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
 function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored }: PaneProps & { file: MemoryDeletedFile }) {
   return (
     <div className="space-y-4 min-w-0">
-      <FileHeader path={file.path} version={file.version} author={file.author} iso={file.deleted_at} readOnly={!canWrite} />
+      <FileHeader path={file.path} version={file.version} author={file.author} iso={file.deleted_at} />
       <TabBar contentHref={contentHref} historyHref={historyHref} historyActive={historyActive} />
       {historyActive ? (
         <MemoryHistory
@@ -238,9 +237,13 @@ function DeletedFilePane({ file, repoId, canWrite, historyActive, contentHref, h
   )
 }
 
-/** The unsaved text of the file being edited, or of the new file being written. */
+/**
+ * The unsaved text of the file being edited, or of the new file being written. An edit's `text`
+ * is LF (what a textarea reports); `crlf` records that `baseline`, the stored text, uses CRLF, so
+ * the text leaving the editor gets its line endings back.
+ */
 type Draft =
-  | { mode: 'edit'; path: string; startedVersionId: string; baseline: string; text: string }
+  | { mode: 'edit'; path: string; startedVersionId: string; baseline: string; crlf: boolean; text: string }
   | { mode: 'new'; path: string; text: string }
 
 export function RepositoryMemoriesPage() {
@@ -249,7 +252,6 @@ export function RepositoryMemoriesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const { p } = useNamespacePath()
   const [filesOpen, setFilesOpen] = useState(false)
-  // The path just restored: the live pane that replaces a deleted one shows the check.
   // The write just done, and the path whose pane shows its note.
   const [flash, flashNote] = useFlash<{ path: string; kind: NoteKind }>()
   const navigate = useNavigate()
@@ -275,7 +277,8 @@ export function RepositoryMemoriesPage() {
   const keepsDraft = (urlEdit && draft?.mode === 'edit' && draft.path === path) || (urlNew && draft?.mode === 'new')
   if (!keepsDraft) {
     if (urlEdit && canWrite && live) {
-      setDraft({ mode: 'edit', path, startedVersionId: live.version_id, baseline: live.content, text: live.content })
+      const crlf = usesCrlf(live.content)
+      setDraft({ mode: 'edit', path, startedVersionId: live.version_id, baseline: live.content, crlf, text: toEditorText(live.content, crlf) })
     } else if (urlNew && canWrite) {
       setDraft({ mode: 'new', path: '', text: NEW_MEMORY_TEMPLATE })
     } else if (draft) {
@@ -283,7 +286,7 @@ export function RepositoryMemoriesPage() {
     }
   }
   const dirty =
-    draft !== null && (draft.mode === 'edit' ? draft.text !== draft.baseline : draft.path !== '' || draft.text !== NEW_MEMORY_TEMPLATE)
+    draft !== null && (draft.mode === 'edit' ? toStoredText(draft.text, draft.crlf) !== draft.baseline : draft.path !== '' || draft.text !== NEW_MEMORY_TEMPLATE)
   const { guard, modal: discardModal } = useDirtyGuard(dirty)
 
   if (reposLoading) {
@@ -297,13 +300,13 @@ export function RepositoryMemoriesPage() {
   if (!repo) return <RepoCodeState />
   if (isAxiosError(list.error) && list.error.response?.status === 404) return <RepoCodeState />
 
-  const setShowDeleted = (show: boolean) =>
-    guard(() => {
-      const next = new URLSearchParams(searchParams)
-      if (show) next.set('deleted', '1')
-      else next.delete('deleted')
-      setSearchParams(next, { replace: true })
-    })
+  // The toggle keeps `edit` and `new` in the address, so a draft survives it and nothing is guarded.
+  const setShowDeleted = (show: boolean) => {
+    const next = new URLSearchParams(searchParams)
+    if (show) next.set('deleted', '1')
+    else next.delete('deleted')
+    setSearchParams(next, { replace: true })
+  }
 
   // With unsaved text, a click on any link of the page (sidebar, tabs, header, New file) asks first.
   const guardLinkClick = (e: MouseEvent) => {
@@ -351,7 +354,7 @@ export function RepositoryMemoriesPage() {
   }
 
   let body
-  if (list.error) {
+  if (list.error && !list.data) {
     body = <RepoCodeState error={list.error} onRetry={() => void list.refetch()} />
   } else if (!list.data) {
     body = (
@@ -393,6 +396,7 @@ export function RepositoryMemoriesPage() {
           path={path}
           startedVersionId={edit.draft.startedVersionId}
           draft={edit.draft.text}
+          crlf={edit.draft.crlf}
           canWrite={canWrite}
           onDraftChange={edit.onChange}
           onSaved={edit.onSaved}
@@ -422,6 +426,7 @@ export function RepositoryMemoriesPage() {
       <div className="space-y-1">
         <RepoHeader repo={repo} active="memories" base={base} />
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.nextSession')}</p>
+        {list.data && !canWrite && <p className="text-xs text-gray-500 dark:text-gray-400">{t('memories.readOnly')}</p>}
       </div>
       <Button
         size="sm"
@@ -446,7 +451,17 @@ export function RepositoryMemoriesPage() {
             newFileHref={newFileHref}
           />
         </aside>
-        <div className="min-w-0 flex-1 w-full">{body}</div>
+        <div className="min-w-0 flex-1 w-full space-y-4">
+          {list.isError && list.data && (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-400">
+              <span>{getLocalizedError(list.error, t, 'memories.list.refreshFailed')}</span>
+              <Button size="sm" variant="secondary" onClick={() => void list.refetch()}>
+                {t('repositories.code.retry')}
+              </Button>
+            </div>
+          )}
+          {body}
+        </div>
       </div>
     </div>
   )

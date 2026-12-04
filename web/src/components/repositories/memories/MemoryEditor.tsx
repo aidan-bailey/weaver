@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MemoryContentView } from '@/components/repositories/memories/MemoryContentView'
 import { splitMemory } from '@/utils/memoryFrontmatter'
+import { toStoredText } from '@/utils/memoryEol'
 import { MEMORY_MAX_CONTENT_BYTES, utf8ByteLength } from '@/utils/memoryPath'
 
 type Mode = 'edit' | 'preview'
@@ -12,22 +13,25 @@ const KIB = 1024
  * A controlled editor for a memory file's raw text: a monospace textarea with an Edit | Preview
  * toggle, a live UTF-8 byte counter that turns red past the limit, and an amber warning when the
  * text opens a frontmatter block that can't be read (saving stays allowed). `path` is where
- * Preview resolves relative links from.
+ * Preview resolves relative links from. `crlf` marks a file stored with CRLF line breaks, which
+ * the textarea holds as LF: the counter measures the text as it will be stored.
  */
 export function MemoryEditor({
   value,
   onChange,
   path,
+  crlf = false,
   disabled = false,
 }: {
   value: string
   onChange: (text: string) => void
   path: string
+  crlf?: boolean
   disabled?: boolean
 }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<Mode>('edit')
-  const bytes = utf8ByteLength(value)
+  const bytes = utf8ByteLength(toStoredText(value, crlf))
   const tooLarge = bytes > MEMORY_MAX_CONTENT_BYTES
   const malformed = splitMemory(value).frontmatter.status === 'malformed'
   const modes: Mode[] = ['edit', 'preview']

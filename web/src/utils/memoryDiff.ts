@@ -3,10 +3,11 @@ import { diffLines } from 'diff'
 export type DiffLine = { kind: 'add' | 'del' | 'same'; text: string; oldNo: number | null; newNo: number | null }
 export type DiffBlock = { kind: 'lines'; lines: DiffLine[] } | { kind: 'collapsed'; lines: DiffLine[] }
 
+/** The lines of a diff chunk, each without the carriage return a CRLF text leaves at its end. */
 function splitLines(value: string): string[] {
   const parts = value.split('\n')
   if (parts[parts.length - 1] === '') parts.pop()
-  return parts
+  return parts.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
 }
 
 function lineDiff(oldText: string, newText: string): DiffLine[] {

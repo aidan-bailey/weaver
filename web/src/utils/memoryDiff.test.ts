@@ -82,6 +82,23 @@ describe('diffMemory', () => {
   })
 })
 
+describe('diffMemory with CRLF text', () => {
+  it('shows lines without their carriage return, and diffs the lines as they are', () => {
+    const lines = allLines(diffMemory('a\r\nb\r\nc\r\n', 'a\r\nB\r\nc\r\n'))
+    expect(lines.map((l) => [l.kind, l.text])).toEqual([
+      ['same', 'a'],
+      ['del', 'b'],
+      ['add', 'B'],
+      ['same', 'c'],
+    ])
+  })
+
+  it('still sees a line ending change as a change', () => {
+    const lines = allLines(diffMemory('a\r\nb\r\n', 'a\nb\n'))
+    expect(lines.filter((l) => l.kind !== 'same')).toHaveLength(4)
+  })
+})
+
 describe('diffStats', () => {
   it('counts added and removed lines, ignoring collapsed unchanged ones', () => {
     const blocks = diffMemory(numbered(20), numbered(20, { 10: 'A' }) + 'tail\n', 3)

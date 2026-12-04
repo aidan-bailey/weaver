@@ -179,4 +179,21 @@ describe('landingPath', () => {
     expect(landingPath({ namespace: 'a', projectKey: 'K' }, null)).toBe('/a/projects')
     expect(landingPath({ namespace: 'a', projectKey: null }, projects)).toBe('/a/projects')
   })
+
+  it('falls back to Global when the remembered namespace is not one the user can open', () => {
+    const open = ['default', 'a', 'b']
+    // Deleted, renamed or mistyped (`/inbox` matches `/:namespace`).
+    expect(landingPath({ namespace: 'gone', projectKey: 'K' }, projects, open)).toBe('/d/projects')
+    expect(landingPath({ namespace: 'inbox', projectKey: null }, projects, open)).toBe('/d/projects')
+    // Namespaces disabled: the caller passes no namespaces, and only Global opens.
+    expect(landingPath({ namespace: 'b', projectKey: 'K' }, projects, [])).toBe('/d/projects')
+  })
+
+  it('keeps an openable namespace and always keeps Global', () => {
+    expect(landingPath({ namespace: 'b', projectKey: 'K' }, projects, ['default', 'b'])).toBe('/b/projects/K')
+    expect(landingPath({ namespace: 'b', projectKey: 'GONE' }, projects, ['default', 'b'])).toBe('/b/projects')
+    expect(landingPath({ namespace: 'default', projectKey: 'D' }, projects, [])).toBe('/d/projects/D')
+    // Unknown (logged out, or the list failed): the namespace isn't judged.
+    expect(landingPath({ namespace: 'gone', projectKey: null }, null, null)).toBe('/gone/projects')
+  })
 })

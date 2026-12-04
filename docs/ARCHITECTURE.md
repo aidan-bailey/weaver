@@ -354,9 +354,10 @@ project or All, read from the URL: `/d/<page>`, `/<ns>/<page>`, `/<ns>/projects/
 (`web/src/utils/scope.ts` maps paths and scopes both ways, with the pages each level has).
 `NamespaceGuard` stores the last scoped URL's scope in localStorage as `weaver_scope`;
 `useScope()` (`web/src/hooks/useScope.ts`) returns the URL's scope, or that stored one on
-`/user`, `/preferences` and `/admin`. Opening `/` lands in the stored scope, on a project's
-overview only if the caller's project list still holds that key in that namespace, else on the
-namespace's projects list. Signing out clears it.
+`/user`, `/preferences` and `/admin`. Opening `/` lands in the stored scope (`landingPath`): a
+namespace other than Global only if namespaces are enabled and the caller's namespace list holds
+it (else `/d/projects`), and a project's overview only if the caller's project list still holds
+that key in that namespace (else the namespace's projects list). Signing out clears it.
 
 **Query shape.** A page runs a constant number of queries, never one per namespace or project:
 the scope query (`ProjectRepository.ListScope`, returning each in-scope project with its

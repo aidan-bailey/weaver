@@ -103,10 +103,36 @@ test.describe('Remembered scope', () => {
     const ns = await makeNamespace(request, 'g');
     const key = randomKey();
     await makeProject(request, ns, key, testUser.id);
+    // A second project keeps the namespace the user's: their namespace list
+    // reaches a namespace through its projects, so losing the only one sends
+    // `/` to Global instead (the next test).
+    await makeProject(request, ns, randomKey(), testUser.id);
 
     await visit(page, `/${ns}/projects/${key}/items`, ns);
     await api.deleteProject(request, getAdminToken(), key, ns);
     await openRoot(page, `/${ns}/projects`);
+  });
+
+  test('falls back to Global when the remembered namespace is gone', async ({ page, request, testUser }) => {
+    const ns = await makeNamespace(request, 'd');
+    const key = randomKey();
+    await makeProject(request, ns, key, testUser.id);
+
+    await visit(page, `/${ns}/projects/${key}/items`, ns);
+    const adminToken = getAdminToken();
+    await api.deleteProject(request, adminToken, key, ns);
+    await api.deleteNamespace(request, adminToken, ns);
+    await openRoot(page, '/d/projects');
+  });
+
+  test('a mistyped one-segment URL is not reopened by /', async ({ page }) => {
+    // `/<anything>` matches `/:namespace`, so it is recorded like a namespace.
+    const typo = `sc-typo-${uid()}`;
+    await page.goto(`/${typo}`);
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem('weaver_scope')))
+      .toContain(`"namespace":"${typo}"`);
+    await openRoot(page, '/d/projects');
   });
 
   test('unscoped pages and reloads keep the scope', async ({ page, request, testUser }) => {

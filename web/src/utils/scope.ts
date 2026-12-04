@@ -151,16 +151,26 @@ export function serializeScope(scope: Scope): string {
 }
 
 /**
- * Where `/` opens for a remembered scope. A remembered project opens only if
- * it is in `projects` under the same namespace (keys repeat across
- * namespaces); otherwise, or with no list (`null`: logged out, or it failed to
- * load), the namespace's projects list.
+ * Where `/` opens for a remembered scope.
+ *
+ * - A namespace other than Global opens only if it is in `namespaces`, the
+ *   slugs the user can open (empty while namespaces are disabled); otherwise
+ *   Global's projects list. `null` means unknown (logged out) and isn't judged.
+ *   A deleted, renamed or mistyped namespace (`/inbox` matches `/:namespace`)
+ *   would otherwise open an error page.
+ * - A remembered project opens only if it is in `projects` under the same
+ *   namespace (keys repeat across namespaces); otherwise, or with no list
+ *   (`null`: logged out, or it failed to load), the namespace's projects list.
  */
 export function landingPath(
   remembered: Scope,
   projects: { key: string; namespace_slug?: string }[] | null,
+  namespaces: string[] | null = null,
 ): string {
   const { namespace, projectKey } = remembered
+  if (namespace !== DEFAULT_NAMESPACE && namespaces !== null && !namespaces.includes(namespace)) {
+    return scopeHome(GLOBAL_SCOPE)
+  }
   const exists =
     projectKey !== null &&
     (projects ?? []).some((p) => p.key === projectKey && (p.namespace_slug || DEFAULT_NAMESPACE) === namespace)

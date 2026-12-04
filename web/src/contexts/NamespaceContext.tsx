@@ -8,6 +8,7 @@ import { useNamespaces } from '@/hooks/useNamespaces'
 import { setNamespaceSlug } from '@/api/client'
 import { toUrlSegment } from '@/hooks/useNamespacePath'
 import { clearLastProjectKey } from '@/hooks/useLastProjectKey'
+import { clearRememberedScope } from '@/hooks/useRememberedScope'
 import type { Namespace } from '@/api/namespaces'
 
 const NAMESPACE_KEY = 'weaver_namespace'
@@ -64,6 +65,8 @@ export function NamespaceProvider({ children }: { children: ReactNode }) {
       // User was logged in and is now logged out
       setNamespaceSlug(null)
       localStorage.removeItem(NAMESPACE_KEY)
+      // The next user to sign in on this browser must not land in this one's scope
+      clearRememberedScope()
     }
   }, [user])
 

@@ -32,12 +32,47 @@ import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
 import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
 import { SidebarLayout } from '@/components/SidebarLayout'
 import { NamespaceSettingsPage } from '@/pages/NamespaceSettingsPage'
+import { Spinner } from '@/components/ui/Spinner'
+import { useAuth } from '@/contexts/AuthContext'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useAllProjects } from '@/hooks/useProjects'
+import { usePublicSettings } from '@/hooks/useSystemSettings'
+import { useRememberedScope } from '@/hooks/useRememberedScope'
+import { landingPath } from '@/utils/scope'
 
-/** Redirect to stored namespace or default */
+/**
+ * Open the remembered scope (see `landingPath`): its namespace only if the
+ * caller can open it (namespaces enabled and in their list), and its project
+ * only once their project list shows it still exists there.
+ */
 function DefaultRedirect() {
-  const stored = localStorage.getItem('weaver_namespace') || 'default'
-  const segment = stored === 'default' ? 'd' : stored
-  return <Navigate to={`/${segment}/projects`} state={{ autoRedirect: true }} replace />
+  const { user, isLoading: authLoading } = useAuth()
+  const remembered = useRememberedScope()
+  const { namespaces, isLoading: namespacesLoading } = useNamespaceContext()
+  const { data: publicSettings, isPending: settingsPending } = usePublicSettings()
+  const checkNamespace = !!user && remembered.namespace !== 'default'
+  const checkProject = !!user && remembered.projectKey !== null
+  // A disabled query reports pending too, so only wait on one that runs.
+  const { data: projects, isPending: projectsPending } = useAllProjects(checkProject)
+
+  if (
+    authLoading
+    || (checkNamespace && (namespacesLoading || settingsPending))
+    || (checkProject && projectsPending)
+  ) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <Spinner size="lg" />
+      </div>
+    )
+  }
+
+  // With namespaces off only Global opens; a failed list leaves Global too.
+  const openable = checkNamespace
+    ? (publicSettings?.namespaces_enabled === true ? namespaces.map((ns) => ns.slug) : [])
+    : null
+  const to = landingPath(remembered, checkProject ? (projects ?? null) : null, openable)
+  return <Navigate to={to} state={{ autoRedirect: true }} replace />
 }
 
 /** Legacy /portal URLs redirect to AppShell support view */

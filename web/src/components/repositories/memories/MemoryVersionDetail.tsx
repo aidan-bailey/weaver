@@ -177,6 +177,8 @@ export function MemoryVersionDetail({
         </Button>
       </div>
     )
+  } else if (previous?.kind === 'not-found') {
+    body = <p role="status" className="text-sm text-gray-500 dark:text-gray-400">{t('memories.diff.previousNotFound')}</p>
   } else {
     const oldText = previous?.kind === 'version' ? (previousData.data?.content ?? '') : ''
     body = (

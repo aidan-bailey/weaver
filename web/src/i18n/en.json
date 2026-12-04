@@ -2212,5 +2212,6 @@
   "memories.historyList.label": "File versions",
   "memories.historyList.select": "Select a version to see its content and changes.",
   "memories.historyList.loadFailed": "Couldn't load the history",
-  "memories.historyList.loadMoreFailed": "Couldn't load more versions"
+  "memories.historyList.loadMoreFailed": "Couldn't load more versions",
+  "memories.diff.previousNotFound": "This version isn't in the file's history, so it can't be compared with the previous one."
 }

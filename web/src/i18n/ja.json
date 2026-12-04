@@ -2107,5 +2107,6 @@
   "memories.historyList.label": "ファイルのバージョン",
   "memories.historyList.select": "バージョンを選択すると、その内容と変更点が表示されます。",
   "memories.historyList.loadFailed": "履歴を読み込めませんでした",
-  "memories.historyList.loadMoreFailed": "ほかのバージョンを読み込めませんでした"
+  "memories.historyList.loadMoreFailed": "ほかのバージョンを読み込めませんでした",
+  "memories.diff.previousNotFound": "このバージョンはファイルの履歴にないため、前のバージョンと比較できません。"
 }

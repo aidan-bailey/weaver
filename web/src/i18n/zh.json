@@ -2107,5 +2107,6 @@
   "memories.historyList.label": "文件版本",
   "memories.historyList.select": "选择一个版本以查看其内容和更改。",
   "memories.historyList.loadFailed": "无法加载历史记录",
-  "memories.historyList.loadMoreFailed": "无法加载更多版本"
+  "memories.historyList.loadMoreFailed": "无法加载更多版本",
+  "memories.diff.previousNotFound": "此版本不在该文件的历史记录中,因此无法与上一版本比较。"
 }

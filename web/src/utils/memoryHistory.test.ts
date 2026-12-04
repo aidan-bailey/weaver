@@ -43,8 +43,13 @@ describe('previousVersion', () => {
     expect(previousVersion([ver(4), ver(3, true), ver(2)], 'id3', false)).toEqual({ kind: 'none' })
   })
 
-  it('is none when the selected id is not loaded', () => {
-    expect(previousVersion([ver(2), ver(1)], 'missing', false)).toEqual({ kind: 'none' })
+  it('needs more history when the selected id is not loaded yet and more exists', () => {
+    expect(previousVersion([ver(2), ver(1)], 'missing', true)).toEqual({ kind: 'needs-more' })
+    expect(previousVersion([], 'missing', true)).toEqual({ kind: 'needs-more' })
+  })
+
+  it('is not-found when the selected id is not loaded and nothing more can load', () => {
+    expect(previousVersion([ver(2), ver(1)], 'missing', false)).toEqual({ kind: 'not-found' })
   })
 })
 

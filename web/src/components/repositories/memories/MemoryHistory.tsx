@@ -130,7 +130,7 @@ export function MemoryHistory({
     <div className="flex flex-col lg:flex-row gap-4 items-start">
       <div className="w-full lg:w-96 shrink-0 space-y-2">{list}</div>
       <div className="min-w-0 flex-1 w-full">
-        {selectedId ? (
+        {selectedId && !history.isPending ? (
           <MemoryVersionDetail
             repoId={repoId}
             path={path}

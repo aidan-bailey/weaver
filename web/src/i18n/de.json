@@ -2107,5 +2107,6 @@
   "memories.historyList.label": "Dateiversionen",
   "memories.historyList.select": "Wählen Sie eine Version, um ihren Inhalt und ihre Änderungen zu sehen.",
   "memories.historyList.loadFailed": "Der Verlauf konnte nicht geladen werden",
-  "memories.historyList.loadMoreFailed": "Weitere Versionen konnten nicht geladen werden"
+  "memories.historyList.loadMoreFailed": "Weitere Versionen konnten nicht geladen werden",
+  "memories.diff.previousNotFound": "Diese Version ist nicht im Verlauf der Datei enthalten und kann daher nicht mit der vorherigen verglichen werden."
 }

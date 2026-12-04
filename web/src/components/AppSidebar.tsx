@@ -1,5 +1,5 @@
 import { NavLink, useLocation } from 'react-router-dom'
-import { useEffect, useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useSidebar } from '@/contexts/SidebarContext'
@@ -9,6 +9,7 @@ import { useScope } from '@/hooks/useScope'
 import { ScopeSwitcher } from '@/components/ScopeSwitcher'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
+import { isScopeSwitch } from '@/utils/scope'
 import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
 import type { ScopedNavItem, SidebarNavItem } from '@/utils/sidebarNav'
 import {
@@ -79,8 +80,17 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
   const isCustomerOnly = isCustomerOnlyUser(user)
 
+  // A scope switch (Namespace/Project dropdown) navigates with a marker in the
+  // location state; the menu stays open across it so the user sees the new
+  // scope's nav. The marker is read through a ref, not the effect's deps: a
+  // later setSearchParams(..., { replace: true }) clears the state without
+  // changing the pathname and must not close the menu.
+  const scopeSwitchRef = useRef<boolean>(false)
+  scopeSwitchRef.current = isScopeSwitch(location.state)
+
   // Close the mobile sidebar on route change
   useEffect(() => {
+    if (scopeSwitchRef.current) return
     closeMobile()
   }, [location.pathname, closeMobile])
 
@@ -292,7 +302,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
         {mobileOpen && (
           <div className="fixed inset-0 z-40 sm:hidden" onClick={closeMobile}>
             <nav
-              className="absolute right-4 top-14 w-52 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
+              className="absolute right-4 top-14 w-72 max-w-[calc(100vw-2rem)] bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
               onClick={(e) => e.stopPropagation()}
             >
               {renderContent(true)}

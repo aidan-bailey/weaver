@@ -281,7 +281,12 @@ adminTest('the action form enforces the type, policy and prompt rules', async ({
     await save.click();
     await expect(dialog.getByText('A Start session action needs a prompt.')).toBeVisible();
 
+    // A whitespace-only prompt counts as missing too
     const prompt = dialog.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('   ');
+    await save.click();
+    await expect(dialog.getByText('A Start session action needs a prompt.')).toBeVisible();
+
     await prompt.fill('Hi {{nope}}');
     await expect(dialog.getByText('Unknown placeholder in the prompt: nope.')).toBeVisible();
     await prompt.fill('Hi }}');
@@ -301,6 +306,9 @@ adminTest('the action form enforces the type, policy and prompt rules', async ({
     // Escape keeps a dirty form open
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
+    // ...and so does a click on the backdrop
+    await page.mouse.click(5, 5);
+    await expect(dialog).toBeVisible();
     expect(await api.listTransitionActions(request, adminToken, wf.id, tid(wf, 'in_progress', 'in_review'))).toHaveLength(0);
 
     // A whitespace-only final prompt is optional for an end action
@@ -318,6 +326,61 @@ adminTest('the action form enforces the type, policy and prompt rules', async ({
     await save.click();
     await expect(dialog.getByText('This transition action no longer exists.')).toBeVisible();
     await expect(dialog.getByRole('heading', { name: 'Edit action', exact: true })).toBeVisible();
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});
+
+adminTest('the workflow editor warns before a save drops transitions with actions', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    for (const [from, to] of [['open', 'in_progress'], ['in_progress', 'in_review'], ['in_review', 'done']]) {
+      await api.createTransitionAction(request, adminToken, wf.id, tid(wf, from, to), {
+        action_type: 'prompt_session',
+        prompt: 'Hello {{title}}',
+        session_policy: 'reuse_or_new',
+      });
+    }
+
+    await page.goto(`${BASE_URL}/admin/workflows`);
+    const dialog = page.getByRole('dialog');
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+
+    // editing only the name saves without a warning
+    await page.getByRole('button', { name: `Edit ${wf.name}`, exact: true }).click();
+    await expect(dialog.getByRole('heading', { name: 'Edit Workflow', exact: true })).toBeVisible();
+    await expect(dialog.getByText('1 action')).toHaveCount(3);
+    const renamed = `${wf.name} edited`;
+    await dialog.getByLabel('Workflow name', { exact: true }).fill(renamed);
+    await save.click();
+    await expect(dialog).toBeHidden();
+
+    // unticking In Review warns; going back and cancelling changes nothing
+    await page.getByRole('button', { name: `Edit ${renamed}`, exact: true }).click();
+    await dialog.getByRole('button', { name: /In Review/, pressed: true }).click();
+    await save.click();
+    await expect(dialog.getByRole('heading', { name: 'Remove agentic actions?', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('listitem')).toHaveCount(2);
+    await expect(dialog.getByRole('listitem', { name: 'In Progress → In Review' })).toContainText('1 action');
+    await expect(dialog.getByRole('listitem', { name: 'In Review → Done' })).toContainText('1 action');
+    await dialog.getByRole('button', { name: 'Back to editing' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Edit Workflow', exact: true })).toBeVisible();
+    // every edit is still there
+    await expect(dialog.getByRole('button', { name: /In Review/, pressed: false })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect((await api.getWorkflow(request, adminToken, wf.id)).transitions).toHaveLength(3);
+
+    // confirming saves, and only the dropped transitions' actions go
+    await page.getByRole('button', { name: `Edit ${renamed}`, exact: true }).click();
+    await dialog.getByRole('button', { name: /In Review/, pressed: true }).click();
+    await save.click();
+    await dialog.getByRole('button', { name: 'Save and delete actions' }).click();
+    await expect(dialog).toBeHidden();
+    const after = await api.getWorkflow(request, adminToken, wf.id);
+    expect(after.transitions.map((t) => `${t.from_status}>${t.to_status}`)).toEqual(['open>in_progress']);
+    expect(await api.listTransitionActions(request, adminToken, wf.id, tid(wf, 'open', 'in_progress'))).toHaveLength(1);
   } finally {
     await api.deleteWorkflow(request, adminToken, wf.id);
   }

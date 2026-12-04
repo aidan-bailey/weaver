@@ -335,7 +335,7 @@ export function WorkItemDetailPage() {
 
   return (
     <div
-      className="space-y-4 relative overflow-x-hidden"
+      className="space-y-4 relative overflow-x-clip"
       onDragEnter={readOnly ? undefined : handlePageDragEnter}
       onDragLeave={readOnly ? undefined : handlePageDragLeave}
       onDragOver={readOnly ? undefined : handlePageDragOver}
@@ -349,33 +349,33 @@ export function WorkItemDetailPage() {
         </div>
       )}
 
-      {/* Back link + mobile properties button */}
-      <div className="flex items-center">
-        <button
-          className="text-sm text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-          onClick={() => guardedNavigate(backToListUrl)}
-        >
-          &larr; {t(backLabelKey)}
-        </button>
-        <span className="lg:hidden ml-auto flex items-center gap-1">
-          {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => setActiveTab('agent')} />}
-          {item && <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1.5" />}
-          {item && <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1.5" />}
-          <button
-            onClick={() => setShowProperties(true)}
-            className="p-1.5 rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800"
-            aria-label={t('workitems.detail.properties')}
-          >
-            <Settings2 className="h-5 w-5" />
-          </button>
-        </span>
-      </div>
-
       <div className="flex gap-6">
         {/* Left column */}
         <div className="flex-1 min-w-0 space-y-6">
-          {/* Header */}
-          <div>
+          {/* Header: pinned from lg up while the content below scrolls under it */}
+          <div className="lg:sticky-page-header [--page-header-gap:1.5rem]">
+            {/* Back link + mobile properties button */}
+            <div className="flex items-center mb-4">
+              <button
+                className="text-sm text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                onClick={() => guardedNavigate(backToListUrl)}
+              >
+                &larr; {t(backLabelKey)}
+              </button>
+              <span className="lg:hidden ml-auto flex items-center gap-1">
+                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => setActiveTab('agent')} />}
+                {item && <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1.5" />}
+                {item && <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1.5" />}
+                <button
+                  onClick={() => setShowProperties(true)}
+                  className="p-1.5 rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800"
+                  aria-label={t('workitems.detail.properties')}
+                >
+                  <Settings2 className="h-5 w-5" />
+                </button>
+              </span>
+            </div>
+
             {item.parent && (
               <ParentBreadcrumb
                 parent={item.parent}
@@ -705,8 +705,13 @@ export function WorkItemDetailPage() {
           </div>
         </div>
 
-        {/* Right sidebar (desktop only) */}
-        <div className="hidden lg:block w-52 shrink-0">
+        {/* Right sidebar (desktop only): pinned below the top bar and capped to
+            the window, scrolling inside when taller. w-54 with -mx-1 p-1 keeps
+            the fields 208px wide where they were, with room for focus rings. */}
+        <aside
+          aria-label={t('workitems.detail.properties')}
+          className="hidden lg:block sticky-below-header shrink-0 w-54 -mx-1 p-1 max-h-[calc(100dvh-var(--app-header-h)-3rem)] overflow-y-auto"
+        >
           <DetailSidebar
             item={item}
             projectKey={projectKey ?? ''}
@@ -724,7 +729,7 @@ export function WorkItemDetailPage() {
             updateError={updateMutation.isError}
             updateErrorMessage={updateMutation.isError ? getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError') : undefined}
           />
-        </div>
+        </aside>
       </div>
 
       <MentionSearchModal

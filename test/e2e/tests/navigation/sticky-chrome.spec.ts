@@ -1,6 +1,6 @@
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import type { Page } from '@playwright/test';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
 
 // The top bar and the desktop sidebar stay in view while a long page scrolls
 // (ADEVT-101). The window is the page's scroller, so both are position: sticky.
@@ -74,7 +74,17 @@ test.describe('Sticky top bar and sidebar', () => {
 
 // A page's title row stays where it is, below the top bar, while its content
 // scrolls under it (ADEVT-107). Detail pages whose header is the item itself
-// (a work item, a milestone dashboard, a repository viewer) are left out.
+// (a milestone dashboard, a repository viewer) are left out; the work item page
+// pins its whole header and its attributes panel, tested further down.
+
+// Nothing scrolled over it: the element is the topmost one at its left end.
+async function isTopmost(locator: Locator): Promise<boolean> {
+  return locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
+    return hit !== null && el.contains(hit);
+  });
+}
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -101,13 +111,7 @@ async function expectTitleStaysPut(page: Page, path: string, title: string) {
   // Where it sat before the scroll: below the top bar, with no jump.
   expect(box!.y).toBeCloseTo(before!.y, 0);
 
-  // Nothing scrolled over it: the title is the topmost element at its left end.
-  const onTop = await heading.evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
-    return hit !== null && el.contains(hit);
-  });
-  expect(onTop).toBe(true);
+  expect(await isTopmost(heading)).toBe(true);
 }
 
 test.describe('Sticky page title', () => {
@@ -157,6 +161,46 @@ test.describe('Sticky page title', () => {
     await expectTitleStaysPut(page, `${base}/queues/${queue.id}`, queue.name);
     await expectTitleStaysPut(page, `${base}/queues/${queue.id}/items`, queue.name);
     await expectTitleStaysPut(page, `${base}/teams/${team.id}`, team.name);
+  });
+});
+
+async function openLongWorkItem(page: Page, request: APIRequestContext, token: string, projectKey: string, titleText: string) {
+  const description = Array.from({ length: 150 }, (_, i) => `Paragraph ${i + 1}`).join('\n\n');
+  const item = await api.createWorkItem(request, token, projectKey, { title: titleText, type: 'task', description });
+  await page.goto(`/d/projects/${projectKey}/items/${item.item_number}`);
+  await waitForPageReady(page);
+  const title = page.getByRole('heading', { level: 1, name: titleText });
+  await expect(title).toBeVisible();
+  return { title };
+}
+
+// From lg up the work item page pins its header (back link, breadcrumb, ID and
+// badges, title) and its attributes panel; only the content scrolls (ADEVT-181).
+test.describe('Sticky work item header and attributes panel', () => {
+  // Short enough that the attributes panel is taller than the room below the top bar.
+  test.use({ viewport: { width: 1280, height: 600 } });
+
+  test('the header and the attributes panel stay in view while the content scrolls', async ({ page, request, testUser, testProject }) => {
+    const { title } = await openLongWorkItem(page, request, testUser.token, testProject.key, 'Sticky header item');
+    const before = await title.boundingBox();
+    await scrollDown(page);
+
+    await expect(title).toBeInViewport();
+    expect((await title.boundingBox())!.y).toBeCloseTo(before!.y, 0);
+    expect(await isTopmost(title)).toBe(true);
+
+    const bar = (await page.locator('nav').first().boundingBox())!;
+    const panel = page.getByRole('complementary', { name: 'Properties' });
+    await expect(panel).toBeInViewport();
+    const box = (await panel.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+    // It fits the window; what doesn't fit scrolls inside it.
+    expect(box.y + box.height).toBeLessThanOrEqual(600);
+    expect(await panel.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    const del = panel.getByRole('button', { name: 'Delete Item', exact: true });
+    await del.scrollIntoViewIfNeeded();
+    await expect(del).toBeInViewport();
+    expect((await title.boundingBox())!.y).toBeCloseTo(before!.y, 0);
   });
 });
 

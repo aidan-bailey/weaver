@@ -328,7 +328,7 @@ export function QueueWorkItemsPage() {
     <div className="space-y-4">
       {startBlockedDialog}
       {/* Header: back link + title + view toggle + search */}
-      <div className="flex items-center gap-4">
+      <div className="sticky-page-header flex items-center gap-4">
         <Link
           to={p(`/projects/${projectKey}/queues`)}
           className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 shrink-0"

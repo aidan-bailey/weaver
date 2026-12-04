@@ -594,6 +594,7 @@ type asEnv struct {
 	chats      *asFakeChats
 	store      *asFakeStorage
 	milestones *asFakeMilestones
+	progress   *asFakeProgress
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -623,7 +624,9 @@ func newASEnv(t *testing.T) *asEnv {
 	e.chats = &asFakeChats{}
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
+	e.progress = &asFakeProgress{}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
+	e.svc.SetItemProgress(e.progress)
 	return e
 }
 
@@ -667,6 +670,34 @@ func (e *asEnv) user(role string) *model.AuthInfo {
 	return info
 }
 
+// starter is a project user with role to whom the item is assigned: only the
+// assignee may start an agent.
+func (e *asEnv) starter(role string) *model.AuthInfo {
+	info := e.user(role)
+	e.item.AssigneeID = &info.UserID
+	return info
+}
+
+// asFakeProgress records each StartProgress call and returns err.
+type asFakeProgress struct {
+	calls []asProgressCall
+	err   error
+}
+
+type asProgressCall struct {
+	userID     uuid.UUID
+	projectKey string
+	itemNumber int
+}
+
+func (f *asFakeProgress) StartProgress(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error) {
+	f.calls = append(f.calls, asProgressCall{info.UserID, projectKey, itemNumber})
+	if f.err != nil {
+		return "", f.err
+	}
+	return "in_progress", nil
+}
+
 func asKey(err error) string {
 	k, _ := model.ErrorKey(err)
 	return k
@@ -674,7 +705,7 @@ func asKey(err error) string {
 
 func (e *asEnv) start(t *testing.T) *model.LoomSession {
 	t.Helper()
-	row, err := e.svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -685,7 +716,7 @@ func (e *asEnv) start(t *testing.T) *model.LoomSession {
 
 func TestAgentStart_Success(t *testing.T) {
 	e := newASEnv(t)
-	info := e.user(model.ProjectRoleMember)
+	info := e.starter(model.ProjectRoleMember)
 	row, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{Instructions: "  Start with the API.  "})
 	if err != nil {
 		t.Fatal(err)
@@ -741,6 +772,7 @@ func TestAgentStart_Access(t *testing.T) {
 		t.Errorf("system key: %v", err)
 	}
 	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	e.item.AssigneeID = &admin.UserID
 	if _, err := e.svc.Start(ctx, admin, "PROJ", 23, StartAgentInput{}); err != nil {
 		t.Errorf("system admin: %v", err)
 	}
@@ -755,7 +787,7 @@ func TestAgentStart_NotConfigured(t *testing.T) {
 	if svc.Enabled() {
 		t.Fatal("no loom client: Enabled must be false")
 	}
-	_, err := svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	_, err := svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 	if !errors.Is(err, model.ErrUnavailable) || asKey(err) != "loom_not_configured" {
 		t.Fatalf("got %v", err)
 	}
@@ -764,7 +796,7 @@ func TestAgentStart_NotConfigured(t *testing.T) {
 func TestAgentStart_ActiveSession(t *testing.T) {
 	e := newASEnv(t)
 	e.start(t)
-	_, err := e.svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 	if !errors.Is(err, model.ErrConflict) || asKey(err) != "agent_session_active" {
 		t.Fatalf("got %v", err)
 	}
@@ -778,18 +810,18 @@ func TestAgentStart_RepositoryChoice(t *testing.T) {
 	other := uuid.New()
 
 	e := newASEnv(t)
-	_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &other})
+	_, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &other})
 	if asKey(err) != "agent_repo_not_linked" || !errors.Is(err, model.ErrUnprocessable) {
 		t.Errorf("unlinked id: %v", err)
 	}
 
 	e = newASEnv(t)
 	e.links.links[0].LoomWorkspace = nil
-	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &e.repo.ID})
+	_, err = e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{SourceRepositoryID: &e.repo.ID})
 	if asKey(err) != "agent_repo_no_workspace" {
 		t.Errorf("linked without workspace: %v", err)
 	}
-	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	_, err = e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 	if asKey(err) != "agent_repo_no_workspace" {
 		t.Errorf("single link without workspace, no id: %v", err)
 	}
@@ -807,7 +839,7 @@ func TestAgentStart_MultipleRepos(t *testing.T) {
 		}
 		e.links.links = append(e.links.links, model.WorkItemSourceRepo{SourceRepo: second, Assigned: true})
 		for _, in := range []StartAgentInput{{}, {SourceRepositoryID: &e.repo.ID}} {
-			_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, in)
+			_, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, in)
 			_, params := model.ErrorKey(err)
 			if asKey(err) != "agent_multiple_repos" || !errors.Is(err, model.ErrUnprocessable) || params["count"] != "2" {
 				t.Errorf("workspace=%v id=%v: %v %v", secondHasWorkspace, in.SourceRepositoryID != nil, err, params)
@@ -821,7 +853,7 @@ func TestAgentStart_MultipleRepos(t *testing.T) {
 
 func TestAgentStart_InstructionsTooLong(t *testing.T) {
 	e := newASEnv(t)
-	_, err := e.svc.Start(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23,
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
 		StartAgentInput{Instructions: strings.Repeat("x", 8<<10+1)})
 	if !errors.Is(err, model.ErrValidation) || asKey(err) != "agent_instructions_too_long" {
 		t.Fatalf("got %v", err)
@@ -843,7 +875,7 @@ func TestAgentStart_BotChecks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newASEnv(t)
 			c.mutate(e)
-			_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+			_, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 			if !errors.Is(err, model.ErrConflict) || asKey(err) != c.key {
 				t.Fatalf("got %v, want %s", err, c.key)
 			}
@@ -854,6 +886,69 @@ func TestAgentStart_BotChecks(t *testing.T) {
 	}
 }
 
+func TestAgentStart_RequiresAssignee(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+
+	_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if !errors.Is(err, model.ErrForbidden) || asKey(err) != "agent_not_assignee" {
+		t.Errorf("unassigned item: %v", err)
+	}
+
+	other := uuid.New()
+	e.item.AssigneeID = &other
+	_, err = e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if !errors.Is(err, model.ErrForbidden) || asKey(err) != "agent_not_assignee" {
+		t.Errorf("assigned to another member: %v", err)
+	}
+	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	_, err = e.svc.Start(ctx, admin, "PROJ", 23, StartAgentInput{})
+	if !errors.Is(err, model.ErrForbidden) || asKey(err) != "agent_not_assignee" {
+		t.Errorf("system admin, assigned to another: %v", err)
+	}
+
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 || len(e.progress.calls) != 0 {
+		t.Fatalf("a refused start left rows %d keys %d creates %d progress %d",
+			len(e.sessions.rows), len(e.keys.minted), len(e.loom.created), len(e.progress.calls))
+	}
+}
+
+func TestAgentStart_MovesItemToInProgress(t *testing.T) {
+	e := newASEnv(t)
+	info := e.starter(model.ProjectRoleMember)
+	if _, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []asProgressCall{{info.UserID, "PROJ", 23}}
+	if len(e.progress.calls) != 1 || e.progress.calls[0] != want[0] {
+		t.Fatalf("progress calls %+v, want %+v", e.progress.calls, want)
+	}
+}
+
+func TestAgentStart_ProgressFailureKeepsSession(t *testing.T) {
+	e := newASEnv(t)
+	e.progress.err = errors.New("boom")
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatalf("a failed move must not fail the start: %v", err)
+	}
+	stored := e.sessions.rows[row.ID]
+	if stored == nil || stored.LoomSessionID == nil || *stored.LoomSessionID != 7001 || len(e.keys.revoked) != 0 {
+		t.Fatalf("stored row %+v, revoked %d", stored, len(e.keys.revoked))
+	}
+}
+
+func TestAgentStart_NoProgressOnFailedStart(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = loom.ErrUnreachable
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); err == nil {
+		t.Fatal("expected the start to fail")
+	}
+	if len(e.progress.calls) != 0 {
+		t.Fatalf("progress called %d times on a failed start", len(e.progress.calls))
+	}
+}
+
 func TestAgentStart_Rollback(t *testing.T) {
 	ctx := context.Background()
 	boom := errors.New("boom")
@@ -861,7 +956,7 @@ func TestAgentStart_Rollback(t *testing.T) {
 	t.Run("mint fails", func(t *testing.T) {
 		e := newASEnv(t)
 		e.keys.mintErr = boom
-		if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
+		if _, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
 			t.Fatalf("got %v", err)
 		}
 		if len(e.sessions.rows) != 0 || len(e.sessions.deleted) != 1 || len(e.keys.revoked) != 0 {
@@ -871,7 +966,7 @@ func TestAgentStart_Rollback(t *testing.T) {
 	t.Run("storing the key fails", func(t *testing.T) {
 		e := newASEnv(t)
 		e.sessions.setKeyErr = boom
-		if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
+		if _, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
 			t.Fatalf("got %v", err)
 		}
 		if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 || len(e.loom.created) != 0 {
@@ -881,7 +976,7 @@ func TestAgentStart_Rollback(t *testing.T) {
 	t.Run("loom rejects", func(t *testing.T) {
 		e := newASEnv(t)
 		e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
-		_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+		_, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 		_, params := model.ErrorKey(err)
 		if !errors.Is(err, model.ErrConflict) || asKey(err) != "loom_rejected" || params["message"] != "title taken" {
 			t.Fatalf("got %v %v", err, params)
@@ -893,7 +988,7 @@ func TestAgentStart_Rollback(t *testing.T) {
 	t.Run("loom unreachable", func(t *testing.T) {
 		e := newASEnv(t)
 		e.loom.createErr = loom.ErrUnreachable
-		_, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+		_, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
 		if !errors.Is(err, model.ErrUnavailable) || asKey(err) != "loom_unreachable" {
 			t.Fatalf("got %v", err)
 		}
@@ -904,7 +999,7 @@ func TestAgentStart_Rollback(t *testing.T) {
 	t.Run("storing loom's id fails", func(t *testing.T) {
 		e := newASEnv(t)
 		e.sessions.setLoomErr = boom
-		if _, err := e.svc.Start(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
+		if _, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); !errors.Is(err, boom) {
 			t.Fatalf("got %v", err)
 		}
 		if len(e.loom.killed) != 1 || e.loom.killed[0] != 7001 || len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {

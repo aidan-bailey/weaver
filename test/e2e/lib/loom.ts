@@ -75,7 +75,7 @@ export async function sendAgentReply(
   if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
-/** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it. */
+/** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it and assigned to testUser (only the assignee may start an agent). */
 export async function setUpAgentItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
   const adminToken = getAdminToken();
   const botId = await ensureLoomAgent(request, adminToken);
@@ -88,7 +88,7 @@ export async function setUpAgentItem(request: APIRequestContext, testUser: TestU
   await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
   await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
   const item = await api.createWorkItem(request, testUser.token, testProject.key, {
-    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id],
+    title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   });
   return { repo, item, displayId: `${testProject.key}-${item.item_number}` };
 }

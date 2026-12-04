@@ -63,7 +63,7 @@ export function QueueSettingsPage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <div className="flex items-center gap-3">
+      <div className="sticky-page-header [--page-header-gap:1.5rem] flex items-center gap-3">
         <Link
           to={p(`/projects/${projectKey}/queues`)}
           className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"

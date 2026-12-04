@@ -277,7 +277,7 @@ export function ProjectListPage() {
       <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
         <AppSidebar />
         <div className="flex-1 min-w-0">
-      <div className="flex items-center justify-between mb-4">
+      <div className="sticky-page-header flex items-center justify-between">
         <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('projects.title')}</h1>
         {!isCustomerOnly && <Button onClick={openCreateModal} className="border border-transparent">{t('projects.new')}</Button>}
       </div>

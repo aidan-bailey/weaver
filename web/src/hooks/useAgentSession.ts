@@ -116,10 +116,12 @@ export function useNeedsYouCount(): number | undefined {
 }
 
 export function useStartAgentSession(projectKey: string, itemNumber: number) {
+  const qc = useQueryClient()
   const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
   return useMutation({
     mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input),
-    onSettled: invalidate,
+    // A start moves the item to in progress, so its views refresh too.
+    onSettled: () => Promise.all([invalidate(), qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })]),
   })
 }
 

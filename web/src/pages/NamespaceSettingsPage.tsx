@@ -241,7 +241,7 @@ export function NamespaceSettingsPage() {
         <div className="flex-1 min-w-0">
           <div className="max-w-3xl mx-auto space-y-6">
             {/* Page Header */}
-          <div>
+          <div className="sticky-page-header [--page-header-gap:1.5rem]">
             <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('namespaces.settingsTitle')}</h2>
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('namespaces.settingsDescription')}</p>
           </div>

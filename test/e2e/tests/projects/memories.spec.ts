@@ -156,7 +156,7 @@ test.describe('Repository memories API', () => {
     try {
       // Weaver mints the Loom Agent a key when it starts an agent session.
       const item = await api.createWorkItem(request, testUser.token, testProject.key, {
-        title: 'Remember things', type: 'task', repository_ids: [repo.id],
+        title: 'Remember things', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
       });
       const displayId = `${testProject.key}-${item.item_number}`;
       const sessionUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`;

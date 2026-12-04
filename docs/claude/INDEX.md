@@ -14,7 +14,7 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 |------|-------------|
 | [`adding-an-event.md`](adding-an-event.md) | Adding or renaming an async event or a worker task; an email, notification or index update that never happens |
 | [`adding-a-locale.md`](adding-a-locale.md) | Adding a language to the web app |
-| [`adding-a-page.md`](adding-a-page.md) | Adding a page, a sidebar entry or a sidebar section; a page missing from the Cmd/Ctrl+K palette, or one that 403s from it |
+| [`adding-a-page.md`](adding-a-page.md) | Adding a page, a sidebar entry or a sidebar section; a page missing from the Cmd/Ctrl+K palette, or one that 403s from it; a page title that scrolls away |
 | [`adding-a-work-item-filter.md`](adding-a-work-item-filter.md) | Adding a filter to the work item list; a filter that a saved search or a reload drops |
 | [`worktree-dev-stack.md`](worktree-dev-stack.md) | Starting dev services or running migrations from a git worktree; a main checkout whose database a branch migrated |
 | [`e2e-dev-server.md`](e2e-dev-server.md) | Running Playwright specs against `make dev` instead of the containerized stack; 429s or SPA-shell failures in E2E; `make test-e2e` runs that kill each other across worktrees, or an admin failure that skips the main suite |

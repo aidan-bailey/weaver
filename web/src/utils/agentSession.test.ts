@@ -10,6 +10,7 @@ import {
   agentIndicatorTooltip,
   agentPollMs,
   agentSessionQueryKey,
+  agentStartableBy,
   agentRepoChoices,
   groupArchiveChats,
   isClosing,
@@ -314,5 +315,17 @@ describe('groupArchiveChats', () => {
   })
   it('is empty for no chats', () => {
     expect(groupArchiveChats([])).toEqual([])
+  })
+})
+
+describe('agentStartableBy', () => {
+  it('is true only for the assignee', () => {
+    expect(agentStartableBy('u1', 'u1')).toBe(true)
+    expect(agentStartableBy('u1', 'u2')).toBe(false)
+  })
+  it('is false when the item is unassigned or the user unknown', () => {
+    expect(agentStartableBy(null, 'u1')).toBe(false)
+    expect(agentStartableBy(undefined, undefined)).toBe(false)
+    expect(agentStartableBy('u1', null)).toBe(false)
   })
 })

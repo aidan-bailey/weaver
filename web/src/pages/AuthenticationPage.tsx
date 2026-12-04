@@ -290,7 +290,7 @@ export function AuthenticationPage() {
 
   return (
     <div>
-      <div className="mb-6">
+      <div className="sticky-page-header [--page-header-gap:1.5rem]">
         <h1 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
           {t('preferences.authentication.title')}
         </h1>

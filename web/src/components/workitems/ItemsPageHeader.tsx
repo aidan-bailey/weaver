@@ -54,7 +54,7 @@ export function ItemsPageHeader({ title, headingLevel, viewMode, onViewChange, s
   const { t } = useTranslation()
   const Heading = headingLevel === 1 ? 'h1' : 'h2'
   return (
-    <div className="flex items-center gap-4">
+    <div className="sticky-page-header flex items-center gap-4">
       <Heading className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">{title}</Heading>
       <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
         <button

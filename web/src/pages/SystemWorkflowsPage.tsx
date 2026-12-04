@@ -76,7 +76,7 @@ export function SystemWorkflowsPage() {
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
-      <div>
+      <div className="sticky-page-header [--page-header-gap:1.5rem]">
         <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('admin.workflows.title')}</h2>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.workflows.description')}</p>
       </div>

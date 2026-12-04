@@ -18,11 +18,14 @@ interface AgentTabProps {
   projectKey: string
   itemNumber: number
   displayId: string
+  /** The user may manage sessions (project owner, admin or member). */
   canStart: boolean
+  /** The user is the item's assignee, which starting a session also needs. */
+  isAssignee: boolean
 }
 
 /** The work item's Agent tab: the session's state, conversation, asks and reply box. */
-export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentTabProps): ReactElement {
+export function AgentTab({ projectKey, itemNumber, displayId, canStart, isAssignee }: AgentTabProps): ReactElement {
   const { t } = useTranslation()
   const { enabled, webUrl } = useLoomSettings()
   const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: true })
@@ -40,6 +43,14 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
     />
   )
 
+  const startControl = (label: string) =>
+    canStart &&
+    (isAssignee ? (
+      <Button onClick={() => setStarting(true)}>{label}</Button>
+    ) : (
+      <p className={`text-xs ${MUTED}`}>{t('agent.assignToStart')}</p>
+    ))
+
   if (isLoading) return <Spinner />
   if (error) return <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.loadFailed')}</p>
 
@@ -47,7 +58,7 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
     return (
       <div className="space-y-3 py-6 text-center">
         <p className={`text-sm ${MUTED}`}>{t('agent.empty')}</p>
-        {canStart && <Button onClick={() => setStarting(true)}>{t('agent.start')}</Button>}
+        {startControl(t('agent.start'))}
         {startModal}
       </div>
     )
@@ -93,7 +104,7 @@ export function AgentTab({ projectKey, itemNumber, displayId, canStart }: AgentT
             </p>
           )}
           <p className={`text-sm ${MUTED}`}>{t('agent.ended')}</p>
-          {canStart && <Button onClick={() => setStarting(true)}>{t('agent.startAgain')}</Button>}
+          {startControl(t('agent.startAgain'))}
         </div>
       ) : loom ? (
         <AgentConversation key={loom.id} projectKey={projectKey} itemNumber={itemNumber} session={loom} readOnly={closingNow} />

@@ -19,11 +19,14 @@ interface GlobalPageHeaderProps {
   children?: ReactNode
 }
 
-/** Title, scope heading and namespace filter shared by the global Milestones, Repositories and Agents pages. */
+/**
+ * Title, scope heading and namespace filter shared by the global Milestones, Repositories and Agents pages.
+ * It stays in view below the top bar while the page scrolls, so render it as a direct child of the page's root.
+ */
 export function GlobalPageHeader({ title, scopeLabel, isGlobal, namespaces, selected, onSelectedChange, children }: GlobalPageHeaderProps) {
   const { t } = useTranslation()
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+    <div className="sticky-page-header flex flex-wrap items-center gap-x-4 gap-y-2">
       <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">
         {title}
         <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">{scopeLabel}</span>

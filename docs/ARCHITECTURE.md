@@ -378,6 +378,10 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - `ActionsFor(workflowID, from, to)` is the trigger engine's lookup: enabled actions, by `position`.
 - A workflow edit keeps the transitions it still lists, matched by from→to pair, so their IDs and
   actions survive it; a dropped transition takes its actions with it.
+- Admins configure actions at `/admin/workflows/:workflowId/actions`
+  (`web/src/pages/SystemWorkflowActionsPage.tsx`). `web/src/utils/transitionActions.ts` copies the
+  type/policy pairs, the placeholder and context-field lists and the template grammar so the form
+  can give instant feedback; the server stays the judge.
 
 ### Identity and data patterns
 

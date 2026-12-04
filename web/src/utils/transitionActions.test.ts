@@ -1,0 +1,164 @@
+import { describe, it, expect } from 'vitest'
+import {
+  ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
+  defaultPolicy, policyAfterTypeChange, promptRequired, promptLength, validatePrompt, promptError,
+  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary,
+} from './transitionActions'
+
+describe('rule tables', () => {
+  it('match the server lists in api/internal/model/transition_action.go', () => {
+    expect(ACTION_TYPES).toEqual(['start_session', 'prompt_session', 'end_session'])
+    expect(CONTEXT_FIELDS).toEqual(['title', 'description', 'comments', 'repositories', 'relations', 'labels', 'sub_items'])
+    expect(PLACEHOLDERS).toEqual([...CONTEXT_FIELDS, 'display_id', 'type', 'status', 'priority', 'from_status', 'to_status', 'project_key', 'url'])
+    expect(MAX_PROMPT_LENGTH).toBe(20000)
+    expect(POLICIES_BY_TYPE).toEqual({
+      start_session: ['new', 'reuse_or_new'],
+      prompt_session: ['reuse', 'reuse_or_new'],
+      end_session: ['end'],
+    })
+  })
+
+  it('defaults the policy and keeps it across type changes only when still allowed', () => {
+    expect(defaultPolicy('start_session')).toBe('reuse_or_new')
+    expect(defaultPolicy('prompt_session')).toBe('reuse_or_new')
+    expect(defaultPolicy('end_session')).toBe('end')
+    expect(policyAfterTypeChange('prompt_session', 'reuse_or_new')).toBe('reuse_or_new')
+    expect(policyAfterTypeChange('prompt_session', 'new')).toBe('reuse_or_new')
+    expect(policyAfterTypeChange('start_session', 'reuse')).toBe('reuse_or_new')
+    expect(policyAfterTypeChange('start_session', 'end')).toBe('reuse_or_new')
+    expect(policyAfterTypeChange('end_session', 'new')).toBe('end')
+  })
+
+  it('requires a prompt for start and prompt actions only', () => {
+    expect(promptRequired('start_session')).toBe(true)
+    expect(promptRequired('prompt_session')).toBe(true)
+    expect(promptRequired('end_session')).toBe(false)
+  })
+})
+
+describe('promptLength', () => {
+  it('counts code points, as the server counts runes', () => {
+    expect(promptLength('abc')).toBe(3)
+    expect(promptLength('a😀b')).toBe(3)
+  })
+})
+
+describe('validatePrompt', () => {
+  it.each([
+    'plain text',
+    'single {braces} are text',
+    '{{title}}',
+    '{{ title }} and {{\tdisplay_id\n}}',
+    'Work on {{display_id}}: {{title}}',
+  ])('accepts %j', (prompt) => {
+    expect(validatePrompt(prompt)).toBeNull()
+  })
+
+  it.each([
+    ['{{}}', ''],
+    ['{{ nope }}', 'nope'],
+    ['{{Title}}', 'Title'],
+    ['style={{color: red}}', 'color: red'],
+    ['{{nope}} {{also}}', 'nope'],
+  ])('flags %j as the unknown placeholder %j', (prompt, name) => {
+    expect(validatePrompt(prompt)).toEqual({ kind: 'unknown', name })
+  })
+
+  it.each(['stray }} here', 'open {{title', '{{a{b}}', '{{ti}tle}}', '{{{title}}}', '{{title}} }}'])(
+    'flags %j as malformed',
+    (prompt) => {
+      expect(validatePrompt(prompt)).toEqual({ kind: 'malformed' })
+    },
+  )
+})
+
+describe('promptError', () => {
+  it('needs a non-blank prompt for start and prompt actions', () => {
+    expect(promptError('start_session', '')).toEqual({ kind: 'required' })
+    expect(promptError('prompt_session', '  \n ')).toEqual({ kind: 'required' })
+    expect(promptError('end_session', '')).toBeNull()
+    expect(promptError('end_session', '   ')).toBeNull()
+  })
+
+  it('checks the length, in code points, before placeholders', () => {
+    expect(promptError('end_session', 'a'.repeat(20000))).toBeNull()
+    expect(promptError('end_session', 'a'.repeat(20001))).toEqual({ kind: 'too_long' })
+    expect(promptError('start_session', '😀'.repeat(20000))).toBeNull()
+    expect(promptError('start_session', '{{nope}}' + 'a'.repeat(20000))).toEqual({ kind: 'too_long' })
+  })
+
+  it('reports placeholder problems', () => {
+    expect(promptError('start_session', '{{nope}}')).toEqual({ kind: 'unknown', name: 'nope' })
+    expect(promptError('end_session', 'x }}')).toEqual({ kind: 'malformed' })
+  })
+})
+
+describe('placeholders and context fields', () => {
+  it('lists the known placeholders used, once each, in first-use order', () => {
+    expect(placeholdersUsed('{{title}} {{ comments }} {{title}} {{nope}} {{url}}')).toEqual(['title', 'comments', 'url'])
+  })
+
+  it('finds context-field placeholders that are not ticked', () => {
+    expect(untickedContextFields('{{title}} {{ comments }} {{url}}', ['title'])).toEqual(['comments'])
+    expect(untickedContextFields('{{url}} {{display_id}}', [])).toEqual([])
+  })
+
+  it('inserts a placeholder at the cursor or over the selection', () => {
+    expect(insertPlaceholder('Work on ', 8, 8, 'display_id')).toEqual({ text: 'Work on {{display_id}}', cursor: 22 })
+    expect(insertPlaceholder('Hello NAME!', 6, 10, 'title')).toEqual({ text: 'Hello {{title}}!', cursor: 15 })
+  })
+})
+
+describe('moveId', () => {
+  it('moves one id and leaves the input alone', () => {
+    const ids = ['a', 'b', 'c']
+    expect(moveId(ids, 0, 1)).toEqual(['b', 'a', 'c'])
+    expect(moveId(ids, 2, -1)).toEqual(['a', 'c', 'b'])
+    expect(moveId(ids, 0, -1)).toEqual(['a', 'b', 'c'])
+    expect(moveId(ids, 2, 1)).toEqual(['a', 'b', 'c'])
+    expect(ids).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('dropped transitions', () => {
+  const original = [
+    { id: 't1', from_status: 'open', to_status: 'in_progress' },
+    { id: 't2', from_status: 'in_progress', to_status: 'in_review' },
+    { id: 't3', from_status: 'in_review', to_status: 'done' },
+  ]
+
+  it('finds the transitions whose from→to pair no draft keeps', () => {
+    // a status unticked: its transitions are gone from the drafts
+    expect(droppedTransitions(original, [original[0]]).map((t) => t.id)).toEqual(['t2', 't3'])
+    // a row's "to" changed: the old pair is dropped though the row remains
+    const changed = [{ from_status: 'open', to_status: 'done' }, original[1], original[2]]
+    expect(droppedTransitions(original, changed).map((t) => t.id)).toEqual(['t1'])
+    // same pairs in another order: nothing dropped
+    expect(droppedTransitions(original, [...original].reverse())).toEqual([])
+  })
+
+  it('warns for dropped transitions with actions, or whose count is unknown', () => {
+    const drafts = [original[0]]
+    expect(dropWarnings(original, drafts, { t1: 2, t2: 0, t3: undefined })).toEqual([
+      { transition: original[2], count: null },
+    ])
+    expect(dropWarnings(original, drafts, { t1: 2, t2: 1, t3: 3 })).toEqual([
+      { transition: original[1], count: 1 },
+      { transition: original[2], count: 3 },
+    ])
+    expect(dropWarnings(original, original, { t1: 2, t2: 1, t3: 3 })).toEqual([])
+  })
+})
+
+describe('promptSummary', () => {
+  it('is empty for no prompt, an empty prompt or an all-blank one', () => {
+    expect(promptSummary(null)).toBe('')
+    expect(promptSummary('')).toBe('')
+    expect(promptSummary('  \n \n')).toBe('')
+  })
+
+  it('is the first non-blank line, trimmed', () => {
+    expect(promptSummary('Work on {{title}}\nmore')).toBe('Work on {{title}}')
+    expect(promptSummary('\n  \n  Work on {{title}}  \nmore')).toBe('Work on {{title}}')
+  })
+})

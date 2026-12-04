@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   useWorkflows,
@@ -15,17 +15,15 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
-import { Plus, Pencil, Trash2, ArrowRight, Check, Eye } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Plus, Pencil, Trash2, ArrowRight, Check, Eye, Bot } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
-import type { WorkflowStatus } from '@/api/workflows'
+import type { CreateWorkflowInput, WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 import { getLocalizedError } from '@/utils/apiError'
-
-const CATEGORY_COLORS: Record<string, 'blue' | 'indigo' | 'green' | 'gray'> = {
-  todo: 'blue',
-  in_progress: 'indigo',
-  done: 'green',
-  cancelled: 'gray',
-}
+import { CATEGORY_COLORS, transitionLabel } from '@/utils/workflowStatus'
+import { useTransitionActionLists } from '@/hooks/useTransitionActions'
+import { dropWarnings, type DropWarning } from '@/utils/transitionActions'
+import { TransitionBadges } from '@/components/transitionActions/TransitionBadges'
 
 export function SystemWorkflowsPage() {
   const { t } = useTranslation()
@@ -115,13 +113,27 @@ export function SystemWorkflowsPage() {
                 </div>
                 <div className="flex items-center gap-1">
                   {savedId === wf.id && <Check className="h-5 w-5 text-green-500 animate-[pulse_0.6s_ease-in-out_2]" />}
+                  <Tooltip content={t('admin.workflowActions.open')}>
+                    <Link
+                      to={`/admin/workflows/${wf.id}/actions`}
+                      aria-label={t('admin.workflowActions.openFor', { name: wf.name })}
+                      className="inline-flex items-center justify-center font-medium rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 dark:focus:ring-offset-gray-900 px-2.5 py-1.5 text-xs text-gray-700 hover:bg-gray-100 focus:ring-indigo-500 dark:text-gray-300 dark:hover:bg-gray-700"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                    </Link>
+                  </Tooltip>
                   <Tooltip content={t('workflows.viewDetails')}>
                     <Button variant="ghost" size="sm" onClick={() => setViewingWorkflowId(wf.id)}>
                       <Eye className="h-3.5 w-3.5" />
                     </Button>
                   </Tooltip>
                   <Tooltip content={t('common.edit')}>
-                    <Button variant="ghost" size="sm" onClick={() => openEditor(wf.id)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t('admin.workflows.editFor', { name: wf.name })}
+                      onClick={() => openEditor(wf.id)}
+                    >
                       <Pencil className="h-3.5 w-3.5" />
                     </Button>
                   </Tooltip>
@@ -332,6 +344,13 @@ function SystemWorkflowEditorModal({
   const updateMutation = useUpdateSystemWorkflow()
 
   const isEdit = !!workflowId
+  const originalTransitions = useMemo(() => existingWorkflow?.transitions ?? [], [existingWorkflow])
+  const { lists: actionLists, isLoading: actionsLoading } = useTransitionActionLists(
+    workflowId ?? '',
+    originalTransitions.map((tr) => tr.id),
+  )
+  const actionCounts: Record<string, number | undefined> = {}
+  for (const tr of originalTransitions) actionCounts[tr.id] = actionLists[tr.id]?.length
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -339,6 +358,10 @@ function SystemWorkflowEditorModal({
   const [transitions, setTransitions] = useState<TransitionDraft[]>([])
   const [initialized, setInitialized] = useState(false)
   const [validationError, setValidationError] = useState('')
+  const [pendingDrops, setPendingDrops] = useState<{
+    warnings: DropWarning<WorkflowTransition>[]
+    input: CreateWorkflowInput
+  } | null>(null)
 
   // Initialize from existing workflow when editing
   if (isEdit && existingWorkflow && !initialized) {
@@ -389,6 +412,13 @@ function SystemWorkflowEditorModal({
 
   function removeTransition(idx: number) {
     setTransitions(transitions.filter((_, i) => i !== idx))
+  }
+
+  function actionCountFor(draft: TransitionDraft): number {
+    const original = originalTransitions.find(
+      (tr) => tr.from_status === draft.from_status && tr.to_status === draft.to_status,
+    )
+    return original ? (actionCounts[original.id] ?? 0) : 0
   }
 
   function updateTransition(idx: number, field: keyof TransitionDraft, value: string) {
@@ -453,6 +483,18 @@ function SystemWorkflowEditorModal({
       })),
     }
 
+    if (isEdit && existingWorkflow) {
+      const drops = dropWarnings(existingWorkflow.transitions, transitions, actionCounts)
+      if (drops.length > 0) {
+        setPendingDrops({ warnings: drops, input })
+        return
+      }
+    }
+
+    doSave(input)
+  }
+
+  function doSave(input: CreateWorkflowInput) {
     if (isEdit && workflowId) {
       updateMutation.mutate(
         { workflowId, input },
@@ -485,150 +527,198 @@ function SystemWorkflowEditorModal({
     <Modal
       open
       onClose={onClose}
-      title={isEdit ? t('workflows.editWorkflow') : t('workflows.createWorkflow')}
+      onEscape={pendingDrops ? () => setPendingDrops(null) : undefined}
+      title={
+        pendingDrops
+          ? t('admin.workflowActions.dropTitle')
+          : isEdit
+            ? t('workflows.editWorkflow')
+            : t('workflows.createWorkflow')
+      }
       className="!max-w-2xl overflow-x-hidden"
     >
-      <div className="space-y-5">
-        {validationError && (
-          <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>
-        )}
-
-        {/* Name */}
-        <Input
-          label={t('workflows.workflowName')}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t('workflows.namePlaceholder')}
-        />
-
-        {/* Description */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            {t('common.description')}
-          </label>
-          <textarea
-            rows={2}
-            className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder={t('workflows.descriptionPlaceholder')}
-          />
-        </div>
-
-        {/* Status Selection */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
-            {t('workflows.selectStatuses')}
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {statusPool.map((status) => {
-              const isSelected = statuses.some((s) => s.name === status.name)
-              return (
-                <button
-                  key={status.name}
-                  type="button"
-                  onClick={() => toggleStatus(status)}
-                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
-                    isSelected
-                      ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-900/30 dark:border-indigo-600 dark:text-indigo-300'
-                      : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-400 dark:hover:bg-gray-700'
-                  }`}
-                >
-                  {isSelected && <span className="text-indigo-500">&#10003;</span>}
-                  {t(`workitems.statuses.${status.name}`, { defaultValue: status.display_name })}
-                  <span className="text-[10px] opacity-60">({status.category})</span>
-                </button>
-              )
-            })}
-          </div>
-
-          {/* Selected statuses order */}
-          {statuses.length > 0 && (
-            <div className="mt-3">
-              <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">{t('workflows.statusOrder')}</p>
-              <div className="flex flex-wrap gap-1.5">
-                {[...statuses].sort((a, b) => a.position - b.position).map((s, idx) => (
-                  <Badge key={s.name} color={CATEGORY_COLORS[s.category] ?? 'gray'}>
-                    {idx + 1}. {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Transitions */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-              {t('workflows.transitions')}
-            </label>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={addTransition}
-              disabled={statuses.length < 2}
-            >
-              <Plus className="h-3.5 w-3.5 mr-1" />
-              {t('workflows.addTransition')}
+      {pendingDrops ? (
+        <div className="space-y-4">
+          <p className="text-sm text-gray-700 dark:text-gray-300">{t('admin.workflowActions.dropBody')}</p>
+          <ul className="space-y-2">
+            {pendingDrops.warnings.map(({ transition, count }) => (
+              <li
+                key={transition.id}
+                aria-label={transitionLabel(t, transition.from_status, transition.to_status, existingWorkflow?.statuses ?? [])}
+                className="flex items-center justify-between gap-3 text-sm"
+              >
+                <TransitionBadges
+                  from={transition.from_status}
+                  to={transition.to_status}
+                  statuses={existingWorkflow?.statuses ?? []}
+                />
+                <span className="text-xs text-gray-500 dark:text-gray-400">
+                  {count === null
+                    ? t('admin.workflowActions.dropCountUnknown')
+                    : t('admin.workflowActions.count', { count })}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+            <Button variant="secondary" onClick={() => setPendingDrops(null)} disabled={isPending}>
+              {t('admin.workflowActions.dropBack')}
+            </Button>
+            <Button variant="danger" onClick={() => doSave(pendingDrops.input)} disabled={isPending}>
+              {isPending ? t('common.saving') : t('admin.workflowActions.dropConfirm')}
             </Button>
           </div>
-
-          {transitions.length === 0 ? (
-            <p className="text-sm text-gray-500 dark:text-gray-400">{t('workflows.noTransitionsYet')}</p>
-          ) : (
-            <div className="space-y-2">
-              {transitions.map((tr, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <select
-                    className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    value={tr.from_status}
-                    onChange={(e) => updateTransition(idx, 'from_status', e.target.value)}
-                  >
-                    {statuses.map((s) => (
-                      <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
-                    ))}
-                  </select>
-                  <ArrowRight className="h-3.5 w-3.5 text-gray-400 shrink-0" />
-                  <select
-                    className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    value={tr.to_status}
-                    onChange={(e) => updateTransition(idx, 'to_status', e.target.value)}
-                  >
-                    {statuses.map((s) => (
-                      <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    className="min-w-0 w-16 sm:w-28 shrink rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    placeholder={t('workflows.transitionName')}
-                    value={tr.name}
-                    onChange={(e) => updateTransition(idx, 'name', e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="text-gray-400 hover:text-red-500 p-1"
-                    onClick={() => removeTransition(idx)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {validationError && (
+            <p className="text-sm text-red-600 dark:text-red-400">{validationError}</p>
           )}
-        </div>
 
-        {/* Actions */}
-        <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
-          <Button variant="secondary" onClick={onClose}>
-            {t('common.cancel')}
-          </Button>
-          <Button onClick={handleSave} disabled={isPending}>
-            {isPending ? t('common.saving') : isEdit ? t('common.save') : t('common.create')}
-          </Button>
+          {/* Name */}
+          <Input
+            label={t('workflows.workflowName')}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t('workflows.namePlaceholder')}
+          />
+
+          {/* Description */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+              {t('common.description')}
+            </label>
+            <textarea
+              rows={2}
+              className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={t('workflows.descriptionPlaceholder')}
+            />
+          </div>
+
+          {/* Status Selection */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+              {t('workflows.selectStatuses')}
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {statusPool.map((status) => {
+                const isSelected = statuses.some((s) => s.name === status.name)
+                return (
+                  <button
+                    key={status.name}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => toggleStatus(status)}
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
+                      isSelected
+                        ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-900/30 dark:border-indigo-600 dark:text-indigo-300'
+                        : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-400 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    {isSelected && <span className="text-indigo-500">&#10003;</span>}
+                    {t(`workitems.statuses.${status.name}`, { defaultValue: status.display_name })}
+                    <span className="text-[10px] opacity-60">({status.category})</span>
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Selected statuses order */}
+            {statuses.length > 0 && (
+              <div className="mt-3">
+                <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">{t('workflows.statusOrder')}</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {[...statuses].sort((a, b) => a.position - b.position).map((s, idx) => (
+                    <Badge key={s.name} color={CATEGORY_COLORS[s.category] ?? 'gray'}>
+                      {idx + 1}. {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Transitions */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                {t('workflows.transitions')}
+              </label>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={addTransition}
+                disabled={statuses.length < 2}
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" />
+                {t('workflows.addTransition')}
+              </Button>
+            </div>
+
+            {transitions.length === 0 ? (
+              <p className="text-sm text-gray-500 dark:text-gray-400">{t('workflows.noTransitionsYet')}</p>
+            ) : (
+              <div className="space-y-2">
+                {transitions.map((tr, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <select
+                      className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      value={tr.from_status}
+                      onChange={(e) => updateTransition(idx, 'from_status', e.target.value)}
+                    >
+                      {statuses.map((s) => (
+                        <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
+                      ))}
+                    </select>
+                    <ArrowRight className="h-3.5 w-3.5 text-gray-400 shrink-0" />
+                    <select
+                      className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      value={tr.to_status}
+                      onChange={(e) => updateTransition(idx, 'to_status', e.target.value)}
+                    >
+                      {statuses.map((s) => (
+                        <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      className="min-w-0 w-16 sm:w-28 shrink rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      placeholder={t('workflows.transitionName')}
+                      value={tr.name}
+                      onChange={(e) => updateTransition(idx, 'name', e.target.value)}
+                    />
+                    {actionCountFor(tr) > 0 && (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-gray-500 dark:text-gray-400">
+                        <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                        {t('admin.workflowActions.count', { count: actionCountFor(tr) })}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="text-gray-400 hover:text-red-500 p-1"
+                      onClick={() => removeTransition(idx)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Actions */}
+          <div className="flex justify-end gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+            <Button variant="secondary" onClick={onClose}>
+              {t('common.cancel')}
+            </Button>
+            <Button onClick={handleSave} disabled={isPending || (isEdit && actionsLoading)}>
+              {isPending ? t('common.saving') : isEdit ? t('common.save') : t('common.create')}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </Modal>
   )
 }

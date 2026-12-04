@@ -159,7 +159,7 @@ test.describe('Sub-items', () => {
 
     // Check DetailSidebar on parentInReview: done option disabled + hint shown
     await page.goto(`/d/projects/${testProject.key}/items/${parentInReview.item_number}`);
-    const sidebar = page.locator('div.hidden.lg\\:block.w-52');
+    const sidebar = page.getByRole('complementary', { name: 'Properties' });
     const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
     await expect(statusSelect).toBeVisible({ timeout: 10000 });
     await expect(statusSelect.locator('option[value="done"]')).toBeDisabled();

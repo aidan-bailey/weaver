@@ -49,7 +49,7 @@ export function CopyButton({ text, className = '', tooltip }: CopyButtonProps) {
           <path d="M3.5 11.5v-8a1.5 1.5 0 011.5-1.5h5" />
         </svg>
       )}
-      <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/copy:opacity-100 transition-opacity">
+      <span className="pointer-events-none absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/copy:opacity-100 transition-opacity">
         {copied ? t('common.copied') : (tooltip ?? t('common.copyToClipboard'))}
       </span>
     </button>

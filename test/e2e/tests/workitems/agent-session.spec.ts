@@ -187,7 +187,7 @@ test.describe('Agent sessions', () => {
 
       // The start moved the item, and the page shows it without a reload.
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('in_progress');
-      const sidebar = page.locator('div.hidden.lg\\:block.w-52');
+      const sidebar = page.getByRole('complementary', { name: 'Properties' });
       const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
       await expect(statusSelect).toHaveValue('in_progress', { timeout: 10000 });
 

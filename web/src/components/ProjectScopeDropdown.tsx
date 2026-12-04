@@ -5,9 +5,10 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAllProjects } from '@/hooks/useProjects'
 import { useScope } from '@/hooks/useScope'
-import { scopeProjectGroups, scopeProjectLabel, scopeProjectOptions } from '@/utils/scopeProjects'
+import { projectListScope, scopeProjectGroups, scopeProjectLabel, scopeProjectOptions } from '@/utils/scopeProjects'
 import type { ScopeProjectOption } from '@/utils/scopeProjects'
 import { ProjectKeyBadge } from '@/components/ui/ProjectKeyBadge'
+import { Spinner } from '@/components/ui/Spinner'
 
 const ROW_CLASS = 'w-full text-left px-3 py-2 text-sm flex items-center gap-2.5'
 const CURRENT_ROW_CLASS = 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300'
@@ -24,7 +25,7 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
   const { user } = useAuth()
   const { scope, setScope } = useScope()
   const { namespaces } = useNamespaceContext()
-  const { data: projects } = useAllProjects()
+  const { data: projects, isPending } = useAllProjects()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [highlighted, setHighlighted] = useState(0)
@@ -36,7 +37,7 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
   const options = scopeProjectOptions(projects ?? [], user?.portal_projects ?? [], customerOnly)
   const namespaceNames: Record<string, string> = {}
   for (const ns of namespaces) namespaceNames[ns.slug] = ns.display_name
-  const groups = scopeProjectGroups(options, scope, query, namespaceNames)
+  const groups = scopeProjectGroups(options, projectListScope(scope, customerOnly), query, namespaceNames)
   const label = scopeProjectLabel(options, scope)
 
   // The keyboard's rows: All (unless a customer), then every project row.
@@ -102,7 +103,10 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
     }
   }
 
-  const triggerName = label ? (label.name ?? label.key) : t('scope.allProjects')
+  // A customer-only user has no All, so a scope with no project reads as the
+  // generic switch prompt rather than "All projects".
+  const emptyTriggerName = customerOnly ? t('scope.switchProject') : t('scope.allProjects')
+  const triggerName = label ? (label.name ?? label.key) : emptyTriggerName
   // The current entry has the indigo background, as in the namespace list; the
   // keyboard highlight is gray so it can't be mistaken for it.
   const rowClass = (index: number, current: boolean) => {
@@ -136,7 +140,7 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
           <FolderKanban className="h-5 w-5 shrink-0" />
         )}
         {showLabels && label?.name != null && <span className="flex-1 truncate text-left">{label.name}</span>}
-        {showLabels && label === null && <span className="flex-1 truncate text-left">{t('scope.allProjects')}</span>}
+        {showLabels && label === null && <span className="flex-1 truncate text-left">{emptyTriggerName}</span>}
         {!showLabels && !open && (
           <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/proj:opacity-100 dark:bg-gray-700 z-50">
             {triggerName}
@@ -212,7 +216,12 @@ export function ProjectScopeDropdown({ showLabels, customerOnly }: { showLabels:
                 })}
               </div>
             ))}
-            {groups.length === 0 && (
+            {groups.length === 0 && isPending && (
+              <div className="flex justify-center py-3">
+                <Spinner size="sm" />
+              </div>
+            )}
+            {groups.length === 0 && !isPending && (
               <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">{t('projects.noProjectsFound')}</p>
             )}
           </div>

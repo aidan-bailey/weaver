@@ -52,9 +52,10 @@ test.describe('g-o shortcut after namespace switch (TF-345)', () => {
     nsSlug = uniqueSlug();
     await api.createNamespace(request, adminToken, nsSlug, `Test NS ${nsSlug}`);
 
-    // Use the same project key in both namespaces: this pins `activeProjectKey`
-    // across the namespace switch so the only dep that changes is `p` — which
-    // is exactly the stale-closure that TF-345 is about.
+    // Use the same project key in both namespaces: `activeProjectKey` (the URL's
+    // key, else the remembered one) stays equal across the namespace switch, so
+    // the only dep that changes is `p` — which is exactly the stale-closure that
+    // TF-345 is about.
     sharedKey = uniqueKey();
     await api.createProject(request, adminToken, sharedKey, `Default Proj ${sharedKey}`);
     await api.createProject(request, adminToken, sharedKey, `NS Proj ${sharedKey}`, nsSlug);

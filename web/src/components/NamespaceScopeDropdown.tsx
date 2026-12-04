@@ -27,6 +27,7 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
   const [open, setOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   // Close on a click outside or Escape while the list is open.
   useEffect(() => {
@@ -35,7 +36,9 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      setOpen(false)
+      triggerRef.current?.focus()
     }
     document.addEventListener('mousedown', onMouseDown)
     document.addEventListener('keydown', onKeyDown)
@@ -60,6 +63,7 @@ export function NamespaceScopeDropdown({ showLabels }: { showLabels: boolean }) 
     <>
       <div className="relative mb-1" ref={ref}>
         <button
+          ref={triggerRef}
           type="button"
           data-testid="namespace-switcher"
           onClick={() => setOpen(!open)}

@@ -31,7 +31,7 @@ export function useProjects() {
   })
 }
 
-/** Fetch all projects across all namespaces (for project switcher). */
+/** Fetch all projects across all namespaces (for the scope dropdowns). */
 export function useAllProjects(enabled = true) {
   return useQuery({
     queryKey: ['projects', 'all'],

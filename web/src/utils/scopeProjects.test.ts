@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { scopeProjectGroups, scopeProjectLabel, scopeProjectOptions } from './scopeProjects'
+import { projectListScope, scopeProjectGroups, scopeProjectLabel, scopeProjectOptions } from './scopeProjects'
 import type { ScopeProjectOption } from './scopeProjects'
 import type { Scope } from './scope'
 
@@ -92,7 +92,7 @@ describe('scopeProjectOptions', () => {
     const portal = [
       { project_key: 'WEB', project_name: 'Website', namespace: 'acme' },
       { project_key: 'WEB', project_name: 'Other Web', namespace: 'other' },
-      { project_key: 'SUP', project_name: 'Support' },
+      { project_key: 'SUP', project_name: 'Support', namespace: 'd' },
     ]
     expect(scopeProjectOptions(projects, portal, false)).toEqual([
       { key: 'ALPHA', name: 'Alpha', namespace: 'default', customer: false },
@@ -105,12 +105,47 @@ describe('scopeProjectOptions', () => {
   it('lists only portal projects for a customer-only user', () => {
     const portal = [
       { project_key: 'WEB', project_name: 'Website', namespace: 'acme' },
-      { project_key: 'SUP', project_name: 'Support' },
+      { project_key: 'SUP', project_name: 'Support', namespace: 'd' },
     ]
     expect(scopeProjectOptions(projects, portal, true)).toEqual([
       { key: 'WEB', name: 'Website', namespace: 'acme', customer: true },
       { key: 'SUP', name: 'Support', namespace: 'default', customer: true },
     ])
+  })
+
+  it("turns the API's `d` segment into the default slug, so a customer's default project is labelled", () => {
+    const options = scopeProjectOptions([], [{ project_key: 'SUP', project_name: 'Support', namespace: 'd' }], true)
+    expect(options).toEqual([{ key: 'SUP', name: 'Support', namespace: 'default', customer: true }])
+    expect(scopeProjectLabel(options, { namespace: 'default', projectKey: 'SUP' })).toEqual({
+      key: 'SUP',
+      name: 'Support',
+    })
+  })
+
+  it('lists a partial customer\'s default-namespace portal project once, with no `d` heading', () => {
+    const member = [{ key: 'SUP', name: 'Support', namespace_slug: 'default' }]
+    const portal = [{ project_key: 'SUP', project_name: 'Support', namespace: 'd' }]
+    const options = scopeProjectOptions(member, portal, false)
+    expect(options).toEqual([{ key: 'SUP', name: 'Support', namespace: 'default', customer: false }])
+    expect(scopeProjectGroups(options, GLOBAL, '', NAMES)).toEqual([
+      { namespace: 'default', heading: null, projects: options },
+    ])
+  })
+})
+
+describe('projectListScope', () => {
+  it("lists a customer-only user's portal projects in every namespace, grouped as under Global", () => {
+    const options = [opt('SUP', 'Support', 'default', true), opt('WEB', 'Website', 'acme', true)]
+    const scope: Scope = { namespace: 'acme', projectKey: 'WEB' }
+    expect(scopeProjectGroups(options, projectListScope(scope, true), '', NAMES)).toEqual([
+      { namespace: 'default', heading: 'default', projects: [options[0]] },
+      { namespace: 'acme', heading: 'Acme Corp', projects: [options[1]] },
+    ])
+  })
+
+  it("keeps everyone else's list to the scope's namespace", () => {
+    const scope: Scope = { namespace: 'acme', projectKey: 'WEB' }
+    expect(projectListScope(scope, false)).toBe(scope)
   })
 })
 

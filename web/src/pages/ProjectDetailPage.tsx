@@ -42,7 +42,7 @@ export function ProjectDetailPage() {
     // always stays in the same namespace the user is viewing.
     const supportHome = `/${namespace ?? 'd'}/projects/${projectKey}/support`
     return (
-      <Routes key={projectKey}>
+      <Routes key={`${namespace ?? 'd'}/${projectKey}`}>
         <Route index element={<Navigate to={supportHome} replace />} />
         <Route path="support" element={<PortalTicketListPage />} />
         <Route path="support/:itemNumber" element={<PortalTicketDetailPage />} />
@@ -63,10 +63,11 @@ export function ProjectDetailPage() {
     return <p className="text-red-600">{t('projects.notFound')}</p>
   }
 
-  // The key makes a project-to-project switch remount the page, so
-  // WorkItemListPage reads the params the switch carried.
+  // The key (the URL's namespace and project key, unique together) makes a
+  // project-to-project switch remount the page, so WorkItemListPage reads the
+  // params the switch carried.
   return (
-    <Routes key={project.key}>
+    <Routes key={`${namespace ?? 'd'}/${projectKey}`}>
       <Route index element={<ProjectOverviewPage />} />
       <Route path="items" element={<WorkItemListPage />} />
       <Route path="items/:itemNumber" element={<WorkItemDetailPage />} />

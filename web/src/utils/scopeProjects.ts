@@ -5,6 +5,7 @@
  * Client-free (no `@/api/client`, directly or through imports) so Vitest can
  * import it.
  */
+import { fromUrlSegment } from './namespaceUrl'
 import type { Scope } from './scope'
 
 const DEFAULT_NAMESPACE = 'default'
@@ -32,6 +33,7 @@ export interface ScopeProjectGroup {
  */
 export function scopeProjectOptions(
   projects: { key: string; name: string; namespace_slug?: string }[],
+  /** `namespace` is a URL segment (`d` for default), as `portal_projects` carries it. */
   portalProjects: { project_key: string; project_name: string; namespace?: string }[],
   customerOnly: boolean,
 ): ScopeProjectOption[] {
@@ -44,11 +46,21 @@ export function scopeProjectOptions(
         customer: false,
       }))
   for (const p of portalProjects) {
-    const namespace = p.namespace || DEFAULT_NAMESPACE
+    // The API sends the URL segment (`d` for the default namespace), not the slug.
+    const namespace = fromUrlSegment(p.namespace || 'd')
     if (options.some((o) => o.key === p.project_key && o.namespace === namespace)) continue
     options.push({ key: p.project_key, name: p.project_name, namespace, customer: true })
   }
   return options
+}
+
+/**
+ * The scope to list projects under. A customer-only user has no Namespace
+ * dropdown, so their list spans every namespace's portal projects, as under
+ * Global, whatever namespace the URL names.
+ */
+export function projectListScope(scope: Scope, customerOnly: boolean): Scope {
+  return customerOnly ? { ...scope, namespace: DEFAULT_NAMESPACE } : scope
 }
 
 /**

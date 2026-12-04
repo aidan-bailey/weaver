@@ -114,7 +114,7 @@ export function NamespaceProvider({ children }: { children: ReactNode }) {
       // ['projects', 'all'] lists every namespace, so a namespace change
       // doesn't make it stale, and resetting it would blank the Project
       // dropdown.
-      queryClient.resetQueries({ queryKey: ['projects'], predicate: (q) => q.queryKey[1] !== 'all' })
+      queryClient.resetQueries({ queryKey: ['projects'], predicate: (q) => !(q.queryKey.length === 2 && q.queryKey[1] === 'all') })
     },
     [activeSlug, queryClient],
   )

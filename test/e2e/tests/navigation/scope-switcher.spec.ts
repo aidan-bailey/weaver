@@ -107,7 +107,7 @@ test.describe('Scope switcher — project', () => {
     expect(params.has('milestones')).toBe(false);
 
     // Project -> project: a milestone belongs to one project, so it doesn't carry.
-    await page.goto(`/d/projects/${testProject.key}/items?view=board&milestone=m1`);
+    await page.goto(`/d/projects/${testProject.key}/items?view=board&type=task&milestone=m1`);
     await expect(page.getByTestId('app-sidebar')).toBeVisible({ timeout: 5000 });
 
     await switchProject(page, target.key);
@@ -115,8 +115,36 @@ test.describe('Scope switcher — project', () => {
     await expect(page).toHaveURL(new RegExp(`/d/projects/${target.key}/items`), { timeout: 5000 });
     params = new URL(page.url()).searchParams;
     expect(params.get('view')).toBe('board');
+    expect(params.get('type')).toBe('task');
     expect(params.has('milestone')).toBe(false);
     expect(params.has('milestones')).toBe(false);
+  });
+
+  test('a project picked on an unscoped page is the one `g o` opens', async ({
+    page,
+    request,
+    testUser,
+    testProject,
+  }) => {
+    const target = await createSecondProject(request, testUser.token);
+
+    // The project page makes testProject the remembered one; the inbox has no
+    // project of its own.
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await expect(page.getByTestId('app-sidebar')).toBeVisible({ timeout: 5000 });
+    await page.goto('/user/inbox');
+    await expect(page.getByTestId('app-sidebar')).toBeVisible({ timeout: 5000 });
+
+    await switchProject(page, target.key);
+
+    // The sidebar's nav now lists the target's pages; `g o` has to agree.
+    await expect(page.getByTestId('app-sidebar').locator(`a[href="/d/projects/${target.key}/items"]`)).toBeVisible({
+      timeout: 5000,
+    });
+    await expect(page).toHaveURL(/\/user\/inbox$/);
+    await page.keyboard.press('g');
+    await page.keyboard.press('o');
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${target.key}/items$`), { timeout: 5000 });
   });
 
   test('the project search filters the list', async ({ page, request, testUser, testProject }) => {

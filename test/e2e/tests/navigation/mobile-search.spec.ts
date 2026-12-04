@@ -87,7 +87,7 @@ test.describe('Mobile search icon and top bar layout', () => {
     await expect(nav.getByText(testProject.key).first()).toBeVisible();
   });
 
-  test('mobile top bar shows the brand, not the home icon, on admin page even when a project is remembered', async ({
+  test('mobile top bar shows the brand, not the home icon, on the projects list (Project = All) even when a project is remembered', async ({
     page,
     testProject,
   }) => {
@@ -96,10 +96,12 @@ test.describe('Mobile search icon and top bar layout', () => {
     await waitForPageReady(page);
 
     await page.setViewportSize({ width: 375, height: 667 });
-    await page.goto('/admin');
+    // The page fixture is a non-admin, so /admin redirects here.
+    await page.goto('/d/projects');
 
-    // The top bar's label follows the URL's scope: /admin has no project, so the
-    // brand button replaces the home icon and key even though one is remembered.
+    // The top bar's label follows the URL's scope: the projects list has no
+    // project, so the brand button replaces the home icon and key even though
+    // one is remembered.
     await expect(page.getByRole('button', { name: 'Weaver', exact: true })).toBeVisible({ timeout: 5000 });
     await expect(page.getByRole('button', { name: /^home$/i })).not.toBeVisible();
   });

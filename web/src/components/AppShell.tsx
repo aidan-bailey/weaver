@@ -126,7 +126,7 @@ function AppShellContent() {
   // Sequential combos: g-i (inbox), g-o (project items)
   // useLayoutEffect ensures combos are registered before paint, so keyboard
   // shortcuts are available as soon as the UI is visible (prevents flaky E2E tests).
-    const { registerSequentialCombo } = useKeyboardShortcutContext()
+  const { registerSequentialCombo } = useKeyboardShortcutContext()
   useLayoutEffect(() => {
     return registerSequentialCombo({
       id: 'go-to-inbox',

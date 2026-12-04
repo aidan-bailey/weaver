@@ -499,12 +499,11 @@ test.describe('Namespace Frontend UI', () => {
     await page.goto(`/d/projects/${defProjKey}`);
     await page.waitForLoadState('networkidle');
 
-    // Under Global the dropdown lists every namespace's projects, and there is no toggle
+    // Under Global the dropdown lists every namespace's projects
     const list = await openProjectSwitcher(page);
     await expect(list.getByText(projName)).toBeVisible();
     await expect(list.getByText(defProjName)).toBeVisible();
     await expect(list.getByText('Toggle NS', { exact: true })).toBeVisible();
-    await expect(page.getByTestId('all-namespaces-toggle')).toHaveCount(0);
     await attach(page, testInfo, '01-global-lists-all-namespaces');
 
     // Pick the namespace: its dropdown lists only its own projects

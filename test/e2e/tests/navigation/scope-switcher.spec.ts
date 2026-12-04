@@ -104,6 +104,7 @@ test.describe('Scope switcher — project', () => {
     expect(params.get('view')).toBe('board');
     expect(params.get('type')).toBe('task');
     expect(params.has('milestone')).toBe(false);
+    expect(params.has('milestones')).toBe(false);
 
     // Project -> project: a milestone belongs to one project, so it doesn't carry.
     await page.goto(`/d/projects/${testProject.key}/items?view=board&milestone=m1`);
@@ -115,6 +116,7 @@ test.describe('Scope switcher — project', () => {
     params = new URL(page.url()).searchParams;
     expect(params.get('view')).toBe('board');
     expect(params.has('milestone')).toBe(false);
+    expect(params.has('milestones')).toBe(false);
   });
 
   test('the project search filters the list', async ({ page, request, testUser, testProject }) => {

@@ -54,23 +54,25 @@ export async function openPaletteAndType(page: Page, query: string): Promise<Loc
 }
 
 /**
- * Open the project switcher from the nav project badge. Requires an active
- * project (the badge only renders when one is resolved) and a desktop viewport.
+ * Open the Project dropdown from the sidebar's Project trigger and return its
+ * list. Requires a desktop viewport: below `sm` the sidebar is hidden, and the
+ * trigger exists twice (the hidden sidebar's and the mobile menu's), so mobile
+ * specs locate it inside the menu overlay instead.
  */
 export async function openProjectSwitcher(page: Page): Promise<Locator> {
   await page.getByTestId('project-switcher-badge').click();
-  const modal = page.getByRole('dialog');
-  await expect(modal.getByRole('textbox', { name: /search projects/i })).toBeVisible({
+  const list = page.getByTestId('scope-project-list');
+  await expect(list.getByRole('textbox', { name: /search projects/i })).toBeVisible({
     timeout: 5000,
   });
-  return modal;
+  return list;
 }
 
-/** Open the project switcher and pick the row matching `projectKey`. */
+/** Open the Project dropdown and pick the row matching `projectKey`. */
 export async function switchProject(page: Page, projectKey: string): Promise<void> {
-  const modal = await openProjectSwitcher(page);
-  await modal.getByRole('textbox', { name: /search projects/i }).fill(projectKey);
-  const row = modal.getByRole('button', { name: new RegExp(projectKey, 'i') });
+  const list = await openProjectSwitcher(page);
+  await list.getByRole('textbox', { name: /search projects/i }).fill(projectKey);
+  const row = list.getByRole('button', { name: new RegExp(projectKey, 'i') });
   await expect(row).toBeVisible({ timeout: 3000 });
   await row.click();
 }

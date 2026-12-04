@@ -96,15 +96,15 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         <Route element={<AppShell />}>
           <Route path="/:namespace" element={<NamespaceGuard />}>
-            <Route path="projects" element={<ProjectListPage />} />
-            <Route path="projects/:projectKey/*" element={<ProjectDetailPage />} />
             <Route element={<SidebarLayout />}>
+              <Route path="projects" element={<ProjectListPage />} />
+              <Route path="projects/:projectKey/*" element={<ProjectDetailPage />} />
               <Route path="items" element={<GlobalItemsPage />} />
               <Route path="milestones" element={<GlobalMilestonesPage />} />
               <Route path="repositories" element={<GlobalRepositoriesPage />} />
               <Route path="agents" element={<GlobalAgentsPage />} />
+              <Route path="settings" element={<NamespaceSettingsPage />} />
             </Route>
-            <Route path="settings" element={<NamespaceSettingsPage />} />
           </Route>
           <Route path="/user/*" element={<UserPage />} />
           <Route path="/preferences/*" element={<PreferencesPage />} />

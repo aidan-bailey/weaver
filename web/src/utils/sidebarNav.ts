@@ -2,9 +2,10 @@
  * Shared sidebar navigation definitions.
  *
  * `AppSidebar`, `PreferencesSidebar` and `SystemSettingsSidebar` all render
- * from these builders, and so does the command palette's navigation catalog
- * (`@/utils/navigationCatalog`). Adding a page to a sidebar is therefore a
- * single edit here — the palette picks it up for free.
+ * from these builders (`userNavItems`, `scopedNavItems`, `preferencesNavItems`,
+ * `systemSettingsNavItems`), and so does the command palette's navigation
+ * catalog (`@/utils/navigationCatalog`). Adding a page to a sidebar is
+ * therefore a single edit here — the palette picks it up for free.
  *
  * Every builder takes `t` as a parameter instead of holding translated strings
  * at module scope (see CLAUDE.md: display strings must not live in module-level
@@ -36,6 +37,9 @@ import {
   Bot,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { projectPath } from '@/utils/globalView'
+import { scopePath } from '@/utils/scope'
+import type { Scope, ScopePage } from '@/utils/scope'
 
 /**
  * Minimal shape of i18next's `t`. Keeping it structural lets the pure units be
@@ -94,22 +98,6 @@ export function userNavItems(t: Translate): SidebarNavItem[] {
 }
 
 /**
- * Namespace-level pages: the same Items, Milestones, Repositories (and Agents)
- * pages as a project's, across every project of a namespace — or, in `d`,
- * across all of the caller's namespaces. `nsBase` is the namespace-prefixed
- * root without a trailing slash (e.g. `/d`). Hidden when `isCustomerOnly`;
- * Agents is listed only when `agentsEnabled` (the loom integration is on).
- */
-export function namespaceNavItems(t: Translate, nsBase: string, agentsEnabled = false): SidebarNavItem[] {
-  return [
-    { to: `${nsBase}/items`, label: t('sidebar.items'), icon: ClipboardList, end: false },
-    { to: `${nsBase}/milestones`, label: t('sidebar.milestones'), icon: Target, end: false },
-    { to: `${nsBase}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false },
-    ...(agentsEnabled ? [{ to: `${nsBase}/agents`, label: t('sidebar.agents'), icon: Bot, end: false }] : []),
-  ]
-}
-
-/**
  * Heading of the namespace-level pages: "All namespaces" in `d`, else the
  * namespace's display name (its URL segment while the namespace list loads).
  * Decided on the URL segment, not on `activeNamespace`, which is null until the
@@ -119,30 +107,66 @@ export function namespaceSectionLabel(t: Translate, segment: string, displayName
   return segment === 'd' ? t('sidebar.allNamespaces') : displayName || segment
 }
 
+/** An entry of the scoped list: one page in the current namespace/project scope. */
+export interface ScopedNavItem extends SidebarNavItem {
+  /** Stable key: the page this entry opens, or `support` for a customer's only entry. */
+  page: ScopePage | 'support'
+  /** A project-only page while Project is All: shown greyed out, never linked; `to` is ''. */
+  disabled: boolean
+}
+
+/** The scoped list in display order; Agents is added only while loom is on. */
+const SCOPED_PAGES: { page: ScopePage; labelKey: string; icon: LucideIcon; end: boolean }[] = [
+  { page: 'overview', labelKey: 'sidebar.overview', icon: LayoutDashboard, end: true },
+  { page: 'items', labelKey: 'sidebar.items', icon: ClipboardList, end: false },
+  { page: 'milestones', labelKey: 'sidebar.milestones', icon: Target, end: false },
+  { page: 'repositories', labelKey: 'sidebar.repositories', icon: FolderGit2, end: false },
+  { page: 'agents', labelKey: 'sidebar.agents', icon: Bot, end: false },
+  { page: 'queues', labelKey: 'sidebar.queues', icon: SquareStack, end: false },
+  { page: 'workflows', labelKey: 'sidebar.workflows', icon: Route, end: false },
+  { page: 'settings', labelKey: 'sidebar.settings', icon: Settings, end: false },
+]
+
 /**
- * Sections of the active project. `base` is the namespace-prefixed project root
- * (e.g. `/d/projects/TF`). Customers get Support and nothing else. Agents is
- * listed only when `agentsEnabled` (the loom integration is on).
+ * Pages that exist only inside a project. Under Project = All they are listed
+ * but disabled, Settings included although `scopePath` has a namespace
+ * settings page: that one is reached from the namespace switcher.
  */
-export function projectNavItems(
+const PROJECT_ONLY_PAGES: ScopePage[] = ['overview', 'queues', 'workflows', 'settings']
+
+/**
+ * The sidebar's and the palette's one list of pages for a scope: a project's
+ * pages, or under Project = All the namespace's (or Global's), with the
+ * project-only pages disabled. Paths come from `scopePath`. A customer in the
+ * scope's project gets Support and nothing else; a customer-only user gets no
+ * list under All. Agents is listed only when `agentsEnabled` (the loom
+ * integration is on).
+ */
+export function scopedNavItems(
   t: Translate,
-  base: string,
-  customerProject: boolean,
+  scope: Scope,
+  user: NavUser | null | undefined,
   agentsEnabled = false,
-): SidebarNavItem[] {
-  if (customerProject) {
-    return [{ to: `${base}/support`, label: t('sidebar.support'), icon: Headphones, end: false }]
+): ScopedNavItem[] {
+  if (isCustomerProject(user, scope.projectKey ?? undefined)) {
+    return [
+      {
+        page: 'support',
+        to: `${projectPath(scope.namespace, scope.projectKey as string)}/support`,
+        label: t('sidebar.support'),
+        icon: Headphones,
+        end: false,
+        disabled: false,
+      },
+    ]
   }
-  return [
-    { to: `${base}/`, label: t('sidebar.overview'), icon: LayoutDashboard, end: true },
-    { to: `${base}/items`, label: t('sidebar.items'), icon: ClipboardList, end: false },
-    { to: `${base}/milestones`, label: t('sidebar.milestones'), icon: Target, end: false },
-    { to: `${base}/repositories`, label: t('sidebar.repositories'), icon: FolderGit2, end: false },
-    ...(agentsEnabled ? [{ to: `${base}/agents`, label: t('sidebar.agents'), icon: Bot, end: false }] : []),
-    { to: `${base}/queues`, label: t('sidebar.queues'), icon: SquareStack, end: false },
-    { to: `${base}/workflows`, label: t('sidebar.workflows'), icon: Route, end: false },
-    { to: `${base}/settings`, label: t('sidebar.settings'), icon: Settings, end: false },
-  ]
+  if (!scope.projectKey && isCustomerOnly(user)) return []
+  return SCOPED_PAGES.filter(({ page }) => agentsEnabled || page !== 'agents').map(({ page, labelKey, icon, end }) => {
+    // Disabled iff there is no path, so `to === ''` never makes an enabled link.
+    const projectOnlyUnderAll = !scope.projectKey && PROJECT_ONLY_PAGES.includes(page)
+    const path = projectOnlyUnderAll ? null : scopePath(scope, page)
+    return { page, to: path ?? '', label: t(labelKey), icon, end, disabled: path === null }
+  })
 }
 
 /** User Preferences pages. Available to every signed-in user. */

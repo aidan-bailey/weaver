@@ -4,10 +4,11 @@ import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
 
 /**
- * Layout route for pages that own no layout of their own: the page container
- * with the desktop sidebar beside the routed page, the same frame the project
- * list and the user pages draw themselves. AppShell renders only the mobile
- * sidebar, so a page routed without this (or its own AppSidebar) has none.
+ * Layout route for every /:namespace page: the page container with the desktop
+ * sidebar beside the routed page. It is the frame for all of them, drawn once,
+ * so a scope switch (namespace or project) keeps the sidebar mounted rather
+ * than redrawing it (ADEVT-138). AppShell renders only the mobile sidebar, so
+ * a page routed outside this (or without its own AppSidebar) has none.
  */
 export function SidebarLayout() {
   const { collapsed } = useSidebar('app')

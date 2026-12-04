@@ -39,7 +39,7 @@ test.describe('Namespace Limit', () => {
 
     // Open namespace switcher and click "Create namespace"
     await page.getByTestId('namespace-switcher').click();
-    await page.getByText('Create namespace').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: 'Create namespace' }).click();
 
     // Modal should show the counter 0/1
     const dialog = page.getByRole('dialog');
@@ -57,7 +57,7 @@ test.describe('Namespace Limit', () => {
     await page.reload();
     await dismissWelcomeModal(page);
     await page.getByTestId('namespace-switcher').click();
-    await page.getByText('Create namespace').click();
+    await page.getByTestId('scope-namespace-list').getByRole('button', { name: 'Create namespace' }).click();
 
     // Verify counter shows 1/1 (at limit)
     await expect(page.getByRole('dialog').getByText(`${NAMESPACE_LIMIT}/${NAMESPACE_LIMIT}`)).toBeVisible();

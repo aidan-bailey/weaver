@@ -8,9 +8,6 @@ import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjects, useAllProjects, useCreateProject, useOwnedProjectCount, useMaxProjects } from '@/hooks/useProjects'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useSidebar } from '@/contexts/SidebarContext'
-import { useLayout } from '@/contexts/LayoutContext'
-import { AppSidebar } from '@/components/AppSidebar'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { DataTable } from '@/components/ui/DataTable'
@@ -66,8 +63,6 @@ function IconMembers({ className }: { className?: string }) {
 
 export function ProjectListPage() {
   const { t } = useTranslation()
-  const { collapsed } = useSidebar('app')
-  const { containerClass } = useLayout()
   // `d` lists every namespace's projects, grouped by namespace; any other namespace lists its own.
   const { namespace: routeSegment = 'd' } = useParams<{ namespace: string }>()
   const activeSlug = fromUrlSegment(routeSegment)
@@ -248,35 +243,18 @@ export function ProjectListPage() {
 
   if (isLoading) {
     return (
-      <div className={`${containerClass(true)} py-6`}>
-        <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-          <AppSidebar />
-          <div className="flex-1 min-w-0 flex items-center justify-center py-24">
-            <Spinner size="lg" />
-          </div>
-        </div>
+      <div className="flex items-center justify-center py-24">
+        <Spinner size="lg" />
       </div>
     )
   }
 
   if (error) {
-    return (
-      <div className={`${containerClass(true)} py-6`}>
-        <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-          <AppSidebar />
-          <div className="flex-1 min-w-0">
-            <p className="text-red-600">{t('projects.loadError')}</p>
-          </div>
-        </div>
-      </div>
-    )
+    return <p className="text-red-600">{t('projects.loadError')}</p>
   }
 
   return (
-    <div className={`${containerClass(true)} py-6`}>
-      <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-        <AppSidebar />
-        <div className="flex-1 min-w-0">
+    <>
       <div className="sticky-page-header flex items-center justify-between">
         <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">{t('projects.title')}</h1>
         {!isCustomerOnly && <Button onClick={openCreateModal} className="border border-transparent">{t('projects.new')}</Button>}
@@ -560,8 +538,6 @@ export function ProjectListPage() {
           setShowNsPicker(false)
         }}
       />
-        </div>
-      </div>
-    </div>
+    </>
   )
 }

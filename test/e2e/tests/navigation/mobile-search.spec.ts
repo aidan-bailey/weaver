@@ -87,7 +87,7 @@ test.describe('Mobile search icon and top bar layout', () => {
     await expect(nav.getByText(testProject.key).first()).toBeVisible();
   });
 
-  test('mobile top bar shows home icon on admin page when project exists', async ({
+  test('mobile top bar shows the brand, not the home icon, on the projects list (Project = All) even when a project is remembered', async ({
     page,
     testProject,
   }) => {
@@ -96,11 +96,14 @@ test.describe('Mobile search icon and top bar layout', () => {
     await waitForPageReady(page);
 
     await page.setViewportSize({ width: 375, height: 667 });
-    await page.goto('/admin');
+    // The page fixture is a non-admin, so /admin redirects here.
+    await page.goto('/d/projects');
 
-    // Home button should be visible (project is remembered)
-    const homeButton = page.getByRole('button', { name: /^home$/i });
-    await expect(homeButton).toBeVisible({ timeout: 5000 });
+    // The top bar's label follows the URL's scope: the projects list has no
+    // project, so the brand button replaces the home icon and key even though
+    // one is remembered.
+    await expect(page.getByRole('button', { name: 'Weaver', exact: true })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('button', { name: /^home$/i })).not.toBeVisible();
   });
 
   test('home icon navigates to projects list', async ({ page, testProject }) => {
@@ -115,18 +118,26 @@ test.describe('Mobile search icon and top bar layout', () => {
     await expect(page).toHaveURL(/\/d\/projects\/?$/, { timeout: 5000 });
   });
 
-  test('project key badge opens project switcher on mobile', async ({ page, testProject }) => {
+  test('project key badge in the top bar is a plain label; the hamburger menu opens the project dropdown on mobile', async ({
+    page,
+    testProject,
+  }) => {
     await page.setViewportSize({ width: 375, height: 667 });
     await page.goto(`/d/projects/${testProject.key}/items`);
     await waitForPageReady(page);
 
-    // Click the project key badge in the top-left area
-    const topBar = page.locator('nav');
-    const projectBadge = topBar.getByText(testProject.key).first();
-    await projectBadge.click();
+    // The top bar's key badge is no longer a button, so clicking it opens nothing.
+    await page.locator('nav').first().getByText(testProject.key).first().click();
+    await expect(page.getByPlaceholder(/search projects/i)).toHaveCount(0);
 
-    // Project switcher modal should open
-    await expect(page.getByPlaceholder(/search projects/i)).toBeVisible({ timeout: 3000 });
+    // The project dropdown opens from the hamburger menu.
+    await page.getByRole('button', { name: /menu/i }).click();
+    const menu = page.locator('.fixed.inset-0.z-40');
+    await expect(menu).toBeVisible();
+    await menu.getByTestId('project-switcher-badge').click();
+    await expect(menu.getByTestId('scope-project-list').getByRole('textbox', { name: /search projects/i })).toBeVisible({
+      timeout: 3000,
+    });
   });
 
   test('search icon is visible on mobile preferences page', async ({ page }) => {
@@ -198,7 +209,7 @@ test.describe('Mobile search icon and top bar layout', () => {
     await expect(nav.getByText('Weaver').first()).toBeVisible({ timeout: 5000 });
 
     // Project name should be visible (desktop shows key + name)
-    await expect(nav.getByText(testProject.name)).toBeVisible();
+    await expect(page.getByTestId('scope-project-label').getByText(testProject.name)).toBeVisible();
 
     // Home button should NOT be visible on desktop
     const homeButton = page.getByRole('button', { name: /^home$/i });

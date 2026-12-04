@@ -14,8 +14,14 @@
 //     one conversation and one subagent, GET /turns?of=<conversation> pages
 //     the transcript (two pages; ?agent=agent-1 is the subagent's one turn),
 //     GET /chats/archive is a small zip, and POST /kill deletes the session.
+//   - memory sync: PUT /api/v1/weaver stores Weaver's origin and the Loom Agent
+//     key as loom does (204), refusing a key without the wvk_ prefix or a URL
+//     that is not an http(s) origin with a 400 quoting neither; DELETE forgets
+//     them.
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
 // still lists a killed session, flagged killed, and reports paused.
+// GET /__stub/weaver (no auth) returns the last connection Weaver gave
+// ({url, api_key} or nulls) and how many PUTs it accepted.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -40,6 +46,33 @@ const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]
 let nextId = 1001
 
 const now = () => new Date().toISOString()
+
+// weaver is the connection PUT /api/v1/weaver last stored.
+let weaver = { url: null, api_key: null, puts: 0 }
+
+// connectWeaver validates a connection the way loom's memsync.ParseConnection does.
+function connectWeaver(res, body) {
+  const key = typeof body?.api_key === 'string' ? body.api_key.trim() : ''
+  if (key.length <= 4 || !key.startsWith('wvk_') || /\s/.test(key)) {
+    return send(res, 400, { error: 'the API key must be a Weaver API key' })
+  }
+  const raw = typeof body?.url === 'string' ? body.url.trim() : ''
+  if (/[?#]/.test(raw)) return send(res, 400, { error: 'the URL must have no query or fragment' })
+  let u
+  try {
+    u = new URL(raw.replace(/\/$/, ''))
+  } catch {
+    return send(res, 400, { error: 'the URL must be an absolute http or https URL with a host' })
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.host === '') {
+    return send(res, 400, { error: 'the URL must be an absolute http or https URL with a host' })
+  }
+  if (u.username || u.password) return send(res, 400, { error: 'the URL must have no user information' })
+  if (u.pathname !== '/' && u.pathname !== '') return send(res, 400, { error: 'the URL must be the API base, with no path' })
+  weaver = { url: `${u.protocol}//${u.host}`, api_key: key, puts: weaver.puts + 1 }
+  res.writeHead(204)
+  res.end()
+}
 
 function send(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -203,6 +236,7 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname
   if (path === '/health') return send(res, 200, { ok: true })
   if (req.method === 'GET' && path === '/__stub/sessions') return send(res, 200, [...sessions.values(), ...killed.values()].map(inspect))
+  if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -215,6 +249,12 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && path === '/api/v1/workspaces') return send(res, 200, WORKSPACES)
   if (req.method === 'POST' && path === '/api/v1/sessions') return create(res, body)
+  if (req.method === 'PUT' && path === '/api/v1/weaver') return connectWeaver(res, body)
+  if (req.method === 'DELETE' && path === '/api/v1/weaver') {
+    weaver = { url: null, api_key: null, puts: weaver.puts }
+    res.writeHead(204)
+    return res.end()
+  }
 
   const m = path.match(/^\/api\/v1\/sessions\/(\d+)(\/.*)?$/)
   if (!m) return send(res, 404, { error: 'not found' })

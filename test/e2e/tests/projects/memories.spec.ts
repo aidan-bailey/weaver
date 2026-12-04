@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { LOOM_WORKSPACE, createLoggedInUser, ensureLoomAgent, stubSessions } from '../../lib/loom';
+import { LOOM_WORKSPACE, createLoggedInUser, ensureLoomAgent, stubSessions, stubWeaver } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -95,6 +95,56 @@ test.describe('Repository memories API', () => {
       const v1 = body.versions[1].id;
       res = await request.get(memories(repo.id, `/versions/${v1}`), { headers: auth(tok) });
       expect((await res.json()).data.content).toBe('one');
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('ever_written stays true once every file is deleted', async ({ request, testUser, testProject }) => {
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      const tok = testUser.token;
+      const list = async () => (await (await request.get(memories(repo.id), { headers: auth(tok) })).json()).data;
+
+      let set = await list();
+      expect(set.files).toEqual([]);
+      expect(set.ever_written).toBe(false);
+
+      expect((await put(request, tok, repo.id, 'only.md', { content: 'x' })).status()).toBe(201);
+      expect((await list()).ever_written).toBe(true);
+
+      expect((await request.delete(memories(repo.id, '/file?path=only.md'), { headers: auth(tok) })).status()).toBe(204);
+      set = await list();
+      // Emptied, not never written: Loom must not import into it again.
+      expect(set.files).toEqual([]);
+      expect(set.ever_written).toBe(true);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('the key Weaver gives Loom at startup writes as Claude', async ({ request, testUser, testProject }) => {
+    // The API pushes the key once the Loom Agent user exists, retrying with
+    // backoff up to 30 s apart, so a fresh stack may take that long.
+    test.setTimeout(90_000);
+    const { repo } = await setUp(request, testUser, testProject);
+    try {
+      await expect
+        .poll(async () => (await stubWeaver(request)).api_key, { timeout: 60_000, intervals: [1_000] })
+        .toMatch(/^wvk_/);
+      const sent = await stubWeaver(request);
+      expect(sent.url).toBe('http://api:8080');
+
+      const res = await put(request, sent.api_key!, repo.id, 'synced.md', {
+        content: 'from loom\n',
+        loom_workspace: LOOM_WORKSPACE,
+        agent: 'loom-watcher',
+      });
+      expect(res.status()).toBe(201);
+      const body = (await res.json()).data;
+      expect(body.author).toBe('claude');
+      expect(body.user.display_name).toBe('Loom Agent');
+      expect(body.agent).toBe('loom-watcher');
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

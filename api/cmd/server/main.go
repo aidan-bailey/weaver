@@ -327,13 +327,26 @@ func main() {
 		WrapUpProjects:    projectRepo,
 		BaseURL:           cfg.BaseURL,
 	}
+	// loomWeaver gives loom the Weaver URL and the Loom Agent's memory sync
+	// key once the server listens; nil when loom is off. Only the API runs
+	// it, not the worker: each run revokes the keys an earlier one minted.
+	var loomWeaver *service.LoomWeaverConnector
 	if loomCfg != nil {
 		// Set Loom only when configured: a nil *loom.Client in the interface
 		// would not be nil.
-		agentDeps.Loom = loom.New(loomCfg.URL, loomCfg.Token)
+		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
+		agentDeps.Loom = loomClient
 		agentDeps.AgentUserEmail = loomCfg.AgentUser
 		agentDeps.AgentWeaverURL = loomCfg.AgentWeaverURL
 		agentDeps.AgentMCPCommand = loomCfg.AgentMCPCommand
+		loomWeaver = service.NewLoomWeaverConnector(service.LoomWeaverDeps{
+			Loom:           loomClient,
+			Users:          userRepo,
+			KeyMinter:      authService,
+			Keys:           apiKeyRepo,
+			AgentUserEmail: loomCfg.AgentUser,
+			WeaverURL:      loomCfg.AgentWeaverURL,
+		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
@@ -1012,6 +1025,14 @@ func main() {
 			log.Error().Err(err).Msg("resuming AI assistant conversations")
 		}
 	}()
+	// Give loom its memory sync key, retrying until loom takes it.
+	if loomWeaver != nil {
+		go func() {
+			if err := loomWeaver.Run(ctx); err != nil && ctx.Err() == nil {
+				log.Error().Err(err).Msg("loom refused the memory sync connection; set LOOM_AGENT_WEAVER_URL to an origin (no path) and restart the API")
+			}
+		}()
+	}
 
 	select {
 	case <-ctx.Done():

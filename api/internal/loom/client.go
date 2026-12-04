@@ -311,6 +311,25 @@ func (c *Client) ChatsArchive(ctx context.Context, id int64) (io.ReadCloser, int
 	return nil, 0, statusError(http.MethodGet, path, resp.StatusCode, data)
 }
 
+// connectWeaverBody is PUT /weaver's body: Weaver's origin and the Loom
+// Agent key loom's memory sync uses.
+type connectWeaverBody struct {
+	URL    string `json:"url"`
+	APIKey string `json:"api_key"`
+}
+
+// ConnectWeaver gives loom Weaver's origin (scheme, host and port, no path)
+// and an API key for memory sync. Loom answers 204, or 400 (a RejectedError)
+// with a text that quotes neither value. The key never reaches an error.
+func (c *Client) ConnectWeaver(ctx context.Context, weaverURL, apiKey string) error {
+	body, err := json.Marshal(connectWeaverBody{URL: weaverURL, APIKey: apiKey})
+	if err != nil {
+		return fmt.Errorf("encoding loom weaver connection: %w", err)
+	}
+	_, err = c.do(ctx, c.http, http.MethodPut, "/weaver", nil, body)
+	return err
+}
+
 func sessionPath(id int64, rest string) string {
 	return "/sessions/" + strconv.FormatInt(id, 10) + rest
 }

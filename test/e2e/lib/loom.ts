@@ -60,6 +60,19 @@ export async function stubSessions(request: APIRequestContext): Promise<StubSess
   return res.json();
 }
 
+/** The memory sync connection Weaver last gave the stub (PUT /api/v1/weaver), nulls before the first. */
+export interface StubWeaver {
+  url: string | null;
+  api_key: string | null;
+  puts: number;
+}
+
+export async function stubWeaver(request: APIRequestContext): Promise<StubWeaver> {
+  const res = await request.get(`${LOOM_STUB_URL}/__stub/weaver`);
+  if (!res.ok()) throw new Error(`Loom stub weaver failed (${res.status()})`);
+  return res.json();
+}
+
 /** Replies to the item's agent session as the user does (POST .../agent-session/send). */
 export async function sendAgentReply(
   request: APIRequestContext,

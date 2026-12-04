@@ -82,6 +82,7 @@ test.describe('Scope switcher — namespace', () => {
   test("under Global, picking another namespace's project switches Namespace", async ({ page }) => {
     await page.goto('/d/items');
     await expect(page.getByTestId('app-sidebar')).toBeVisible({ timeout: 5000 });
+    await setMarkers(page);
 
     await page.getByTestId('project-switcher-badge').click();
     const list = page.getByTestId('scope-project-list');
@@ -97,7 +98,22 @@ test.describe('Scope switcher — namespace', () => {
     await nsRow.click();
 
     await expect(page).toHaveURL(new RegExp(`/${nsSlug}/projects/${nsProjectKey}/items$`), { timeout: 5000 });
+    await expectMarkers(page);
     await expect(page.getByTestId('namespace-switcher')).toContainText(nsName);
+  });
+
+  test("switching from a namespace's Items to its project keeps the sidebar", async ({ page }) => {
+    await page.goto(`/${nsSlug}/items`);
+    await expect(page.getByTestId('app-sidebar')).toBeVisible({ timeout: 5000 });
+    await setMarkers(page);
+
+    await page.getByTestId('project-switcher-badge').click();
+    const list = page.getByTestId('scope-project-list');
+    await expect(list.getByRole('textbox', { name: /search projects/i })).toBeVisible({ timeout: 5000 });
+    await list.getByRole('button', { name: new RegExp(nsProjectKey) }).click();
+
+    await expect(page).toHaveURL(new RegExp(`/${nsSlug}/projects/${nsProjectKey}/items$`), { timeout: 5000 });
+    await expectMarkers(page);
   });
 
   test('picking a namespace keeps the page and resets Project to All', async ({ page }) => {

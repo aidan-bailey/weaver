@@ -1,3 +1,4 @@
+import { useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Folder, FileText, Sparkles } from 'lucide-react'
@@ -11,6 +12,26 @@ import type { MemoryList } from '@/utils/memoryTypes'
 const ROW = 'flex items-center gap-1.5 rounded-md px-2 py-1 text-sm min-w-0'
 const ROW_IDLE = 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
 const ROW_ACTIVE = 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+
+const TIP_WIDTH_PX = 256
+const TIP_GAP_PX = 8
+
+/**
+ * Where a row's tooltip goes, in viewport coordinates. It is fixed-position, so it never adds to
+ * the scrollable area of the list holding the row: beside the row when there is room, else under
+ * it. A row in the lower half of the screen anchors the tooltip's bottom edge (to the row's bottom
+ * beside it, to the row's top above it), so the tooltip grows upward and stays on screen.
+ */
+function tooltipStyle(rect: DOMRect): CSSProperties {
+  const beside = window.innerWidth - rect.right - TIP_GAP_PX * 2 >= TIP_WIDTH_PX
+  const left = beside
+    ? rect.right + TIP_GAP_PX
+    : Math.max(TIP_GAP_PX, Math.min(rect.left, window.innerWidth - TIP_WIDTH_PX - TIP_GAP_PX))
+  const style: CSSProperties = { left, width: TIP_WIDTH_PX, maxWidth: `calc(100vw - ${TIP_GAP_PX * 2}px)` }
+  if (rect.top > window.innerHeight / 2) style.bottom = window.innerHeight - (beside ? rect.bottom : rect.top - 4)
+  else style.top = beside ? rect.top : rect.bottom + 4
+  return style
+}
 
 /**
  * The memory file list: MEMORY.md pinned first, then the files by directory, with a Show deleted
@@ -33,7 +54,15 @@ export function MemorySidebar({
   newFileHref?: string
 }) {
   const { t } = useTranslation()
+  // The row whose tooltip is showing: hovered or focused, and where to put the tooltip.
+  const [tip, setTip] = useState<{ path: string; style: CSSProperties } | null>(null)
   const rows = list ? buildMemoryTree(list.files, showDeleted ? list.deleted_files : []) : []
+  const tipRow = tip ? rows.find((r) => r.kind === 'file' && r.path === tip.path) : undefined
+  const tipFile = tipRow?.kind === 'file' ? tipRow : undefined
+  const tipMeta = tipFile?.file ?? tipFile?.deletedFile
+  const tipWhen = tipFile?.file ? tipFile.file.updated_at : tipFile?.deletedFile?.deleted_at
+  const tipFront = tipFile?.file ? splitMemory(tipFile.file.content).frontmatter : null
+  const tipDescription = tipFront?.status === 'ok' ? tipFront.description : ''
   const params: Record<string, string> = showDeleted ? { deleted: '1' } : {}
 
   return (
@@ -68,11 +97,14 @@ export function MemorySidebar({
         const active = row.path === currentPath
         const front = row.file ? splitMemory(row.file.content).frontmatter : null
         const title = front?.status === 'ok' && front.name !== '' && front.name !== row.name ? front.name : null
-        const description = front?.status === 'ok' ? front.description : ''
-        const meta = row.file ?? row.deletedFile
-        const when = row.file ? row.file.updated_at : row.deletedFile?.deleted_at
         return (
-          <div key={`f:${row.path}`} className="relative group/row">
+          <div
+            key={`f:${row.path}`}
+            onMouseEnter={(e) => setTip({ path: row.path, style: tooltipStyle(e.currentTarget.getBoundingClientRect()) })}
+            onFocus={(e) => setTip({ path: row.path, style: tooltipStyle(e.currentTarget.getBoundingClientRect()) })}
+            onMouseLeave={() => setTip(null)}
+            onBlur={() => setTip(null)}
+          >
             <Link
               to={memoriesPath(base, row.path, params)}
               aria-current={active ? 'page' : undefined}
@@ -90,20 +122,6 @@ export function MemorySidebar({
                 </span>
               )}
             </Link>
-            {meta && when && (
-              <span
-                role="tooltip"
-                className="pointer-events-none absolute left-2 right-2 top-full z-10 mt-0.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 transition-opacity break-words"
-              >
-                {description && <span className="block">{description}</span>}
-                <span className="flex flex-wrap items-center gap-x-1.5">
-                  <span>v{meta.version}</span>
-                  <MemoryAuthorBadge author={meta.author} />
-                  <span>{formatRelativeTime(when)}</span>
-                </span>
-                <span className="block text-gray-300">{new Date(when).toLocaleString()}</span>
-              </span>
-            )}
           </div>
         )
       })}
@@ -127,6 +145,21 @@ export function MemorySidebar({
           {t('memories.showDeleted')}
         </label>
       </div>
+      {tipRow && tipMeta && tipWhen && (
+        <span
+          role="tooltip"
+          style={tip?.style}
+          className="pointer-events-none fixed z-20 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded break-words"
+        >
+          {tipDescription && <span className="block">{tipDescription}</span>}
+          <span className="flex flex-wrap items-center gap-x-1.5">
+            <span>v{tipMeta.version}</span>
+            <MemoryAuthorBadge author={tipMeta.author} />
+            <span>{formatRelativeTime(tipWhen)}</span>
+          </span>
+          <span className="block text-gray-300">{new Date(tipWhen).toLocaleString()}</span>
+        </span>
+      )}
     </nav>
   )
 }

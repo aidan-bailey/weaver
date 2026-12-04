@@ -13,6 +13,9 @@ export interface StubTurn {
   system_prompt: string;
   namespace: string;
   resume_session_id: string;
+  /** The assistant_model and assistant_effort settings sent with the turn; '' when unset. */
+  model: string;
+  effort: string;
   key_email: string;
 }
 

@@ -150,6 +150,8 @@ async function turn(res, id, body) {
     system_prompt: body.system_prompt ?? '',
     namespace: body.namespace ?? '',
     resume_session_id: body.resume_session_id ?? '',
+    model: body.model ?? '',
+    effort: body.effort ?? '',
     key_email: '',
   }
   turns.push(record)

@@ -20,6 +20,7 @@ export function MemoryNewFile({
   livePaths,
   path,
   text,
+  canWrite,
   onPathChange,
   onTextChange,
   fileHref,
@@ -31,6 +32,8 @@ export function MemoryNewFile({
   livePaths: readonly string[]
   path: string
   text: string
+  /** False once the viewer lost write access (a 403 refetched the list): Create stays off. */
+  canWrite: boolean
   onPathChange: (path: string) => void
   onTextChange: (text: string) => void
   fileHref: (path: string) => string
@@ -43,7 +46,7 @@ export function MemoryNewFile({
   const write = useGuardedWrite('memories.new.failed')
   // No message for an empty field: the form just opened.
   const problem = path === '' ? null : memoryPathProblem(path, livePaths)
-  const canCreate = path !== '' && problem === null && !isMemoryTooLarge(text)
+  const canCreate = canWrite && path !== '' && problem === null && !isMemoryTooLarge(text)
 
   let pathError: string | undefined
   if (problem?.kind === 'invalid') pathError = t(`errors.${problem.key}`)

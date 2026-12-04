@@ -2185,7 +2185,7 @@
   "memories.deletedView.noContent": "No earlier version with content was found.",
   "memories.changed.title": "This file changed in the meantime",
   "memories.changed.changed": "{{who}} saved v{{version}} {{when}}, after you started. Overwrite replaces it with your version.",
-  "memories.changed.gone": "This file was deleted after you started. Overwrite creates it again.",
+  "memories.changed.gone": "This file was deleted after you started. Going ahead creates it again.",
   "memories.changed.exists": "{{who}} created this file {{when}}. Overwrite replaces it with your version.",
   "memories.changed.openFile": "Open file",
   "memories.changed.review": "Review changes",
@@ -2247,5 +2247,7 @@
   "memories.discard.title": "Discard unsaved changes?",
   "memories.discard.body": "You have changes that haven't been saved. They will be lost.",
   "memories.discard.keep": "Keep editing",
-  "memories.discard.confirm": "Discard changes"
+  "memories.discard.confirm": "Discard changes",
+  "memories.changed.recreate": "Save anyway (re-creates the file)",
+  "memories.edit.gone": "This file was deleted while you were editing. Saving creates it again."
 }

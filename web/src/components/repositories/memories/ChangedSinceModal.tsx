@@ -11,7 +11,8 @@ import type { WriteCheck } from '@/utils/memoryWriteCheck'
  * deleted) or `exists` (a file to create is already there). It names who changed the file and
  * when, from `check.current`. Overwrite writes anyway; Cancel closes. For `exists` the Cancel
  * button reads "Open file": the caller shows the existing file in `onCancel`. `onReview`, when
- * given, adds "Review changes" for a `changed` file. `action` is 'delete' when the blocked write
+ * given, adds "Review changes" for a `changed` file. `labels` overrides the Cancel and Overwrite
+ * button text. `action` is 'delete' when the blocked write
  * was a delete: the text and the button then say the file is deleted anyway. An `ok` check
  * renders nothing.
  */
@@ -22,6 +23,7 @@ export function ChangedSinceModal({
   onCancel,
   onReview,
   action = 'save',
+  labels,
 }: {
   open: boolean
   check: WriteCheck
@@ -29,6 +31,7 @@ export function ChangedSinceModal({
   onCancel: () => void
   onReview?: () => void
   action?: 'save' | 'delete'
+  labels?: { cancel?: string; overwrite?: string }
 }) {
   const { t } = useTranslation()
   if (check.kind === 'ok') return null
@@ -59,7 +62,7 @@ export function ChangedSinceModal({
         )}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={onCancel}>
-            {check.kind === 'exists' ? t('memories.changed.openFile') : t('common.cancel')}
+            {labels?.cancel ?? (check.kind === 'exists' ? t('memories.changed.openFile') : t('common.cancel'))}
           </Button>
           {onReview && check.kind === 'changed' && (
             <Button variant="secondary" onClick={onReview}>
@@ -67,7 +70,8 @@ export function ChangedSinceModal({
             </Button>
           )}
           <Button variant="danger" onClick={onOverwrite}>
-            {action === 'delete' ? t('memories.changed.deleteAnyway') : t('memories.changed.overwrite')}
+            {labels?.overwrite ??
+              (action === 'delete' ? t('memories.changed.deleteAnyway') : t('memories.changed.overwrite'))}
           </Button>
         </div>
       </div>

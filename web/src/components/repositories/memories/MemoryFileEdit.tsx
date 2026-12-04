@@ -22,6 +22,7 @@ export function MemoryFileEdit({
   path,
   startedVersionId,
   draft,
+  canWrite,
   onDraftChange,
   onSaved,
   onCancel,
@@ -30,6 +31,8 @@ export function MemoryFileEdit({
   path: string
   startedVersionId: string
   draft: string
+  /** False once the viewer lost write access (a 403 refetched the list): Save stays off. */
+  canWrite: boolean
   onDraftChange: (text: string) => void
   onSaved: (created: boolean) => void
   onCancel: () => void
@@ -53,7 +56,7 @@ export function MemoryFileEdit({
       <MemoryEditor value={draft} onChange={onDraftChange} path={path} disabled={write.busy} />
       {write.error && <p role="alert" className="text-sm text-red-700 dark:text-red-400">{write.error}</p>}
       <div className="flex gap-2">
-        <Button size="sm" disabled={write.busy || isMemoryTooLarge(draft)} onClick={() => save(false)}>
+        <Button size="sm" disabled={write.busy || !canWrite || isMemoryTooLarge(draft)} onClick={() => save(false)}>
           {write.busy ? t('common.saving') : t('common.save')}
         </Button>
         <Button size="sm" variant="secondary" disabled={write.busy} onClick={onCancel}>
@@ -65,6 +68,11 @@ export function MemoryFileEdit({
         <ChangedSinceModal
           open
           check={write.blocked}
+          labels={
+            write.blocked.kind === 'gone'
+              ? { overwrite: t('memories.changed.recreate') }
+              : { cancel: t('memories.review.keepEditing') }
+          }
           onReview={() => {
             if (write.blocked?.kind !== 'changed') return
             setReview(write.blocked.current)

@@ -177,6 +177,7 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
                 path={file.path}
                 startedVersionId={edit.draft.startedVersionId}
                 draft={edit.draft.text}
+                canWrite={canWrite}
                 onDraftChange={edit.onChange}
                 onSaved={edit.onSaved}
                 onCancel={edit.onCancel}
@@ -265,16 +266,21 @@ export function RepositoryMemoriesPage() {
   const canWrite = list.data?.can_write ?? false
   const live = list.data?.files.find((f) => f.path === path)
 
-  // The draft follows the address: it starts when `edit=1` or `new=1` opens and ends when the page
-  // leaves it. Set during render, so the first frame of the editor already holds the text.
-  const editing = canWrite && !historyActive && searchParams.get('edit') === '1' && live !== undefined
-  const creating = canWrite && path === '' && searchParams.get('new') === '1'
-  if (editing && (draft?.mode !== 'edit' || draft.path !== path)) {
-    setDraft({ mode: 'edit', path, startedVersionId: live.version_id, baseline: live.content, text: live.content })
-  } else if (creating && draft?.mode !== 'new') {
-    setDraft({ mode: 'new', path: '', text: NEW_MEMORY_TEMPLATE })
-  } else if (!editing && !creating && draft) {
-    setDraft(null)
+  // A draft starts when `edit=1` (on a live file) or `new=1` opens for someone who can write, and
+  // lasts as long as the address stays on it: a refetch that drops the file or `can_write` must not
+  // throw the text away, so the save can show its error or offer to re-create the file. Set during
+  // render, so the first frame of the editor already holds the text.
+  const urlEdit = !historyActive && path !== '' && searchParams.get('edit') === '1'
+  const urlNew = path === '' && searchParams.get('new') === '1'
+  const keepsDraft = (urlEdit && draft?.mode === 'edit' && draft.path === path) || (urlNew && draft?.mode === 'new')
+  if (!keepsDraft) {
+    if (urlEdit && canWrite && live) {
+      setDraft({ mode: 'edit', path, startedVersionId: live.version_id, baseline: live.content, text: live.content })
+    } else if (urlNew && canWrite) {
+      setDraft({ mode: 'new', path: '', text: NEW_MEMORY_TEMPLATE })
+    } else if (draft) {
+      setDraft(null)
+    }
   }
   const dirty =
     draft !== null && (draft.mode === 'edit' ? draft.text !== draft.baseline : draft.path !== '' || draft.text !== NEW_MEMORY_TEMPLATE)
@@ -327,7 +333,7 @@ export function RepositoryMemoriesPage() {
     navigate(fileHref(to))
   }
   const edit: EditProps = {
-    draft: draft?.mode === 'edit' && draft.path === path ? draft : null,
+    draft: urlEdit && draft?.mode === 'edit' && draft.path === path ? draft : null,
     onStart: () => navigate(memoriesPath(base, path, { ...keep, edit: '1' })),
     onChange: (text) => setDraft((d) => (d?.mode === 'edit' ? { ...d, text } : d)),
     onCancel: () => guard(() => navigate(contentHref)),
@@ -360,6 +366,7 @@ export function RepositoryMemoriesPage() {
         livePaths={list.data.files.map((f) => f.path)}
         path={draft.path}
         text={draft.text}
+        canWrite={canWrite}
         onPathChange={(p) => setDraft((d) => (d?.mode === 'new' ? { ...d, path: p } : d))}
         onTextChange={(text) => setDraft((d) => (d?.mode === 'new' ? { ...d, text } : d))}
         fileHref={fileHref}
@@ -373,6 +380,24 @@ export function RepositoryMemoriesPage() {
       <div className="space-y-6">
         {list.data.files.length === 0 && <MemoryEmptyState newFileHref={newFileHref} />}
         <MemoryIndexPanel index={list.data.index} truncated={list.data.index_truncated} />
+      </div>
+    )
+  } else if (!live && edit.draft) {
+    // The file went away while it was being edited: keep the editor, and say so.
+    body = (
+      <div className="space-y-4 min-w-0">
+        <h3 className="font-mono text-sm font-semibold text-gray-900 dark:text-gray-100 break-all">{path}</h3>
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">{t('memories.edit.gone')}</p>
+        <MemoryFileEdit
+          repoId={repoId}
+          path={path}
+          startedVersionId={edit.draft.startedVersionId}
+          draft={edit.draft.text}
+          canWrite={canWrite}
+          onDraftChange={edit.onChange}
+          onSaved={edit.onSaved}
+          onCancel={edit.onCancel}
+        />
       </div>
     )
   } else if (live) {

@@ -2080,7 +2080,7 @@
   "memories.deletedView.noContent": "لم يُعثر على إصدار سابق يحتوي على محتوى.",
   "memories.changed.title": "تغيّر هذا الملف في هذه الأثناء",
   "memories.changed.changed": "حفظ {{who}} الإصدار v{{version}} {{when}}، بعد أن بدأت. يؤدي الاستبدال إلى إحلال إصدارك محلّه.",
-  "memories.changed.gone": "حُذف هذا الملف بعد أن بدأت. يؤدي الاستبدال إلى إنشائه من جديد.",
+  "memories.changed.gone": "حُذف هذا الملف بعد أن بدأت. المتابعة تعيد إنشاءه.",
   "memories.changed.exists": "أنشأ {{who}} هذا الملف {{when}}. يؤدي الاستبدال إلى إحلال إصدارك محلّه.",
   "memories.changed.openFile": "فتح الملف",
   "memories.changed.review": "مراجعة التغييرات",
@@ -2142,5 +2142,7 @@
   "memories.discard.title": "هل تريد تجاهل التغييرات غير المحفوظة؟",
   "memories.discard.body": "لديك تغييرات لم تُحفظ. ستُفقد.",
   "memories.discard.keep": "متابعة التحرير",
-  "memories.discard.confirm": "تجاهل التغييرات"
+  "memories.discard.confirm": "تجاهل التغييرات",
+  "memories.changed.recreate": "حفظ على أي حال (يعيد إنشاء الملف)",
+  "memories.edit.gone": "حُذف هذا الملف أثناء تحريرك له. يؤدي الحفظ إلى إنشائه من جديد."
 }

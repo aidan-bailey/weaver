@@ -2080,7 +2080,7 @@
   "memories.deletedView.noContent": "未找到带有内容的更早版本。",
   "memories.changed.title": "此文件在此期间已更改",
   "memories.changed.changed": "{{who}} 在你开始之后的 {{when}} 保存了 v{{version}}。覆盖会用你的版本替换它。",
-  "memories.changed.gone": "此文件在你开始之后被删除。覆盖会重新创建它。",
+  "memories.changed.gone": "此文件在你开始之后被删除。继续操作会重新创建它。",
   "memories.changed.exists": "{{who}} 在 {{when}} 创建了此文件。覆盖会用你的版本替换它。",
   "memories.changed.openFile": "打开文件",
   "memories.changed.review": "查看更改",
@@ -2142,5 +2142,7 @@
   "memories.discard.title": "放弃未保存的更改?",
   "memories.discard.body": "您有尚未保存的更改。放弃后将丢失。",
   "memories.discard.keep": "继续编辑",
-  "memories.discard.confirm": "放弃更改"
+  "memories.discard.confirm": "放弃更改",
+  "memories.changed.recreate": "仍然保存(重新创建文件)",
+  "memories.edit.gone": "此文件在你编辑期间被删除。保存会重新创建它。"
 }

@@ -2080,7 +2080,7 @@
   "memories.deletedView.noContent": "No se encontró ninguna versión anterior con contenido.",
   "memories.changed.title": "Este archivo cambió mientras tanto",
   "memories.changed.changed": "{{who}} guardó v{{version}} {{when}}, después de que usted empezara. Sobrescribir la reemplaza por su versión.",
-  "memories.changed.gone": "Este archivo se eliminó después de que usted empezara. Sobrescribir lo crea de nuevo.",
+  "memories.changed.gone": "Este archivo se eliminó después de que empezaras. Continuar lo crea de nuevo.",
   "memories.changed.exists": "{{who}} creó este archivo {{when}}. Sobrescribir lo reemplaza por su versión.",
   "memories.changed.openFile": "Abrir archivo",
   "memories.changed.review": "Revisar cambios",
@@ -2142,5 +2142,7 @@
   "memories.discard.title": "¿Descartar los cambios sin guardar?",
   "memories.discard.body": "Tienes cambios sin guardar. Se perderán.",
   "memories.discard.keep": "Seguir editando",
-  "memories.discard.confirm": "Descartar cambios"
+  "memories.discard.confirm": "Descartar cambios",
+  "memories.changed.recreate": "Guardar de todos modos (vuelve a crear el archivo)",
+  "memories.edit.gone": "Este archivo se eliminó mientras lo editabas. Al guardar se crea de nuevo."
 }

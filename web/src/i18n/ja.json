@@ -2080,7 +2080,7 @@
   "memories.deletedView.noContent": "内容のある以前のバージョンが見つかりませんでした。",
   "memories.changed.title": "このファイルは編集中に変更されました",
   "memories.changed.changed": "{{who}} が、あなたの作業開始後の {{when}} に v{{version}} を保存しました。上書きすると、あなたのバージョンに置き換わります。",
-  "memories.changed.gone": "このファイルは、あなたの作業開始後に削除されました。上書きすると再作成されます。",
+  "memories.changed.gone": "このファイルは、あなたの作業開始後に削除されました。続行すると再作成されます。",
   "memories.changed.exists": "{{who}} が {{when}} にこのファイルを作成しました。上書きすると、あなたのバージョンに置き換わります。",
   "memories.changed.openFile": "ファイルを開く",
   "memories.changed.review": "変更を確認",
@@ -2142,5 +2142,7 @@
   "memories.discard.title": "未保存の変更を破棄しますか?",
   "memories.discard.body": "保存されていない変更があります。破棄すると失われます。",
   "memories.discard.keep": "編集を続ける",
-  "memories.discard.confirm": "変更を破棄"
+  "memories.discard.confirm": "変更を破棄",
+  "memories.changed.recreate": "そのまま保存(ファイルを再作成)",
+  "memories.edit.gone": "このファイルは編集中に削除されました。保存すると再作成されます。"
 }

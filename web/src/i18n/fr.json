@@ -2080,7 +2080,7 @@
   "memories.deletedView.noContent": "Aucune version antérieure avec du contenu n'a été trouvée.",
   "memories.changed.title": "Ce fichier a changé entre-temps",
   "memories.changed.changed": "{{who}} a enregistré v{{version}} {{when}}, après votre début. Écraser la remplace par votre version.",
-  "memories.changed.gone": "Ce fichier a été supprimé après votre début. Écraser le recrée.",
+  "memories.changed.gone": "Ce fichier a été supprimé après votre début. Poursuivre le recrée.",
   "memories.changed.exists": "{{who}} a créé ce fichier {{when}}. Écraser le remplace par votre version.",
   "memories.changed.openFile": "Ouvrir le fichier",
   "memories.changed.review": "Examiner les modifications",
@@ -2142,5 +2142,7 @@
   "memories.discard.title": "Abandonner les modifications non enregistrées ?",
   "memories.discard.body": "Vous avez des modifications non enregistrées. Elles seront perdues.",
   "memories.discard.keep": "Continuer la modification",
-  "memories.discard.confirm": "Abandonner les modifications"
+  "memories.discard.confirm": "Abandonner les modifications",
+  "memories.changed.recreate": "Enregistrer quand même (recrée le fichier)",
+  "memories.edit.gone": "Ce fichier a été supprimé pendant votre modification. Enregistrer le recrée."
 }

@@ -2080,7 +2080,7 @@
   "memories.deletedView.noContent": "Es wurde keine frühere Version mit Inhalt gefunden.",
   "memories.changed.title": "Diese Datei hat sich in der Zwischenzeit geändert",
   "memories.changed.changed": "{{who}} hat v{{version}} {{when}} gespeichert, nachdem Sie begonnen haben. Überschreiben ersetzt sie durch Ihre Version.",
-  "memories.changed.gone": "Diese Datei wurde gelöscht, nachdem Sie begonnen haben. Überschreiben legt sie neu an.",
+  "memories.changed.gone": "Diese Datei wurde gelöscht, nachdem Sie begonnen haben. Wenn Sie fortfahren, wird sie neu angelegt.",
   "memories.changed.exists": "{{who}} hat diese Datei {{when}} angelegt. Überschreiben ersetzt sie durch Ihre Version.",
   "memories.changed.openFile": "Datei öffnen",
   "memories.changed.review": "Änderungen prüfen",
@@ -2142,5 +2142,7 @@
   "memories.discard.title": "Ungespeicherte Änderungen verwerfen?",
   "memories.discard.body": "Sie haben Änderungen, die nicht gespeichert wurden. Sie gehen verloren.",
   "memories.discard.keep": "Weiter bearbeiten",
-  "memories.discard.confirm": "Änderungen verwerfen"
+  "memories.discard.confirm": "Änderungen verwerfen",
+  "memories.changed.recreate": "Trotzdem speichern (legt die Datei neu an)",
+  "memories.edit.gone": "Diese Datei wurde gelöscht, während Sie sie bearbeitet haben. Speichern legt sie neu an."
 }

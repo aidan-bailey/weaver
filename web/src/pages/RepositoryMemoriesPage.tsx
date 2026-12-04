@@ -70,7 +70,6 @@ function LiveFilePane({
   historyHref: string
 }) {
   const { t } = useTranslation()
-  const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : ''
   return (
     <div className="space-y-4 min-w-0">
       <FileHeader path={file.path} version={file.version} author={file.author} iso={file.updated_at} />
@@ -81,7 +80,7 @@ function LiveFilePane({
         // A flex row with one child: room beside the file for the facts ADEVT-88 adds.
         <div className="flex gap-4 items-start">
           <div className="min-w-0 flex-1">
-            <MemoryContentView key={file.version_id} content={file.content} dir={dir} />
+            <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
           </div>
         </div>
       )}

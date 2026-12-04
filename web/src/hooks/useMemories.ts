@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { memoriesApi } from '@/api/memories'
 import { getErrorKey } from '@/utils/apiError'
@@ -24,6 +24,8 @@ export function useMemoryList(repoId: string, includeDeleted: boolean) {
   return useQuery({
     queryKey: memoryKeys.list(repoId, includeDeleted),
     queryFn: () => memoriesApi.list(repoId, includeDeleted),
+    // Toggling include_deleted changes the key; keep the shown list until the other variant arrives.
+    placeholderData: keepPreviousData,
     retry: retryUnlessClientError,
   })
 }

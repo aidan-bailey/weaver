@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { RepoMarkdown } from '@/components/repositories/code/RepoMarkdown'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { splitMemory } from '@/utils/memoryFrontmatter'
+import { resolveMemoryLink } from '@/utils/memoryLinks'
+import { memoriesPath } from '@/utils/memoryUrls'
 
 type Mode = 'rendered' | 'raw'
 
@@ -12,17 +14,17 @@ type Mode = 'rendered' | 'raw'
  * rendered as markdown or raw. A file with no readable frontmatter has no list, and Raw shows
  * everything. The mode is component state: it lasts as long as the view stays mounted.
  *
- * `dir` is the folder the file lives in. Markdown links resolve against it and open in the
- * repository's code viewer, which is where a relative link in a memory file points.
+ * `path` is the memory file's path. A relative link to another memory file opens it in the
+ * Memories view; any other relative link opens in the repository's code viewer.
  */
 export function MemoryContentView({
   content,
   defaultMode = 'rendered',
-  dir = '',
+  path = '',
 }: {
   content: string
   defaultMode?: Mode
-  dir?: string
+  path?: string
 }) {
   const { t } = useTranslation()
   const { projectKey = '', repoId = '' } = useParams()
@@ -30,6 +32,11 @@ export function MemoryContentView({
   const [mode, setMode] = useState<Mode>(defaultMode)
   const { frontmatter, body } = splitMemory(content)
   const base = p(`/projects/${projectKey}/repositories/${repoId}`)
+  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  const resolveLink = (href: string) => {
+    const target = resolveMemoryLink(path, href)
+    return target === null ? null : memoriesPath(base, target)
+  }
 
   const modes: Mode[] = ['rendered', 'raw']
 
@@ -73,7 +80,7 @@ export function MemoryContentView({
       </div>
 
       {mode === 'rendered' ? (
-        <RepoMarkdown content={body} dir={dir} base={base} refParam={undefined} />
+        <RepoMarkdown content={body} dir={dir} base={base} refParam={undefined} resolveLink={resolveLink} />
       ) : (
         <pre className="text-xs font-mono whitespace-pre-wrap break-words rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60 p-3 text-gray-800 dark:text-gray-200">
           {content}

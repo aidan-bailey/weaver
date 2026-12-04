@@ -13,16 +13,21 @@ export function RepoMarkdown({
   dir,
   base,
   refParam,
+  resolveLink,
 }: {
   content: string
   /** The folder holding the file; relative links resolve against it. */
   dir: string
   base: string
   refParam: string | undefined
+  /** Claims a link before the code viewer does: returns the in-app path to open, or null to leave the link to the viewer. */
+  resolveLink?: (href: string) => string | null
 }) {
   const components: Components = {
     a: ({ href, children }) => {
       if (!href) return <a>{children}</a>
+      const claimed = resolveLink?.(href)
+      if (claimed) return <Link to={claimed}>{children}</Link>
       const link = resolveRepoLink(href, dir)
       switch (link.kind) {
         case 'external':

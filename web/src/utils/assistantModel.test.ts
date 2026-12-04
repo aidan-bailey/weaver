@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ASSISTANT_EFFORTS, effectiveModelSettings, modelSave } from './assistantModel'
+import { ASSISTANT_EFFORTS, effectiveModelSettings, effortDefaultLabel, modelSave } from './assistantModel'
 
 describe('effectiveModelSettings', () => {
   it('prefers the admin settings over the runner defaults', () => {
@@ -41,5 +41,16 @@ describe('modelSave', () => {
 describe('ASSISTANT_EFFORTS', () => {
   it('lists the runner levels in order', () => {
     expect(ASSISTANT_EFFORTS).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+  })
+})
+
+describe('effortDefaultLabel', () => {
+  it("names the runner's effort in the Default option", () => {
+    expect(effortDefaultLabel('medium')).toEqual({ key: 'assistant.effortDefault', params: { effort: 'medium' } })
+  })
+
+  it('reads plain Default when the runner reported no effort (unreachable)', () => {
+    expect(effortDefaultLabel(undefined)).toEqual({ key: 'assistant.effortDefaultUnknown' })
+    expect(effortDefaultLabel('')).toEqual({ key: 'assistant.effortDefaultUnknown' })
   })
 })

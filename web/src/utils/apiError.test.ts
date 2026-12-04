@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { AxiosError, type AxiosResponse } from 'axios'
-import { getErrorKey } from './apiError'
+import { getErrorKey, isNotFound } from './apiError'
 
-function apiError(data: unknown): AxiosError {
-  return new AxiosError('failed', 'ERR_BAD_REQUEST', undefined, undefined, { data, status: 409 } as AxiosResponse)
+function apiError(data: unknown, status = 409): AxiosError {
+  return new AxiosError('failed', 'ERR_BAD_REQUEST', undefined, undefined, { data, status } as AxiosResponse)
 }
 
 describe('getErrorKey', () => {
@@ -13,5 +13,16 @@ describe('getErrorKey', () => {
   it('returns undefined without one', () => {
     expect(getErrorKey(apiError({ error: { code: 'CONFLICT' } }))).toBeUndefined()
     expect(getErrorKey(new Error('plain'))).toBeUndefined()
+  })
+})
+
+describe('isNotFound', () => {
+  it('is true for an API 404', () => {
+    expect(isNotFound(apiError({ error: { code: 'NOT_FOUND', message: 'setting not found' } }, 404))).toBe(true)
+  })
+  it('is false for other statuses and non-API errors', () => {
+    expect(isNotFound(apiError({ error: { code: 'CONFLICT' } }))).toBe(false)
+    expect(isNotFound(new Error('plain'))).toBe(false)
+    expect(isNotFound(null)).toBe(false)
   })
 })

@@ -12,8 +12,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Toggle } from '@/components/ui/Toggle'
 import { useAssistantStatus } from '@/hooks/useAssistant'
 import { useDeleteSystemSetting, useSetSystemSetting } from '@/hooks/useSystemSettings'
-import { getLocalizedError } from '@/utils/apiError'
-import { ASSISTANT_EFFORTS, effectiveModelSettings, modelSave } from '@/utils/assistantModel'
+import { getLocalizedError, isNotFound } from '@/utils/apiError'
+import { ASSISTANT_EFFORTS, effectiveModelSettings, effortDefaultLabel, modelSave } from '@/utils/assistantModel'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 
@@ -43,6 +43,7 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
   const storedModel = st.model_setting ?? ''
   const modelText = draft ?? storedModel
   const pendingModelSave = modelSave(modelText, storedModel)
+  const defaultLabel = effortDefaultLabel(st.effort)
 
   // value null deletes the setting. The status cache is updated up front so
   // the controls don't flash back to the old value while it refetches.
@@ -59,8 +60,13 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
       onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }),
     }
     const key = SETTING_KEYS[field]
-    if (value === null) deleteSetting.mutate(key, callbacks)
-    else setSetting.mutate({ key, value }, callbacks)
+    if (value === null) {
+      // A 404 means the setting is already unset (another admin or tab reset
+      // it), which is what Default asked for.
+      deleteSetting.mutate(key, { ...callbacks, onError: (err) => (isNotFound(err) ? callbacks.onSuccess() : setSaveError(err)) })
+    } else {
+      setSetting.mutate({ key, value }, callbacks)
+    }
   }
 
   const submitModel = (e: FormEvent) => {
@@ -82,7 +88,7 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
               disabled={pending}
               onChange={(e) => save('effort_setting', e.target.value || null)}
             >
-              <option value="">{st.effort ? t('assistant.effortDefault', { effort: st.effort }) : t('assistant.effortDefaultUnknown')}</option>
+              <option value="">{'params' in defaultLabel ? t(defaultLabel.key, defaultLabel.params) : t(defaultLabel.key)}</option>
               {ASSISTANT_EFFORTS.map((level) => (
                 <option key={level} value={level}>
                   {level}
@@ -112,7 +118,9 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
       </div>
       <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.modelSettingsHint')}</p>
       {saveError != null && (
-        <p className="text-xs text-red-600 dark:text-red-400">{getLocalizedError(saveError, t, 'assistant.settingSaveFailed')}</p>
+        <p className="text-xs text-red-600 dark:text-red-400" data-testid="assistant-setting-error">
+          {getLocalizedError(saveError, t, 'assistant.settingSaveFailed')}
+        </p>
       )}
     </div>
   )

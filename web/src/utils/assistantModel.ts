@@ -22,3 +22,12 @@ export function modelSave(draft: string, stored: string): ModelSave {
   if (value === '') return { kind: 'delete' }
   return { kind: 'set', value }
 }
+
+export type EffortDefaultLabel =
+  | { key: 'assistant.effortDefault'; params: { effort: string } }
+  | { key: 'assistant.effortDefaultUnknown' }
+
+/** The translation for the effort select's Default option: it names the runner's effort when the runner reported one. */
+export function effortDefaultLabel(runnerEffort: string | undefined): EffortDefaultLabel {
+  return runnerEffort ? { key: 'assistant.effortDefault', params: { effort: runnerEffort } } : { key: 'assistant.effortDefaultUnknown' }
+}

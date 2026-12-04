@@ -191,6 +191,20 @@ test.describe('AI assistant (admin)', () => {
     await expect(card.getByTestId('assistant-model-input')).toHaveValue('');
   });
 
+  test('choosing Default after another admin already reset the effort shows no error', async ({ page, request }) => {
+    await clearModelSettings(request);
+    await setAssistantEnabled(request, getAdminToken(), true);
+    await api.setSystemSetting(request, getAdminToken(), 'assistant_effort', 'high');
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    const line = card.getByTestId('assistant-model');
+    await expect(line).toHaveText('Model: opus · effort high', { timeout: 10000 });
+    await clearModelSettings(request); // another admin, in another tab
+    await card.getByTestId('assistant-effort').selectOption('');
+    await expect(line).toHaveText('Model: opus · effort medium');
+    await expect(card.getByTestId('assistant-setting-error')).toHaveCount(0);
+  });
+
   test('chat on a work item: the agent gets the page and acts as the admin after approval', async ({ page, request }) => {
     const token = specAdmin().token;
     const seen = await freshChat(request);

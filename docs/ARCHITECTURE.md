@@ -349,6 +349,15 @@ project unless their `hide_non_member_projects` preference is on, as `ProjectSer
 and the repositories page then also lists every namespace's catalog. It is resolved on every
 request and never cached, so removing a member takes effect on the next request.
 
+**Web scope.** The web app's scope is a namespace (`default` is Global, URL segment `d`) and a
+project or All, read from the URL: `/d/<page>`, `/<ns>/<page>`, `/<ns>/projects/<KEY>/<page>`
+(`web/src/utils/scope.ts` maps paths and scopes both ways, with the pages each level has).
+`NamespaceGuard` stores the last scoped URL's scope in localStorage as `weaver_scope`;
+`useScope()` (`web/src/hooks/useScope.ts`) returns the URL's scope, or that stored one on
+`/user`, `/preferences` and `/admin`. Opening `/` lands in the stored scope, on a project's
+overview only if the caller's project list still holds that key in that namespace, else on the
+namespace's projects list. Signing out clears it.
+
 **Query shape.** A page runs a constant number of queries, never one per namespace or project:
 the scope query (`ProjectRepository.ListScope`, returning each in-scope project with its
 namespace), then one list query filtered with `project_id = ANY(...)` over the scope's IDs.

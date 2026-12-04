@@ -32,10 +32,11 @@ export function useProjects() {
 }
 
 /** Fetch all projects across all namespaces (for project switcher). */
-export function useAllProjects() {
+export function useAllProjects(enabled = true) {
   return useQuery({
     queryKey: ['projects', 'all'],
     queryFn: listAllProjects,
+    enabled,
   })
 }
 

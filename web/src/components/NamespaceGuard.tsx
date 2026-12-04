@@ -1,16 +1,20 @@
 import { useEffect } from 'react'
-import { Outlet, useParams } from 'react-router-dom'
+import { Outlet, useLocation, useParams } from 'react-router-dom'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { fromUrlSegment } from '@/hooks/useNamespacePath'
+import { rememberScope } from '@/hooks/useRememberedScope'
 import { setNamespaceSlug } from '@/api/client'
+import { scopeFromPath } from '@/utils/scope'
 
 /**
  * Route-level component that syncs the :namespace URL param to NamespaceContext.
  * Sets the API client namespace synchronously so child components make requests
- * against the correct namespace even on first render.
+ * against the correct namespace even on first render. Also remembers the URL's
+ * scope (namespace and project), which `/` and unscoped pages fall back to.
  */
 export function NamespaceGuard() {
   const { namespace } = useParams<{ namespace: string }>()
+  const { pathname } = useLocation()
   const { syncFromUrl } = useNamespaceContext()
 
   const slug = fromUrlSegment(namespace ?? 'd')
@@ -24,6 +28,13 @@ export function NamespaceGuard() {
   useEffect(() => {
     syncFromUrl(slug)
   }, [slug, syncFromUrl])
+
+  const urlScope = scopeFromPath(pathname)
+  const scopeNamespace = urlScope?.namespace
+  const scopeProjectKey = urlScope?.projectKey ?? null
+  useEffect(() => {
+    if (scopeNamespace !== undefined) rememberScope({ namespace: scopeNamespace, projectKey: scopeProjectKey })
+  }, [scopeNamespace, scopeProjectKey])
 
   return <Outlet />
 }

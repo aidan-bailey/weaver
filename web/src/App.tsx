@@ -31,12 +31,34 @@ import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
 import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
 import { SidebarLayout } from '@/components/SidebarLayout'
 import { NamespaceSettingsPage } from '@/pages/NamespaceSettingsPage'
+import { Spinner } from '@/components/ui/Spinner'
+import { useAuth } from '@/contexts/AuthContext'
+import { useAllProjects } from '@/hooks/useProjects'
+import { useRememberedScope } from '@/hooks/useRememberedScope'
+import { landingPath } from '@/utils/scope'
 
-/** Redirect to stored namespace or default */
+/**
+ * Open the remembered scope: a remembered project only once the caller's
+ * project list shows it still exists in that namespace, else (or logged out,
+ * or if the list fails) that namespace's projects list.
+ */
 function DefaultRedirect() {
-  const stored = localStorage.getItem('weaver_namespace') || 'default'
-  const segment = stored === 'default' ? 'd' : stored
-  return <Navigate to={`/${segment}/projects`} state={{ autoRedirect: true }} replace />
+  const { user, isLoading: authLoading } = useAuth()
+  const remembered = useRememberedScope()
+  const checkProject = !!user && remembered.projectKey !== null
+  // A disabled query reports pending too, so only wait on one that runs.
+  const { data: projects, isPending } = useAllProjects(checkProject)
+
+  if (authLoading || (checkProject && isPending)) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <Spinner size="lg" />
+      </div>
+    )
+  }
+
+  const to = landingPath(remembered, checkProject ? (projects ?? null) : null)
+  return <Navigate to={to} state={{ autoRedirect: true }} replace />
 }
 
 /** Legacy /portal URLs redirect to AppShell support view */

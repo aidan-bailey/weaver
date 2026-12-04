@@ -132,6 +132,7 @@ export function MemoryHistory({
       <div className="min-w-0 flex-1 w-full">
         {selectedId && !history.isPending ? (
           <MemoryVersionDetail
+            key={selectedId}
             repoId={repoId}
             path={path}
             versionId={selectedId}

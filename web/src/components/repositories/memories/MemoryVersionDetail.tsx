@@ -78,6 +78,9 @@ export function MemoryVersionDetail({
 
   const listed = versions.find((v) => v.id === versionId)
   const version = useMemoryVersion(repoId, listed?.deleted ? null : versionId)
+  // The API looks a version up by id within the repository, so an id from another file can come
+  // back: treat it as a version that doesn't exist.
+  const foreign = !listed && version.data !== undefined && version.data.path !== path
   const tombstone = listed?.deleted ?? version.data?.deleted ?? false
   const isCurrent = versionId === currentVersionId
   const canCompareCurrent = currentContent !== null && !isCurrent
@@ -191,6 +194,10 @@ export function MemoryVersionDetail({
         <MemoryDiffView key={`${versionId}:previous`} oldText={oldText} newText={content} />
       </div>
     )
+  }
+
+  if (foreign) {
+    return <p role="status" className="text-sm text-gray-500 dark:text-gray-400">{t('memories.version.notInFile')}</p>
   }
 
   return (

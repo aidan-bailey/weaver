@@ -2108,5 +2108,6 @@
   "memories.historyList.select": "حدّد إصدارًا لعرض محتواه وتغييراته.",
   "memories.historyList.loadFailed": "تعذّر تحميل السجل",
   "memories.historyList.loadMoreFailed": "تعذّر تحميل المزيد من الإصدارات",
-  "memories.diff.previousNotFound": "هذا الإصدار غير موجود في سجل الملف، لذا لا يمكن مقارنته بالإصدار السابق."
+  "memories.diff.previousNotFound": "هذا الإصدار غير موجود في سجل الملف، لذا لا يمكن مقارنته بالإصدار السابق.",
+  "memories.version.notInFile": "هذا الإصدار لا ينتمي إلى هذا الملف."
 }

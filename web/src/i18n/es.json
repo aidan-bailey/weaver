@@ -2108,5 +2108,6 @@
   "memories.historyList.select": "Seleccione una versión para ver su contenido y sus cambios.",
   "memories.historyList.loadFailed": "No se pudo cargar el historial",
   "memories.historyList.loadMoreFailed": "No se pudieron cargar más versiones",
-  "memories.diff.previousNotFound": "Esta versión no está en el historial del archivo, por lo que no se puede comparar con la anterior."
+  "memories.diff.previousNotFound": "Esta versión no está en el historial del archivo, por lo que no se puede comparar con la anterior.",
+  "memories.version.notInFile": "Esta versión no pertenece a este archivo."
 }

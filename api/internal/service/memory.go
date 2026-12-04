@@ -13,6 +13,7 @@ import (
 // MemoryStore persists memory files and their versions (*repository.MemoryRepository).
 type MemoryStore interface {
 	ListCurrent(ctx context.Context, repoID uuid.UUID) ([]model.MemoryVersion, error)
+	ListDeleted(ctx context.Context, repoID uuid.UUID) ([]model.MemoryVersion, error)
 	GetCurrent(ctx context.Context, repoID uuid.UUID, path string) (*model.MemoryVersion, error)
 	Put(ctx context.Context, w model.MemoryWrite) (*model.MemoryVersion, bool, error)
 	Delete(ctx context.Context, d model.MemoryDelete) (*model.MemoryVersion, error)
@@ -62,11 +63,15 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 	}
 }
 
-// MemorySet is a repository's live memory files and the index generated from them.
+// MemorySet is a repository's live memory files and the index generated from
+// them. CanWrite says whether the caller may change them. Deleted holds the
+// tombstones of deleted files, and is nil unless the caller asked for them.
 type MemorySet struct {
 	Files          []model.MemoryVersion
 	Index          string
 	IndexTruncated bool
+	CanWrite       bool
+	Deleted        []model.MemoryVersion
 }
 
 // MemoryVersionPage is one page of a file's history, newest first.
@@ -89,20 +94,30 @@ func (s *MemoryService) canRead(ctx context.Context, info *model.AuthInfo, repoI
 	return err
 }
 
-// canWrite checks the caller may change the repository's memories: a system
-// admin, a namespace member, or a project owner, admin or member. A caller who
-// can read but not write (a project viewer) gets memory_write_forbidden.
-func (s *MemoryService) canWrite(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error {
+// writeAllowed reports whether the caller may change the repository's
+// memories: a system admin, a namespace member, or a project owner, admin or
+// member. A project viewer reads but does not write, and gets (false, nil).
+func (s *MemoryService) writeAllowed(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (bool, error) {
 	_, reach, err := resolveRepoAccess(ctx, s.repos, s.members, s.access, info, repoID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if reach != reachProject {
-		return nil
+		return true, nil
 	}
 	ok, err := s.access.UserHasProjectWriteAccess(ctx, info.UserID, repoID)
 	if err != nil {
-		return fmt.Errorf("checking project write access: %w", err)
+		return false, fmt.Errorf("checking project write access: %w", err)
+	}
+	return ok, nil
+}
+
+// canWrite checks the caller may change the repository's memories; a caller
+// who can read but not write (a project viewer) gets memory_write_forbidden.
+func (s *MemoryService) canWrite(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error {
+	ok, err := s.writeAllowed(ctx, info, repoID)
+	if err != nil {
+		return err
 	}
 	if !ok {
 		return model.NewKeyedError(model.ErrForbidden, "memory_write_forbidden",
@@ -130,9 +145,15 @@ func (s *MemoryService) author(ctx context.Context, info *model.AuthInfo) (strin
 	return model.MemoryAuthorHuman, nil
 }
 
-// List returns the repository's live memory files and the generated MEMORY.md.
-func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (*MemorySet, error) {
+// List returns the repository's live memory files and the generated
+// MEMORY.md, and whether the caller may write. With includeDeleted it also
+// returns the tombstones of deleted files, never mixed into Files.
+func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*MemorySet, error) {
 	if err := s.canRead(ctx, info, repoID); err != nil {
+		return nil, err
+	}
+	canWrite, err := s.writeAllowed(ctx, info, repoID)
+	if err != nil {
 		return nil, err
 	}
 	files, err := s.store.ListCurrent(ctx, repoID)
@@ -140,7 +161,13 @@ func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID u
 		return nil, fmt.Errorf("listing memories: %w", err)
 	}
 	index, truncated := buildMemoryIndex(files)
-	return &MemorySet{Files: files, Index: index, IndexTruncated: truncated}, nil
+	set := &MemorySet{Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite}
+	if includeDeleted {
+		if set.Deleted, err = s.store.ListDeleted(ctx, repoID); err != nil {
+			return nil, fmt.Errorf("listing deleted memories: %w", err)
+		}
+	}
+	return set, nil
 }
 
 // Get returns a live file's current version.

@@ -20,7 +20,7 @@ import (
 
 // MemoryServicer is the part of service.MemoryService the handler uses.
 type MemoryServicer interface {
-	List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (*service.MemorySet, error)
+	List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*service.MemorySet, error)
 	Get(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*model.MemoryVersion, error)
 	Put(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path, content string, meta model.MemoryWriteMeta) (*model.MemoryVersion, bool, error)
 	Delete(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, meta model.MemoryWriteMeta) error
@@ -50,10 +50,23 @@ type memoryFileJSON struct {
 	UpdatedAt   string  `json:"updated_at"`
 }
 
+// memoryDeletedJSON is a deleted file: its tombstone version, with no content.
+type memoryDeletedJSON struct {
+	Path      string `json:"path"`
+	Version   int    `json:"version"`
+	VersionID string `json:"version_id"`
+	Author    string `json:"author"`
+	DeletedAt string `json:"deleted_at"`
+}
+
+// memoryListResponse is the live files. DeletedFiles is nil, and its key
+// absent, unless include_deleted=true was asked, then a non-nil slice.
 type memoryListResponse struct {
-	Files          []memoryFileJSON `json:"files"`
-	Index          string           `json:"index"`
-	IndexTruncated bool             `json:"index_truncated"`
+	Files          []memoryFileJSON     `json:"files"`
+	Index          string               `json:"index"`
+	IndexTruncated bool                 `json:"index_truncated"`
+	CanWrite       bool                 `json:"can_write"`
+	DeletedFiles   *[]memoryDeletedJSON `json:"deleted_files,omitempty"`
 }
 
 type memoryUserJSON struct {
@@ -185,13 +198,15 @@ func decodeMemoryBody(w http.ResponseWriter, r *http.Request) (memoryWriteReques
 	return req, true
 }
 
-// List handles GET /api/v1/repositories/{repoId}/memories.
+// List handles GET /api/v1/repositories/{repoId}/memories, with
+// ?include_deleted=true to add the deleted files.
 func (h *MemoryHandler) List(w http.ResponseWriter, r *http.Request) {
 	info, id, ok := h.begin(w, r)
 	if !ok {
 		return
 	}
-	set, err := h.svc.List(r.Context(), info, id)
+	includeDeleted := r.URL.Query().Get("include_deleted") == "true"
+	set, err := h.svc.List(r.Context(), info, id, includeDeleted)
 	if err != nil {
 		handleMemoryError(w, r, err, "listing repository memories")
 		return
@@ -207,7 +222,17 @@ func (h *MemoryHandler) List(w http.ResponseWriter, r *http.Request) {
 			ContentHash: f.ContentHash, Author: f.Author, UpdatedAt: memoryTime(f.CreatedAt),
 		})
 	}
-	writeData(w, http.StatusOK, memoryListResponse{Files: files, Index: set.Index, IndexTruncated: set.IndexTruncated})
+	resp := memoryListResponse{Files: files, Index: set.Index, IndexTruncated: set.IndexTruncated, CanWrite: set.CanWrite}
+	if includeDeleted {
+		deleted := make([]memoryDeletedJSON, 0, len(set.Deleted))
+		for _, d := range set.Deleted {
+			deleted = append(deleted, memoryDeletedJSON{
+				Path: d.Path, Version: d.Version, VersionID: d.ID.String(), Author: d.Author, DeletedAt: memoryTime(d.CreatedAt),
+			})
+		}
+		resp.DeletedFiles = &deleted
+	}
+	writeData(w, http.StatusOK, resp)
 }
 
 // GetFile handles GET /api/v1/repositories/{repoId}/memories/file?path=.

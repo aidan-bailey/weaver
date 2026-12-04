@@ -28,6 +28,8 @@ type fakeMemory struct {
 	limit   int
 	version uuid.UUID
 
+	includeDeleted bool
+
 	set     *service.MemorySet
 	v       *model.MemoryVersion
 	created bool
@@ -35,9 +37,9 @@ type fakeMemory struct {
 	err     error
 }
 
-func (f *fakeMemory) List(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) (*service.MemorySet, error) {
+func (f *fakeMemory) List(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*service.MemorySet, error) {
 	f.calls++
-	f.repo = repoID
+	f.repo, f.includeDeleted = repoID, includeDeleted
 	return f.set, f.err
 }
 
@@ -155,6 +157,77 @@ func TestMemoryHandler_List(t *testing.T) {
 	}
 	if file["version_id"] == nil {
 		t.Errorf("version_id missing")
+	}
+}
+
+func TestMemoryHandler_ListCanWrite(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		f := &fakeMemory{set: &service.MemorySet{CanWrite: want}}
+		rec := serveMemory(f, http.MethodGet, memBase(uuid.New()), "", false)
+		if got := decodeData(t, rec)["can_write"]; got != want {
+			t.Errorf("can_write = %v, want %v", got, want)
+		}
+	}
+}
+
+func tombstone(path string) model.MemoryVersion {
+	v := *sampleVersion(nil)
+	v.Path, v.Deleted, v.Content = path, true, nil
+	return v
+}
+
+func TestMemoryHandler_ListIncludeDeleted(t *testing.T) {
+	f := &fakeMemory{set: &service.MemorySet{Deleted: []model.MemoryVersion{tombstone("gone.md")}}}
+	rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+"?include_deleted=true", "", false)
+	if rec.Code != http.StatusOK || !f.includeDeleted {
+		t.Fatalf("status %d, includeDeleted %v", rec.Code, f.includeDeleted)
+	}
+	deleted := decodeData(t, rec)["deleted_files"].([]any)
+	if len(deleted) != 1 {
+		t.Fatalf("deleted_files = %v", deleted)
+	}
+	d := deleted[0].(map[string]any)
+	for k, want := range map[string]any{"path": "gone.md", "version": float64(3), "author": "claude", "deleted_at": "2026-12-03T17:00:00Z"} {
+		if d[k] != want {
+			t.Errorf("deleted_files[0][%s] = %v, want %v", k, d[k], want)
+		}
+	}
+	if d["version_id"] == nil {
+		t.Errorf("version_id missing")
+	}
+	if _, has := d["content"]; has {
+		t.Errorf("a tombstone entry carries content")
+	}
+}
+
+func TestMemoryHandler_ListIncludeDeletedEmptyIsArray(t *testing.T) {
+	f := &fakeMemory{set: &service.MemorySet{}}
+	rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+"?include_deleted=true", "", false)
+	if !strings.Contains(rec.Body.String(), `"deleted_files":[]`) {
+		t.Errorf("body = %s, want an empty deleted_files array", rec.Body.String())
+	}
+}
+
+func TestMemoryHandler_ListNoDeletedKeyByDefault(t *testing.T) {
+	for _, q := range []string{"", "?include_deleted=1", "?include_deleted=false"} {
+		f := &fakeMemory{set: &service.MemorySet{}}
+		rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+q, "", false)
+		if _, has := decodeData(t, rec)["deleted_files"]; has || f.includeDeleted {
+			t.Errorf("%q: deleted_files present = %v, includeDeleted = %v, want neither", q, has, f.includeDeleted)
+		}
+	}
+}
+
+func TestMemoryHandler_ListFilesNeverTombstones(t *testing.T) {
+	c := "live"
+	f := &fakeMemory{set: &service.MemorySet{
+		Files:   []model.MemoryVersion{*sampleVersion(&c)},
+		Deleted: []model.MemoryVersion{tombstone("gone.md")},
+	}}
+	rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+"?include_deleted=true", "", false)
+	files := decodeData(t, rec)["files"].([]any)
+	if len(files) != 1 || files[0].(map[string]any)["path"] != "a.md" {
+		t.Errorf("files = %v, want only the live file", files)
 	}
 }
 

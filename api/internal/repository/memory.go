@@ -40,6 +40,14 @@ var (
 	WHERE f.source_repository_id = $1 AND f.deleted_at IS NULL
 	ORDER BY f.path`
 
+	// listDeletedQuery selects the tombstone that is the current version of
+	// each deleted file, without content.
+	listDeletedQuery = `SELECT ` + memoryVersionColumns("NULL") + ` FROM memory_files f
+	JOIN memory_file_versions v ON f.current_version_id = v.id
+	LEFT JOIN users u ON u.id = v.user_id
+	WHERE f.source_repository_id = $1 AND f.deleted_at IS NOT NULL
+	ORDER BY f.path`
+
 	getCurrentQuery = `SELECT ` + memoryVersionColumns("v.content") + ` FROM memory_files f
 	JOIN memory_file_versions v ON f.current_version_id = v.id
 	LEFT JOIN users u ON u.id = v.user_id
@@ -131,6 +139,17 @@ func (r *MemoryRepository) ListCurrent(ctx context.Context, repoID uuid.UUID) ([
 	rows, err := r.db.QueryContext(ctx, listCurrentQuery, repoID)
 	if err != nil {
 		return nil, fmt.Errorf("listing memory files: %w", err)
+	}
+	return scanMemoryVersions(rows)
+}
+
+// ListDeleted returns the current version, a tombstone with no content, of
+// every deleted file of a repository, by path. The set has no row cap and no
+// partial index on deleted_at: add one if it grows.
+func (r *MemoryRepository) ListDeleted(ctx context.Context, repoID uuid.UUID) ([]model.MemoryVersion, error) {
+	rows, err := r.db.QueryContext(ctx, listDeletedQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("listing deleted memory files: %w", err)
 	}
 	return scanMemoryVersions(rows)
 }

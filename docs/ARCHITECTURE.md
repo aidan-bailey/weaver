@@ -166,6 +166,9 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
 - Claude's index file, MEMORY.md at the root of the memory directory, is never stored (`400 memory_index_not_storable`). `GET
   /repositories/{repoId}/memories` returns the live files and an index generated from each
   file's `name`/`description` frontmatter, at most 200 lines and 25,000 bytes.
+- `GET /` also returns `can_write` (false for a project viewer), and with `?include_deleted=true`
+  a `deleted_files` list of tombstones (`path`, `version`, `version_id`, `author`, `deleted_at`);
+  the live `files` are unchanged and never hold a tombstone.
 - Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
   `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
   only) and `GET /versions/{versionId}`.

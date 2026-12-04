@@ -12,23 +12,31 @@ import (
 
 type memStore struct {
 	current  []model.MemoryVersion
+	deleted  []model.MemoryVersion
 	file     *model.MemoryVersion
 	version  *model.MemoryVersion
 	versions []model.MemoryVersion
 	created  bool
 	err      error
 
-	calls      int
-	lastWrite  model.MemoryWrite
-	lastDelete model.MemoryDelete
-	lastBefore int
-	lastLimit  int
-	lastPath   string
+	calls        int
+	deletedCalls int
+	lastWrite    model.MemoryWrite
+	lastDelete   model.MemoryDelete
+	lastBefore   int
+	lastLimit    int
+	lastPath     string
 }
 
 func (f *memStore) ListCurrent(_ context.Context, _ uuid.UUID) ([]model.MemoryVersion, error) {
 	f.calls++
 	return f.current, f.err
+}
+
+func (f *memStore) ListDeleted(_ context.Context, _ uuid.UUID) ([]model.MemoryVersion, error) {
+	f.calls++
+	f.deletedCalls++
+	return f.deleted, f.err
 }
 
 func (f *memStore) GetCurrent(_ context.Context, _ uuid.UUID, path string) (*model.MemoryVersion, error) {
@@ -68,6 +76,7 @@ func (f *memStore) GetVersion(_ context.Context, _, _ uuid.UUID) (*model.MemoryV
 
 type memAccess struct {
 	read, write bool
+	writeErr    error
 	writeCalls  int
 }
 
@@ -77,7 +86,7 @@ func (f *memAccess) UserHasProjectAccess(_ context.Context, _, _ uuid.UUID) (boo
 
 func (f *memAccess) UserHasProjectWriteAccess(_ context.Context, _, _ uuid.UUID) (bool, error) {
 	f.writeCalls++
-	return f.write, nil
+	return f.write, f.writeErr
 }
 
 type memUsers struct {
@@ -135,13 +144,85 @@ func (e *memEnv) put(path, content string) (*model.MemoryVersion, bool, error) {
 func TestMemoryList_BuildsIndex(t *testing.T) {
 	e := newMemEnv("")
 	e.store.current = []model.MemoryVersion{memFile("b.md", "---\nname: Bee\n---\n"), memFile("a.md", "")}
-	set, err := e.svc.List(context.Background(), e.info, e.repoID)
+	set, err := e.svc.List(context.Background(), e.info, e.repoID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want, _ := buildMemoryIndex(e.store.current)
 	if len(set.Files) != 2 || set.Index != want || set.IndexTruncated {
 		t.Errorf("set = %+v, want two files and index %q", set, want)
+	}
+}
+
+func TestMemoryList_CanWriteForMember(t *testing.T) {
+	e := newMemEnv("")
+	e.asProjectMember(true)
+	set, err := e.svc.List(context.Background(), e.info, e.repoID, false)
+	if err != nil || !set.CanWrite {
+		t.Errorf("CanWrite = %v, err = %v, want true", set != nil && set.CanWrite, err)
+	}
+}
+
+func TestMemoryList_CanWriteFalseForViewer(t *testing.T) {
+	e := newMemEnv("")
+	e.asProjectMember(false)
+	set, err := e.svc.List(context.Background(), e.info, e.repoID, false)
+	if err != nil {
+		t.Fatalf("viewer list: %v", err)
+	}
+	if set.CanWrite {
+		t.Errorf("CanWrite = true for a project viewer")
+	}
+}
+
+func TestMemoryList_CanWriteTrueForNamespaceMemberAndAdmin(t *testing.T) {
+	e := newMemEnv("")
+	set, err := e.svc.List(context.Background(), e.info, e.repoID, false)
+	if err != nil || !set.CanWrite {
+		t.Errorf("namespace member: CanWrite = %v, err = %v", set != nil && set.CanWrite, err)
+	}
+	if e.access.writeCalls != 0 {
+		t.Errorf("project write access queried for a namespace member")
+	}
+	e.members.member, e.members.err = nil, model.ErrNotFound
+	e.info = &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	set, err = e.svc.List(context.Background(), e.info, e.repoID, false)
+	if err != nil || !set.CanWrite {
+		t.Errorf("admin: CanWrite = %v, err = %v", set != nil && set.CanWrite, err)
+	}
+}
+
+func TestMemoryList_WriteCheckErrorFails(t *testing.T) {
+	e := newMemEnv("")
+	e.asProjectMember(true)
+	e.access.writeErr = errors.New("db down")
+	if _, err := e.svc.List(context.Background(), e.info, e.repoID, false); err == nil {
+		t.Errorf("List succeeded although the write check failed")
+	}
+}
+
+func TestMemoryList_DeletedOnlyWhenAsked(t *testing.T) {
+	e := newMemEnv("")
+	e.store.current = []model.MemoryVersion{memFile("a.md", "")}
+	e.store.deleted = []model.MemoryVersion{{ID: uuid.New(), Path: "gone.md", Version: 2, Deleted: true}}
+	ctx := context.Background()
+
+	off, err := e.svc.List(ctx, e.info, e.repoID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Deleted != nil || e.store.deletedCalls != 0 {
+		t.Errorf("Deleted = %v, ListDeleted calls = %d, want nil and none", off.Deleted, e.store.deletedCalls)
+	}
+	on, err := e.svc.List(ctx, e.info, e.repoID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(on.Deleted) != 1 || on.Deleted[0].Path != "gone.md" || e.store.deletedCalls != 1 {
+		t.Errorf("Deleted = %v, calls = %d, want the fake's tombstone", on.Deleted, e.store.deletedCalls)
+	}
+	if len(off.Files) != 1 || len(on.Files) != 1 || off.Index != on.Index {
+		t.Errorf("Files changed with includeDeleted: %v vs %v", off.Files, on.Files)
 	}
 }
 
@@ -158,7 +239,7 @@ func TestMemory_ReadAccessDenied(t *testing.T) {
 			e := newMemEnv("")
 			setup(e)
 			ctx := context.Background()
-			_, err1 := e.svc.List(ctx, e.info, e.repoID)
+			_, err1 := e.svc.List(ctx, e.info, e.repoID, false)
 			_, err2 := e.svc.Get(ctx, e.info, e.repoID, "a.md")
 			_, _, err3 := e.put("a.md", "x")
 			err4 := e.svc.Delete(ctx, e.info, e.repoID, "a.md", model.MemoryWriteMeta{})
@@ -191,7 +272,7 @@ func TestMemoryPut_ViewerForbidden(t *testing.T) {
 		t.Errorf("store called %d times", e.store.calls)
 	}
 	// A viewer still reads.
-	if _, err := e.svc.List(context.Background(), e.info, e.repoID); err != nil {
+	if _, err := e.svc.List(context.Background(), e.info, e.repoID, false); err != nil {
 		t.Errorf("viewer list: %v", err)
 	}
 }
@@ -479,7 +560,7 @@ func TestMemory_StoreErrorsWrapped(t *testing.T) {
 	e := newMemEnv("")
 	e.store.err = boom
 	ctx := context.Background()
-	_, err1 := e.svc.List(ctx, e.info, e.repoID)
+	_, err1 := e.svc.List(ctx, e.info, e.repoID, false)
 	_, err2 := e.svc.Get(ctx, e.info, e.repoID, "a.md")
 	err3 := e.svc.Delete(ctx, e.info, e.repoID, "a.md", model.MemoryWriteMeta{})
 	_, err4 := e.svc.Versions(ctx, e.info, e.repoID, "a.md", nil, 0)

@@ -255,9 +255,16 @@ the authenticated group. A file is addressed by a `path` query parameter (like
     }
   ],
   "index": "- [Feedback on tests](feedback-tests.md) — …\n",
-  "index_truncated": false
+  "index_truncated": false,
+  "can_write": true
 }
 ```
+
+`can_write` is false for a project viewer, who reads but cannot write. With
+`?include_deleted=true` (that exact string) the response also has `deleted_files`, one entry
+per deleted file by path, with `path`, `version`, `version_id`, `author` and `deleted_at`
+(the tombstone version's `created_at`) and no `content`; it is `[]` when none are deleted, and
+the key is absent otherwise. The live `files` are unchanged and never hold a tombstone.
 
 `PUT /memories/file?path=…` body:
 

@@ -22,6 +22,20 @@ func TestMemoryQueries_CurrentSetFiltersDeleted(t *testing.T) {
 	}
 }
 
+func TestMemoryQueries_DeletedSet(t *testing.T) {
+	for _, want := range []string{
+		"f.deleted_at IS NOT NULL", "f.current_version_id = v.id", "f.source_repository_id = $1", "ORDER BY f.path",
+		memoryVersionColumns("NULL"),
+	} {
+		if !strings.Contains(listDeletedQuery, want) {
+			t.Errorf("listDeletedQuery lacks %q", want)
+		}
+	}
+	if strings.Contains(listDeletedQuery, "v.content,") || strings.Contains(listDeletedQuery, "v.content ") {
+		t.Errorf("listDeletedQuery selects content")
+	}
+}
+
 func TestMemoryPut_LocksFileRow(t *testing.T) {
 	if !strings.Contains(upsertFileQuery, "ON CONFLICT (source_repository_id, path) DO NOTHING") {
 		t.Errorf("upsertFileQuery lacks the conflict target")

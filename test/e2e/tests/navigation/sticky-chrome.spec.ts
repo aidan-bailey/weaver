@@ -200,6 +200,8 @@ test.describe('Sticky work item header and attributes panel', () => {
     // It fits the window; what doesn't fit scrolls inside it.
     expect(box.y + box.height).toBeLessThanOrEqual(600);
     expect(await panel.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    // Flush with the page's right edge, which clips anything past it (the panel's scrollbar).
+    expect(await panel.evaluate((el) => el.getBoundingClientRect().right - el.parentElement!.getBoundingClientRect().right)).toBeLessThanOrEqual(0);
     const del = panel.getByRole('button', { name: 'Delete Item', exact: true });
     await del.scrollIntoViewIfNeeded();
     await expect(del).toBeInViewport();
@@ -230,6 +232,55 @@ test.describe('Sticky work item header and attributes panel', () => {
     await page.getByRole('button', { name: /Back to/ }).click();
     await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items`));
     await expect.poll(stickyH).toBe('');
+  });
+
+  test('focusing the pinned header or the panel leaves the page where it is', async ({ page, request, testUser, testProject }) => {
+    // A wrapping title makes the header tall enough to reach the panel's first field.
+    const longTitle = 'A work item title long enough to wrap onto a second line in the pinned header, so the header reaches down beside the first field of the attributes panel';
+    const { title } = await openLongWorkItem(page, request, testUser.token, testProject.key, longTitle);
+    await scrollDown(page);
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const before = await scrollY();
+
+    const panel = page.getByRole('complementary', { name: 'Properties' });
+    await panel.locator('input, select, textarea').first().focus();
+    expect(await scrollY()).toBe(before);
+
+    // Renaming: the title's input takes focus as it appears. The header changes
+    // height as it does (the wrapped title becomes a one-line input), and
+    // scroll anchoring then moves scrollY by that much, so check what the
+    // reader sees: the first paragraph below the header stays where it was.
+    const reading = await page.evaluate(() => {
+      const header = document.querySelector('[class*="sticky-page-header"]')!.getBoundingClientRect();
+      const p = [...document.querySelectorAll('p')].find((el) => /^Paragraph \d+$/.test(el.textContent ?? '') && el.getBoundingClientRect().top > header.bottom);
+      return p?.textContent ?? '';
+    });
+    expect(reading).not.toBe('');
+    const para = page.getByText(reading, { exact: true });
+    const paraBefore = (await para.boundingBox())!.y;
+    await title.click();
+    await expect(page.locator('input:focus')).toHaveValue(longTitle);
+    expect(Math.abs((await para.boundingBox())!.y - paraBefore)).toBeLessThanOrEqual(1);
+  });
+
+  test('the tooltips in the row under the pinned header show over it', async ({ page, request, testUser, testProject }) => {
+    await openLongWorkItem(page, request, testUser.token, testProject.key, 'Sticky tooltip item');
+    const descriptionRow = page.locator('.group\\/desc');
+    const buttons = [
+      descriptionRow.getByRole('button', { name: 'Edit', exact: true }),
+      descriptionRow.getByRole('button', { name: 'Copy to clipboard', exact: true }),
+    ];
+    for (const button of buttons) {
+      await button.hover();
+      // Hit-test the tooltip as if it took the pointer: nothing may paint over it.
+      const onTop = await button.locator('span').evaluate((el) => {
+        el.style.pointerEvents = 'auto';
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return hit !== null && el.contains(hit);
+      });
+      expect(onTop).toBe(true);
+    }
   });
 });
 

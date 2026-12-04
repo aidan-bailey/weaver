@@ -560,158 +560,163 @@ export function WorkItemDetailPage() {
             )}
           </div>
 
-          {/* Description */}
-          <div className="group/desc">
-            <div className="flex items-center gap-1 mb-1">
-              <h3
-                className="text-sm font-medium text-gray-500 dark:text-gray-400 select-none"
-                onDoubleClick={readOnly ? undefined : startEditingDescription}
-              >{t('workitems.detail.description')}</h3>
-              <ConfirmCheck visible={descConfirmed} />
-              {!readOnly && !editingDesc && (
-                <button
-                  className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors opacity-0 group-hover/desc:opacity-100"
-                  onClick={startEditingDescription}
-                >
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M11.5 2.5a1.5 1.5 0 012.121 2.121L6.5 11.743l-2.5.757.757-2.5L11.5 2.5z" />
-                  </svg>
-                  <span className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/edit:opacity-100 transition-opacity">
-                    {t('common.edit')}
+          {/* Content: scrolls under the header, and jumps to it land below it */}
+          <div className="space-y-6 below-sticky-header">
+            {/* Description */}
+            <div className="group/desc">
+              <div className="flex items-center gap-1 mb-1">
+                <h3
+                  className="text-sm font-medium text-gray-500 dark:text-gray-400 select-none"
+                  onDoubleClick={readOnly ? undefined : startEditingDescription}
+                >{t('workitems.detail.description')}</h3>
+                <ConfirmCheck visible={descConfirmed} />
+                {!readOnly && !editingDesc && (
+                  <button
+                    className="group/edit relative inline-flex items-center justify-center w-7 h-7 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:text-gray-500 dark:hover:text-gray-300 dark:hover:bg-gray-700 transition-colors opacity-0 group-hover/desc:opacity-100"
+                    onClick={startEditingDescription}
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M11.5 2.5a1.5 1.5 0 012.121 2.121L6.5 11.743l-2.5.757.757-2.5L11.5 2.5z" />
+                    </svg>
+                    <span className="pointer-events-none absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-1.5 px-2 py-1 text-xs text-white bg-gray-900 dark:bg-gray-700 rounded whitespace-nowrap opacity-0 group-hover/edit:opacity-100 transition-opacity">
+                      {t('common.edit')}
+                    </span>
+                  </button>
+                )}
+                {!editingDesc && item.description && (
+                  <CopyButton text={item.description} className="opacity-0 group-hover/desc:opacity-100" />
+                )}
+                {!readOnly && !editingDesc && (
+                  <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 opacity-0 group-hover/desc:opacity-100 transition-opacity select-none pointer-events-none">
+                    {t('workitems.detail.descriptionEditHint')}
                   </span>
-                </button>
-              )}
-              {!editingDesc && item.description && (
-                <CopyButton text={item.description} className="opacity-0 group-hover/desc:opacity-100" />
-              )}
-              {!readOnly && !editingDesc && (
-                <span className="ml-auto text-xs text-gray-400 dark:text-gray-500 opacity-0 group-hover/desc:opacity-100 transition-opacity select-none pointer-events-none">
-                  {t('workitems.detail.descriptionEditHint')}
-                </span>
-              )}
-            </div>
-            {!readOnly && editingDesc ? (
-              <div className="space-y-2">
-                <textarea
-                  ref={descTextareaRef}
-                  className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm"
-                  rows={6}
-                  value={descDraft}
-                  onChange={(e) => setDescDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    descMention.onMentionKeyDown(e)
-                    if (e.defaultPrevented) return
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                      e.preventDefault()
+                )}
+              </div>
+              {!readOnly && editingDesc ? (
+                <div className="space-y-2">
+                  <textarea
+                    ref={descTextareaRef}
+                    className="block w-full rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-3 py-2 text-sm"
+                    rows={6}
+                    value={descDraft}
+                    onChange={(e) => setDescDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      descMention.onMentionKeyDown(e)
+                      if (e.defaultPrevented) return
+                      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault()
+                        updateMutation.mutate({ itemNumber, input: { description: descDraft || null } })
+                        setEditingDesc(false)
+                        showDescConfirm()
+                      }
+                      if (e.key === 'Escape') setEditingDesc(false)
+                    }}
+                    onPaste={handleDescPaste}
+                    onDrop={handleDescDrop}
+                    onDragOver={handleDescDragOver}
+                    autoFocus
+                  />
+                  <div className="flex gap-2">
+                    <Button size="sm" onClick={() => {
                       updateMutation.mutate({ itemNumber, input: { description: descDraft || null } })
                       setEditingDesc(false)
                       showDescConfirm()
-                    }
-                    if (e.key === 'Escape') setEditingDesc(false)
-                  }}
-                  onPaste={handleDescPaste}
-                  onDrop={handleDescDrop}
-                  onDragOver={handleDescDragOver}
-                  autoFocus
-                />
-                <div className="flex gap-2">
-                  <Button size="sm" onClick={() => {
-                    updateMutation.mutate({ itemNumber, input: { description: descDraft || null } })
-                    setEditingDesc(false)
-                    showDescConfirm()
-                  }}>{t('common.save')}</Button>
-                  <Button size="sm" variant="ghost" onClick={() => setEditingDesc(false)}>{t('common.cancel')}</Button>
+                    }}>{t('common.save')}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setEditingDesc(false)}>{t('common.cancel')}</Button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div
-                className="relative group/descbody border border-transparent hover:border-gray-300 dark:hover:border-gray-600 rounded p-2 min-h-[2rem]"
-                onDoubleClick={readOnly ? undefined : startEditingDescription}
-              >
-                {item.description ? (
-                  <DescriptionWithInlineComments
-                    projectKey={projectKey ?? ''}
-                    itemNumber={itemNumber}
-                    description={item.description}
-                    readOnly={readOnly}
-                    onImageClick={handleImageClick}
-                    onAttachmentLinkClick={handleAttachmentLinkClick}
-                    openThreadRootId={openThreadRootId}
-                    onOpenThread={setOpenThreadRootId}
-                    subItems={subItemsData?.data}
-                    onConvertCheckbox={handleConvertCheckbox}
-                    convertingLine={convertingTarget?.displayId === currentDisplayId ? convertingTarget.line : null}
-                    convertError={
-                      fromCheckboxMutation.isError
-                        ? getLocalizedError(fromCheckboxMutation.error, t, 'workitems.detail.updateError')
-                        : null
-                    }
-                  />
-                ) : (
-                  <span className="text-sm text-gray-400 dark:text-gray-500 italic">{t('workitems.detail.noDescription')}</span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Sub-items */}
-          <SubItemList
-            key={currentDisplayId}
-            projectKey={projectKey ?? ''}
-            itemNumber={itemNumber}
-            parentPriority={item.priority}
-            readOnly={readOnly}
-            summary={item.sub_item_summary}
-          />
-
-          {/* Tabs */}
-          <div>
-            <div className="border-b border-gray-200 dark:border-gray-700 mb-4 flex items-center justify-between">
-              <nav className="flex gap-6 pr-8 overflow-x-auto scrollbar-none">
-                {tabs.map((tab) => (
-                  <button
-                    key={tab.key}
-                    className={`pb-2 text-sm font-medium border-b-2 whitespace-nowrap ${
-                      activeTab === tab.key
-                        ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400'
-                        : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
-                    }`}
-                    onClick={() => setActiveTab(tab.key)}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </nav>
-              {(activeTab === 'comments' || activeTab === 'activity' || activeTab === 'attachments' || activeTab === 'time') && (
-                <Tooltip content={sortOrder === 'desc' ? t('common.showingNewestFirst') : t('common.showingOldestFirst')}>
-                  <button
-                    className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 pb-2 flex items-center gap-1"
-                    onClick={() => setSortOrder((s) => (s === 'desc' ? 'asc' : 'desc'))}
-                  >
-                  <span className="text-base lg:text-xs">{sortOrder === 'desc' ? '\u2193' : '\u2191'}</span>
-                  <span className="hidden lg:inline">{sortOrder === 'desc' ? t('common.newestFirst') : t('common.oldestFirst')}</span>
-                  </button>
-                </Tooltip>
+              ) : (
+                <div
+                  className="relative group/descbody border border-transparent hover:border-gray-300 dark:hover:border-gray-600 rounded p-2 min-h-[2rem]"
+                  onDoubleClick={readOnly ? undefined : startEditingDescription}
+                >
+                  {item.description ? (
+                    <DescriptionWithInlineComments
+                      projectKey={projectKey ?? ''}
+                      itemNumber={itemNumber}
+                      description={item.description}
+                      readOnly={readOnly}
+                      onImageClick={handleImageClick}
+                      onAttachmentLinkClick={handleAttachmentLinkClick}
+                      openThreadRootId={openThreadRootId}
+                      onOpenThread={setOpenThreadRootId}
+                      subItems={subItemsData?.data}
+                      onConvertCheckbox={handleConvertCheckbox}
+                      convertingLine={convertingTarget?.displayId === currentDisplayId ? convertingTarget.line : null}
+                      convertError={
+                        fromCheckboxMutation.isError
+                          ? getLocalizedError(fromCheckboxMutation.error, t, 'workitems.detail.updateError')
+                          : null
+                      }
+                    />
+                  ) : (
+                    <span className="text-sm text-gray-400 dark:text-gray-500 italic">{t('workitems.detail.noDescription')}</span>
+                  )}
+                </div>
               )}
             </div>
 
-            {activeTab === 'comments' && <CommentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedCommentId={highlightedCommentId} onHighlightClear={() => setHighlightedCommentId(null)} onImageClick={handleImageClick} onAttachmentLinkClick={handleAttachmentLinkClick} draft={commentDraft} onDraftChange={setCommentDraft} readOnly={readOnly} itemVisibility={item?.visibility} onViewInline={setOpenThreadRootId} />}
-            {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
-            {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
-            {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
-            {activeTab === 'agent' && loomEnabled && <AgentTab projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} />}
-            {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
-            {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
-            {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}
+            {/* Sub-items */}
+            <SubItemList
+              key={currentDisplayId}
+              projectKey={projectKey ?? ''}
+              itemNumber={itemNumber}
+              parentPriority={item.priority}
+              readOnly={readOnly}
+              summary={item.sub_item_summary}
+            />
+
+            {/* Tabs */}
+            <div>
+              <div className="border-b border-gray-200 dark:border-gray-700 mb-4 flex items-center justify-between">
+                <nav className="flex gap-6 pr-8 overflow-x-auto scrollbar-none">
+                  {tabs.map((tab) => (
+                    <button
+                      key={tab.key}
+                      className={`pb-2 text-sm font-medium border-b-2 whitespace-nowrap ${
+                        activeTab === tab.key
+                          ? 'border-indigo-500 text-indigo-600 dark:text-indigo-400'
+                          : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300'
+                      }`}
+                      onClick={() => setActiveTab(tab.key)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </nav>
+                {(activeTab === 'comments' || activeTab === 'activity' || activeTab === 'attachments' || activeTab === 'time') && (
+                  <Tooltip content={sortOrder === 'desc' ? t('common.showingNewestFirst') : t('common.showingOldestFirst')}>
+                    <button
+                      className="text-xs text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 pb-2 flex items-center gap-1"
+                      onClick={() => setSortOrder((s) => (s === 'desc' ? 'asc' : 'desc'))}
+                    >
+                    <span className="text-base lg:text-xs">{sortOrder === 'desc' ? '\u2193' : '\u2191'}</span>
+                    <span className="hidden lg:inline">{sortOrder === 'desc' ? t('common.newestFirst') : t('common.oldestFirst')}</span>
+                    </button>
+                  </Tooltip>
+                )}
+              </div>
+
+              {activeTab === 'comments' && <CommentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedCommentId={highlightedCommentId} onHighlightClear={() => setHighlightedCommentId(null)} onImageClick={handleImageClick} onAttachmentLinkClick={handleAttachmentLinkClick} draft={commentDraft} onDraftChange={setCommentDraft} readOnly={readOnly} itemVisibility={item?.visibility} onViewInline={setOpenThreadRootId} />}
+              {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
+              {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+              {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
+              {activeTab === 'agent' && loomEnabled && <AgentTab projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} />}
+              {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
+              {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
+              {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}
+            </div>
           </div>
         </div>
 
         {/* Right sidebar (desktop only): pinned below the top bar and capped to
-            the window, scrolling inside when taller. w-54 with -mx-1 p-1 keeps
-            the fields 208px wide where they were, with room for focus rings. */}
+            the window, scrolling inside when taller. w-54 with -ml-1 p-1 keeps
+            the fields 208px wide from where they started, with room for focus
+            rings inside the scroll container; no right margin, since the root
+            clips anything past its right edge (the scrollbar). */}
         <aside
           aria-label={t('workitems.detail.properties')}
-          className="hidden lg:block sticky-below-header shrink-0 w-54 -mx-1 p-1 max-h-[calc(100dvh-var(--app-header-h)-3rem)] overflow-y-auto"
+          className="hidden lg:block sticky-below-header shrink-0 w-54 -ml-1 p-1 max-h-[calc(100dvh-var(--app-header-h)-3rem)] overflow-y-auto"
         >
           <DetailSidebar
             item={item}

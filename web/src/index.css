@@ -4,10 +4,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* The app shell's top bar is sticky: h-14 plus its 1px bottom border. Anchor
-   jumps and scrollIntoView stop below it rather than under it, and below a
-   page's own pinned header when one publishes its height as --page-sticky-h
-   (trackStickyHeaderHeight in web/src/utils/stickyHeader.ts, on the work item
-   page's header block). */
+   jumps and scrollIntoView stop below it rather than under it. */
 :root {
   --app-header-h: calc(3.5rem + 1px);
 }
@@ -58,8 +55,23 @@
   }
 }
 
+/* The content under a page header that is taller than a title row and pinned
+   with trackStickyHeaderHeight (web/src/utils/stickyHeader.ts), which
+   publishes the header's height as --page-sticky-h while it is sticky:
+   scrollIntoView, anchor jumps and focus stop below the header. The offset
+   sits on the content, never on html's scroll-padding-top, which would count
+   the pinned header and a pinned panel beside it as hidden too, so focusing
+   anything in them would scroll the page. Unset, the offset is 0. */
+@utility below-sticky-header {
+  scroll-margin-top: var(--page-sticky-h, 0px);
+
+  & * {
+    scroll-margin-top: var(--page-sticky-h, 0px);
+  }
+}
+
 html {
-  scroll-padding-top: calc(var(--app-header-h) + var(--page-sticky-h, 0px));
+  scroll-padding-top: var(--app-header-h);
   scrollbar-gutter: stable;
   scrollbar-color: #d1d5db #f9fafb;
   background-color: #f9fafb;

@@ -5,9 +5,10 @@
  * `html`'s `scroll-padding-top` covers only the top bar, so `scrollIntoView`,
  * anchor jumps and focus scrolling would land content under such a header.
  * While the element is sticky, this publishes its height as `--page-sticky-h`
- * on `<html>`, which `web/src/index.css` adds to the scroll padding. The
- * variable is removed while the element is not sticky (a breakpoint variant
- * like `lg:` turned it off) and when the element unmounts.
+ * on `<html>`, which the `below-sticky-header` utility (`web/src/index.css`)
+ * turns into a scroll margin on the content beneath the header. The variable
+ * is removed while the element is not sticky (a breakpoint variant like `lg:`
+ * turned it off) and when the element unmounts.
  *
  * A ResizeObserver fires once on `observe()` and on every size change, which
  * covers a wrapping title and crossing the breakpoint (the header's width

@@ -1,6 +1,6 @@
 # Scope switcher, desktop and mobile (ADEVT-138)
 
-Status: draft · 2026-12-04 · parent ADEVT-133 (UX navigation restructure) ·
+Status: approved by the owner · 2026-12-04 · parent ADEVT-133 (UX navigation restructure) ·
 builds on ADEVT-134 (scope state, merged into `main` and into this branch) ·
 runs in parallel with ADEVT-136 (one nav list instead of two sections), which
 is not merged

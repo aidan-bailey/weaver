@@ -405,6 +405,9 @@
   "sidebar.menu": "Menu",
   "sidebar.projects": "Projects",
   "sidebar.pickProject": "Pick a project to open this page",
+  "scope.global": "Global",
+  "scope.allProjects": "All projects",
+  "scope.switchProject": "Switch project",
 
   "workitems.title": "Work Items",
   "workitems.titleShort": "Items",

@@ -111,7 +111,10 @@ export function NamespaceProvider({ children }: { children: ReactNode }) {
       // Using resetQueries instead of removeQueries because removeQueries
       // silently destroys queries without notifying active observers,
       // leaving mounted components stuck in a permanent loading state.
-      queryClient.resetQueries({ queryKey: ['projects'] })
+      // ['projects', 'all'] lists every namespace, so a namespace change
+      // doesn't make it stale, and resetting it would blank the Project
+      // dropdown.
+      queryClient.resetQueries({ queryKey: ['projects'], predicate: (q) => q.queryKey[1] !== 'all' })
     },
     [activeSlug, queryClient],
   )

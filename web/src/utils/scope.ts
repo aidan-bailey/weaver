@@ -13,6 +13,9 @@
  * `/d/projects/<KEY>`. The URL is the source of truth; `useScope` falls back to
  * the remembered scope only on pages whose URL carries none.
  *
+ * Also decides which of the Items page's query params survive a scope switch
+ * (`carryParams`), and marks a navigation as a scope switch in router state.
+ *
  * Client-free (no `@/api/client`, directly or through imports) so Vitest can
  * import it.
  */
@@ -175,4 +178,63 @@ export function landingPath(
     projectKey !== null &&
     (projects ?? []).some((p) => p.key === projectKey && (p.namespace_slug || DEFAULT_NAMESPACE) === namespace)
   return scopeHome(exists ? remembered : { namespace, projectKey: null })
+}
+
+/** Params both Items pages read with the same name and meaning at every level. */
+const ALWAYS_CARRIED = ['q', 'view', 'type', 'priority', 'sort', 'order']
+/** The only assignee values both Items pages offer; user IDs don't carry. */
+const CARRIED_ASSIGNEES = new Set(['me', 'unassigned'])
+
+/**
+ * The query string for the Items page in `to`, built from the one in `from`
+ * (`search`, with or without the leading `?`), without the leading `?`; `''`
+ * when nothing carries. Only the Items page carries: a filter means something
+ * only where the target page offers the same one with the same values.
+ */
+export function carryParams(from: Scope, to: Scope, page: ScopePage | null, search: string): string {
+  if (page !== 'items') return ''
+  const source = new URLSearchParams(search)
+  const out = new URLSearchParams()
+  const fromProject = from.projectKey !== null
+  const toProject = to.projectKey !== null
+  const bothNamespaceLevel = !fromProject && !toProject
+  const bothProjects = fromProject && toProject
+  // IDs of a milestone or repository are valid in a namespace-level page only
+  // when it lists everything the project page did.
+  const toContainsFrom =
+    !toProject && (to.namespace === DEFAULT_NAMESPACE || to.namespace === from.namespace)
+
+  const copy = (fromName: string, toName = fromName) => {
+    const value = source.get(fromName)
+    if (value) out.set(toName, value)
+  }
+
+  for (const name of ALWAYS_CARRIED) copy(name)
+
+  const assignees = (source.get(fromProject ? 'assignee' : 'assignees') ?? '')
+    .split(',')
+    .filter((a) => CARRIED_ASSIGNEES.has(a))
+  if (assignees.length > 0) out.set(toProject ? 'assignee' : 'assignees', assignees.join(','))
+
+  if (bothNamespaceLevel) {
+    copy('status_category')
+    copy('label')
+    if (to.namespace === DEFAULT_NAMESPACE) copy('namespace')
+  }
+  if (toContainsFrom) {
+    copy(fromProject ? 'milestone' : 'milestones', 'milestones')
+    copy('repositories')
+  }
+  if (bothProjects) {
+    copy('hierarchy')
+    copy('dependency')
+  }
+  return out.toString()
+}
+
+/** Router state that marks a navigation as a scope switch rather than a click on a link. */
+export const SCOPE_SWITCH_STATE = { scopeSwitch: true } as const
+
+export function isScopeSwitch(state: unknown): boolean {
+  return typeof state === 'object' && state !== null && (state as { scopeSwitch?: unknown }).scopeSwitch === true
 }

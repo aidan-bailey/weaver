@@ -328,7 +328,7 @@ func main() {
 		BaseURL:           cfg.BaseURL,
 	}
 	// loomWeaver gives loom the Weaver URL and the Loom Agent's memory sync
-	// key once the server listens; nil when loom is off. Only the API runs
+	// key, started beside the HTTP server; nil when loom is off. Only the API runs
 	// it, not the worker: each run revokes the keys an earlier one minted.
 	var loomWeaver *service.LoomWeaverConnector
 	if loomCfg != nil {

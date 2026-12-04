@@ -16,8 +16,7 @@
 //     GET /chats/archive is a small zip, and POST /kill deletes the session.
 //   - memory sync: PUT /api/v1/weaver stores Weaver's origin and the Loom Agent
 //     key as loom does (204), refusing a key without the wvk_ prefix or a URL
-//     that is not an http(s) origin with a 400 quoting neither; DELETE forgets
-//     them.
+//     that is not an http(s) origin with a 400 quoting neither.
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
 // still lists a killed session, flagged killed, and reports paused.
 // GET /__stub/weaver (no auth) returns the last connection Weaver gave
@@ -58,9 +57,11 @@ function connectWeaver(res, body) {
   }
   const raw = typeof body?.url === 'string' ? body.url.trim() : ''
   if (/[?#]/.test(raw)) return send(res, 400, { error: 'the URL must have no query or fragment' })
+  // Like loom, trim one trailing slash: anything after the host left then is a path.
+  const trimmed = raw.replace(/\/$/, '')
   let u
   try {
-    u = new URL(raw.replace(/\/$/, ''))
+    u = new URL(trimmed)
   } catch {
     return send(res, 400, { error: 'the URL must be an absolute http or https URL with a host' })
   }
@@ -68,7 +69,7 @@ function connectWeaver(res, body) {
     return send(res, 400, { error: 'the URL must be an absolute http or https URL with a host' })
   }
   if (u.username || u.password) return send(res, 400, { error: 'the URL must have no user information' })
-  if (u.pathname !== '/' && u.pathname !== '') return send(res, 400, { error: 'the URL must be the API base, with no path' })
+  if (/^[^:]+:\/\/[^/]*\//.test(trimmed)) return send(res, 400, { error: 'the URL must be the API base, with no path' })
   weaver = { url: `${u.protocol}//${u.host}`, api_key: key, puts: weaver.puts + 1 }
   res.writeHead(204)
   res.end()
@@ -250,11 +251,6 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && path === '/api/v1/workspaces') return send(res, 200, WORKSPACES)
   if (req.method === 'POST' && path === '/api/v1/sessions') return create(res, body)
   if (req.method === 'PUT' && path === '/api/v1/weaver') return connectWeaver(res, body)
-  if (req.method === 'DELETE' && path === '/api/v1/weaver') {
-    weaver = { url: null, api_key: null, puts: weaver.puts }
-    res.writeHead(204)
-    return res.end()
-  }
 
   const m = path.match(/^\/api\/v1\/sessions\/(\d+)(\/.*)?$/)
   if (!m) return send(res, 404, { error: 'not found' })

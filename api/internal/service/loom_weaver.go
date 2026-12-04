@@ -20,8 +20,9 @@ import (
 const LoomMemorySyncKeyName = "loom memory sync"
 
 const (
-	loomWeaverMinBackoff = time.Second
-	loomWeaverMaxBackoff = 30 * time.Second
+	loomWeaverMinBackoff    = time.Second
+	loomWeaverMaxBackoff    = 30 * time.Second
+	loomWeaverRevokeTimeout = 10 * time.Second
 )
 
 // LoomWeaverClient gives loom Weaver's origin and the memory sync key
@@ -158,8 +159,11 @@ func (c *LoomWeaverConnector) attempt(ctx context.Context, key *mintedKey) error
 
 // revokePrevious revokes the agent's memory sync keys other than key: the
 // previous start's, and any a start left undelivered. A failure is logged;
-// loom already holds the new key.
+// loom already holds the new key. It runs on a context detached from ctx's
+// cancellation, so a shutdown starting now cannot leave the old key valid.
 func (c *LoomWeaverConnector) revokePrevious(ctx context.Context, key mintedKey) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), loomWeaverRevokeTimeout)
+	defer cancel()
 	keys, err := c.keys.ListByUserID(ctx, key.userID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("listing the loom agent's keys to revoke the previous memory sync key")

@@ -194,8 +194,8 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   in-progress status its workflow allows, through `Update` and as the starter. The move is
   best-effort: a failure is logged and the session stands.
 - Memory sync: at each start the API alone (`LoomWeaverConnector`,
-  `api/internal/service/loom_weaver.go`, run from `api/cmd/server/main.go` once the server
-  listens) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
+  `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
+  the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
   with `LOOM_AGENT_WEAVER_URL` to loom's `PUT /api/v1/weaver`, which loom's memory syncer then
   calls the memory routes with, so its writes are `claude`'s. It retries with backoff (1 s,
   doubling to 30 s) through loom being down, a 5xx, 401 or 404, and a missing or inactive bot

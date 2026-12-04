@@ -81,6 +81,9 @@ type lwKeys struct {
 	listErr   error
 	deleteErr error
 	minted    int
+	// beforeList runs as ListByUserID starts, before it checks its context
+	// the way a database call would.
+	beforeList func()
 }
 
 func (k *lwKeys) CreateAPIKey(_ context.Context, userID uuid.UUID, name string, permissions []string, expiresAt *time.Time) (*model.APIKey, string, error) {
@@ -98,7 +101,13 @@ func (k *lwKeys) CreateAPIKey(_ context.Context, userID uuid.UUID, name string, 
 	return &key, secret, nil
 }
 
-func (k *lwKeys) ListByUserID(_ context.Context, userID uuid.UUID) ([]model.APIKey, error) {
+func (k *lwKeys) ListByUserID(ctx context.Context, userID uuid.UUID) ([]model.APIKey, error) {
+	if k.beforeList != nil {
+		k.beforeList()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if k.listErr != nil {
 		return nil, k.listErr
 	}
@@ -111,7 +120,10 @@ func (k *lwKeys) ListByUserID(_ context.Context, userID uuid.UUID) ([]model.APIK
 	return out, nil
 }
 
-func (k *lwKeys) DeleteByID(_ context.Context, id uuid.UUID) error {
+func (k *lwKeys) DeleteByID(ctx context.Context, id uuid.UUID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if k.deleteErr != nil {
 		return k.deleteErr
 	}
@@ -478,6 +490,26 @@ func TestLoomWeaver_RevokeFailureAfterDeliveryIsLogged(t *testing.T) {
 				t.Errorf("logs lack the %s failure: %s", name, e.logs.String())
 			}
 		})
+	}
+}
+
+// Loom holds the new key, so a shutdown that starts as the previous key is
+// being revoked must not leave that key valid.
+func TestLoomWeaver_RevocationOutlivesShutdown(t *testing.T) {
+	e := newLWEnv(t, "")
+	old := e.keys.add(e.bot.ID, LoomMemorySyncKeyName)
+	ctx, cancel := context.WithCancel(zerolog.New(&e.logs).WithContext(context.Background()))
+	defer cancel()
+	e.keys.beforeList = cancel
+
+	if err := e.conn.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if e.keys.has(old) {
+		t.Errorf("the previous key survived a shutdown during revocation")
+	}
+	if strings.Contains(e.logs.String(), "error") {
+		t.Errorf("revocation logged an error: %s", e.logs.String())
 	}
 }
 

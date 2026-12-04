@@ -1,24 +1,18 @@
-import { NavLink, useLocation, useParams } from 'react-router-dom'
+import { NavLink, useLocation } from 'react-router-dom'
 import { useEffect, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
-import { useNamespacePath, toUrlSegment, fromUrlSegment } from '@/hooks/useNamespacePath'
+import { useNamespacePath, toUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useLastProjectKey, setLastProjectKey } from '@/hooks/useLastProjectKey'
+import { useScope } from '@/hooks/useScope'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
-import {
-  isCustomerOnly as isCustomerOnlyUser,
-  isCustomerProject as isCustomerInProject,
-  namespaceNavItems,
-  namespaceSectionLabel,
-  projectNavItems,
-  userNavItems,
-} from '@/utils/sidebarNav'
+import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
 import type { SidebarNavItem } from '@/utils/sidebarNav'
 import {
   FolderKanban,
@@ -30,20 +24,20 @@ import {
 
 interface AppSidebarProps {
   projectKey?: string
-  /** True when the active project is a customer-role project (show only Support nav) */
-  customerProject?: boolean
   /** Render only the mobile overlay (used in AppShell for global availability) */
   mobileOnly?: boolean
 }
 
 interface NavItem extends SidebarNavItem {
+  /** React key when `to` isn't unique or set; defaults to `to`. */
+  id?: string
   badge?: number
 }
 
-export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSidebarProps) {
+export function AppSidebar({ projectKey, mobileOnly }: AppSidebarProps) {
   const { t } = useTranslation()
-  const { p, segment } = useNamespacePath()
-  const { namespace: routeSegment } = useParams<{ namespace: string }>()
+  const { p } = useNamespacePath()
+  const { scope } = useScope()
   const { collapsed, toggleCollapsed, mobileOpen, closeMobile } = useSidebar('app')
   const { guardRef, guardedNavigate } = useNavigationGuard()
   const location = useLocation()
@@ -77,12 +71,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
     }
   }, [projectKey, storedLastProjectKey])
 
-  const activeProjectKey = projectKey ?? storedLastProjectKey ?? undefined
   const { user } = useAuth()
-
-  // Detect customer project: explicit prop or derived from portal_projects for the remembered project
-  const isCustomerProject = !!customerProject
-    || (!projectKey && isCustomerInProject(user, activeProjectKey))
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
   const isCustomerOnly = isCustomerOnlyUser(user)
@@ -103,26 +92,17 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
     return item
   })
 
-  const projectBase = activeProjectKey ? p(`/projects/${activeProjectKey}`) : ''
   const { enabled: agentsEnabled } = useLoomSettings()
 
-  // Namespace-level pages: all namespaces in `d`, otherwise the active one. The
-  // heading follows the URL, which is right before the namespace list has loaded.
-  const urlSegment = routeSegment ?? segment
-  const namespaceNav: NavItem[] = namespaceNavItems(t, `/${segment}`, agentsEnabled)
-  const namespaceHeading = namespaceSectionLabel(
-    t,
-    urlSegment,
-    namespaces.find((ns) => ns.slug === fromUrlSegment(urlSegment))?.display_name,
-  )
-
-  const projectNav: NavItem[] = activeProjectKey
-    ? projectNavItems(t, projectBase, isCustomerProject, agentsEnabled)
-    : []
+  // One list for the current scope: a project's pages, or under Project = All
+  // the namespace's. Disabled entries are not rendered yet.
+  const scopedNav: NavItem[] = scopedNavItems(t, scope, user, agentsEnabled)
+    .filter((item) => !item.disabled)
+    .map((item) => ({ ...item, id: item.page }))
 
   function renderNavItem(item: NavItem, showLabels: boolean) {
     return (
-      <li key={item.to}>
+      <li key={item.id ?? item.to}>
         <NavLink
           to={item.to}
           end={item.end}
@@ -172,7 +152,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
 
   function renderProjectsLink(showLabels: boolean) {
     // When a project is active: expanded shows icon + Projects + badge right-aligned; collapsed shows full-width badge
-    if (activeProjectKey) {
+    if (scope.projectKey) {
       if (!showLabels) {
         // Collapsed: full-width project key badge
         return (
@@ -194,7 +174,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
                 }`
               }
             >
-              {activeProjectKey}
+              {scope.projectKey}
               <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50">
                 {t('sidebar.projects')}
               </span>
@@ -226,7 +206,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
             <FolderKanban className="h-5 w-5 shrink-0" />
             <span className="flex-1 truncate">{t('sidebar.projects')}</span>
             <span className="ml-auto inline-flex items-center justify-center rounded-md bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 text-xs font-bold px-1.5 py-1 shrink-0">
-              {activeProjectKey}
+              {scope.projectKey}
             </span>
           </NavLink>
         </li>
@@ -374,32 +354,15 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
         {/* Namespace banner */}
         {renderNamespaceBanner(showLabels)}
 
-        {/* Namespace-level pages — hidden when user is customer in all projects */}
-        {!isCustomerOnly && (
-          <>
-            {showLabels ? (
-              <div className="px-3 pt-1 pb-1 text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider truncate">
-                {namespaceHeading}
-              </div>
-            ) : (
-              <div className="border-t border-gray-200 dark:border-gray-700 my-1" />
-            )}
-            <ul className="space-y-1">
-              {namespaceNav.map((item) => renderNavItem(item, showLabels))}
-            </ul>
-            <div className="border-t border-gray-200 dark:border-gray-700 my-2" />
-          </>
-        )}
-
         {/* Projects section */}
         <ul className="space-y-1">
           {renderProjectsLink(showLabels)}
         </ul>
 
-        {/* Active project context */}
-        {activeProjectKey && projectNav.length > 0 && (
+        {/* The current scope's pages */}
+        {scopedNav.length > 0 && (
           <ul className="space-y-1 mt-1">
-            {projectNav.map((item) => renderNavItem(item, showLabels))}
+            {scopedNav.map((item) => renderNavItem(item, showLabels))}
           </ul>
         )}
       </>

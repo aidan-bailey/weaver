@@ -109,7 +109,7 @@ test.describe('Mobile hamburger menu', () => {
 
     // Project context items must appear in mobile menu (TF-215 bug fix)
     await expect(dropdown.getByText('Overview')).toBeVisible();
-    // The namespace section has its own Items and Milestones; pick the project's by href.
+    // Items and Milestones are listed once, scoped to the project; the href pins the scope.
     await expect(dropdown.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
     await expect(dropdown.getByText('Queues')).toBeVisible();
     await expect(dropdown.locator(`a[href$="/projects/${testProject.key}/milestones"]`)).toBeVisible();

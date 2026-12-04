@@ -89,10 +89,8 @@ test.describe('Command palette — navigation catalog', () => {
     for (const label of ['Overview', 'Queues', 'Workflows', 'Settings']) {
       await expect(navRow(page, label)).toHaveCount(1);
     }
-    // Items and Milestones are listed twice: once for the project, once for the
-    // namespace-level pages.
     for (const label of ['Items', 'Milestones']) {
-      await expect(navRow(page, label)).toHaveCount(2);
+      await expect(navRow(page, label)).toHaveCount(1);
     }
     // Personal pages and preferences, which do not depend on a project.
     for (const label of ['Projects', 'Inbox', 'Watchlist', 'Feed', 'Profile', 'Appearance']) {
@@ -115,9 +113,8 @@ test.describe('Command palette — navigation catalog', () => {
 
     await openPaletteAndType(page, 'milestone');
 
-    // The project's row comes first; the namespace-level Milestones follows it.
     const rows = navRow(page, 'Milestones');
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(1);
     await rows.first().click();
 
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/milestones$`), {

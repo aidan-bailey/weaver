@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { namespaceSectionLabel } from './sidebarNav'
+import { namespaceSectionLabel, scopedNavItems } from './sidebarNav'
+import type { NavUser, ScopedNavItem } from './sidebarNav'
+import { GLOBAL_SCOPE } from './scope'
+import type { Scope } from './scope'
 
 const t = (key: string) => `[${key}]`
 
@@ -16,5 +19,69 @@ describe('namespaceSectionLabel', () => {
   it('falls back to the URL segment while the namespace list is still loading', () => {
     expect(namespaceSectionLabel(t, 'personal')).toBe('personal')
     expect(namespaceSectionLabel(t, 'personal', '')).toBe('personal')
+  })
+})
+
+const PROJECT: Scope = { namespace: 'personal', projectKey: 'ADEVT' }
+const NS_ALL: Scope = { namespace: 'personal', projectKey: null }
+const MEMBER: NavUser = { global_role: 'member', total_project_count: 3 }
+const keys = (items: ScopedNavItem[]) => items.map((i) => i.label)
+const ALL_PAGES = ['[sidebar.overview]', '[sidebar.items]', '[sidebar.milestones]', '[sidebar.repositories]',
+  '[sidebar.queues]', '[sidebar.workflows]', '[sidebar.settings]']
+
+describe('scopedNavItems', () => {
+  it('links every page of a project', () => {
+    const items = scopedNavItems(t, PROJECT, MEMBER)
+    expect(keys(items)).toEqual(ALL_PAGES)
+    expect(items.every((i) => !i.disabled)).toBe(true)
+    expect(items.map((i) => i.to)).toEqual([
+      '/personal/projects/ADEVT', '/personal/projects/ADEVT/items', '/personal/projects/ADEVT/milestones',
+      '/personal/projects/ADEVT/repositories', '/personal/projects/ADEVT/queues',
+      '/personal/projects/ADEVT/workflows', '/personal/projects/ADEVT/settings',
+    ])
+    expect(items.map((i) => i.end)).toEqual([true, false, false, false, false, false, false])
+  })
+  it('lists Agents between Repositories and Queues only while loom is on', () => {
+    expect(keys(scopedNavItems(t, PROJECT, MEMBER, true))[4]).toBe('[sidebar.agents]')
+    expect(scopedNavItems(t, PROJECT, MEMBER, true)[4].to).toBe('/personal/projects/ADEVT/agents')
+    expect(keys(scopedNavItems(t, PROJECT, MEMBER, false))).not.toContain('[sidebar.agents]')
+    expect(scopedNavItems(t, NS_ALL, MEMBER, true).find((i) => i.page === 'agents')?.to).toBe('/personal/agents')
+  })
+  it('greys out the project-only pages under All, with no path', () => {
+    const items = scopedNavItems(t, GLOBAL_SCOPE, MEMBER)
+    expect(keys(items)).toEqual(ALL_PAGES)
+    expect(items.filter((i) => i.disabled).map((i) => i.page)).toEqual(['overview', 'queues', 'workflows', 'settings'])
+    expect(items.filter((i) => i.disabled).every((i) => i.to === '')).toBe(true)
+    expect(items.filter((i) => !i.disabled).map((i) => i.to)).toEqual(['/d/items', '/d/milestones', '/d/repositories'])
+  })
+  it("greys out Settings under a namespace's All", () => {
+    const settings = scopedNavItems(t, NS_ALL, MEMBER).find((i) => i.page === 'settings')
+    expect(settings).toMatchObject({ disabled: true, to: '' })
+  })
+  it('lists each label once in every scope', () => {
+    for (const scope of [GLOBAL_SCOPE, NS_ALL, PROJECT]) {
+      for (const agents of [false, true]) {
+        const labels = keys(scopedNavItems(t, scope, MEMBER, agents))
+        expect(new Set(labels).size).toBe(labels.length)
+      }
+    }
+  })
+  it("gives a customer in the scope's project Support only", () => {
+    const customer: NavUser = { global_role: 'member', total_project_count: 3, portal_projects: [{ project_key: 'ADEVT' }] }
+    expect(scopedNavItems(t, PROJECT, customer, true)).toEqual([
+      expect.objectContaining({ page: 'support', label: '[sidebar.support]', to: '/personal/projects/ADEVT/support', disabled: false }),
+    ])
+  })
+  it('gives a system admin every page even for a portal project', () => {
+    const admin: NavUser = { global_role: 'admin', portal_projects: [{ project_key: 'ADEVT' }] }
+    expect(keys(scopedNavItems(t, PROJECT, admin))).toEqual(ALL_PAGES)
+  })
+  it('gives a customer-only user nothing under All', () => {
+    const customerOnly: NavUser = { global_role: 'member', total_project_count: 1, portal_projects: [{ project_key: 'ADEVT' }] }
+    expect(scopedNavItems(t, GLOBAL_SCOPE, customerOnly, true)).toEqual([])
+  })
+  it('gives a mixed user the All entries', () => {
+    const mixed: NavUser = { global_role: 'member', total_project_count: 3, portal_projects: [{ project_key: 'ADEVT' }] }
+    expect(keys(scopedNavItems(t, NS_ALL, mixed))).toEqual(ALL_PAGES)
   })
 })

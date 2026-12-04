@@ -25,10 +25,14 @@ test.describe('Unified sidebar', () => {
     await expect(sidebar.getByText('Feed')).toBeVisible();
     await expect(sidebar.getByText('Watchlist')).toBeVisible();
 
-    // Project section items should also be visible
-    await expect(sidebar.getByText('Overview')).toBeVisible();
-    // The namespace section has its own Items link; pick the project's by href.
-    await expect(sidebar.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
+    // One scoped list: each page of the project is linked once.
+    for (const name of ['Overview', 'Items', 'Milestones', 'Repositories', 'Queues', 'Workflows', 'Settings']) {
+      await expect(sidebar.getByRole('link', { name, exact: true })).toHaveCount(1);
+    }
+    await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute(
+      'href',
+      `/d/projects/${testProject.key}/items`,
+    );
   });
 
   test('shows project context with badge in sidebar and name in top bar', async ({ page, testProject }) => {
@@ -61,8 +65,7 @@ test.describe('Unified sidebar', () => {
     await expect(sidebar.getByText('Projects')).toBeVisible();
   });
 
-  test('project list page remembers last project in sidebar', async ({ page, testProject }) => {
-    // Visit a project first to set the "last project"
+  test('the project list shows the All scope', async ({ page, testProject }) => {
     await page.goto(`/d/projects/${testProject.key}/items`);
     await waitForPageReady(page);
 
@@ -71,11 +74,12 @@ test.describe('Unified sidebar', () => {
     await sidebar.getByText('Projects').click();
     await expect(page).toHaveURL(/\/d\/projects$/, { timeout: 5000 });
 
-    // Sidebar should still show the last project context
+    // The project list is Project = All: no project badge, no project links
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByText('Inbox')).toBeVisible();
-    await expect(sidebar.getByText(testProject.key)).toBeVisible();
-    await expect(sidebar.getByText('Overview')).toBeVisible();
+    await expect(sidebar.getByText(testProject.key)).toHaveCount(0);
+    await expect(sidebar.locator(`a[href*="/projects/${testProject.key}"]`)).toHaveCount(0);
+    await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute('href', '/d/items');
   });
 
   test('switching projects updates sidebar and top bar', async ({ request, testUser, testProject, page }) => {
@@ -117,8 +121,31 @@ test.describe('Unified sidebar', () => {
     // Sidebar should still show the project section from the last visited project
     await expect(sidebar.getByText(testProject.key)).toBeVisible();
     await expect(sidebar.getByText('Overview')).toBeVisible();
-    // The namespace section has its own Items link; pick the project's by href.
-    await expect(sidebar.locator(`a[href$="/projects/${testProject.key}/items"]`)).toBeVisible();
+    // The one Items link is the remembered project's.
+    await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute(
+      'href',
+      `/d/projects/${testProject.key}/items`,
+    );
+  });
+
+  test('a deleted remembered project drops out of the sidebar on user pages', async ({
+    request,
+    testUser,
+    page,
+  }) => {
+    const key = `D${randomUUID().slice(0, 4).toUpperCase()}`;
+    await api.createProject(request, testUser.token, key, `Doomed ${key}`);
+
+    await page.goto(`/d/projects/${key}/items`);
+    await waitForPageReady(page);
+    await api.deleteProject(request, testUser.token, key);
+
+    await page.goto('/user/inbox');
+    await waitForPageReady(page);
+
+    const sidebar = page.locator('nav.hidden.sm\\:block');
+    await expect(sidebar.locator(`a[href*="/projects/${key}"]`)).toHaveCount(0);
+    await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute('href', '/d/items');
   });
 
   test('sidebar state shared between user and project pages', async ({ page, testProject }) => {

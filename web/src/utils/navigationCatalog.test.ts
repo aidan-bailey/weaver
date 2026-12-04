@@ -3,14 +3,10 @@ import { buildNavigationCatalog } from './navigationCatalog'
 import type { CatalogNamespace, NavigationCatalogInput, NavigationEntry } from './navigationCatalog'
 import { matchNavigationItems } from './navigationSearch'
 import * as sidebarNav from './sidebarNav'
-import {
-  namespaceNavItems,
-  preferencesNavItems,
-  projectNavItems,
-  systemSettingsNavItems,
-  userNavItems,
-} from './sidebarNav'
+import { preferencesNavItems, scopedNavItems, systemSettingsNavItems, userNavItems } from './sidebarNav'
 import type { NavUser, SidebarNavItem } from './sidebarNav'
+import { GLOBAL_SCOPE } from './scope'
+import type { Scope } from './scope'
 
 /** Stand-in for i18next's `t`: echoes the key so tests assert on keys, not copy. */
 function keyEcho(key: string, params?: Record<string, unknown>): string {
@@ -45,6 +41,8 @@ const TEAM_NS: CatalogNamespace = {
   is_default: false,
 }
 
+const TF: Scope = { namespace: 'default', projectKey: 'TF' }
+
 const MEMBER: NavUser = { global_role: 'member', total_project_count: 3 }
 const ADMIN: NavUser = { global_role: 'admin', total_project_count: 3 }
 
@@ -54,6 +52,7 @@ function build(overrides: Partial<NavigationCatalogInput> = {}): NavigationEntry
     p: (path) => `/d${path}`,
     toSegment: (slug) => (slug === 'default' ? 'd' : slug),
     user: MEMBER,
+    scope: GLOBAL_SCOPE,
     namespaces: [],
     ...overrides,
   })
@@ -63,10 +62,13 @@ const labels = (entries: NavigationEntry[]) => entries.map((e) => e.label)
 const inGroup = (entries: NavigationEntry[], group: NavigationEntry['group']) =>
   entries.filter((e) => e.group === group)
 
-describe('buildNavigationCatalog — active project', () => {
-  it('lists the project sections for the active project', () => {
-    const project = inGroup(build({ activeProjectKey: 'TF' }), 'project')
-    expect(labels(project)).toEqual([
+describe('buildNavigationCatalog — scope pages', () => {
+  const routes = (entries: NavigationEntry[]) =>
+    entries.map((e) => (e.target.kind === 'route' ? e.target.to : ''))
+
+  it("lists the pages of the scope's project", () => {
+    const scope = inGroup(build({ scope: TF }), 'scope')
+    expect(labels(scope)).toEqual([
       'sidebar.overview',
       'sidebar.items',
       'sidebar.milestones',
@@ -75,14 +77,14 @@ describe('buildNavigationCatalog — active project', () => {
       'sidebar.workflows',
       'sidebar.settings',
     ])
-    expect(project[0].target).toEqual({ kind: 'route', to: '/d/projects/TF/' })
-    expect(project[1].target).toEqual({ kind: 'route', to: '/d/projects/TF/items' })
-    expect(project[3].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
+    expect(scope[0].target).toEqual({ kind: 'route', to: '/d/projects/TF' })
+    expect(scope[1].target).toEqual({ kind: 'route', to: '/d/projects/TF/items' })
+    expect(scope[3].target).toEqual({ kind: 'route', to: '/d/projects/TF/repositories' })
   })
 
   it('lists Agents between Repositories and Queues when agents are enabled', () => {
-    const project = inGroup(build({ activeProjectKey: 'TF', agentsEnabled: true }), 'project')
-    expect(labels(project)).toEqual([
+    const scope = inGroup(build({ scope: TF, agentsEnabled: true }), 'scope')
+    expect(labels(scope)).toEqual([
       'sidebar.overview',
       'sidebar.items',
       'sidebar.milestones',
@@ -92,25 +94,29 @@ describe('buildNavigationCatalog — active project', () => {
       'sidebar.workflows',
       'sidebar.settings',
     ])
-    expect(project[4].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
+    expect(scope[4].target).toEqual({ kind: 'route', to: '/d/projects/TF/agents' })
   })
 
   it('leaves Agents out while agents are disabled', () => {
-    const routes = inGroup(build({ activeProjectKey: 'TF', agentsEnabled: false }), 'project').map((e) =>
-      e.target.kind === 'route' ? e.target.to : '',
-    )
-    expect(routes).not.toContain('/d/projects/TF/agents')
+    const scope = inGroup(build({ scope: TF, agentsEnabled: false }), 'scope')
+    expect(routes(scope)).not.toContain('/d/projects/TF/agents')
   })
 
-  it('gives a customer Support only, even with agents enabled', () => {
-    expect(projectNavItems(keyEcho, '/d/projects/TF', true, true).map((i) => i.label)).toEqual(['sidebar.support'])
+  it('lists only the pages that work under All, with no project-only ones', () => {
+    const scope = inGroup(build(), 'scope')
+    expect(labels(scope)).toEqual(['sidebar.items', 'sidebar.milestones', 'sidebar.repositories'])
+    expect(routes(scope)).toEqual(['/d/items', '/d/milestones', '/d/repositories'])
+    expect(labels(scope)).not.toContain('sidebar.overview')
+    expect(labels(scope)).not.toContain('sidebar.queues')
+    expect(labels(scope)).not.toContain('sidebar.workflows')
+    expect(labels(scope)).not.toContain('sidebar.settings')
   })
 
-  it('omits the project group entirely when no project is active', () => {
-    const entries = build()
-    expect(inGroup(entries, 'project')).toEqual([])
-    // The rest of the catalog is unaffected.
-    expect(inGroup(entries, 'preferences')).toHaveLength(5)
+  it("lists a namespace's pages under its All, with Settings only as a namespace row", () => {
+    const entries = build({ scope: { namespace: 'acme', projectKey: null }, namespaces: [TEAM_NS] })
+    expect(routes(inGroup(entries, 'scope'))).toEqual(['/acme/items', '/acme/milestones', '/acme/repositories'])
+    const settings = entries.filter((e) => e.target.kind === 'route' && e.target.to === '/acme/settings')
+    expect(settings.map((e) => e.group)).toEqual(['namespace'])
   })
 
   it('gives a customer in that project Support and nothing else', () => {
@@ -119,9 +125,23 @@ describe('buildNavigationCatalog — active project', () => {
       total_project_count: 5,
       portal_projects: [{ project_key: 'TF' }],
     }
-    const project = inGroup(build({ user: customer, activeProjectKey: 'TF' }), 'project')
-    expect(labels(project)).toEqual(['sidebar.support'])
-    expect(project[0].target).toEqual({ kind: 'route', to: '/d/projects/TF/support' })
+    const scope = inGroup(build({ user: customer, scope: TF }), 'scope')
+    expect(labels(scope)).toEqual(['sidebar.support'])
+    expect(scope[0].target).toEqual({ kind: 'route', to: '/d/projects/TF/support' })
+  })
+
+  it('is empty for a user who is a customer in every project, under All', () => {
+    const customerOnly: NavUser = {
+      global_role: 'member',
+      total_project_count: 1,
+      portal_projects: [{ project_key: 'TF' }],
+    }
+    expect(inGroup(build({ user: customerOnly, agentsEnabled: true }), 'scope')).toEqual([])
+  })
+
+  it('lists each page once', () => {
+    const scope = labels(inGroup(build({ scope: TF, agentsEnabled: true }), 'scope'))
+    expect(new Set(scope).size).toBe(scope.length)
   })
 
   it('gives a system admin the full sections even for a portal project', () => {
@@ -130,13 +150,13 @@ describe('buildNavigationCatalog — active project', () => {
       total_project_count: 5,
       portal_projects: [{ project_key: 'TF' }],
     }
-    const project = inGroup(build({ user: adminCustomer, activeProjectKey: 'TF' }), 'project')
-    expect(labels(project)).toContain('sidebar.overview')
-    expect(labels(project)).not.toContain('sidebar.support')
+    const scope = inGroup(build({ user: adminCustomer, scope: TF }), 'scope')
+    expect(labels(scope)).toContain('sidebar.overview')
+    expect(labels(scope)).not.toContain('sidebar.support')
   })
 
   it('carries the sidebar icon for every entry', () => {
-    for (const entry of build({ activeProjectKey: 'TF', namespaces: [DEFAULT_NS, TEAM_NS] })) {
+    for (const entry of build({ scope: TF, namespaces: [DEFAULT_NS, TEAM_NS] })) {
       expect(entry.icon).toBeTruthy()
     }
   })
@@ -144,7 +164,7 @@ describe('buildNavigationCatalog — active project', () => {
   it('gives every entry a unique id', () => {
     const entries = build({
       user: ADMIN,
-      activeProjectKey: 'TF',
+      scope: TF,
       namespaces: [DEFAULT_NS, TEAM_NS],
     })
     expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length)
@@ -180,62 +200,19 @@ describe('buildNavigationCatalog — the project list', () => {
     expect(projectsRow(build())?.target).toEqual({ kind: 'route', to: '/d/projects' })
   })
 
-  it('is present when no project is active — the palette is the only way there', () => {
+  it('is present under All — the palette is the only way there', () => {
     const entries = build()
-    expect(inGroup(entries, 'project')).toEqual([])
-    expect(projectsRow(entries)).toBeDefined()
+    expect(projectsRow(entries)?.group).toBe('user')
   })
 
-  it('is present when a project is active, and is not one of that project\'s sections', () => {
-    const entries = build({ activeProjectKey: 'TF' })
+  it("is present under a project, and is not one of the scope's pages", () => {
+    const entries = build({ scope: TF })
     expect(projectsRow(entries)?.group).toBe('user')
-    expect(labels(inGroup(entries, 'project'))).not.toContain('sidebar.projects')
+    expect(labels(inGroup(entries, 'scope'))).not.toContain('sidebar.projects')
   })
 
   it('is matchable by name from the very first character', () => {
     expect(labels(matchNavigationItems(build(), 'sidebar.proj'))).toEqual(['sidebar.projects'])
-  })
-})
-
-describe('buildNavigationCatalog — namespace pages', () => {
-  const nsRoutes = (entries: NavigationEntry[]) =>
-    inGroup(entries, 'namespacePages').map((e) => (e.target.kind === 'route' ? e.target.to : ''))
-
-  it('lists Items, Milestones and Repositories under the active namespace', () => {
-    const entries = inGroup(build(), 'namespacePages')
-    expect(labels(entries)).toEqual(['sidebar.items', 'sidebar.milestones', 'sidebar.repositories'])
-    expect(nsRoutes(build())).toEqual(['/d/items', '/d/milestones', '/d/repositories'])
-  })
-
-  it('prefixes the routes with a non-default namespace segment', () => {
-    const entries = build({ p: (path) => `/acme${path}` })
-    expect(nsRoutes(entries)).toEqual(['/acme/items', '/acme/milestones', '/acme/repositories'])
-  })
-
-  it('adds Agents only when agents are enabled', () => {
-    expect(nsRoutes(build({ agentsEnabled: false }))).not.toContain('/d/agents')
-    expect(nsRoutes(build({ agentsEnabled: true }))).toEqual([
-      '/d/items',
-      '/d/milestones',
-      '/d/repositories',
-      '/d/agents',
-    ])
-  })
-
-  it('is absent for a user who is a customer in every project', () => {
-    const customerOnly: NavUser = {
-      global_role: 'member',
-      total_project_count: 1,
-      portal_projects: [{ project_key: 'TF' }],
-    }
-    expect(inGroup(build({ user: customerOnly, agentsEnabled: true }), 'namespacePages')).toEqual([])
-  })
-
-  it('does not collide with the active project\'s own Items entry', () => {
-    const entries = build({ activeProjectKey: 'TF', agentsEnabled: true })
-    const routes = entries.flatMap((e) => (e.target.kind === 'route' ? [e.target.to] : []))
-    expect(routes).toContain('/d/items')
-    expect(routes).toContain('/d/projects/TF/items')
   })
 })
 
@@ -274,7 +251,7 @@ describe('buildNavigationCatalog — system admin gate', () => {
   })
 
   it('never leaks an /admin route into a member catalog', () => {
-    const entries = build({ user: MEMBER, activeProjectKey: 'TF', namespaces: [DEFAULT_NS, TEAM_NS] })
+    const entries = build({ user: MEMBER, scope: TF, namespaces: [DEFAULT_NS, TEAM_NS] })
     const routes = entries.flatMap((e) => (e.target.kind === 'route' ? [e.target.to] : []))
     expect(routes.filter((r) => r.startsWith('/admin'))).toEqual([])
   })
@@ -313,18 +290,17 @@ describe('buildNavigationCatalog — namespaces', () => {
 
 describe('buildNavigationCatalog — translation', () => {
   it('takes labels from t, so a locale switch changes what matches', () => {
-    const english = build({ activeProjectKey: 'TF' })
-    const french = build({ t: frenchT, activeProjectKey: 'TF' })
+    const english = build({ scope: TF })
+    const french = build({ t: frenchT, scope: TF })
 
     expect(labels(french)).toContain("Vue d'ensemble")
     expect(labels(french)).toContain('Éléments')
     expect(labels(french)).toContain('Profil')
 
     // "Éléments" is only reachable in French; "sidebar.items" only in English.
-    // Two rows each: the project's Items and the namespace-level Items.
-    expect(matchNavigationItems(french, 'elem')).toHaveLength(2)
+    expect(matchNavigationItems(french, 'elem')).toHaveLength(1)
     expect(matchNavigationItems(english, 'elem')).toHaveLength(0)
-    expect(matchNavigationItems(english, 'sidebar.items')).toHaveLength(2)
+    expect(matchNavigationItems(english, 'sidebar.items')).toHaveLength(1)
   })
 
   it('matches accented translated labels without the accents', () => {
@@ -336,7 +312,7 @@ describe('buildNavigationCatalog — translation', () => {
 /**
  * The rule from CLAUDE.md — every sidebar destination is reachable from the
  * palette — holds by construction *within* a builder: `buildNavigationCatalog`
- * maps the very array the sidebar renders, so a page added to `projectNavItems`
+ * maps the very array the sidebar renders, so a page added to `scopedNavItems`
  * cannot go missing. What is not automatic is the wiring: a brand-new sidebar
  * section means a brand-new builder in `sidebarNav`, and nothing stops it from
  * being rendered by a sidebar and never handed to the catalog. That is the gap
@@ -349,9 +325,9 @@ describe('every shared sidebar builder is wired into the catalog', () => {
    * cannot add a sidebar section without deciding whether the palette lists it.
    */
   const builderCalls: Record<string, () => SidebarNavItem[]> = {
-    projectNavItems: () => projectNavItems(keyEcho, '/d/projects/TF', false, true),
+    // A project scope disables nothing, so every destination is in the catalog.
+    scopedNavItems: () => scopedNavItems(keyEcho, TF, ADMIN, true),
     userNavItems: () => userNavItems(keyEcho),
-    namespaceNavItems: () => namespaceNavItems(keyEcho, '/d', true),
     preferencesNavItems: () => preferencesNavItems(keyEcho),
     systemSettingsNavItems: () => systemSettingsNavItems(keyEcho),
   }
@@ -364,8 +340,8 @@ describe('every shared sidebar builder is wired into the catalog', () => {
   })
 
   it('lists every destination those builders produce', () => {
-    // An admin with an active project sees every group at once.
-    const routes = build({ user: ADMIN, activeProjectKey: 'TF', agentsEnabled: true }).flatMap((e) =>
+    // An admin in a project sees every group at once.
+    const routes = build({ user: ADMIN, scope: TF, agentsEnabled: true }).flatMap((e) =>
       e.target.kind === 'route' ? [e.target.to] : [],
     )
     for (const [name, call] of Object.entries(builderCalls)) {

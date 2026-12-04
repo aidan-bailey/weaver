@@ -49,7 +49,7 @@ export function ProjectDetailPage() {
     return (
       <div className={`${containerClass(true)} py-6`}>
         <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-          <AppSidebar projectKey={projectKey} customerProject />
+          <AppSidebar projectKey={projectKey} />
           <div className="flex-1 min-w-0">
             <Routes>
               <Route index element={<Navigate to={supportHome} replace />} />

@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Pencil, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Toggle } from '@/components/ui/Toggle'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -15,6 +15,7 @@ interface TransitionActionRowProps {
   busy: boolean
   onMove: (delta: -1 | 1) => void
   onToggle: (enabled: boolean) => void
+  onEdit: () => void
   onDelete: () => void
 }
 
@@ -30,6 +31,7 @@ export function TransitionActionRow({
   busy,
   onMove,
   onToggle,
+  onEdit,
   onDelete,
 }: TransitionActionRowProps) {
   const { t } = useTranslation()
@@ -83,6 +85,16 @@ export function TransitionActionRow({
           </button>
         </Tooltip>
         <Toggle enabled={action.enabled} onChange={onToggle} label={t('admin.workflowActions.enabled')} />
+        <Tooltip content={t('admin.workflowActions.edit')}>
+          <button
+            type="button"
+            aria-label={t('admin.workflowActions.edit')}
+            onClick={onEdit}
+            className={iconButton}
+          >
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </Tooltip>
         <Tooltip content={t('admin.workflowActions.delete')}>
           <button
             type="button"

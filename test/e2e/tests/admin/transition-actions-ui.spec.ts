@@ -151,3 +151,174 @@ adminTest('admin disables, reorders and deletes actions, and the changes persist
     await api.deleteWorkflow(request, adminToken, wf.id);
   }
 });
+
+adminTest('admin sets up the three ADEVT-116 examples entirely through the UI', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const dialog = page.getByRole('dialog');
+
+    // Open -> In Progress: start a new session
+    const s1 = section(page, 'Open', 'In Progress');
+    await expand(s1);
+    await s1.getByRole('button', { name: 'Add action' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Add action', exact: true })).toBeVisible();
+    await dialog.getByLabel('Action type', { exact: true }).selectOption('start_session');
+    await dialog.getByLabel('Session policy', { exact: true }).selectOption('new');
+    const prompt = dialog.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Work on ');
+    await dialog.getByRole('button', { name: 'Insert {{display_id}}', exact: true }).click();
+    await page.keyboard.type(': ');
+    await dialog.getByRole('button', { name: 'Insert {{title}}', exact: true }).click();
+    await expect(prompt).toHaveValue('Work on {{display_id}}: {{title}}');
+    await dialog.getByRole('checkbox', { name: 'Comments', exact: true }).check();
+    await dialog.getByRole('checkbox', { name: 'Description', exact: true }).check();
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(s1).toContainText('1 action');
+
+    // In Progress -> In Review: prompt the existing session
+    const s2 = section(page, 'In Progress', 'In Review');
+    await expand(s2);
+    await s2.getByRole('button', { name: 'Add action' }).click();
+    await dialog.getByLabel('Action type', { exact: true }).selectOption('prompt_session');
+    await dialog.getByLabel('Session policy', { exact: true }).selectOption('reuse');
+    await dialog
+      .getByRole('textbox', { name: 'Prompt', exact: true })
+      .fill('List a human review checklist for {{display_id}} and every assumption you made.');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(s2).toContainText('1 action');
+
+    // In Review -> Done: end the session after a final prompt
+    const s3 = section(page, 'In Review', 'Done');
+    await expand(s3);
+    await s3.getByRole('button', { name: 'Add action' }).click();
+    await dialog.getByLabel('Action type', { exact: true }).selectOption('end_session');
+    await expect(dialog.getByLabel('Session policy', { exact: true }).locator('option')).toHaveText(['End']);
+    await dialog
+      .getByRole('textbox', { name: 'Final prompt (optional)', exact: true })
+      .fill('Create follow-up items for any minor work left on {{display_id}}.');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(s3).toContainText('1 action');
+
+    await page.reload();
+    await expect(s1).toContainText('1 action');
+    await expect(s2).toContainText('1 action');
+    await expect(s3).toContainText('1 action');
+
+    const t1 = tid(wf, 'open', 'in_progress');
+    const t2 = tid(wf, 'in_progress', 'in_review');
+    const t3 = tid(wf, 'in_review', 'done');
+    const a1 = await api.listTransitionActions(request, adminToken, wf.id, t1);
+    const a2 = await api.listTransitionActions(request, adminToken, wf.id, t2);
+    const a3 = await api.listTransitionActions(request, adminToken, wf.id, t3);
+    expect(a1[0]).toMatchObject({
+      action_type: 'start_session',
+      session_policy: 'new',
+      prompt: 'Work on {{display_id}}: {{title}}',
+      context_fields: ['description', 'comments'],
+      post_output_as_comment: true,
+      enabled: true,
+    });
+    expect(a2[0]).toMatchObject({ action_type: 'prompt_session', session_policy: 'reuse' });
+    expect(a3[0]).toMatchObject({
+      action_type: 'end_session',
+      session_policy: 'end',
+      prompt: 'Create follow-up items for any minor work left on {{display_id}}.',
+    });
+
+    // Edit: switch the review prompt to reuse-or-new
+    await expand(s2);
+    await s2.getByRole('listitem').first().getByRole('button', { name: 'Edit action' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Edit action', exact: true })).toBeVisible();
+    await dialog.getByLabel('Session policy', { exact: true }).selectOption('reuse_or_new');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await page.reload();
+    const edited = await api.listTransitionActions(request, adminToken, wf.id, t2);
+    expect(edited[0]).toMatchObject({ session_policy: 'reuse_or_new' });
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});
+
+adminTest('the action form enforces the type, policy and prompt rules', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    const seeded = await api.createTransitionAction(request, adminToken, wf.id, tid(wf, 'open', 'in_progress'), {
+      action_type: 'start_session',
+      prompt: 'Seeded {{title}}',
+      session_policy: 'new',
+    });
+
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const s = section(page, 'In Progress', 'In Review');
+    await expand(s);
+    await s.getByRole('button', { name: 'Add action' }).click();
+    const dialog = page.getByRole('dialog');
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+
+    const type = dialog.getByLabel('Action type', { exact: true });
+    const policy = dialog.getByLabel('Session policy', { exact: true });
+    await expect(type).toHaveValue('start_session');
+    await expect(policy).toHaveValue('reuse_or_new');
+    await expect(policy.locator('option')).toHaveText(['New session', 'Reuse or new']);
+    await policy.selectOption('new');
+    await type.selectOption('prompt_session');
+    await expect(policy.locator('option')).toHaveText(['Reuse session', 'Reuse or new']);
+    await expect(policy).toHaveValue('reuse_or_new');
+    await type.selectOption('end_session');
+    await expect(policy.locator('option')).toHaveText(['End']);
+    await expect(policy).toHaveValue('end');
+    await type.selectOption('start_session');
+
+    // "Prompt required" waits for the first save attempt
+    await expect(dialog.getByText('A Start session action needs a prompt.')).toBeHidden();
+    await save.click();
+    await expect(dialog.getByText('A Start session action needs a prompt.')).toBeVisible();
+
+    const prompt = dialog.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Hi {{nope}}');
+    await expect(dialog.getByText('Unknown placeholder in the prompt: nope.')).toBeVisible();
+    await prompt.fill('Hi }}');
+    await expect(dialog.getByText('The prompt has an unclosed or stray placeholder bracket.')).toBeVisible();
+    await prompt.fill('abc');
+    await expect(dialog.getByText('3 / 20,000')).toBeVisible();
+    await prompt.fill('a'.repeat(20001));
+    await expect(dialog.getByText('The prompt is longer than 20,000 characters.')).toBeVisible();
+    await save.click();
+    await expect(dialog).toBeVisible();
+
+    await prompt.fill('Use {{comments}}');
+    await expect(dialog.getByText('Not ticked under Context fields: Comments.')).toBeVisible();
+    await dialog.getByRole('checkbox', { name: 'Comments', exact: true }).check();
+    await expect(dialog.getByText('Not ticked under Context fields: Comments.')).toBeHidden();
+
+    // Escape keeps a dirty form open
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
+    expect(await api.listTransitionActions(request, adminToken, wf.id, tid(wf, 'in_progress', 'in_review'))).toHaveLength(0);
+
+    // A whitespace-only final prompt is optional for an end action
+    await type.selectOption('end_session');
+    await dialog.getByRole('textbox', { name: 'Final prompt (optional)', exact: true }).fill('   ');
+    await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(s).toContainText('1 action');
+
+    // A server error shows inside the form
+    const s1 = section(page, 'Open', 'In Progress');
+    await expand(s1);
+    await s1.getByRole('listitem').first().getByRole('button', { name: 'Edit action' }).click();
+    await api.deleteTransitionAction(request, adminToken, wf.id, tid(wf, 'open', 'in_progress'), seeded.id);
+    await save.click();
+    await expect(dialog.getByText('This transition action no longer exists.')).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Edit action', exact: true })).toBeVisible();
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});

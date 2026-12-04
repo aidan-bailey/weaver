@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, Plus } from 'lucide-react'
 import { Spinner } from '@/components/ui/Spinner'
+import { Button } from '@/components/ui/Button'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 import type { TransitionAction } from '@/api/transitionActions'
 import { transitionLabel } from '@/utils/workflowStatus'
@@ -19,6 +20,8 @@ interface TransitionActionsSectionProps {
   actions: TransitionAction[] | undefined
   failed: boolean
   savedId: string | null
+  onAdd: (transition: WorkflowTransition) => void
+  onEdit: (transition: WorkflowTransition, action: TransitionAction) => void
   onDelete: (transition: WorkflowTransition, action: TransitionAction) => void
   onSaved: (actionId: string) => void
 }
@@ -30,6 +33,8 @@ export function TransitionActionsSection({
   actions,
   failed,
   savedId,
+  onAdd,
+  onEdit,
   onDelete,
   onSaved,
 }: TransitionActionsSectionProps) {
@@ -104,6 +109,7 @@ export function TransitionActionsSection({
                   busy={reorder.isPending}
                   onMove={(delta) => move(action, i, delta)}
                   onToggle={(enabled) => toggle(action, enabled)}
+                  onEdit={() => onEdit(transition, action)}
                   onDelete={() => onDelete(transition, action)}
                 />
               ))}
@@ -112,6 +118,14 @@ export function TransitionActionsSection({
             !failed && actions && (
               <p className="p-4 text-sm text-gray-500 dark:text-gray-400">{t('admin.workflowActions.noActions')}</p>
             )
+          )}
+          {!failed && actions && (
+            <div className={`p-3 ${sorted.length > 0 ? 'border-t border-gray-200 dark:border-gray-700' : ''}`}>
+              <Button variant="secondary" size="sm" onClick={() => onAdd(transition)}>
+                <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+                {t('admin.workflowActions.addAction')}
+              </Button>
+            </div>
           )}
         </div>
       )}

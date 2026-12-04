@@ -13,6 +13,7 @@ import { transitionLabel } from '@/utils/workflowStatus'
 import type { WorkflowTransition } from '@/api/workflows'
 import type { TransitionAction } from '@/api/transitionActions'
 import { TransitionActionsSection } from '@/components/transitionActions/TransitionActionsSection'
+import { TransitionActionFormModal } from '@/components/transitionActions/TransitionActionFormModal'
 
 export function SystemWorkflowActionsPage() {
   const { t } = useTranslation()
@@ -28,6 +29,10 @@ export function SystemWorkflowActionsPage() {
   const [deleteTarget, setDeleteTarget] = useState<{
     transition: WorkflowTransition
     action: TransitionAction
+  } | null>(null)
+  const [formTarget, setFormTarget] = useState<{
+    transition: WorkflowTransition
+    action: TransitionAction | null
   } | null>(null)
   const [savedId, setSavedId] = useState<string | null>(null)
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -90,6 +95,8 @@ export function SystemWorkflowActionsPage() {
             actions={lists[transition.id]}
             failed={failed.has(transition.id)}
             savedId={savedId}
+            onAdd={(tr) => setFormTarget({ transition: tr, action: null })}
+            onEdit={(tr, action) => setFormTarget({ transition: tr, action })}
             onDelete={(tr, action) => setDeleteTarget({ transition: tr, action })}
             onSaved={flashSaved}
           />
@@ -114,6 +121,16 @@ export function SystemWorkflowActionsPage() {
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.workflowActions.description')}</p>
       </div>
       {body}
+      {formTarget && workflow && (
+        <TransitionActionFormModal
+          workflowId={workflowId}
+          transition={formTarget.transition}
+          statuses={workflow.statuses}
+          action={formTarget.action}
+          onClose={() => setFormTarget(null)}
+          onSaved={(saved) => flashSaved(saved.id)}
+        />
+      )}
       <Modal
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}

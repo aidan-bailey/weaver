@@ -852,6 +852,19 @@ export async function createTransitionAction(
   return (await res.json()).data;
 }
 
+export async function deleteTransitionAction(
+  request: APIRequestContext,
+  adminToken: string,
+  workflowId: string,
+  transitionId: string,
+  actionId: string,
+): Promise<void> {
+  const res = await request.delete(`${transitionActionsUrl(workflowId, transitionId)}/${actionId}`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Delete transition action failed (${res.status()}): ${await res.text()}`);
+}
+
 // --- Preferences ---
 
 export async function setPreference(

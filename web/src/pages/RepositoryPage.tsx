@@ -85,7 +85,7 @@ export function RepositoryPage() {
   if (!readable) {
     return (
       <div className="space-y-4">
-        <RepoHeader repo={repo} />
+        <RepoHeader repo={repo} active="code" base={base} />
         <RepoCodeState mirror={mirror} />
       </div>
     )
@@ -120,7 +120,7 @@ export function RepositoryPage() {
 
   return (
     <div className="space-y-4">
-      <RepoHeader repo={repo} commit={mode === 'tree' ? tree.data?.commit : file.data?.commit} />
+      <RepoHeader repo={repo} commit={mode === 'tree' ? tree.data?.commit : file.data?.commit} active="code" base={base} />
       <div className="flex flex-wrap items-center gap-3 min-w-0">
         {refList && showTree && (
           <RefSwitcher

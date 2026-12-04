@@ -22,6 +22,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'loom.title',
   'assistant.version', // "Claude Code {{version}}": a product name and a number
   'agent.turns.claude',
+  'memories.author.claude', // the product name
+  'memories.author.curation', // fr: "Curation" is the French word too
   'tabs.agent',
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too

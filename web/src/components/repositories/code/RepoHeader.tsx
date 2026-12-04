@@ -1,11 +1,31 @@
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { MirrorStatusBadge } from '@/components/repositories/MirrorStatusBadge'
 import type { SourceRepo } from '@/api/repositories'
 import { safeRepoHref } from '@/utils/sourceRepo'
+import { memoriesPath } from '@/utils/memoryUrls'
 
-/** The repository page's top bar: name, upstream link, mirror state and the commit being viewed. */
-export function RepoHeader({ repo, commit }: { repo: SourceRepo; commit?: string }) {
+const TAB_CLASS = 'px-2.5 py-1 text-sm font-medium rounded-md transition-colors'
+const TAB_ACTIVE = 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+const TAB_IDLE = 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+
+/**
+ * The repository page's top bar: name, upstream link, mirror state and the commit being viewed.
+ * With `base` (the repository's project-scoped path) it also links the Code and Memories pages,
+ * `active` marking the one shown.
+ */
+export function RepoHeader({
+  repo,
+  commit,
+  active,
+  base,
+}: {
+  repo: SourceRepo
+  commit?: string
+  active?: 'code' | 'memories'
+  base?: string
+}) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
@@ -25,6 +45,24 @@ export function RepoHeader({ repo, commit }: { repo: SourceRepo; commit?: string
         </span>
       )}
       {commit && <code className="font-mono text-xs text-gray-500 dark:text-gray-400">{commit.slice(0, 7)}</code>}
+      {base !== undefined && (
+        <nav className="ml-auto flex items-center gap-1">
+          <Link
+            to={base}
+            aria-current={active === 'code' ? 'page' : undefined}
+            className={`${TAB_CLASS} ${active === 'code' ? TAB_ACTIVE : TAB_IDLE}`}
+          >
+            {t('repositories.code.code')}
+          </Link>
+          <Link
+            to={memoriesPath(base, '')}
+            aria-current={active === 'memories' ? 'page' : undefined}
+            className={`${TAB_CLASS} ${active === 'memories' ? TAB_ACTIVE : TAB_IDLE}`}
+          >
+            {t('memories.title')}
+          </Link>
+        </nav>
+      )}
     </div>
   )
 }

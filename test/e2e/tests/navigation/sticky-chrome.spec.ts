@@ -77,13 +77,16 @@ test.describe('Sticky top bar and sidebar', () => {
 // (a milestone dashboard, a repository viewer) are left out; the work item page
 // pins its whole header and its attributes panel, tested further down.
 
-// Nothing scrolled over it: the element is the topmost one at its left end.
-async function isTopmost(locator: Locator): Promise<boolean> {
-  return locator.evaluate((el) => {
+// Nothing scrolled over it: the element is the topmost one at its left end, or
+// at its centre for content with something positioned over its left edge (the
+// work item description's inline-comment gutter).
+async function isTopmost(locator: Locator, at: 'left' | 'center' = 'left'): Promise<boolean> {
+  return locator.evaluate((el, probe) => {
     const r = el.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + 8, r.top + r.height / 2);
+    const x = probe === 'left' ? r.left + 8 : r.left + r.width / 2;
+    const hit = document.elementFromPoint(x, r.top + r.height / 2);
     return hit !== null && el.contains(hit);
-  });
+  }, at);
 }
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -201,6 +204,32 @@ test.describe('Sticky work item header and attributes panel', () => {
     await del.scrollIntoViewIfNeeded();
     await expect(del).toBeInViewport();
     expect((await title.boundingBox())!.y).toBeCloseTo(before!.y, 0);
+  });
+
+  test('a jump to content lands below the pinned header, and only while it is pinned', async ({ page, request, testUser, testProject }) => {
+    const longTitle = 'A work item title long enough to wrap onto a second line in the pinned header, so the header grows taller than one line of text and the scroll padding has to follow it';
+    const { title } = await openLongWorkItem(page, request, testUser.token, testProject.key, longTitle);
+    const target = page.getByText('Paragraph 60', { exact: true });
+    await target.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+
+    const titleBox = (await title.boundingBox())!;
+    const box = (await target.boundingBox())!;
+    // Just below the header: not under it, and not left further down.
+    expect(box.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+    expect(box.y).toBeLessThan(titleBox.y + titleBox.height + 60);
+    // The pinned header spans the column, so a centre probe still sees it.
+    expect(await isTopmost(target, 'center')).toBe(true);
+
+    const stickyH = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--page-sticky-h'));
+    // Below lg the header isn't pinned, so nothing is added.
+    await page.setViewportSize({ width: 800, height: 600 });
+    await expect.poll(stickyH).toBe('');
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await expect.poll(stickyH).not.toBe('');
+    // Leaving the page clears it.
+    await page.getByRole('button', { name: /Back to/ }).click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/items`));
+    await expect.poll(stickyH).toBe('');
   });
 });
 

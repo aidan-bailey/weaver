@@ -4,7 +4,10 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* The app shell's top bar is sticky: h-14 plus its 1px bottom border. Anchor
-   jumps and scrollIntoView stop below it rather than under it. */
+   jumps and scrollIntoView stop below it rather than under it, and below a
+   page's own pinned header when one publishes its height as --page-sticky-h
+   (trackStickyHeaderHeight in web/src/utils/stickyHeader.ts, on the work item
+   page's header block). */
 :root {
   --app-header-h: calc(3.5rem + 1px);
 }
@@ -56,7 +59,7 @@
 }
 
 html {
-  scroll-padding-top: var(--app-header-h);
+  scroll-padding-top: calc(var(--app-header-h) + var(--page-sticky-h, 0px));
   scrollbar-gutter: stable;
   scrollbar-color: #d1d5db #f9fafb;
   background-color: #f9fafb;

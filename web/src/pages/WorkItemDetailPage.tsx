@@ -57,6 +57,7 @@ import { formatRelativeTime } from '@/utils/duration'
 import { getLocalizedError } from '@/utils/apiError'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
 type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers' | 'agent'
 
@@ -353,7 +354,7 @@ export function WorkItemDetailPage() {
         {/* Left column */}
         <div className="flex-1 min-w-0 space-y-6">
           {/* Header: pinned from lg up while the content below scrolls under it */}
-          <div className="lg:sticky-page-header [--page-header-gap:1.5rem]">
+          <div ref={trackStickyHeaderHeight} className="lg:sticky-page-header [--page-header-gap:1.5rem]">
             {/* Back link + mobile properties button */}
             <div className="flex items-center mb-4">
               <button

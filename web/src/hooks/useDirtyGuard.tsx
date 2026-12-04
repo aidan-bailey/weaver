@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { DiscardChangesModal } from '@/components/repositories/memories/DiscardChangesModal'
+import { DiscardChangesModal } from '@/components/ui/DiscardChangesModal'
 
 /**
  * Asks before throwing away unsaved work. `guard(action)` runs `action` at once when nothing is

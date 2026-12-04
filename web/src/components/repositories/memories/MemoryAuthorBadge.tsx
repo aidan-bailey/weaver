@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 
 const KNOWN = {
   claude: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
-  human: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+  human: 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
   curation: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
 } as const
 

@@ -10,8 +10,9 @@ import type { WriteCheck } from '@/utils/memoryWriteCheck'
  * blocked outcome of a write: `changed` (someone saved a newer version), `gone` (the file was
  * deleted) or `exists` (a file to create is already there). It names who changed the file and
  * when, from `check.current`. Overwrite writes anyway; Cancel closes. For `exists` the Cancel
- * button reads "Open file": the caller shows the existing file in `onCancel`. `onReview`, when
- * given, adds "Review changes" for a `changed` file. `labels` overrides the Cancel and Overwrite
+ * button reads "Open file": the caller shows the existing file in `onCancel`. Escape and a click
+ * on the backdrop call `onDismiss` (default `onCancel`), so a caller whose Cancel does more than
+ * close can make them just close. `onReview`, when given, adds "Review changes" for a `changed` file. `labels` overrides the Cancel and Overwrite
  * button text. `action` is 'delete' when the blocked write
  * was a delete: the text and the button then say the file is deleted anyway. An `ok` check
  * renders nothing.
@@ -21,6 +22,7 @@ export function ChangedSinceModal({
   check,
   onOverwrite,
   onCancel,
+  onDismiss,
   onReview,
   action = 'save',
   labels,
@@ -29,6 +31,7 @@ export function ChangedSinceModal({
   check: WriteCheck
   onOverwrite: () => void
   onCancel: () => void
+  onDismiss?: () => void
   onReview?: () => void
   action?: 'save' | 'delete'
   labels?: { cancel?: string; overwrite?: string }
@@ -54,7 +57,7 @@ export function ChangedSinceModal({
         )
 
   return (
-    <Modal open={open} onClose={onCancel} title={t('memories.changed.title')}>
+    <Modal open={open} onClose={onDismiss ?? onCancel} title={t('memories.changed.title')}>
       <div className="space-y-4">
         <p className="text-sm text-gray-700 dark:text-gray-300">{body}</p>
         {current && (

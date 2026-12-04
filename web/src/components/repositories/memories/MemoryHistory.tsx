@@ -130,7 +130,7 @@ export function MemoryHistory({
     <div className="flex flex-col lg:flex-row gap-4 items-start">
       <div className="w-full lg:w-96 shrink-0 space-y-2">{list}</div>
       <div className="min-w-0 flex-1 w-full">
-        {selectedId && !history.isPending ? (
+        {selectedId && !history.isPending && !(history.error && versions.length === 0) ? (
           <MemoryVersionDetail
             key={selectedId}
             repoId={repoId}
@@ -152,7 +152,9 @@ export function MemoryHistory({
             }}
           />
         ) : (
-          !history.isPending && <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.historyList.select')}</p>
+          !history.isPending && !history.error && (
+            <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.historyList.select')}</p>
+          )
         )}
       </div>
     </div>

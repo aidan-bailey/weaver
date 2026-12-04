@@ -108,6 +108,7 @@ export function MemoryNewFile({
             write.setBlocked(null)
             onOpenExisting(path)
           }}
+          onDismiss={() => write.setBlocked(null)}
         />
       )}
     </div>

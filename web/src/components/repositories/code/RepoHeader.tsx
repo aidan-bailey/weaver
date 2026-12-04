@@ -46,7 +46,7 @@ export function RepoHeader({
       )}
       {commit && <code className="font-mono text-xs text-gray-500 dark:text-gray-400">{commit.slice(0, 7)}</code>}
       {base !== undefined && (
-        <nav className="ml-auto flex items-center gap-1">
+        <nav aria-label={t('repositories.code.sections')} className="ml-auto flex items-center gap-1">
           <Link
             to={base}
             aria-current={active === 'code' ? 'page' : undefined}

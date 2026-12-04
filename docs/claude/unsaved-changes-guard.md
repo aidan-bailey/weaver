@@ -20,4 +20,4 @@
 
 ## What the gates won't tell you
 
-Vitest has no DOM and lint can't see a missing `guard`, so a new link added to the page that skips the capture handler (a link rendered in a portal outside the page root) is caught only by an E2E test that edits, clicks it and expects the prompt.
+Vitest has no DOM and lint can't see a missing `guard`, so a new way out of the page that skips `guard` is caught only by an E2E test that edits, uses it and expects the prompt. The real gaps are a control that calls `navigate()` itself instead of rendering an `<a>` (as `onStart`, `onDeleted` and `afterWrite` in `RepositoryMemoriesPage` do, correctly, because they run after a save or start an edit), and a link outside the page's React subtree. A link in a portal is not a gap: React synthetic events bubble through portals to the page root's `onClickCapture`.

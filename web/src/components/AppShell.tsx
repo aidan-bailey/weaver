@@ -394,7 +394,7 @@ function AppShellContent() {
           </div>
         </div>
       </nav>
-      <AppSidebar mobileOnly projectKey={activeProjectKey} />
+      <AppSidebar mobileOnly />
       {/* The footer ends the page's own column, so the docked assistant panel
           beside it can fill the screen below the nav without pushing it off. */}
       <div className="flex flex-1 min-w-0">

@@ -6,7 +6,7 @@ import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath, toUrlSegment, fromUrlSegment } from '@/hooks/useNamespacePath'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useLastProjectKey, setLastProjectKey } from '@/hooks/useLastProjectKey'
+import { useScope } from '@/hooks/useScope'
 import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { CreateNamespaceModal } from '@/components/CreateNamespaceModal'
 import { useInboxCount } from '@/hooks/useInbox'
@@ -29,9 +29,6 @@ import {
 } from 'lucide-react'
 
 interface AppSidebarProps {
-  projectKey?: string
-  /** True when the active project is a customer-role project (show only Support nav) */
-  customerProject?: boolean
   /** Render only the mobile overlay (used in AppShell for global availability) */
   mobileOnly?: boolean
 }
@@ -40,7 +37,7 @@ interface NavItem extends SidebarNavItem {
   badge?: number
 }
 
-export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSidebarProps) {
+export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const { t } = useTranslation()
   const { p, segment } = useNamespacePath()
   const { namespace: routeSegment } = useParams<{ namespace: string }>()
@@ -66,23 +63,13 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
     return () => document.removeEventListener('mousedown', handler)
   }, [nsDropdownOpen])
 
-  // Remember the last active project so sidebar persists on /projects and /user pages.
-  // Backed by useSyncExternalStore in useLastProjectKey so all components stay in sync
-  // when the stored key is cleared (e.g. the remembered project no longer exists).
-  const storedLastProjectKey = useLastProjectKey()
-
-  useEffect(() => {
-    if (projectKey && projectKey !== storedLastProjectKey) {
-      setLastProjectKey(projectKey)
-    }
-  }, [projectKey, storedLastProjectKey])
-
-  const activeProjectKey = projectKey ?? storedLastProjectKey ?? undefined
+  // The URL's project on a scoped page, the remembered one elsewhere.
+  const { scope } = useScope()
+  const activeProjectKey = scope.projectKey ?? undefined
   const { user } = useAuth()
 
-  // Detect customer project: explicit prop or derived from portal_projects for the remembered project
-  const isCustomerProject = !!customerProject
-    || (!projectKey && isCustomerInProject(user, activeProjectKey))
+  // Customer project: the user's portal_projects name the active project
+  const isCustomerProject = isCustomerInProject(user, activeProjectKey)
 
   // Hide inbox/watchlist/feed when user is a customer in ALL their projects
   const isCustomerOnly = isCustomerOnlyUser(user)
@@ -441,6 +428,7 @@ export function AppSidebar({ projectKey, customerProject, mobileOnly }: AppSideb
     <>
       {/* Desktop sidebar */}
       <nav
+        data-testid="app-sidebar"
         className={`hidden sm:block shrink-0 sticky-below-header transition-all duration-200 ${
           collapsed ? 'w-14' : 'w-48'
         }`}

@@ -2,9 +2,6 @@ import { useParams, Routes, Route, Navigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useProject } from '@/hooks/useProjects'
 import { useAuth } from '@/contexts/AuthContext'
-import { AppSidebar } from '@/components/AppSidebar'
-import { useSidebar } from '@/contexts/SidebarContext'
-import { useLayout } from '@/contexts/LayoutContext'
 import { Spinner } from '@/components/ui/Spinner'
 import { WorkItemListPage } from './WorkItemListPage'
 import { WorkItemDetailPage } from './WorkItemDetailPage'
@@ -26,8 +23,6 @@ import { PortalTicketDetailPage } from './PortalTicketDetailPage'
 
 export function ProjectDetailPage() {
   const { t } = useTranslation()
-  const { collapsed } = useSidebar('app')
-  const { containerClass } = useLayout()
   const { namespace, projectKey } = useParams<{ namespace: string; projectKey: string }>()
   const { user } = useAuth()
 
@@ -47,19 +42,12 @@ export function ProjectDetailPage() {
     // always stays in the same namespace the user is viewing.
     const supportHome = `/${namespace ?? 'd'}/projects/${projectKey}/support`
     return (
-      <div className={`${containerClass(true)} py-6`}>
-        <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-          <AppSidebar projectKey={projectKey} customerProject />
-          <div className="flex-1 min-w-0">
-            <Routes>
-              <Route index element={<Navigate to={supportHome} replace />} />
-              <Route path="support" element={<PortalTicketListPage />} />
-              <Route path="support/:itemNumber" element={<PortalTicketDetailPage />} />
-              <Route path="*" element={<Navigate to={supportHome} replace />} />
-            </Routes>
-          </div>
-        </div>
-      </div>
+      <Routes key={projectKey}>
+        <Route index element={<Navigate to={supportHome} replace />} />
+        <Route path="support" element={<PortalTicketListPage />} />
+        <Route path="support/:itemNumber" element={<PortalTicketDetailPage />} />
+        <Route path="*" element={<Navigate to={supportHome} replace />} />
+      </Routes>
     )
   }
 
@@ -72,38 +60,29 @@ export function ProjectDetailPage() {
   }
 
   if (error || !project) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-8">
-        <p className="text-red-600">{t('projects.notFound')}</p>
-      </div>
-    )
+    return <p className="text-red-600">{t('projects.notFound')}</p>
   }
 
+  // The key makes a project-to-project switch remount the page, so
+  // WorkItemListPage reads the params the switch carried.
   return (
-    <div className={`${containerClass(true)} py-6`}>
-      <div className={`flex transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-        <AppSidebar projectKey={project.key} />
-        <div className="flex-1 min-w-0">
-          <Routes>
-            <Route index element={<ProjectOverviewPage />} />
-            <Route path="items" element={<WorkItemListPage />} />
-            <Route path="items/:itemNumber" element={<WorkItemDetailPage />} />
-            <Route path="queues" element={<QueuesPage />} />
-            <Route path="queues/:queueId" element={<QueueSettingsPage />} />
-            <Route path="queues/:queueId/items" element={<QueueWorkItemsPage />} />
-            <Route path="teams" element={<Navigate to="../settings?tab=teams" replace />} />
-            <Route path="teams/:teamId" element={<TeamDetailPage />} />
-            <Route path="milestones" element={<MilestonesPage />} />
-            <Route path="milestones/:milestoneId" element={<MilestoneDashboardPage />} />
-            <Route path="repositories" element={<ProjectRepositoriesPage />} />
-            <Route path="repositories/:repoId/memories/*" element={<RepositoryMemoriesPage />} />
-            <Route path="repositories/:repoId/*" element={<RepositoryPage />} />
-            <Route path="agents" element={<ProjectAgentsPage />} />
-            <Route path="workflows" element={<ProjectWorkflowsPage />} />
-            <Route path="settings" element={<ProjectSettingsPage />} />
-          </Routes>
-        </div>
-      </div>
-    </div>
+    <Routes key={project.key}>
+      <Route index element={<ProjectOverviewPage />} />
+      <Route path="items" element={<WorkItemListPage />} />
+      <Route path="items/:itemNumber" element={<WorkItemDetailPage />} />
+      <Route path="queues" element={<QueuesPage />} />
+      <Route path="queues/:queueId" element={<QueueSettingsPage />} />
+      <Route path="queues/:queueId/items" element={<QueueWorkItemsPage />} />
+      <Route path="teams" element={<Navigate to="../settings?tab=teams" replace />} />
+      <Route path="teams/:teamId" element={<TeamDetailPage />} />
+      <Route path="milestones" element={<MilestonesPage />} />
+      <Route path="milestones/:milestoneId" element={<MilestoneDashboardPage />} />
+      <Route path="repositories" element={<ProjectRepositoriesPage />} />
+      <Route path="repositories/:repoId/memories/*" element={<RepositoryMemoriesPage />} />
+      <Route path="repositories/:repoId/*" element={<RepositoryPage />} />
+      <Route path="agents" element={<ProjectAgentsPage />} />
+      <Route path="workflows" element={<ProjectWorkflowsPage />} />
+      <Route path="settings" element={<ProjectSettingsPage />} />
+    </Routes>
   )
 }

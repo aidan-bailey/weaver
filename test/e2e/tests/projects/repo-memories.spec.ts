@@ -231,6 +231,58 @@ test.describe('Repository memories page', () => {
     await expect(page.getByText('hello notes')).toBeVisible();
   });
 
+  test('a path that only has a deleted file can be created again, above its Deleted row', async ({ page, request, testUser, testProject, repo }) => {
+    await putMemory(request, testUser.token, repo.id, 'x.md', 'first life\n');
+    await deleteMemory(request, testUser.token, repo.id, 'x.md');
+
+    await page.goto(memoriesUrl(testProject.key, repo.id));
+    await page.getByRole('link', { name: 'New file', exact: true }).first().click();
+    await page.getByLabel('Path', { exact: true }).fill('x.md');
+    await textbox(page).fill('second life\n');
+
+    await expect(page.getByText(/already exists/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeEnabled();
+    await page.getByRole('button', { name: 'Create', exact: true }).click();
+
+    await expect(page).toHaveURL(/\/memories\/x\.md$/);
+    await expect(page.getByText(SAVED)).toBeVisible();
+    await expect(page.getByText('second life')).toBeVisible();
+
+    await page.getByRole('link', { name: 'History', exact: true }).click();
+    await expect(versionRows(page)).toHaveCount(3);
+    await expect(versionRows(page).nth(0)).toContainText('v3');
+    await expect(versionRows(page).nth(1)).toContainText('Deleted');
+    await expect(versionRows(page).nth(2)).toContainText('v1');
+  });
+
+  test('asks before a sidebar link discards an unsaved edit', async ({ page, request, testUser, testProject, repo }) => {
+    await putMemory(request, testUser.token, repo.id, 'a.md', 'one');
+    await putMemory(request, testUser.token, repo.id, 'b.md', 'other file');
+
+    await page.goto(memoriesUrl(testProject.key, repo.id, 'a.md'));
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await textbox(page).fill('my draft');
+    const editUrl = page.url();
+    expect(editUrl).toMatch(/\/memories\/a\.md\?edit=1$/);
+
+    await sidebar(page).getByRole('link', { name: /^b\.md/ }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Keep editing', exact: true }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(textbox(page)).toHaveValue('my draft');
+    expect(page.url()).toBe(editUrl);
+
+    await sidebar(page).getByRole('link', { name: /^b\.md/ }).click();
+    await expect(page.getByRole('dialog').getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
+    await page.getByRole('dialog').getByRole('button', { name: 'Discard changes', exact: true }).click();
+
+    await expect(page).toHaveURL(/\/memories\/b\.md$/);
+    await expect(page.getByText('other file')).toBeVisible();
+    expect((await getMemory(request, testUser.token, repo.id, 'a.md')).content).toBe('one');
+  });
+
   test('warns before overwriting a change made while editing', async ({ page, request, testUser, testProject, repo }) => {
     await putMemory(request, testUser.token, repo.id, 'a.md', 'one');
 
@@ -326,6 +378,23 @@ test.describe('Repository memories page', () => {
       await expect(viewerPage.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
     } finally {
       await viewerPage.context().close();
+    }
+
+    // A deleted file stays readable for a viewer, with its history, but cannot be brought back.
+    await putMemory(request, testUser.token, repo.id, 'gone.md', 'was here\n');
+    await deleteMemory(request, testUser.token, repo.id, 'gone.md');
+    const viewerDeletedPage = await pageFor(browser, viewer.token);
+    try {
+      await viewerDeletedPage.goto(memoriesUrl(testProject.key, repo.id, 'gone.md', '?deleted=1'));
+      await expect(viewerDeletedPage.getByText(`Deleted by ${testUser.displayName}`)).toBeVisible();
+      await expect(viewerDeletedPage.getByRole('button', { name: 'Restore this file', exact: true })).toHaveCount(0);
+
+      await viewerDeletedPage.getByRole('link', { name: 'History', exact: true }).click();
+      await expect(versionRows(viewerDeletedPage)).toHaveCount(2);
+      await expect(versionRows(viewerDeletedPage).nth(0)).toContainText('Deleted');
+      await expect(viewerDeletedPage.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0);
+    } finally {
+      await viewerDeletedPage.context().close();
     }
 
     // Someone with no access to the project learns nothing about its memories: the project's own

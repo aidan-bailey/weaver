@@ -226,7 +226,10 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   message asking it to post its "Rulings I made" as a comment and file each deferred minor in
   Minors related to the item, then waits until that turn finishes (loom reports `Ready` with a
   newer `since`); `close_wrap_up_sent_at` and `close_wrap_up_since` keep the message from being
-  sent twice. The step also ends when the 10-minute timeout from the close request passes, when the user chooses
+  sent twice. A close requested with a final prompt (`close_prompt`, set when a workflow transition
+  ends the session) first sends that prompt, once loom is `Ready`, as its own turn, waits for that
+  turn to end, then sends the wrap-up; `close_prompt_sent_at` and `close_prompt_since` record the
+  send (ADEVT-122 reads them), and such a close's step budget is doubled. The step also ends when the 10-minute timeout from the close request passes, when the user chooses
   Skip wrap-up (`…/agent-session/close/skip-wrap-up`), when the session is paused in loom or has no
   agent to ask (including one waiting on a person before the message is sent), when less than 2
   minutes of the timeout remain to send it, or when the work item is gone. The close then pauses

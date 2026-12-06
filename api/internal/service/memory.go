@@ -20,6 +20,7 @@ type MemoryStore interface {
 	Delete(ctx context.Context, d model.MemoryDelete) (*model.MemoryVersion, error)
 	ListVersions(ctx context.Context, repoID uuid.UUID, path string, beforeVersion, limit int) ([]model.MemoryVersion, error)
 	GetVersion(ctx context.Context, repoID, versionID uuid.UUID) (*model.MemoryVersion, error)
+	Search(ctx context.Context, s model.MemorySearch) ([]model.MemorySearchHit, error)
 }
 
 // MemoryProjectAccess reports whether a user reaches a repository through a
@@ -34,6 +35,17 @@ type MemoryUsers interface {
 	GetByEmail(ctx context.Context, email string) (*model.User, error)
 }
 
+// MemoryScope resolves the caller's cross-namespace project scope (*ProjectService).
+type MemoryScope interface {
+	ResolveScope(ctx context.Context, info *model.AuthInfo, q model.ScopeQuery) (*model.ProjectScope, error)
+}
+
+// MemoryNamespaceIDs lists the namespaces a user has a namespace_members row in
+// (*repository.NamespaceMemberRepository).
+type MemoryNamespaceIDs interface {
+	ListNamespaceIDsByUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+}
+
 // MemoryDeps are the collaborators of MemoryService.
 type MemoryDeps struct {
 	Store            MemoryStore
@@ -41,6 +53,8 @@ type MemoryDeps struct {
 	NamespaceMembers RepoCodeNamespaceMembers
 	ProjectAccess    MemoryProjectAccess
 	Users            MemoryUsers
+	Scope            MemoryScope
+	NamespaceIDs     MemoryNamespaceIDs
 	AgentUserEmail   string // LOOM_AGENT_USER; "" when Loom is not configured
 }
 
@@ -53,6 +67,8 @@ type MemoryService struct {
 	members    RepoCodeNamespaceMembers
 	access     MemoryProjectAccess
 	users      MemoryUsers
+	scope      MemoryScope
+	nsIDs      MemoryNamespaceIDs
 	agentEmail string
 }
 
@@ -60,7 +76,7 @@ type MemoryService struct {
 func NewMemoryService(d MemoryDeps) *MemoryService {
 	return &MemoryService{
 		store: d.Store, repos: d.Repos, members: d.NamespaceMembers, access: d.ProjectAccess,
-		users: d.Users, agentEmail: d.AgentUserEmail,
+		users: d.Users, scope: d.Scope, nsIDs: d.NamespaceIDs, agentEmail: d.AgentUserEmail,
 	}
 }
 
@@ -317,4 +333,66 @@ func (s *MemoryService) Version(ctx context.Context, info *model.AuthInfo, repoI
 		return nil, fmt.Errorf("getting memory version: %w", err)
 	}
 	return v, nil
+}
+
+// MemorySearchResult is one page of hits, best first. Truncated says more
+// files matched than the page holds.
+type MemorySearchResult struct {
+	Hits      []model.MemorySearchHit
+	Truncated bool
+}
+
+// Search finds live memory files matching query, best first. With repoID it
+// searches that repository, after the same read check as List. Without, it
+// searches every repository the caller may read: those of the caller's
+// namespaces and of the projects in their scope, or all of them for an admin.
+// That set equals resolveRepoAccess's, except that an admin with
+// hide_non_member_projects sees only their memberships. A system key that is
+// not an admin searches nothing. A limit outside 1 to MemorySearchMaxLimit
+// becomes the default or the maximum.
+func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*MemorySearchResult, error) {
+	switch {
+	case limit <= 0:
+		limit = MemorySearchDefaultLimit
+	case limit > MemorySearchMaxLimit:
+		limit = MemorySearchMaxLimit
+	}
+	// One more than the page, to tell whether more files matched.
+	q := model.MemorySearch{Query: query, RepoID: repoID, Limit: limit + 1}
+	if repoID != nil {
+		if err := s.canRead(ctx, info, *repoID); err != nil {
+			return nil, err
+		}
+	} else {
+		if info.IsSystemKey() && info.GlobalRole != model.RoleAdmin {
+			return &MemorySearchResult{Hits: []model.MemorySearchHit{}}, nil
+		}
+		scope, err := s.scope.ResolveScope(ctx, info, model.ScopeQuery{})
+		if err != nil {
+			return nil, fmt.Errorf("resolving memory search scope: %w", err)
+		}
+		if scope.AllProjects {
+			q.All = true
+		} else {
+			if q.NamespaceIDs, err = s.nsIDs.ListNamespaceIDsByUser(ctx, info.UserID); err != nil {
+				return nil, fmt.Errorf("listing namespace memberships: %w", err)
+			}
+			q.ProjectIDs = scope.IDs()
+			if len(q.NamespaceIDs) == 0 && len(q.ProjectIDs) == 0 {
+				return &MemorySearchResult{Hits: []model.MemorySearchHit{}}, nil
+			}
+		}
+	}
+	hits, err := s.store.Search(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("searching memories: %w", err)
+	}
+	res := &MemorySearchResult{Hits: hits}
+	if len(hits) > limit {
+		res.Hits, res.Truncated = hits[:limit], true
+	}
+	if res.Hits == nil {
+		res.Hits = []model.MemorySearchHit{}
+	}
+	return res, nil
 }

@@ -361,6 +361,8 @@ func main() {
 		NamespaceMembers: namespaceMemberRepo,
 		ProjectAccess:    projectSourceRepoRepo,
 		Users:            userRepo,
+		Scope:            projectService,
+		NamespaceIDs:     namespaceMemberRepo,
 	}
 	if loomCfg != nil {
 		memoryDeps.AgentUserEmail = loomCfg.AgentUser

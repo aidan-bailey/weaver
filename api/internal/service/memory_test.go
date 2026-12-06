@@ -28,6 +28,11 @@ type memStore struct {
 	lastBefore   int
 	lastLimit    int
 	lastPath     string
+
+	searchHits  []model.MemorySearchHit
+	searchErr   error
+	searchCalls int
+	lastSearch  model.MemorySearch
 }
 
 func (f *memStore) ListCurrent(_ context.Context, _ uuid.UUID) ([]model.MemoryVersion, error) {
@@ -84,6 +89,34 @@ func (f *memStore) GetVersion(_ context.Context, _, _ uuid.UUID) (*model.MemoryV
 	return f.version, nil
 }
 
+func (f *memStore) Search(_ context.Context, q model.MemorySearch) ([]model.MemorySearchHit, error) {
+	f.searchCalls++
+	f.lastSearch = q
+	return f.searchHits, f.searchErr
+}
+
+type memScope struct {
+	scope *model.ProjectScope
+	err   error
+	calls int
+}
+
+func (f *memScope) ResolveScope(_ context.Context, _ *model.AuthInfo, _ model.ScopeQuery) (*model.ProjectScope, error) {
+	f.calls++
+	return f.scope, f.err
+}
+
+type memNSIDs struct {
+	ids   []uuid.UUID
+	err   error
+	calls int
+}
+
+func (f *memNSIDs) ListNamespaceIDsByUser(_ context.Context, _ uuid.UUID) ([]uuid.UUID, error) {
+	f.calls++
+	return f.ids, f.err
+}
+
 type memAccess struct {
 	read, write bool
 	writeErr    error
@@ -117,6 +150,8 @@ type memEnv struct {
 	members *rcMembers
 	access  *memAccess
 	users   *memUsers
+	scope   *memScope
+	nsIDs   *memNSIDs
 	repoID  uuid.UUID
 	info    *model.AuthInfo
 }
@@ -131,12 +166,14 @@ func newMemEnv(agentEmail string) *memEnv {
 		members: &rcMembers{member: &model.NamespaceMember{}},
 		access:  &memAccess{},
 		users:   &memUsers{user: &model.User{ID: uuid.New()}},
+		scope:   &memScope{scope: &model.ProjectScope{}},
+		nsIDs:   &memNSIDs{},
 		repoID:  repo.ID,
 		info:    &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
 	}
 	e.svc = NewMemoryService(MemoryDeps{
 		Store: e.store, Repos: e.repos, NamespaceMembers: e.members, ProjectAccess: e.access,
-		Users: e.users, AgentUserEmail: agentEmail,
+		Users: e.users, AgentUserEmail: agentEmail, Scope: e.scope, NamespaceIDs: e.nsIDs,
 	})
 	return e
 }
@@ -600,6 +637,146 @@ func TestMemory_StoreErrorsWrapped(t *testing.T) {
 	for i, err := range []error{err1, err2, err3, err4} {
 		if !errors.Is(err, boom) {
 			t.Errorf("call %d: err = %v, want boom", i+1, err)
+		}
+	}
+}
+
+func TestMemorySearch_RepoModeChecksAccess(t *testing.T) {
+	e := newMemEnv("")
+	e.members.member, e.members.err = nil, model.ErrNotFound
+	e.access.read = false
+	_, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, 0)
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("err = %v, want ErrNotFound", err)
+	}
+	if e.store.searchCalls != 0 {
+		t.Errorf("searchCalls = %d, want 0", e.store.searchCalls)
+	}
+}
+
+func TestMemorySearch_RepoModeSearchesOneRepo(t *testing.T) {
+	e := newMemEnv("")
+	if _, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := e.store.lastSearch
+	if got.RepoID == nil || *got.RepoID != e.repoID || got.All || e.scope.calls != 0 {
+		t.Errorf("search = %+v, scope calls = %d, want one repo and no scope lookup", got, e.scope.calls)
+	}
+}
+
+func TestMemorySearch_ScopedPassesScope(t *testing.T) {
+	e := newMemEnv("")
+	p1, p2, n1 := uuid.New(), uuid.New(), uuid.New()
+	e.scope.scope = &model.ProjectScope{Projects: []model.ScopedProject{{ProjectID: p1}, {ProjectID: p2}}}
+	e.nsIDs.ids = []uuid.UUID{n1}
+	if _, err := e.svc.Search(context.Background(), e.info, "rollback", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	got := e.store.lastSearch
+	if got.Query != "rollback" || got.RepoID != nil || got.All {
+		t.Errorf("search = %+v, want query rollback, no repo, not all", got)
+	}
+	if len(got.ProjectIDs) != 2 || got.ProjectIDs[0] != p1 || got.ProjectIDs[1] != p2 {
+		t.Errorf("ProjectIDs = %v, want [%v %v]", got.ProjectIDs, p1, p2)
+	}
+	if len(got.NamespaceIDs) != 1 || got.NamespaceIDs[0] != n1 {
+		t.Errorf("NamespaceIDs = %v, want [%v]", got.NamespaceIDs, n1)
+	}
+}
+
+func TestMemorySearch_ScopedAllForAdmin(t *testing.T) {
+	e := newMemEnv("")
+	e.info.GlobalRole = model.RoleAdmin
+	e.scope.scope = &model.ProjectScope{AllProjects: true}
+	if _, err := e.svc.Search(context.Background(), e.info, "x", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !e.store.lastSearch.All || e.nsIDs.calls != 0 {
+		t.Errorf("All = %v, namespace lookups = %d, want true and 0", e.store.lastSearch.All, e.nsIDs.calls)
+	}
+}
+
+func TestMemorySearch_SystemKeyGetsNothing(t *testing.T) {
+	e := newMemEnv("")
+	e.info.KeyType = model.KeyTypeSystem
+	res, err := e.svc.Search(context.Background(), e.info, "x", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 0 || res.Truncated || e.scope.calls != 0 || e.store.searchCalls != 0 {
+		t.Errorf("res = %+v, scope calls = %d, store calls = %d, want nothing", res, e.scope.calls, e.store.searchCalls)
+	}
+}
+
+func TestMemorySearch_NoScopeSkipsStore(t *testing.T) {
+	e := newMemEnv("")
+	res, err := e.svc.Search(context.Background(), e.info, "x", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 0 || e.store.searchCalls != 0 {
+		t.Errorf("hits = %d, store calls = %d, want none", len(res.Hits), e.store.searchCalls)
+	}
+}
+
+func TestMemorySearch_LimitDefaultAndClamp(t *testing.T) {
+	for limit, want := range map[int]int{0: 11, -3: 11, 7: 8, 500: 51} {
+		e := newMemEnv("")
+		if _, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, limit); err != nil {
+			t.Fatal(err)
+		}
+		if e.store.lastSearch.Limit != want {
+			t.Errorf("limit %d: store Limit = %d, want %d", limit, e.store.lastSearch.Limit, want)
+		}
+	}
+}
+
+func TestMemorySearch_Truncated(t *testing.T) {
+	for n, want := range map[int]bool{3: true, 2: false} {
+		e := newMemEnv("")
+		e.store.searchHits = make([]model.MemorySearchHit, n)
+		res, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Hits) != 2 || res.Truncated != want {
+			t.Errorf("%d hits: got %d hits, truncated %v, want 2 and %v", n, len(res.Hits), res.Truncated, want)
+		}
+	}
+}
+
+func TestMemorySearch_EmptyResultIsNonNil(t *testing.T) {
+	e := newMemEnv("")
+	res, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Hits == nil {
+		t.Error("Hits is nil, want an empty slice")
+	}
+}
+
+func TestMemorySearch_ErrorsWrapped(t *testing.T) {
+	errBoom := errors.New("boom")
+	cases := map[string]func(e *memEnv){
+		"scope": func(e *memEnv) { e.scope.err = errBoom },
+		"namespaces": func(e *memEnv) {
+			e.scope.scope = &model.ProjectScope{}
+			e.nsIDs.err = errBoom
+		},
+		"store": func(e *memEnv) { e.store.searchErr = errBoom },
+	}
+	for name, setup := range cases {
+		e := newMemEnv("")
+		setup(e)
+		var repo *uuid.UUID
+		if name == "store" {
+			repo = &e.repoID
+		}
+		_, err := e.svc.Search(context.Background(), e.info, "x", repo, 0)
+		if !errors.Is(err, errBoom) || err == errBoom {
+			t.Errorf("%s: err = %v, want errBoom wrapped", name, err)
 		}
 	}
 }

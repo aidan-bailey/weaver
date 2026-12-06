@@ -566,7 +566,14 @@ func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Proje
 // agentUser returns the bot user, which must exist, be active and be an
 // owner, admin or member of the project.
 func (s *AgentSessionService) agentUser(ctx context.Context, projectID uuid.UUID) (*model.User, error) {
-	u, err := s.users.GetByEmail(ctx, s.agentUserEmail)
+	return resolveAgentUser(ctx, s.users, s.members, s.agentUserEmail, projectID)
+}
+
+// resolveAgentUser returns the user with the given email, which must exist,
+// be active and be an owner, admin or member of the project. It is the bot
+// both the agent sessions and the transition output comments act as.
+func resolveAgentUser(ctx context.Context, users AgentUsers, members AgentProjectMembers, email string, projectID uuid.UUID) (*model.User, error) {
+	u, err := users.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAgentUserMissing()
@@ -576,7 +583,7 @@ func (s *AgentSessionService) agentUser(ctx context.Context, projectID uuid.UUID
 	if !u.IsActive {
 		return nil, errAgentUserMissing()
 	}
-	m, err := s.members.GetByProjectAndUser(ctx, projectID, u.ID)
+	m, err := members.GetByProjectAndUser(ctx, projectID, u.ID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAgentUserNotMember()

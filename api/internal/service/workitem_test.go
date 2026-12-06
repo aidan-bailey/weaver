@@ -2229,6 +2229,39 @@ func TestCreateComment_Success(t *testing.T) {
 	}
 }
 
+func TestCreateComment_UsesGivenID(t *testing.T) {
+	s := newTestWorkItemSetup()
+	info := userAuthInfo()
+	setupProjectWithMember(t, s.projectRepo, s.memberRepo, info, model.ProjectRoleMember)
+	item, err := s.svc.Create(context.Background(), info, "TEST", validCreateInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id := uuid.Must(uuid.NewV7())
+	comment, err := s.svc.CreateComment(context.Background(), info, "TEST", item.ItemNumber, CreateCommentInput{
+		ID:   id,
+		Body: "with a fixed id",
+	})
+	if err != nil {
+		t.Fatalf("CreateComment: %v", err)
+	}
+	if comment.ID != id {
+		t.Errorf("comment ID = %v, want %v", comment.ID, id)
+	}
+	if stored, err := s.commentRepo.GetByID(context.Background(), id); err != nil || stored.Body != "with a fixed id" {
+		t.Errorf("stored comment = %v, %v; want the one under the given ID", stored, err)
+	}
+
+	fresh, err := s.svc.CreateComment(context.Background(), info, "TEST", item.ItemNumber, CreateCommentInput{Body: "no id"})
+	if err != nil {
+		t.Fatalf("CreateComment: %v", err)
+	}
+	if fresh.ID == uuid.Nil || fresh.ID == id || fresh.ID.Version() != 7 {
+		t.Errorf("comment ID = %v, want a fresh v7", fresh.ID)
+	}
+}
+
 func TestCreateComment_EmptyBody(t *testing.T) {
 	s := newTestWorkItemSetup()
 	info := userAuthInfo()

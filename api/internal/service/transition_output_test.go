@@ -23,14 +23,25 @@ type toFakeRuns struct {
 	created   []*model.TransitionActionRun
 	createErr error
 
-	listPendingCalls int
-	listPendingErr   error
-	decided          []toDecideCall
-	decideErr        error
-	decideSettled    bool // Decide answers false: another worker settled the run
-	taken            bool // ReplyTurnTaken's answer
-	takenErr         error
-	takenArgs        []int64
+	listPendingCalls     int
+	listUndeliveredCalls int
+	listUndeliveredErr   error
+	markErr              error
+	clearErr             error
+	delivered            []uuid.UUID
+	cleared              []toClearCall
+	listPendingErr       error
+	decided              []toDecideCall
+	decideErr            error
+	decideSettled        bool // Decide answers false: another worker settled the run
+	taken                bool // ReplyTurnTaken's answer
+	takenErr             error
+	takenArgs            []int64
+}
+
+type toClearCall struct {
+	id     uuid.UUID
+	reason string
 }
 
 type toDecideCall struct {
@@ -71,8 +82,22 @@ func (f *toFakeRuns) ListPending(_ context.Context, limit int) ([]model.Transiti
 	return out, nil
 }
 
-func (f *toFakeRuns) ListUndelivered(context.Context, int) ([]model.TransitionActionRun, error) {
-	return nil, nil
+func (f *toFakeRuns) ListUndelivered(_ context.Context, limit int) ([]model.TransitionActionRun, error) {
+	f.listUndeliveredCalls++
+	if f.listUndeliveredErr != nil {
+		return nil, f.listUndeliveredErr
+	}
+	var out []model.TransitionActionRun
+	for _, r := range f.runs {
+		if r.State != model.TransitionRunPending && r.CommentID != nil && r.CommentPostedAt == nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (f *toFakeRuns) HasPendingForSession(context.Context, uuid.UUID) (bool, error) {
@@ -96,9 +121,25 @@ func (f *toFakeRuns) Decide(_ context.Context, id uuid.UUID, d model.TransitionR
 	return true, nil
 }
 
-func (f *toFakeRuns) MarkDelivered(context.Context, uuid.UUID, time.Time) error { return nil }
+func (f *toFakeRuns) MarkDelivered(_ context.Context, id uuid.UUID, at time.Time) error {
+	if f.markErr != nil {
+		return f.markErr
+	}
+	f.delivered = append(f.delivered, id)
+	if run := f.runs[id]; run != nil && run.CommentPostedAt == nil {
+		run.CommentPostedAt = &at
+	}
+	return nil
+}
 
-func (f *toFakeRuns) ClearUndeliverable(context.Context, uuid.UUID, string, time.Time) error {
+func (f *toFakeRuns) ClearUndeliverable(_ context.Context, id uuid.UUID, reason string, _ time.Time) error {
+	if f.clearErr != nil {
+		return f.clearErr
+	}
+	f.cleared = append(f.cleared, toClearCall{id: id, reason: reason})
+	if run := f.runs[id]; run != nil && run.CommentPostedAt == nil {
+		run.CommentID = nil
+	}
 	return nil
 }
 
@@ -332,15 +373,91 @@ const (
 	toSinceBefore = "2026-12-06T13:59:00Z"
 )
 
+const toBotEmail = "agent@weaver.test"
+
 type toHarness struct {
 	svc      *TransitionOutputService
 	runs     *toFakeRuns
 	rows     *toFakeSessionRows
 	loom     *toFakeLoom
 	statuses *toFakeStatuses
+	comments *toFakeComments
+	poster   *toFakePoster
+	items    *toFakeItems
+	projects *asFakeProjects
+	users    *asFakeUsers
+	members  *asFakeMembers
+	project  *model.Project
+	item     *model.WorkItem
+	bot      *model.User
 	now      time.Time
 	row      *model.LoomSession
 	run      *model.TransitionActionRun
+}
+
+// toFakeComments is an OutputComments holding the comments the poster wrote.
+type toFakeComments struct {
+	byID map[uuid.UUID]*model.Comment
+	err  error
+}
+
+func (f *toFakeComments) GetByID(_ context.Context, id uuid.UUID) (*model.Comment, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if c, ok := f.byID[id]; ok {
+		return c, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type toPostCall struct {
+	info       model.AuthInfo
+	projectKey string
+	number     int
+	input      CreateCommentInput
+}
+
+// toFakePoster is an OutputCommentPoster. Each call takes the next error from
+// errs (nil once it is empty); a call that returns nil stores the comment.
+type toFakePoster struct {
+	comments *toFakeComments
+	calls    []toPostCall
+	errs     []error
+	onCall   func()
+}
+
+func (f *toFakePoster) CreateComment(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int, input CreateCommentInput) (*model.Comment, error) {
+	f.calls = append(f.calls, toPostCall{info: *info, projectKey: projectKey, number: itemNumber, input: input})
+	if f.onCall != nil {
+		f.onCall()
+	}
+	if len(f.errs) > 0 {
+		err := f.errs[0]
+		f.errs = f.errs[1:]
+		if err != nil {
+			return nil, err
+		}
+	}
+	c := &model.Comment{ID: input.ID, Body: input.Body, Visibility: input.Visibility}
+	f.comments.byID[c.ID] = c
+	return c, nil
+}
+
+// toFakeItems is an AgentWrapUpItems.
+type toFakeItems struct {
+	byID map[uuid.UUID]*model.WorkItem
+	err  error
+}
+
+func (f *toFakeItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if it, ok := f.byID[id]; ok {
+		return it, nil
+	}
+	return nil, model.ErrNotFound
 }
 
 // newToHarness builds a service with one pending run of the given outcome
@@ -372,14 +489,39 @@ func newToHarness(outcome string) *toHarness {
 		h.run.SentAt = &sent
 	}
 	h.runs.runs[h.run.ID] = h.run
+
+	h.project = &model.Project{ID: uuid.New(), Key: "TEST"}
+	h.item = &model.WorkItem{ID: h.row.WorkItemID, ProjectID: h.project.ID, ItemNumber: 7}
+	h.bot = &model.User{ID: uuid.New(), Email: toBotEmail, GlobalRole: "user", IsActive: true}
+	h.items = &toFakeItems{byID: map[uuid.UUID]*model.WorkItem{h.item.ID: h.item}}
+	h.projects = &asFakeProjects{byKey: map[string]*model.Project{h.project.Key: h.project}}
+	h.users = &asFakeUsers{byEmail: map[string]*model.User{toBotEmail: h.bot}}
+	h.members = &asFakeMembers{roles: map[[2]uuid.UUID]string{{h.project.ID, h.bot.ID}: model.ProjectRoleMember}}
+	h.comments = &toFakeComments{byID: map[uuid.UUID]*model.Comment{}}
+	h.poster = &toFakePoster{comments: h.comments}
 	h.svc = NewTransitionOutputService(TransitionOutputDeps{
-		Runs:     h.runs,
-		Sessions: h.rows,
-		Loom:     h.loom,
-		Statuses: h.statuses,
-		Now:      func() time.Time { return h.now },
+		Runs:           h.runs,
+		Sessions:       h.rows,
+		Loom:           h.loom,
+		Comments:       h.comments,
+		Poster:         h.poster,
+		Items:          h.items,
+		Projects:       h.projects,
+		Statuses:       h.statuses,
+		Users:          h.users,
+		Members:        h.members,
+		AgentUserEmail: toBotEmail,
+		Now:            func() time.Time { return h.now },
 	})
 	return h
+}
+
+// settle turns the harness's run into a settled one with a comment still to
+// deliver, as collecting leaves it.
+func (h *toHarness) settle(state string) {
+	id := uuid.Must(uuid.NewV7())
+	body := "the comment body"
+	h.run.State, h.run.CommentID, h.run.CommentBody = state, &id, &body
 }
 
 func (h *toHarness) newestPage(turns ...loomTurn) {
@@ -847,4 +989,323 @@ func TestAdvance_LoomOff(t *testing.T) {
 	if runs.listPendingCalls != 0 {
 		t.Errorf("ListPending called %d times, want 0", runs.listPendingCalls)
 	}
+}
+
+func TestAdvance_DeliversPostedPublicAndNotesInternal(t *testing.T) {
+	for _, tc := range []struct {
+		state, visibility string
+	}{
+		{model.TransitionRunPosted, model.VisibilityPublic},
+		{model.TransitionRunTimedOut, model.VisibilityInternal},
+		{model.TransitionRunFailed, model.VisibilityInternal},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			h := newToHarness(DispatchStarted)
+			h.settle(tc.state)
+			got := h.advance(t)
+			if len(h.poster.calls) != 1 {
+				t.Fatalf("CreateComment called %d times, want 1", len(h.poster.calls))
+			}
+			c := h.poster.calls[0]
+			if c.input.Visibility != tc.visibility {
+				t.Errorf("Visibility = %q, want %q", c.input.Visibility, tc.visibility)
+			}
+			if c.input.ID != *h.run.CommentID || c.input.Body != "the comment body" {
+				t.Errorf("input = %+v, want the run's comment id and body", c.input)
+			}
+			if c.info.UserID != h.bot.ID || c.info.Email != h.bot.Email || c.info.GlobalRole != h.bot.GlobalRole {
+				t.Errorf("info = %+v, want the bot %+v", c.info, h.bot)
+			}
+			if c.projectKey != "TEST" || c.number != 7 {
+				t.Errorf("posted to %s-%d, want TEST-7", c.projectKey, c.number)
+			}
+			if got.CommentPostedAt == nil || !got.CommentPostedAt.Equal(h.now) {
+				t.Errorf("CommentPostedAt = %v, want %v", got.CommentPostedAt, h.now)
+			}
+		})
+	}
+}
+
+func TestAdvance_DeliveryRetrySkipsExistingComment(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.comments.byID[*h.run.CommentID] = &model.Comment{ID: *h.run.CommentID}
+	got := h.advance(t)
+	if len(h.poster.calls) != 0 {
+		t.Errorf("CreateComment called %d times, want 0", len(h.poster.calls))
+	}
+	if got.CommentPostedAt == nil || len(h.runs.delivered) != 1 {
+		t.Errorf("CommentPostedAt = %v, delivered %v, want delivered once", got.CommentPostedAt, h.runs.delivered)
+	}
+}
+
+func TestAdvance_DeliveryLookupErrorLeavesTheRun(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.comments.err = errors.New("db down")
+	got := h.advance(t)
+	if len(h.poster.calls) != 0 || got.CommentPostedAt != nil || len(h.runs.cleared) != 0 {
+		t.Errorf("posted %d, CommentPostedAt %v, cleared %v; want a run left for the next pass", len(h.poster.calls), got.CommentPostedAt, h.runs.cleared)
+	}
+}
+
+func TestAdvance_DeliveryFailureRetriesWithSameID(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.poster.errs = []error{errors.New("db down")}
+	got := h.advance(t)
+	if got.CommentPostedAt != nil || len(h.runs.cleared) != 0 {
+		t.Fatalf("CommentPostedAt = %v, cleared %v; want the run left undelivered", got.CommentPostedAt, h.runs.cleared)
+	}
+	got = h.advance(t)
+	if got.CommentPostedAt == nil {
+		t.Fatal("the retry did not deliver")
+	}
+	if len(h.poster.calls) != 2 || h.poster.calls[0].input.ID != h.poster.calls[1].input.ID {
+		t.Errorf("calls = %+v, want two with the same comment id", h.poster.calls)
+	}
+}
+
+func TestAdvance_DeliveryFollowsOnTheNextRun(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.newestPage(toTurn(1, toT0, "you", toText("Done.")))
+	h.ready(toT0.Add(30 * time.Second))
+	got := h.advance(t)
+	wantRun(t, got, model.TransitionRunPosted, "")
+	if len(h.poster.calls) != 0 || got.CommentPostedAt != nil {
+		t.Fatalf("the settling pass posted %d comments, want none", len(h.poster.calls))
+	}
+	got = h.advance(t)
+	if len(h.poster.calls) != 1 || got.CommentPostedAt == nil {
+		t.Fatalf("the next pass posted %d comments (CommentPostedAt %v), want 1", len(h.poster.calls), got.CommentPostedAt)
+	}
+	if h.poster.calls[0].input.Body != toHeader+"\n\nDone." {
+		t.Errorf("Body = %q", h.poster.calls[0].input.Body)
+	}
+}
+
+func TestAdvance_EmptyRunIsNeverDelivered(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.run.State = model.TransitionRunEmpty
+	h.advance(t)
+	if len(h.poster.calls) != 0 {
+		t.Errorf("CreateComment called %d times, want 0", len(h.poster.calls))
+	}
+}
+
+// wantUndeliverable checks that the run's comment was given up once, with
+// reason, and that a second pass leaves it alone.
+func wantUndeliverable(t *testing.T, h *toHarness, reason string) {
+	t.Helper()
+	h.advance(t)
+	if len(h.runs.cleared) != 1 || h.runs.cleared[0].id != h.run.ID || h.runs.cleared[0].reason != reason {
+		t.Fatalf("cleared = %+v, want one call for the run with %q", h.runs.cleared, reason)
+	}
+	if h.runs.runs[h.run.ID].CommentPostedAt != nil {
+		t.Error("an undeliverable run was marked delivered")
+	}
+	posts := len(h.poster.calls)
+	h.advance(t)
+	if len(h.runs.cleared) != 1 || len(h.poster.calls) != posts {
+		t.Errorf("the second pass cleared %d, posted %d more; want it to leave the run alone", len(h.runs.cleared)-1, len(h.poster.calls)-posts)
+	}
+}
+
+func TestAdvance_UndeliverableItemGone(t *testing.T) {
+	t.Run("item row gone", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		delete(h.items.byID, h.item.ID)
+		wantUndeliverable(t, h, "work item gone")
+		if len(h.poster.calls) != 0 {
+			t.Errorf("CreateComment called %d times, want 0", len(h.poster.calls))
+		}
+	})
+	t.Run("soft-deleted item", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		h.poster.errs = []error{fmt.Errorf("getting item: %w", model.ErrNotFound)}
+		wantUndeliverable(t, h, "getting item: not found")
+	})
+}
+
+func TestAdvance_UndeliverableForbidden(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.poster.errs = []error{model.ErrForbidden}
+	wantUndeliverable(t, h, model.ErrForbidden.Error())
+}
+
+func TestAdvance_UndeliverableBotNotMember(t *testing.T) {
+	t.Run("not a member", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		delete(h.members.roles, [2]uuid.UUID{h.project.ID, h.bot.ID})
+		wantUndeliverable(t, h, errAgentUserNotMember().Error())
+		if len(h.poster.calls) != 0 {
+			t.Errorf("CreateComment called %d times, want 0", len(h.poster.calls))
+		}
+	})
+	t.Run("bot missing", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		delete(h.users.byEmail, toBotEmail)
+		wantUndeliverable(t, h, errAgentUserMissing().Error())
+	})
+}
+
+func TestAdvance_DeliveryErrorsRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(h *toHarness)
+	}{
+		{"item lookup", func(h *toHarness) { h.items.err = errors.New("db down") }},
+		{"project lookup", func(h *toHarness) { delete(h.projects.byKey, "TEST") }},
+		{"bot lookup", func(h *toHarness) { h.svc.d.Users = &toFailingUsers{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newToHarness(DispatchStarted)
+			h.settle(model.TransitionRunPosted)
+			tc.setup(h)
+			got := h.advance(t)
+			if len(h.runs.cleared) != 0 || got.CommentPostedAt != nil || len(h.poster.calls) != 0 {
+				t.Errorf("cleared %v, CommentPostedAt %v, posted %d; want the run left for the next pass", h.runs.cleared, got.CommentPostedAt, len(h.poster.calls))
+			}
+		})
+	}
+}
+
+type toFailingUsers struct{}
+
+func (*toFailingUsers) GetByEmail(context.Context, string) (*model.User, error) {
+	return nil, errors.New("db down")
+}
+
+func TestAdvance_DeliveryCountsAgainstTheBudget(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.poster.onCall = func() { h.now = h.now.Add(transitionOutputBudget + time.Second) }
+	pending := *h.run
+	pending.ID = uuid.Must(uuid.NewV7())
+	pending.State, pending.CommentID, pending.CommentBody = model.TransitionRunPending, nil, nil
+	h.runs.runs[pending.ID] = &pending
+	h.advance(t)
+	if len(h.poster.calls) != 1 {
+		t.Fatalf("posted %d comments, want 1", len(h.poster.calls))
+	}
+	if h.loom.sessionCalls != 0 {
+		t.Errorf("loom read %d times after delivery spent the budget, want 0", h.loom.sessionCalls)
+	}
+}
+
+func TestAdvance_DeliveryStopsAtTheBudget(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	second := *h.run
+	second.ID = uuid.Must(uuid.NewV7())
+	second.CreatedAt = toT0.Add(time.Second)
+	id := uuid.Must(uuid.NewV7())
+	second.CommentID = &id
+	h.runs.runs[second.ID] = &second
+	h.poster.onCall = func() { h.now = h.now.Add(transitionOutputBudget + time.Second) }
+	h.advance(t)
+	if len(h.poster.calls) != 1 {
+		t.Errorf("posted %d comments, want 1: the budget ended after the first", len(h.poster.calls))
+	}
+}
+
+func TestAdvance_StopsWhenTheContextIsCancelled(t *testing.T) {
+	t.Run("collecting", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		second := *h.run
+		second.ID = uuid.Must(uuid.NewV7())
+		second.CreatedAt = toT0.Add(time.Second)
+		h.runs.runs[second.ID] = &second
+		h.newestPage()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.loom.onSession = cancel
+		if err := h.svc.Advance(ctx); err != nil {
+			t.Fatalf("Advance: %v", err)
+		}
+		if h.loom.sessionCalls != 1 {
+			t.Errorf("loom read %d times, want 1: the second run waits for the next pass", h.loom.sessionCalls)
+		}
+	})
+	t.Run("delivering", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		second := *h.run
+		second.ID = uuid.Must(uuid.NewV7())
+		second.CreatedAt = toT0.Add(time.Second)
+		id := uuid.Must(uuid.NewV7())
+		second.CommentID = &id
+		h.runs.runs[second.ID] = &second
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		h.poster.onCall = cancel
+		if err := h.svc.Advance(ctx); err != nil {
+			t.Fatalf("Advance: %v", err)
+		}
+		if len(h.poster.calls) != 1 {
+			t.Errorf("posted %d comments, want 1", len(h.poster.calls))
+		}
+		if h.runs.listPendingCalls != 0 {
+			t.Errorf("ListPending called %d times after the cancel, want 0", h.runs.listPendingCalls)
+		}
+	})
+}
+
+func TestAdvance_OlderPagesKeepTheFirstConversation(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	e1, e2 := int64(900), int64(800)
+	h.loom.pages[""] = loomTurnsPage{Conversation: "conv-9", Turns: []loomTurn{
+		toTurn(4, toT0.Add(50*time.Second), "plugin", toText("later")),
+	}, Earlier: &e1}
+	h.loom.pages["900"] = loomTurnsPage{Turns: []loomTurn{ // omits its conversation
+		toTurn(3, toT0.Add(40*time.Second), "plugin", toText("middle")),
+	}, Earlier: &e2}
+	h.loom.pages["800"] = loomTurnsPage{Turns: []loomTurn{
+		toTurn(1, toT0.Add(-10*time.Second), "you", toText("before")),
+		toTurn(2, toT0.Add(time.Second), "you", toText("ours")),
+	}}
+	h.ready(toT0.Add(60 * time.Second))
+	wantBody(t, h.advance(t), toHeader+"\n\nours")
+	if len(h.loom.queries) != 3 {
+		t.Fatalf("Turns called %d times, want 3", len(h.loom.queries))
+	}
+	for _, q := range h.loom.queries[1:] {
+		if q.Get("conversation") != "conv-9" {
+			t.Errorf("query %v, want conversation=conv-9", q)
+		}
+	}
+}
+
+func TestAdvance_DeliveryStoreErrorsDoNotStopThePass(t *testing.T) {
+	t.Run("listing", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.runs.listUndeliveredErr = errors.New("db down")
+		h.newestPage()
+		h.advance(t)
+		if h.loom.sessionCalls != 1 {
+			t.Errorf("loom read %d times, want the pass to go on to collecting", h.loom.sessionCalls)
+		}
+	})
+	t.Run("marking delivered", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		h.runs.markErr = errors.New("db down")
+		if got := h.advance(t); got.CommentPostedAt != nil {
+			t.Errorf("CommentPostedAt = %v, want the run left for the next pass", got.CommentPostedAt)
+		}
+	})
+	t.Run("giving up", func(t *testing.T) {
+		h := newToHarness(DispatchStarted)
+		h.settle(model.TransitionRunPosted)
+		delete(h.items.byID, h.item.ID)
+		h.runs.clearErr = errors.New("db down")
+		if got := h.advance(t); got.CommentID == nil {
+			t.Error("the comment id was cleared despite the store error")
+		}
+	})
 }

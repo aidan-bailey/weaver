@@ -191,15 +191,22 @@ func (s *TransitionOutputService) Advance(ctx context.Context) error {
 	if s.d.Loom == nil {
 		return nil
 	}
-	s.deliverAll(ctx)
+	deadline := s.d.Now().Add(transitionOutputBudget)
+	s.deliverAll(ctx, deadline)
 
-	start := s.d.Now()
+	if ctx.Err() != nil {
+		return nil
+	}
 	runs, err := s.d.Runs.ListPending(ctx, transitionOutputBatch)
 	if err != nil {
 		return fmt.Errorf("listing pending transition action runs: %w", err)
 	}
 	for i := range runs {
-		if !s.d.Now().Before(start.Add(transitionOutputBudget)) {
+		if ctx.Err() != nil {
+			log.Ctx(ctx).Info().Int("left", len(runs)-i).Msg("transition outputs: cancelled; the rest wait for the next pass")
+			break
+		}
+		if !s.d.Now().Before(deadline) {
 			log.Ctx(ctx).Info().Int("left", len(runs)-i).Msg("transition outputs: out of time; the rest wait for the next pass")
 			break
 		}
@@ -208,8 +215,106 @@ func (s *TransitionOutputService) Advance(ctx context.Context) error {
 	return nil
 }
 
-// deliverAll posts the comments of settled runs that have none yet.
-func (s *TransitionOutputService) deliverAll(context.Context) {}
+// deliverAll posts the comments of settled runs that have none yet, until the
+// deadline or ctx is done. A run it cannot finish stays for the next pass.
+func (s *TransitionOutputService) deliverAll(ctx context.Context, deadline time.Time) {
+	runs, err := s.d.Runs.ListUndelivered(ctx, transitionOutputBatch)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("transition outputs: listing the undelivered comments")
+		return
+	}
+	for i := range runs {
+		if ctx.Err() != nil {
+			return
+		}
+		if !s.d.Now().Before(deadline) {
+			log.Ctx(ctx).Info().Int("left", len(runs)-i).Msg("transition outputs: out of time; the comments left wait for the next pass")
+			return
+		}
+		s.deliver(ctx, &runs[i])
+	}
+}
+
+// deliver writes a settled run's comment, under the comment ID fixed when the
+// run settled, so a pass that dies between the insert and MarkDelivered finds
+// the comment on its retry and posts nothing twice. A run whose comment can
+// never be written is given up on; any other failure leaves it for the next
+// pass.
+func (s *TransitionOutputService) deliver(ctx context.Context, run *model.TransitionActionRun) {
+	logger := log.Ctx(ctx).With().Str("run", run.ID.String()).Logger()
+	if run.CommentID == nil || run.CommentBody == nil {
+		return
+	}
+
+	_, err := s.d.Comments.GetByID(ctx, *run.CommentID)
+	switch {
+	case err == nil:
+		s.markDelivered(ctx, run)
+		return
+	case !errors.Is(err, model.ErrNotFound):
+		logger.Warn().Err(err).Msg("transition outputs: checking for the comment")
+		return
+	}
+
+	item, err := s.d.Items.GetByID(ctx, run.WorkItemID)
+	if errors.Is(err, model.ErrNotFound) {
+		s.giveUp(ctx, run, "work item gone")
+		return
+	}
+	if err != nil {
+		logger.Warn().Err(err).Msg("transition outputs: loading the work item")
+		return
+	}
+	project, err := s.d.Projects.GetByID(ctx, item.ProjectID)
+	if err != nil {
+		logger.Warn().Err(err).Msg("transition outputs: loading the project")
+		return
+	}
+	bot, err := resolveAgentUser(ctx, s.d.Users, s.d.Members, s.d.AgentUserEmail, project.ID)
+	if err != nil {
+		if key, _ := model.ErrorKey(err); key == "agent_user_missing" || key == "agent_user_not_member" {
+			s.giveUp(ctx, run, err.Error())
+			return
+		}
+		logger.Warn().Err(err).Msg("transition outputs: resolving the agent user")
+		return
+	}
+
+	visibility := model.VisibilityInternal
+	if run.State == model.TransitionRunPosted {
+		visibility = model.VisibilityPublic
+	}
+	info := &model.AuthInfo{UserID: bot.ID, Email: bot.Email, GlobalRole: bot.GlobalRole}
+	_, err = s.d.Poster.CreateComment(ctx, info, project.Key, item.ItemNumber, CreateCommentInput{
+		ID:         *run.CommentID,
+		Body:       *run.CommentBody,
+		Visibility: visibility,
+	})
+	if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrForbidden) {
+		s.giveUp(ctx, run, err.Error())
+		return
+	}
+	if err != nil {
+		// The insert may have landed before the error; the next pass finds it.
+		logger.Warn().Err(err).Msg("transition outputs: posting the comment")
+		return
+	}
+	s.markDelivered(ctx, run)
+}
+
+func (s *TransitionOutputService) markDelivered(ctx context.Context, run *model.TransitionActionRun) {
+	if err := s.d.Runs.MarkDelivered(ctx, run.ID, s.d.Now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("run", run.ID.String()).Msg("transition outputs: marking a comment delivered")
+	}
+}
+
+func (s *TransitionOutputService) giveUp(ctx context.Context, run *model.TransitionActionRun, reason string) {
+	if err := s.d.Runs.ClearUndeliverable(ctx, run.ID, reason, s.d.Now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("run", run.ID.String()).Msg("transition outputs: giving up on a comment")
+		return
+	}
+	log.Ctx(ctx).Warn().Str("run", run.ID.String()).Str("reason", reason).Msg("transition outputs: the comment cannot be delivered")
+}
 
 // collect settles one pending run when loom has its reply, or the run can no
 // longer get one. Otherwise it leaves the run for the next pass, and times it
@@ -341,6 +446,10 @@ func (s *TransitionOutputService) wait(ctx context.Context, run *model.Transitio
 func (s *TransitionOutputService) readUntilSend(ctx context.Context, loomID int64, sentAt time.Time) ([]loomTurn, bool, error) {
 	var turns []loomTurn
 	query := url.Values{}
+	// loom pins an older page to the conversation named on the query, and falls
+	// back to its current one without it, so every older page asks for the
+	// first page's conversation whatever the page it follows says.
+	conversation := ""
 	for n := 1; ; n++ {
 		raw, err := s.d.Loom.Turns(ctx, loomID, query)
 		if err != nil {
@@ -350,6 +459,9 @@ func (s *TransitionOutputService) readUntilSend(ctx context.Context, loomID int6
 		if err != nil {
 			return nil, false, err
 		}
+		if n == 1 {
+			conversation = page.Conversation
+		}
 		turns = mergeOlderPage(page.Turns, turns)
 		if reachesBefore(turns, sentAt) || page.Earlier == nil {
 			return turns, true, nil
@@ -358,8 +470,8 @@ func (s *TransitionOutputService) readUntilSend(ctx context.Context, loomID int6
 			return turns, false, nil
 		}
 		query = url.Values{"before": {strconv.FormatInt(*page.Earlier, 10)}}
-		if page.Conversation != "" {
-			query.Set("conversation", page.Conversation)
+		if conversation != "" {
+			query.Set("conversation", conversation)
 		}
 	}
 }

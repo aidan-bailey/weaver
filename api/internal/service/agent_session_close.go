@@ -36,6 +36,10 @@ const (
 	closeErrWrapUpFailed      = "close_wrap_up_failed"
 )
 
+// agentOutputHoldGrace is how long past the wrap-up's budget a close still
+// holds its pause for a finished reply nobody has collected.
+const agentOutputHoldGrace = 2 * time.Minute
+
 // archiveKey is the object key of a file in a closed session's archive.
 func archiveKey(rowID uuid.UUID, rest string) string {
 	return "loom-archives/" + rowID.String() + "/" + rest
@@ -218,6 +222,9 @@ func (s *AgentSessionService) advanceClose(ctx context.Context, row *model.LoomS
 }
 
 func (s *AgentSessionService) closePausing(ctx context.Context, r *closeRun) bool {
+	if s.holdForOutput(ctx, r) {
+		return s.closeWait(ctx, r.row)
+	}
 	if atRest(r.st.Status) {
 		return s.moveTo(ctx, r.row, model.LoomCloseStepWaitingJobs)
 	}
@@ -241,6 +248,25 @@ func (s *AgentSessionService) closePausing(ctx context.Context, r *closeRun) boo
 		return s.closeWait(ctx, r.row)
 	}
 	return s.moveTo(ctx, r.row, model.LoomCloseStepWaitingJobs)
+}
+
+// holdForOutput reports whether the pause should wait: the session is Ready
+// with an agent output run still pending, and the close is within the
+// wrap-up budget plus agentOutputHoldGrace of being requested. A failed lookup
+// does not hold: a close must not stall on the database.
+func (s *AgentSessionService) holdForOutput(ctx context.Context, r *closeRun) bool {
+	if s.outputHold == nil || r.st.Status != loomStatusReady || r.row.CloseRequestedAt == nil {
+		return false
+	}
+	if !s.now().Before(r.row.CloseRequestedAt.Add(wrapUpBudget(r.row) + agentOutputHoldGrace)) {
+		return false
+	}
+	pending, err := s.outputHold.HasPendingForSession(ctx, r.row.ID)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("loom_session_row", r.row.ID.String()).Msg("closing an agent session: looking up its pending agent output failed")
+		return false
+	}
+	return pending
 }
 
 func atRest(status string) bool {

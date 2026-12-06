@@ -163,6 +163,12 @@ type AgentItemProgress interface {
 	StartProgress(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error)
 }
 
+// AgentOutputHold reports whether a session still has an agent output run to
+// collect (*repository.TransitionActionRunRepository).
+type AgentOutputHold interface {
+	HasPendingForSession(ctx context.Context, rowID uuid.UUID) (bool, error)
+}
+
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
@@ -219,6 +225,7 @@ type AgentSessionService struct {
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
 	itemProgress      AgentItemProgress
+	outputHold        AgentOutputHold
 	now               func() time.Time
 }
 
@@ -242,6 +249,11 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 // and already holds this service; left nil (as in the worker), Start moves
 // nothing.
 func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgress = p }
+
+// SetOutputHold sets what a close asks before pausing a Ready session: while
+// the session has an agent output run to collect, the pause waits. It is a
+// setter for the reason SetItemProgress is; left nil, a close never waits.
+func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
 
 // Enabled reports whether the loom integration is configured.
 func (s *AgentSessionService) Enabled() bool {

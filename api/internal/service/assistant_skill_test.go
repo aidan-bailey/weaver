@@ -17,6 +17,9 @@ import (
 type fakeSkillRepo struct {
 	skills   map[uuid.UUID]*model.AssistantSkill
 	versions map[uuid.UUID][]model.AssistantSkillVersion
+
+	contextCalls      [][2]*uuid.UUID // (namespaceID, projectID) of each ListForContext
+	listForContextErr error
 }
 
 func newFakeSkillRepo() *fakeSkillRepo {
@@ -53,8 +56,27 @@ func (f *fakeSkillRepo) ListByScope(_ context.Context, scope string, scopeID *uu
 	return out, nil
 }
 
-func (f *fakeSkillRepo) ListForContext(context.Context, *uuid.UUID, *uuid.UUID, uuid.UUID) ([]model.AssistantSkill, error) {
-	return nil, nil
+// ListForContext mirrors the real query: live global rows, plus live rows of
+// the namespace, project and user when given.
+func (f *fakeSkillRepo) ListForContext(_ context.Context, namespaceID, projectID *uuid.UUID, userID uuid.UUID) ([]model.AssistantSkill, error) {
+	f.contextCalls = append(f.contextCalls, [2]*uuid.UUID{namespaceID, projectID})
+	if f.listForContextErr != nil {
+		return nil, f.listForContextErr
+	}
+	out := []model.AssistantSkill{}
+	for _, s := range f.skills {
+		if s.DeletedAt != nil {
+			continue
+		}
+		switch {
+		case s.Scope == model.AssistantSkillScopeGlobal,
+			s.Scope == model.AssistantSkillScopeNamespace && namespaceID != nil && sameScopeID(s.ScopeID, namespaceID),
+			s.Scope == model.AssistantSkillScopeProject && projectID != nil && sameScopeID(s.ScopeID, projectID),
+			s.Scope == model.AssistantSkillScopeUser && *s.ScopeID == userID:
+			out = append(out, *s)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeSkillRepo) GetByID(_ context.Context, id uuid.UUID, includeDeleted bool) (*model.AssistantSkill, error) {
@@ -167,9 +189,11 @@ func (f *fakeSkillNamespaceMembers) GetByNamespaceAndUser(_ context.Context, ns,
 
 type fakeSkillProjects struct{ byID map[uuid.UUID]*model.Project }
 
-func (f *fakeSkillProjects) GetByKey(_ context.Context, key string) (*model.Project, error) {
+// GetByKey honours the namespace in ctx the way the real repository does.
+func (f *fakeSkillProjects) GetByKey(ctx context.Context, key string) (*model.Project, error) {
+	nsID := model.NamespaceIDFromContext(ctx)
 	for _, p := range f.byID {
-		if p.Key == key {
+		if p.Key == key && (nsID == uuid.Nil || (p.NamespaceID != nil && *p.NamespaceID == nsID)) {
 			return p, nil
 		}
 	}
@@ -204,6 +228,8 @@ type skillHarness struct {
 	ns      *model.Namespace
 	projA   *model.Project
 	projB   *model.Project
+	ns2     *model.Namespace // a second namespace, "beta", holding project BETA
+	projC   *model.Project
 	admin   *model.AuthInfo
 	regular *model.AuthInfo
 	other   *model.AuthInfo
@@ -214,18 +240,21 @@ func newSkillHarness() *skillHarness {
 	nsID := ns.ID
 	projA := &model.Project{ID: uuid.New(), Key: "AAA", NamespaceID: &nsID}
 	projB := &model.Project{ID: uuid.New(), Key: "BBB", NamespaceID: &nsID}
+	ns2 := &model.Namespace{ID: uuid.New(), Slug: "beta"}
+	ns2ID := ns2.ID
+	projC := &model.Project{ID: uuid.New(), Key: "BETA", NamespaceID: &ns2ID}
 	repo := newFakeSkillRepo()
 	nsMem := &fakeSkillNamespaceMembers{roles: map[[2]uuid.UUID]string{}}
 	projMem := &fakeSkillProjectMembers{roles: map[[2]uuid.UUID]string{}}
 	return &skillHarness{
 		svc: NewAssistantSkillService(AssistantSkillDeps{
 			Repo:             repo,
-			Namespaces:       &fakeSkillNamespaces{byID: map[uuid.UUID]*model.Namespace{ns.ID: ns}},
+			Namespaces:       &fakeSkillNamespaces{byID: map[uuid.UUID]*model.Namespace{ns.ID: ns, ns2.ID: ns2}},
 			NamespaceMembers: nsMem,
-			Projects:         &fakeSkillProjects{byID: map[uuid.UUID]*model.Project{projA.ID: projA, projB.ID: projB}},
+			Projects:         &fakeSkillProjects{byID: map[uuid.UUID]*model.Project{projA.ID: projA, projB.ID: projB, projC.ID: projC}},
 			ProjectMembers:   projMem,
 		}),
-		repo: repo, nsMem: nsMem, projMem: projMem, ns: ns, projA: projA, projB: projB,
+		repo: repo, nsMem: nsMem, projMem: projMem, ns: ns, projA: projA, projB: projB, ns2: ns2, projC: projC,
 		admin:   &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
 		regular: &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
 		other:   &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser},
@@ -648,5 +677,269 @@ func TestAssistantSkill_ViewLabels(t *testing.T) {
 	list, err := h.svc.List(ctx, h.admin, projRef(h.projA))
 	if err != nil || len(list) != 1 || list[0].ProjectKey != "AAA" || list[0].Namespace != "acme" {
 		t.Errorf("List labels = %+v, %v", list, err)
+	}
+}
+
+// --- resolution ---
+
+func skillNames(skills []model.AssistantSkill) []string {
+	out := make([]string, 0, len(skills))
+	for _, s := range skills {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+func requireNames(t *testing.T, what string, skills []model.AssistantSkill, want ...string) {
+	t.Helper()
+	got := skillNames(skills)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("%s = %v, want %v", what, got, want)
+	}
+}
+
+func TestEffectiveSkills_Precedence(t *testing.T) {
+	scopeID := uuid.New()
+	row := func(scope, name string) model.AssistantSkill {
+		sk := model.AssistantSkill{ID: uuid.New(), Scope: scope, Name: name}
+		if scope != model.AssistantSkillScopeGlobal {
+			sk.ScopeID = &scopeID
+		}
+		return sk
+	}
+	rows := []model.AssistantSkill{
+		row("global", "a"), row("namespace", "a"), row("project", "a"),
+		row("global", "b"), row("user", "a"),
+	}
+	got := effectiveSkills(rows)
+	if len(got.Shared) != 2 || got.Shared[0].Scope != "project" || got.Shared[0].Name != "a" ||
+		got.Shared[1].Scope != "global" || got.Shared[1].Name != "b" {
+		t.Errorf("Shared = %+v, want [project a, global b]", got.Shared)
+	}
+	if len(got.Personal) != 1 || got.Personal[0].Scope != "user" || got.Personal[0].Name != "a" {
+		t.Errorf("Personal = %+v, want [user a]", got.Personal)
+	}
+
+	// Row order does not matter, and both lists come back sorted by name.
+	reversed := []model.AssistantSkill{
+		row("user", "z"), row("user", "c"), row("global", "a"), row("project", "a"),
+		row("namespace", "m"), row("global", "b"), row("namespace", "a"),
+	}
+	got = effectiveSkills(reversed)
+	requireNames(t, "Shared", got.Shared, "a", "b", "m")
+	requireNames(t, "Personal", got.Personal, "c", "z")
+	if got.Shared[0].Scope != "project" {
+		t.Errorf("a resolved to %s, want project", got.Shared[0].Scope)
+	}
+
+	empty := effectiveSkills(nil)
+	if empty.Shared == nil || empty.Personal == nil {
+		t.Errorf("empty result has nil lists: %+v", empty)
+	}
+}
+
+// seedResolution creates, as the admin, a global, namespace, project and
+// personal skill named "a", a skill named for each level, and a personal skill
+// of another user.
+func seedResolution(t *testing.T, h *skillHarness) {
+	t.Helper()
+	for _, c := range []struct {
+		info *model.AuthInfo
+		ref  AssistantSkillScopeRef
+		name string
+	}{
+		{h.admin, globalRef, "a"}, {h.admin, globalRef, "g-only"},
+		{h.admin, h.nsRef(), "a"}, {h.admin, h.nsRef(), "ns-only"},
+		{h.admin, projRef(h.projA), "a"}, {h.admin, projRef(h.projA), "proj-only"},
+		{h.admin, projRef(h.projB), "other-proj"},
+		{h.admin, personalRef, "a"}, {h.admin, personalRef, "mine"},
+		{h.other, personalRef, "theirs"},
+	} {
+		mustCreateSkill(t, h, c.info, c.ref, c.name)
+	}
+}
+
+func TestInEffect_ContextLevels(t *testing.T) {
+	h := newSkillHarness()
+	ctx := context.Background()
+	seedResolution(t, h)
+
+	tests := []struct {
+		ns, project string
+		shared      []string
+	}{
+		{"acme", "AAA", []string{"a", "g-only", "ns-only", "proj-only"}},
+		{"acme", "", []string{"a", "g-only", "ns-only"}},
+		{"", "", []string{"a", "g-only"}},
+	}
+	for _, tt := range tests {
+		got, err := h.svc.InEffect(ctx, h.admin, tt.ns, tt.project)
+		if err != nil {
+			t.Fatalf("InEffect(%q, %q): %v", tt.ns, tt.project, err)
+		}
+		requireNames(t, "Shared("+tt.ns+","+tt.project+")", got.Shared, tt.shared...)
+		requireNames(t, "Personal("+tt.ns+","+tt.project+")", got.Personal, "a", "mine")
+	}
+
+	// The project level overrides the others for the shared "a".
+	got, _ := h.svc.InEffect(ctx, h.admin, "acme", "AAA")
+	if got.Shared[0].Scope != model.AssistantSkillScopeProject {
+		t.Errorf("shared a is %s, want project", got.Shared[0].Scope)
+	}
+
+	// Another user's personal skills show only to them.
+	got, err := h.svc.InEffect(ctx, h.other, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNames(t, "other's Personal", got.Personal, "theirs")
+}
+
+func TestInEffect_SkipsMissingOrUnreadableLevels(t *testing.T) {
+	h := newSkillHarness()
+	ctx := context.Background()
+	seedResolution(t, h)
+	mustCreateSkill(t, h, h.admin, AssistantSkillScopeRef{Scope: model.AssistantSkillScopeProject, ProjectKey: "BETA"}, "beta-only")
+
+	// A non-admin who administers the namespace but is only a project member.
+	h.nsMem.roles[[2]uuid.UUID{h.ns.ID, h.regular.UserID}] = model.NamespaceRoleAdmin
+	h.projMem.roles[[2]uuid.UUID{h.projA.ID, h.regular.UserID}] = model.ProjectRoleMember
+	mustCreateSkill(t, h, h.regular, personalRef, "mine-too")
+	// A project admin who is not in the namespace.
+	projOnly := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	h.projMem.roles[[2]uuid.UUID{h.projA.ID, projOnly.UserID}] = model.ProjectRoleAdmin
+
+	tests := []struct {
+		what        string
+		info        *model.AuthInfo
+		ns, project string
+		shared      []string
+		personal    []string
+		wantNS      bool // ListForContext got the namespace
+		wantProject bool // ListForContext got the project
+	}{
+		{"unknown namespace", h.admin, "nope", "AAA", []string{"a", "g-only"}, []string{"a", "mine"}, false, false},
+		{"project of another namespace", h.admin, "acme", "BETA", []string{"a", "g-only", "ns-only"}, []string{"a", "mine"}, true, false},
+		{"unknown project", h.admin, "acme", "NOPE", []string{"a", "g-only", "ns-only"}, []string{"a", "mine"}, true, false},
+		{"project without a namespace", h.admin, "", "AAA", []string{"a", "g-only"}, []string{"a", "mine"}, false, false},
+		{"unreadable project", h.regular, "acme", "AAA", []string{"a", "g-only", "ns-only"}, []string{"mine-too"}, true, false},
+		{"unreadable namespace", h.other, "acme", "AAA", []string{"a", "g-only"}, []string{"theirs"}, false, false},
+		{"readable project in an unreadable namespace", projOnly, "acme", "AAA", []string{"a", "g-only", "proj-only"}, []string{}, false, true},
+	}
+	for _, tt := range tests {
+		h.repo.contextCalls = nil
+		got, err := h.svc.InEffect(ctx, tt.info, tt.ns, tt.project)
+		if err != nil {
+			t.Fatalf("%s: unexpected error %v", tt.what, err)
+		}
+		requireNames(t, tt.what+": Shared", got.Shared, tt.shared...)
+		requireNames(t, tt.what+": Personal", got.Personal, tt.personal...)
+		if len(h.repo.contextCalls) != 1 {
+			t.Fatalf("%s: ListForContext called %d times, want 1", tt.what, len(h.repo.contextCalls))
+		}
+		c := h.repo.contextCalls[0]
+		if (c[0] != nil) != tt.wantNS || (c[1] != nil) != tt.wantProject {
+			t.Errorf("%s: ListForContext got namespace set=%v project set=%v, want %v / %v", tt.what, c[0] != nil, c[1] != nil, tt.wantNS, tt.wantProject)
+		}
+	}
+}
+
+func TestInEffect_OtherProjectNeverListed(t *testing.T) {
+	h := newSkillHarness()
+	seedResolution(t, h)
+	got, err := h.svc.InEffect(context.Background(), h.admin, "acme", "AAA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range got.Shared {
+		if s.Name == "other-proj" {
+			t.Errorf("project BBB's skill listed for AAA: %+v", s)
+		}
+	}
+}
+
+func TestInEffect_RepoFailureIsAnError(t *testing.T) {
+	h := newSkillHarness()
+	boom := errors.New("db down")
+	h.repo.listForContextErr = boom
+	_, err := h.svc.InEffect(context.Background(), h.admin, "acme", "AAA")
+	if !errors.Is(err, boom) {
+		t.Errorf("err = %v, want it to wrap the repo failure", err)
+	}
+	_, err = h.svc.Find(context.Background(), h.admin, "acme", "AAA", false, "a")
+	if !errors.Is(err, boom) {
+		t.Errorf("Find err = %v, want it to wrap the repo failure", err)
+	}
+}
+
+// failingNamespaces fails every lookup with a non-sentinel error.
+type failingNamespaces struct{ fakeSkillNamespaces }
+
+func (*failingNamespaces) GetBySlug(context.Context, string) (*model.Namespace, error) {
+	return nil, errors.New("db down")
+}
+
+func TestInEffect_LookupFailureIsAnError(t *testing.T) {
+	h := newSkillHarness()
+	h.svc.namespaces = &failingNamespaces{}
+	if _, err := h.svc.InEffect(context.Background(), h.admin, "acme", ""); err == nil || errors.Is(err, model.ErrNotFound) {
+		t.Errorf("err = %v, want a non-NotFound failure", err)
+	}
+}
+
+func TestFind(t *testing.T) {
+	h := newSkillHarness()
+	ctx := context.Background()
+	seedResolution(t, h)
+
+	sk, err := h.svc.Find(ctx, h.admin, "acme", "AAA", false, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sk.Scope != model.AssistantSkillScopeProject || sk.Body != "Body of a" {
+		t.Errorf("Find shared a = %s scope, body %q; want the project skill with its body", sk.Scope, sk.Body)
+	}
+	sk, err = h.svc.Find(ctx, h.admin, "acme", "", false, "a")
+	if err != nil || sk.Scope != model.AssistantSkillScopeNamespace {
+		t.Errorf("Find in namespace = %+v, %v; want the namespace skill", sk, err)
+	}
+	sk, err = h.svc.Find(ctx, h.admin, "", "", false, "a")
+	if err != nil || sk.Scope != model.AssistantSkillScopeGlobal {
+		t.Errorf("Find with no context = %+v, %v; want the global skill", sk, err)
+	}
+	sk, err = h.svc.Find(ctx, h.admin, "acme", "AAA", true, "a")
+	if err != nil || sk.Scope != model.AssistantSkillScopeUser || *sk.ScopeID != h.admin.UserID {
+		t.Errorf("Find personal a = %+v, %v; want the caller's own", sk, err)
+	}
+
+	// Personal and shared names are separate lists.
+	if _, err := h.svc.Find(ctx, h.admin, "acme", "AAA", true, "g-only"); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("personal lookup of a shared name: err = %v, want ErrNotFound", err)
+	}
+	if _, err := h.svc.Find(ctx, h.admin, "acme", "AAA", false, "mine"); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("shared lookup of a personal name: err = %v, want ErrNotFound", err)
+	}
+	// Another user's personal skill is not found.
+	if _, err := h.svc.Find(ctx, h.admin, "acme", "AAA", true, "theirs"); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("other user's skill: err = %v, want ErrNotFound", err)
+	}
+	// A skill of a level the context lacks is not found.
+	if _, err := h.svc.Find(ctx, h.admin, "acme", "", false, "proj-only"); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("project skill without project: err = %v, want ErrNotFound", err)
+	}
+
+	_, err = h.svc.Find(ctx, h.admin, "acme", "AAA", false, "zzz")
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("Find zzz: err = %v, want ErrNotFound", err)
+	}
+	requireSkillKey(t, err, "assistant_skill_not_found")
+
+	// A deleted skill is gone; the next level up shows through.
+	projA, _ := h.svc.Find(ctx, h.admin, "acme", "AAA", false, "proj-only")
+	if err := h.svc.Delete(ctx, h.admin, projA.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Find(ctx, h.admin, "acme", "AAA", false, "proj-only"); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("deleted skill: err = %v, want ErrNotFound", err)
 	}
 }

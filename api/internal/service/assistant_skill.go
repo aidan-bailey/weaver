@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -476,4 +477,116 @@ func (s *AssistantSkillService) Restore(ctx context.Context, info *model.AuthInf
 		return nil, mapAssistantSkillWriteError(err, "restoring assistant skill version")
 	}
 	return s.view(ctx, *sk)
+}
+
+// --- resolution ---
+
+// assistantSkillPrecedence ranks the shared scopes: a higher rank overrides a
+// lower one of the same name.
+var assistantSkillPrecedence = map[string]int{
+	model.AssistantSkillScopeGlobal:    0,
+	model.AssistantSkillScopeNamespace: 1,
+	model.AssistantSkillScopeProject:   2,
+}
+
+// effectiveSkills applies the precedence rule to the rows of one context: one
+// shared skill per name, from the most specific scope (project, then
+// namespace, then global), and every user row as personal. Both lists are
+// sorted by name.
+func effectiveSkills(rows []model.AssistantSkill) model.AssistantSkillsInEffect {
+	shared := map[string]model.AssistantSkill{}
+	personal := []model.AssistantSkill{}
+	for _, r := range rows {
+		if r.Scope == model.AssistantSkillScopeUser {
+			personal = append(personal, r)
+			continue
+		}
+		rank, known := assistantSkillPrecedence[r.Scope]
+		if !known {
+			continue
+		}
+		if cur, ok := shared[r.Name]; !ok || rank > assistantSkillPrecedence[cur.Scope] {
+			shared[r.Name] = r
+		}
+	}
+	out := model.AssistantSkillsInEffect{Shared: make([]model.AssistantSkill, 0, len(shared)), Personal: personal}
+	for _, sk := range shared {
+		out.Shared = append(out.Shared, sk)
+	}
+	byName := func(l []model.AssistantSkill) {
+		sort.Slice(l, func(i, j int) bool { return l[i].Name < l[j].Name })
+	}
+	byName(out.Shared)
+	byName(out.Personal)
+	return out
+}
+
+// InEffect returns the skills a caller can invoke in a chat's context: the
+// global skills, those of the namespace and project they may read, and their
+// own. An empty or unknown namespace slug, a project key that is not in that
+// namespace, or a level the caller may not read drops that level without an
+// error: the picker shows what Send would resolve, never a reason.
+func (s *AssistantSkillService) InEffect(ctx context.Context, info *model.AuthInfo, namespace, projectKey string) (*model.AssistantSkillsInEffect, error) {
+	var nsID, projectID *uuid.UUID
+	if namespace != "" {
+		ns, err := s.namespaces.GetBySlug(ctx, namespace)
+		switch {
+		case err == nil:
+			// A project is looked up whenever its namespace exists: a
+			// project member need not belong to the namespace.
+			if nsID, err = s.readableScope(ctx, info, model.AssistantSkillScopeNamespace, ns.ID); err != nil {
+				return nil, err
+			}
+			if projectKey != "" {
+				p, err := s.projects.GetByKey(model.ContextWithNamespaceID(ctx, ns.ID), projectKey)
+				switch {
+				case err == nil:
+					if projectID, err = s.readableScope(ctx, info, model.AssistantSkillScopeProject, p.ID); err != nil {
+						return nil, err
+					}
+				case !errors.Is(err, model.ErrNotFound):
+					return nil, fmt.Errorf("resolving project: %w", err)
+				}
+			}
+		case !errors.Is(err, model.ErrNotFound):
+			return nil, fmt.Errorf("resolving namespace: %w", err)
+		}
+	}
+	rows, err := s.repo.ListForContext(ctx, nsID, projectID, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("listing assistant skills for context: %w", err)
+	}
+	eff := effectiveSkills(rows)
+	return &eff, nil
+}
+
+// readableScope returns &id when the caller may read the scope, nil when they
+// may not, and an error only for a failed lookup.
+func (s *AssistantSkillService) readableScope(ctx context.Context, info *model.AuthInfo, scope string, id uuid.UUID) (*uuid.UUID, error) {
+	if err := s.canRead(ctx, info, scope, &id); err != nil {
+		if isDenied(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &id, nil
+}
+
+// Find returns the skill a /name (or, when personal, /me:name) invocation
+// names in the context, with its body, or assistant_skill_not_found.
+func (s *AssistantSkillService) Find(ctx context.Context, info *model.AuthInfo, namespace, projectKey string, personal bool, name string) (*model.AssistantSkill, error) {
+	eff, err := s.InEffect(ctx, info, namespace, projectKey)
+	if err != nil {
+		return nil, err
+	}
+	list := eff.Shared
+	if personal {
+		list = eff.Personal
+	}
+	for i := range list {
+		if list[i].Name == name {
+			return &list[i], nil
+		}
+	}
+	return nil, errAssistantSkillNotFound
 }

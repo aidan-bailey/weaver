@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal } from 'lucide-react'
@@ -32,6 +32,7 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
   // Escape closes the picker until the text changes again.
   const [dismissed, setDismissed] = useState(false)
   const field = useRef<HTMLTextAreaElement | null>(null)
+  const pickerBox = useRef<HTMLDivElement | null>(null)
   const pendingCaret = useRef<number | null>(null)
   const sending = useRef(false)
   const blocked = busy || disabled
@@ -44,6 +45,18 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
     const all = pickerEntries(skills ?? { shared: [], personal: [] }, query)
     return [...all.filter((e) => e.group === 'shared'), ...all.filter((e) => e.group === 'personal')]
   }, [skills, query])
+  // A press anywhere but the box and the picker closes the picker. A row's own
+  // press is inside the picker, so a pick still lands.
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (target && (field.current?.contains(target) || pickerBox.current?.contains(target))) return
+      setDismissed(true)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
   const activeRow = Math.min(active, Math.max(entries.length - 1, 0))
 
   // A pick moves the caret after the inserted command once the new text is in the box.
@@ -112,7 +125,11 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
   return (
     <div className="space-y-1">
       <div className="relative flex items-end gap-2">
-        {open && <SkillPicker entries={entries} active={activeRow} onPick={pick} />}
+        {open && (
+          <div ref={pickerBox}>
+            <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+          </div>
+        )}
         <textarea
           ref={field}
           value={text}

@@ -427,8 +427,14 @@ Create one work item from the user's request.
 **Web (Vitest, no DOM)**
 - The pure helpers: token parsing, filtering and grouping, and the form's name and length checks.
 
-**E2E** (`test/e2e/tests/admin/assistant-skills.spec.ts`, run as its own admin from
-`createAssistantAdmin`, with unique skill names so other specs' pickers aren't affected)
+**E2E**
+- The chat tests below go in the existing serial `test/e2e/tests/admin/assistant.spec.ts`, under
+  its own admin, with unique skill names. A separate file in `tests/admin/` would run in parallel
+  with it (`fullyParallel: true`), and that spec switches `assistant_enabled` off in `beforeAll` and
+  `afterAll`.
+- The management test goes in `test/e2e/tests/projects/assistant-skills.spec.ts`, as the `testUser`
+  fixture, who owns `testProject` and is not a system admin. It needs no assistant, and shows a
+  project owner can manage the project's skills.
 - The stub (`test/e2e/stubs/assistant/server.mjs:112`) finds the user's words by cutting after
   `[End page context]`. Teach it to also skip a leading `<skill …>…</skill>` block, so a skill turn
   with no page context still gets the scripted reply. Keep skill bodies in tests free of the stub's

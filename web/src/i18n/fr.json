@@ -2099,6 +2099,7 @@
   "errors.transition_action_policy_mismatch": "Une action {{type}} ne peut pas utiliser la politique de session {{policy}}.",
   "errors.transition_action_prompt_required": "Une action {{type}} nécessite un prompt.",
   "errors.transition_action_prompt_too_long": "Le prompt dépasse {{max}} caractères.",
+  "errors.transition_action_prompt_too_large": "Le prompt de l'action est trop volumineux pour être envoyé à l'agent ({{max}} octets au maximum), même sans les commentaires ni la description.",
   "errors.transition_action_unknown_context_field": "Champ de contexte inconnu : {{field}}.",
   "errors.transition_action_duplicate_context_field": "Le champ de contexte {{field}} figure deux fois.",
   "errors.transition_action_unknown_placeholder": "Espace réservé inconnu dans le prompt : {{placeholder}}.",

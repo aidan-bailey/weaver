@@ -2099,6 +2099,7 @@
   "errors.transition_action_policy_mismatch": "{{type}} アクションでは {{policy}} セッションポリシーを使用できません。",
   "errors.transition_action_prompt_required": "{{type}} アクションにはプロンプトが必要です。",
   "errors.transition_action_prompt_too_long": "プロンプトが {{max}} 文字を超えています。",
+  "errors.transition_action_prompt_too_large": "アクションのプロンプトが大きすぎてエージェントに送信できません（最大 {{max}} バイト）。コメントと説明を除いても収まりません。",
   "errors.transition_action_unknown_context_field": "不明なコンテキストフィールド: {{field}}。",
   "errors.transition_action_duplicate_context_field": "コンテキストフィールド {{field}} が重複しています。",
   "errors.transition_action_unknown_placeholder": "プロンプト内の不明なプレースホルダー: {{placeholder}}。",

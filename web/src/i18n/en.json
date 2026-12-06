@@ -166,6 +166,7 @@
   "errors.transition_action_policy_mismatch": "A {{type}} action cannot use the {{policy}} session policy.",
   "errors.transition_action_prompt_required": "A {{type}} action needs a prompt.",
   "errors.transition_action_prompt_too_long": "The prompt is longer than {{max}} characters.",
+  "errors.transition_action_prompt_too_large": "The action's prompt is too large to send to the agent (at most {{max}} bytes), even with the comments and description left out.",
   "errors.transition_action_unknown_context_field": "Unknown context field: {{field}}.",
   "errors.transition_action_duplicate_context_field": "The context field {{field}} is listed twice.",
   "errors.transition_action_unknown_placeholder": "Unknown placeholder in the prompt: {{placeholder}}.",

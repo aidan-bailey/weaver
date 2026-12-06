@@ -2099,6 +2099,7 @@
   "errors.transition_action_policy_mismatch": "{{type}} 操作不能使用 {{policy}} 会话策略。",
   "errors.transition_action_prompt_required": "{{type}} 操作需要提示词。",
   "errors.transition_action_prompt_too_long": "提示词超过 {{max}} 个字符。",
+  "errors.transition_action_prompt_too_large": "该操作的提示过大，无法发送给代理（最多 {{max}} 字节），即使去掉评论和描述也放不下。",
   "errors.transition_action_unknown_context_field": "未知的上下文字段：{{field}}。",
   "errors.transition_action_duplicate_context_field": "上下文字段 {{field}} 重复列出。",
   "errors.transition_action_unknown_placeholder": "提示词中有未知的占位符：{{placeholder}}。",

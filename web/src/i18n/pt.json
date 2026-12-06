@@ -2099,6 +2099,7 @@
   "errors.transition_action_policy_mismatch": "Uma ação {{type}} não pode usar a política de sessão {{policy}}.",
   "errors.transition_action_prompt_required": "Uma ação {{type}} precisa de um prompt.",
   "errors.transition_action_prompt_too_long": "O prompt tem mais de {{max}} caracteres.",
+  "errors.transition_action_prompt_too_large": "O prompt da ação é grande demais para enviar ao agente (no máximo {{max}} bytes), mesmo sem os comentários e a descrição.",
   "errors.transition_action_unknown_context_field": "Campo de contexto desconhecido: {{field}}.",
   "errors.transition_action_duplicate_context_field": "O campo de contexto {{field}} aparece duas vezes.",
   "errors.transition_action_unknown_placeholder": "Marcador desconhecido no prompt: {{placeholder}}.",

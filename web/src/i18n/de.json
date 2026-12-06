@@ -2099,6 +2099,7 @@
   "errors.transition_action_policy_mismatch": "Eine Aktion vom Typ {{type}} kann die Sitzungsrichtlinie {{policy}} nicht verwenden.",
   "errors.transition_action_prompt_required": "Eine Aktion vom Typ {{type}} benötigt einen Prompt.",
   "errors.transition_action_prompt_too_long": "Der Prompt ist länger als {{max}} Zeichen.",
+  "errors.transition_action_prompt_too_large": "Der Prompt der Aktion ist zu groß für den Agenten (höchstens {{max}} Bytes), auch ohne Kommentare und Beschreibung.",
   "errors.transition_action_unknown_context_field": "Unbekanntes Kontextfeld: {{field}}.",
   "errors.transition_action_duplicate_context_field": "Das Kontextfeld {{field}} ist doppelt aufgeführt.",
   "errors.transition_action_unknown_placeholder": "Unbekannter Platzhalter im Prompt: {{placeholder}}.",

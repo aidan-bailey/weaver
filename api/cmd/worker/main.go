@@ -370,12 +370,15 @@ func main() {
 		// it for semantic search as the API does.
 		milestoneService := service.NewMilestoneService(milestoneRepo, projectRepo, memberRepo)
 		milestoneService.SetPublisher(eventPublisher)
-		milestoneService.SetEmbedCache(service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo))
+		embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
+		milestoneService.SetEmbedCache(embedCache)
+		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
+		loomSessions := repository.NewLoomSessionRepository(db)
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
-			Sessions:       repository.NewLoomSessionRepository(db),
+			Sessions:       loomSessions,
 			Chats:          repository.NewLoomSessionChatRepository(db),
 			Storage:        archiveStore,
-			Loom:           loom.New(loomCfg.URL, loomCfg.Token),
+			Loom:           loomClient,
 			KeyRevoker:     repository.NewAPIKeyRepository(db),
 			Milestones:     milestoneService,
 			WrapUpItems:    workItemRepo,
@@ -392,6 +395,40 @@ func main() {
 			Name:     "loom.close",
 			Interval: 30 * time.Second,
 			Fn:       agentSessions.AdvanceCloses,
+		})
+
+		// An agent's reply to a transition action's prompt is posted as a
+		// comment on the work item, as the agent bot. Posting goes through a
+		// WorkItemService, as the API's comment endpoint does.
+		transitionRuns := repository.NewTransitionActionRunRepository(db)
+		commentPoster := service.NewWorkItemService(
+			service.WithWorkItemRepos(workItemRepo, repository.NewWorkItemEventRepository(db), commentRepo,
+				repository.NewWorkItemRelationRepository(db), attachmentRepo, repository.NewTimeEntryRepository(db), watcherRepo),
+			service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, queueRepo, milestoneRepo),
+		)
+		commentPoster.SetPublisher(eventPublisher)
+		commentPoster.SetEmbedCache(embedCache)
+		transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
+			Runs:           transitionRuns,
+			Sessions:       loomSessions,
+			Loom:           loomClient,
+			Comments:       commentRepo,
+			Poster:         commentPoster,
+			Items:          workItemRepo,
+			Projects:       projectRepo,
+			Statuses:       workflowRepo,
+			Users:          userRepo,
+			Members:        memberRepo,
+			AgentUserEmail: loomCfg.AgentUser,
+			Timeout:        loomCfg.TransitionOutputTimeout,
+		})
+		agentSessions.SetOutputHold(transitionRuns)
+		// Its own task, so a slow transcript read never delays loom.sync or
+		// loom.close.
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.transition_outputs",
+			Interval: 15 * time.Second,
+			Fn:       transitionOutputs.Advance,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
 	}

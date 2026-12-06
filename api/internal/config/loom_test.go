@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fullLoomEnv() map[string]string {
@@ -34,6 +35,7 @@ func TestLoadLoom_Complete(t *testing.T) {
 		AgentWeaverURL:  "http://localhost:8080",
 		AgentMCPCommand: DefaultLoomAgentMCPCommand,
 	}
+	want.TransitionOutputTimeout = 30 * time.Minute
 	if *cfg != want {
 		t.Fatalf("got %+v, want %+v", *cfg, want)
 	}
@@ -101,4 +103,37 @@ func TestLoadLoom_EmptyTokenFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("got %v; want an empty-file error", err)
 	}
+}
+
+func TestLoadLoom_TransitionOutputTimeout(t *testing.T) {
+	t.Run("unset is 30m", func(t *testing.T) {
+		cfg, err := LoadLoom(envOf(fullLoomEnv()), noFile)
+		if err != nil || cfg.TransitionOutputTimeout != 30*time.Minute {
+			t.Fatalf("got %+v, %v; want 30m", cfg, err)
+		}
+	})
+	t.Run("set", func(t *testing.T) {
+		env := fullLoomEnv()
+		env["LOOM_TRANSITION_OUTPUT_TIMEOUT"] = "45m"
+		cfg, err := LoadLoom(envOf(env), noFile)
+		if err != nil || cfg.TransitionOutputTimeout != 45*time.Minute {
+			t.Fatalf("got %+v, %v; want 45m", cfg, err)
+		}
+	})
+	for _, v := range []string{"soon", "0s", "-1m"} {
+		t.Run("rejects "+v, func(t *testing.T) {
+			env := fullLoomEnv()
+			env["LOOM_TRANSITION_OUTPUT_TIMEOUT"] = v
+			_, err := LoadLoom(envOf(env), noFile)
+			if err == nil || !strings.Contains(err.Error(), "LOOM_TRANSITION_OUTPUT_TIMEOUT must be a positive duration") {
+				t.Fatalf("got %v; want the positive-duration error", err)
+			}
+		})
+	}
+	t.Run("without LOOM_URL", func(t *testing.T) {
+		_, err := LoadLoom(envOf(map[string]string{"LOOM_TRANSITION_OUTPUT_TIMEOUT": "45m"}), noFile)
+		if err == nil || !strings.Contains(err.Error(), "LOOM_* variables are set but LOOM_URL is not") {
+			t.Fatalf("got %v; want the partial-set error", err)
+		}
+	})
 }

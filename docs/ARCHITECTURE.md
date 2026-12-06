@@ -166,9 +166,12 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
 - Claude's index file, MEMORY.md at the root of the memory directory, is never stored (`400 memory_index_not_storable`). `GET
   /repositories/{repoId}/memories` returns the live files and an index generated from each
   file's `name`/`description` frontmatter, at most 200 lines and 25,000 bytes.
-- `GET /` also returns `can_write` (false for a project viewer), and with `?include_deleted=true`
-  a `deleted_files` list of tombstones (`path`, `version`, `version_id`, `author`, `deleted_at`);
-  the live `files` are unchanged and never hold a tombstone.
+- `GET /` also returns `can_write` (false for a project viewer), `ever_written` (true once any
+  `memory_files` row exists for the repository, deleted ones included: Loom imports its local
+  memories only into a store that is empty and was never written, so an emptied one is never
+  refilled), and with `?include_deleted=true` a `deleted_files` list of tombstones (`path`,
+  `version`, `version_id`, `author`, `deleted_at`); the live `files` are unchanged and never hold
+  a tombstone.
 - Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
   `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
   only) and `GET /versions/{versionId}`.
@@ -190,6 +193,15 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
   in-progress status its workflow allows, through `Update` and as the starter. The move is
   best-effort: a failure is logged and the session stands.
+- Memory sync: at each start the API alone (`LoomWeaverConnector`,
+  `api/internal/service/loom_weaver.go`, started from `api/cmd/server/main.go` beside
+  the HTTP server) mints the bot a read+write key with no expiry, named `loom memory sync`, and sends it
+  with `LOOM_AGENT_WEAVER_URL` to loom's `PUT /api/v1/weaver`, which loom's memory syncer then
+  calls the memory routes with, so its writes are `claude`'s. It retries with backoff (1 s,
+  doubling to 30 s) through loom being down, a 5xx, 401 or 404, and a missing or inactive bot
+  user, re-sending the one key it minted; a 400 is final, and revokes that key. Only after loom
+  answers 2xx does it revoke the bot's other `loom memory sync` keys, since loom pauses its sync
+  on a 401. The worker never runs it: two processes would revoke each other's keys.
 - A start needs exactly one linked repository (`agent_multiple_repos` otherwise): a session works
   in one repository's worktree. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,

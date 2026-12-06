@@ -237,7 +237,7 @@ With [loom](https://github.com/aidan-bailey/loom) running on the same machine, m
    | `LOOM_URL` | The listener, e.g. `http://host.docker.internal:7421` |
    | `LOOM_TOKEN` or `LOOM_TOKEN_FILE` | The token from step 1 |
    | `LOOM_AGENT_USER` | The agent user's email |
-   | `LOOM_AGENT_WEAVER_URL` | Weaver's URL as the agent on the host reaches it, e.g. `http://localhost:8080` |
+   | `LOOM_AGENT_WEAVER_URL` | Weaver's origin as the agent on the host reaches it, e.g. `http://localhost:8080`: scheme, host and port, no path |
    | `LOOM_AGENT_MCP_COMMAND` | Optional; default `weaver-mcp` |
    | `LOOM_WEB_URL` | Optional; loom's web app, for the **Open in loom** link |
 
@@ -245,6 +245,8 @@ With [loom](https://github.com/aidan-bailey/loom) running on the same machine, m
 6. Check **System Settings → Integrations → Loom**: loom reachable, the agent user active.
 
 Each session gets its own key for the agent user, revoked when the session ends (and expiring after 30 days at the latest). Deleting a work item ends its session in Weaver; the loom session keeps running without Weaver access.
+
+**Memory sync.** Each time the API starts, it gives loom `LOOM_AGENT_WEAVER_URL` and a new key for the agent user, named `loom memory sync`, which loom's memory sync uses to keep each repository's Claude memories in Weaver. It retries until loom accepts, so loom may start after Weaver, and an agent user created later is picked up within 30 seconds. Once loom holds the new key, the previous `loom memory sync` key is revoked. `loom integration status` shows the connection. If loom refuses the URL (it must have no path), the API logs `loom refused the memory sync connection` and stops trying until it restarts. The API pushes only at startup: if the key is deleted or the agent user deactivated, loom pauses its sync until the API restarts and issues a new key. Changing `LOOM_AGENT_USER` leaves the old user's `loom memory sync` key in place; delete it, or deactivate that user.
 
 ## 10. AI assistant (optional)
 

@@ -358,3 +358,36 @@ func TestChatsArchive_ErrorMapping(t *testing.T) {
 		t.Fatalf("dial failure: %v", err)
 	}
 }
+
+func TestConnectWeaver_PutsURLAndKey(t *testing.T) {
+	s, c := newStub(t)
+	s.on("PUT", "/api/v1/weaver", 204, ``)
+	if err := c.ConnectWeaver(context.Background(), "http://localhost:8080", "wvk_abc"); err != nil {
+		t.Fatal(err)
+	}
+	if s.lastAuth != "Bearer secret" {
+		t.Errorf("auth header %q", s.lastAuth)
+	}
+	var got map[string]string
+	if err := json.Unmarshal([]byte(s.lastBody), &got); err != nil {
+		t.Fatalf("body %q: %v", s.lastBody, err)
+	}
+	if len(got) != 2 || got["url"] != "http://localhost:8080" || got["api_key"] != "wvk_abc" {
+		t.Errorf("body = %v", got)
+	}
+}
+
+// Loom's 400 names the problem but quotes neither value; the error carries
+// loom's text and never the key Weaver sent.
+func TestConnectWeaver_RefusedIsRejectedWithoutTheKey(t *testing.T) {
+	s, c := newStub(t)
+	s.on("PUT", "/api/v1/weaver", 400, `{"error":"the URL must be the API base, with no path"}`)
+	err := c.ConnectWeaver(context.Background(), "http://localhost:8080/x", "wvk_SECRET")
+	var rej *RejectedError
+	if !errors.As(err, &rej) || rej.Status != 400 || rej.Message != "the URL must be the API base, with no path" {
+		t.Fatalf("err = %v, want a RejectedError with loom's text", err)
+	}
+	if strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("error carries the key: %v", err)
+	}
+}

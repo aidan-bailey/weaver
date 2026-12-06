@@ -17,6 +17,8 @@ type memStore struct {
 	version  *model.MemoryVersion
 	versions []model.MemoryVersion
 	created  bool
+	ever     bool
+	everErr  error
 	err      error
 
 	calls        int
@@ -37,6 +39,14 @@ func (f *memStore) ListDeleted(_ context.Context, _ uuid.UUID) ([]model.MemoryVe
 	f.calls++
 	f.deletedCalls++
 	return f.deleted, f.err
+}
+
+func (f *memStore) EverWritten(_ context.Context, _ uuid.UUID) (bool, error) {
+	f.calls++
+	if f.everErr != nil {
+		return false, f.everErr
+	}
+	return f.ever, f.err
 }
 
 func (f *memStore) GetCurrent(_ context.Context, _ uuid.UUID, path string) (*model.MemoryVersion, error) {
@@ -151,6 +161,29 @@ func TestMemoryList_BuildsIndex(t *testing.T) {
 	want, _ := buildMemoryIndex(e.store.current)
 	if len(set.Files) != 2 || set.Index != want || set.IndexTruncated {
 		t.Errorf("set = %+v, want two files and index %q", set, want)
+	}
+}
+
+func TestMemoryList_ReportsEverWritten(t *testing.T) {
+	for _, ever := range []bool{false, true} {
+		e := newMemEnv("")
+		e.store.ever = ever
+		set, err := e.svc.List(context.Background(), e.info, e.repoID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if set.EverWritten != ever {
+			t.Errorf("EverWritten = %v, want the store's %v", set.EverWritten, ever)
+		}
+	}
+}
+
+func TestMemoryList_EverWrittenErrorFails(t *testing.T) {
+	boom := errors.New("boom")
+	e := newMemEnv("")
+	e.store.everErr = boom
+	if _, err := e.svc.List(context.Background(), e.info, e.repoID, false); !errors.Is(err, boom) {
+		t.Errorf("err = %v, want boom wrapped", err)
 	}
 }
 

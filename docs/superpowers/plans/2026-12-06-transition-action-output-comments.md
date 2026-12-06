@@ -546,7 +546,7 @@ durationWords(Timeout)`.
   - **`TestAdvance_DeliveryFailureRetriesWithSameID`:**
     - The first run's `CreateComment` fails with a plain error → not delivered.
     - The second run posts with the same ID.
-  - **`TestAdvance_DecideThenDeliverInOneRun`:** a run settled by collecting is delivered on the
+  - **`TestAdvance_DeliveryFollowsOnTheNextRun`:** a run settled by collecting is delivered on the
     next `Advance`. Delivery runs first, so it isn't delivered in the same call.
   - **`TestAdvance_UndeliverableItemGone`** (`Items.GetByID` → `ErrNotFound`, and also
     `CreateComment` → `ErrNotFound` for a soft-deleted item) and **`TestAdvance_UndeliverableBotNotMember`**:
@@ -555,7 +555,7 @@ durationWords(Timeout)`.
   - The existing `agentUser` tests stay green, unchanged.
 
 - [ ] **Step 2: Run them to see them fail.**
-  - Run: `loom job run -d "122 deliver" -- nix develop -c sh -c 'cd api && go test ./internal/service/ -run "TestCreateComment_UsesGivenID|TestAdvance_Deliver|TestAdvance_Undeliverable|TestAdvance_DecideThenDeliver"'`
+  - Run: `loom job run -d "122 deliver" -- nix develop -c sh -c 'cd api && go test ./internal/service/ -run "TestCreateComment_UsesGivenID|TestAdvance_Deliver|TestAdvance_Undeliverable|TestAdvance_DeliveryFollows"'`
   - Expected: FAIL.
 
 - [ ] **Step 3: Implement it.**

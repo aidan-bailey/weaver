@@ -118,15 +118,15 @@ func TestFinalPrompt_WaitsForItsTurn(t *testing.T) {
 	if len(e.loom.sent) != 1 {
 		t.Fatalf("sent %d, want the final prompt", len(e.loom.sent))
 	}
-	for name, st := range map[string][2]string{
-		"running":                 {"Running", "2026-11-30T12:00:03Z"},
-		"ready, the stored since": {"Ready", strVal(row.ClosePromptSince)},
-		"ready, before the send":  {"Ready", "2026-11-30T11:59:00Z"},
+	for _, c := range []struct{ name, status, since string }{
+		{"running", "Running", "2026-11-30T12:00:03Z"},
+		{"ready, the stored since", "Ready", strVal(row.ClosePromptSince)},
+		{"ready, before the send", "Ready", "2026-11-30T11:59:00Z"},
 	} {
-		e.setLoom(st[0], st[1])
+		e.setLoom(c.status, c.since)
 		e.advance(t)
 		if e.movedOn() || e.sessions.wrapUpSentCalls != 0 || len(e.loom.sent) != 1 {
-			t.Errorf("%s: steps %v wrap-up calls %d sent %d, want to wait", name, e.sessions.steps, e.sessions.wrapUpSentCalls, len(e.loom.sent))
+			t.Errorf("%s: steps %v wrap-up calls %d sent %d, want to wait", c.name, e.sessions.steps, e.sessions.wrapUpSentCalls, len(e.loom.sent))
 		}
 	}
 	e.store.putErr = func(string) error { return errors.New("down") }
@@ -196,6 +196,19 @@ func TestFinalPrompt_RejectedWaits(t *testing.T) {
 	e.advance(t)
 	if row.ClosePromptSentAt == nil || len(e.loom.sent) != 2 {
 		t.Errorf("the next run must send: sent %d sent_at %v", len(e.loom.sent), row.ClosePromptSentAt)
+	}
+}
+
+func TestFinalPrompt_SendErrorStays(t *testing.T) {
+	e := newASEnv(t)
+	row := e.finalPromptRow(t, "Ready", wrapUpSince, finalPromptText)
+	e.loom.sendErr = loom.ErrUnreachable
+	e.advance(t)
+	if strVal(row.CloseStep) != "wrapping_up" || row.ClosePromptSentAt != nil || e.movedOn() || e.sessions.closePromptSentCalls != 0 {
+		t.Errorf("step %s sent_at %v steps %v record calls %d", strVal(row.CloseStep), row.ClosePromptSentAt, e.sessions.steps, e.sessions.closePromptSentCalls)
+	}
+	if strVal(row.CloseError) != "loom_unreachable" {
+		t.Errorf("close error = %s, want loom_unreachable", strVal(row.CloseError))
 	}
 }
 

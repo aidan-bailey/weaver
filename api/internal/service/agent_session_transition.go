@@ -28,10 +28,15 @@ const (
 type SessionDispatch struct {
 	RowID        uuid.UUID  // the loom_sessions row; uuid.Nil for a noop on an item with no active session
 	Outcome      string     // one of the Dispatch* constants
-	SentAt       *time.Time // started: just before Start; prompted: just before the send; else nil
+	SentAt       *time.Time // started: taken just before Start, so before loom's create (a lower bound); prompted: just before the send; else nil
 	SinceBefore  string     // prompted: loom's `since` read just before the send; else ""
 	StatusBefore string     // prompted: loom's status read just before the send; else ""
-	FinalPrompt  bool       // close_requested: the close carries a final prompt the worker will send
+	// FinalPrompt: close_requested only; the close carries a final prompt the
+	// worker will send. ADEVT-122 finds the reply in the row's
+	// close_prompt_sent_at and close_prompt_since, which the worker writes once
+	// it sends the prompt. A row that moved past wrapping_up, or ended, with
+	// close_prompt_sent_at still NULL means the worker dropped the prompt.
+	FinalPrompt bool
 }
 
 func errAgentSessionStarting() error {

@@ -419,10 +419,10 @@ type StartAgentInput struct {
 // agent's key and stores its ID, then asks loom to create the session. Any
 // failure undoes what came before it, on a context its caller's cancellation
 // does not reach, so a start cut short by a deadline leaves nothing behind.
-// Requires project owner/admin/member,
-// and the caller must be the item's assignee, whatever their role. Once loom
-// has the session, a to-do item moves to in progress, best-effort: a failed
-// move is logged and the session stands, unless in.SkipStartProgress is set.
+// Requires project owner/admin/member, and the caller must be the item's
+// assignee, whatever their role. Once loom has the session, a to-do item
+// moves to in progress, best-effort: a failed move is logged and the session
+// stands, unless in.SkipStartProgress is set.
 // in.TransitionPrompt, when set, is added to the agent's prompt as its task.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
 	if !s.Enabled() {
@@ -462,13 +462,12 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		repoName = *repo.FullName
 	}
 	data := agentPromptData{
-		DisplayID:    displayID,
-		Title:        item.Title,
-		Type:         item.Type,
-		ItemURL:      weburl.WorkItem(s.baseURL, slug, project.Key, item.ItemNumber),
-		RepoName:     repoName,
-		Instructions: instructions,
-
+		DisplayID:        displayID,
+		Title:            item.Title,
+		Type:             item.Type,
+		ItemURL:          weburl.WorkItem(s.baseURL, slug, project.Key, item.ItemNumber),
+		RepoName:         repoName,
+		Instructions:     instructions,
 		TransitionPrompt: transitionPrompt,
 	}
 	if repo.DefaultBranch != nil {

@@ -37,6 +37,7 @@ type asFakeSessions struct {
 	requestCloseCalls                int
 	setCloseStepErr                  error
 	requestCloseErr                  error
+	latestErr                        error // returned by LatestForItem when set
 	setSkipJobsErr                   error
 	setWrapUpSentErr                 error
 	setSkipWrapUpErr                 error
@@ -109,6 +110,9 @@ func (f *asFakeSessions) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 func (f *asFakeSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model.LoomSession, error) {
+	if f.latestErr != nil {
+		return nil, f.latestErr
+	}
 	var best *model.LoomSession
 	for _, r := range f.rows {
 		if r.WorkItemID != itemID {

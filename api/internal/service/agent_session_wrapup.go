@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	// agentWrapUpTimeout bounds the whole wrapping_up step, counted from the
-	// close request: the wait for the agent to be idle and the wait for its
-	// wrap-up turn. It leaves room for an agent filing several items.
+	// agentWrapUpTimeout bounds the wrapping_up step of a close without a final
+	// prompt, counted from the close request: the wait for the agent to be idle
+	// and the wait for its wrap-up turn. wrapUpBudget doubles it when the close
+	// carries a final prompt. It leaves room for an agent filing several items.
 	agentWrapUpTimeout = 10 * time.Minute
 
 	// agentWrapUpMinWindow is the least time the agent needs for its wrap-up

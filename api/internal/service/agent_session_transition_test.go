@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -262,6 +264,7 @@ func TestApplyTransitionAction_StartRaceThenPrompt(t *testing.T) {
 		e := newASEnv(t)
 		e.sessions.beforeCreate = func() { e.sessions.createErr = model.ErrConflict }
 		_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+		e.sessions.createErr = nil // the conflict was for that one call
 		if asKey(err) != "agent_session_starting" {
 			t.Fatalf("err = %v", err)
 		}
@@ -497,7 +500,7 @@ func TestApplyTransitionAction_Validation(t *testing.T) {
 		{model.TransitionActionPromptSession, model.SessionPolicyReuse},
 	} {
 		for _, blank := range []string{"", " \n\t"} {
-			t.Run("blank prompt "+p.action, func(t *testing.T) {
+			t.Run(fmt.Sprintf("blank prompt %s %q", p.action, blank), func(t *testing.T) {
 				_, err := run(t, same, model.TransitionAction{ActionType: p.action, SessionPolicy: p.policy}, blank)
 				k, params := model.ErrorKey(err)
 				if k != "transition_action_prompt_required" || !errors.Is(err, model.ErrValidation) || params["type"] != p.action {
@@ -506,6 +509,18 @@ func TestApplyTransitionAction_Validation(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("a prompt at the cap is accepted", func(t *testing.T) {
+		e := newASEnv(t)
+		e.seed(t, "Ready")
+		d, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, strings.Repeat("€", 16384))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Outcome != DispatchPrompted {
+			t.Errorf("outcome = %q, want prompted", d.Outcome)
+		}
+	})
 
 	actions := []model.TransitionAction{
 		{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyReuseOrNew},
@@ -541,5 +556,66 @@ func TestApplyTransitionAction_Validation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestApplyTransitionAction_StoreErrors(t *testing.T) {
+	t.Run("the session lookup fails", func(t *testing.T) {
+		e := newASEnv(t)
+		e.seed(t, "Ready")
+		reads, sent, created := e.loom.sessionCalls, len(e.loom.sent), len(e.loom.created)
+		e.sessions.latestErr = errors.New("db down")
+		_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuseOrNew, startPrompt)
+		if err == nil || errors.Is(err, model.ErrNotFound) || !strings.Contains(err.Error(), "db down") {
+			t.Fatalf("err = %v, want the wrapped lookup error", err)
+		}
+		if e.loom.sessionCalls != reads || len(e.loom.sent) != sent || len(e.loom.created) != created {
+			t.Error("loom was called")
+		}
+	})
+	t.Run("the close request fails", func(t *testing.T) {
+		e := newASEnv(t)
+		e.seed(t, "Ready")
+		e.sessions.requestCloseErr = errors.New("db down")
+		d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+		if err == nil || !strings.Contains(err.Error(), "db down") {
+			t.Fatalf("dispatch %+v, err = %v, want the wrapped close error", d, err)
+		}
+		if d != nil {
+			t.Errorf("dispatch %+v, want none on an error", d)
+		}
+	})
+}
+
+// A close an end_session action requests with a final prompt runs through the
+// close machine: the prompt goes out as its own turn, then the wrap-up.
+func TestApplyTransitionAction_EndThenCloseSendsFinalPrompt(t *testing.T) {
+	e := newASEnv(t)
+	t0 := e.now
+	row := e.seed(t, "Ready")
+	d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Outcome != DispatchCloseRequested || !d.FinalPrompt {
+		t.Fatalf("dispatch %+v, want close_requested with a final prompt", d)
+	}
+
+	e.advance(t)
+	if texts := sentTexts(t, e); len(texts) != 1 || texts[0] != endPrompt {
+		t.Fatalf("sent %q, want only the final prompt", texts)
+	}
+	if row.ClosePromptSentAt == nil || !row.ClosePromptSentAt.Equal(t0) {
+		t.Errorf("close_prompt_sent_at = %v", row.ClosePromptSentAt)
+	}
+	if e.sessions.wrapUpSentCalls != 0 {
+		t.Errorf("wrap-up sent %d times before the final turn ended", e.sessions.wrapUpSentCalls)
+	}
+
+	e.now = t0.Add(10 * time.Second)
+	e.setLoom("Ready", "2026-11-30T12:00:05Z")
+	e.advance(t)
+	if texts := sentTexts(t, e); len(texts) != 2 || !strings.Contains(texts[1], "Minors") {
+		t.Fatalf("sent %q, want the wrap-up second", texts)
 	}
 }

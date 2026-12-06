@@ -20,6 +20,8 @@ type fakeSkillRepo struct {
 
 	contextCalls      [][2]*uuid.UUID // (namespaceID, projectID) of each ListForContext
 	listForContextErr error
+	getErr            error // when set, GetByID fails with it
+	softDeleteErr     error // when set, SoftDelete fails with it
 }
 
 func newFakeSkillRepo() *fakeSkillRepo {
@@ -80,6 +82,9 @@ func (f *fakeSkillRepo) ListForContext(_ context.Context, namespaceID, projectID
 }
 
 func (f *fakeSkillRepo) GetByID(_ context.Context, id uuid.UUID, includeDeleted bool) (*model.AssistantSkill, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
 	s, ok := f.skills[id]
 	if !ok || (s.DeletedAt != nil && !includeDeleted) {
 		return nil, model.ErrNotFound
@@ -127,6 +132,9 @@ func (f *fakeSkillRepo) Update(_ context.Context, w model.AssistantSkillWrite) (
 }
 
 func (f *fakeSkillRepo) SoftDelete(_ context.Context, id, _ uuid.UUID) error {
+	if f.softDeleteErr != nil {
+		return f.softDeleteErr
+	}
 	s, ok := f.skills[id]
 	if !ok || s.DeletedAt != nil {
 		return model.ErrNotFound
@@ -476,18 +484,19 @@ func TestAssistantSkill_Personal_OwnerOnly(t *testing.T) {
 	}
 
 	for who, caller := range map[string]*model.AuthInfo{"other user": h.other, "system admin": h.admin} {
-		_, err := h.svc.Get(ctx, caller, id)
-		requireSkillKey(t, err, "assistant_skill_not_found")
-		_, err = h.svc.Update(ctx, caller, id, AssistantSkillPatch{Body: strp("x")})
-		requireSkillKey(t, err, "assistant_skill_not_found")
-		requireSkillKey(t, h.svc.Delete(ctx, caller, id), "assistant_skill_not_found")
-		_, err = h.svc.ListVersions(ctx, caller, id)
-		requireSkillKey(t, err, "assistant_skill_not_found")
-		_, err = h.svc.GetVersion(ctx, caller, id, 1)
-		requireSkillKey(t, err, "assistant_skill_not_found")
-		_, err = h.svc.Restore(ctx, caller, id, 1)
-		requireSkillKey(t, err, "assistant_skill_not_found")
-		_ = who
+		t.Run(who, func(t *testing.T) {
+			_, err := h.svc.Get(ctx, caller, id)
+			requireSkillKey(t, err, "assistant_skill_not_found")
+			_, err = h.svc.Update(ctx, caller, id, AssistantSkillPatch{Body: strp("x")})
+			requireSkillKey(t, err, "assistant_skill_not_found")
+			requireSkillKey(t, h.svc.Delete(ctx, caller, id), "assistant_skill_not_found")
+			_, err = h.svc.ListVersions(ctx, caller, id)
+			requireSkillKey(t, err, "assistant_skill_not_found")
+			_, err = h.svc.GetVersion(ctx, caller, id, 1)
+			requireSkillKey(t, err, "assistant_skill_not_found")
+			_, err = h.svc.Restore(ctx, caller, id, 1)
+			requireSkillKey(t, err, "assistant_skill_not_found")
+		})
 	}
 	if got, _ := h.repo.GetByID(ctx, id, false); got == nil || got.Body != "Body of mine" {
 		t.Errorf("a denied caller changed the skill: %+v", got)
@@ -651,6 +660,139 @@ func TestAssistantSkill_DeleteKeepsHistory(t *testing.T) {
 
 	if _, err := h.svc.Create(ctx, h.admin, globalRef, skillInput("s")); err != nil {
 		t.Errorf("recreating the deleted name: %v", err)
+	}
+}
+
+func TestAssistantSkill_DeletedPersonal_HistoryHidden(t *testing.T) {
+	h := newSkillHarness()
+	ctx := context.Background()
+	id := mustCreateSkill(t, h, h.regular, personalRef, "mine").Skill.ID
+	if err := h.svc.Delete(ctx, h.regular, id); err != nil {
+		t.Fatal(err)
+	}
+	// The owner still reads the history of a deleted skill.
+	if vs, err := h.svc.ListVersions(ctx, h.regular, id); err != nil || len(vs) != 1 {
+		t.Fatalf("owner ListVersions = %v, %v", vs, err)
+	}
+	for who, caller := range map[string]*model.AuthInfo{"other user": h.other, "system admin": h.admin} {
+		t.Run(who, func(t *testing.T) {
+			_, err := h.svc.ListVersions(ctx, caller, id)
+			requireSkillKey(t, err, "assistant_skill_not_found")
+			_, err = h.svc.GetVersion(ctx, caller, id, 1)
+			requireSkillKey(t, err, "assistant_skill_not_found")
+		})
+	}
+}
+
+func TestAssistantSkill_Delete_RepoFailures(t *testing.T) {
+	boom := errors.New("db down")
+
+	t.Run("soft delete finds no row", func(t *testing.T) {
+		h := newSkillHarness()
+		id := mustCreateSkill(t, h, h.admin, globalRef, "s").Skill.ID
+		h.repo.softDeleteErr = model.ErrNotFound
+		requireSkillKey(t, h.svc.Delete(context.Background(), h.admin, id), "assistant_skill_not_found")
+	})
+	t.Run("soft delete fails", func(t *testing.T) {
+		h := newSkillHarness()
+		id := mustCreateSkill(t, h, h.admin, globalRef, "s").Skill.ID
+		h.repo.softDeleteErr = boom
+		err := h.svc.Delete(context.Background(), h.admin, id)
+		if !errors.Is(err, boom) || errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("err = %v, want the failure wrapped, not a 404", err)
+		}
+		if key, _ := model.ErrorKey(err); key != "" {
+			t.Errorf("error key %q, want none", key)
+		}
+	})
+	t.Run("lookup fails", func(t *testing.T) {
+		h := newSkillHarness()
+		id := mustCreateSkill(t, h, h.admin, globalRef, "s").Skill.ID
+		h.repo.getErr = boom
+		err := h.svc.Delete(context.Background(), h.admin, id)
+		if !errors.Is(err, boom) || errors.Is(err, model.ErrNotFound) {
+			t.Fatalf("err = %v, want the failure passed through, not hidden as 404", err)
+		}
+	})
+}
+
+func TestMapAssistantSkillWriteError(t *testing.T) {
+	boom := errors.New("db down")
+	tests := []struct {
+		name    string
+		err     error
+		wantKey string
+		wantIs  error
+	}{
+		{name: "name clash", err: model.ErrAlreadyExists, wantKey: "assistant_skill_name_taken", wantIs: model.ErrAlreadyExists},
+		{name: "deleted mid-request", err: model.ErrNotFound, wantKey: "assistant_skill_not_found", wantIs: model.ErrNotFound},
+		{name: "anything else", err: boom, wantIs: boom},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mapAssistantSkillWriteError(tt.err, "writing")
+			if key, _ := model.ErrorKey(got); key != tt.wantKey {
+				t.Errorf("key = %q, want %q", key, tt.wantKey)
+			}
+			if !errors.Is(got, tt.wantIs) {
+				t.Errorf("err = %v, want errors.Is %v", got, tt.wantIs)
+			}
+			if tt.wantKey == "" && !strings.Contains(got.Error(), "writing") {
+				t.Errorf("err = %q, want it wrapped with the operation", got)
+			}
+		})
+	}
+}
+
+// A skill whose namespace or project is gone is unreachable by ID, even for
+// those whose membership rows survive and for system admins (spec §6.2), and a
+// write to it commits nothing.
+func TestAssistantSkill_DeletedScope_Unreachable(t *testing.T) {
+	ctx := context.Background()
+	setups := map[string]func(h *skillHarness) *uuid.UUID{
+		"project": func(h *skillHarness) *uuid.UUID {
+			id := mustCreateSkill(t, h, h.admin, projRef(h.projA), "s").Skill.ID
+			delete(h.svc.projects.(*fakeSkillProjects).byID, h.projA.ID)
+			return &id
+		},
+		"namespace": func(h *skillHarness) *uuid.UUID {
+			id := mustCreateSkill(t, h, h.admin, h.nsRef(), "s").Skill.ID
+			delete(h.svc.namespaces.(*fakeSkillNamespaces).byID, h.ns.ID)
+			return &id
+		},
+	}
+	for scope, setup := range setups {
+		t.Run(scope, func(t *testing.T) {
+			h := newSkillHarness()
+			id := *setup(h)
+			// The former owner keeps a membership row.
+			owner := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+			h.projMem.roles[[2]uuid.UUID{h.projA.ID, owner.UserID}] = model.ProjectRoleOwner
+			h.nsMem.roles[[2]uuid.UUID{h.ns.ID, owner.UserID}] = model.NamespaceRoleOwner
+			versions := len(h.repo.versions[id])
+
+			for who, caller := range map[string]*model.AuthInfo{"system admin": h.admin, "former owner": owner} {
+				t.Run(who, func(t *testing.T) {
+					_, err := h.svc.Get(ctx, caller, id)
+					requireSkillKey(t, err, "assistant_skill_not_found")
+					_, err = h.svc.Update(ctx, caller, id, AssistantSkillPatch{Body: strp("changed")})
+					requireSkillKey(t, err, "assistant_skill_not_found")
+					requireSkillKey(t, h.svc.Delete(ctx, caller, id), "assistant_skill_not_found")
+					_, err = h.svc.ListVersions(ctx, caller, id)
+					requireSkillKey(t, err, "assistant_skill_not_found")
+					_, err = h.svc.GetVersion(ctx, caller, id, 1)
+					requireSkillKey(t, err, "assistant_skill_not_found")
+					_, err = h.svc.Restore(ctx, caller, id, 1)
+					requireSkillKey(t, err, "assistant_skill_not_found")
+				})
+			}
+			if got := len(h.repo.versions[id]); got != versions {
+				t.Errorf("versions = %d, want %d: a write reached a skill whose scope is gone", got, versions)
+			}
+			if sk, _ := h.repo.GetByID(ctx, id, false); sk == nil || sk.Body != "Body of s" || sk.DeletedAt != nil {
+				t.Errorf("skill changed: %+v", sk)
+			}
+		})
 	}
 }
 

@@ -10,6 +10,7 @@ import {
   SKILL_MAX_BODY_BYTES,
   SKILL_MAX_DESCRIPTION,
   SKILL_NAME_PATTERN,
+  applySkillPick,
   parseSkillToken,
   pickerEntries,
   pickerQuery,
@@ -146,9 +147,41 @@ describe('pickerEntries', () => {
     expect(pickerEntries(skills, 'me:no').map((e) => e.command)).toEqual(['/me:notes'])
   })
 
+  it('lists personal skills for a query that is a prefix of the me: marker', () => {
+    const mine: AssistantSkillsInEffect = { shared: [s('review', 'project')], personal: [s('notes', 'user')] }
+    expect(pickerEntries(mine, 'me').map((e) => e.command)).toEqual(['/me:notes'])
+    expect(pickerEntries(mine, 'm').map((e) => e.command)).toEqual(['/me:notes'])
+    // Shared skills match on their own name only.
+    expect(pickerEntries({ shared: [s('team', 'project', 'd')], personal: [] }, 'me')).toEqual([])
+  })
+
   it('matches case-insensitively and returns nothing for no match', () => {
     expect(pickerEntries(skills, 'REV').map((e) => e.command)).toEqual(['/review'])
     expect(pickerEntries(skills, 'zzz')).toEqual([])
+  })
+})
+
+describe('applySkillPick', () => {
+  it('replaces a partial token and adds a space', () => {
+    expect(applySkillPick('/ne', '/new-item')).toEqual({ text: '/new-item ', caret: 10 })
+  })
+
+  it('keeps the rest of the text after the token', () => {
+    expect(applySkillPick('/ne fix the login\nthen test', '/new-item')).toEqual({
+      text: '/new-item fix the login\nthen test',
+      caret: 10,
+    })
+  })
+
+  it('consumes exactly one following space or tab', () => {
+    expect(applySkillPick('/ne  two', '/new-item').text).toBe('/new-item  two')
+    expect(applySkillPick('/ne\tgo', '/new-item').text).toBe('/new-item go')
+    expect(applySkillPick('/ne\n\tgo', '/new-item').text).toBe('/new-item \n\tgo')
+  })
+
+  it('gives the command and a space, caret at the end, for an empty rest', () => {
+    expect(applySkillPick('/', '/me:notes')).toEqual({ text: '/me:notes ', caret: 10 })
+    expect(applySkillPick('/me:no ', '/me:notes')).toEqual({ text: '/me:notes ', caret: 10 })
   })
 })
 

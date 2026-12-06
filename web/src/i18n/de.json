@@ -1532,7 +1532,7 @@
   "assistantSkills.scope.user": "Persönlich",
   "assistantSkills.tab": "Assistenten-Skills",
   "assistantSkills.intro": "Ein Skill ist eine Anleitung, der der Assistent folgt, wenn eine Nachricht mit /name beginnt.",
-  "assistantSkills.globalDescription": "Skills, die der Assistent aller Benutzer anbietet, aufgerufen mit /name. Für alle sichtbar, nur von Systemadministratoren bearbeitbar.",
+  "assistantSkills.globalDescription": "Skills, die jeder Assistent anbietet, aufgerufen mit /name. Verwaltet von Systemadministratoren.",
   "assistantSkills.userDescription": "Deine eigenen Skills, aufgerufen mit /me:name. Nur du siehst sie.",
   "assistantSkills.new": "Neuer Skill",
   "assistantSkills.list": "Skill-Liste",

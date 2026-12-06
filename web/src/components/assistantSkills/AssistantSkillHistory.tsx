@@ -7,7 +7,7 @@ import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { MemoryDiffView } from '@/components/repositories/memories/MemoryDiffView'
 import { MemoryTime } from '@/components/repositories/memories/MemoryTime'
-import type { AssistantSkill, AssistantSkillVersion, SkillScopeRef } from '@/api/assistantSkills'
+import type { AssistantSkill, AssistantSkillVersion } from '@/api/assistantSkills'
 import {
   useAssistantSkillVersion,
   useAssistantSkillVersions,
@@ -19,7 +19,6 @@ import { getLocalizedError } from '@/utils/apiError'
 type Panel = { kind: 'view'; version: number } | { kind: 'compare'; left: number; right: number }
 
 interface AssistantSkillHistoryProps {
-  scopeRef: SkillScopeRef
   skill: AssistantSkill
   canManage: boolean
   onBack: () => void
@@ -106,10 +105,10 @@ function ComparePanel({
   )
 }
 
-export function AssistantSkillHistory({ scopeRef, skill, canManage, onBack }: AssistantSkillHistoryProps) {
+export function AssistantSkillHistory({ skill, canManage, onBack }: AssistantSkillHistoryProps) {
   const { t } = useTranslation()
   const { data, isLoading, isError } = useAssistantSkillVersions(skill.id)
-  const restore = useRestoreAssistantSkill(scopeRef)
+  const restore = useRestoreAssistantSkill()
   const [panel, setPanel] = useState<Panel | null>(null)
   const [restoreTarget, setRestoreTarget] = useState<number | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)

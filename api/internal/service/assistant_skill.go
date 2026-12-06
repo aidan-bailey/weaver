@@ -255,9 +255,12 @@ func (s *AssistantSkillService) resolveRef(ctx context.Context, info *model.Auth
 	return nil, fmt.Errorf("unknown assistant skill scope %q: %w", ref.Scope, model.ErrValidation)
 }
 
-// loadForCaller loads a skill by ID for a by-ID route. A skill the caller
-// can't read, or that is missing, is assistant_skill_not_found.
-func (s *AssistantSkillService) loadForCaller(ctx context.Context, info *model.AuthInfo, id uuid.UUID, includeDeleted bool, check func(context.Context, *model.AuthInfo, string, *uuid.UUID) error) (*model.AssistantSkill, error) {
+// loadForCaller loads a skill by ID for a by-ID route, with the labels of its
+// scope. A skill the caller can't read, that is missing, or whose namespace or
+// project has been deleted is assistant_skill_not_found: a deleted scope's
+// skills are unreachable (spec §5.1, §6.2), even for a former member or a
+// system admin.
+func (s *AssistantSkillService) loadForCaller(ctx context.Context, info *model.AuthInfo, id uuid.UUID, includeDeleted bool, check func(context.Context, *model.AuthInfo, string, *uuid.UUID) error) (*AssistantSkillView, error) {
 	sk, err := s.repo.GetByID(ctx, id, includeDeleted)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
@@ -271,7 +274,14 @@ func (s *AssistantSkillService) loadForCaller(ctx context.Context, info *model.A
 		}
 		return nil, err
 	}
-	return sk, nil
+	ns, key, err := s.labels(ctx, sk.Scope, sk.ScopeID)
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			return nil, errAssistantSkillNotFound
+		}
+		return nil, err
+	}
+	return &AssistantSkillView{Skill: *sk, Namespace: ns, ProjectKey: key}, nil
 }
 
 // labels returns the namespace slug and project key of a scope, empty where
@@ -381,17 +391,14 @@ func (s *AssistantSkillService) Create(ctx context.Context, info *model.AuthInfo
 
 // Get returns a live skill the caller may read.
 func (s *AssistantSkillService) Get(ctx context.Context, info *model.AuthInfo, id uuid.UUID) (*AssistantSkillView, error) {
-	sk, err := s.loadForCaller(ctx, info, id, false, s.canRead)
-	if err != nil {
-		return nil, err
-	}
-	return s.view(ctx, *sk)
+	return s.loadForCaller(ctx, info, id, false, s.canRead)
 }
 
 // Update edits a skill: a changed text is its next version, an edit that
 // changes nothing writes no version.
 func (s *AssistantSkillService) Update(ctx context.Context, info *model.AuthInfo, id uuid.UUID, p AssistantSkillPatch) (*AssistantSkillView, error) {
-	if _, err := s.loadForCaller(ctx, info, id, false, s.canManage); err != nil {
+	cur, err := s.loadForCaller(ctx, info, id, false, s.canManage)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateAssistantSkill(p.Name, p.Description, p.Body); err != nil {
@@ -407,7 +414,8 @@ func (s *AssistantSkillService) Update(ctx context.Context, info *model.AuthInfo
 	if err != nil {
 		return nil, mapAssistantSkillWriteError(err, "updating assistant skill")
 	}
-	return s.view(ctx, *sk)
+	cur.Skill = *sk
+	return cur, nil
 }
 
 // Delete soft-deletes a skill; its versions stay readable.
@@ -455,7 +463,8 @@ func (s *AssistantSkillService) GetVersion(ctx context.Context, info *model.Auth
 // Restore copies an earlier version's text into a new version. Restoring the
 // current text writes nothing.
 func (s *AssistantSkillService) Restore(ctx context.Context, info *model.AuthInfo, id uuid.UUID, version int) (*AssistantSkillView, error) {
-	if _, err := s.loadForCaller(ctx, info, id, false, s.canManage); err != nil {
+	cur, err := s.loadForCaller(ctx, info, id, false, s.canManage)
+	if err != nil {
 		return nil, err
 	}
 	v, err := s.repo.GetVersion(ctx, id, version)
@@ -476,7 +485,8 @@ func (s *AssistantSkillService) Restore(ctx context.Context, info *model.AuthInf
 	if err != nil {
 		return nil, mapAssistantSkillWriteError(err, "restoring assistant skill version")
 	}
-	return s.view(ctx, *sk)
+	cur.Skill = *sk
+	return cur, nil
 }
 
 // --- resolution ---

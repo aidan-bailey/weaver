@@ -26,7 +26,7 @@ export function AssistantSkillFormModal({ scopeRef, skill, onClose }: AssistantS
   const [showErrors, setShowErrors] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const create = useCreateAssistantSkill(scopeRef)
-  const update = useUpdateAssistantSkill(scopeRef)
+  const update = useUpdateAssistantSkill()
   const pending = create.isPending || update.isPending
 
   const dirty = form.name !== initial.name || form.description !== initial.description || form.body !== initial.body

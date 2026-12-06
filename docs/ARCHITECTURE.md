@@ -314,7 +314,8 @@ Claude credentials.
 - Assistant skills are named instructions a user invokes by typing `/name` (or `/me:name` for
   their own) first in a message. Two tables (migration `000076_create_assistant_skills`):
   `assistant_skills` holds the current version of each skill and `assistant_skill_versions` every
-  saved body; a delete only sets `deleted_at`, so a skill can be restored. A skill has one of four
+  saved body; a delete frees the name and keeps the skill's history readable (there is no
+  undelete; restoring applies to versions). A skill has one of four
   scopes: `global`, `namespace`, `project` or `user`; among the shared ones, project beats
   namespace beats global, and a personal skill never replaces a shared one. `Send`
   (`api/internal/service/assistant.go`) resolves the leading command by the chat's context (an item
@@ -322,7 +323,8 @@ Claude credentials.
   (`api/internal/service/assistant_skill_invoke.go`), answers `assistant_skill_unknown` before
   touching the runner when nothing matches, and puts a `<skill>` block ahead of the page-context
   preamble. The stored user message keeps the text as typed plus `skill {id, scope, name,
-  version}`. Design: `docs/superpowers/specs/2026-12-06-assistant-skills-design.md`.
+  version}`. Design:
+  [assistant skills](superpowers/specs/2026-12-06-assistant-skills-design.md).
 - Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
   `read_repository_file`, `search_repository_code`) are in `assistant.ReadOnlyTools` and call the
   API's `/repositories/{repoId}/…` routes (see "Read-only mirrors") with the user's key, so the

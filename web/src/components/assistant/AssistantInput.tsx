@@ -3,7 +3,7 @@ import type { KeyboardEvent, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
-import { pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
+import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import { SkillPicker } from './SkillPicker'
 
 interface AssistantInputProps {
@@ -20,8 +20,6 @@ interface AssistantInputProps {
   /** The skills the `/` picker offers; undefined while they load. */
   skills: AssistantSkillsInEffect | undefined
 }
-
-const LEADING_TOKEN = /^\/[A-Za-z0-9:-]*/
 
 /** The message box: Enter sends, Shift+Enter starts a new line, `/` at the start opens the skill picker. */
 export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }: AssistantInputProps): ReactElement {
@@ -83,12 +81,10 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
   }
 
   const pick = (entry: PickerEntry) => {
-    const token = LEADING_TOKEN.exec(text)?.[0] ?? ''
-    const rest = text.slice(token.length).replace(/^[\t ]/, '')
-    const inserted = `${entry.command} `
-    pendingCaret.current = inserted.length
-    setText(inserted + rest)
-    setCaret(inserted.length)
+    const next = applySkillPick(text, entry.command)
+    pendingCaret.current = next.caret
+    setText(next.text)
+    setCaret(next.caret)
     setActive(0)
     onEdit()
   }
@@ -126,7 +122,7 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
     <div className="space-y-1">
       <div className="relative flex items-end gap-2">
         {open && (
-          <div ref={pickerBox}>
+          <div ref={pickerBox} className="contents">
             <SkillPicker entries={entries} active={activeRow} onPick={pick} />
           </div>
         )}

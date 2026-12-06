@@ -1026,7 +1026,7 @@
   "assistantSkills.scope.user": "Personal",
   "assistantSkills.tab": "Assistant skills",
   "assistantSkills.intro": "A skill is a set of instructions the assistant follows when a message starts with /name.",
-  "assistantSkills.globalDescription": "Skills every user's assistant offers, run as /name. Visible to all users, editable by system admins.",
+  "assistantSkills.globalDescription": "Skills every assistant offers, run as /name. Managed by system admins.",
   "assistantSkills.userDescription": "Your own skills, run as /me:name. Only you see them.",
   "assistantSkills.new": "New skill",
   "assistantSkills.list": "Skills",

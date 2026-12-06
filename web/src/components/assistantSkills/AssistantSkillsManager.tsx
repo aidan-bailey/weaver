@@ -22,7 +22,7 @@ interface AssistantSkillsManagerProps {
 export function AssistantSkillsManager({ scopeRef, canManage }: AssistantSkillsManagerProps) {
   const { t } = useTranslation()
   const { data: skills, isLoading, isError } = useAssistantSkills(scopeRef)
-  const remove = useDeleteAssistantSkill(scopeRef)
+  const remove = useDeleteAssistantSkill()
   // `editing` is null when closed, `{ skill: null }` for New.
   const [editing, setEditing] = useState<{ skill: AssistantSkill | null } | null>(null)
   const [historyId, setHistoryId] = useState<string | null>(null)
@@ -43,7 +43,6 @@ export function AssistantSkillsManager({ scopeRef, canManage }: AssistantSkillsM
   if (historySkill) {
     return (
       <AssistantSkillHistory
-        scopeRef={scopeRef}
         skill={historySkill}
         canManage={canManage}
         onBack={() => setHistoryId(null)}

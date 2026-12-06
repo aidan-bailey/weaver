@@ -56,8 +56,7 @@ export function useSkillsInEffect(namespace: string | undefined, projectKey: str
   })
 }
 
-// The mutations below take the scope their caller manages, so every caller
-// passes it the same way, but they refresh by the root key: a change under one
+// The mutations refresh by the root key ASSISTANT_SKILLS_KEY: a change under one
 // scope can alter the picker for another (a project skill shadows a global one).
 
 export function useCreateAssistantSkill(ref: SkillScopeRef) {
@@ -68,8 +67,7 @@ export function useCreateAssistantSkill(ref: SkillScopeRef) {
   })
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- see the note above
-export function useUpdateAssistantSkill(_ref: SkillScopeRef) {
+export function useUpdateAssistantSkill() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: Partial<AssistantSkillInput> }) =>
@@ -78,8 +76,7 @@ export function useUpdateAssistantSkill(_ref: SkillScopeRef) {
   })
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- see the note above
-export function useDeleteAssistantSkill(_ref: SkillScopeRef) {
+export function useDeleteAssistantSkill() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => assistantSkillsApi.remove(id),
@@ -87,8 +84,7 @@ export function useDeleteAssistantSkill(_ref: SkillScopeRef) {
   })
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- see the note above
-export function useRestoreAssistantSkill(_ref: SkillScopeRef) {
+export function useRestoreAssistantSkill() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, version }: { id: string; version: number }) => assistantSkillsApi.restore(id, version),

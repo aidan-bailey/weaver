@@ -28,6 +28,7 @@ const RESERVED_NAME = 'me'
 // unlike JavaScript's, so spell it out: a no-break space does not end a token.
 const TOKEN_PATTERN = /^\/([A-Za-z0-9:-]+)(?:[\t\n\f\r ]|$)/
 const TOKEN_CHARS = /^[A-Za-z0-9:-]*$/
+const LEADING_TOKEN = /^\/[A-Za-z0-9:-]*/
 
 export function utf8Bytes(s: string): number {
   return new TextEncoder().encode(s).length
@@ -56,6 +57,18 @@ export function pickerQuery(text: string, caret: number): string | null {
   return TOKEN_CHARS.test(typed) ? typed : null
 }
 
+/**
+ * The text after a pick: the command (with its slash) replaces the token being
+ * typed, one space or tab right after the token is dropped, the rest of the
+ * message stays, and the caret lands after the inserted `command `.
+ */
+export function applySkillPick(text: string, command: string): { text: string; caret: number } {
+  const token = LEADING_TOKEN.exec(text)?.[0] ?? ''
+  const rest = text.slice(token.length).replace(/^[\t ]/, '')
+  const inserted = `${command} `
+  return { text: inserted + rest, caret: inserted.length }
+}
+
 export type PickerEntry = {
   command: string
   scope: AssistantSkillScope
@@ -81,7 +94,9 @@ export function pickerEntries(skills: AssistantSkillsInEffect, query: string): P
   const add = (list: AssistantSkillSummary[], group: PickerEntry['group']) => {
     for (const s of [...list].sort(byName)) {
       const name = s.name.toLowerCase()
-      const tier = name.startsWith(needle)
+      // `/me` already leads to the personal skills: they all start with `me:`.
+      const prefixed = name.startsWith(needle) || (group === 'personal' && `${PERSONAL_PREFIX}${name}`.startsWith(lower))
+      const tier = prefixed
         ? 0
         : name.includes(needle) || s.description.toLowerCase().includes(needle)
           ? 1

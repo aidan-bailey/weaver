@@ -1532,7 +1532,7 @@
   "assistantSkills.scope.user": "個人",
   "assistantSkills.tab": "アシスタントスキル",
   "assistantSkills.intro": "スキルは、メッセージが /name で始まるときにアシスタントが従う指示のまとまりです。",
-  "assistantSkills.globalDescription": "すべてのユーザーのアシスタントが提供するスキルです。/name で実行します。全員に表示され、システム管理者が編集できます。",
+  "assistantSkills.globalDescription": "すべてのアシスタントが提供するスキルです。/name で実行します。システム管理者が管理します。",
   "assistantSkills.userDescription": "自分専用のスキルです。/me:name で実行します。自分にだけ表示されます。",
   "assistantSkills.new": "新しいスキル",
   "assistantSkills.list": "スキル一覧",

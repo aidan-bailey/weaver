@@ -669,5 +669,4 @@ test.describe('AI assistant (admin)', () => {
     await expect(input).toHaveValue(text);
     expect(await adminTurns(request, seen)).toHaveLength(0);
   });
-
 });

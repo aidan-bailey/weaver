@@ -1532,7 +1532,7 @@
   "assistantSkills.scope.user": "شخصي",
   "assistantSkills.tab": "مهارات المساعد",
   "assistantSkills.intro": "المهارة مجموعة تعليمات يتبعها المساعد عندما تبدأ الرسالة بـ /name.",
-  "assistantSkills.globalDescription": "المهارات التي يقدمها مساعد كل مستخدم، وتُشغَّل بالأمر /name. تظهر لجميع المستخدمين ويمكن لمسؤولي النظام تعديلها.",
+  "assistantSkills.globalDescription": "المهارات التي يقدمها كل مساعد، وتُشغَّل بالأمر /name. يديرها مسؤولو النظام.",
   "assistantSkills.userDescription": "مهاراتك الخاصة، وتُشغَّل بالأمر /me:name. لا يراها غيرك.",
   "assistantSkills.new": "مهارة جديدة",
   "assistantSkills.list": "قائمة المهارات",

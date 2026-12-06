@@ -524,6 +524,7 @@ type asvSkills struct {
 	skills   map[string]*model.AssistantSkill
 	finds    []asvFind
 	inEffect *model.AssistantSkillsInEffect
+	findErr  error // when set, Find fails with it after recording the call
 }
 
 type asvFind struct {
@@ -536,6 +537,9 @@ func (f *asvSkills) Find(_ context.Context, _ *model.AuthInfo, namespace, projec
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.finds = append(f.finds, asvFind{namespace, projectKey, personal, name})
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
 	if sk := f.skills[name]; sk != nil {
 		return sk, nil
 	}
@@ -2175,6 +2179,29 @@ func TestSend_SkillAloneHasNoRequest(t *testing.T) {
 	}
 }
 
+func TestSend_SkillLookupFailure_NothingSent(t *testing.T) {
+	e := newAsvEnv(t)
+	boom := errors.New("db down")
+	e.skills.findErr = boom
+	_, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/x do X", nil)
+	if !errors.Is(err, boom) || errors.Is(err, model.ErrValidation) {
+		t.Fatalf("err = %v, want the lookup failure, not an unknown-skill answer", err)
+	}
+	if key := errKey(err); key != "" {
+		t.Fatalf("error key %q, want none", key)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns sent", n)
+	}
+	if n := len(e.repo.messages()); n != 0 {
+		t.Fatalf("%d messages stored", n)
+	}
+	e.skills.findErr = nil
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
+		t.Fatalf("the turn was left claimed: %v", err)
+	}
+}
+
 func TestSend_PlainSlashText(t *testing.T) {
 	e := newAsvEnv(t)
 	m, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/etc/hosts is broken", nil)
@@ -2202,6 +2229,22 @@ func TestSend_NoSkillsDep_Unknown(t *testing.T) {
 	_, err := svc.Send(context.Background(), e.admin, e.admin.UserID, "/x", nil)
 	if errKey(err) != "assistant_skill_unknown" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSkillsInEffect_NoSkillsDep_EmptyLists(t *testing.T) {
+	e := newAsvEnv(t)
+	svc := NewAssistantService(AssistantDeps{
+		Repo: e.repo, Runner: e.runner, Settings: e.settings, KeyMinter: e.keys, KeyRevoker: e.keys,
+		Projects: e.projects, Users: asvUsers{}, BaseURL: "https://weaver.example",
+	})
+	t.Cleanup(svc.close)
+	got, err := svc.SkillsInEffect(context.Background(), e.admin, "acme", "ADEVT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Shared == nil || got.Personal == nil || len(got.Shared) != 0 || len(got.Personal) != 0 {
+		t.Fatalf("got %+v, want two empty non-nil lists", got)
 	}
 }
 

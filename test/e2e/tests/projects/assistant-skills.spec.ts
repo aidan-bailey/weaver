@@ -107,4 +107,12 @@ test.describe('Project assistant skills', () => {
     await expect(dialog).toBeHidden();
     await expect(row).toHaveCount(0);
   });
+
+  test('a non-admin has no personal skills page', async ({ page }) => {
+    await page.goto('/preferences/assistant-skills');
+    await expect(page).toHaveURL(/\/preferences\/profile$/);
+    // The profile page has loaded, so a missing entry is not a navigation that has not drawn yet.
+    await expect(page.getByRole('link', { name: 'Authentication', exact: true }).filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Assistant skills', exact: true })).toHaveCount(0);
+  });
 });

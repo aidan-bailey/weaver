@@ -2422,3 +2422,15 @@ export async function deleteAssistantSkill(request: APIRequestContext, token: st
   });
   if (!res.ok()) throw new Error(`Delete assistant skill failed (${res.status()}): ${await res.text()}`);
 }
+
+/** Lists the assistant skills of one scope. `path` is as for createAssistantSkill, e.g. `/admin/assistant-skills` or `/user/assistant-skills`. */
+export async function listAssistantSkills(
+  request: APIRequestContext,
+  token: string,
+  path: string,
+): Promise<{ id: string; name: string }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok()) throw new Error(`List assistant skills failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}

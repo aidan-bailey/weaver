@@ -103,6 +103,27 @@ function itemTab(panel: Panel, displayId: string) {
 // "UI Table Project" on the first page, so a name that sorts ahead of it must not pile up.
 const itemProjects: string[] = [];
 
+/** Creates a skill through the UI form of the page the test is on (the global and personal skills pages share it). */
+async function createSkillInForm(page: Page, name: string, description: string, body: string): Promise<void> {
+  await page.getByRole('button', { name: 'New skill', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'New skill', exact: true })).toBeVisible();
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await dialog.getByRole('textbox', { name: 'Description', exact: true }).fill(description);
+  await dialog.getByRole('textbox', { name: 'Instructions', exact: true }).fill(body);
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('listitem').filter({ hasText: name })).toContainText('v1');
+}
+
+/** Deletes the skills named `name` in one scope, so a failed test leaves none behind to show in other pickers. */
+async function deleteSkillsNamed(request: APIRequestContext, path: string, name: string): Promise<void> {
+  const token = specAdmin().token;
+  for (const skill of (await api.listAssistantSkills(request, token, path)).filter((s) => s.name === name)) {
+    await api.deleteAssistantSkill(request, token, skill.id);
+  }
+}
+
 /** An item and its project, created for one test. */
 async function itemIn(request: APIRequestContext, title: string, project?: string) {
   const key = project ?? projectKey();
@@ -538,4 +559,115 @@ test.describe('AI assistant (admin)', () => {
     });
     expect(res.status()).toBe(403);
   });
+
+  test('a skill’s instructions reach the runner, project over global, personal apart', async ({ page, request }) => {
+    const token = specAdmin().token;
+    const seen = await freshChat(request);
+    const n = `e2e-sk-${randomUUID().slice(0, 8)}`;
+    const item = await itemIn(request, 'Skill target');
+    const projectPath = `/default/projects/${item.key}/assistant-skills`;
+    try {
+      // A global skill through the admin page, a personal one through the preferences page, a project one through the API.
+      await page.goto('/admin/assistant-skills');
+      await createSkillInForm(page, n, 'Global skill', 'GLOBAL BODY');
+      await page.goto('/preferences/assistant-skills');
+      await createSkillInForm(page, n, 'Personal skill', 'PERSONAL BODY');
+      await api.createAssistantSkill(request, token, projectPath, { name: n, description: 'Project skill', body: 'PROJECT BODY' });
+
+      await page.goto(item.url);
+      const panel = await openPanel(page);
+      const input = panel.getByTestId('assistant-input');
+      await expect(input).toBeEnabled({ timeout: 15000 });
+      await input.pressSequentially('/');
+      const listbox = page.getByRole('listbox', { name: 'Skills', exact: true });
+      await expect(listbox).toBeVisible();
+      // The project skill shadows the global one of the same name: one shared row, badged Project.
+      const shared = listbox.getByRole('group', { name: 'Shared skills', exact: true }).getByTestId('assistant-skill-option').filter({ hasText: `/${n}` });
+      await expect(shared).toHaveCount(1, { timeout: 10000 });
+      await expect(shared).toContainText('Project');
+      await expect(shared).not.toContainText('Global');
+      const personal = listbox.getByRole('group', { name: 'Your skills', exact: true }).getByTestId('assistant-skill-option').filter({ hasText: `/me:${n}` });
+      await expect(personal).toHaveCount(1);
+
+      // The whole name narrows the picker to the shared row first, and Enter picks it.
+      await input.pressSequentially(n);
+      await expect(shared).toBeVisible();
+      await input.press('Enter');
+      await expect(input).toHaveValue(`/${n} `);
+      await input.pressSequentially('do X');
+      await panel.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+      await expect(panel.getByTestId('assistant-user-skill')).toBeVisible();
+
+      let turns = await adminTurns(request, seen);
+      expect(turns).toHaveLength(1);
+      expect(turns[0].text).toContain(`<skill name="${n}" scope="project"`);
+      expect(turns[0].text).toContain('PROJECT BODY');
+      expect(turns[0].text).not.toContain('GLOBAL BODY');
+      expect(turns[0].text).not.toContain('PERSONAL BODY');
+      expect(turns[0].text.endsWith('do X')).toBe(true);
+
+      await say(panel, `/me:${n} hi`, 2);
+      turns = await adminTurns(request, seen);
+      expect(turns).toHaveLength(2);
+      expect(turns[1].text).toContain(`<skill name="${n}" scope="user"`);
+      expect(turns[1].text).toContain('PERSONAL BODY');
+      expect(turns[1].text).not.toContain('PROJECT BODY');
+      expect(turns[1].text.endsWith('hi')).toBe(true);
+    } finally {
+      await deleteSkillsNamed(request, projectPath, n);
+      await deleteSkillsNamed(request, '/user/assistant-skills', n);
+      await deleteSkillsNamed(request, '/admin/assistant-skills', n);
+    }
+  });
+
+  test('Escape closes the picker and Enter then sends', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    const listbox = page.getByRole('listbox', { name: 'Skills', exact: true });
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.pressSequentially('/');
+    await expect(listbox).toBeVisible();
+    await input.press('Escape');
+    await expect(listbox).toBeHidden();
+    // Typing again reopens the picker; with no match, Enter sends and the server names the unknown skill.
+    await input.pressSequentially('zq-none');
+    await input.press('Enter');
+    await expect(panel.getByTestId('assistant-input-error')).toContainText('/zq-none', { timeout: 10000 });
+    expect(await adminTurns(request, seen)).toHaveLength(0);
+  });
+
+  test('a click outside the picker closes it and keeps the text', async ({ page, request }) => {
+    await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    const listbox = page.getByRole('listbox', { name: 'Skills', exact: true });
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.pressSequentially('/');
+    await expect(listbox).toBeVisible();
+    await panel.getByRole('heading', { name: 'Assistant', exact: true }).click();
+    await expect(listbox).toBeHidden();
+    await expect(input).toHaveValue('/');
+  });
+
+  test('an unknown skill shows an error, keeps the text and sends nothing', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    const suffix = randomUUID().slice(0, 8);
+    const item = await itemIn(request, 'Unknown skill target');
+    await page.goto(item.url);
+    const panel = await openPanel(page);
+    // The item has no chat yet: the panel sends from its draft tab.
+    await expect(panel.locator(`[data-tab-key="draft:default/${item.displayId}"]`)).toHaveAttribute('aria-selected', 'true');
+    const input = panel.getByTestId('assistant-input');
+    const text = `/no-such-${suffix} hi`;
+    await input.fill(text);
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(panel.getByTestId('assistant-input-error')).toContainText(`/no-such-${suffix}`, { timeout: 10000 });
+    await expect(input).toHaveValue(text);
+    expect(await adminTurns(request, seen)).toHaveLength(0);
+  });
+
 });

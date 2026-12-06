@@ -17,6 +17,7 @@ import { SystemIntegrationsPage } from '@/pages/SystemIntegrationsPage'
 import { SystemAuthenticationPage } from '@/pages/SystemAuthenticationPage'
 import { SystemFeaturesPage } from '@/pages/SystemFeaturesPage'
 import { SystemAPIKeysPage } from '@/pages/SystemAPIKeysPage'
+import { SystemAssistantSkillsPage } from '@/pages/SystemAssistantSkillsPage'
 import { SystemDirectoryPage } from '@/pages/SystemDirectoryPage'
 import { SystemRepositoriesPage } from '@/pages/SystemRepositoriesPage'
 import { InviteAcceptPage } from '@/pages/InviteAcceptPage'
@@ -123,6 +124,7 @@ export default function App() {
             <Route path="authentication" element={<SystemAuthenticationPage />} />
             <Route path="features" element={<SystemFeaturesPage />} />
             <Route path="api-keys" element={<SystemAPIKeysPage />} />
+            <Route path="assistant-skills" element={<SystemAssistantSkillsPage />} />
           </Route>
         </Route>
         {/* Legacy /portal URLs redirect to AppShell support view */}

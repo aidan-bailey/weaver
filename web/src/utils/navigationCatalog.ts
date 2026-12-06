@@ -127,7 +127,7 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
     entries.push(...fromSidebar('user', userNavItems(t)))
   }
 
-  entries.push(...fromSidebar('preferences', preferencesNavItems(t)))
+  entries.push(...fromSidebar('preferences', preferencesNavItems(t, { assistantSkills: isSystemAdmin(user) })))
 
   // System Settings — system admins only.
   if (isSystemAdmin(user)) {

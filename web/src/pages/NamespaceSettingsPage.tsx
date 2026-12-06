@@ -28,6 +28,7 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { Tabs } from '@/components/ui/Tabs'
 import { getLocalizedError } from '@/utils/apiError'
 import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
+import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
 
 const ROLE_OPTIONS = ['admin', 'member'] as const
 const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | 'yellow'> = {
@@ -221,6 +222,7 @@ export function NamespaceSettingsPage() {
     { key: 'general', label: t('namespaces.tab.general') },
     { key: 'users', label: t('namespaces.tab.users') },
     ...(canManage ? [{ key: 'repositories', label: t('namespaces.tab.repositories') }] : []),
+    ...(canManage ? [{ key: 'assistantSkills', label: t('assistantSkills.tab') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
 
@@ -484,6 +486,11 @@ export function NamespaceSettingsPage() {
           {/* ───── Repositories tab ───── */}
           {effectiveTab === 'repositories' && (
             <RepositoryCatalog slug={slug ?? ''} canManage={canManage} description={t('repositories.catalogDescription')} />
+          )}
+
+          {/* ───── Assistant skills tab ───── */}
+          {effectiveTab === 'assistantSkills' && (
+            <AssistantSkillsManager scopeRef={{ scope: 'namespace', namespace: slug ?? '' }} canManage={canManage} />
           )}
 
           {/* ───── Modals ───── */}

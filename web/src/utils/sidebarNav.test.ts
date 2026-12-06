@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { namespaceSectionLabel, scopedNavItems } from './sidebarNav'
+import { namespaceSectionLabel, preferencesNavItems, scopedNavItems, systemSettingsNavItems } from './sidebarNav'
 import type { NavUser, ScopedNavItem } from './sidebarNav'
 import { GLOBAL_SCOPE } from './scope'
 import type { Scope } from './scope'
@@ -91,5 +91,19 @@ describe('scopedNavItems', () => {
   it('gives a mixed user the All entries', () => {
     const mixed: NavUser = { global_role: 'member', total_project_count: 3, portal_projects: [{ project_key: 'ADEVT' }] }
     expect(keys(scopedNavItems(t, NS_ALL, mixed))).toEqual(ALL_PAGES)
+  })
+})
+
+describe('systemSettingsNavItems', () => {
+  it('links the assistant skills page', () => {
+    expect(systemSettingsNavItems(t).map((i) => i.to)).toContain('/admin/assistant-skills')
+  })
+})
+
+describe('preferencesNavItems', () => {
+  it('links the assistant skills page only when asked to', () => {
+    expect(preferencesNavItems(t, { assistantSkills: true }).map((i) => i.to)).toContain('/preferences/assistant-skills')
+    expect(preferencesNavItems(t).map((i) => i.to)).not.toContain('/preferences/assistant-skills')
+    expect(preferencesNavItems(t, { assistantSkills: false }).map((i) => i.to)).not.toContain('/preferences/assistant-skills')
   })
 })

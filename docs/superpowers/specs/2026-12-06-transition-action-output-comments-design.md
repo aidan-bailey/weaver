@@ -167,6 +167,7 @@ CREATE TABLE transition_action_runs (
     action_position      INTEGER NOT NULL,                -- snapshot, for the note
     work_item_id         UUID NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
     loom_session_row_id  UUID NOT NULL REFERENCES loom_sessions(id) ON DELETE CASCADE,
+    workflow_id          UUID REFERENCES workflows(id) ON DELETE SET NULL, -- for the statuses' display names
     outcome              TEXT NOT NULL CHECK (outcome IN ('started', 'prompted', 'close_requested')),
     from_status          TEXT NOT NULL,                   -- status names, as on the item
     to_status            TEXT NOT NULL,
@@ -194,6 +195,8 @@ CREATE INDEX idx_transition_action_runs_session ON transition_action_runs (loom_
 - **Columns beyond the item's list (my calls):**
   - `action_type` and `action_position` let the note name the action after an admin edits or
     deletes it.
+  - `workflow_id` is the workflow 119 resolved for the move. The header's display names come from
+    it.
   - `outcome` and `status_before` pick the rule for finding the turn.
   - `reply_turn_id` keeps two runs from posting one merged turn twice.
   - `comment_body` and `comment_posted_at` make posting restart-safe (section 8).
@@ -215,6 +218,7 @@ CREATE INDEX idx_transition_action_runs_session ON transition_action_runs (loom_
 type TransitionRunInput struct {
     Action      model.TransitionAction
     WorkItemID  uuid.UUID
+    WorkflowID  uuid.UUID // the workflow 119 passed to ActionsFor
     Dispatch    *SessionDispatch
     FromStatus  string // status names, as stored on the item
     ToStatus    string
@@ -291,8 +295,8 @@ registered beside `loom.sync` and `loom.close` when loom is configured.
    - a later turn of any `from` exists in the conversation, or
    - loom reports `Ready` and `since` parses to a time strictly after the turn's `at`. For
      `prompted` runs, `since` must also differ from `since_before`, as `wrapUpFinished` requires.
-     A shared helper, `turnEnded`, in `agent_session_wrapup.go`, holds this test, and
-     `wrapUpFinished` calls it too.
+     This is exactly `wrapUpFinished`'s test, with the turn's `at` in place of the send time. That
+     function is renamed `turnEnded`, and the close and the outputs task both call it.
 
    If it hasn't ended:
    - **`Running`, `Loading` or `Prompting`:** wait. A person answering a question keeps the run
@@ -339,7 +343,7 @@ elsewhere a no-op.
 - **Visibility:** public.
 - **Body:**
   - The header, `**Agent output: <from> → <to>**`, with the statuses' display names from the
-    item's workflow, falling back to the stored names. Then a blank line, then the output as it is.
+    run's workflow (`workflow_id`), falling back to the stored names. Then a blank line, then the output as it is.
 - **Cut to fit:**
   - The body is capped at `agentOutputMaxBytes` (32 KiB, my call), cut at a rune boundary.
   - If the cut leaves an odd number of ```` ``` ```` fence lines, a closing fence is added.
@@ -465,5 +469,4 @@ output, `ApplyTransitionAction` tells the agent to reply in the session instead.
 - Exact SQL, the Go structs that decode loom's turns (only the fields above), and the names of
   private helpers.
 - How the worker assembles `WorkItemService`'s options.
-- Whether `turnEnded` takes the turn's `at` or a send time. The rule in section 6 is fixed.
 - Log fields and levels. Every settled run logs its run ID, state and reason.

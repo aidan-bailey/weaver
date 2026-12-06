@@ -79,6 +79,7 @@ describe('validatePrompt', () => {
     '{{ title }} and {{\tdisplay_id\n}}',
     'Work on {{display_id}}: {{title}}',
     'JSX style=\\{{color: red\\}} for {{title}}',
+    '{{ \t\n\r\f\vtitle\v }}',
   ])('accepts %j', (prompt) => {
     expect(validatePrompt(prompt)).toBeNull()
   })
@@ -90,6 +91,8 @@ describe('validatePrompt', () => {
     ['style={{color: red}}', 'color: red'],
     ['{{nope}} {{also}}', 'nope'],
     ['{{title\\}}', 'title\\'],
+    ['{{title\u0085}}', 'title\u0085'],
+    ['{{\ufefftitle}}', '\ufefftitle'],
   ])('flags %j as the unknown placeholder %j', (prompt, name) => {
     expect(validatePrompt(prompt)).toEqual({ kind: 'unknown', name })
   })

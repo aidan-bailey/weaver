@@ -21,9 +21,14 @@ const (
 	promptEscapedClose = `\}}`
 )
 
+// promptNameSpace is the whitespace trimmed from a placeholder's name: ASCII
+// only, which the admin form's copy trims too (strings.TrimSpace and JS
+// trim() disagree on U+0085 and U+FEFF).
+const promptNameSpace = " \t\n\r\f\v"
+
 // tokenizePromptTemplate splits a prompt template into text and placeholder
-// tokens. {{ name }} is a placeholder (the spaces are trimmed; its name may
-// not hold a brace), \{{ and \}} are a literal {{ and }}, and any other brace
+// tokens. {{ name }} is a placeholder (ASCII whitespace is trimmed; its name
+// may not hold a brace), \{{ and \}} are a literal {{ and }}, and any other brace
 // or backslash is text. An unpaired {{ or }} is an error. It does not check
 // the names: validation and rendering both use it, so they agree on what a
 // placeholder is. web/src/utils/transitionActions.ts keeps a copy.
@@ -52,7 +57,7 @@ func tokenizePromptTemplate(prompt string) ([]promptToken, error) {
 				return nil, malformedPlaceholder()
 			}
 			flush()
-			tokens = append(tokens, promptToken{Placeholder: true, Value: strings.TrimSpace(inner[:end])})
+			tokens = append(tokens, promptToken{Placeholder: true, Value: strings.Trim(inner[:end], promptNameSpace)})
 			i += 2 + end + 2
 		case strings.HasPrefix(rest, "}}"):
 			return nil, malformedPlaceholder()

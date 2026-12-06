@@ -72,6 +72,12 @@ func TestValidatePromptTemplate(t *testing.T) {
 	wantKey(t, validatePromptTemplate("{{Title}}"), model.ErrValidation, "transition_action_unknown_placeholder")
 	wantKey(t, validatePromptTemplate("{{ }}"), model.ErrValidation, "transition_action_unknown_placeholder")
 	wantKey(t, validatePromptTemplate(`\{{title}}`), model.ErrValidation, "transition_action_malformed_placeholder")
+	// Only ASCII whitespace is trimmed from a name, as the admin form does.
+	wantKey(t, validatePromptTemplate("{{title\u0085}}"), model.ErrValidation, "transition_action_unknown_placeholder")
+	wantKey(t, validatePromptTemplate("{{\ufefftitle}}"), model.ErrValidation, "transition_action_unknown_placeholder")
+	if err := validatePromptTemplate("{{ \t\n\r\f\vtitle\v }}"); err != nil {
+		t.Errorf("ASCII whitespace around a name is trimmed: %v", err)
+	}
 	// The first }} closes a placeholder, so this one is named `title\`.
 	wantKey(t, validatePromptTemplate(`{{title\}}`), model.ErrValidation, "transition_action_unknown_placeholder")
 }

@@ -78,8 +78,11 @@ export type PromptError = { kind: 'required' } | { kind: 'too_long' } | PromptPr
 
 export type PromptToken = { kind: 'text'; value: string } | { kind: 'placeholder'; name: string }
 
+/** The whitespace trimmed from a placeholder name: ASCII only, as the server's promptNameSpace (trim() also strips U+FEFF). */
+const NAME_SPACE_RE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g
+
 /**
- * Mirrors tokenizePromptTemplate on the server: `{{ name }}` is a placeholder (spaces trimmed; no brace in the name),
+ * Mirrors tokenizePromptTemplate on the server: `{{ name }}` is a placeholder (ASCII whitespace trimmed; no brace in the name),
  * `\{{` and `\}}` are a literal `{{` and `}}`, and any other brace or backslash is text.
  * Returns null when a `{{` or `}}` is unpaired.
  */
@@ -99,7 +102,7 @@ export function tokenizePrompt(prompt: string): PromptToken[] | null {
       if (end < 0 || /[{}]/.test(prompt.slice(i + 2, end))) return null
       if (text !== '') tokens.push({ kind: 'text', value: text })
       text = ''
-      tokens.push({ kind: 'placeholder', name: prompt.slice(i + 2, end).trim() })
+      tokens.push({ kind: 'placeholder', name: prompt.slice(i + 2, end).replace(NAME_SPACE_RE, '') })
       i = end + 2
     } else if (prompt.startsWith('}}', i)) {
       return null

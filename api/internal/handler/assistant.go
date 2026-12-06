@@ -42,6 +42,7 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Delete("/conversation", h.NewChat)
 	r.Post("/conversation/messages", h.Send)
 	r.Get("/conversation/stream", h.Stream)
+	r.Get("/skills", h.Skills)
 	r.Post("/conversation/approvals/{approvalId}", h.Answer)
 
 	// The General routes above are the pre-tabs API; the routes below take any
@@ -85,6 +86,39 @@ func (h *AssistantHandler) Status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, v)
+}
+
+// assistantSkillSummary is a skill as the slash-command picker lists it:
+// never the body.
+type assistantSkillSummary struct {
+	ID          uuid.UUID `json:"id"`
+	Scope       string    `json:"scope"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Version     int       `json:"version"`
+}
+
+func toAssistantSkillSummaries(skills []model.AssistantSkill) []assistantSkillSummary {
+	out := make([]assistantSkillSummary, len(skills))
+	for i, s := range skills {
+		out[i] = assistantSkillSummary{ID: s.ID, Scope: s.Scope, Name: s.Name, Description: s.Description, Version: s.Version}
+	}
+	return out
+}
+
+// Skills handles GET /api/v1/assistant/skills?namespace=<slug>&project=<key>:
+// the skills the caller can invoke in that context.
+func (h *AssistantHandler) Skills(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	eff, err := h.svc.SkillsInEffect(r.Context(), model.AuthInfoFromContext(r.Context()), q.Get("namespace"), q.Get("project"))
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant skills")
+		return
+	}
+	writeData(w, http.StatusOK, struct {
+		Shared   []assistantSkillSummary `json:"shared"`
+		Personal []assistantSkillSummary `json:"personal"`
+	}{toAssistantSkillSummaries(eff.Shared), toAssistantSkillSummaries(eff.Personal)})
 }
 
 // conversationID parses the {conversationId} URL parameter, writing a 400 on

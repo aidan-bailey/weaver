@@ -181,7 +181,7 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
   can read, with Postgres full-text search (`websearch_to_tsquery`, ranked by `ts_rank`,
   snippets by `ts_headline` with matches marked `**…**`).
   - `memory_file_versions.search_vector` is a generated column over only the first 100,000
-    characters of a version's content (migration `000075_memory_search`): `to_tsvector` fails
+    characters of a version's content (migration `000076_memory_search`): `to_tsvector` fails
     past 1 MB (the worst measured 256 KiB file reaches 899 KB uncapped, and 4-byte text, which
     the cap does not bind, about 750 KB), and that error would fail the memory write itself.
     Text beyond 100,000 characters is not searchable.

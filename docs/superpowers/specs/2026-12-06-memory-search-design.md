@@ -70,7 +70,7 @@ The owner picked **a stored full-text column**.
 
 ## Design
 
-### Index (migration `000075_memory_search`)
+### Index (migration `000076_memory_search`)
 
 ```sql
 ALTER TABLE memory_file_versions ADD COLUMN search_vector tsvector
@@ -78,7 +78,7 @@ ALTER TABLE memory_file_versions ADD COLUMN search_vector tsvector
 CREATE INDEX idx_memory_file_versions_search ON memory_file_versions USING GIN (search_vector);
 ```
 
-The down migration drops the index and the column. The next free number is `000075` today.
+The down migration drops the index and the column. It was renumbered from `000075` to `000076` at merge, after ADEVT-120 took `000075`.
 Create the pair with `make migrate-new name=memory_search` and take whatever number it gives.
 
 - **Content only, not the path.** The path lives on `memory_files`, and a generated column can

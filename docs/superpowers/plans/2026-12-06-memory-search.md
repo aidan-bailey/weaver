@@ -37,7 +37,7 @@
 ### Task 1: Search index and query
 
 **Files:**
-- Create: `api/internal/database/migrations/000075_memory_search.up.sql`, `api/internal/database/migrations/000075_memory_search.down.sql` (create the pair with `make migrate-new name=memory_search`; use the number it prints)
+- Create: `api/internal/database/migrations/000076_memory_search.up.sql`, `api/internal/database/migrations/000076_memory_search.down.sql` (create the pair with `make migrate-new name=memory_search`; use the number it prints)
 - Modify: `api/internal/model/memory.go`
 - Modify: `api/internal/repository/memory.go`
 - Test: `api/internal/repository/memory_test.go`
@@ -198,7 +198,7 @@ Same command as Step 3. Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add api/internal/database/migrations/000075_memory_search.up.sql api/internal/database/migrations/000075_memory_search.down.sql api/internal/model/memory.go api/internal/repository/memory.go api/internal/repository/memory_test.go
+git add api/internal/database/migrations/000076_memory_search.up.sql api/internal/database/migrations/000076_memory_search.down.sql api/internal/model/memory.go api/internal/repository/memory.go api/internal/repository/memory_test.go
 git commit -m "[ADEVT-231] Index memory versions for full-text search"
 ```
 

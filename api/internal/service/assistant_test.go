@@ -517,6 +517,53 @@ func (asvUsers) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
 	return &model.User{ID: id, DisplayName: "Ada Admin", Email: "ada@example.test"}, nil
 }
 
+// asvSkills is a fake AssistantSkills: Find records each call and answers
+// from skills (keyed by name), InEffect answers inEffect.
+type asvSkills struct {
+	mu       sync.Mutex
+	skills   map[string]*model.AssistantSkill
+	finds    []asvFind
+	inEffect *model.AssistantSkillsInEffect
+}
+
+type asvFind struct {
+	Namespace, ProjectKey string
+	Personal              bool
+	Name                  string
+}
+
+func (f *asvSkills) Find(_ context.Context, _ *model.AuthInfo, namespace, projectKey string, personal bool, name string) (*model.AssistantSkill, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.finds = append(f.finds, asvFind{namespace, projectKey, personal, name})
+	if sk := f.skills[name]; sk != nil {
+		return sk, nil
+	}
+	return nil, errAssistantSkillNotFound
+}
+
+func (f *asvSkills) InEffect(context.Context, *model.AuthInfo, string, string) (*model.AssistantSkillsInEffect, error) {
+	return f.inEffect, nil
+}
+
+func (f *asvSkills) findsCopy() []asvFind {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]asvFind(nil), f.finds...)
+}
+
+// add makes the fake answer Find(name) with a skill of that scope, version 3.
+func (f *asvSkills) add(scope, name, body string) *model.AssistantSkill {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.skills == nil {
+		f.skills = map[string]*model.AssistantSkill{}
+	}
+	sk := &model.AssistantSkill{ID: uuid.New(), Scope: scope, Name: name, Version: 3, Body: body}
+	f.skills[name] = sk
+	return sk
+}
+
 // --- harness ---
 
 type asvEnv struct {
@@ -528,6 +575,7 @@ type asvEnv struct {
 	saved    asvSaved
 	projects asvProjects
 	items    *asvWorkItems
+	skills   *asvSkills
 	admin    *model.AuthInfo
 	now      time.Time
 }
@@ -548,6 +596,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		projects: asvProjects{"TF": {ID: asvProjectID, Key: "TF"},
 			"ADEVT": {ID: asvItemProject, Key: "ADEVT", NamespaceID: &acme}},
 		items:    &asvWorkItems{},
+		skills:   &asvSkills{},
 		admin:    &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin},
 		now:      time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC),
 		settings: asvSettings{enabled: &on, values: map[string]json.RawMessage{}, errs: map[string]error{}},
@@ -556,6 +605,7 @@ func newAsvEnv(t *testing.T) *asvEnv {
 		Repo: e.repo, Runner: e.runner, Settings: e.settings,
 		KeyMinter: e.keys, KeyRevoker: e.keys, SavedSearches: e.saved, Projects: e.projects,
 		Namespaces: asvNamespaces{"acme": {ID: asvAcmeID, Slug: "acme"}}, WorkItems: e.items, Users: asvUsers{},
+		Skills:  e.skills,
 		BaseURL: "https://weaver.example", Now: func() time.Time { return e.now },
 	})
 	e.svc.retryBase = time.Millisecond
@@ -2017,4 +2067,159 @@ func TestAssistantSend_AfterCloseNeverClosedAndLive(t *testing.T) {
 			t.Fatalf("closed %v live %d", e.repo.conv(conv).ClosedAt, e.runner.liveCount(conv))
 		}
 	})
+}
+
+// --- skills: invocation in Send ---
+
+func TestSend_SkillUnknown_NothingSent(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	_, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "/nope do it", nil)
+	key, params := model.ErrorKey(err)
+	if !errors.Is(err, model.ErrValidation) || key != "assistant_skill_unknown" || params["name"] != "/nope" {
+		t.Fatalf("got %v (%s %v)", err, key, params)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns sent", n)
+	}
+	if n := len(e.repo.messages()); n != 0 {
+		t.Fatalf("%d messages stored", n)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hi", nil); err != nil {
+		t.Fatalf("the turn was left claimed: %v", err)
+	}
+}
+
+func TestSend_SkillBlockLeadsTurn(t *testing.T) {
+	e := newAsvEnv(t)
+	e.skills.add("project", "x", "BODY")
+	pc := &model.AssistantPageContext{Namespace: "acme", ProjectKey: "ADEVT", Page: "board"}
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/x do X", pc); err != nil {
+		t.Fatal(err)
+	}
+	text := e.runner.turnsCopy()[0].Text
+	if !strings.HasPrefix(text, "<skill name=\"x\" scope=\"project\" version=\"3\">\nBODY\n</skill>\n\n[Weaver page context") ||
+		!strings.HasSuffix(text, "[End page context]\n\ndo X") {
+		t.Fatalf("turn text %q", text)
+	}
+	if got := e.skills.findsCopy(); len(got) != 1 || got[0] != (asvFind{"acme", "ADEVT", false, "x"}) {
+		t.Fatalf("finds %+v", got)
+	}
+}
+
+func TestSend_SkillContext_ItemChatUsesItem(t *testing.T) {
+	e := newAsvEnv(t)
+	e.skills.add("project", "x", "BODY")
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	pc := &model.AssistantPageContext{ProjectKey: "TF", Page: "board"}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "/x go", pc); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.skills.findsCopy(); len(got) != 1 || got[0] != (asvFind{"acme", "ADEVT", false, "x"}) {
+		t.Fatalf("finds %+v", got)
+	}
+}
+
+func TestSend_SkillContext_NoPageContext(t *testing.T) {
+	e := newAsvEnv(t)
+	sk := e.skills.add("global", "x", "BODY")
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/x go", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.skills.findsCopy(); len(got) != 1 || got[0] != (asvFind{"", "", false, "x"}) {
+		t.Fatalf("finds %+v", got)
+	}
+	if text := e.runner.turnsCopy()[0].Text; text != skillBlock(sk)+"\n\ngo" {
+		t.Fatalf("turn text %q", text)
+	}
+}
+
+func TestSend_PersonalSkill(t *testing.T) {
+	e := newAsvEnv(t)
+	e.skills.add("user", "notes", "MINE")
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/me:notes hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.skills.findsCopy(); len(got) != 1 || got[0] != (asvFind{"", "", true, "notes"}) {
+		t.Fatalf("finds %+v", got)
+	}
+	if text := e.runner.turnsCopy()[0].Text; !strings.HasPrefix(text, "<skill name=\"notes\" scope=\"user\"") {
+		t.Fatalf("turn text %q", text)
+	}
+}
+
+func TestSend_SkillStoredOnMessage(t *testing.T) {
+	e := newAsvEnv(t)
+	sk := e.skills.add("project", "x", "BODY")
+	m, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/x do X", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"text":"/x do X","skill":{"id":"` + sk.ID.String() + `","scope":"project","name":"x","version":3}}`
+	if string(m.Content) != want {
+		t.Fatalf("stored %s, want %s", m.Content, want)
+	}
+	if msgs := e.repo.messages(); len(msgs) != 1 || string(msgs[0].Content) != want {
+		t.Fatalf("persisted %+v", msgs)
+	}
+}
+
+func TestSend_SkillAloneHasNoRequest(t *testing.T) {
+	e := newAsvEnv(t)
+	sk := e.skills.add("global", "x", "BODY")
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/x", nil); err != nil {
+		t.Fatal(err)
+	}
+	if text := e.runner.turnsCopy()[0].Text; text != skillBlock(sk) {
+		t.Fatalf("turn text %q", text)
+	}
+}
+
+func TestSend_PlainSlashText(t *testing.T) {
+	e := newAsvEnv(t)
+	m, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "/etc/hosts is broken", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.skills.findsCopy(); len(got) != 0 {
+		t.Fatalf("Find called: %+v", got)
+	}
+	if text := e.runner.turnsCopy()[0].Text; text != "/etc/hosts is broken" {
+		t.Fatalf("turn text %q", text)
+	}
+	if string(m.Content) != `{"text":"/etc/hosts is broken"}` {
+		t.Fatalf("stored %s", m.Content)
+	}
+}
+
+func TestSend_NoSkillsDep_Unknown(t *testing.T) {
+	e := newAsvEnv(t)
+	svc := NewAssistantService(AssistantDeps{
+		Repo: e.repo, Runner: e.runner, Settings: e.settings, KeyMinter: e.keys, KeyRevoker: e.keys,
+		Projects: e.projects, Users: asvUsers{}, BaseURL: "https://weaver.example",
+	})
+	t.Cleanup(svc.close)
+	_, err := svc.Send(context.Background(), e.admin, e.admin.UserID, "/x", nil)
+	if errKey(err) != "assistant_skill_unknown" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSkillsInEffect_Gated(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	if _, err := e.svc.SkillsInEffect(ctx, user, "", ""); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("non-admin: %v", err)
+	}
+	want := &model.AssistantSkillsInEffect{Shared: []model.AssistantSkill{{Name: "x"}}}
+	e.skills.inEffect = want
+	got, err := e.svc.SkillsInEffect(ctx, e.admin, "acme", "ADEVT")
+	if err != nil || got != want {
+		t.Fatalf("admin: %v %v", got, err)
+	}
+	*e.settings.enabled = false
+	if _, err := e.svc.SkillsInEffect(ctx, e.admin, "", ""); !errors.Is(err, errAssistantUnavailable) {
+		t.Fatalf("disabled: %v", err)
+	}
 }

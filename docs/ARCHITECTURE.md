@@ -238,10 +238,16 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   message asking it to post its "Rulings I made" as a comment and file each deferred minor in
   Minors related to the item, then waits until that turn finishes (loom reports `Ready` with a
   newer `since`); `close_wrap_up_sent_at` and `close_wrap_up_since` keep the message from being
-  sent twice. The step also ends when the 10-minute timeout from the close request passes, when the user chooses
-  Skip wrap-up (`…/agent-session/close/skip-wrap-up`), when the session is paused in loom or has no
-  agent to ask (including one waiting on a person before the message is sent), when less than 2
-  minutes of the timeout remain to send it, or when the work item is gone. The close then pauses
+  sent twice. A close requested with a final prompt (`close_prompt`, set when a workflow transition
+  ends the session) first sends that prompt, once loom is `Ready`, as its own turn, waits for that
+  turn to end, then sends the wrap-up; `close_prompt_sent_at` and `close_prompt_since` record the
+  send (ADEVT-122 reads them), and such a close's step budget is doubled. The step also ends when
+  the timeout from the close request passes (10 minutes, or 20 with a final prompt), when the user
+  chooses Skip wrap-up (`…/agent-session/close/skip-wrap-up`), when the session is paused in loom
+  or has no agent to ask (including one waiting on a person before the message is sent), when less
+  than 2 minutes of the timeout remain to send the wrap-up (8 minutes after the request without a
+  final prompt, 18 with one), or when the work item is gone. With a final prompt, the prompt itself
+  must go out within the first 8 minutes (`agentWrapUpTimeout - agentWrapUpMinWindow`). The close then pauses
   the session, waits for its running jobs (or until the user chooses Copy now), copies every
   conversation and subagent transcript from loom's `/turns?of=` pages, stores loom's chats zip,
   and kills the loom session. Each step is safe to re-run. The files live in object storage under
@@ -250,6 +256,14 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
+- `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
+  applies one transition action's session policy, for the trigger engine: it starts the session,
+  prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
+  `prompted`, `close_requested`, `noop`) with the row ID and, for a prompt, the send time and
+  loom's prior `since` and status, for output collection; a final prompt's send is read from the
+  row's `close_prompt_sent_at` and `close_prompt_since`, and a row that moved past `wrapping_up`, or
+  ended, with `close_prompt_sent_at` still NULL means the worker dropped the prompt. A triggered start renders the prompt as
+  the agent's `## Task` and leaves the item's status alone.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

@@ -58,7 +58,13 @@ type LoomSession struct {
 	// a turn that began after the send. A retried close keeps both.
 	CloseWrapUpSentAt *time.Time
 	CloseWrapUpSince  *string
-	CloseSkipWrapUp   bool    // "Skip wrap-up": stop waiting for the agent's wrap-up
+	CloseSkipWrapUp   bool // "Skip wrap-up": stop waiting for the agent's wrap-up
+	// ClosePrompt is the final prompt of a transition's end_session action (nil
+	// when the close has none); ClosePromptSentAt is when it was sent and
+	// ClosePromptSince is loom's `since` read just before.
+	ClosePrompt       *string
+	ClosePromptSentAt *time.Time
+	ClosePromptSince  *string
 	ArchiveZipKey     *string // object key of the chats zip; nil when none was stored
 	ArchiveZipBytes   *int64
 	ArchivedAt        *time.Time // when the copy and zip were stored, before the kill

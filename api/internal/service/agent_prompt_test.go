@@ -150,3 +150,31 @@ func TestRenderAgentPrompt_CutsDescriptionKeepsTask(t *testing.T) {
 		t.Fatal("the cut description must carry its note")
 	}
 }
+
+func TestRenderAgentPrompt_PostOutput(t *testing.T) {
+	d := goldenPromptData()
+	d.TransitionPrompt = "Review the open PR."
+	d.PostOutput = true
+	got, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const line = "- When you finish, reply here with a summary, your branch and any pull request. " +
+		"Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself.\n"
+	if !strings.Contains(got, line) {
+		t.Errorf("prompt lacks the reply line:\n%s", got)
+	}
+	if strings.Contains(got, "When you finish, comment on") {
+		t.Errorf("prompt still tells the agent to comment:\n%s", got)
+	}
+
+	d.PostOutput = false
+	got, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "- When you finish, comment on PROJ-23 with a summary, your branch and any pull request.\n") ||
+		strings.Contains(got, "Weaver posts your reply") {
+		t.Errorf("without PostOutput the prompt changed:\n%s", got)
+	}
+}

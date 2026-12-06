@@ -421,6 +421,9 @@ type StartAgentInput struct {
 	// TransitionPrompt is the agent's task, rendered by the caller. It is
 	// trimmed and capped at agentMaxTransitionPrompt bytes.
 	TransitionPrompt string
+	// PostOutput says Weaver posts the agent's reply as a comment, so the
+	// prompt tells the agent not to. It applies only with a TransitionPrompt.
+	PostOutput bool
 	// SkipStartProgress leaves a to-do item where it is instead of moving it
 	// to in progress once loom has the session.
 	SkipStartProgress bool
@@ -481,6 +484,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		RepoName:         repoName,
 		Instructions:     instructions,
 		TransitionPrompt: transitionPrompt,
+		PostOutput:       in.PostOutput && transitionPrompt != "",
 	}
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch

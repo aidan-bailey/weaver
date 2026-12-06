@@ -45,9 +45,16 @@ type asFakeSessions struct {
 	closePromptSentCalls             int
 	setClosePromptSentErr            error
 	steps                            []string // every step SetCloseStep stored, in order
+	createCalls                      int      // Create calls, including refused ones
+	beforeCreate                     func()   // called first in Create, once, to stage a concurrent request
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
+	f.createCalls++
+	if hook := f.beforeCreate; hook != nil {
+		f.beforeCreate = nil
+		hook()
+	}
 	if f.createErr != nil {
 		return f.createErr
 	}

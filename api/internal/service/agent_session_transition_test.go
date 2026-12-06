@@ -1,0 +1,545 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+const (
+	startPrompt = "Review the open PR."
+	endPrompt   = "Summarise what you did."
+)
+
+// apply runs one transition action as a fresh assignee-mover.
+func (e *asEnv) apply(t *testing.T, actionType, policy, prompt string) (*SessionDispatch, error, *model.AuthInfo) {
+	t.Helper()
+	mover := e.starter(model.ProjectRoleMember)
+	d, err := e.svc.ApplyTransitionAction(context.Background(), mover, "PROJ", 23,
+		model.TransitionAction{ActionType: actionType, SessionPolicy: policy}, prompt)
+	return d, err, mover
+}
+
+// seed puts the item's session in state and returns its stored row (nil for
+// "none"). Afterwards the fakes' call records are zeroed for delta checks.
+func (e *asEnv) seed(t *testing.T, state string) *model.LoomSession {
+	t.Helper()
+	var row *model.LoomSession
+	switch state {
+	case "none":
+	case "ended":
+		row = e.sessions.rows[e.start(t).ID]
+		at := e.now
+		row.EndedAt = &at
+	case "closing":
+		row = e.closingRow(t, model.LoomCloseStepWrappingUp)
+	case "no-loom-id":
+		row = &model.LoomSession{ID: uuid.New(), WorkItemID: e.item.ID, LoomWorkspace: "weaver",
+			Status: model.LoomSessionStarting, CreatedAt: e.now}
+		e.sessions.rows[row.ID] = row
+	default: // a status loom reports
+		row = e.sessions.rows[e.start(t).ID]
+		e.setLoom(state, wrapUpSince)
+	}
+	e.progress.calls = nil
+	return row
+}
+
+// winner stages another request's session row, inserted just before this
+// request's insert, with loomID as its loom session.
+func (e *asEnv) winner(loomID *int64) *model.LoomSession {
+	w := &model.LoomSession{ID: uuid.New(), WorkItemID: e.item.ID, LoomWorkspace: "weaver",
+		Status: model.LoomSessionStarting, LoomSessionID: loomID, CreatedAt: e.now}
+	e.sessions.beforeCreate = func() { e.sessions.rows[w.ID] = w }
+	return w
+}
+
+func loomID(n int64) *int64 { return &n }
+
+type transitionCell struct {
+	state   string
+	outcome string // "" for an error
+	key     string
+	creates int
+	reads   int
+	sends   int
+}
+
+func policyCells(action, policy string) []transitionCell {
+	reuseOrNew := []transitionCell{
+		{"none", DispatchStarted, "", 1, 0, 0}, {"ended", DispatchStarted, "", 1, 0, 0},
+		{"Ready", DispatchPrompted, "", 0, 1, 1}, {"Running", DispatchPrompted, "", 0, 1, 1}, {"Prompting", DispatchPrompted, "", 0, 1, 1},
+		{"closing", "", "agent_session_closing", 0, 0, 0}, {"no-loom-id", "", "agent_session_starting", 0, 0, 0},
+		{"Loading", "", "agent_session_starting", 0, 1, 0},
+		{"Paused", "", "agent_session_paused", 0, 1, 0}, {"Recoverable", "", "agent_session_paused", 0, 1, 0},
+	}
+	switch {
+	case action == model.TransitionActionEndSession:
+		cells := []transitionCell{
+			{"none", DispatchNoop, "", 0, 0, 0}, {"ended", DispatchNoop, "", 0, 0, 0}, {"closing", DispatchNoop, "", 0, 0, 0},
+			{"no-loom-id", "", "agent_session_starting", 0, 0, 0},
+		}
+		for _, s := range []string{"Ready", "Running", "Prompting", "Loading", "Paused", "Recoverable"} {
+			cells = append(cells, transitionCell{s, DispatchCloseRequested, "", 0, 0, 0})
+		}
+		return cells
+	case policy == model.SessionPolicyNew:
+		cells := []transitionCell{
+			{"none", DispatchStarted, "", 1, 0, 0}, {"ended", DispatchStarted, "", 1, 0, 0},
+			{"closing", "", "agent_session_closing", 0, 0, 0},
+		}
+		for _, s := range []string{"Ready", "Running", "Prompting", "no-loom-id", "Loading", "Paused", "Recoverable"} {
+			cells = append(cells, transitionCell{s, "", "transition_action_session_active", 0, 0, 0})
+		}
+		return cells
+	case policy == model.SessionPolicyReuse:
+		cells := []transitionCell{
+			{"none", "", "transition_action_no_session", 0, 0, 0}, {"ended", "", "transition_action_no_session", 0, 0, 0},
+		}
+		return append(cells, reuseOrNew[2:]...)
+	}
+	return reuseOrNew
+}
+
+func TestApplyTransitionAction_PolicyTable(t *testing.T) {
+	combos := []struct{ action, policy string }{
+		{model.TransitionActionStartSession, model.SessionPolicyReuseOrNew},
+		{model.TransitionActionStartSession, model.SessionPolicyNew},
+		{model.TransitionActionPromptSession, model.SessionPolicyReuse},
+		{model.TransitionActionPromptSession, model.SessionPolicyReuseOrNew},
+		{model.TransitionActionEndSession, model.SessionPolicyEnd},
+	}
+	for _, c := range combos {
+		prompt := startPrompt
+		if c.action == model.TransitionActionEndSession {
+			prompt = endPrompt
+		}
+		for _, cell := range policyCells(c.action, c.policy) {
+			t.Run(c.action+"/"+c.policy+"/"+cell.state, func(t *testing.T) {
+				e := newASEnv(t)
+				seeded := e.seed(t, cell.state)
+				rows := len(e.sessions.rows)
+				created, reads, sent := len(e.loom.created), e.loom.sessionCalls, len(e.loom.sent)
+				closes := e.sessions.requestCloseCalls
+
+				d, err, mover := e.apply(t, c.action, c.policy, prompt)
+
+				if got := len(e.loom.created) - created; got != cell.creates {
+					t.Errorf("loom creates = %d, want %d", got, cell.creates)
+				}
+				if got := e.loom.sessionCalls - reads; got != cell.reads {
+					t.Errorf("loom session reads = %d, want %d", got, cell.reads)
+				}
+				if got := len(e.loom.sent) - sent; got != cell.sends {
+					t.Errorf("loom sends = %d, want %d", got, cell.sends)
+				}
+				if len(e.progress.calls) != 0 {
+					t.Errorf("item progress calls = %d, want 0", len(e.progress.calls))
+				}
+
+				if cell.outcome == "" {
+					if err == nil {
+						t.Fatalf("want error %s, got dispatch %+v", cell.key, d)
+					}
+					if asKey(err) != cell.key || !errors.Is(err, model.ErrConflict) {
+						t.Fatalf("err = %v (key %q), want a conflict with key %s", err, asKey(err), cell.key)
+					}
+					if len(e.sessions.rows) != rows {
+						t.Errorf("rows = %d, want %d", len(e.sessions.rows), rows)
+					}
+					if seeded != nil && cell.state != "ended" && seeded.EndedAt != nil {
+						t.Error("the seeded session was ended")
+					}
+					if e.sessions.requestCloseCalls != closes {
+						t.Error("an error requested a close")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d.Outcome != cell.outcome {
+					t.Fatalf("outcome = %q, want %q", d.Outcome, cell.outcome)
+				}
+				switch cell.outcome {
+				case DispatchStarted:
+					if seeded != nil && d.RowID == seeded.ID {
+						t.Error("started reports the seeded row")
+					}
+					if _, ok := e.sessions.rows[d.RowID]; !ok {
+						t.Error("started row is not stored")
+					}
+					if d.SentAt == nil || !d.SentAt.Equal(e.now) {
+						t.Errorf("SentAt = %v, want %v", d.SentAt, e.now)
+					}
+					if p := e.loom.created[len(e.loom.created)-1].Prompt; !strings.Contains(p, "## Task\n\n"+startPrompt) {
+						t.Errorf("created prompt lacks the task:\n%s", p)
+					}
+				case DispatchPrompted:
+					if d.RowID != seeded.ID {
+						t.Error("prompted reports another row")
+					}
+					if d.SentAt == nil || !d.SentAt.Equal(e.now) {
+						t.Errorf("SentAt = %v, want %v", d.SentAt, e.now)
+					}
+					if d.SinceBefore != wrapUpSince || d.StatusBefore != cell.state {
+						t.Errorf("since/status before = %q/%q", d.SinceBefore, d.StatusBefore)
+					}
+					if got := e.loom.sent[len(e.loom.sent)-1]; got != `{"text":"`+startPrompt+`"}` {
+						t.Errorf("sent %s", got)
+					}
+					if got := e.sessions.rows[seeded.ID].Status; got != cell.state {
+						t.Errorf("stored status = %q, want %q", got, cell.state)
+					}
+				case DispatchCloseRequested:
+					if d.RowID != seeded.ID {
+						t.Error("close_requested reports another row")
+					}
+					r := e.sessions.rows[seeded.ID]
+					if r.CloseRequestedAt == nil || !r.CloseRequestedAt.Equal(e.now) || r.CloseRequestedBy == nil || *r.CloseRequestedBy != mover.UserID {
+						t.Errorf("close request %v by %v", r.CloseRequestedAt, r.CloseRequestedBy)
+					}
+					if r.ClosePrompt == nil || *r.ClosePrompt != endPrompt {
+						t.Errorf("ClosePrompt = %v", r.ClosePrompt)
+					}
+					if !d.FinalPrompt {
+						t.Error("FinalPrompt = false")
+					}
+				case DispatchNoop:
+					want := uuid.Nil
+					if cell.state == "closing" {
+						want = seeded.ID
+					}
+					if d.RowID != want {
+						t.Errorf("noop RowID = %v, want %v", d.RowID, want)
+					}
+					if e.sessions.requestCloseCalls != closes {
+						t.Error("a noop requested a close")
+					}
+				}
+				if cell.outcome != DispatchStarted && len(e.sessions.rows) != rows {
+					t.Errorf("rows = %d, want %d", len(e.sessions.rows), rows)
+				}
+			})
+		}
+	}
+}
+
+func TestApplyTransitionAction_StartRaceThenPrompt(t *testing.T) {
+	t.Run("the winner is prompted", func(t *testing.T) {
+		e := newASEnv(t)
+		w := e.winner(loomID(closeLoomID))
+		e.setLoom("Ready", wrapUpSince)
+		d, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Outcome != DispatchPrompted || d.RowID != w.ID {
+			t.Fatalf("dispatch %+v, want prompted on the winner", d)
+		}
+		if e.sessions.createCalls != 1 || len(e.loom.sent) != 1 || len(e.loom.created) != 0 {
+			t.Errorf("create attempts %d, sends %d, loom creates %d", e.sessions.createCalls, len(e.loom.sent), len(e.loom.created))
+		}
+	})
+	t.Run("a winner without a loom id is still starting", func(t *testing.T) {
+		e := newASEnv(t)
+		e.winner(nil)
+		_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+		if asKey(err) != "agent_session_starting" {
+			t.Fatalf("err = %v", err)
+		}
+		if e.sessions.createCalls != 1 || len(e.loom.sent) != 0 {
+			t.Errorf("create attempts %d, sends %d", e.sessions.createCalls, len(e.loom.sent))
+		}
+	})
+	t.Run("a winner deleted before the re-read is still starting", func(t *testing.T) {
+		e := newASEnv(t)
+		e.sessions.beforeCreate = func() { e.sessions.createErr = model.ErrConflict }
+		_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+		if asKey(err) != "agent_session_starting" {
+			t.Fatalf("err = %v", err)
+		}
+		if e.sessions.createCalls != 1 {
+			t.Errorf("create attempts = %d", e.sessions.createCalls)
+		}
+	})
+}
+
+func TestApplyTransitionAction_NewLostRace(t *testing.T) {
+	e := newASEnv(t)
+	e.winner(loomID(closeLoomID))
+	_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+	if asKey(err) != "transition_action_session_active" || !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("err = %v", err)
+	}
+	if e.sessions.createCalls != 1 || e.loom.sessionCalls != 0 || len(e.loom.created) != 0 {
+		t.Errorf("create attempts %d, loom reads %d, loom creates %d", e.sessions.createCalls, e.loom.sessionCalls, len(e.loom.created))
+	}
+}
+
+func TestApplyTransitionAction_RaceThenGoneNoSecondStart(t *testing.T) {
+	e := newASEnv(t)
+	w := e.winner(loomID(closeLoomID))
+	e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+	_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+	if asKey(err) != "agent_session_gone" {
+		t.Fatalf("err = %v", err)
+	}
+	if e.sessions.createCalls != 1 || len(e.loom.created) != 0 {
+		t.Errorf("create attempts %d, loom creates %d", e.sessions.createCalls, len(e.loom.created))
+	}
+	if w.EndedAt == nil {
+		t.Error("the gone winner was not ended")
+	}
+}
+
+func TestApplyTransitionAction_GoneStartsOnce(t *testing.T) {
+	cases := map[string]func(e *asEnv){
+		"session read 404": func(e *asEnv) { e.loom.sessionErr[closeLoomID] = loom.ErrNotFound },
+		"send 404":         func(e *asEnv) { e.loom.sendErr = loom.ErrNotFound },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			old := e.seed(t, "Ready")
+			setup(e)
+			creates, loomCreates := e.sessions.createCalls, len(e.loom.created)
+			d, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuseOrNew, startPrompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Outcome != DispatchStarted || d.RowID == old.ID {
+				t.Fatalf("dispatch %+v, want started on a new row", d)
+			}
+			if old.EndedAt == nil {
+				t.Error("the old row was not ended")
+			}
+			if e.sessions.createCalls-creates != 1 || len(e.loom.created)-loomCreates != 1 {
+				t.Errorf("create attempts %d, loom creates %d", e.sessions.createCalls-creates, len(e.loom.created)-loomCreates)
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_GoneThenRaceNoSecondFallback(t *testing.T) {
+	e := newASEnv(t)
+	old := e.seed(t, "Ready")
+	e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+	creates := e.sessions.createCalls
+	e.winner(loomID(7002))
+	_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuseOrNew, startPrompt)
+	if asKey(err) != "agent_session_active" {
+		t.Fatalf("err = %v", err)
+	}
+	if e.sessions.createCalls-creates != 1 || len(e.loom.sent) != 0 {
+		t.Errorf("create attempts %d, sends %d", e.sessions.createCalls-creates, len(e.loom.sent))
+	}
+	if old.EndedAt == nil {
+		t.Error("the old row was not ended")
+	}
+}
+
+func TestApplyTransitionAction_ReuseGone(t *testing.T) {
+	cases := map[string]func(e *asEnv){
+		"session read 404": func(e *asEnv) { e.loom.sessionErr[closeLoomID] = loom.ErrNotFound },
+		"send 404":         func(e *asEnv) { e.loom.sendErr = loom.ErrNotFound },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			old := e.seed(t, "Ready")
+			setup(e)
+			creates := len(e.loom.created)
+			_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt)
+			if asKey(err) != "agent_session_gone" {
+				t.Fatalf("err = %v", err)
+			}
+			if old.EndedAt == nil {
+				t.Error("the old row was not ended")
+			}
+			if len(e.loom.created) != creates {
+				t.Error("a start was attempted")
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_LoomErrors(t *testing.T) {
+	t.Run("loom rejects the send", func(t *testing.T) {
+		e := newASEnv(t)
+		row := e.seed(t, "Ready")
+		e.loom.sendErr = rejected(409)
+		_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt)
+		if asKey(err) != "loom_rejected" || !errors.Is(err, model.ErrConflict) {
+			t.Fatalf("err = %v", err)
+		}
+		if row.EndedAt != nil {
+			t.Error("the row was ended")
+		}
+	})
+	t.Run("loom is unreachable", func(t *testing.T) {
+		e := newASEnv(t)
+		row := e.seed(t, "Ready")
+		e.loom.sessionErr[closeLoomID] = loom.ErrUnreachable
+		_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt)
+		if asKey(err) != "loom_unreachable" {
+			t.Fatalf("err = %v", err)
+		}
+		if row.EndedAt != nil {
+			t.Error("the row was ended")
+		}
+	})
+}
+
+func TestApplyTransitionAction_TwoQuickStartsOneSession(t *testing.T) {
+	e := newASEnv(t)
+	d, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+	if err != nil || d.Outcome != DispatchStarted {
+		t.Fatalf("first: %+v, %v", d, err)
+	}
+	e.setLoom("Loading", "")
+	_, err, _ = e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+	if asKey(err) != "agent_session_starting" {
+		t.Fatalf("second: %v", err)
+	}
+	active := 0
+	for _, r := range e.sessions.rows {
+		if r.EndedAt == nil {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Errorf("active rows = %d, want 1", active)
+	}
+}
+
+func TestApplyTransitionAction_EndRowEndedMeanwhile(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "Ready")
+	e.sessions.requestCloseErr = model.ErrNotFound
+	d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Outcome != DispatchNoop || d.RowID != row.ID {
+		t.Errorf("dispatch %+v, want a noop on the row", d)
+	}
+}
+
+func TestApplyTransitionAction_EndBlankPromptNoFinalPrompt(t *testing.T) {
+	e := newASEnv(t)
+	e.seed(t, "Ready")
+	d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, "   ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Outcome != DispatchCloseRequested || d.FinalPrompt {
+		t.Errorf("dispatch %+v, want close_requested without a final prompt", d)
+	}
+	if n := len(e.sessions.requestClosePrompts); n == 0 || e.sessions.requestClosePrompts[n-1] != nil {
+		t.Errorf("RequestClose prompts = %v, want a nil last", e.sessions.requestClosePrompts)
+	}
+}
+
+func TestApplyTransitionAction_Validation(t *testing.T) {
+	// untouched fails when the call reached loom or the store.
+	untouched := func(t *testing.T, e *asEnv, rows int) {
+		t.Helper()
+		if e.loom.sessionCalls != 0 || len(e.loom.created) != 0 || len(e.loom.sent) != 0 || len(e.loom.calls) != 0 {
+			t.Error("loom was called")
+		}
+		if len(e.sessions.rows) != rows || e.sessions.requestCloseCalls != 0 {
+			t.Error("the store was written")
+		}
+	}
+	run := func(t *testing.T, svcFor func(e *asEnv) *AgentSessionService, action model.TransitionAction, prompt string) (*asEnv, error) {
+		e := newASEnv(t)
+		rows := len(e.sessions.rows)
+		_, err := svcFor(e).ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, action, prompt)
+		untouched(t, e, rows)
+		return e, err
+	}
+	same := func(e *asEnv) *AgentSessionService { return e.svc }
+
+	t.Run("not configured", func(t *testing.T) {
+		_, err := run(t, func(e *asEnv) *AgentSessionService { return NewAgentSessionService(e.deps(nil)) },
+			model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew}, startPrompt)
+		if asKey(err) != "loom_not_configured" {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	for _, p := range []struct{ action, policy string }{
+		{model.TransitionActionEndSession, model.SessionPolicyReuse},
+		{model.TransitionActionStartSession, model.SessionPolicyReuse},
+		{model.TransitionActionPromptSession, model.SessionPolicyNew},
+		{model.TransitionActionPromptSession, model.SessionPolicyEnd},
+		{"bogus", model.SessionPolicyNew},
+	} {
+		t.Run("mismatch "+p.action+"+"+p.policy, func(t *testing.T) {
+			_, err := run(t, same, model.TransitionAction{ActionType: p.action, SessionPolicy: p.policy}, startPrompt)
+			k, params := model.ErrorKey(err)
+			if k != "transition_action_policy_mismatch" || !errors.Is(err, model.ErrValidation) ||
+				params["type"] != p.action || params["policy"] != p.policy {
+				t.Fatalf("err = %v, key %q, params %v", err, k, params)
+			}
+		})
+	}
+
+	for _, p := range []struct{ action, policy string }{
+		{model.TransitionActionStartSession, model.SessionPolicyNew},
+		{model.TransitionActionPromptSession, model.SessionPolicyReuse},
+	} {
+		for _, blank := range []string{"", " \n\t"} {
+			t.Run("blank prompt "+p.action, func(t *testing.T) {
+				_, err := run(t, same, model.TransitionAction{ActionType: p.action, SessionPolicy: p.policy}, blank)
+				k, params := model.ErrorKey(err)
+				if k != "transition_action_prompt_required" || !errors.Is(err, model.ErrValidation) || params["type"] != p.action {
+					t.Fatalf("err = %v, key %q, params %v", err, k, params)
+				}
+			})
+		}
+	}
+
+	actions := []model.TransitionAction{
+		{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyReuseOrNew},
+		{ActionType: model.TransitionActionPromptSession, SessionPolicy: model.SessionPolicyReuseOrNew},
+		{ActionType: model.TransitionActionEndSession, SessionPolicy: model.SessionPolicyEnd},
+	}
+	for _, a := range actions {
+		t.Run("too long "+a.ActionType, func(t *testing.T) {
+			_, err := run(t, same, a, strings.Repeat("€", 16385))
+			k, params := model.ErrorKey(err)
+			if k != "agent_transition_prompt_too_long" || params["max"] != "49152" {
+				t.Fatalf("err = %v, key %q, params %v", err, k, params)
+			}
+		})
+	}
+
+	for _, a := range actions {
+		for _, who := range []struct {
+			name string
+			role string
+			want error
+		}{{"viewer", model.ProjectRoleViewer, model.ErrForbidden}, {"non-member", "", model.ErrNotFound}} {
+			t.Run(who.name+" "+a.ActionType, func(t *testing.T) {
+				e := newASEnv(t)
+				e.seed(t, "Ready")
+				rows, sent := len(e.sessions.rows), len(e.loom.sent)
+				_, err := e.svc.ApplyTransitionAction(context.Background(), e.user(who.role), "PROJ", 23, a, startPrompt)
+				if !errors.Is(err, who.want) {
+					t.Fatalf("err = %v, want %v", err, who.want)
+				}
+				if len(e.sessions.rows) != rows || len(e.loom.sent) != sent || e.sessions.requestCloseCalls != 0 || e.loom.sessionCalls != 0 {
+					t.Error("a refused mover changed something")
+				}
+			})
+		}
+	}
+}

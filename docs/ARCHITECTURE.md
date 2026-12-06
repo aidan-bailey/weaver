@@ -241,6 +241,12 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
+- `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
+  applies one transition action's session policy, for the trigger engine: it starts the session,
+  prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
+  `prompted`, `close_requested`, `noop`) with the row ID and, for a prompt, the send time and
+  loom's prior `since` and status, for output collection. A triggered start renders the prompt as
+  the agent's `## Task` and leaves the item's status alone.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

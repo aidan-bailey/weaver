@@ -136,19 +136,18 @@ func (s *TransitionOutputService) RecordRun(ctx context.Context, in TransitionRu
 		return nil
 	}
 
-	actionID, workflowID, triggeredBy := in.Action.ID, in.WorkflowID, in.TriggeredBy
 	run := &model.TransitionActionRun{
 		ID:               uuid.Must(uuid.NewV7()),
-		ActionID:         &actionID,
+		ActionID:         nilIfZero(in.Action.ID),
 		ActionType:       in.Action.ActionType,
 		ActionPosition:   in.Action.Position,
 		WorkItemID:       in.WorkItemID,
 		LoomSessionRowID: dp.RowID,
-		WorkflowID:       &workflowID,
+		WorkflowID:       nilIfZero(in.WorkflowID),
 		Outcome:          dp.Outcome,
 		FromStatus:       in.FromStatus,
 		ToStatus:         in.ToStatus,
-		TriggeredBy:      &triggeredBy,
+		TriggeredBy:      nilIfZero(in.TriggeredBy),
 		State:            model.TransitionRunPending,
 	}
 	if dp.Outcome != DispatchCloseRequested && dp.SentAt != nil {
@@ -167,6 +166,15 @@ func (s *TransitionOutputService) RecordRun(ctx context.Context, in TransitionRu
 		return fmt.Errorf("record transition action run: %w", err)
 	}
 	return nil
+}
+
+// nilIfZero returns a pointer to id, or nil for the nil UUID, which no row of
+// a referenced table has: a foreign key column stores NULL instead.
+func nilIfZero(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 // Reasons a run settles without a posted reply.
@@ -242,7 +250,14 @@ func (s *TransitionOutputService) deliverAll(ctx context.Context, deadline time.
 // pass.
 func (s *TransitionOutputService) deliver(ctx context.Context, run *model.TransitionActionRun) {
 	logger := log.Ctx(ctx).With().Str("run", run.ID.String()).Logger()
-	if run.CommentID == nil || run.CommentBody == nil {
+	if run.CommentID == nil {
+		// ListUndelivered only returns runs that hold a comment ID.
+		logger.Warn().Msg("transition outputs: an undelivered run has no comment id")
+		return
+	}
+	if run.CommentBody == nil {
+		logger.Warn().Msg("transition outputs: an undelivered run has no comment body")
+		s.giveUp(ctx, run, "comment body missing")
 		return
 	}
 
@@ -266,6 +281,12 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 		return
 	}
 	project, err := s.d.Projects.GetByID(ctx, item.ProjectID)
+	if errors.Is(err, model.ErrNotFound) {
+		// ProjectService.Delete soft-deletes only the project row, so the item
+		// is still found while the project is not.
+		s.giveUp(ctx, run, "project gone")
+		return
+	}
 	if err != nil {
 		logger.Warn().Err(err).Msg("transition outputs: loading the project")
 		return
@@ -290,6 +311,13 @@ func (s *TransitionOutputService) deliver(ctx context.Context, run *model.Transi
 		Body:       *run.CommentBody,
 		Visibility: visibility,
 	})
+	if errors.Is(err, model.ErrConflict) {
+		// The ID is taken: an earlier pass inserted this comment and a person
+		// deleted it before MarkDelivered landed, so GetByID no longer finds it.
+		logger.Info().Msg("transition outputs: the comment already exists; counting it delivered")
+		s.markDelivered(ctx, run)
+		return
+	}
 	if errors.Is(err, model.ErrNotFound) || errors.Is(err, model.ErrForbidden) {
 		s.giveUp(ctx, run, err.Error())
 		return
@@ -389,7 +417,7 @@ func (s *TransitionOutputService) collect(ctx context.Context, run *model.Transi
 	}
 	turn := turns[idx]
 	if idx == len(turns)-1 {
-		at, _ := turnAt(turn)
+		at, _ := turnAt(turn) // replyTurnIndex already parsed it
 		if !turnEnded(st, at, prevSince) {
 			s.waitOrPaused(ctx, run, st)
 			return
@@ -446,9 +474,10 @@ func (s *TransitionOutputService) wait(ctx context.Context, run *model.Transitio
 func (s *TransitionOutputService) readUntilSend(ctx context.Context, loomID int64, sentAt time.Time) ([]loomTurn, bool, error) {
 	var turns []loomTurn
 	query := url.Values{}
-	// loom pins an older page to the conversation named on the query, and falls
-	// back to its current one without it, so every older page asks for the
-	// first page's conversation whatever the page it follows says.
+	// Every older page asks for the first page's conversation. Loom does not
+	// pin the page to it: when that conversation is no longer current, loom
+	// answers with the newest page of the current one and sets reset, which
+	// is an error here, as those turns are not older than the ones in hand.
 	conversation := ""
 	for n := 1; ; n++ {
 		raw, err := s.d.Loom.Turns(ctx, loomID, query)
@@ -461,6 +490,8 @@ func (s *TransitionOutputService) readUntilSend(ctx context.Context, loomID int6
 		}
 		if n == 1 {
 			conversation = page.Conversation
+		} else if page.Reset {
+			return nil, false, errors.New("loom's conversation changed while its turns were being read")
 		}
 		turns = mergeOlderPage(page.Turns, turns)
 		if reachesBefore(turns, sentAt) || page.Earlier == nil {

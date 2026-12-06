@@ -260,7 +260,9 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
   of each pending transition action run whose action has `post_output_as_comment` set, and posts it
   as a comment from the agent bot exactly once. A run that gets no reply within
-  `LOOM_TRANSITION_OUTPUT_TIMEOUT` (30 minutes by default) is given up.
+  `LOOM_TRANSITION_OUTPUT_TIMEOUT` (30 minutes by default) is given up. A close holds its pause
+  while the session has a pending run and loom reports Ready, capped at the wrap-up budget plus
+  2 minutes.
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,

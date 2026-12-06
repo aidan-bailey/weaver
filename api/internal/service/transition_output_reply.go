@@ -22,6 +22,9 @@ type loomTurnsPage struct {
 	Conversation string     `json:"conversation"`
 	Turns        []loomTurn `json:"turns"`
 	Earlier      *int64     `json:"earlier"`
+	// Reset is true when loom answered an older-page query with the newest
+	// page of its current conversation, the one asked for being gone.
+	Reset bool `json:"reset"`
 }
 
 // loomTurn is one turn of a loom conversation. From is "you", "plugin",

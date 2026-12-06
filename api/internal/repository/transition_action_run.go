@@ -216,7 +216,11 @@ const replyTurnTakenQuery = `SELECT EXISTS (
 	WHERE loom_session_row_id = $1 AND reply_turn_id = $2 AND id <> $3)`
 
 // ReplyTurnTaken reports whether another run of the session row has already
-// decided on loom turn turnID, so one merged turn is not posted twice.
+// decided on loom turn turnID, so one merged turn is not posted twice. Loom
+// turn IDs are offsets within one conversation, so the check assumes a
+// session's runs all read one conversation. The check and the Decide that
+// follows are not atomic: they rely on the one worker process running
+// loom.transition_outputs one pass at a time.
 func (r *TransitionActionRunRepository) ReplyTurnTaken(ctx context.Context, rowID uuid.UUID, turnID int64, exceptID uuid.UUID) (bool, error) {
 	var taken bool
 	if err := r.db.QueryRowContext(ctx, replyTurnTakenQuery, rowID, turnID, exceptID).Scan(&taken); err != nil {

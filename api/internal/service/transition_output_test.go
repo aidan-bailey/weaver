@@ -244,6 +244,26 @@ func derefString(p *string) string {
 	return *p
 }
 
+func TestRecordRun_ZeroIDsStoreNil(t *testing.T) {
+	// A transition with no acting user (an automation) or no workflow must not
+	// store the nil UUID, which no foreign key row matches.
+	runs := newToFakeRuns()
+	svc := NewTransitionOutputService(TransitionOutputDeps{Runs: runs})
+	sent := time.Now()
+	in := toRecorderInput(true, &SessionDispatch{RowID: uuid.New(), Outcome: DispatchStarted, SentAt: &sent})
+	in.TriggeredBy, in.WorkflowID, in.Action.ID = uuid.Nil, uuid.Nil, uuid.Nil
+	if err := svc.RecordRun(context.Background(), in); err != nil {
+		t.Fatalf("RecordRun: %v", err)
+	}
+	if len(runs.created) != 1 {
+		t.Fatalf("created %d runs, want 1", len(runs.created))
+	}
+	r := runs.created[0]
+	if r.TriggeredBy != nil || r.WorkflowID != nil || r.ActionID != nil {
+		t.Errorf("TriggeredBy/WorkflowID/ActionID = %v/%v/%v, want all nil", r.TriggeredBy, r.WorkflowID, r.ActionID)
+	}
+}
+
 func TestRecordRun_IgnoresTheRest(t *testing.T) {
 	sent := time.Now()
 	cases := []struct {
@@ -1129,6 +1149,42 @@ func TestAdvance_UndeliverableItemGone(t *testing.T) {
 	})
 }
 
+func TestAdvance_UndeliverableProjectGone(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	delete(h.projects.byKey, h.project.Key) // a soft-deleted project is no longer found
+	wantUndeliverable(t, h, "project gone")
+	if len(h.poster.calls) != 0 {
+		t.Errorf("CreateComment called %d times, want 0", len(h.poster.calls))
+	}
+}
+
+func TestAdvance_UndeliverableCommentBodyMissing(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.run.CommentBody = nil
+	wantUndeliverable(t, h, "comment body missing")
+}
+
+func TestAdvance_DeliveryConflictCountsAsDelivered(t *testing.T) {
+	// The insert landed before a crash and the comment was then deleted, so
+	// GetByID no longer finds it and the preset ID collides on the primary key.
+	h := newToHarness(DispatchStarted)
+	h.settle(model.TransitionRunPosted)
+	h.poster.errs = []error{fmt.Errorf("creating comment: %w", model.ErrConflict)}
+	got := h.advance(t)
+	if got.CommentPostedAt == nil {
+		t.Fatal("CommentPostedAt = nil, want the run marked delivered")
+	}
+	if len(h.poster.calls) != 1 || len(h.runs.cleared) != 0 {
+		t.Errorf("posted %d, cleared %v; want one post and no give-up", len(h.poster.calls), h.runs.cleared)
+	}
+	h.advance(t)
+	if len(h.poster.calls) != 1 {
+		t.Errorf("the second pass posted again (%d calls)", len(h.poster.calls))
+	}
+}
+
 func TestAdvance_UndeliverableForbidden(t *testing.T) {
 	h := newToHarness(DispatchStarted)
 	h.settle(model.TransitionRunPosted)
@@ -1160,7 +1216,7 @@ func TestAdvance_DeliveryErrorsRetry(t *testing.T) {
 		setup func(h *toHarness)
 	}{
 		{"item lookup", func(h *toHarness) { h.items.err = errors.New("db down") }},
-		{"project lookup", func(h *toHarness) { delete(h.projects.byKey, "TEST") }},
+		{"project lookup", func(h *toHarness) { h.svc.d.Projects = &toFailingProjects{} }},
 		{"bot lookup", func(h *toHarness) { h.svc.d.Users = &toFailingUsers{} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1173,6 +1229,12 @@ func TestAdvance_DeliveryErrorsRetry(t *testing.T) {
 			}
 		})
 	}
+}
+
+type toFailingProjects struct{}
+
+func (*toFailingProjects) GetByID(context.Context, uuid.UUID) (*model.Project, error) {
+	return nil, errors.New("db down")
 }
 
 type toFailingUsers struct{}
@@ -1278,6 +1340,27 @@ func TestAdvance_OlderPagesKeepTheFirstConversation(t *testing.T) {
 		if q.Get("conversation") != "conv-9" {
 			t.Errorf("query %v, want conversation=conv-9", q)
 		}
+	}
+}
+
+func TestAdvance_ResetOnAnOlderPageWaits(t *testing.T) {
+	// Loom answers an older-page query for a conversation that is no longer
+	// current with the current conversation's newest page and reset=true; those
+	// turns are not older than the first page's.
+	h := newToHarness(DispatchStarted)
+	earlier := int64(900)
+	h.loom.pages[""] = loomTurnsPage{Conversation: "conv-9", Turns: []loomTurn{
+		toTurn(3, toT0.Add(50*time.Second), "plugin", toText("later")),
+	}, Earlier: &earlier}
+	h.loom.pages["900"] = loomTurnsPage{Conversation: "conv-10", Reset: true, Turns: []loomTurn{
+		toTurn(1, toT0.Add(-10*time.Second), "you", toText("before")),
+		toTurn(2, toT0.Add(time.Second), "you", toText("ours")),
+	}}
+	h.ready(toT0.Add(60 * time.Second))
+	h.advance(t)
+	h.wantPending(t)
+	if len(h.loom.queries) != 2 {
+		t.Errorf("Turns called %d times, want 2", len(h.loom.queries))
 	}
 }
 

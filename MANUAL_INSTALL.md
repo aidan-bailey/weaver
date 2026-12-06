@@ -239,6 +239,7 @@ With [loom](https://github.com/aidan-bailey/loom) running on the same machine, m
    | `LOOM_AGENT_USER` | The agent user's email |
    | `LOOM_AGENT_WEAVER_URL` | Weaver's origin as the agent on the host reaches it, e.g. `http://localhost:8080`: scheme, host and port, no path |
    | `LOOM_AGENT_MCP_COMMAND` | Optional; default `weaver-mcp` |
+   | `LOOM_TRANSITION_OUTPUT_TIMEOUT` | Optional; default `30m`. How long a transition action's agent output run waits for the reply before posting an internal "no reply" note |
    | `LOOM_WEB_URL` | Optional; loom's web app, for the **Open in loom** link |
 
 5. **Map repositories to loom workspaces**: in **Repositories**, edit a repository and pick its **Loom workspace**.

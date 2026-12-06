@@ -323,42 +323,6 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	return nil
 }
 
-// validatePromptTemplate checks every {{ name }} in a prompt names a known
-// placeholder, and that no {{ or }} is left unpaired. Single braces are text.
-func validatePromptTemplate(prompt string) error {
-	rest := prompt
-	for {
-		open := strings.Index(rest, "{{")
-		text := rest
-		if open >= 0 {
-			text = rest[:open]
-		}
-		if strings.Contains(text, "}}") {
-			return malformedPlaceholder()
-		}
-		if open < 0 {
-			return nil
-		}
-
-		rest = rest[open+2:]
-		end := strings.Index(rest, "}}")
-		if end < 0 || strings.ContainsAny(rest[:end], "{}") {
-			return malformedPlaceholder()
-		}
-		name := strings.TrimSpace(rest[:end])
-		if !slices.Contains(model.TransitionActionPlaceholders, name) {
-			return model.NewKeyedError(model.ErrValidation, "transition_action_unknown_placeholder",
-				fmt.Sprintf("unknown placeholder {{%s}}", name), map[string]string{"placeholder": name})
-		}
-		rest = rest[end+2:]
-	}
-}
-
-func malformedPlaceholder() error {
-	return model.NewKeyedError(model.ErrValidation, "transition_action_malformed_placeholder",
-		"the prompt has an unpaired {{ or }}", nil)
-}
-
 func isSessionPolicy(p string) bool {
 	switch p {
 	case model.SessionPolicyNew, model.SessionPolicyReuse, model.SessionPolicyReuseOrNew, model.SessionPolicyEnd:

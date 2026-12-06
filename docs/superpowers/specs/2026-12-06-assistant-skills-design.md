@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-232
 related: ADEVT-11 (agent item builder, first consumer of /new-item), ADEVT-92 (item-bound chats, context for resolution)
 ---

@@ -127,6 +127,10 @@ func TestReplyOutput(t *testing.T) {
 			replyText{Text: "hi"}},
 		{"a text item without text: an older loom", loomTurn{Items: []loomItem{steps, {Kind: "text"}}},
 			replyText{MissingText: true}},
+		{"whitespace padding is trimmed", loomTurn{Items: []loomItem{textItem("\n  hi"), textItem("there \n\n")}},
+			replyText{Text: "hi\n\nthere"}},
+		{"a whitespace-only text item leaves no output", loomTurn{Items: []loomItem{steps, textItem("  \n"), textItem("\n")}},
+			replyText{}},
 		{"only steps", loomTurn{Items: []loomItem{steps}}, replyText{}},
 		{"no items", loomTurn{}, replyText{}},
 	}

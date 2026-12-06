@@ -117,7 +117,7 @@ func replyTurnIndex(turns []loomTurn, sentAt time.Time) int {
 
 // replyOutput reads the agent's reply from a turn: the text items after the
 // last steps item (every text item when there is none), joined by blank
-// lines. Thinking is left out.
+// lines and trimmed. Thinking is left out.
 func replyOutput(t loomTurn) replyText {
 	var r replyText
 	start := 0
@@ -142,7 +142,7 @@ func replyOutput(t loomTurn) replyText {
 			parts = append(parts, *it.Text)
 		}
 	}
-	r.Text = strings.Join(parts, "\n\n")
+	r.Text = strings.TrimSpace(strings.Join(parts, "\n\n"))
 	if n := len(t.Items); n > 0 {
 		if last := t.Items[n-1]; last.Kind == "note" && last.Error && last.Text != nil {
 			r.ErrorNote = *last.Text

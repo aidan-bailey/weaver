@@ -53,11 +53,12 @@ type AgentSessionRepository interface {
 	ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
 	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
-	RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time) error
+	RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time, prompt *string) error
 	SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error
 	SetCloseError(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetCloseSkipJobs(ctx context.Context, id uuid.UUID, at time.Time) error
 	SetWrapUpSent(ctx context.Context, id uuid.UUID, sentAt time.Time, since string, at time.Time) error
+	SetClosePromptSent(ctx context.Context, id uuid.UUID, sentAt time.Time, since string, at time.Time) error
 	SetCloseSkipWrapUp(ctx context.Context, id uuid.UUID, at time.Time) error
 	FailClose(ctx context.Context, id uuid.UUID, key string, at time.Time) error
 	SetArchived(ctx context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error

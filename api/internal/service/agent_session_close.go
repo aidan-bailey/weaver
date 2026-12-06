@@ -66,7 +66,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 		return &AgentSessionView{Session: row}, nil
 	}
 	at := s.now().UTC()
-	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, at); err != nil {
+	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, at, nil); err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAgentSessionGone()
 		}
@@ -76,6 +76,7 @@ func (s *AgentSessionService) Close(ctx context.Context, info *model.AuthInfo, p
 	by := info.UserID
 	row.CloseRequestedAt, row.CloseRequestedBy, row.CloseStep = &at, &by, &step
 	row.CloseError, row.CloseSkipJobs, row.CloseSkipWrapUp = nil, false, false
+	row.ClosePrompt = nil
 	return &AgentSessionView{Session: row}, nil
 }
 

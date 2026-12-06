@@ -40,6 +40,9 @@ type asFakeSessions struct {
 	setWrapUpSentErr                 error
 	setSkipWrapUpErr                 error
 	wrapUpSentCalls                  int
+	requestClosePrompts              []*string // the prompt argument of each RequestClose call, in order
+	closePromptSentCalls             int
+	setClosePromptSentErr            error
 	steps                            []string // every step SetCloseStep stored, in order
 }
 
@@ -154,8 +157,9 @@ func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, err
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
-func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
+func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time, prompt *string) error {
 	f.requestCloseCalls++
+	f.requestClosePrompts = append(f.requestClosePrompts, prompt)
 	if f.requestCloseErr != nil {
 		return f.requestCloseErr
 	}
@@ -166,6 +170,10 @@ func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at ti
 	step := model.LoomCloseStepWrappingUp
 	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep, r.CloseError, r.CloseSkipJobs = &at, &by, &step, nil, false
 	r.CloseSkipWrapUp = false // what was sent stays: a retry never asks twice
+	r.ClosePrompt = prompt
+	if prompt != nil {
+		r.ClosePromptSentAt, r.ClosePromptSince = nil, nil
+	}
 	return nil
 }
 func (f *asFakeSessions) SetCloseStep(_ context.Context, id uuid.UUID, step string, _ time.Time) error {
@@ -193,6 +201,14 @@ func (f *asFakeSessions) SetWrapUpSent(_ context.Context, id uuid.UUID, sentAt t
 		return f.setWrapUpSentErr
 	}
 	f.rows[id].CloseWrapUpSentAt, f.rows[id].CloseWrapUpSince = &sentAt, asNilIfEmpty(since)
+	return nil
+}
+func (f *asFakeSessions) SetClosePromptSent(_ context.Context, id uuid.UUID, sentAt time.Time, since string, _ time.Time) error {
+	f.closePromptSentCalls++
+	if f.setClosePromptSentErr != nil {
+		return f.setClosePromptSentErr
+	}
+	f.rows[id].ClosePromptSentAt, f.rows[id].ClosePromptSince = &sentAt, asNilIfEmpty(since)
 	return nil
 }
 func (f *asFakeSessions) SetCloseSkipWrapUp(_ context.Context, id uuid.UUID, _ time.Time) error {

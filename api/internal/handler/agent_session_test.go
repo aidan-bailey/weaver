@@ -101,7 +101,7 @@ func (f *ashSessions) LatestForProject(context.Context, uuid.UUID) ([]model.Loom
 	return out, nil
 }
 
-func (f *ashSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
+func (f *ashSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time, _ *string) error {
 	r := f.rows[id]
 	step := model.LoomCloseStepWrappingUp
 	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep = &at, &by, &step
@@ -113,6 +113,9 @@ func (f *ashSessions) SetWrapUpSent(_ context.Context, id uuid.UUID, sentAt time
 	if since != "" {
 		f.rows[id].CloseWrapUpSince = &since
 	}
+	return nil
+}
+func (f *ashSessions) SetClosePromptSent(context.Context, uuid.UUID, time.Time, string, time.Time) error {
 	return nil
 }
 func (f *ashSessions) SetCloseSkipWrapUp(_ context.Context, id uuid.UUID, _ time.Time) error {

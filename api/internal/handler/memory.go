@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -397,6 +398,10 @@ func (h *MemoryHandler) Search(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(params.Get("q"))
 	if query == "" {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "q is required")
+		return
+	}
+	if !utf8.ValidString(query) || strings.ContainsRune(query, 0) {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "q must be valid UTF-8 text without NUL bytes")
 		return
 	}
 	if len(query) > service.MemorySearchMaxQueryBytes {

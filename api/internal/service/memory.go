@@ -342,7 +342,9 @@ type MemorySearchResult struct {
 	Truncated bool
 }
 
-// Search finds live memory files matching query, best first. With repoID it
+// Search finds the memory files any of whose versions match query, best first,
+// one hit per file: the current version if it matches, else the newest match,
+// so a hit may be a superseded version or belong to a deleted file. With repoID it
 // searches that repository, after the same read check as List. Without, it
 // searches every repository the caller may read: those of the caller's
 // namespaces and of the projects in their scope, or all of them for an admin.

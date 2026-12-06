@@ -78,6 +78,9 @@ var (
 // `p.namespace_id = sr.namespace_id`: code access denies a link from a project
 // that moved to another namespace, and a memory search must not read what code
 // access would refuse. ts_headline is costly, so it runs only on the page.
+// A tombstone has an empty vector, which satisfies a negation-only query such
+// as `-foo`, so the join leaves tombstones out (NOT v.deleted); the COALESCE
+// keeps a NULL snippet from ever reaching the scan.
 const searchMemoriesQuery = `WITH q AS (SELECT websearch_to_tsquery('english', $1) AS tsq),
 best AS (
 	SELECT DISTINCT ON (v.memory_file_id)
@@ -86,7 +89,7 @@ best AS (
 		cv.version AS current_version, f.deleted_at, (v.id = f.current_version_id) AS is_current,
 		ts_rank(v.search_vector, q.tsq, 1) AS rank
 	FROM q
-	JOIN memory_file_versions v ON v.search_vector @@ q.tsq
+	JOIN memory_file_versions v ON v.search_vector @@ q.tsq AND NOT v.deleted
 	JOIN memory_files f ON f.id = v.memory_file_id
 	JOIN memory_file_versions cv ON cv.id = f.current_version_id
 	JOIN source_repositories sr ON sr.id = f.source_repository_id
@@ -105,7 +108,7 @@ page AS (SELECT * FROM best ORDER BY rank DESC, created_at DESC, id DESC LIMIT $
 SELECT page.id, page.memory_file_id, page.path, page.version, page.author, page.user_id, u.display_name,
 	page.agent, page.created_at, page.source_repository_id, page.repo_name, page.namespace_slug,
 	page.current_version, page.deleted_at, page.is_current, page.rank,
-	ts_headline('english', page.content, q.tsq, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter=" … "')
+	COALESCE(ts_headline('english', page.content, q.tsq, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter=" … "'), '')
 FROM page CROSS JOIN q
 LEFT JOIN users u ON u.id = page.user_id
 ORDER BY page.rank DESC, page.created_at DESC, page.id DESC`

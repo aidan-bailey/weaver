@@ -126,6 +126,11 @@ func TestSearchMemoriesQuery_OneVersionPerFile(t *testing.T) {
 		"websearch_to_tsquery('english', $1)",
 		"ts_rank(v.search_vector, q.tsq, 1)",
 		"LIMIT $6",
+		// An empty search_vector satisfies a negation-only query, so
+		// tombstones are kept out of the match, and a NULL snippet cannot
+		// reach the scan.
+		"AND NOT v.deleted",
+		"COALESCE(ts_headline(",
 	} {
 		if !strings.Contains(searchMemoriesQuery, want) {
 			t.Errorf("searchMemoriesQuery lacks %q", want)

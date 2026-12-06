@@ -585,6 +585,8 @@ func TestMemoryHandler_SearchBadParams(t *testing.T) {
 		{"q too long", "q=" + strings.Repeat("a", service.MemorySearchMaxQueryBytes+1)},
 		{"bad repository_id", "q=x&repository_id=nope"},
 		{"bad limit", "q=x&limit=abc"},
+		{"NUL byte in q", "q=%00abc"},
+		{"invalid UTF-8 in q", "q=%FF"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeMemory{search: &service.MemorySearchResult{}}

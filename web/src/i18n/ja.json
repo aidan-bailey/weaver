@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "下へ移動",
   "admin.workflowActions.moveUp": "上へ移動",
   "admin.workflowActions.noActions": "この遷移にはまだアクションがありません。",
-  "admin.workflowActions.noEscape": "プロンプトにはまだ {{open}} や {{close}} をそのまま含められないため、JSX の style 属性のようなコードは含められません。",
+  "admin.workflowActions.escapeBraces": "{{open}} や {{close}} をそのまま書くには {{escapedOpen}} や {{escapedClose}} と入力します（JSX の style 属性など）。",
   "admin.workflowActions.noPrompt": "プロンプトなし",
   "admin.workflowActions.noTransitions": "このワークフローには遷移がありません。先にワークフローエディターで追加してください。",
   "admin.workflowActions.off": "オフ",

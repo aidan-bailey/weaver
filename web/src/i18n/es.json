@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "Bajar",
   "admin.workflowActions.moveUp": "Subir",
   "admin.workflowActions.noActions": "Esta transición aún no tiene acciones.",
-  "admin.workflowActions.noEscape": "Un prompt aún no puede contener un {{open}} ni un {{close}} literal, por lo que no se puede incluir código como los atributos style de JSX.",
+  "admin.workflowActions.escapeBraces": "Escribe {{escapedOpen}} o {{escapedClose}} para un {{open}} o {{close}} literal, por ejemplo en un atributo style de JSX.",
   "admin.workflowActions.noPrompt": "Sin prompt",
   "admin.workflowActions.noTransitions": "Este flujo de trabajo no tiene transiciones. Añade alguna primero en el editor de flujos de trabajo.",
   "admin.workflowActions.off": "Desactivada",

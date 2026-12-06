@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "아래로 이동",
   "admin.workflowActions.moveUp": "위로 이동",
   "admin.workflowActions.noActions": "이 전환에는 아직 작업이 없습니다.",
-  "admin.workflowActions.noEscape": "프롬프트에는 아직 {{open}} 또는 {{close}}를 그대로 넣을 수 없으므로 JSX style 속성 같은 코드는 포함할 수 없습니다.",
+  "admin.workflowActions.escapeBraces": "{{open}} 또는 {{close}}를 그대로 쓰려면 {{escapedOpen}} 또는 {{escapedClose}}를 입력합니다(예: JSX style 속성).",
   "admin.workflowActions.noPrompt": "프롬프트 없음",
   "admin.workflowActions.noTransitions": "이 워크플로에는 전환이 없습니다. 먼저 워크플로 편집기에서 추가하세요.",
   "admin.workflowActions.off": "끔",

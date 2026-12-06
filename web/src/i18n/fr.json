@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "Descendre",
   "admin.workflowActions.moveUp": "Monter",
   "admin.workflowActions.noActions": "Aucune action sur cette transition pour le moment.",
-  "admin.workflowActions.noEscape": "Un prompt ne peut pas encore contenir de {{open}} ni de {{close}} littéral, donc du code comme les attributs style de JSX ne peut pas y figurer.",
+  "admin.workflowActions.escapeBraces": "Écrivez {{escapedOpen}} ou {{escapedClose}} pour un {{open}} ou {{close}} littéral, par exemple dans un attribut style de JSX.",
   "admin.workflowActions.noPrompt": "Aucun prompt",
   "admin.workflowActions.noTransitions": "Ce workflow n'a aucune transition. Ajoutez-en d'abord dans l'éditeur de workflow.",
   "admin.workflowActions.off": "Désactivée",

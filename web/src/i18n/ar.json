@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "نقل لأسفل",
   "admin.workflowActions.moveUp": "نقل لأعلى",
   "admin.workflowActions.noActions": "لا توجد إجراءات على هذا الانتقال بعد.",
-  "admin.workflowActions.noEscape": "لا يمكن أن يحتوي الموجّه بعد على {{open}} أو {{close}} حرفيًا، لذا لا يمكن تضمين شيفرة مثل سمات style في JSX.",
+  "admin.workflowActions.escapeBraces": "اكتب {{escapedOpen}} أو {{escapedClose}} للحصول على {{open}} أو {{close}} حرفيًا، كما في سمات style في JSX.",
   "admin.workflowActions.noPrompt": "بلا موجّه",
   "admin.workflowActions.noTransitions": "لا يحتوي سير العمل هذا على انتقالات. أضف بعضها أولاً في محرر سير العمل.",
   "admin.workflowActions.off": "متوقف",

@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "下移",
   "admin.workflowActions.moveUp": "上移",
   "admin.workflowActions.noActions": "此流转暂无操作。",
-  "admin.workflowActions.noEscape": "提示暂时不能包含字面的 {{open}} 或 {{close}},因此无法包含 JSX style 属性之类的代码。",
+  "admin.workflowActions.escapeBraces": "要写字面的 {{open}} 或 {{close}}（例如 JSX style 属性），请输入 {{escapedOpen}} 或 {{escapedClose}}。",
   "admin.workflowActions.noPrompt": "无提示",
   "admin.workflowActions.noTransitions": "此工作流没有流转。请先在工作流编辑器中添加。",
   "admin.workflowActions.off": "关",

@@ -1430,7 +1430,7 @@
   "admin.workflowActions.placeholderGroupItem": "Item and transition",
   "admin.workflowActions.insertPlaceholder": "Insert {{token}}",
   "admin.workflowActions.placeholderSyntax": "Write placeholders as {{example}}. Spaces inside the braces are allowed.",
-  "admin.workflowActions.noEscape": "A prompt can't contain a literal {{open}} or {{close}} yet, so code such as JSX style attributes can't be included.",
+  "admin.workflowActions.escapeBraces": "Write {{escapedOpen}} or {{escapedClose}} for a literal {{open}} or {{close}}, for example in a JSX style attribute.",
   "admin.workflowActions.untickedFields": "Not ticked under Context fields: {{fields}}.",
   "admin.workflowActions.contextFields": "Context fields",
   "admin.workflowActions.contextFieldsHelp": "Work item data sent along with the prompt.",

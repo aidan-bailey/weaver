@@ -127,7 +127,7 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
         {t('admin.workflowActions.placeholderSyntax', { example: '{{title}}' })}
       </p>
       <p className="text-xs text-gray-500 dark:text-gray-400">
-        {t('admin.workflowActions.noEscape', { open: '{{', close: '}}' })}
+        {t('admin.workflowActions.escapeBraces', { open: '{{', close: '}}', escapedOpen: '\\{{', escapedClose: '\\}}' })}
       </p>
     </div>
   )

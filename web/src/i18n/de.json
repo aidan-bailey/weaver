@@ -291,7 +291,7 @@
   "admin.workflowActions.moveDown": "Nach unten",
   "admin.workflowActions.moveUp": "Nach oben",
   "admin.workflowActions.noActions": "Für diesen Übergang gibt es noch keine Aktionen.",
-  "admin.workflowActions.noEscape": "Ein Prompt kann noch kein wörtliches {{open}} oder {{close}} enthalten, daher lässt sich Code wie JSX-Style-Attribute nicht einfügen.",
+  "admin.workflowActions.escapeBraces": "Schreibe {{escapedOpen}} oder {{escapedClose}} für ein wörtliches {{open}} oder {{close}}, etwa in einem JSX-Style-Attribut.",
   "admin.workflowActions.noPrompt": "Kein Prompt",
   "admin.workflowActions.noTransitions": "Dieser Workflow hat keine Übergänge. Füge zuerst im Workflow-Editor welche hinzu.",
   "admin.workflowActions.off": "Aus",

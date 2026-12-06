@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
-  defaultPolicy, policyAfterTypeChange, promptRequired, promptLength, validatePrompt, promptError,
+  defaultPolicy, policyAfterTypeChange, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
   placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary,
 } from './transitionActions'
 
@@ -43,6 +43,34 @@ describe('promptLength', () => {
   })
 })
 
+describe('tokenizePrompt', () => {
+  it.each([
+    ['', []],
+    ['plain text', [{ kind: 'text', value: 'plain text' }]],
+    ['a {b} c', [{ kind: 'text', value: 'a {b} c' }]],
+    ['{{ title }} and {{\tdisplay_id\n}}', [
+      { kind: 'placeholder', name: 'title' }, { kind: 'text', value: ' and ' }, { kind: 'placeholder', name: 'display_id' },
+    ]],
+    ['style=\\{{color: red\\}}', [{ kind: 'text', value: 'style={{color: red}}' }]],
+    ['\\{{ {{title}} \\}}', [
+      { kind: 'text', value: '{{ ' }, { kind: 'placeholder', name: 'title' }, { kind: 'text', value: ' }}' },
+    ]],
+    ['\\}}}', [{ kind: 'text', value: '}}}' }]],
+    ['a\\b \\{ \\}', [{ kind: 'text', value: 'a\\b \\{ \\}' }]],
+    ['{{title}}}', [{ kind: 'placeholder', name: 'title' }, { kind: 'text', value: '}' }]],
+    ['{{nope}}', [{ kind: 'placeholder', name: 'nope' }]],
+  ])('splits %j as the server does', (prompt, tokens) => {
+    expect(tokenizePrompt(prompt)).toEqual(tokens)
+  })
+
+  it.each(['stray }} here', 'open {{title', '{{a{b}}', '{{{title}}}', '{}}', '\\{{title}}'])(
+    'refuses %j',
+    (prompt) => {
+      expect(tokenizePrompt(prompt)).toBeNull()
+    },
+  )
+})
+
 describe('validatePrompt', () => {
   it.each([
     'plain text',
@@ -50,6 +78,7 @@ describe('validatePrompt', () => {
     '{{title}}',
     '{{ title }} and {{\tdisplay_id\n}}',
     'Work on {{display_id}}: {{title}}',
+    'JSX style=\\{{color: red\\}} for {{title}}',
   ])('accepts %j', (prompt) => {
     expect(validatePrompt(prompt)).toBeNull()
   })
@@ -60,11 +89,12 @@ describe('validatePrompt', () => {
     ['{{Title}}', 'Title'],
     ['style={{color: red}}', 'color: red'],
     ['{{nope}} {{also}}', 'nope'],
+    ['{{title\\}}', 'title\\'],
   ])('flags %j as the unknown placeholder %j', (prompt, name) => {
     expect(validatePrompt(prompt)).toEqual({ kind: 'unknown', name })
   })
 
-  it.each(['stray }} here', 'open {{title', '{{a{b}}', '{{ti}tle}}', '{{{title}}}', '{{title}} }}'])(
+  it.each(['stray }} here', 'open {{title', '{{a{b}}', '{{ti}tle}}', '{{{title}}}', '{{title}} }}', '\\{{title}}'])(
     'flags %j as malformed',
     (prompt) => {
       expect(validatePrompt(prompt)).toEqual({ kind: 'malformed' })
@@ -96,6 +126,11 @@ describe('promptError', () => {
 describe('placeholders and context fields', () => {
   it('lists the known placeholders used, once each, in first-use order', () => {
     expect(placeholdersUsed('{{title}} {{ comments }} {{title}} {{nope}} {{url}}')).toEqual(['title', 'comments', 'url'])
+  })
+
+  it('skips escaped braces, and finds nothing in a malformed prompt', () => {
+    expect(placeholdersUsed('\\{{comments\\}} {{title}}')).toEqual(['title'])
+    expect(placeholdersUsed('{{title}} }}')).toEqual([])
   })
 
   it('finds context-field placeholders that are not ticked', () => {

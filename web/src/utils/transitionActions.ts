@@ -1,6 +1,6 @@
 /**
  * Client-side copy of the transition action rules the server enforces in
- * api/internal/service/transition_action.go, so the admin UI can flag a bad
+ * api/internal/service/transition_action.go and prompt_template.go, so the admin UI can flag a bad
  * action before saving. The server stays the authority: keep these tables in
  * step with api/internal/model/transition_action.go.
  *
@@ -76,21 +76,50 @@ export type PromptProblem = { kind: 'malformed' } | { kind: 'unknown'; name: str
 
 export type PromptError = { kind: 'required' } | { kind: 'too_long' } | PromptProblem
 
-/** Mirrors validatePromptTemplate on the server: every `{{ name }}` must name a known placeholder, and no `{{` or `}}` may be unpaired. */
-export function validatePrompt(prompt: string): PromptProblem | null {
-  let rest = prompt
-  for (;;) {
-    const open = rest.indexOf('{{')
-    const text = open >= 0 ? rest.slice(0, open) : rest
-    if (text.includes('}}')) return { kind: 'malformed' }
-    if (open < 0) return null
-    rest = rest.slice(open + 2)
-    const end = rest.indexOf('}}')
-    if (end < 0 || /[{}]/.test(rest.slice(0, end))) return { kind: 'malformed' }
-    const name = rest.slice(0, end).trim()
-    if (!PLACEHOLDERS.includes(name)) return { kind: 'unknown', name }
-    rest = rest.slice(end + 2)
+export type PromptToken = { kind: 'text'; value: string } | { kind: 'placeholder'; name: string }
+
+/**
+ * Mirrors tokenizePromptTemplate on the server: `{{ name }}` is a placeholder (spaces trimmed; no brace in the name),
+ * `\{{` and `\}}` are a literal `{{` and `}}`, and any other brace or backslash is text.
+ * Returns null when a `{{` or `}}` is unpaired.
+ */
+export function tokenizePrompt(prompt: string): PromptToken[] | null {
+  const tokens: PromptToken[] = []
+  let text = ''
+  let i = 0
+  while (i < prompt.length) {
+    if (prompt.startsWith('\\{{', i)) {
+      text += '{{'
+      i += 3
+    } else if (prompt.startsWith('\\}}', i)) {
+      text += '}}'
+      i += 3
+    } else if (prompt.startsWith('{{', i)) {
+      const end = prompt.indexOf('}}', i + 2)
+      if (end < 0 || /[{}]/.test(prompt.slice(i + 2, end))) return null
+      if (text !== '') tokens.push({ kind: 'text', value: text })
+      text = ''
+      tokens.push({ kind: 'placeholder', name: prompt.slice(i + 2, end).trim() })
+      i = end + 2
+    } else if (prompt.startsWith('}}', i)) {
+      return null
+    } else {
+      text += prompt[i]
+      i++
+    }
   }
+  if (text !== '') tokens.push({ kind: 'text', value: text })
+  return tokens
+}
+
+/** Mirrors validatePromptTemplate on the server: the prompt must tokenize, and every placeholder must be known. */
+export function validatePrompt(prompt: string): PromptProblem | null {
+  const tokens = tokenizePrompt(prompt)
+  if (tokens === null) return { kind: 'malformed' }
+  for (const token of tokens) {
+    if (token.kind === 'placeholder' && !PLACEHOLDERS.includes(token.name)) return { kind: 'unknown', name: token.name }
+  }
+  return null
 }
 
 /**
@@ -103,14 +132,11 @@ export function promptError(type: TransitionActionType, prompt: string): PromptE
   return validatePrompt(prompt)
 }
 
-const PLACEHOLDER_RE = /\{\{([^{}]*)\}\}/g
-
-/** The known placeholder names a prompt uses, once each, in first-use order. */
+/** The known placeholder names a prompt uses, once each, in first-use order; none when the prompt is malformed. */
 export function placeholdersUsed(prompt: string): string[] {
   const used: string[] = []
-  for (const match of prompt.matchAll(PLACEHOLDER_RE)) {
-    const name = match[1].trim()
-    if (PLACEHOLDERS.includes(name) && !used.includes(name)) used.push(name)
+  for (const token of tokenizePrompt(prompt) ?? []) {
+    if (token.kind === 'placeholder' && PLACEHOLDERS.includes(token.name) && !used.includes(token.name)) used.push(token.name)
   }
   return used
 }

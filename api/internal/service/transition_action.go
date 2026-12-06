@@ -292,13 +292,10 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 			fmt.Sprintf("unknown session policy %q", a.SessionPolicy), map[string]string{"policy": a.SessionPolicy})
 	}
 	if !slices.Contains(policies, a.SessionPolicy) {
-		return model.NewKeyedError(model.ErrValidation, "transition_action_policy_mismatch",
-			fmt.Sprintf("a %s action cannot use the %s session policy", a.ActionType, a.SessionPolicy),
-			map[string]string{"type": a.ActionType, "policy": a.SessionPolicy})
+		return errTransitionPolicyMismatch(a.ActionType, a.SessionPolicy)
 	}
 	if a.Prompt == nil && a.ActionType != model.TransitionActionEndSession {
-		return model.NewKeyedError(model.ErrValidation, "transition_action_prompt_required",
-			fmt.Sprintf("a %s action needs a prompt", a.ActionType), map[string]string{"type": a.ActionType})
+		return errTransitionPromptRequired(a.ActionType)
 	}
 	if a.Prompt != nil {
 		if utf8.RuneCountInString(*a.Prompt) > maxTransitionActionPromptLength {

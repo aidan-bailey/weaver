@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	// agentWrapUpTimeout bounds the whole wrapping_up step, counted from the
-	// close request: the wait for the agent to be idle and the wait for its
-	// wrap-up turn. It leaves room for an agent filing several items.
+	// agentWrapUpTimeout bounds the wrapping_up step of a close without a final
+	// prompt, counted from the close request: the wait for the agent to be idle
+	// and the wait for its wrap-up turn. wrapUpBudget doubles it when the close
+	// carries a final prompt. It leaves room for an agent filing several items.
 	agentWrapUpTimeout = 10 * time.Minute
 
 	// agentWrapUpMinWindow is the least time the agent needs for its wrap-up
@@ -37,24 +38,71 @@ const (
 	loomStatusPrompting = "Prompting"
 )
 
-// closeWrappingUp asks the agent, once, to record its rulings and deferred
-// minors, and waits for that turn to end. It hands the close to pausing when
-// the wrap-up is skipped, timed out, already sent by an earlier close, or
-// finished; when there is no agent to ask; when the agent waits on a person
-// before the message is sent; and when too little time is left to send it. It
-// never tests for completion in the run that sent the message: a fresh read
-// could only be stale.
+// wrapUpBudget is how long the wrapping_up step lasts, counted from the close
+// request. A close with a final prompt has two turns to wait for, so it gets
+// twice the time.
+func wrapUpBudget(row *model.LoomSession) time.Duration {
+	if row.ClosePrompt != nil {
+		return 2 * agentWrapUpTimeout
+	}
+	return agentWrapUpTimeout
+}
+
+// wrapUpSentThisClose reports whether the wrap-up message was sent at or after
+// this close was requested, rather than by an earlier close.
+func wrapUpSentThisClose(row *model.LoomSession) bool {
+	return row.CloseWrapUpSentAt != nil && !row.CloseWrapUpSentAt.Before(*row.CloseRequestedAt)
+}
+
+// closeWrappingUp first sends the close's final prompt, when it has one, as its
+// own turn and waits for that turn to end; it then asks the agent, once, to
+// record its rulings and deferred minors, and waits for that turn to end. It
+// hands the close to pausing when the wrap-up is skipped, timed out, already
+// sent by an earlier close, or finished; when there is no agent to ask; when
+// the agent waits on a person or is paused before a message is sent (or while
+// the final prompt's turn runs); and when too little time is left to send a
+// message. A final prompt doubles the step's budget. It never tests for
+// completion in the run that sent a message: a fresh read could only be stale.
 func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) bool {
 	row := r.row
 	now := s.now().UTC()
 	sent := row.CloseWrapUpSentAt
+	budget := wrapUpBudget(row)
 	// The timeout and earlier-close tests compare the worker's clock with a
 	// close_requested_at the API server wrote; the two share a host.
 	switch {
 	case row.CloseSkipWrapUp:
 		return s.wrapUpDone(ctx, row, "skipped")
-	case !now.Before(row.CloseRequestedAt.Add(agentWrapUpTimeout)):
+	case !now.Before(row.CloseRequestedAt.Add(budget)):
 		return s.wrapUpDone(ctx, row, "timed out")
+	}
+
+	if row.ClosePrompt != nil && !wrapUpSentThisClose(row) {
+		switch promptSent := row.ClosePromptSentAt; {
+		case promptSent == nil:
+			switch r.st.Status {
+			case loomStatusReady:
+				if !now.Before(row.CloseRequestedAt.Add(agentWrapUpTimeout - agentWrapUpMinWindow)) {
+					return s.wrapUpDone(ctx, row, "too late for the final prompt")
+				}
+				return s.sendFinalPrompt(ctx, r, now)
+			case loomStatusRunning, loomStatusLoading:
+				return s.closeWait(ctx, row)
+			case loomStatusPrompting:
+				return s.wrapUpDone(ctx, row, "waiting on a person")
+			default:
+				return s.wrapUpDone(ctx, row, "no agent for the final prompt")
+			}
+		case wrapUpFinished(r.st, *promptSent, row.ClosePromptSince):
+			// The final prompt's turn is over: go on to the wrap-up in this run.
+		case atRest(r.st.Status):
+			return s.wrapUpDone(ctx, row, "paused in loom")
+		default:
+			return s.closeWait(ctx, row)
+		}
+	}
+
+	switch {
 	case sent != nil && sent.Before(*row.CloseRequestedAt):
 		// A retry of a failed close: the message is never sent twice.
 		return s.wrapUpDone(ctx, row, "sent by an earlier close")
@@ -68,7 +116,7 @@ func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) 
 
 	switch r.st.Status {
 	case loomStatusReady:
-		if !now.Before(row.CloseRequestedAt.Add(agentWrapUpTimeout - agentWrapUpMinWindow)) {
+		if !now.Before(row.CloseRequestedAt.Add(budget - agentWrapUpMinWindow)) {
 			return s.wrapUpDone(ctx, row, "too late to wrap up")
 		}
 		return s.sendWrapUp(ctx, r)
@@ -167,6 +215,39 @@ func (s *AgentSessionService) sendWrapUp(ctx context.Context, r *closeRun) bool 
 	}
 	row.CloseWrapUpSentAt = &sentAt
 	row.CloseWrapUpSince = nilIfBlank(r.st.Since)
+	return s.closeWait(ctx, row)
+}
+
+// sendFinalPrompt sends the close's final prompt as its own turn and records
+// the send. It always reports false: the step stays until a later run sees the
+// turn end.
+func (s *AgentSessionService) sendFinalPrompt(ctx context.Context, r *closeRun, now time.Time) bool {
+	row := r.row
+	body, err := json.Marshal(map[string]string{"text": *row.ClosePrompt})
+	if err != nil {
+		return s.closeWrapUpFailure(ctx, row, fmt.Errorf("encoding the final prompt: %w", err))
+	}
+
+	sentAt := now
+	var rej *loom.RejectedError
+	switch err := s.loom.Send(ctx, *row.LoomSessionID, body); {
+	case err == nil:
+	case errors.As(err, &rej):
+		// As for the wrap-up: the next run's status decides what to do.
+		log.Ctx(ctx).Info().Err(err).Str("loom_session_row", row.ID.String()).Msg("closing an agent session: loom refused the final prompt")
+		return s.closeWait(ctx, row)
+	default:
+		return s.closeLoomFailure(ctx, row, err)
+	}
+
+	if err := s.sessions.SetClosePromptSent(ctx, row.ID, sentAt, r.st.Since, s.now().UTC()); err != nil {
+		// Sent but not recorded: the next run sends it again, an accepted, rare
+		// duplicate, as for the wrap-up.
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("recording the final prompt send")
+		return false
+	}
+	row.ClosePromptSentAt = &sentAt
+	row.ClosePromptSince = nilIfBlank(r.st.Since)
 	return s.closeWait(ctx, row)
 }
 

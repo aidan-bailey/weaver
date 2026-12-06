@@ -104,3 +104,49 @@ func TestRenderAgentPrompt_CutsDescription(t *testing.T) {
 		t.Fatal("the cut must keep whole runes")
 	}
 }
+
+func TestRenderAgentPrompt_TaskSection(t *testing.T) {
+	d := goldenPromptData()
+	d.TransitionPrompt = "Review the open PR."
+	d.Instructions = "Be brief."
+	out, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "\n## Task\n\nReview the open PR.\n") {
+		t.Fatalf("no task section:\n%s", out)
+	}
+	if !(strings.Index(out, "## How to work") < strings.Index(out, "## Task") &&
+		strings.Index(out, "## Task") < strings.Index(out, "## Extra instructions")) {
+		t.Fatalf("sections out of order:\n%s", out)
+	}
+
+	d.TransitionPrompt = ""
+	out, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "## Task") {
+		t.Fatalf("an empty transition prompt must add no task section:\n%s", out)
+	}
+}
+
+func TestRenderAgentPrompt_CutsDescriptionKeepsTask(t *testing.T) {
+	d := goldenPromptData()
+	d.Description = strings.Repeat("d", 40<<10)
+	task := strings.Repeat("t", agentMaxTransitionPrompt)
+	d.TransitionPrompt = task
+	out, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > loomMaxPromptBytes {
+		t.Fatalf("prompt is %d bytes, over loom's %d", len(out), loomMaxPromptBytes)
+	}
+	if !strings.Contains(out, task) {
+		t.Fatal("the task must be kept whole")
+	}
+	if !strings.Contains(out, "was cut") {
+		t.Fatal("the cut description must carry its note")
+	}
+}

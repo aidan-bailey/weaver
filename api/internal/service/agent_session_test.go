@@ -26,6 +26,7 @@ type asFakeSessions struct {
 	rows                             map[uuid.UUID]*model.LoomSession
 	createErr, setKeyErr, setLoomErr error
 	deleted                          []uuid.UUID
+	deleteCtxErrs                    []error // ctx.Err() at each Delete
 	clock                            func() time.Time
 	acrossCalls                      int
 	acrossIDs                        []uuid.UUID
@@ -36,14 +37,25 @@ type asFakeSessions struct {
 	requestCloseCalls                int
 	setCloseStepErr                  error
 	requestCloseErr                  error
+	latestErr                        error // returned by LatestForItem when set
 	setSkipJobsErr                   error
 	setWrapUpSentErr                 error
 	setSkipWrapUpErr                 error
 	wrapUpSentCalls                  int
+	requestClosePrompts              []*string // the prompt argument of each RequestClose call, in order
+	closePromptSentCalls             int
+	setClosePromptSentErr            error
 	steps                            []string // every step SetCloseStep stored, in order
+	createCalls                      int      // Create calls, including refused ones
+	beforeCreate                     func()   // called first in Create, once, to stage a concurrent request
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
+	f.createCalls++
+	if hook := f.beforeCreate; hook != nil {
+		f.beforeCreate = nil
+		hook()
+	}
 	if f.createErr != nil {
 		return f.createErr
 	}
@@ -91,12 +103,16 @@ func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) erro
 	}
 	return nil
 }
-func (f *asFakeSessions) Delete(_ context.Context, id uuid.UUID) error {
+func (f *asFakeSessions) Delete(ctx context.Context, id uuid.UUID) error {
+	f.deleteCtxErrs = append(f.deleteCtxErrs, ctx.Err())
 	delete(f.rows, id)
 	f.deleted = append(f.deleted, id)
 	return nil
 }
 func (f *asFakeSessions) LatestForItem(_ context.Context, itemID uuid.UUID) (*model.LoomSession, error) {
+	if f.latestErr != nil {
+		return nil, f.latestErr
+	}
 	var best *model.LoomSession
 	for _, r := range f.rows {
 		if r.WorkItemID != itemID {
@@ -154,8 +170,9 @@ func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, err
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 	return out, nil
 }
-func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time) error {
+func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at time.Time, prompt *string) error {
 	f.requestCloseCalls++
+	f.requestClosePrompts = append(f.requestClosePrompts, prompt)
 	if f.requestCloseErr != nil {
 		return f.requestCloseErr
 	}
@@ -166,6 +183,10 @@ func (f *asFakeSessions) RequestClose(_ context.Context, id, by uuid.UUID, at ti
 	step := model.LoomCloseStepWrappingUp
 	r.CloseRequestedAt, r.CloseRequestedBy, r.CloseStep, r.CloseError, r.CloseSkipJobs = &at, &by, &step, nil, false
 	r.CloseSkipWrapUp = false // what was sent stays: a retry never asks twice
+	r.ClosePrompt = prompt
+	if prompt != nil {
+		r.ClosePromptSentAt, r.ClosePromptSince = nil, nil
+	}
 	return nil
 }
 func (f *asFakeSessions) SetCloseStep(_ context.Context, id uuid.UUID, step string, _ time.Time) error {
@@ -193,6 +214,14 @@ func (f *asFakeSessions) SetWrapUpSent(_ context.Context, id uuid.UUID, sentAt t
 		return f.setWrapUpSentErr
 	}
 	f.rows[id].CloseWrapUpSentAt, f.rows[id].CloseWrapUpSince = &sentAt, asNilIfEmpty(since)
+	return nil
+}
+func (f *asFakeSessions) SetClosePromptSent(_ context.Context, id uuid.UUID, sentAt time.Time, since string, _ time.Time) error {
+	f.closePromptSentCalls++
+	if f.setClosePromptSentErr != nil {
+		return f.setClosePromptSentErr
+	}
+	f.rows[id].ClosePromptSentAt, f.rows[id].ClosePromptSince = &sentAt, asNilIfEmpty(since)
 	return nil
 }
 func (f *asFakeSessions) SetCloseSkipWrapUp(_ context.Context, id uuid.UUID, _ time.Time) error {
@@ -366,9 +395,10 @@ func (f *asFakeUsers) GetByEmail(_ context.Context, email string) (*model.User, 
 }
 
 type asFakeKeys struct {
-	minted  []*model.APIKey
-	revoked []uuid.UUID
-	mintErr error
+	minted        []*model.APIKey
+	revoked       []uuid.UUID
+	revokeCtxErrs []error // ctx.Err() at each DeleteByID
+	mintErr       error
 }
 
 func (f *asFakeKeys) CreateAPIKey(_ context.Context, userID uuid.UUID, name string, perms []string, exp *time.Time) (*model.APIKey, string, error) {
@@ -379,7 +409,8 @@ func (f *asFakeKeys) CreateAPIKey(_ context.Context, userID uuid.UUID, name stri
 	f.minted = append(f.minted, k)
 	return k, "wvk_secret", nil
 }
-func (f *asFakeKeys) DeleteByID(_ context.Context, id uuid.UUID) error {
+func (f *asFakeKeys) DeleteByID(ctx context.Context, id uuid.UUID) error {
+	f.revokeCtxErrs = append(f.revokeCtxErrs, ctx.Err())
 	f.revoked = append(f.revoked, id)
 	return nil
 }
@@ -400,6 +431,8 @@ type asFakeLoom struct {
 	sent          []string
 	answered      []string
 	killed        []int64
+	killCtxErrs   []error // ctx.Err() at each Kill
+	onCreate      func()  // called inside Create before it returns
 
 	// close machine
 	calls       []string // "session", "pause", "chats", "turns", "archive", "kill" in call order
@@ -435,6 +468,9 @@ func (f *asFakeLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
 }
 func (f *asFakeLoom) Create(_ context.Context, req loom.CreateRequest) (int64, error) {
 	f.created = append(f.created, req)
+	if f.onCreate != nil {
+		f.onCreate()
+	}
 	return f.createID, f.createErr
 }
 func (f *asFakeLoom) Session(_ context.Context, id int64) (json.RawMessage, loom.SessionState, error) {
@@ -465,7 +501,8 @@ func (f *asFakeLoom) Answer(_ context.Context, _ int64, ask string, _ json.RawMe
 	f.answered = append(f.answered, ask)
 	return f.answerErr
 }
-func (f *asFakeLoom) Kill(_ context.Context, id int64) error {
+func (f *asFakeLoom) Kill(ctx context.Context, id int64) error {
+	f.killCtxErrs = append(f.killCtxErrs, ctx.Err())
 	f.calls = append(f.calls, "kill")
 	f.killed = append(f.killed, id)
 	return f.killErr
@@ -857,6 +894,98 @@ func TestAgentStart_InstructionsTooLong(t *testing.T) {
 		StartAgentInput{Instructions: strings.Repeat("x", 8<<10+1)})
 	if !errors.Is(err, model.ErrValidation) || asKey(err) != "agent_instructions_too_long" {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestAgentStart_TransitionPrompt(t *testing.T) {
+	e := newASEnv(t)
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		StartAgentInput{TransitionPrompt: "  Review the open PR.  ", SkipStartProgress: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.loom.created) != 1 {
+		t.Fatalf("loom creates: %d", len(e.loom.created))
+	}
+	for _, want := range []string{"## Task\n\nReview the open PR.", "## How to work", "PROJ-23"} {
+		if !strings.Contains(e.loom.created[0].Prompt, want) {
+			t.Errorf("prompt lacks %q:\n%s", want, e.loom.created[0].Prompt)
+		}
+	}
+	if len(e.progress.calls) != 0 {
+		t.Fatalf("SkipStartProgress must skip the move to in progress: %+v", e.progress.calls)
+	}
+	if row.LoomSessionID == nil {
+		t.Fatalf("row %+v", row)
+	}
+}
+
+func TestAgentStart_TransitionPromptCap(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt string
+		ok           bool
+	}{
+		{"at the cap", strings.Repeat("€", 16384), true},
+		{"at the cap once trimmed", "  " + strings.Repeat("€", 16384) + "\n", true},
+		{"over the cap", strings.Repeat("€", 16385), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+				StartAgentInput{TransitionPrompt: tc.prompt})
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("got %v", err)
+				}
+				return
+			}
+			_, params := model.ErrorKey(err)
+			if !errors.Is(err, model.ErrValidation) || asKey(err) != "agent_transition_prompt_too_long" || params["max"] != "49152" {
+				t.Fatalf("got %v %v", err, params)
+			}
+			if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+				t.Fatalf("a refused start must write nothing: rows %d keys %d creates %d", len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
+			}
+		})
+	}
+}
+
+// A start whose context is cancelled mid-way (119's deadline) must still undo
+// what it did: the cleanup runs on a context that is not cancelled.
+func TestAgentStart_CutShortCleansUpDetached(t *testing.T) {
+	e := newASEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.loom.onCreate = cancel
+	e.sessions.setLoomErr = context.Canceled
+	if _, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); err == nil {
+		t.Fatal("expected the start to fail")
+	}
+	if !reflect.DeepEqual(e.loom.killed, []int64{7001}) || !reflect.DeepEqual(e.loom.killCtxErrs, []error{nil}) {
+		t.Fatalf("killed %v with ctx errs %v", e.loom.killed, e.loom.killCtxErrs)
+	}
+	if len(e.sessions.rows) != 0 || !reflect.DeepEqual(e.sessions.deleteCtxErrs, []error{nil}) {
+		t.Fatalf("rows %d, delete ctx errs %v", len(e.sessions.rows), e.sessions.deleteCtxErrs)
+	}
+	if len(e.keys.revoked) != 1 || !reflect.DeepEqual(e.keys.revokeCtxErrs, []error{nil}) {
+		t.Fatalf("revoked %d, revoke ctx errs %v", len(e.keys.revoked), e.keys.revokeCtxErrs)
+	}
+}
+
+func TestAgentStart_LoomCreateFailsAfterCancelDiscardsDetached(t *testing.T) {
+	e := newASEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.loom.onCreate = cancel
+	e.loom.createErr = loom.ErrUnreachable
+	if _, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); err == nil {
+		t.Fatal("expected the start to fail")
+	}
+	if len(e.sessions.rows) != 0 || !reflect.DeepEqual(e.sessions.deleteCtxErrs, []error{nil}) {
+		t.Fatalf("rows %d, delete ctx errs %v", len(e.sessions.rows), e.sessions.deleteCtxErrs)
+	}
+	if len(e.keys.revoked) != 1 || !reflect.DeepEqual(e.keys.revokeCtxErrs, []error{nil}) {
+		t.Fatalf("revoked %d, revoke ctx errs %v", len(e.keys.revoked), e.keys.revokeCtxErrs)
 	}
 }
 

@@ -28,15 +28,16 @@ var agentPromptTemplate = template.Must(template.New("agent_prompt").Parse(agent
 
 // agentPromptData is what agent_prompt.tmpl renders.
 type agentPromptData struct {
-	DisplayID      string
-	Title          string
-	Type           string
-	ItemURL        string
-	RepoName       string
-	DefaultBranch  string
-	Description    string
-	DescriptionCut bool
-	Instructions   string
+	DisplayID        string
+	Title            string
+	Type             string
+	ItemURL          string
+	RepoName         string
+	DefaultBranch    string
+	Description      string
+	DescriptionCut   bool
+	Instructions     string
+	TransitionPrompt string // the task a workflow transition gives the agent
 }
 
 // agentSessionTitle is "[<displayID>] <title>" with whitespace collapsed, cut

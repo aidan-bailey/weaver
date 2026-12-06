@@ -20,6 +20,12 @@ You are working on Weaver work item {{.DisplayID}}: {{.Title}}
 - When you finish, comment on {{.DisplayID}} with a summary, your branch and any pull request.
 - Prefix every commit message with [{{.DisplayID}}].
 - Never change the item's status, assignee or other fields: comment only.
+{{- if .TransitionPrompt}}
+
+## Task
+
+{{.TransitionPrompt}}
+{{- end}}
 {{- if .Instructions}}
 
 ## Extra instructions

@@ -112,7 +112,8 @@ func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
 func TestLoomSessionColumns_IncludeClose(t *testing.T) {
 	for _, want := range []string{
 		"close_requested_at", "close_requested_by", "close_step", "close_error",
-		"close_skip_jobs", "close_wrap_up_sent_at", "close_wrap_up_since", "close_skip_wrap_up", "archive_zip_key", "archive_zip_bytes", "archived_at",
+		"close_skip_jobs", "close_wrap_up_sent_at", "close_wrap_up_since", "close_skip_wrap_up",
+		"close_prompt", "close_prompt_sent_at", "close_prompt_since", "archive_zip_key", "archive_zip_bytes", "archived_at",
 	} {
 		if !strings.Contains(loomSessionColumns, want) {
 			t.Errorf("loomSessionColumns lacks %q", want)
@@ -129,7 +130,7 @@ func TestCloseWriters_GuardEndedAndRequested(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(src)
-	for _, fn := range []string{"SetCloseStep", "SetCloseError", "SetCloseSkipJobs", "SetWrapUpSent", "SetCloseSkipWrapUp", "FailClose", "SetArchived"} {
+	for _, fn := range []string{"SetCloseStep", "SetCloseError", "SetCloseSkipJobs", "SetWrapUpSent", "SetClosePromptSent", "SetCloseSkipWrapUp", "FailClose", "SetArchived"} {
 		start := strings.Index(text, "func (r *LoomSessionRepository) "+fn+"(")
 		if start < 0 {
 			t.Fatalf("%s not found", fn)
@@ -187,5 +188,47 @@ func TestRequestClose_ResetsSkipWrapUpKeepsSent(t *testing.T) {
 		if strings.Contains(body, not) {
 			t.Errorf("RequestClose must leave %s untouched", not)
 		}
+	}
+}
+
+// funcBody returns the source of the named LoomSessionRepository method.
+func funcBody(t *testing.T, name string) string {
+	t.Helper()
+	src, err := os.ReadFile("loom_session.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "func (r *LoomSessionRepository) "+name+"(")
+	if start < 0 {
+		t.Fatalf("%s not found", name)
+	}
+	body := text[start:]
+	if end := strings.Index(body[1:], "\n}\n"); end >= 0 {
+		body = body[:end+1]
+	}
+	return body
+}
+
+// RequestClose stores the close's final prompt. A new prompt clears what an earlier
+// close sent, so it is always sent; no prompt (a person's Close) keeps it for 122.
+func TestRequestClose_WritesClosePrompt(t *testing.T) {
+	body := funcBody(t, "RequestClose")
+	for _, want := range []string{
+		"close_prompt = $5",
+		"close_prompt_sent_at = CASE WHEN $6 THEN NULL ELSE close_prompt_sent_at END",
+		"close_prompt_since = CASE WHEN $6 THEN NULL ELSE close_prompt_since END",
+		"prompt != nil",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("RequestClose lacks %q", want)
+		}
+	}
+}
+
+func TestSetClosePromptSent_Query(t *testing.T) {
+	body := funcBody(t, "SetClosePromptSent")
+	if want := "close_prompt_sent_at = $2, close_prompt_since = NULLIF($3, '')"; !strings.Contains(body, want) {
+		t.Errorf("SetClosePromptSent lacks %q", want)
 	}
 }

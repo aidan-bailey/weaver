@@ -87,6 +87,18 @@ func TestAgentClose_Roles(t *testing.T) {
 	}
 }
 
+// A person's Close never carries a final prompt.
+func TestAgentClose_PassesNoClosePrompt(t *testing.T) {
+	e := newASEnv(t)
+	e.start(t)
+	if _, err := e.svc.Close(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sessions.requestClosePrompts) != 1 || e.sessions.requestClosePrompts[0] != nil {
+		t.Errorf("RequestClose prompts %v, want [nil]", e.sessions.requestClosePrompts)
+	}
+}
+
 func TestAgentClose_Idempotent(t *testing.T) {
 	ctx := context.Background()
 	e := newASEnv(t)

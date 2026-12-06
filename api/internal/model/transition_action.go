@@ -16,7 +16,7 @@ const (
 // Session policies: how an action treats the work item's active agent session.
 // A work item has at most one active session (loom_sessions_active).
 const (
-	// SessionPolicyNew ends any active session, then starts a new one.
+	// SessionPolicyNew starts a new session, and fails if the item already has an active one.
 	SessionPolicyNew = "new"
 	// SessionPolicyReuse prompts the active session, and fails without one.
 	SessionPolicyReuse = "reuse"

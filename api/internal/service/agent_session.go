@@ -27,6 +27,13 @@ const (
 	agentStaleStart = 5 * time.Minute
 	// agentMaxInstructions caps the Start dialog's extra instructions, in bytes.
 	agentMaxInstructions = 8 << 10
+	// agentMaxTransitionPrompt caps a workflow transition's rendered prompt, in
+	// bytes. The prompt is the agent's task, and loom's limit on the whole
+	// prompt leaves the room.
+	agentMaxTransitionPrompt = 48 << 10
+	// agentCleanupTimeout bounds the cleanup of a start that failed, which runs
+	// on a context its caller can no longer cancel.
+	agentCleanupTimeout = 5 * time.Second
 	// agentCloseBudget is how long one loom.close run spends advancing closes
 	// before it leaves the rest, and the chats still to copy, to the next run.
 	agentCloseBudget = 2 * time.Minute
@@ -306,6 +313,11 @@ func errAgentInstructionsTooLong() error {
 		map[string]string{"max": fmt.Sprint(agentMaxInstructions)})
 }
 
+func errAgentTransitionPromptTooLong() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_transition_prompt_too_long", "the transition prompt is too long",
+		map[string]string{"max": fmt.Sprint(agentMaxTransitionPrompt)})
+}
+
 func errAgentNotAssignee() error {
 	return model.NewKeyedError(model.ErrForbidden, "agent_not_assignee",
 		"only the item's assignee can start an agent; assign it to yourself first", nil)
@@ -387,20 +399,31 @@ func (s *AgentSessionService) projectFor(ctx context.Context, info *model.AuthIn
 // --- start ---
 
 // StartAgentInput is a start request: the repository (optional; the item must
-// have exactly one linked repository, with a loom workspace) and the Start
-// dialog's extra instructions.
+// have exactly one linked repository, with a loom workspace), the Start
+// dialog's extra instructions, and, for a start a workflow transition
+// triggers, the rendered prompt that is the agent's task and whether to leave
+// the item's status alone.
 type StartAgentInput struct {
 	SourceRepositoryID *uuid.UUID
 	Instructions       string
+	// TransitionPrompt is the agent's task, rendered by the caller. It is
+	// trimmed and capped at agentMaxTransitionPrompt bytes.
+	TransitionPrompt string
+	// SkipStartProgress leaves a to-do item where it is instead of moving it
+	// to in progress once loom has the session.
+	SkipStartProgress bool
 }
 
 // Start starts a loom session for the work item. It records the row first,
 // so the active-session index refuses a concurrent start, then mints the
 // agent's key and stores its ID, then asks loom to create the session. Any
-// failure undoes what came before it. Requires project owner/admin/member,
+// failure undoes what came before it, on a context its caller's cancellation
+// does not reach, so a start cut short by a deadline leaves nothing behind.
+// Requires project owner/admin/member,
 // and the caller must be the item's assignee, whatever their role. Once loom
 // has the session, a to-do item moves to in progress, best-effort: a failed
-// move is logged and the session stands.
+// move is logged and the session stands, unless in.SkipStartProgress is set.
+// in.TransitionPrompt, when set, is added to the agent's prompt as its task.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()
@@ -415,6 +438,10 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	instructions := strings.TrimSpace(in.Instructions)
 	if len(instructions) > agentMaxInstructions {
 		return nil, errAgentInstructionsTooLong()
+	}
+	transitionPrompt := strings.TrimSpace(in.TransitionPrompt)
+	if len(transitionPrompt) > agentMaxTransitionPrompt {
+		return nil, errAgentTransitionPromptTooLong()
 	}
 	repo, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID)
 	if err != nil {
@@ -441,6 +468,8 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		ItemURL:      weburl.WorkItem(s.baseURL, slug, project.Key, item.ItemNumber),
 		RepoName:     repoName,
 		Instructions: instructions,
+
+		TransitionPrompt: transitionPrompt,
 	}
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
@@ -473,11 +502,11 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	key, secret, err := s.keyMinter.CreateAPIKey(ctx, bot.ID, "loom "+displayID,
 		[]string{model.PermissionRead, model.PermissionWrite}, &expires)
 	if err != nil {
-		s.discard(ctx, row, nil)
+		s.undoStart(ctx, row, nil, nil)
 		return nil, fmt.Errorf("minting the agent key: %w", err)
 	}
 	if err := s.sessions.SetAPIKey(ctx, row.ID, key.ID); err != nil {
-		s.discard(ctx, row, &key.ID)
+		s.undoStart(ctx, row, &key.ID, nil)
 		return nil, fmt.Errorf("recording the agent key: %w", err)
 	}
 	row.APIKeyID = &key.ID
@@ -496,18 +525,15 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		}},
 	})
 	if err != nil {
-		s.discard(ctx, row, &key.ID)
+		s.undoStart(ctx, row, &key.ID, nil)
 		return nil, loomError(err)
 	}
 	if err := s.sessions.SetLoomSessionID(ctx, row.ID, loomID); err != nil {
-		if kerr := s.loom.Kill(ctx, loomID); kerr != nil {
-			log.Ctx(ctx).Error().Err(kerr).Int64("loom_session_id", loomID).Msg("killing an orphaned loom session")
-		}
-		s.discard(ctx, row, &key.ID)
+		s.undoStart(ctx, row, &key.ID, &loomID)
 		return nil, fmt.Errorf("recording the loom session id: %w", err)
 	}
 	row.LoomSessionID = &loomID
-	if s.itemProgress != nil {
+	if s.itemProgress != nil && !in.SkipStartProgress {
 		if _, err := s.itemProgress.StartProgress(ctx, info, projectKey, itemNumber); err != nil {
 			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", item.ID.String()).
 				Msg("moving the work item to in progress after an agent start")
@@ -573,6 +599,22 @@ func (s *AgentSessionService) namespaceSlug(ctx context.Context, projectID uuid.
 		return e.NamespaceSlug, nil
 	}
 	return model.DefaultNamespaceSlug, nil
+}
+
+// undoStart undoes a failed start: it kills loomID's session, when set, then
+// discards the row and keyID. It runs on a context detached from ctx's
+// cancellation, with a timeout of its own, because a start fails most often
+// when ctx is already done, and a cancelled context would leave the session,
+// the key and the row behind. The detached context keeps ctx's logger.
+func (s *AgentSessionService) undoStart(ctx context.Context, row *model.LoomSession, keyID *uuid.UUID, loomID *int64) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
+	defer cancel()
+	if loomID != nil {
+		if err := s.loom.Kill(ctx, *loomID); err != nil {
+			log.Ctx(ctx).Error().Err(err).Int64("loom_session_id", *loomID).Msg("killing an orphaned loom session")
+		}
+	}
+	s.discard(ctx, row, keyID)
 }
 
 // discard undoes a start: it revokes keyID, when set, and deletes the row.

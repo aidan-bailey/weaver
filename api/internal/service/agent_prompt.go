@@ -37,6 +37,8 @@ type agentPromptData struct {
 	Description    string
 	DescriptionCut bool
 	Instructions   string
+	// TransitionPrompt is the task a workflow transition gives the agent.
+	TransitionPrompt string
 }
 
 // agentSessionTitle is "[<displayID>] <title>" with whitespace collapsed, cut

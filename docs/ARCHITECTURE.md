@@ -182,11 +182,13 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
   snippets by `ts_headline` with matches marked `**…**`).
   - `memory_file_versions.search_vector` is a generated column over only the first 100,000
     characters of a version's content (migration `000075_memory_search`): `to_tsvector` fails
-    past 1 MB (a worst-case 256 KiB file reaches 899 KB), and that error would fail the memory
-    write itself. Text beyond 100,000 characters is not searchable.
+    past 1 MB (the worst measured 256 KiB file reaches 899 KB uncapped, and 4-byte text, which
+    the cap does not bind, about 750 KB), and that error would fail the memory write itself.
+    Text beyond 100,000 characters is not searchable.
   - One hit per file: the current version if it matches, else the newest matching version.
     `status` is `current`, `superseded` (a live file, an older version) or `deleted` (the file
-    is currently deleted; its tombstone never matches).
+    is currently deleted; the query excludes tombstones from matching with `NOT v.deleted`,
+    because an empty vector would satisfy a negation-only query such as `-foo`).
   - With `repository_id`, access is `resolveRepoAccess` (a bare 404 when denied). Without it,
     the service takes `ProjectService.ResolveScope` plus the caller's namespace memberships and
     filters in SQL, copying `userProjectAccessQuery`'s same-namespace clause

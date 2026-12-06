@@ -93,8 +93,12 @@ Create the pair with `make migrate-new name=memory_search` and take whatever num
   and a raised error here fails the memory write itself. This was measured on
   `pgvector/pgvector:pg16` during planning. 256 KiB of distinct short hyphenated words reached
   787 KB, and the same pattern built from a character that grows when lowercased (`Ⱥ`, U+023A)
-  reached 899 KB, 86% of the limit. Ordinary prose stays near 2× its size. With a cap of
-  100,000 characters, the worst of those patterns is 350 KB. Topic files are a few KB
+  reached 899 KB, 86% of the limit. Ordinary prose stays near 2× its size. For 1-2-byte text
+  the cap of 100,000 characters holds the worst measured pattern to about 350 KB. The cap does
+  not bind for 4-byte text, where 256 KiB is only about 65,000 characters: that is bounded by
+  the 256 KiB content cap itself, and the worst measured pattern (hyphenated pairs of distinct
+  4-byte ideographs, `A-B `, about 262,140 bytes) makes about 750 KB of lexemes and positions,
+  72% of the limit, so the insert still succeeds. Topic files are a few KB
   (`MEMORY.md` itself is capped at 25 KB), so the cap costs nothing in practice. Text past the
   first 100,000 characters of a file is not searchable. `left()` is immutable, as a generated
   column needs. The E2E spec pins both halves (below).
@@ -114,7 +118,8 @@ Each hit has a status:
 | `superseded` | the file is live and the hit is an older version | `v2 of 5 (superseded)` |
 | `deleted` | `memory_files.deleted_at IS NOT NULL` | `v3 (deleted 2026-11-01)` |
 
-A deleted file's current version is its tombstone, which never matches, so rule 2 always
+A deleted file's current version is its tombstone, which the query excludes from matching (`NOT v.deleted`: an empty
+vector would otherwise satisfy a negation-only query such as `-foo`), so rule 2 always
 applies to it.
 
 ### Ranking and limits

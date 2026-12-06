@@ -365,4 +365,56 @@ test.describe('Repository memory search API', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
   });
+
+  test('a file of 4-byte characters near 256 KiB is written and searchable', async ({ request, testUser, testProject }) => {
+    // The 100,000-character cap does not bind here (256 KiB of 4-byte characters is about
+    // 65,000 characters), so the content cap alone bounds the tsvector: this is the worst
+    // measured pattern, hyphenated pairs of distinct ideographs, at about 72% of the 1 MB limit.
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const head = `zqi${suffix}`;
+      const pairs: string[] = [];
+      let bytes = Buffer.byteLength(head, 'utf8');
+      for (let i = 0; ; i++) {
+        const pair = String.fromCodePoint(0x20000 + 2 * i) + '-' + String.fromCodePoint(0x20001 + 2 * i);
+        const size = Buffer.byteLength(` ${pair}`, 'utf8');
+        if (bytes + size > 262000) break;
+        pairs.push(pair);
+        bytes += size;
+      }
+      const content = `${head} ${pairs.join(' ')}`;
+      expect(Buffer.byteLength(content, 'utf8')).toBeLessThanOrEqual(262000);
+      expect(Buffer.byteLength(content, 'utf8')).toBeGreaterThan(250000);
+
+      const res = await put(request, testUser.token, repo.id, 'wide.md', { content });
+      expect(res.status()).toBe(201);
+      expect(await hits(await search(request, testUser.token, { q: head }))).toHaveLength(1);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a negation-only query never matches a deleted file by its tombstone', async ({ request, testUser, testProject }) => {
+    // A tombstone's empty tsvector satisfies a negated term, so the query must exclude
+    // tombstones from matching: one that did would be a hit with a NULL snippet and a 500.
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const user = testUser.token;
+      const tok = `zq${suffix}`;
+      const never = `zqnever${suffix}`;
+      expect((await put(request, user, repo.id, 'del.md', { content: `${tok} delta` })).status()).toBe(201);
+      expect((await request.delete(memories(repo.id, '/file?path=del.md'), { headers: auth(user) })).status()).toBe(204);
+      expect((await put(request, user, repo.id, 'live.md', { content: 'epsilon' })).status()).toBe(201);
+
+      for (const q of [`-${never}`, `${tok} or -${never}`]) {
+        const found = await hits(await search(request, user, { q, repository_id: repo.id }));
+        for (const h of found) expect(typeof h.snippet).toBe('string');
+        const del = found.find((h) => h.path === 'del.md')!;
+        expect(del).toMatchObject({ status: 'deleted', version: 1 });
+        expect(found.find((h) => h.path === 'live.md')).toMatchObject({ status: 'current' });
+      }
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
 });

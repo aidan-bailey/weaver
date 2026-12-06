@@ -288,6 +288,8 @@ func TestValidateAssistantSkill(t *testing.T) {
 		{name: "x", desc: strings.Repeat("é", 200), body: "b"},
 		{name: "x", desc: "two\nlines", body: "b", wantKey: "assistant_skill_description_invalid"},
 		{name: "x", desc: "", body: "b", wantKey: "assistant_skill_description_invalid"},
+		{name: "x", desc: "   ", body: "b", wantKey: "assistant_skill_description_invalid"},
+		{name: "x", desc: " \t ", body: "b", wantKey: "assistant_skill_description_invalid"},
 		{name: "x", desc: "d", body: "  \n", wantKey: "assistant_skill_body_required"},
 		{name: "x", desc: "d", body: strings.Repeat("a", 16385), wantKey: "assistant_skill_body_too_long", wantParams: map[string]string{"max": "16384"}},
 		{name: "x", desc: "d", body: strings.Repeat("a", 16384)},

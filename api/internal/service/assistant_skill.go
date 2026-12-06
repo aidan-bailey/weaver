@@ -146,7 +146,7 @@ func validateAssistantSkill(name, description, body *string) error {
 	}
 	if description != nil {
 		n := utf8.RuneCountInString(*description)
-		if n < 1 || n > assistantSkillMaxDescriptionRunes || strings.IndexFunc(*description, unicode.IsControl) >= 0 {
+		if n < 1 || n > assistantSkillMaxDescriptionRunes || strings.TrimSpace(*description) == "" || strings.IndexFunc(*description, unicode.IsControl) >= 0 {
 			return errAssistantSkillDescriptionInvalid
 		}
 	}

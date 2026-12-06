@@ -74,7 +74,7 @@ The owner picked **a stored full-text column**.
 
 ```sql
 ALTER TABLE memory_file_versions ADD COLUMN search_vector tsvector
-    GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED;
+    GENERATED ALWAYS AS (to_tsvector('english', left(coalesce(content, ''), 100000))) STORED;
 CREATE INDEX idx_memory_file_versions_search ON memory_file_versions USING GIN (search_vector);
 ```
 
@@ -88,9 +88,16 @@ Create the pair with `make migrate-new name=memory_search` and take whatever num
   English vector that arm can never match anything the English query misses (stop words are
   absent from the vector, and every other token normalizes the same way). It is left out.
 - Tombstones have NULL content and get an empty vector.
-- **The 1 MB limit.** A tsvector stores each distinct lexeme once, with at most 256 positions.
-  256 KiB of text stays well under 1 MB. A Go test can't prove that, so the E2E spec writes a
-  worst-case file (below).
+- **The 1 MB limit, and why only the first 100,000 characters are indexed.** `to_tsvector`
+  raises `string is too long for tsvector` when its lexemes and positions pass 1,048,575 bytes,
+  and a raised error here fails the memory write itself. This was measured on
+  `pgvector/pgvector:pg16` during planning. 256 KiB of distinct short hyphenated words reached
+  787 KB, and the same pattern built from a character that grows when lowercased (`Ⱥ`, U+023A)
+  reached 899 KB, 86% of the limit. Ordinary prose stays near 2× its size. With a cap of
+  100,000 characters, the worst of those patterns is 350 KB. Topic files are a few KB
+  (`MEMORY.md` itself is capped at 25 KB), so the cap costs nothing in practice. Text past the
+  first 100,000 characters of a file is not searchable. `left()` is immutable, as a generated
+  column needs. The E2E spec pins both halves (below).
 
 ### Which version represents a file
 
@@ -282,7 +289,9 @@ read-only, so the admin assistant can use them, like the code tools.
   - an outsider's search returns nothing for the same token, and their `repository_id` search
     is 404;
   - the `repository_id` filter excludes another readable repository's match;
-  - a 256 KiB worst-case file (many distinct short words) writes successfully and is found.
+  - a worst-case file just under 256 KiB (distinct `Ⱥ`-based hyphenated words) writes
+    successfully (201). A token at its start is found, and a token at its end (past 100,000
+    characters) is not. That second check fails if the cap is ever dropped.
 - Coverage of each touched package stays at 80%+.
 
 ### Docs

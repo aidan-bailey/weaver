@@ -2283,6 +2283,7 @@
   "memories.proposals.forFile_one": "{{count}} proposta para este arquivo",
   "memories.proposals.forFile_other": "{{count}} propostas para este arquivo",
   "memories.proposals.facts": "Fatos por trás desta proposta",
+  "memories.proposals.replacedBy": "Substituído por",
   "memories.proposals.kind.invalid": "Inválido",
   "memories.proposals.kind.duplicate": "Duplicado",
   "memories.proposals.stale": "Desatualizada",

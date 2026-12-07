@@ -125,6 +125,7 @@ export interface MemoryProposalFile {
 }
 
 /** A fact a proposal removes: `invalid` (overtaken by newer content) or `duplicate` (said twice). */
+/** `replaced_by` holds the text of the facts that took over (not their ids). */
 export interface MemoryProposalFact {
   id: string
   fact: string

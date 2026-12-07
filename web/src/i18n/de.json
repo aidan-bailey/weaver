@@ -2283,6 +2283,7 @@
   "memories.proposals.forFile_one": "{{count}} Vorschlag für diese Datei",
   "memories.proposals.forFile_other": "{{count}} Vorschläge für diese Datei",
   "memories.proposals.facts": "Fakten hinter diesem Vorschlag",
+  "memories.proposals.replacedBy": "Ersetzt durch",
   "memories.proposals.kind.invalid": "Ungültig",
   "memories.proposals.kind.duplicate": "Duplikat",
   "memories.proposals.stale": "Veraltet",

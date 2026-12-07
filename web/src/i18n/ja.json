@@ -2283,6 +2283,7 @@
   "memories.proposals.forFile_one": "このファイルに対する提案が {{count}} 件",
   "memories.proposals.forFile_other": "このファイルに対する提案が {{count}} 件",
   "memories.proposals.facts": "この提案の根拠となるファクト",
+  "memories.proposals.replacedBy": "置き換え先",
   "memories.proposals.kind.invalid": "無効",
   "memories.proposals.kind.duplicate": "重複",
   "memories.proposals.stale": "古い",

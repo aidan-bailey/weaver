@@ -2283,6 +2283,7 @@
   "memories.proposals.forFile_one": "此文件有 {{count}} 条提案",
   "memories.proposals.forFile_other": "此文件有 {{count}} 条提案",
   "memories.proposals.facts": "此提案涉及的事实",
+  "memories.proposals.replacedBy": "替换为",
   "memories.proposals.kind.invalid": "无效",
   "memories.proposals.kind.duplicate": "重复",
   "memories.proposals.stale": "已过时",

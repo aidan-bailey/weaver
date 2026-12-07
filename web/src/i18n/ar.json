@@ -2283,6 +2283,7 @@
   "memories.proposals.forFile_one": "{{count}} اقتراح لهذا الملف",
   "memories.proposals.forFile_other": "{{count}} اقتراح لهذا الملف",
   "memories.proposals.facts": "الحقائق وراء هذا الاقتراح",
+  "memories.proposals.replacedBy": "استُبدلت بـ",
   "memories.proposals.kind.invalid": "غير صالحة",
   "memories.proposals.kind.duplicate": "مكررة",
   "memories.proposals.stale": "قديم",

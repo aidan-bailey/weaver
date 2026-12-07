@@ -2388,6 +2388,7 @@
   "memories.proposals.forFile_one": "{{count}} proposal for this file",
   "memories.proposals.forFile_other": "{{count}} proposals for this file",
   "memories.proposals.facts": "Facts behind this proposal",
+  "memories.proposals.replacedBy": "Replaced by",
   "memories.proposals.kind.invalid": "Invalid",
   "memories.proposals.kind.duplicate": "Duplicate",
   "memories.proposals.stale": "Stale",

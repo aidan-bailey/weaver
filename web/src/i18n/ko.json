@@ -2283,6 +2283,7 @@
   "memories.proposals.forFile_one": "이 파일에 대한 제안 {{count}}개",
   "memories.proposals.forFile_other": "이 파일에 대한 제안 {{count}}개",
   "memories.proposals.facts": "이 제안의 근거가 된 팩트",
+  "memories.proposals.replacedBy": "대체한 팩트",
   "memories.proposals.kind.invalid": "무효",
   "memories.proposals.kind.duplicate": "중복",
   "memories.proposals.stale": "오래됨",

@@ -107,6 +107,20 @@ output through a forced tool call (anthropic_client.py:56, 184). The spike never
 client: it went through Claude Code instead. Proving it works is the build's first step
 (§13).
 
+**The §13 check, run 2026-12-07.** The service replayed the same 12 episodes through its
+ingest route with `LLM_PROVIDER=anthropic` and Haiku 5.5's default effort, and passed the
+bar:
+- all 12 episodes returned 200, over 217 calls with no failures and no `max_tokens` stops;
+- v2 of `loom-job-locks.md` invalidated v1's "not pushed" fact;
+- the identical v3 invalidated nothing;
+- 659,840 input and 52,734 output tokens, about $0.09, in 199 s (run 6: 11.6 min).
+
+The API accepts `effort: low` with a forced tool call, but forced calls skip thinking, so it
+saved nothing ($0.094), and in its one run it missed the v2 invalidation and invalidated 3
+facts on the identical v3. The service therefore sends no effort setting. Same-episode
+self-invalidations appeared again, and the "one of the sources" filter (§8.2, as refined
+in the plan) drops them.
+
 ## 6. Approaches
 
 ### 6.1 Where Graphiti runs
@@ -751,7 +765,8 @@ coverage per package.
   - **Effort:** the spike ran Haiku at effort low through Claude Code. If the API accepts
     an effort setting for `claude-haiku-5-5` alongside a forced tool call, the service
     sets `low` through a thin `AnthropicClient` subclass, matching what the spike
-    measured (my call).
+    measured (my call). Checked 2026-12-07: the API accepts it, but `low` failed the bar
+    and saved nothing, so the service sends no effort setting (§5).
   - **The bar** (my call): the 12-file run passes when:
     - every episode ingests, with no failed calls;
     - v2 of `loom-job-locks.md` invalidates v1's "not pushed" fact;

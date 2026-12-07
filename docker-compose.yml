@@ -198,7 +198,10 @@ services:
     environment:
       OLLAMA_HOST: http://ollama:11434
       LLM_PROVIDER: ${LLM_PROVIDER:-}
-      LLM_MODEL: ${LLM_MODEL:-}
+      # Only read with LLM_PROVIDER=openai. The default mirrors DEFAULT_MODELS
+      # in graphiti/app/settings.py, so an empty LLM_MODEL pulls the model the
+      # service will ask for.
+      LLM_MODEL: ${LLM_MODEL:-qwen3:8b}
 
   # Memory facts (optional, profile "graphiti"): a Weaver-owned service that
   # extracts the facts repository memory files state, into FalkorDB. Only the

@@ -304,6 +304,7 @@ A version that fails five times (a provider outage can exhaust the retries) stay
 | Variable | Value | Why |
 |---|---|---|
 | `LLM_PROVIDER` | `openai` | extract through the Ollama endpoint |
+| `LLM_MODEL` | optional; default `qwen3:8b` | the model `ollama-init` pulls and the service asks for; set it to use another Ollama model |
 | `OLLAMA_FLASH_ATTENTION` | `1` | smaller attention memory |
 | `OLLAMA_KV_CACHE_TYPE` | `q8_0` | a smaller key/value cache, so a 16K context fits |
 | `OLLAMA_CONTEXT_LENGTH` | `16384` | at 8K, Ollama silently cuts these prompts to about 4K tokens |

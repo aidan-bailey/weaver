@@ -13,6 +13,7 @@ import { MemoryDeletedView } from '@/components/repositories/memories/MemoryDele
 import { DeleteMemoryModal } from '@/components/repositories/memories/DeleteMemoryModal'
 import { ChangedSinceModal } from '@/components/repositories/memories/ChangedSinceModal'
 import { MemoryFactsPanel, RebuildFactsButton } from '@/components/repositories/memories/MemoryFactsPanel'
+import { MemoryGraphView } from '@/components/repositories/memories/MemoryGraphView'
 import { MemoryEmptyState } from '@/components/repositories/memories/MemoryEmptyState'
 import { MemoryHistory, type HistoryNav } from '@/components/repositories/memories/MemoryHistory'
 import { MemoryFileEdit } from '@/components/repositories/memories/MemoryFileEdit'
@@ -30,7 +31,9 @@ import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
 import { getLocalizedError } from '@/utils/apiError'
 import { toEditorText, toStoredText, usesCrlf } from '@/utils/memoryEol'
+import { memoryListRefetchInterval } from '@/utils/memoryFacts'
 import { NEW_MEMORY_TEMPLATE } from '@/utils/memoryFrontmatter'
+import { graphFilterParams, readGraphFilters } from '@/utils/memoryGraph'
 import { memoriesPath } from '@/utils/memoryUrls'
 import { isSystemAdmin } from '@/utils/sidebarNav'
 import type { MemoryDeletedFile, MemoryFactSource, MemoryFactsStatus, MemoryFile } from '@/utils/memoryTypes'
@@ -274,6 +277,7 @@ export function RepositoryMemoriesPage() {
   const showDeleted = searchParams.get('deleted') === '1'
   const historyActive = searchParams.get('tab') === 'history'
   const proposalsActive = searchParams.get('proposals') === '1'
+  const graphActive = searchParams.get('graph') === '1'
 
   const { data: repos, isLoading: reposLoading, error: reposError } = useProjectRepos(projectKey)
   const repo = repos?.find((r) => r.id === repoId)
@@ -412,6 +416,17 @@ export function RepositoryMemoriesPage() {
         }}
       />
     )
+  } else if (path === '' && graphActive && list.data.facts) {
+    body = (
+      <MemoryGraphView
+        repoId={repoId}
+        files={list.data.files}
+        polling={memoryListRefetchInterval(list.data) !== false}
+        filters={readGraphFilters(searchParams, list.data.files.map((f) => f.path))}
+        onFiltersChange={(f) => setSearchParams(new URLSearchParams({ ...keep, ...graphFilterParams(f) }), { replace: true })}
+        sourceHref={sourceHref}
+      />
+    )
   } else if (path === '') {
     body = (
       <div className="space-y-6">
@@ -482,6 +497,7 @@ export function RepositoryMemoriesPage() {
             list={list.data}
             currentPath={path}
             proposalsActive={proposalsActive && !!list.data?.facts}
+            graphActive={graphActive && !!list.data?.facts}
             showDeleted={showDeleted}
             onShowDeletedChange={setShowDeleted}
             newFileHref={newFileHref}

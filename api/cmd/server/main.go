@@ -1016,6 +1016,7 @@ func main() {
 				r.Route("/workflows", func(r chi.Router) {
 					r.Get("/", workflows.List)
 					r.Get("/statuses", workflows.ListSystemStatuses)
+					r.Get("/transition-action-options", transitionActions.Options)
 					r.Post("/", workflows.Create)
 					r.Route("/{workflowId}", func(r chi.Router) {
 						r.Get("/", workflows.Get)

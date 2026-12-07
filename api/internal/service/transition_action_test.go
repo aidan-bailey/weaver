@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -677,4 +678,81 @@ func TestTransitionActionPostOutputTaken_DisabledActionStillCounts(t *testing.T)
 	in2.PostOutputAsComment = ptr(true)
 	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in2)
 	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+}
+
+func TestTransitionActionService_Options(t *testing.T) {
+	f := newTransitionActionFixture()
+	opts, err := f.svc.Options(context.Background(), f.admin)
+	if err != nil {
+		t.Fatalf("Options: %v", err)
+	}
+
+	wantOrder := []string{model.TransitionActionStartSession, model.TransitionActionPromptSession, model.TransitionActionEndSession}
+	if len(opts.ActionTypes) != len(wantOrder) {
+		t.Fatalf("got %d action types, want %d", len(opts.ActionTypes), len(wantOrder))
+	}
+	for i, rule := range opts.ActionTypes {
+		if rule.Type != wantOrder[i] {
+			t.Errorf("action type %d = %q, want %q", i, rule.Type, wantOrder[i])
+		}
+		if !slices.Equal(rule.SessionPolicies, allowedSessionPolicies[rule.Type]) {
+			t.Errorf("%s session policies = %v, want %v", rule.Type, rule.SessionPolicies, allowedSessionPolicies[rule.Type])
+		}
+		wantRequired := rule.Type != model.TransitionActionEndSession
+		if rule.PromptRequired != wantRequired {
+			t.Errorf("%s prompt_required = %v, want %v", rule.Type, rule.PromptRequired, wantRequired)
+		}
+	}
+	if !slices.Equal(opts.ContextFields, model.TransitionActionContextFields) {
+		t.Errorf("context fields = %v", opts.ContextFields)
+	}
+	if !slices.Equal(opts.Placeholders, model.TransitionActionPlaceholders) {
+		t.Errorf("placeholders = %v", opts.Placeholders)
+	}
+	if opts.PromptMaxLength != 20000 {
+		t.Errorf("prompt max length = %d, want 20000", opts.PromptMaxLength)
+	}
+
+	// The result is a copy: changing it must not change the package's lists.
+	wantFields := slices.Clone(model.TransitionActionContextFields)
+	wantPlaceholders := slices.Clone(model.TransitionActionPlaceholders)
+	wantPolicies := slices.Clone(allowedSessionPolicies[model.TransitionActionStartSession])
+	opts.ContextFields[0] = "mutated"
+	opts.Placeholders[0] = "mutated"
+	opts.ActionTypes[0].SessionPolicies[0] = "mutated"
+	if !slices.Equal(model.TransitionActionContextFields, wantFields) {
+		t.Error("mutating the result changed model.TransitionActionContextFields")
+	}
+	if !slices.Equal(model.TransitionActionPlaceholders, wantPlaceholders) {
+		t.Error("mutating the result changed model.TransitionActionPlaceholders")
+	}
+	if !slices.Equal(allowedSessionPolicies[model.TransitionActionStartSession], wantPolicies) {
+		t.Error("mutating the result changed allowedSessionPolicies")
+	}
+}
+
+func TestTransitionActionTypeOrder_CoversEveryType(t *testing.T) {
+	got := slices.Clone(transitionActionTypeOrder)
+	slices.Sort(got)
+	want := make([]string, 0, len(allowedSessionPolicies))
+	for typ := range allowedSessionPolicies {
+		want = append(want, typ)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("transitionActionTypeOrder = %v, want the keys of allowedSessionPolicies %v", got, want)
+	}
+}
+
+func TestTransitionActionService_OptionsNonAdmin(t *testing.T) {
+	f := newTransitionActionFixture()
+	for _, info := range []*model.AuthInfo{nil, {UserID: uuid.New(), GlobalRole: model.RoleUser}} {
+		opts, err := f.svc.Options(context.Background(), info)
+		if !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("Options as %v: got %v, want forbidden", info, err)
+		}
+		if opts != nil {
+			t.Errorf("Options as %v returned %v with the error", info, opts)
+		}
+	}
 }

@@ -99,3 +99,26 @@ func TestMemoryQueries_EverWrittenCountsDeleted(t *testing.T) {
 		t.Errorf("everWrittenQuery filters on deleted_at: %s", everWrittenQuery)
 	}
 }
+
+// PutCuration is a multi-file compare-and-swap: it takes each file's row lock
+// with lockFileQuery, then compares current_version_id, a column of the locked
+// row itself, to the base the proposal was drafted from. A version joined in
+// the locking statement would be the one from before a wait.
+func TestMemoryCurationQueries_LockThenCheckBase(t *testing.T) {
+	if strings.Contains(lockFileQuery, "JOIN") || !strings.Contains(lockFileQuery, "SELECT id, current_version_id,") ||
+		!strings.Contains(lockFileQuery, "FOR UPDATE") {
+		t.Errorf("lockFileQuery must lock the file row and read its own current_version_id: %s", lockFileQuery)
+	}
+	// Acceptance is decided in the same transaction, from open only.
+	for name, want := range map[string][]string{
+		"acceptProposalQuery":        {"status = 'accepted'", "decided_by = $2", "decided_at = now()", "WHERE id = $1 AND source_repository_id = $3 AND status = 'open'"},
+		"setProposalFileResultQuery": {"result_version_id = $3", "proposal_id = $1 AND path = $2"},
+	} {
+		q := map[string]string{"acceptProposalQuery": acceptProposalQuery, "setProposalFileResultQuery": setProposalFileResultQuery}[name]
+		for _, w := range want {
+			if !strings.Contains(q, w) {
+				t.Errorf("%s lacks %q: %s", name, w, q)
+			}
+		}
+	}
+}

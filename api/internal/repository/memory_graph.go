@@ -290,6 +290,15 @@ const (
 	WHERE proposal_id = ANY($1)
 	ORDER BY proposal_id, path`
 
+	mgGetProposalQuery = `SELECT id, status, reason, issue_keys, fact_ids::text[], created_at
+	FROM memory_proposals
+	WHERE source_repository_id = $1 AND id = $2`
+
+	// mgSetProposalStatusQuery moves a proposal only from the status the
+	// caller read, so two people deciding at once do not both succeed.
+	mgSetProposalStatusQuery = `UPDATE memory_proposals SET status = $3, decided_by = $4, decided_at = now()
+	WHERE id = $1 AND status = $2`
+
 	// mgRejectedIssueKeysQuery lists the issues a person turned down, so
 	// curation does not draft them again.
 	mgRejectedIssueKeysQuery = `SELECT DISTINCT unnest(issue_keys)
@@ -938,37 +947,89 @@ func (r *MemoryGraphRepository) OpenProposals(ctx context.Context, repoID uuid.U
 	}
 	defer rows.Close()
 	out := []model.MemoryProposal{}
-	byID := map[uuid.UUID]int{}
-	ids := []string{}
 	for rows.Next() {
-		p := model.MemoryProposal{RepoID: repoID, Files: []model.MemoryProposalFile{}}
-		var keys, factIDs pq.StringArray
-		if err := rows.Scan(&p.ID, &p.Status, &p.Reason, &keys, &factIDs, &p.CreatedAt); err != nil {
-			return nil, fmt.Errorf("scanning open memory proposal: %w", err)
+		p, err := scanMemoryProposal(rows, repoID)
+		if err != nil {
+			return nil, err
 		}
-		p.IssueKeys = []string(keys)
-		p.FactIDs = make([]uuid.UUID, 0, len(factIDs))
-		for _, s := range factIDs {
-			id, err := uuid.Parse(s)
-			if err != nil {
-				return nil, fmt.Errorf("parsing memory proposal fact %q: %w", s, err)
-			}
-			p.FactIDs = append(p.FactIDs, id)
-		}
-		byID[p.ID] = len(out)
-		ids = append(ids, p.ID.String())
-		out = append(out, p)
+		out = append(out, *p)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating open memory proposals: %w", err)
 	}
-	if len(out) == 0 {
-		return out, nil
+	if err := r.attachProposalFiles(ctx, out); err != nil {
+		return nil, err
 	}
+	return out, nil
+}
 
+// GetProposal returns one of the repository's proposals, whatever its status,
+// with its files; model.ErrNotFound when the repository has no such proposal.
+func (r *MemoryGraphRepository) GetProposal(ctx context.Context, repoID, id uuid.UUID) (*model.MemoryProposal, error) {
+	p, err := scanMemoryProposal(r.db.QueryRowContext(ctx, mgGetProposalQuery, repoID, id), repoID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, model.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	one := []model.MemoryProposal{*p}
+	if err := r.attachProposalFiles(ctx, one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
+}
+
+// SetProposalStatus moves a proposal from one status to another, recording
+// who decided it; model.ErrConflict when it is not in the from status.
+func (r *MemoryGraphRepository) SetProposalStatus(ctx context.Context, id uuid.UUID, from, to string, userID uuid.UUID) error {
+	res, err := r.db.ExecContext(ctx, mgSetProposalStatusQuery, id, from, to, userID)
+	if err != nil {
+		return fmt.Errorf("setting memory proposal status: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("setting memory proposal status: %w", err)
+	}
+	if n == 0 {
+		return model.ErrConflict
+	}
+	return nil
+}
+
+// scanMemoryProposal reads a proposal's own columns; its Files are empty.
+func scanMemoryProposal(s interface{ Scan(dest ...any) error }, repoID uuid.UUID) (*model.MemoryProposal, error) {
+	p := model.MemoryProposal{RepoID: repoID, Files: []model.MemoryProposalFile{}}
+	var keys, factIDs pq.StringArray
+	if err := s.Scan(&p.ID, &p.Status, &p.Reason, &keys, &factIDs, &p.CreatedAt); err != nil {
+		return nil, fmt.Errorf("scanning memory proposal: %w", err)
+	}
+	p.IssueKeys = []string(keys)
+	p.FactIDs = make([]uuid.UUID, 0, len(factIDs))
+	for _, str := range factIDs {
+		id, err := uuid.Parse(str)
+		if err != nil {
+			return nil, fmt.Errorf("parsing memory proposal fact %q: %w", str, err)
+		}
+		p.FactIDs = append(p.FactIDs, id)
+	}
+	return &p, nil
+}
+
+// attachProposalFiles reads the files of the proposals into their Files.
+func (r *MemoryGraphRepository) attachProposalFiles(ctx context.Context, proposals []model.MemoryProposal) error {
+	if len(proposals) == 0 {
+		return nil
+	}
+	byID := make(map[uuid.UUID]int, len(proposals))
+	ids := make([]string, 0, len(proposals))
+	for i, p := range proposals {
+		byID[p.ID] = i
+		ids = append(ids, p.ID.String())
+	}
 	frows, err := r.db.QueryContext(ctx, mgProposalFilesQuery, pq.Array(ids))
 	if err != nil {
-		return nil, fmt.Errorf("listing memory proposal files: %w", err)
+		return fmt.Errorf("listing memory proposal files: %w", err)
 	}
 	defer frows.Close()
 	for frows.Next() {
@@ -977,7 +1038,7 @@ func (r *MemoryGraphRepository) OpenProposals(ctx context.Context, repoID uuid.U
 		var baseVersion sql.NullInt64
 		var result uuid.NullUUID
 		if err := frows.Scan(&pid, &f.Path, &f.FileID, &f.BaseVersionID, &baseVersion, &f.ProposedContent, &result); err != nil {
-			return nil, fmt.Errorf("scanning memory proposal file: %w", err)
+			return fmt.Errorf("scanning memory proposal file: %w", err)
 		}
 		f.BaseVersion = int(baseVersion.Int64)
 		if result.Valid {
@@ -985,12 +1046,12 @@ func (r *MemoryGraphRepository) OpenProposals(ctx context.Context, repoID uuid.U
 			f.ResultVersionID = &id
 		}
 		i := byID[pid]
-		out[i].Files = append(out[i].Files, f)
+		proposals[i].Files = append(proposals[i].Files, f)
 	}
 	if err := frows.Err(); err != nil {
-		return nil, fmt.Errorf("iterating memory proposal files: %w", err)
+		return fmt.Errorf("iterating memory proposal files: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 // RejectedIssueKeys returns the issue keys of the repository's rejected

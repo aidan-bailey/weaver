@@ -136,3 +136,12 @@ func TestMemoryGraphQueries_SupersedeByIDOnlyOpen(t *testing.T) {
 	requireContains(t, "mgSupersedeProposalsByIDQuery", mgSupersedeProposalsByIDQuery,
 		"status = 'superseded'", "id = ANY($1)", "status = 'open'")
 }
+
+func TestMemoryGraphQueries_ProposalLookupScopedToRepo(t *testing.T) {
+	requireContains(t, "mgGetProposalQuery", mgGetProposalQuery, "source_repository_id = $1", "id = $2")
+}
+
+func TestMemoryGraphQueries_SetProposalStatusGuardsFrom(t *testing.T) {
+	requireContains(t, "mgSetProposalStatusQuery", mgSetProposalStatusQuery,
+		"status = $3", "decided_by = $4", "decided_at = now()", "WHERE id = $1 AND status = $2")
+}

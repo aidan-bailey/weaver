@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -194,6 +195,124 @@ func TestMemoryHandler_FactsRoutesNeedAuth(t *testing.T) {
 		{http.MethodGet, memBase(uuid.New()) + "/facts?path=a.md"},
 		{http.MethodPost, memBase(uuid.New()) + "/facts/retry"},
 		{http.MethodPost, adminRebuildURL(uuid.New())},
+	} {
+		f := &fakeMemory{}
+		if rec := serveMemory(f, c.method, c.target, "", true); rec.Code != http.StatusUnauthorized || f.calls != 0 {
+			t.Errorf("%s %s: status %d, calls %d, want 401 and none", c.method, c.target, rec.Code, f.calls)
+		}
+	}
+}
+
+func TestMemoryHandler_ProposalsJSON(t *testing.T) {
+	id, base, fact := uuid.New(), uuid.New(), uuid.New()
+	created := time.Date(2026, 12, 7, 9, 30, 0, 0, time.FixedZone("x", 2*3600))
+	f := &fakeMemory{proposals: []service.MemoryProposalView{{
+		ID: id, Reason: "remove the outdated rule", CreatedAt: created, Stale: true,
+		Files: []service.MemoryProposalFileView{{Path: "notes/2026/a.md", BaseVersionID: base, BaseVersion: 4, ProposedContent: "new"}},
+		Facts: []service.MemoryProposalFact{{ID: fact, Fact: "old claim", Kind: "invalid", ReplacedBy: []string{"new claim"}}},
+	}, {ID: uuid.New()}}}
+	repo := uuid.New()
+	rec := serveMemory(f, http.MethodGet, memBase(repo)+"/proposals", "", false)
+	if rec.Code != http.StatusOK || f.repo != repo {
+		t.Fatalf("status %d, repo %v: %s", rec.Code, f.repo, rec.Body.String())
+	}
+	props := decodeData(t, rec)["proposals"].([]any)
+	p := props[0].(map[string]any)
+	if p["id"] != id.String() || p["reason"] != "remove the outdated rule" || p["stale"] != true ||
+		p["created_at"] != "2026-12-07T07:30:00Z" {
+		t.Errorf("proposal = %v", p)
+	}
+	file := p["files"].([]any)[0].(map[string]any)
+	if file["path"] != "notes/2026/a.md" || file["base_version_id"] != base.String() ||
+		file["base_version"] != float64(4) || file["proposed_content"] != "new" {
+		t.Errorf("file = %v", file)
+	}
+	fct := p["facts"].([]any)[0].(map[string]any)
+	if fct["id"] != fact.String() || fct["fact"] != "old claim" || fct["kind"] != "invalid" ||
+		len(fct["replaced_by"].([]any)) != 1 || fct["replaced_by"].([]any)[0] != "new claim" {
+		t.Errorf("fact = %v", fct)
+	}
+	// Lists a proposal has none of are [], never null.
+	bare := props[1].(map[string]any)
+	if files, ok := bare["files"].([]any); !ok || len(files) != 0 {
+		t.Errorf("files = %v, want []", bare["files"])
+	}
+	if facts, ok := bare["facts"].([]any); !ok || len(facts) != 0 {
+		t.Errorf("facts = %v, want []", bare["facts"])
+	}
+	// No proposals is an empty list.
+	rec = serveMemory(&fakeMemory{}, http.MethodGet, memBase(repo)+"/proposals", "", false)
+	if got, ok := decodeData(t, rec)["proposals"].([]any); !ok || len(got) != 0 {
+		t.Errorf("proposals = %v, want []", decodeData(t, rec)["proposals"])
+	}
+}
+
+func TestMemoryHandler_AcceptReturnsVersions(t *testing.T) {
+	vid1, vid2 := uuid.New(), uuid.New()
+	f := &fakeMemory{accepted: []model.MemoryVersion{
+		{ID: vid1, Path: "notes/2026/a.md", Version: 5}, {ID: vid2, Path: "b.md", Version: 2},
+	}}
+	repo, id := uuid.New(), uuid.New()
+	rec := serveMemory(f, http.MethodPost, memBase(repo)+"/proposals/"+id.String()+"/accept", "", false)
+	if rec.Code != http.StatusOK || f.repo != repo || f.proposalID != id || f.proposalOp != "accept" {
+		t.Fatalf("status %d, repo %v, proposal %v: %s", rec.Code, f.repo, f.proposalID, rec.Body.String())
+	}
+	vs := decodeData(t, rec)["versions"].([]any)
+	if len(vs) != 2 {
+		t.Fatalf("versions = %v", vs)
+	}
+	v := vs[0].(map[string]any)
+	if v["path"] != "notes/2026/a.md" || v["version"] != float64(5) || v["version_id"] != vid1.String() || len(v) != 3 {
+		t.Errorf("version = %v, want exactly path, version and version_id", v)
+	}
+}
+
+func TestMemoryHandler_AcceptStale409(t *testing.T) {
+	f := &fakeMemory{err: model.NewKeyedError(model.ErrConflict, "memory_proposal_stale", "the file changed since the proposal was drafted", nil)}
+	rec := serveMemory(f, http.MethodPost, memBase(uuid.New())+"/proposals/"+uuid.New().String()+"/accept", "", false)
+	if rec.Code != http.StatusConflict || !contains(rec.Body.String(), `"error_key":"memory_proposal_stale"`) {
+		t.Errorf("status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMemoryHandler_RejectAndRegenerate(t *testing.T) {
+	repo, id := uuid.New(), uuid.New()
+	f := &fakeMemory{}
+	rec := serveMemory(f, http.MethodPost, memBase(repo)+"/proposals/"+id.String()+"/reject", "", false)
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 || f.repo != repo || f.proposalID != id || f.proposalOp != "reject" {
+		t.Errorf("reject: status %d, body %q, repo %v, proposal %v, op %q", rec.Code, rec.Body.String(), f.repo, f.proposalID, f.proposalOp)
+	}
+	f = &fakeMemory{}
+	rec = serveMemory(f, http.MethodPost, memBase(repo)+"/proposals/"+id.String()+"/regenerate", "", false)
+	if rec.Code != http.StatusAccepted || f.repo != repo || f.proposalID != id || f.proposalOp != "regenerate" {
+		t.Errorf("regenerate: status %d, repo %v, proposal %v, op %q", rec.Code, f.repo, f.proposalID, f.proposalOp)
+	}
+	notOpen := model.NewKeyedError(model.ErrConflict, "memory_proposal_not_open", "the proposal is no longer open", nil)
+	for _, op := range []string{"reject", "regenerate"} {
+		rec = serveMemory(&fakeMemory{err: notOpen}, http.MethodPost, memBase(repo)+"/proposals/"+id.String()+"/"+op, "", false)
+		if rec.Code != http.StatusConflict || !contains(rec.Body.String(), `"error_key":"memory_proposal_not_open"`) {
+			t.Errorf("%s of a decided proposal: status %d: %s", op, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestMemoryHandler_BadProposalID404(t *testing.T) {
+	for _, op := range []string{"accept", "reject", "regenerate"} {
+		f := &fakeMemory{}
+		rec := serveMemory(f, http.MethodPost, memBase(uuid.New())+"/proposals/not-a-uuid/"+op, "", false)
+		if rec.Code != http.StatusNotFound || !contains(rec.Body.String(), `"error_key":"memory_proposal_not_found"`) || f.calls != 0 {
+			t.Errorf("%s: status %d, calls %d: %s", op, rec.Code, f.calls, rec.Body.String())
+		}
+	}
+}
+
+func TestMemoryHandler_ProposalRoutesNeedAuth(t *testing.T) {
+	id := uuid.New().String()
+	for _, c := range []struct{ method, target string }{
+		{http.MethodGet, memBase(uuid.New()) + "/proposals"},
+		{http.MethodPost, memBase(uuid.New()) + "/proposals/" + id + "/accept"},
+		{http.MethodPost, memBase(uuid.New()) + "/proposals/" + id + "/reject"},
+		{http.MethodPost, memBase(uuid.New()) + "/proposals/" + id + "/regenerate"},
 	} {
 		f := &fakeMemory{}
 		if rec := serveMemory(f, c.method, c.target, "", true); rec.Code != http.StatusUnauthorized || f.calls != 0 {

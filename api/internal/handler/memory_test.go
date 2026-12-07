@@ -38,6 +38,11 @@ type fakeMemory struct {
 
 	facts   *service.MemoryFileFacts
 	retried int
+
+	proposals  []service.MemoryProposalView
+	accepted   []model.MemoryVersion
+	proposalID uuid.UUID
+	proposalOp string // "reject" or "regenerate", the last one asked for
 }
 
 func (f *fakeMemory) List(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*service.MemorySet, error) {
@@ -94,6 +99,30 @@ func (f *fakeMemory) RequestFactsRebuild(_ context.Context, _ *model.AuthInfo, r
 	return f.err
 }
 
+func (f *fakeMemory) Proposals(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) ([]service.MemoryProposalView, error) {
+	f.calls++
+	f.repo = repoID
+	return f.proposals, f.err
+}
+
+func (f *fakeMemory) AcceptProposal(_ context.Context, _ *model.AuthInfo, repoID, id uuid.UUID) ([]model.MemoryVersion, error) {
+	f.calls++
+	f.repo, f.proposalID, f.proposalOp = repoID, id, "accept"
+	return f.accepted, f.err
+}
+
+func (f *fakeMemory) RejectProposal(_ context.Context, _ *model.AuthInfo, repoID, id uuid.UUID) error {
+	f.calls++
+	f.repo, f.proposalID, f.proposalOp = repoID, id, "reject"
+	return f.err
+}
+
+func (f *fakeMemory) RegenerateProposal(_ context.Context, _ *model.AuthInfo, repoID, id uuid.UUID) error {
+	f.calls++
+	f.repo, f.proposalID, f.proposalOp = repoID, id, "regenerate"
+	return f.err
+}
+
 // serveMemory sends a request through a chi router wired like main.go, with
 // a user in the context unless noAuth.
 func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httptest.ResponseRecorder {
@@ -116,6 +145,10 @@ func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httpt
 		r.Get("/versions/{versionId}", h.GetVersion)
 		r.Get("/facts", h.Facts)
 		r.Post("/facts/retry", h.RetryFacts)
+		r.Get("/proposals", h.Proposals)
+		r.Post("/proposals/{proposalId}/accept", h.AcceptProposal)
+		r.Post("/proposals/{proposalId}/reject", h.RejectProposal)
+		r.Post("/proposals/{proposalId}/regenerate", h.RegenerateProposal)
 	})
 	r.Post("/api/v1/admin/"+PathRepositories+"/{repoId}/"+PathMemories+"/rebuild", h.RebuildFacts)
 	var rd *strings.Reader

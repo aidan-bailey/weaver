@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -310,6 +311,43 @@ type memFacts struct {
 	statusErr, graphErr error
 
 	graphCalls, statusCalls, retryCalls, rebuildCalls int
+
+	// Proposals: proposals answers GetProposal by ID, open is OpenProposals'
+	// answer, statusSets and dues record the writes.
+	proposals    map[uuid.UUID]model.MemoryProposal
+	open         []model.MemoryProposal
+	statusSets   []statusSet
+	statusSetErr error
+	dues         []time.Time
+	dueErr       error
+}
+
+type statusSet struct {
+	id       uuid.UUID
+	from, to string
+	user     uuid.UUID
+}
+
+func (f *memFacts) GetProposal(_ context.Context, repoID, id uuid.UUID) (*model.MemoryProposal, error) {
+	p, ok := f.proposals[id]
+	if !ok || p.RepoID != repoID {
+		return nil, model.ErrNotFound
+	}
+	return &p, f.err
+}
+
+func (f *memFacts) SetProposalStatus(_ context.Context, id uuid.UUID, from, to string, userID uuid.UUID) error {
+	f.statusSets = append(f.statusSets, statusSet{id, from, to, userID})
+	return f.statusSetErr
+}
+
+func (f *memFacts) OpenProposals(_ context.Context, _ uuid.UUID) ([]model.MemoryProposal, error) {
+	return f.open, f.err
+}
+
+func (f *memFacts) SetCurationDue(_ context.Context, _ uuid.UUID, at time.Time) error {
+	f.dues = append(f.dues, at)
+	return f.dueErr
 }
 
 func (f *memFacts) RequestRebuild(_ context.Context, _ uuid.UUID) error {

@@ -24,6 +24,8 @@ type memStore struct {
 	calls        int
 	deletedCalls int
 	lastWrite    model.MemoryWrite
+	lastCuration model.MemoryCurationWrite
+	curationErr  error
 	lastDelete   model.MemoryDelete
 	lastBefore   int
 	lastLimit    int
@@ -59,6 +61,23 @@ func (f *memStore) Put(_ context.Context, w model.MemoryWrite) (*model.MemoryVer
 	f.calls++
 	f.lastWrite = w
 	return f.file, f.created, f.err
+}
+
+func (f *memStore) PutCuration(_ context.Context, w model.MemoryCurationWrite) ([]model.MemoryVersion, error) {
+	f.calls++
+	f.lastCuration = w
+	if f.curationErr != nil {
+		return nil, f.curationErr
+	}
+	out := make([]model.MemoryVersion, 0, len(w.Files))
+	for _, cf := range w.Files {
+		content, hash, user := cf.Content, cf.ContentHash, w.UserID
+		out = append(out, model.MemoryVersion{
+			ID: uuid.New(), FileID: uuid.New(), Path: cf.Path, Version: 4, Content: &content, ContentHash: &hash,
+			Author: model.MemoryAuthorCuration, UserID: &user,
+		})
+	}
+	return out, nil
 }
 
 func (f *memStore) Delete(_ context.Context, d model.MemoryDelete) (*model.MemoryVersion, error) {

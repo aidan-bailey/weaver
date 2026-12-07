@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -18,6 +19,10 @@ type MemoryFactStore interface {
 	RetryFailed(ctx context.Context, repoID uuid.UUID) (int, error)
 	RepoStatus(ctx context.Context, repoID uuid.UUID) (*model.MemoryGraphRepoStatus, error)
 	FactGraph(ctx context.Context, repoID uuid.UUID) (*model.MemoryFactGraph, error)
+	OpenProposals(ctx context.Context, repoID uuid.UUID) ([]model.MemoryProposal, error)
+	GetProposal(ctx context.Context, repoID, id uuid.UUID) (*model.MemoryProposal, error)         // model.ErrNotFound
+	SetProposalStatus(ctx context.Context, id uuid.UUID, from, to string, userID uuid.UUID) error // model.ErrConflict when the status is not from
+	SetCurationDue(ctx context.Context, repoID uuid.UUID, at time.Time) error
 }
 
 // MemoryGraphStatus reports whether Graphiti answered the API's last health probe.

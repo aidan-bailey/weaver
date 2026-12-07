@@ -29,6 +29,10 @@ type MemoryServicer interface {
 	Facts(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*service.MemoryFileFacts, error)
 	RetryFailedFacts(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (int, error)
 	RequestFactsRebuild(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error
+	Proposals(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) ([]service.MemoryProposalView, error)
+	AcceptProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) ([]model.MemoryVersion, error)
+	RejectProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) error
+	RegenerateProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) error
 }
 
 // MemoryHandler serves a repository's memory files under

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -18,6 +19,7 @@ type MemoryStore interface {
 	EverWritten(ctx context.Context, repoID uuid.UUID) (bool, error)
 	GetCurrent(ctx context.Context, repoID uuid.UUID, path string) (*model.MemoryVersion, error)
 	Put(ctx context.Context, w model.MemoryWrite) (*model.MemoryVersion, bool, error)
+	PutCuration(ctx context.Context, w model.MemoryCurationWrite) ([]model.MemoryVersion, error)
 	Delete(ctx context.Context, d model.MemoryDelete) (*model.MemoryVersion, error)
 	ListVersions(ctx context.Context, repoID uuid.UUID, path string, beforeVersion, limit int) ([]model.MemoryVersion, error)
 	GetVersion(ctx context.Context, repoID, versionID uuid.UUID) (*model.MemoryVersion, error)
@@ -65,6 +67,7 @@ type MemoryService struct {
 
 	facts       MemoryFactStore
 	graphStatus MemoryGraphStatus
+	now         func() time.Time
 }
 
 // NewMemoryService creates a MemoryService.
@@ -72,6 +75,7 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 	return &MemoryService{
 		store: d.Store, repos: d.Repos, members: d.NamespaceMembers, access: d.ProjectAccess,
 		users: d.Users, agentEmail: d.AgentUserEmail, facts: d.Facts, graphStatus: d.GraphStatus,
+		now: func() time.Time { return time.Now().UTC() },
 	}
 }
 

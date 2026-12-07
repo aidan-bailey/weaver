@@ -674,6 +674,10 @@ func main() {
 					r.Get("/versions/{versionId}", memories.GetVersion)
 					r.Get("/facts", memories.Facts)
 					r.Post("/facts/retry", memories.RetryFacts)
+					r.Get("/proposals", memories.Proposals)
+					r.Post("/proposals/{proposalId}/accept", memories.AcceptProposal)
+					r.Post("/proposals/{proposalId}/reject", memories.RejectProposal)
+					r.Post("/proposals/{proposalId}/regenerate", memories.RegenerateProposal)
 				})
 			})
 

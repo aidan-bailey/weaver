@@ -180,11 +180,16 @@ func (s *SearchService) SemanticEnabled(ctx context.Context) bool {
 // identically (model.ErrForbidden) and the endpoint never leaks whether a
 // project exists. Callers must treat the error as fatal for the request —
 // falling back to an unscoped search would silently widen the result set.
-func (s *SearchService) ResolveProjectScope(ctx context.Context, info *model.AuthInfo, projectKey string) (uuid.UUID, error) {
+//
+// Project keys are unique per namespace, not globally. A non-empty
+// namespaceSlug limits the lookup to that namespace's memberships; an empty
+// one keeps the historical behaviour of taking the first match anywhere.
+func (s *SearchService) ResolveProjectScope(ctx context.Context, info *model.AuthInfo, projectKey, namespaceSlug string) (uuid.UUID, error) {
 	key := strings.TrimSpace(projectKey)
 	if key == "" {
 		return uuid.Nil, fmt.Errorf("project key is required: %w", model.ErrValidation)
 	}
+	ns := strings.TrimSpace(namespaceSlug)
 
 	memberships, err := s.members.ListByUser(ctx, info.UserID)
 	if err != nil {
@@ -195,6 +200,9 @@ func (s *SearchService) ResolveProjectScope(ctx context.Context, info *model.Aut
 	// typed into the palette still resolves.
 	var fallback uuid.UUID
 	for _, m := range memberships {
+		if ns != "" && !strings.EqualFold(m.NamespaceSlug, ns) {
+			continue
+		}
 		if m.ProjectKey == key {
 			return m.ProjectID, nil
 		}
@@ -207,6 +215,38 @@ func (s *SearchService) ResolveProjectScope(ctx context.Context, info *model.Aut
 	}
 
 	return uuid.Nil, fmt.Errorf("project %q is not accessible: %w", key, model.ErrForbidden)
+}
+
+// ResolveNamespaceScope returns the IDs of every project the caller is a
+// member of (any role, customers included) in the namespace with the given
+// slug, compared case-insensitively. The caller narrows the search to them
+// through SearchFilter.ProjectIDs, which keeps the full/customer partition.
+//
+// A namespace that does not exist and one where the caller has no projects
+// are both model.ErrForbidden, so the endpoint never leaks whether a namespace
+// exists. Callers must treat the error as fatal: an empty ProjectIDs means
+// "no narrowing", so carrying on would widen the search to everything.
+func (s *SearchService) ResolveNamespaceScope(ctx context.Context, info *model.AuthInfo, namespaceSlug string) ([]uuid.UUID, error) {
+	slug := strings.TrimSpace(namespaceSlug)
+	if slug == "" {
+		return nil, fmt.Errorf("namespace slug is required: %w", model.ErrValidation)
+	}
+
+	memberships, err := s.members.ListByUser(ctx, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("listing user memberships: %w", err)
+	}
+
+	var ids []uuid.UUID
+	for _, m := range memberships {
+		if strings.EqualFold(m.NamespaceSlug, slug) {
+			ids = append(ids, m.ProjectID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("namespace %q is not accessible: %w", slug, model.ErrForbidden)
+	}
+	return ids, nil
 }
 
 // restrictAccessToProject narrows an already-resolved SearchAccess to a single

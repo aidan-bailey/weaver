@@ -611,3 +611,137 @@ func TestSearchHandler_ProjectScopeSemanticCarveOut(t *testing.T) {
 		t.Errorf("expected the out-of-scope project hit to survive, got %+v", resp.Data.Semantic.Results)
 	}
 }
+
+// --- namespace scoping (ADEVT-369) ---
+
+func scopedMembershipIn(projectID uuid.UUID, key, role, ns string) model.ProjectMemberWithProject {
+	m := scopedMembership(projectID, key, role)
+	m.NamespaceSlug = ns
+	return m
+}
+
+// GET /search?q=…&namespace=acme narrows every source to acme's projects.
+func TestSearchHandler_NamespaceScope(t *testing.T) {
+	a1, b1 := uuid.New(), uuid.New()
+	h, mocks := newScopedSearchHandler([]model.ProjectMemberWithProject{
+		scopedMembershipIn(a1, "A1", model.ProjectRoleMember, "acme"),
+		scopedMembershipIn(b1, "B1", model.ProjectRoleMember, "default"),
+	}, "")
+
+	w := doSearch(h, uuid.New(), "/search?q=login&namespace=acme")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := mocks.workItems.lastAccess.FullProjectIDs; len(got) != 1 || got[0] != a1 {
+		t.Errorf("expected work item search scoped to %s, got %v", a1, got)
+	}
+	if got := mocks.teams.lastProjectIDs; len(got) != 1 || got[0] != a1 {
+		t.Errorf("expected team search scoped to %s, got %v", a1, got)
+	}
+}
+
+// Unlike `project`, `namespace` narrows the semantic access set itself, so
+// project rows from other namespaces are dropped too.
+func TestSearchHandler_NamespaceScopeSemanticIncludesProjects(t *testing.T) {
+	embedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"embeddings":[[0.1,0.2,0.3]]}`))
+	}))
+	defer embedSrv.Close()
+
+	a1, b1 := uuid.New(), uuid.New()
+	h, mocks := newScopedSearchHandler([]model.ProjectMemberWithProject{
+		scopedMembershipIn(a1, "A1", model.ProjectRoleMember, "acme"),
+		scopedMembershipIn(b1, "B1", model.ProjectRoleOwner, "default"),
+	}, embedSrv.URL)
+
+	w := doSearch(h, uuid.New(), "/search?q=login&namespace=acme")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if mocks.embeddings.lastFilter == nil {
+		t.Fatal("expected the semantic search to run")
+	}
+	if mocks.embeddings.lastFilter.ScopeProjectID != nil {
+		t.Errorf("expected no project scope, got %s", *mocks.embeddings.lastFilter.ScopeProjectID)
+	}
+	if got := mocks.embeddings.lastAccess.FullProjectIDs; len(got) != 1 || got[0] != a1 {
+		t.Errorf("expected semantic access narrowed to %s, got %v", a1, got)
+	}
+}
+
+// A namespace the caller has no projects in is a 403, and no search runs:
+// an empty project set must never fall through to an unscoped search.
+func TestSearchHandler_NamespaceScopeForbidden(t *testing.T) {
+	for _, accept := range []string{"application/json", "text/event-stream"} {
+		t.Run(accept, func(t *testing.T) {
+			h, mocks := newScopedSearchHandler([]model.ProjectMemberWithProject{
+				scopedMembershipIn(uuid.New(), "A1", model.ProjectRoleMember, "acme"),
+			}, "")
+
+			r := chi.NewRouter()
+			r.Get("/search", h.Search)
+			req := httptest.NewRequest(http.MethodGet, "/search?q=login&namespace=secret", nil)
+			req.Header.Set("Accept", accept)
+			req = req.WithContext(model.ContextWithAuthInfo(req.Context(), &model.AuthInfo{
+				UserID:     uuid.New(),
+				GlobalRole: model.RoleUser,
+			}))
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), "namespace not found or not accessible") {
+				t.Errorf("unexpected body %q", w.Body.String())
+			}
+			if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+				t.Errorf("expected a JSON error, got Content-Type %q", ct)
+			}
+			if strings.Contains(w.Body.String(), "event:") {
+				t.Errorf("expected no SSE events, got %q", w.Body.String())
+			}
+			if mocks.workItems.lastAccess.UserID != uuid.Nil || mocks.teams.lastProjectIDs != nil {
+				t.Errorf("expected no search to run, got work item access %+v, team projects %v",
+					mocks.workItems.lastAccess, mocks.teams.lastProjectIDs)
+			}
+		})
+	}
+}
+
+// With `namespace`, the `project` key resolves inside that namespace.
+func TestSearchHandler_ProjectWithinNamespace(t *testing.T) {
+	acmeTF, defaultTF, a1 := uuid.New(), uuid.New(), uuid.New()
+	memberships := []model.ProjectMemberWithProject{
+		scopedMembershipIn(acmeTF, "TF", model.ProjectRoleMember, "acme"),
+		scopedMembershipIn(defaultTF, "TF", model.ProjectRoleMember, "default"),
+		scopedMembershipIn(a1, "A1", model.ProjectRoleMember, "acme"),
+	}
+
+	for _, tc := range []struct {
+		target string
+		want   uuid.UUID
+	}{
+		{"/search?q=login&project=TF&namespace=acme", acmeTF},
+		{"/search?q=login&project=TF&namespace=default", defaultTF},
+	} {
+		h, mocks := newScopedSearchHandler(memberships, "")
+		w := doSearch(h, uuid.New(), tc.target)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d: %s", tc.target, w.Code, w.Body.String())
+		}
+		if got := mocks.workItems.lastAccess.FullProjectIDs; len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: expected work item search scoped to %s, got %v", tc.target, tc.want, got)
+		}
+	}
+
+	h, _ := newScopedSearchHandler(memberships, "")
+	w := doSearch(h, uuid.New(), "/search?q=login&project=A1&namespace=default")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for a project outside the namespace, got %d: %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "project not found or not accessible") {
+		t.Errorf("unexpected body %q", w.Body.String())
+	}
+}

@@ -55,7 +55,7 @@ type errorEventPayload struct {
 	} `json:"error"`
 }
 
-// Search handles GET /api/v1/search?q=...&entity_type=work_item,comment&project=TF&limit=20
+// Search handles GET /api/v1/search?q=...&entity_type=work_item,comment&project=TF&namespace=acme&limit=20
 // Supports SSE streaming (Accept: text/event-stream) and regular JSON responses.
 //
 // The optional `project` parameter takes a project key and scopes the
@@ -63,6 +63,10 @@ type errorEventPayload struct {
 // attachment) to that project. Results of type `project` stay global so a
 // client can navigate across projects. Omitting it searches everything the
 // caller can reach, which is the historical behaviour.
+//
+// The optional `namespace` parameter takes a namespace slug and narrows every
+// entity type, `project` included, to the caller's memberships in that
+// namespace. With it, `project` resolves its key inside that namespace.
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
@@ -91,12 +95,31 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Optional namespace scope, given as a namespace slug. Like the project
+	// scope below, it is resolved before any streaming starts and is fatal when
+	// it cannot be resolved: an empty ProjectIDs means "no narrowing", so a
+	// namespace with no visible projects must never reach the search.
+	namespaceSlug := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	if namespaceSlug != "" {
+		projectIDs, err := h.search.ResolveNamespaceScope(r.Context(), info, namespaceSlug)
+		if err != nil {
+			if errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrNotFound) {
+				writeError(w, http.StatusForbidden, CodeForbidden, "namespace not found or not accessible")
+				return
+			}
+			log.Ctx(r.Context()).Error().Err(err).Str("namespace", namespaceSlug).Msg("failed to resolve search namespace scope")
+			writeError(w, http.StatusInternalServerError, CodeInternalError, "search failed")
+			return
+		}
+		filter.ProjectIDs = projectIDs
+	}
+
 	// Optional project scope, given as a project key like the rest of the API.
 	// Resolved before any streaming starts so a bad scope is reported as a
 	// normal JSON error even for SSE requests, and treated as fatal — a scope
 	// that cannot be resolved must never degrade into an unscoped search.
 	if projectKey := strings.TrimSpace(r.URL.Query().Get("project")); projectKey != "" {
-		projectID, err := h.search.ResolveProjectScope(r.Context(), info, projectKey)
+		projectID, err := h.search.ResolveProjectScope(r.Context(), info, projectKey, namespaceSlug)
 		if err != nil {
 			if errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrNotFound) {
 				// Identical response whether the project does not exist or the

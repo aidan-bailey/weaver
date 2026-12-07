@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { useUpdateWorkItem } from '@/hooks/useWorkItems'
@@ -34,6 +34,8 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
   const updateMutation = useUpdateWorkItem(projectKey)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
   const [transitionMessages, setTransitionMessages] = useState<string[]>([])
+  // Moves still waiting for the API: the banner is cleared only when none is, so a second move keeps the first one's warning.
+  const movesInFlight = useRef(0)
 
   const columns = useMemo(
     () => statusBoardColumns(statuses, (s) => t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })),
@@ -48,11 +50,17 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
       if (needsStartConfirm({ blocker_summary: item.blocker_summary }, from, to) && !(await confirmStartBlocked({ projectKey, itemNumber: item.item_number }))) {
         return
       }
-      setTransitionMessages([])
-      updateMutation.mutate(
-        { itemNumber: item.item_number, input: { status: toStatus } },
-        { onSuccess: (data) => setTransitionMessages(transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))) },
-      )
+      if (movesInFlight.current === 0) setTransitionMessages([])
+      movesInFlight.current++
+      try {
+        const data = await updateMutation.mutateAsync({ itemNumber: item.item_number, input: { status: toStatus } })
+        const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, item.display_id))
+        if (added.length > 0) setTransitionMessages((prev) => [...prev, ...added])
+      } catch {
+        // The red banner reads the mutation's error state.
+      } finally {
+        movesInFlight.current--
+      }
     },
     [statuses, confirmStartBlocked, projectKey, updateMutation, t],
   )

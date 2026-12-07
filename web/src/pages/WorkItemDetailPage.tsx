@@ -87,17 +87,21 @@ export function WorkItemDetailPage() {
       ? transitionState.messages
       : []
   const dismissTransitionMessages = useCallback(() => setTransitionState(null), [])
-  /** A sidebar edit; a status change shows the transition actions that failed. */
-  const updateFromSidebar = (input: UpdateWorkItemInput) => {
+  /** A sidebar edit. A status change clears the shown warnings, and the actions it fails are added to them. */
+  const updateFromSidebar = async (input: UpdateWorkItemInput) => {
     const target = { projectKey: projectKey ?? '', itemNumber }
-    setTransitionState(null)
-    updateMutation.mutate(
-      { itemNumber, input },
-      {
-        onSuccess: (data) =>
-          setTransitionState({ ...target, messages: transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t)) }),
-      },
-    )
+    if (input.status !== undefined) setTransitionState(null)
+    try {
+      const data = await updateMutation.mutateAsync({ itemNumber, input })
+      const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))
+      if (added.length === 0) return
+      setTransitionState((prev) => {
+        const kept = prev && prev.projectKey === target.projectKey && prev.itemNumber === target.itemNumber ? prev.messages : []
+        return { ...target, messages: [...kept, ...added] }
+      })
+    } catch {
+      // The update error shows from the mutation's error state.
+    }
   }
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
   const currentDisplayId = projectKey && itemNumber ? `${projectKey}-${itemNumber}` : ''

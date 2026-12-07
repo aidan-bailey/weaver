@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { isAxiosError } from 'axios'
 import { memoriesApi } from '@/api/memories'
 import { getErrorKey } from '@/utils/apiError'
+import { factsRefetchInterval, memoryListRefetchInterval } from '@/utils/memoryFacts'
 import { decideWrite, type WriteCheck } from '@/utils/memoryWriteCheck'
 
 export const memoryKeys = {
@@ -29,6 +30,8 @@ export function useMemoryList(repoId: string, includeDeleted: boolean) {
     // Toggling include_deleted changes the key; keep the shown list until the other variant arrives.
     // Only within one repository: another repository's files must never stand in for this one's.
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === repoId ? prev : undefined),
+    // The backfill's progress line moves while the worker extracts.
+    refetchInterval: (query) => memoryListRefetchInterval(query.state.data),
     retry: retryUnlessClientError,
   })
 }
@@ -42,12 +45,13 @@ export function useMemoryFile(repoId: string, path: string, enabled: boolean) {
   })
 }
 
-/** A file's facts. A 404 (`memory_facts_disabled`) is final, so it is never retried. */
+/** A file's facts, polled while `extracting`. A 404 (`memory_facts_disabled`) is final, so it is never retried. */
 export function useMemoryFacts(repoId: string, path: string, enabled: boolean) {
   return useQuery({
     queryKey: memoryKeys.facts(repoId, path),
     queryFn: () => memoriesApi.getFacts(repoId, path),
     enabled,
+    refetchInterval: (query) => factsRefetchInterval(query.state.data),
     retry: retryUnlessClientError,
   })
 }

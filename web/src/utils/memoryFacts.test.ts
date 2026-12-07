@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { backfillProgress, factsHeader, proposalsTouching, sourceLabel } from './memoryFacts'
+import {
+  backfillProgress,
+  factsHeader,
+  factsRefetchInterval,
+  FACTS_POLL_MS,
+  memoryListRefetchInterval,
+  proposalsTouching,
+  sourceLabel,
+} from './memoryFacts'
 import type { MemoryFactsState, MemoryFactsStatus, MemoryFileFacts, MemoryProposal } from './memoryTypes'
 
 const st: MemoryFactsStatus = { available: true, caught_up: true, versions_total: 0, versions_done: 0, failed: 0 }
@@ -27,6 +35,32 @@ describe('backfillProgress', () => {
     expect(backfillProgress({ ...st, caught_up: false, versions_done: 12, versions_total: 95 })).toEqual({ done: 12, total: 95 })
     expect(backfillProgress({ ...st, caught_up: true })).toBeNull()
     expect(backfillProgress(null)).toBeNull()
+  })
+})
+
+describe('memoryListRefetchInterval', () => {
+  it('polls every 10 s while the backfill has not caught up', () => {
+    expect(FACTS_POLL_MS).toBe(10_000)
+    expect(memoryListRefetchInterval({ facts: { ...st, caught_up: false } })).toBe(FACTS_POLL_MS)
+  })
+
+  it('does not poll once caught up, with facts off or with no list yet', () => {
+    expect(memoryListRefetchInterval({ facts: st })).toBe(false)
+    expect(memoryListRefetchInterval({ facts: null })).toBe(false)
+    expect(memoryListRefetchInterval(undefined)).toBe(false)
+  })
+})
+
+describe('factsRefetchInterval', () => {
+  it('polls every 10 s while the file is being extracted', () => {
+    expect(factsRefetchInterval(ff('extracting'))).toBe(FACTS_POLL_MS)
+  })
+
+  it('does not poll in any other state or with no facts yet', () => {
+    for (const state of ['current', 'failed', 'too_large', 'not_extracted'] as const) {
+      expect(factsRefetchInterval(ff(state))).toBe(false)
+    }
+    expect(factsRefetchInterval(undefined)).toBe(false)
   })
 })
 

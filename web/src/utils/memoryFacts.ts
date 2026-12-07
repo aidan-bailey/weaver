@@ -5,6 +5,7 @@ import type {
   MemoryFactsState,
   MemoryFactsStatus,
   MemoryFileFacts,
+  MemoryList,
   MemoryProposal,
 } from '@/utils/memoryTypes'
 
@@ -19,6 +20,19 @@ export function factsHeader(status: MemoryFactsStatus, facts: MemoryFileFacts): 
 export function backfillProgress(status: MemoryFactsStatus | null): { done: number; total: number } | null {
   if (!status || status.caught_up) return null
   return { done: status.versions_done, total: status.versions_total }
+}
+
+/** How often the memory queries refetch while the facts backfill is running. */
+export const FACTS_POLL_MS = 10_000
+
+/** Poll the memory list while the facts backfill has not caught up, so its progress line moves. */
+export function memoryListRefetchInterval(list: Pick<MemoryList, 'facts'> | undefined): number | false {
+  return list?.facts && !list.facts.caught_up ? FACTS_POLL_MS : false
+}
+
+/** Poll a file's facts while they are being extracted, so the panel leaves "Extracting…" by itself. */
+export function factsRefetchInterval(facts: Pick<MemoryFileFacts, 'state'> | undefined): number | false {
+  return facts?.state === 'extracting' ? FACTS_POLL_MS : false
 }
 
 /** "v4" for a version of the file being shown, "other.md v2" for one of another file. */

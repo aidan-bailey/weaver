@@ -306,6 +306,8 @@ type memFacts struct {
 	status  *model.MemoryGraphRepoStatus
 	retried int
 	err     error
+	// statusErr, when set, fails only RepoStatus.
+	statusErr error
 
 	graphCalls, statusCalls, retryCalls, rebuildCalls int
 }
@@ -322,6 +324,9 @@ func (f *memFacts) RetryFailed(_ context.Context, _ uuid.UUID) (int, error) {
 
 func (f *memFacts) RepoStatus(_ context.Context, _ uuid.UUID) (*model.MemoryGraphRepoStatus, error) {
 	f.statusCalls++
+	if f.statusErr != nil {
+		return nil, f.statusErr
+	}
 	return f.status, f.err
 }
 
@@ -445,11 +450,33 @@ func TestMemoryService_ListAddsStatusWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestMemoryService_ListFactsErrorFails(t *testing.T) {
+// A fault in the fact reads must not fail the list: Loom's launch fetch reads it.
+func TestMemoryService_ListSurvivesFactsErrors(t *testing.T) {
 	boom := errors.New("boom")
-	e := newFactsEnv(&memFacts{err: boom}, &memGraphStatus{})
+	ok := newFactFixture().g
+	for _, c := range []struct {
+		name  string
+		facts *memFacts
+	}{
+		{"FactGraph fails", &memFacts{err: boom, status: &model.MemoryGraphRepoStatus{}}},
+		{"RepoStatus fails", &memFacts{graph: ok, statusErr: boom}},
+	} {
+		e := newFactsEnv(c.facts, &memGraphStatus{up: true})
+		e.store.current = []model.MemoryVersion{memFile("a.md", "")}
+		set, err := e.svc.List(context.Background(), e.info, e.repoID, false)
+		if err != nil {
+			t.Errorf("%s: err = %v, want the list", c.name, err)
+			continue
+		}
+		if len(set.Files) != 1 || set.Facts != nil || len(set.InvalidFacts) != 0 || set.OpenProposals != 0 || set.IndexSource != "frontmatter" {
+			t.Errorf("%s: set = %+v, want the files with the fact fields degraded", c.name, set)
+		}
+	}
+	// A failure of the existing list queries still fails the list.
+	e := newFactsEnv(&memFacts{graph: ok, status: &model.MemoryGraphRepoStatus{}}, &memGraphStatus{})
+	e.store.err = boom
 	if _, err := e.svc.List(context.Background(), e.info, e.repoID, false); !errors.Is(err, boom) {
-		t.Errorf("err = %v, want boom wrapped", err)
+		t.Errorf("store error: err = %v, want boom wrapped", err)
 	}
 }
 

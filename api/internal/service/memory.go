@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -200,8 +201,12 @@ func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID u
 		InvalidFacts: map[string]int{}, IndexSource: MemoryIndexFrontmatter,
 	}
 	if s.facts != nil {
+		// The fact fields are enrichment: a fault in reading them must not
+		// fail the list, which Loom's launch fetch depends on. factsForList
+		// writes to set only after both reads succeed, so the fields stay degraded.
 		if err := s.factsForList(ctx, repoID, set); err != nil {
-			return nil, err
+			log.Ctx(ctx).Error().Err(err).Str("repository_id", repoID.String()).
+				Msg("reading memory facts for the memory list; listing without them")
 		}
 	}
 	if includeDeleted {

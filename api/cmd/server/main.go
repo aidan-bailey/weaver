@@ -37,6 +37,10 @@ import (
 // commitSHA is set at build time via -ldflags.
 var commitSHA = "dev"
 
+// minTransitionActionTimeout is the floor under which LOOM_TRANSITION_ACTION_TIMEOUT
+// warns: loom's Create takes up to 60 s, plus a margin.
+const minTransitionActionTimeout = 65 * time.Second
+
 func main() {
 	migrateOnly := flag.Bool("migrate-only", false, "Run migrations and exit")
 	flag.Parse()
@@ -348,6 +352,12 @@ func main() {
 			WeaverURL:      loomCfg.AgentWeaverURL,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+		// A start_session action spends up to 60 s in loom's Create; a shorter
+		// deadline fires while that is in flight and the session may still start.
+		if loomCfg.TransitionActionTimeout < minTransitionActionTimeout {
+			log.Warn().Dur("timeout", loomCfg.TransitionActionTimeout).
+				Msgf("LOOM_TRANSITION_ACTION_TIMEOUT is under %s, loom's session start timeout plus its margin: a start_session action can time out while loom is still starting the session", minTransitionActionTimeout)
+		}
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)

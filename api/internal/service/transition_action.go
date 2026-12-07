@@ -92,6 +92,18 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		return nil, err
 	}
 
+	taken, err := s.postOutputTaken(ctx, transitionID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	post := !taken
+	if input.PostOutputAsComment != nil {
+		post = *input.PostOutputAsComment
+	}
+	if post && taken {
+		return nil, errPostOutputTaken()
+	}
+
 	a := &model.TransitionAction{
 		ID:                  uuid.New(),
 		TransitionID:        transitionID,
@@ -99,7 +111,7 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		Prompt:              input.Prompt,
 		ContextFields:       input.ContextFields,
 		SessionPolicy:       input.SessionPolicy,
-		PostOutputAsComment: input.PostOutputAsComment == nil || *input.PostOutputAsComment,
+		PostOutputAsComment: post,
 		Enabled:             input.Enabled == nil || *input.Enabled,
 	}
 	if a.SessionPolicy == "" {
@@ -148,6 +160,15 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		a.SessionPolicy = *input.SessionPolicy
 	}
 	if input.PostOutputAsComment != nil {
+		if *input.PostOutputAsComment {
+			taken, err := s.postOutputTaken(ctx, transitionID, actionID)
+			if err != nil {
+				return nil, err
+			}
+			if taken {
+				return nil, errPostOutputTaken()
+			}
+		}
 		a.PostOutputAsComment = *input.PostOutputAsComment
 	}
 	if input.Enabled != nil {
@@ -164,6 +185,24 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		return nil, fmt.Errorf("updating transition action: %w", err)
 	}
 	return s.getAction(ctx, transitionID, actionID)
+}
+
+// postOutputTaken reports whether an action other than exceptID on the
+// transition posts its output as a comment. A disabled action counts, as it
+// does in the admin's list.
+func (s *TransitionActionService) postOutputTaken(ctx context.Context, transitionID, exceptID uuid.UUID) (bool, error) {
+	actions, err := s.repo.ListByTransition(ctx, transitionID)
+	if err != nil {
+		return false, fmt.Errorf("listing transition actions: %w", err)
+	}
+	return slices.ContainsFunc(actions, func(a model.TransitionAction) bool {
+		return a.ID != exceptID && a.PostOutputAsComment
+	}), nil
+}
+
+func errPostOutputTaken() error {
+	return model.NewKeyedError(model.ErrValidation, "transition_action_post_output_taken",
+		"Another action on this transition already posts its output as a comment.", nil)
 }
 
 // Delete removes an action.

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, promptRequired, promptLength, validatePrompt, promptError,
-  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary,
+  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -160,5 +160,24 @@ describe('promptSummary', () => {
   it('is the first non-blank line, trimmed', () => {
     expect(promptSummary('Work on {{title}}\nmore')).toBe('Work on {{title}}')
     expect(promptSummary('\n  \n  Work on {{title}}  \nmore')).toBe('Work on {{title}}')
+  })
+})
+
+describe('postOutputTaken', () => {
+  const posting = { id: 'a', post_output_as_comment: true }
+  const quiet = { id: 'b', post_output_as_comment: false }
+
+  it('is false when no action posts', () => {
+    expect(postOutputTaken([], null)).toBe(false)
+    expect(postOutputTaken([quiet], null)).toBe(false)
+  })
+
+  it('is true when another action posts, whether adding or editing', () => {
+    expect(postOutputTaken([posting, quiet], null)).toBe(true)
+    expect(postOutputTaken([posting, quiet], 'b')).toBe(true)
+  })
+
+  it('ignores the action being edited', () => {
+    expect(postOutputTaken([posting, quiet], 'a')).toBe(false)
   })
 })

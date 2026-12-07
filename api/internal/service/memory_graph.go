@@ -75,6 +75,9 @@ type MemoryGraphService struct {
 	graph            GraphitiClient
 	curationDebounce time.Duration
 	now              func() time.Time
+	// lastSweep is when the orphan sweep last ran. The scheduler runs one
+	// task's Fn at a time, so it needs no lock.
+	lastSweep time.Time
 }
 
 // NewMemoryGraphService returns a MemoryGraphService over the given dependencies.
@@ -116,7 +119,8 @@ func (s *MemoryGraphService) Ingest(ctx context.Context) error {
 	}
 
 	var firstErr error
-	for !spent() {
+	outage := false
+	for !outage && !spent() {
 		repos, err := s.store.ReposWithPending(ctx)
 		if err != nil {
 			return fmt.Errorf("listing repositories with pending memory versions: %w", err)
@@ -127,13 +131,20 @@ func (s *MemoryGraphService) Ingest(ctx context.Context) error {
 				break
 			}
 			did, err := s.processRepo(ctx, repoID)
+			progress = progress || did
+			if errors.Is(err, errOutageRecorded) {
+				// Health is only checked at the tick's start; carrying on
+				// would cost every other pending version an attempt.
+				log.Ctx(ctx).Warn().Msg("memory graph: graphiti went away mid-tick, ending the tick")
+				outage = true
+				break
+			}
 			if err != nil {
 				log.Ctx(ctx).Error().Err(err).Str("repo_id", repoID.String()).Msg("memory graph: processing a repository failed")
 				if firstErr == nil {
 					firstErr = err
 				}
 			}
-			progress = progress || did
 		}
 		if !progress {
 			break
@@ -176,10 +187,16 @@ func (s *MemoryGraphService) discover(ctx context.Context, spent func() bool) er
 	return nil
 }
 
-// processRepo takes the repository's lease, handles its next eligible version
-// and releases the lease. did is false when it handled nothing that would
-// change the next pick: the lease was refused, nothing was eligible, or a
-// rebuild made the result stale.
+// errOutageRecorded is returned, after the failure itself was recorded, when
+// the failure was Graphiti being unreachable. Ingest ends its round loop on it
+// and does not count it as a failure of the repository.
+var errOutageRecorded = errors.New("graphiti became unavailable")
+
+// processRepo takes the repository's lease, supersedes the versions a later
+// tombstone makes pointless, handles its next eligible version and releases
+// the lease. did is false when it changed nothing that would alter the next
+// pick: the lease was refused, nothing was eligible, or a rebuild made the
+// result stale.
 func (s *MemoryGraphService) processRepo(ctx context.Context, repoID uuid.UUID) (did bool, err error) {
 	gen, ok, err := s.store.ClaimRepo(ctx, repoID, s.now().Add(memoryGraphLease))
 	if err != nil {
@@ -199,15 +216,71 @@ func (s *MemoryGraphService) processRepo(ctx context.Context, repoID uuid.UUID) 
 	if err != nil {
 		return false, fmt.Errorf("listing pending memory versions: %w", err)
 	}
+	superseded, err := s.supersedeBeforeTombstones(ctx, pending)
+	if err != nil {
+		return false, err
+	}
+	if len(superseded) > 0 {
+		did = true
+		pending = withoutVersions(pending, superseded)
+	}
 	next := pickNext(pending, s.now())
 	if next == nil {
-		return false, nil
+		return did, nil
 	}
 	if next.Deleted {
-		did, err = s.processTombstone(ctx, repoID, gen, *next)
-		return did, err
+		progress, err := s.processTombstone(ctx, repoID, gen, *next)
+		return did || progress, err
 	}
-	return s.ingestOne(ctx, repoID, gen, *next)
+	progress, err := s.ingestOne(ctx, repoID, gen, *next)
+	return did || progress, err
+}
+
+// supersedeBeforeTombstones skips the pending versions of files that also have
+// a later pending tombstone: ingesting them only to remove them again would
+// waste Graphiti's LLM calls. It returns the versions it skipped.
+func (s *MemoryGraphService) supersedeBeforeTombstones(ctx context.Context, pending []model.MemoryGraphPending) ([]uuid.UUID, error) {
+	ids := supersededByTombstone(pending)
+	for i, id := range ids {
+		if err := s.store.MarkSkipped(ctx, id, model.MemorySkipSupersededByDelete); err != nil {
+			return ids[:i], fmt.Errorf("skipping memory version %s superseded by a delete: %w", id, err)
+		}
+	}
+	return ids, nil
+}
+
+// supersededByTombstone returns the IDs of the pending, non-tombstone versions
+// that sit below a pending tombstone of the same file. Versions above the
+// tombstone (the file was created again) are not included.
+func supersededByTombstone(pending []model.MemoryGraphPending) []uuid.UUID {
+	tombstone := map[uuid.UUID]int{}
+	for _, p := range pending {
+		if v, ok := tombstone[p.FileID]; p.Deleted && (!ok || p.Version > v) {
+			tombstone[p.FileID] = p.Version
+		}
+	}
+	var ids []uuid.UUID
+	for _, p := range pending {
+		if v, ok := tombstone[p.FileID]; ok && !p.Deleted && p.Version < v {
+			ids = append(ids, p.VersionID)
+		}
+	}
+	return ids
+}
+
+// withoutVersions returns pending minus the given versions.
+func withoutVersions(pending []model.MemoryGraphPending, drop []uuid.UUID) []model.MemoryGraphPending {
+	gone := make(map[uuid.UUID]bool, len(drop))
+	for _, id := range drop {
+		gone[id] = true
+	}
+	out := make([]model.MemoryGraphPending, 0, len(pending))
+	for _, p := range pending {
+		if !gone[p.VersionID] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ingestOne sends one version to Graphiti and records the outcome. progress is
@@ -229,7 +302,7 @@ func (s *MemoryGraphService) ingestOne(ctx context.Context, repoID uuid.UUID, ge
 		PreviousEpisodeID: in.PreviousEpisodeID,
 	})
 	if err != nil {
-		return true, s.recordIngestFailure(ctx, p, err)
+		return s.recordFailure(ctx, p, err)
 	}
 
 	episodeIDs := episodeIDsOf(res.Edges)
@@ -273,6 +346,20 @@ func (s *MemoryGraphService) ingestOne(ctx context.Context, repoID uuid.UUID, ge
 	return true, nil
 }
 
+// recordFailure records a Graphiti failure on the version. progress is true
+// only when the failure was recorded, so an unrecorded one is not picked again
+// in the same tick. When the cause is Graphiti being unreachable it also
+// returns errOutageRecorded.
+func (s *MemoryGraphService) recordFailure(ctx context.Context, p model.MemoryGraphPending, cause error) (progress bool, err error) {
+	if err := s.recordIngestFailure(ctx, p, cause); err != nil {
+		return false, err
+	}
+	if errors.Is(cause, graphiti.ErrUnavailable) {
+		return true, errOutageRecorded
+	}
+	return true, nil
+}
+
 // recordIngestFailure parks the version after Graphiti refused it: skipped when
 // it is too large to ever fit, otherwise retried with a backoff until
 // retryDelay gives up.
@@ -285,7 +372,7 @@ func (s *MemoryGraphService) recordIngestFailure(ctx context.Context, p model.Me
 	}
 	attempts := p.Attempts + 1
 	log.Ctx(ctx).Warn().Err(cause).Str("version_id", p.VersionID.String()).Int("attempts", attempts).
-		Msg("memory graph: ingesting a memory version failed")
+		Msg("memory graph: a memory version failed against graphiti")
 	delay, giveUp := retryDelay(attempts)
 	if giveUp {
 		if err := s.store.MarkFailed(ctx, p.VersionID, attempts, cause.Error()); err != nil {
@@ -297,20 +384,6 @@ func (s *MemoryGraphService) recordIngestFailure(ctx context.Context, p model.Me
 		return fmt.Errorf("scheduling a retry of memory version %s: %w", p.VersionID, err)
 	}
 	return nil
-}
-
-// handleRebuilds resets the repositories that asked for a rebuild.
-// Task 9 fills it in.
-func (s *MemoryGraphService) handleRebuilds(_ context.Context) error { return nil }
-
-// sweepOrphansIfDue drops Graphiti groups that no live repository owns.
-// Task 9 fills it in.
-func (s *MemoryGraphService) sweepOrphansIfDue(_ context.Context) error { return nil }
-
-// processTombstone removes a deleted file's earlier versions from the graph.
-// Task 9 fills it in; progress is false until then, so the queue is left alone.
-func (s *MemoryGraphService) processTombstone(_ context.Context, _ uuid.UUID, _ int64, _ model.MemoryGraphPending) (progress bool, err error) {
-	return false, nil
 }
 
 // episodeIDsOf lists the distinct episodes the edges cite, in first-seen order.

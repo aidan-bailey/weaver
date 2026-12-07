@@ -20,6 +20,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/graphiti"
 	"github.com/aidan-bailey/weaver/internal/handler"
 	applog "github.com/aidan-bailey/weaver/internal/log"
 	"github.com/aidan-bailey/weaver/internal/loom"
@@ -471,6 +472,39 @@ func main() {
 			}
 		}
 	}()
+
+	// Start Graphiti availability probe (background goroutine), when configured
+	graphitiCfg, err := config.LoadGraphiti(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid graphiti configuration")
+	}
+	if graphitiCfg != nil {
+		graphitiClient := graphiti.New(graphitiCfg.URL, graphitiCfg.Token)
+		go func() {
+			probeAndWrite := func() {
+				h, err := graphitiClient.Health(ctx)
+				if err != nil {
+					h = graphiti.Health{}
+				}
+				val, _ := json.Marshal(h.OK)
+				_ = systemSettingRepo.Upsert(ctx, &model.SystemSetting{
+					Key:   model.SettingGraphitiAvailable,
+					Value: val,
+				})
+			}
+			probeAndWrite() // Run immediately on startup
+			ticker := time.NewTicker(60 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					probeAndWrite()
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 
 	// Initialize handlers
 	health := handler.NewHealthHandler(db, commitSHA)

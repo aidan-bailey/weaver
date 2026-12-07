@@ -266,6 +266,16 @@ type mockMemoryGraphStore struct {
 	released     []uuid.UUID
 	caughtUp     []time.Time
 	claimedUntil []time.Time
+
+	before       []model.MemoryEpisodeRef // IngestedEpisodesBefore's answer
+	removals     []model.MemoryGraphRemovalApply
+	removalErr   error
+	rebuilds     []uuid.UUID
+	resets       []uuid.UUID
+	live         map[uuid.UUID]bool
+	liveAsked    [][]uuid.UUID
+	forgotten    []uuid.UUID
+	markRetryErr error
 }
 
 func (m *mockMemoryGraphStore) record(name string) { m.calls = append(m.calls, name) }
@@ -360,6 +370,9 @@ func (m *mockMemoryGraphStore) ApplyIngest(_ context.Context, a model.MemoryGrap
 
 func (m *mockMemoryGraphStore) MarkRetry(_ context.Context, v uuid.UUID, attempts int, next time.Time, lastErr string) error {
 	m.record("MarkRetry")
+	if m.markRetryErr != nil {
+		return m.markRetryErr
+	}
 	m.retries = append(m.retries, retryCall{v, attempts, next, lastErr})
 	for r, ps := range m.pending {
 		for i := range ps {
@@ -392,11 +405,16 @@ func (m *mockMemoryGraphStore) MarkSkipped(_ context.Context, v uuid.UUID, reaso
 
 func (m *mockMemoryGraphStore) IngestedEpisodesBefore(context.Context, uuid.UUID, int) ([]model.MemoryEpisodeRef, error) {
 	m.record("IngestedEpisodesBefore")
-	return nil, nil
+	return m.before, nil
 }
 
-func (m *mockMemoryGraphStore) ApplyRemoval(context.Context, model.MemoryGraphRemovalApply) error {
+func (m *mockMemoryGraphStore) ApplyRemoval(_ context.Context, a model.MemoryGraphRemovalApply) error {
 	m.record("ApplyRemoval")
+	if m.removalErr != nil {
+		return m.removalErr
+	}
+	m.removals = append(m.removals, a)
+	m.removePending(a.TombstoneID)
 	return nil
 }
 
@@ -408,21 +426,24 @@ func (m *mockMemoryGraphStore) MarkCaughtUp(_ context.Context, now time.Time) er
 
 func (m *mockMemoryGraphStore) RebuildRequests(context.Context) ([]uuid.UUID, error) {
 	m.record("RebuildRequests")
-	return nil, nil
+	return m.rebuilds, nil
 }
 
-func (m *mockMemoryGraphStore) ResetRepo(context.Context, uuid.UUID) error {
+func (m *mockMemoryGraphStore) ResetRepo(_ context.Context, id uuid.UUID) error {
 	m.record("ResetRepo")
+	m.resets = append(m.resets, id)
 	return nil
 }
 
-func (m *mockMemoryGraphStore) LiveRepoIDs(context.Context, []uuid.UUID) (map[uuid.UUID]bool, error) {
+func (m *mockMemoryGraphStore) LiveRepoIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 	m.record("LiveRepoIDs")
-	return nil, nil
+	m.liveAsked = append(m.liveAsked, ids)
+	return m.live, nil
 }
 
-func (m *mockMemoryGraphStore) ForgetRepo(context.Context, uuid.UUID) error {
+func (m *mockMemoryGraphStore) ForgetRepo(_ context.Context, id uuid.UUID) error {
 	m.record("ForgetRepo")
+	m.forgotten = append(m.forgotten, id)
 	return nil
 }
 
@@ -439,6 +460,12 @@ type mockGraphiti struct {
 	ingests   []ingestCall
 	ingestRes map[string]*graphiti.IngestResult // by version ID string
 	ingestErr error
+
+	removeErr map[string]error // by episode ID
+	removed   []string         // episode IDs, in call order
+	groups    []string
+	dropErr   error
+	dropped   []string
 }
 
 func (g *mockGraphiti) Health(context.Context) (graphiti.Health, error) {
@@ -457,11 +484,21 @@ func (g *mockGraphiti) Ingest(_ context.Context, group string, req graphiti.Inge
 	return &graphiti.IngestResult{EpisodeID: "ep-" + req.VersionID}, nil
 }
 
-func (g *mockGraphiti) RemoveEpisode(context.Context, string, string) (*graphiti.RemoveResult, error) {
+func (g *mockGraphiti) RemoveEpisode(_ context.Context, _, episodeID string) (*graphiti.RemoveResult, error) {
+	g.removed = append(g.removed, episodeID)
+	if err := g.removeErr[episodeID]; err != nil {
+		return nil, err
+	}
 	return &graphiti.RemoveResult{}, nil
 }
-func (g *mockGraphiti) ListGroups(context.Context) ([]string, error) { return nil, nil }
-func (g *mockGraphiti) DropGroup(context.Context, string) error      { return nil }
+func (g *mockGraphiti) ListGroups(context.Context) ([]string, error) { return g.groups, nil }
+func (g *mockGraphiti) DropGroup(_ context.Context, group string) error {
+	if g.dropErr != nil {
+		return g.dropErr
+	}
+	g.dropped = append(g.dropped, group)
+	return nil
+}
 func (g *mockGraphiti) Draft(context.Context, graphiti.DraftRequest) (*graphiti.DraftResult, error) {
 	return &graphiti.DraftResult{}, nil
 }

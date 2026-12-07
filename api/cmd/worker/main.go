@@ -16,6 +16,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/graphiti"
 	applog "github.com/aidan-bailey/weaver/internal/log"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -394,6 +395,25 @@ func main() {
 			Fn:       agentSessions.AdvanceCloses,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+	}
+
+	// Memory graph (optional): ingest memory file versions into Graphiti.
+	graphitiCfg, err := config.LoadGraphiti(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid graphiti configuration")
+	}
+	if graphitiCfg != nil {
+		memoryGraph := service.NewMemoryGraphService(service.MemoryGraphDeps{
+			Store:            repository.NewMemoryGraphRepository(db),
+			Graph:            graphiti.New(graphitiCfg.URL, graphitiCfg.Token),
+			CurationDebounce: graphitiCfg.CurationDebounce,
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "memory.ingest",
+			Interval: graphitiCfg.IngestInterval,
+			Fn:       memoryGraph.Ingest,
+		})
+		log.Info().Str("url", graphitiCfg.URL).Msg("memory graph configured")
 	}
 
 	// AI assistant (optional): revoke the keys of conversations whose process

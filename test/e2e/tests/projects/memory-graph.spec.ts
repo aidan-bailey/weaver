@@ -212,10 +212,9 @@ test.describe('Memory graph', () => {
     // The worker extracts a version within about a second, too soon to open the graph while it is
     // pending; so the graph answers `extracting: true` until the new version is written, standing in
     // for a graph opened while extraction runs. The API's side of `extracting` is covered in Go.
-    let forceExtracting = true;
-    await page.route('**/api/v1/repositories/*/memories/graph', async (route) => {
+    const graphUrl = `**/api/v1/repositories/${repo.id}/memories/graph`;
+    await page.route(graphUrl, async (route) => {
       const response = await route.fetch();
-      if (!forceExtracting) return route.fulfill({ response });
       const json = await response.json();
       json.data.extracting = true;
       return route.fulfill({ response, json });
@@ -228,9 +227,10 @@ test.describe('Memory graph', () => {
 
     // A new subject, so no edge of the old version expires (the stub expires a subject's other edges).
     await putMemory(request, testUser.token, repo.id, FEEDBACK, `${facts}- deploys: on Fridays\n`);
-    forceExtracting = false;
+    await page.unroute(graphUrl);
     // No reload: the next poll (FACTS_POLL_MS) brings the new fact, once the worker has extracted it.
     await expect(summary(page)).toHaveText('6 entities · 3 facts', { timeout: 40_000 });
+    // The real response says false once the new version is extracted.
     await expect(extracting).toHaveCount(0);
   });
 

@@ -88,6 +88,11 @@ type AssistantProjects interface {
 	GetByKey(ctx context.Context, key string) (*model.Project, error)
 }
 
+// AssistantWorkflows loads a workflow by ID.
+type AssistantWorkflows interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Workflow, error)
+}
+
 // AssistantNamespaces resolves a namespace by slug.
 type AssistantNamespaces interface {
 	GetBySlug(ctx context.Context, slug string) (*model.Namespace, error)
@@ -114,6 +119,7 @@ type AssistantDeps struct {
 	KeyRevoker    AgentKeyRevoker
 	SavedSearches AssistantSavedSearches
 	Projects      AssistantProjects
+	Workflows     AssistantWorkflows
 	Namespaces    AssistantNamespaces
 	WorkItems     AssistantWorkItems
 	Users         AssistantUsers
@@ -134,6 +140,7 @@ type AssistantService struct {
 	revoker       AgentKeyRevoker
 	savedSearches AssistantSavedSearches
 	projects      AssistantProjects
+	workflows     AssistantWorkflows
 	namespaces    AssistantNamespaces
 	workItems     AssistantWorkItems
 	users         AssistantUsers
@@ -186,7 +193,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	bg, stop := context.WithCancel(context.Background())
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
-		savedSearches: d.SavedSearches, projects: d.Projects, namespaces: d.Namespaces, workItems: d.WorkItems,
+		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
 		users: d.Users, skills: d.Skills, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},

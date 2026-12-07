@@ -1081,6 +1081,8 @@
   "assistant.tabs.unread": "New reply",
   "assistant.tabs.label": "Assistant chats",
   "assistant.context.pinned": "Chat about {{item}}",
+  "assistant.context.workflowActions": "Agentic actions · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "Agentic actions",
   "assistant.closeBusyTitle": "Stop and close?",
   "assistant.closeBusyConfirm": "The assistant is still working in this chat. Closing it stops the reply; the history is kept.",
   "assistant.closeAndStop": "Stop and close",

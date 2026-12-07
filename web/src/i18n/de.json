@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "Neue Antwort",
   "assistant.tabs.label": "Assistenten-Chats",
   "assistant.context.pinned": "Chat zu {{item}}",
+  "assistant.context.workflowActions": "Agentische Aktionen · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "Agentische Aktionen",
   "assistant.closeBusyTitle": "Anhalten und schließen?",
   "assistant.closeBusyConfirm": "Der Assistent arbeitet noch in diesem Chat. Beim Schließen wird die Antwort gestoppt; der Verlauf bleibt erhalten.",
   "assistant.closeAndStop": "Anhalten und schließen",

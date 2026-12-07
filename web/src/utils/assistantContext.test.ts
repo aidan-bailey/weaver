@@ -51,6 +51,21 @@ describe('pageContextFromLocation', () => {
     expect(pageContextFromLocation('/preferences/appearance', '', {})).toEqual({ page: 'other', path: '/preferences/appearance' })
   })
 
+  it('recognises the admin workflow actions page', () => {
+    const id = '0190a0a0-0000-7000-8000-000000000001'
+    const path = `/admin/workflows/${id}/actions`
+    const pc = pageContextFromLocation(path, '', {})
+    expect(pc).toEqual({ page: 'workflow_actions', workflow_id: id, path })
+    expect(contextLabel(pc)).toBeNull()
+  })
+
+  it('treats other admin workflow pages as other', () => {
+    const id = '0190a0a0-0000-7000-8000-000000000001'
+    expect(pageContextFromLocation('/admin/workflows', '', {})).toEqual({ page: 'other', path: '/admin/workflows' })
+    const deep = `/admin/workflows/${id}/actions/more`
+    expect(pageContextFromLocation(deep, '', {})).toEqual({ page: 'other', path: deep })
+  })
+
   it('keeps the namespace on other namespace pages', () => {
     expect(pageContextFromLocation('/acme/projects', '', {})).toEqual({ namespace: 'acme', page: 'other', path: '/acme/projects' })
   })

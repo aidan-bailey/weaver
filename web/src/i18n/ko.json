@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "새 답변",
   "assistant.tabs.label": "어시스턴트 채팅",
   "assistant.context.pinned": "{{item}}에 대한 채팅",
+  "assistant.context.workflowActions": "에이전트 작업 · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "에이전트 작업",
   "assistant.closeBusyTitle": "중지하고 닫을까요?",
   "assistant.closeBusyConfirm": "이 채팅에서 어시스턴트가 아직 작업 중입니다. 닫으면 답변이 중지되며 기록은 유지됩니다.",
   "assistant.closeAndStop": "중지하고 닫기",

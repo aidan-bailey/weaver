@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "رد جديد",
   "assistant.tabs.label": "محادثات المساعد",
   "assistant.context.pinned": "محادثة حول {{item}}",
+  "assistant.context.workflowActions": "الإجراءات الوكيلية · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "الإجراءات الوكيلية",
   "assistant.closeBusyTitle": "الإيقاف والإغلاق؟",
   "assistant.closeBusyConfirm": "لا يزال المساعد يعمل في هذه المحادثة. سيؤدي إغلاقها إلى إيقاف الرد، مع الاحتفاظ بالسجل.",
   "assistant.closeAndStop": "إيقاف وإغلاق",

@@ -105,6 +105,7 @@ export type AssistantPage =
   | 'queues'
   | 'queue'
   | 'settings'
+  | 'workflow_actions'
   | 'other'
 
 export interface AssistantPageContext {
@@ -115,6 +116,7 @@ export interface AssistantPageContext {
   milestone_id?: string
   queue_id?: string
   saved_search_id?: string
+  workflow_id?: string
   filters?: Record<string, string[]>
   path?: string
 }

@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "Nouvelle réponse",
   "assistant.tabs.label": "Conversations de l'assistant",
   "assistant.context.pinned": "Discussion sur {{item}}",
+  "assistant.context.workflowActions": "Actions agentiques · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "Actions agentiques",
   "assistant.closeBusyTitle": "Arrêter et fermer ?",
   "assistant.closeBusyConfirm": "L'assistant travaille encore dans cette conversation. La fermer arrête la réponse ; l'historique est conservé.",
   "assistant.closeAndStop": "Arrêter et fermer",

@@ -76,6 +76,31 @@ func TestBuildPreamble(t *testing.T) {
 			want: "[Weaver page context: what the user is looking at]\nPage: /preferences/appearance\n[End page context]",
 		},
 		{
+			name: "workflow actions page of a system workflow",
+			pc:   &model.AssistantPageContext{Page: "workflow_actions", WorkflowID: ms.String()},
+			refs: PreambleRefs{Workflow: &model.Workflow{ID: ms, Name: "Delivery"}},
+			want: "[Weaver page context: what the user is looking at]\n" +
+				"Page: agentic actions for workflow \"Delivery\" (" + ms.String() + ") (https://weaver.example/admin/workflows/" + ms.String() + "/actions)\n[End page context]",
+		},
+		{
+			name: "workflow actions page of a project workflow",
+			pc:   &model.AssistantPageContext{Page: "workflow_actions", WorkflowID: ms.String()},
+			refs: PreambleRefs{Workflow: &model.Workflow{ID: ms, Name: "Delivery", ProjectID: &ms}},
+			want: "[Weaver page context: what the user is looking at]\n" +
+				"Page: agentic actions for workflow \"Delivery\" (" + ms.String() + ") (https://weaver.example/admin/workflows/" + ms.String() + "/actions)" +
+				" (project workflow: actions can't attach to it)\n[End page context]",
+		},
+		{
+			name: "workflow actions page of an unknown workflow",
+			pc:   &model.AssistantPageContext{Page: "workflow_actions", WorkflowID: ms.String()},
+			want: "[Weaver page context: what the user is looking at]\nPage: agentic actions for workflow " + ms.String() + "\n[End page context]",
+		},
+		{
+			name: "workflow actions page without an ID names no page",
+			pc:   &model.AssistantPageContext{Page: "workflow_actions"},
+			want: "",
+		},
+		{
 			name: "item page without a number names no page",
 			pc:   &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "item"},
 			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: TF\n[End page context]",

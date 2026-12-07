@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "Nova resposta",
   "assistant.tabs.label": "Chats do assistente",
   "assistant.context.pinned": "Chat sobre {{item}}",
+  "assistant.context.workflowActions": "Ações agênticas · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "Ações agênticas",
   "assistant.closeBusyTitle": "Parar e fechar?",
   "assistant.closeBusyConfirm": "O assistente ainda está trabalhando neste chat. Fechá-lo interrompe a resposta; o histórico é mantido.",
   "assistant.closeAndStop": "Parar e fechar",

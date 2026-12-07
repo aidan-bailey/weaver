@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "新回复",
   "assistant.tabs.label": "助手聊天",
   "assistant.context.pinned": "关于 {{item}} 的聊天",
+  "assistant.context.workflowActions": "智能体动作 · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "智能体动作",
   "assistant.closeBusyTitle": "停止并关闭？",
   "assistant.closeBusyConfirm": "助手仍在此聊天中工作。关闭会停止回复，历史记录会保留。",
   "assistant.closeAndStop": "停止并关闭",

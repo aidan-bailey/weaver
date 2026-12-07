@@ -420,6 +420,7 @@ func main() {
 		KeyRevoker:    apiKeyRepo,
 		SavedSearches: savedSearchRepo,
 		Projects:      projectRepo,
+		Workflows:     workflowRepo,
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,

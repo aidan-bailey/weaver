@@ -1583,6 +1583,8 @@
   "assistant.tabs.unread": "新しい返信",
   "assistant.tabs.label": "アシスタントのチャット",
   "assistant.context.pinned": "{{item}} についてのチャット",
+  "assistant.context.workflowActions": "エージェントアクション · {{name}}",
+  "assistant.context.workflowActionsUnnamed": "エージェントアクション",
   "assistant.closeBusyTitle": "停止して閉じますか?",
   "assistant.closeBusyConfirm": "このチャットではアシスタントがまだ作業中です。閉じると返信が停止します。履歴は保持されます。",
   "assistant.closeAndStop": "停止して閉じる",

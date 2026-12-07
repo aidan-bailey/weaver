@@ -353,6 +353,35 @@ func main() {
 	workItemService.SetAgentSessions(agentSessionService)
 	agentSessionService.SetItemProgress(workItemService)
 
+	// Transition triggers: after a person's status change, run the exact
+	// transition's agentic actions. AgentUserEmail and ActionTimeout stay at
+	// their zero values when loom is off.
+	transitionPrompts := service.NewTransitionPromptService(service.TransitionPromptDeps{
+		Items:         workItemService,
+		Members:       projectService,
+		Projects:      projectRepo,
+		TypeWorkflows: typeWorkflowRepo,
+		Workflows:     workflowRepo,
+		Namespaces:    projectRepo,
+		BaseURL:       cfg.BaseURL,
+	})
+	transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
+		Runs: repository.NewTransitionActionRunRepository(db),
+	})
+	triggerDeps := service.TransitionTriggerDeps{
+		Actions:  transitionActionService,
+		Renderer: transitionPrompts,
+		Sessions: agentSessionService,
+		Recorder: transitionOutputs,
+		Events:   workItemEventRepo,
+		Statuses: workflowRepo,
+	}
+	if loomCfg != nil {
+		triggerDeps.AgentUserEmail = loomCfg.AgentUser
+		triggerDeps.ActionTimeout = loomCfg.TransitionActionTimeout
+	}
+	workItemService.SetTransitionTrigger(service.NewTransitionTriggerService(triggerDeps))
+
 	// Repository memories: Claude's memory topic files, kept for Loom. Writes
 	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.
 	memoryDeps := service.MemoryDeps{

@@ -291,6 +291,17 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   row's `close_prompt_sent_at` and `close_prompt_since`, and a row that moved past `wrapping_up`, or
   ended, with `close_prompt_sent_at` still NULL means the worker dropped the prompt. A triggered start renders the prompt as
   the agent's `## Task` and leaves the item's status alone.
+- `TransitionTriggerService` (`api/internal/service/transition_trigger.go`) runs a transition's
+  actions after a person moves an item. `WorkItemService.UpdateWithWarnings` calls it once the save
+  has committed, and only when the update sets `RunTransitionActions` (only `WorkItemHandler.Update`
+  does) and the caller is a JWT session: the engine skips every API key and the agent bot. It runs the enabled actions of the
+  exact from→to transition in `position` order and stops at the first failure. Each action gets the
+  smaller of `LOOM_TRANSITION_ACTION_TIMEOUT` (default 70 s) and what remains of a 100 s budget for
+  the whole move, and an action that can start a session is refused when under 65 s remain (loom's
+  start timeout is 60 s). It works detached from the request's cancellation, so a client that
+  disconnects does not cut a dispatch off. The first failure comes back as a
+  `transition_action_failed` warning in the PATCH response, and each action leaves a
+  `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.

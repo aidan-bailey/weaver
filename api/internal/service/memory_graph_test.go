@@ -461,11 +461,13 @@ type mockGraphiti struct {
 	ingestRes map[string]*graphiti.IngestResult // by version ID string
 	ingestErr error
 
-	removeErr map[string]error // by episode ID
-	removed   []string         // episode IDs, in call order
-	groups    []string
-	dropErr   error
-	dropped   []string
+	removeErr  map[string]error // by episode ID
+	removed    []string         // episode IDs, in call order
+	groups     []string
+	dropErr    error
+	dropErrFor map[string]error // by group
+	listErr    error
+	dropped    []string
 }
 
 func (g *mockGraphiti) Health(context.Context) (graphiti.Health, error) {
@@ -491,8 +493,11 @@ func (g *mockGraphiti) RemoveEpisode(_ context.Context, _, episodeID string) (*g
 	}
 	return &graphiti.RemoveResult{}, nil
 }
-func (g *mockGraphiti) ListGroups(context.Context) ([]string, error) { return g.groups, nil }
+func (g *mockGraphiti) ListGroups(context.Context) ([]string, error) { return g.groups, g.listErr }
 func (g *mockGraphiti) DropGroup(_ context.Context, group string) error {
+	if err := g.dropErrFor[group]; err != nil {
+		return err
+	}
 	if g.dropErr != nil {
 		return g.dropErr
 	}

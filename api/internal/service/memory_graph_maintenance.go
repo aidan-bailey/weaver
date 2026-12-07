@@ -51,23 +51,22 @@ func (s *MemoryGraphService) processTombstone(ctx context.Context, repoID uuid.U
 
 // handleRebuilds drops and resets the graph of each repository that asked for
 // a rebuild. The lease is taken first, so no ingest is in flight while the
-// repository's state is cleared. A repository whose Graphiti group cannot be
-// dropped keeps its request for the next run.
+// repository's state is cleared. A repository whose rebuild fails is logged and
+// keeps its request for the next run; it never holds up the other rebuilds or
+// the rest of the tick, since a rebuild that fails every time (a rejected drop,
+// a group too big to drop in time) would otherwise stall every repository. Only
+// a failure to list the requests is returned.
 func (s *MemoryGraphService) handleRebuilds(ctx context.Context) error {
 	repos, err := s.store.RebuildRequests(ctx)
 	if err != nil {
 		return fmt.Errorf("listing memory graph rebuild requests: %w", err)
 	}
-	var firstErr error
 	for _, repoID := range repos {
 		if err := s.rebuildRepo(ctx, repoID); err != nil {
-			log.Ctx(ctx).Error().Err(err).Str("repo_id", repoID.String()).Msg("memory graph: a rebuild failed")
-			if firstErr == nil {
-				firstErr = err
-			}
+			log.Ctx(ctx).Error().Err(err).Str("repo_id", repoID.String()).Msg("memory graph: a rebuild failed, leaving its request for the next run")
 		}
 	}
-	return firstErr
+	return nil
 }
 
 // rebuildRepo rebuilds one repository's graph under its lease. A refused lease

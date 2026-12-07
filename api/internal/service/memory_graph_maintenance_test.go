@@ -143,15 +143,61 @@ func TestHandleRebuilds_DropFailureKeepsRequest(t *testing.T) {
 	store := &mockMemoryGraphStore{rebuilds: []uuid.UUID{r1}, gen: 1}
 	g := healthyGraphiti()
 	g.dropErr = graphiti.ErrUnavailable
-	err := newMemoryGraphTest(store, g).handleRebuilds(context.Background())
-	if !errors.Is(err, graphiti.ErrUnavailable) {
-		t.Errorf("handleRebuilds = %v, want the drop error", err)
+	if err := newMemoryGraphTest(store, g).handleRebuilds(context.Background()); err != nil {
+		t.Errorf("handleRebuilds = %v, want a failed rebuild logged, not returned", err)
 	}
 	if len(store.resets) != 0 {
 		t.Errorf("ResetRepo ran after a failed drop: the request would be lost")
 	}
 	if len(store.released) != 1 {
 		t.Errorf("released = %v, want the lease released", store.released)
+	}
+}
+
+func TestHandleRebuilds_FailureDoesNotStopOtherRebuilds(t *testing.T) {
+	r1, r2 := vid(201), vid(202)
+	store := &mockMemoryGraphStore{rebuilds: []uuid.UUID{r1, r2}, gen: 1}
+	g := healthyGraphiti()
+	g.dropErrFor = map[string]error{graphiti.GroupID(r1): &graphiti.RejectedError{Status: 400, Key: "bad"}}
+	if err := newMemoryGraphTest(store, g).handleRebuilds(context.Background()); err != nil {
+		t.Fatalf("handleRebuilds: %v", err)
+	}
+	if len(store.resets) != 1 || store.resets[0] != r2 {
+		t.Errorf("resets = %v, want only r2 reset after r1's drop failed", store.resets)
+	}
+}
+
+func TestIngest_FailingRebuildDoesNotStallOtherRepositories(t *testing.T) {
+	a, b := vid(201), vid(202)
+	store := pendingStore(map[uuid.UUID][]model.MemoryGraphPending{
+		b: {{VersionID: vid(2), FileID: vid(102), Version: 1}},
+	}, a, b)
+	store.rebuilds = []uuid.UUID{a}
+	g := healthyGraphiti()
+	g.dropErrFor = map[string]error{graphiti.GroupID(a): graphiti.ErrUnavailable}
+	if err := newMemoryGraphTest(store, g).Ingest(context.Background()); err != nil {
+		t.Fatalf("Ingest = %v, want a failing rebuild not to fail the tick", err)
+	}
+	if len(g.ingests) != 1 || g.ingests[0].req.VersionID != vid(2).String() {
+		t.Errorf("ingests = %+v, want repository b's version ingested despite a's failed rebuild", g.ingests)
+	}
+	if len(store.resets) != 0 {
+		t.Errorf("resets = %v, want a's request kept", store.resets)
+	}
+}
+
+func TestIngest_FailingSweepDoesNotStallIngest(t *testing.T) {
+	repo := vid(201)
+	store := pendingStore(map[uuid.UUID][]model.MemoryGraphPending{
+		repo: {{VersionID: vid(1), FileID: vid(101), Version: 1}},
+	}, repo)
+	g := healthyGraphiti()
+	g.listErr = &graphiti.RejectedError{Status: 400, Key: "bad"}
+	if err := newMemoryGraphTest(store, g).Ingest(context.Background()); err != nil {
+		t.Fatalf("Ingest = %v, want a failing sweep not to fail the tick", err)
+	}
+	if len(g.ingests) != 1 {
+		t.Errorf("ingests = %d, want the version ingested despite the sweep failing", len(g.ingests))
 	}
 }
 

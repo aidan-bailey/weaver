@@ -112,7 +112,9 @@ func (s *MemoryGraphService) Ingest(ctx context.Context) error {
 		return fmt.Errorf("handling memory graph rebuilds: %w", err)
 	}
 	if err := s.sweepOrphansIfDue(ctx); err != nil {
-		return fmt.Errorf("sweeping orphaned memory graphs: %w", err)
+		// The sweep is housekeeping and retries in an hour; it must not stop
+		// the ingest.
+		log.Ctx(ctx).Error().Err(err).Msg("memory graph: sweeping orphaned graphs failed")
 	}
 	if err := s.discover(ctx, spent); err != nil {
 		return err

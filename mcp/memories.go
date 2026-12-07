@@ -35,7 +35,38 @@ type MemorySearchHit struct {
 	Snippet        string        `json:"snippet"`
 }
 
+type MemoryFactSource struct {
+	Path      string `json:"path"`
+	Version   int    `json:"version"`
+	VersionID string `json:"version_id"`
+}
+
+type MemoryFactRef struct {
+	ID   string `json:"id"`
+	Fact string `json:"fact"`
+}
+
+type MemoryFactHit struct {
+	ID            string             `json:"id"`
+	Kind          string             `json:"kind"`
+	Fact          string             `json:"fact"`
+	Valid         bool               `json:"valid"`
+	CurrentIn     []string           `json:"current_in"`
+	Repository    MemoryRepoRef      `json:"repository"`
+	InvalidatedBy *MemoryFactSource  `json:"invalidated_by"`
+	ReplacedBy    []MemoryFactRef    `json:"replaced_by"`
+	Sources       []MemoryFactSource `json:"sources"`
+}
+
+type MemoryFactSearch struct {
+	Mode      string          `json:"mode"`
+	Results   []MemoryFactHit `json:"results"`
+	Truncated bool            `json:"truncated"`
+}
+
 type MemorySearch struct {
+	// Facts is nil from a Weaver that predates fact search.
+	Facts     *MemoryFactSearch `json:"facts"`
 	Results   []MemorySearchHit `json:"results"`
 	Truncated bool              `json:"truncated"`
 }
@@ -105,10 +136,10 @@ func (c *Client) MemoryVersion(repoID, versionID string) (*MemoryVersion, error)
 
 func searchMemoriesTool() mcp.Tool {
 	return mcp.NewTool("search_memories",
-		mcp.WithDescription("Search repository memories (Claude's memory topic files) across every repository you can read, including older versions and deleted files, beyond the MEMORY.md loaded at session start. Use a few distinctive keywords; \"quoted phrases\", or, and -exclude work. Each file appears once: its current version if that matches, else the newest matching older version. For committed docs and CLAUDE.md, use search_repository_code. Read a hit in full with read_memory."),
-		mcp.WithString("query", mcp.Required(), mcp.Description("Keywords to search for")),
+		mcp.WithDescription("Search repository memories (Claude's memory topic files) across every repository you can read, beyond the MEMORY.md loaded at session start. Returns facts extracted from the memories, ranked by meaning and keywords, each marked valid or no longer valid with what replaced it and the versions that state it; then the matching files, including older versions and deleted files. A short question or a few distinctive keywords both work. For committed docs and CLAUDE.md, use search_repository_code. Read a fact's source version or a file hit in full with read_memory."),
+		mcp.WithString("query", mcp.Required(), mcp.Description("A short question or a few distinctive keywords")),
 		mcp.WithString("repository_id", mcp.Description("Only search this repository (UUID from list_project_repositories or a previous result)")),
-		mcp.WithNumber("limit", mcp.Description("Most files to return (default 10, max 50)")),
+		mcp.WithNumber("limit", mcp.Description("Most facts and most files to return, each (default 10, max 50)")),
 	)
 }
 
@@ -154,16 +185,30 @@ func handleSearchMemories(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("Failed to search memories: %v", err)), nil
 	}
+	var sb strings.Builder
+	showFacts := res.Facts != nil && len(res.Facts.Results) > 0
+	if res.Facts != nil && res.Facts.Mode == "catching_up" {
+		sb.WriteString("Facts for this repository are still being extracted; showing file matches only.\n\n")
+	}
+	if showFacts {
+		writeMemoryFacts(&sb, query, res.Facts)
+	}
 	if len(res.Results) == 0 {
-		return mcp.NewToolResultText(fmt.Sprintf("No memories match %q. Use distinctive keywords; common words are ignored.\n", query)), nil
+		if !showFacts {
+			fmt.Fprintf(&sb, "No memories match %q. Use distinctive keywords; common words are ignored.\n", query)
+		}
+		return mcp.NewToolResultText(sb.String()), nil
 	}
 
-	noun := "memories"
-	if len(res.Results) == 1 {
-		noun = "memory"
+	if showFacts {
+		fmt.Fprintf(&sb, "\nFiles (%d) for %q:\n", len(res.Results), query)
+	} else {
+		noun := "memories"
+		if len(res.Results) == 1 {
+			noun = "memory"
+		}
+		fmt.Fprintf(&sb, "Found %d %s for %q:\n", len(res.Results), noun, query)
 	}
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "Found %d %s for %q:\n", len(res.Results), noun, query)
 	for i, h := range res.Results {
 		fmt.Fprintf(&sb, "\n%d. %s/%s · %s · %s · %s · %s\n", i+1, h.Repository.NamespaceSlug, h.Repository.Name,
 			h.Path, memoryStatusLabel(h), h.Author, dayOf(h.CreatedAt))
@@ -176,6 +221,63 @@ func handleSearchMemories(_ context.Context, request mcp.CallToolRequest) (*mcp.
 		sb.WriteString("\nMore matches exist; narrow the query or raise limit (max 50).\n")
 	}
 	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// maxFactSources is how many of a fact's sources the output lists, newest
+// last as the API orders them.
+const maxFactSources = 3
+
+func writeMemoryFacts(sb *strings.Builder, query string, facts *MemoryFactSearch) {
+	fmt.Fprintf(sb, "Facts (%d) for %q:\n", len(facts.Results), query)
+	if facts.Mode == "keyword" {
+		sb.WriteString("   (matched by keyword only: meaning search is unavailable right now)\n")
+	}
+	for i, f := range facts.Results {
+		repo := f.Repository.NamespaceSlug + "/" + f.Repository.Name
+		if f.Valid {
+			fmt.Fprintf(sb, "%d. ✓ valid · %s\n", i+1, f.Fact)
+			fmt.Fprintf(sb, "   %s · current in %s · repository_id: %s\n", repo, strings.Join(f.CurrentIn, ", "), f.Repository.ID)
+		} else {
+			fmt.Fprintf(sb, "%d. ✗ no longer valid · %s\n", i+1, f.Fact)
+			if len(f.ReplacedBy) > 0 {
+				replacements := make([]string, len(f.ReplacedBy))
+				for j, r := range f.ReplacedBy {
+					replacements[j] = r.Fact
+				}
+				fmt.Fprintf(sb, "   replaced by: %s", strings.Join(replacements, "; "))
+				if f.InvalidatedBy != nil {
+					fmt.Fprintf(sb, " (%s v%d)", f.InvalidatedBy.Path, f.InvalidatedBy.Version)
+				}
+				sb.WriteString("\n")
+			} else if f.InvalidatedBy != nil {
+				fmt.Fprintf(sb, "   contradicted by %s v%d\n", f.InvalidatedBy.Path, f.InvalidatedBy.Version)
+			}
+			fmt.Fprintf(sb, "   %s · historical · repository_id: %s\n", repo, f.Repository.ID)
+		}
+		writeFactSources(sb, f.Sources)
+	}
+	if facts.Truncated {
+		sb.WriteString("\nMore facts exist; narrow the query or raise limit (max 50).\n")
+	}
+}
+
+func writeFactSources(sb *strings.Builder, sources []MemoryFactSource) {
+	if len(sources) == 0 {
+		return
+	}
+	shown := sources
+	if len(shown) > maxFactSources {
+		shown = shown[len(shown)-maxFactSources:]
+	}
+	parts := make([]string, len(shown))
+	for i, src := range shown {
+		parts[i] = fmt.Sprintf("%s v%d (version_id: %s)", src.Path, src.Version, src.VersionID)
+	}
+	fmt.Fprintf(sb, "   stated in: %s", strings.Join(parts, ", "))
+	if more := len(sources) - len(shown); more > 0 {
+		fmt.Fprintf(sb, " · and %d more", more)
+	}
+	sb.WriteString("\n")
 }
 
 func handleReadMemory(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {

@@ -1323,8 +1323,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		msg = &model.AssistantMessage{Role: model.AssistantRoleTool,
 			Content: mustJSON(map[string]any{"tool": ev.Tool, "summary": summary, "is_error": ev.IsError})}
 	case assistant.EventApprovalRequested:
-		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(map[string]any{
-			"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""})}
+		content := map[string]any{"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""}
+		if len(ev.Input) > 0 {
+			content["input"] = ev.Input
+		}
+		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(content)}
 	case assistant.EventError:
 		msg = &model.AssistantMessage{Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": ev.Code})}
 	case assistant.EventSession, assistant.EventApprovalResolved, assistant.EventTurnDone, assistant.EventProcessExited:

@@ -35,6 +35,8 @@ export interface AssistantEvent {
   approval_id?: string
   outcome?: AssistantOutcome
   code?: AssistantErrorCode
+  /** The tool call's input, on approval_requested only; absent when the runner left it out as too large. */
+  input?: unknown
 }
 
 export type AssistantRole = 'user' | 'assistant' | 'tool' | 'approval' | 'error'
@@ -47,6 +49,8 @@ export interface AssistantMessageContent {
   approval_id?: string
   outcome?: AssistantOutcome
   code?: AssistantErrorCode
+  /** The tool call's input, on an approval message. */
+  input?: unknown
   /** The skill a user message invoked, as it was when sent. */
   skill?: AssistantInvokedSkill
 }

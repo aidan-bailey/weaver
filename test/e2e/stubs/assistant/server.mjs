@@ -95,12 +95,12 @@ async function keyEmail(key) {
 }
 
 // askApproval resolves to 'allowed', 'denied' or 'cancelled'.
-function askApproval(c, proc, tool, summary) {
+function askApproval(c, proc, tool, summary, input) {
   if (proc.approveAll) return Promise.resolve('allowed')
   const id = `ap-${nextApproval++}`
   return new Promise((resolve) => {
     c.pending.set(id, resolve)
-    emit(c, { type: 'approval_requested', approval_id: id, tool, summary })
+    emit(c, { type: 'approval_requested', approval_id: id, tool, summary, ...(input !== undefined && { input }) })
   }).then((outcome) => {
     if (outcome !== 'cancelled') emit(c, { type: 'approval_resolved', approval_id: id, outcome })
     return outcome
@@ -129,7 +129,7 @@ async function playTurn(c, proc, record) {
   const link = userText.match(/link (\/\S+)/)
   if (link) reply = `Here it is: [the item](${WEB_URL}${link[1]})`
   if (/close/i.test(userText)) {
-    const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done')
+    const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done', undefined)
     if (outcome === 'cancelled' || !alive()) return
     reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
   }

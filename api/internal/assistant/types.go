@@ -5,6 +5,7 @@
 package assistant
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +60,8 @@ type Event struct {
 	ApprovalID string    `json:"approval_id,omitempty"`
 	Outcome    string    `json:"outcome,omitempty"`
 	Code       string    `json:"code,omitempty"`
+	// Input is the tool call's input, on approval_requested only; omitted over approvalInputMaxBytes.
+	Input json.RawMessage `json:"input,omitempty"`
 }
 
 // TurnRequest is one user turn sent to the runner. WeaverAPIKey, Namespace,

@@ -994,7 +994,8 @@ func TestAssistant_ConsumerPersists(t *testing.T) {
 		assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "Hello"},
 		assistant.Event{Seq: 4, Type: assistant.EventToolStarted, ToolUseID: "t1", Tool: "get_work_item", Summary: "get_work_item TF-1"},
 		assistant.Event{Seq: 5, Type: assistant.EventToolFinished, ToolUseID: "t1", Tool: "get_work_item"},
-		assistant.Event{Seq: 6, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "update_work_item TF-1: status → Done"},
+		assistant.Event{Seq: 6, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "update_work_item TF-1: status → Done",
+			Input: json.RawMessage(`{"display_id":"TF-1","status":"Done"}`)},
 		assistant.Event{Seq: 7, Type: assistant.EventApprovalResolved, ApprovalID: "a1", Outcome: assistant.OutcomeAllowed},
 		assistant.Event{Seq: 8, Type: assistant.EventError, Code: assistant.ErrCodeUsageLimit},
 		assistant.Event{Seq: 9, Type: assistant.EventTurnDone},
@@ -1018,11 +1019,27 @@ func TestAssistant_ConsumerPersists(t *testing.T) {
 	if c := content(t, msgs[3]); c["approval_id"] != "a1" || c["outcome"] != "allowed" || c["summary"] != "update_work_item TF-1: status → Done" {
 		t.Fatalf("approval %v", c)
 	}
+	if in, ok := content(t, msgs[3])["input"].(map[string]any); !ok || in["status"] != "Done" {
+		t.Fatalf("approval input %v", content(t, msgs[3])["input"])
+	}
 	if c := content(t, msgs[4]); c["code"] != "usage_limit" {
 		t.Fatalf("error %v", c)
 	}
 	if c := e.repo.conv(e.admin.UserID); c.ClaudeSessionID == nil || *c.ClaudeSessionID != "sess-1" {
 		t.Fatalf("session %v", c.ClaudeSessionID)
+	}
+}
+
+func TestAssistant_ApprovalWithoutInputStoresNoInput(t *testing.T) {
+	e := newAsvEnv(t)
+	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "s"})
+	eventually(t, "approval persisted", func() bool { return len(e.repo.messages()) == 2 })
+	c := content(t, e.repo.messages()[1])
+	if _, has := c["input"]; has || c["approval_id"] != "a1" {
+		t.Fatalf("approval %v", c)
 	}
 }
 

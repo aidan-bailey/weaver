@@ -154,9 +154,13 @@ Response (`writeData`, so wrapped in `data`):
     "sources": [{ "path": "project.md", "version": 3, "version_id": "uuid" }],
     "invalidated_by": null,
     "replaced_by": [{ "id": "uuid", "fact": "..." }]
-  }]
+  }],
+  "extracting": false
 }
 ```
+
+`extracting` is true while any live file's newest version is pending extraction (the facts
+panel's `extracting` state), so the graph may still change.
 
 `current_in` is never null (empty means older). `sources`, `replaced_by` and both arrays at the
 top are never null. Entities and facts are sorted (entities by name then ID, facts by ID) so the
@@ -170,8 +174,10 @@ response is deterministic.
   key under the repository's memory keys (`memoryKeys.all`) so the existing invalidations
   after a write, accept, retry or rebuild refresh it too. *(My call)* While the list's facts
   status is not caught up (the condition `memoryListRefetchInterval` in
-  `web/src/utils/memoryFacts.ts` already uses), the graph query polls every `FACTS_POLL_MS`,
-  so the graph fills in as the worker extracts, matching the list and the facts panel.
+  `web/src/utils/memoryFacts.ts` already uses), or while the last graph said `extracting`
+  (`graphRefetchInterval` in `web/src/utils/memoryGraph.ts`), the graph query polls every
+  `FACTS_POLL_MS`, so the graph fills in as the worker extracts, including a new version in a
+  repository that caught up long ago; the view says "Extracting facts…" meanwhile.
 - **Pure module** `web/src/utils/memoryGraph.ts` (client-free, unit-tested): given the graph,
   the filters (`file`, `showInvalid`, `showOlder`) and theme colours, it returns the visible
   facts, the visible entities (only those with a visible fact), the counts, and the canvas

@@ -178,4 +178,6 @@ export interface MemoryGraphFact {
 export interface MemoryGraph {
   entities: MemoryGraphEntity[]
   facts: MemoryGraphFact[]
+  /** True while a live file's newest version waits for extraction, so the graph may still change. */
+  extracting: boolean
 }

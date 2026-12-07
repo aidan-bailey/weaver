@@ -4,11 +4,13 @@ import {
   factStatusLines,
   graphColors,
   graphFilterParams,
+  graphRefetchInterval,
   readGraphFilters,
   toCanvasData,
   visibleGraph,
   type GraphFilters,
 } from './memoryGraph'
+import { FACTS_POLL_MS } from './memoryFacts'
 import type { MemoryFactSource, MemoryGraph, MemoryGraphFact } from './memoryTypes'
 
 const src = (path: string, version: number): MemoryFactSource => ({ path, version, version_id: `${path}-v${version}` })
@@ -30,6 +32,7 @@ const fact = (id: string, over: Partial<MemoryGraphFact>): MemoryGraphFact => ({
 })
 
 const graph: MemoryGraph = {
+  extracting: false,
   entities: ['E1', 'E2', 'E3', 'E4', 'E5'].map((id) => ({ id, name: `name ${id}` })),
   facts: [
     fact('cur', { current_in: ['a.md'], sources: [src('a.md', 2)] }),
@@ -58,6 +61,22 @@ const graph: MemoryGraph = {
 const defaults: GraphFilters = { file: '', showInvalid: true, showOlder: false }
 const ids = (facts: MemoryGraphFact[]) => facts.map((f) => f.id)
 const byId = (id: string) => graph.facts.find((f) => f.id === id)!
+
+describe('graphRefetchInterval', () => {
+  it('polls while the backfill runs, whatever the graph says', () => {
+    expect(graphRefetchInterval(undefined, true)).toBe(FACTS_POLL_MS)
+    expect(graphRefetchInterval({ extracting: false }, true)).toBe(FACTS_POLL_MS)
+  })
+
+  it('polls while the last graph says a version is being extracted', () => {
+    expect(graphRefetchInterval({ extracting: true }, false)).toBe(FACTS_POLL_MS)
+  })
+
+  it('stops once caught up and nothing is being extracted', () => {
+    expect(graphRefetchInterval({ extracting: false }, false)).toBe(false)
+    expect(graphRefetchInterval(undefined, false)).toBe(false)
+  })
+})
 
 describe('readGraphFilters', () => {
   it('defaults to all files, invalid shown, older hidden', () => {

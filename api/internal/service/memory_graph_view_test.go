@@ -169,6 +169,28 @@ func TestBuildMemoryGraph_SortedAndNeverNil(t *testing.T) {
 	}
 }
 
+func TestBuildMemoryGraph_ExtractingWhileANewestVersionIsPending(t *testing.T) {
+	x := newFactFixture()
+	if buildMemoryGraph(x.g).Extracting {
+		t.Errorf("a graph with no files is extracting")
+	}
+	x.file("ingested.md", 2)
+	failed, _ := x.file("failed.md", 1)
+	x.g.Files[len(x.g.Files)-1].Newest = &model.MemoryFactFileState{VersionID: failed.CurrentVersionID, Version: 2, State: model.MemoryGraphFailed}
+	skipped, _ := x.file("skipped.md", 0)
+	x.g.Files[len(x.g.Files)-1].Newest = &model.MemoryFactFileState{VersionID: skipped.CurrentVersionID, Version: 1, State: model.MemoryGraphSkipped}
+	x.file("never.md", 0)
+	if buildMemoryGraph(x.g).Extracting {
+		t.Errorf("Extracting with no pending newest version")
+	}
+
+	pending, _ := x.file("pending.md", 1)
+	x.g.Files[len(x.g.Files)-1].Newest = &model.MemoryFactFileState{VersionID: pending.CurrentVersionID, Version: 2, State: model.MemoryGraphStatePending}
+	if !buildMemoryGraph(x.g).Extracting {
+		t.Errorf("not Extracting while pending.md's newest version is pending")
+	}
+}
+
 func TestMemoryService_GraphDisabled(t *testing.T) {
 	e := newFactsEnv(nil, nil)
 	_, err := e.svc.Graph(context.Background(), e.info, e.repoID)

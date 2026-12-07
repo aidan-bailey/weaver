@@ -2396,6 +2396,7 @@
   "memories.graph.noMatch": "これらのフィルターに一致するファクトはありません。",
   "memories.graph.details": "グラフの詳細",
   "memories.graph.hint": "ファクトまたはエンティティをクリックすると詳細が表示されます。",
+  "memories.graph.extracting": "ファクトを抽出中… 完了するとグラフが更新されます。",
   "memories.graph.invalidSince": "{{date}} から無効、<0>{{label}}</0> と矛盾",
   "memories.graph.contradictedBy": "<0>{{label}}</0> と矛盾",
   "memories.graph.ended": "{{date}} に終了",

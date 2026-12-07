@@ -2396,6 +2396,7 @@
   "memories.graph.noMatch": "没有符合这些筛选条件的事实。",
   "memories.graph.details": "图谱详情",
   "memories.graph.hint": "点击事实或实体以查看其详情。",
+  "memories.graph.extracting": "正在提取事实… 完成后图谱将更新。",
   "memories.graph.invalidSince": "自 {{date}} 起失效，与 <0>{{label}}</0> 矛盾",
   "memories.graph.contradictedBy": "与 <0>{{label}}</0> 矛盾",
   "memories.graph.ended": "已于 {{date}} 结束",

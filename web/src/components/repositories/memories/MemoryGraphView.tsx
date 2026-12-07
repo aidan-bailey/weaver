@@ -151,6 +151,9 @@ export function MemoryGraphView({
   // A filter (or a refetch) that hides the selection clears it, so it doesn't come back later.
   if (selected && visible && !selectedFact && !selectedEntity) setSelected(null)
 
+  // The detail panel and its hint show only beside a drawn graph, not beside an empty or no-match note.
+  const drawn = !!visible && visible.facts.length > 0
+
   let canvas
   if (query.isPending) {
     canvas = (
@@ -246,6 +249,11 @@ export function MemoryGraphView({
           })}
         </p>
       )}
+      {graph?.extracting && (
+        <p role="status" className="text-sm text-gray-500 dark:text-gray-400">
+          {t('memories.graph.extracting')}
+        </p>
+      )}
       {query.isError && (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-700 dark:text-red-400">
           <span>{getLocalizedError(query.error, t, 'memories.graph.loadFailed')}</span>
@@ -256,27 +264,29 @@ export function MemoryGraphView({
       )}
       <div className="flex flex-col md:flex-row gap-4 items-start">
         <div className="min-w-0 w-full flex-1 rounded-lg border border-gray-200 dark:border-gray-700">{canvas}</div>
-        <aside
-          aria-label={t('memories.graph.details')}
-          className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2 md:max-h-[60vh] md:overflow-y-auto"
-        >
-          {selectedFact ? (
-            <FactDetail fact={selectedFact} sourceHref={sourceHref} />
-          ) : selectedEntity && visible ? (
-            <>
-              <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100 break-words">{selectedEntity.name}</h4>
-              <ul className="divide-y divide-gray-100 dark:divide-gray-800">
-                {entityFacts(visible, selectedEntity.id).map((f) => (
-                  <li key={f.id} className="py-2">
-                    <FactDetail fact={f} sourceHref={sourceHref} />
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.graph.hint')}</p>
-          )}
-        </aside>
+        {drawn && (
+          <aside
+            aria-label={t('memories.graph.details')}
+            className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2 md:max-h-[60vh] md:overflow-y-auto"
+          >
+            {selectedFact ? (
+              <FactDetail fact={selectedFact} sourceHref={sourceHref} />
+            ) : selectedEntity && visible ? (
+              <>
+                <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100 break-words">{selectedEntity.name}</h4>
+                <ul className="divide-y divide-gray-100 dark:divide-gray-800">
+                  {entityFacts(visible, selectedEntity.id).map((f) => (
+                    <li key={f.id} className="py-2">
+                      <FactDetail fact={f} sourceHref={sourceHref} />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="text-sm text-gray-500 dark:text-gray-400">{t('memories.graph.hint')}</p>
+            )}
+          </aside>
+        )}
       </div>
     </div>
   )

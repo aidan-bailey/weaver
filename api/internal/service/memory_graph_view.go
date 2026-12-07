@@ -30,9 +30,12 @@ type MemoryGraphFact struct {
 }
 
 // MemoryGraph is a repository's entities and facts. Both slices are never nil.
+// Extracting is true while any live file's newest version waits for
+// extraction, so the graph may still change.
 type MemoryGraph struct {
-	Entities []MemoryGraphEntity
-	Facts    []MemoryGraphFact
+	Entities   []MemoryGraphEntity
+	Facts      []MemoryGraphFact
+	Extracting bool
 }
 
 // buildMemoryGraph turns the fact graph into nodes and edges whose status is
@@ -42,6 +45,12 @@ type MemoryGraph struct {
 func buildMemoryGraph(g *model.MemoryFactGraph) *MemoryGraph {
 	view := computeFactView(g)
 	out := &MemoryGraph{Entities: []MemoryGraphEntity{}, Facts: make([]MemoryGraphFact, 0, len(g.Facts))}
+	for i := range g.Files {
+		if factsState(g.Files[i].Newest) == MemoryFactsExtracting {
+			out.Extracting = true
+			break
+		}
+	}
 
 	type naming struct {
 		name string

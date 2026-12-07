@@ -2396,6 +2396,7 @@
   "memories.graph.noMatch": "لا توجد حقائق تطابق عوامل التصفية هذه.",
   "memories.graph.details": "تفاصيل الرسم البياني",
   "memories.graph.hint": "انقر على حقيقة أو كيان لعرض تفاصيله.",
+  "memories.graph.extracting": "جارٍ استخراج الحقائق… سيُحدَّث الرسم البياني عند الانتهاء.",
   "memories.graph.invalidSince": "غير صالحة منذ {{date}}، تناقضها <0>{{label}}</0>",
   "memories.graph.contradictedBy": "تناقضها <0>{{label}}</0>",
   "memories.graph.ended": "انتهت في {{date}}",

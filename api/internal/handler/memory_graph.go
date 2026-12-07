@@ -119,9 +119,12 @@ type memoryGraphFactJSON struct {
 	ReplacedBy     []memoryFactRefJSON    `json:"replaced_by"`
 }
 
+// memoryGraphResponse is the repository's memory graph. Extracting is true
+// while a live file's newest version waits for extraction.
 type memoryGraphResponse struct {
-	Entities []memoryGraphEntityJSON `json:"entities"`
-	Facts    []memoryGraphFactJSON   `json:"facts"`
+	Entities   []memoryGraphEntityJSON `json:"entities"`
+	Facts      []memoryGraphFactJSON   `json:"facts"`
+	Extracting bool                    `json:"extracting"`
 }
 
 func optionalMemoryTime(t *time.Time) *string {
@@ -134,8 +137,9 @@ func optionalMemoryTime(t *time.Time) *string {
 
 func toMemoryGraphResponse(g *service.MemoryGraph) memoryGraphResponse {
 	resp := memoryGraphResponse{
-		Entities: make([]memoryGraphEntityJSON, 0, len(g.Entities)),
-		Facts:    make([]memoryGraphFactJSON, 0, len(g.Facts)),
+		Entities:   make([]memoryGraphEntityJSON, 0, len(g.Entities)),
+		Facts:      make([]memoryGraphFactJSON, 0, len(g.Facts)),
+		Extracting: g.Extracting,
 	}
 	for _, e := range g.Entities {
 		resp.Entities = append(resp.Entities, memoryGraphEntityJSON{ID: e.ID.String(), Name: e.Name})

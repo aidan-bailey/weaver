@@ -38,6 +38,22 @@ async function putMemory(request: APIRequestContext, token: string, repoId: stri
   expect(res.ok(), `PUT ${path}: ${res.status()}`).toBe(true);
 }
 
+/** Waits until the list says the repository's fact backfill has caught up, so the page's list stops polling. */
+async function waitCaughtUp(request: APIRequestContext, token: string, repoId: string) {
+  await expect
+    .poll(
+      async () => {
+        const res = await request.get(`${BASE_URL}/api/v1/repositories/${repoId}/memories`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        expect(res.ok()).toBe(true);
+        return (await res.json()).data.facts?.caught_up;
+      },
+      { timeout: 60_000, intervals: [1000] },
+    )
+    .toBe(true);
+}
+
 function sidebar(page: Page) {
   return page.getByRole('navigation', { name: 'Memory files' });
 }
@@ -115,6 +131,7 @@ test.describe('Memory graph', () => {
     await page.getByRole('combobox', { name: 'File' }).selectOption(DB_SETUP);
     await expect(summary(page)).toHaveText('2 entities · 1 fact');
     await expect(page.getByLabel('Memory graph')).toBeVisible();
+    await expect(page.getByRole('complementary', { name: 'Graph details' })).toHaveText('Click a fact or an entity to see its details.');
 
     // A canvas chunk that fails to load (a network blip, or an upgrade that removed the old hashed
     // chunk) shows the error and Retry in place of the canvas, not a blank app; Retry loads it again.
@@ -181,6 +198,53 @@ test.describe('Memory graph', () => {
     await expect(devDb).toContainText('Invalid since');
     await devDb.getByRole('link', { name: `${DB_SETUP} v1`, exact: true }).click();
     await expect(page).toHaveURL(/tab=history&v=/);
+  });
+
+  test('a version written after the repository caught up shows in the open graph without a reload', async ({ page, request, testUser, testProject, repo }) => {
+    test.setTimeout(120_000);
+    expect(GRAPHITI_STUB_URL, 'GRAPHITI_STUB_URL is unset in the Docker stack: check the playwright service in docker-compose.e2e.yml').toBeTruthy();
+    const facts = `---\nname: Tests\n---\n- ${DEV_DB}\n- commits: small\n`;
+    await putMemory(request, testUser.token, repo.id, FEEDBACK, facts);
+    // Once caught up the list never polls again (caught_up stays true until a rebuild), so only the
+    // graph's own `extracting` can keep the graph polling.
+    await waitCaughtUp(request, testUser.token, repo.id);
+
+    // The worker extracts a version within about a second, too soon to open the graph while it is
+    // pending; so the graph answers `extracting: true` until the new version is written, standing in
+    // for a graph opened while extraction runs. The API's side of `extracting` is covered in Go.
+    let forceExtracting = true;
+    await page.route('**/api/v1/repositories/*/memories/graph', async (route) => {
+      const response = await route.fetch();
+      if (!forceExtracting) return route.fulfill({ response });
+      const json = await response.json();
+      json.data.extracting = true;
+      return route.fulfill({ response, json });
+    });
+
+    await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories?graph=1`);
+    await expect(summary(page)).toHaveText('4 entities · 2 facts');
+    const extracting = page.getByRole('status').filter({ hasText: 'Extracting facts' });
+    await expect(extracting).toBeVisible();
+
+    // A new subject, so no edge of the old version expires (the stub expires a subject's other edges).
+    await putMemory(request, testUser.token, repo.id, FEEDBACK, `${facts}- deploys: on Fridays\n`);
+    forceExtracting = false;
+    // No reload: the next poll (FACTS_POLL_MS) brings the new fact, once the worker has extracted it.
+    await expect(summary(page)).toHaveText('6 entities · 3 facts', { timeout: 40_000 });
+    await expect(extracting).toHaveCount(0);
+  });
+
+  test('an empty graph shows no detail panel', async ({ page, request, testUser, testProject, repo }) => {
+    test.setTimeout(120_000);
+    expect(GRAPHITI_STUB_URL, 'GRAPHITI_STUB_URL is unset in the Docker stack: check the playwright service in docker-compose.e2e.yml').toBeTruthy();
+    await putMemory(request, testUser.token, repo.id, 'notes.md', '---\nname: Notes\n---\nNo fact lines here.\n');
+    await waitCaughtUp(request, testUser.token, repo.id);
+
+    await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories?graph=1`);
+    await expect(page.getByText('No facts have been extracted yet.')).toBeVisible();
+    // Nothing is drawn, so there is nothing to click: no panel and no "Click a fact…" hint.
+    await expect(page.getByRole('complementary', { name: 'Graph details' })).toHaveCount(0);
+    await expect(page.getByText('Click a fact or an entity to see its details.')).toHaveCount(0);
   });
 
   test('Show in graph opens the graph filtered to the file', async ({ page, request, testUser, testProject, repo }) => {

@@ -2,7 +2,16 @@
 // can import it; the canvas package is imported as a type only, so neither the main bundle nor a
 // test loads it.
 import type { Data } from '@falkordb/canvas'
+import { FACTS_POLL_MS } from './memoryFacts'
 import type { MemoryFactSource, MemoryGraph, MemoryGraphEntity, MemoryGraphFact } from './memoryTypes'
+
+/**
+ * How often the graph refetches: every `FACTS_POLL_MS` while `polling` (the list says the backfill
+ * has not caught up) or while the last graph said a version is still being extracted, else never.
+ */
+export function graphRefetchInterval(data: Pick<MemoryGraph, 'extracting'> | undefined, polling: boolean): number | false {
+  return polling || data?.extracting ? FACTS_POLL_MS : false
+}
 
 /** What the Graph view shows; `file` '' means all files. */
 export interface GraphFilters {

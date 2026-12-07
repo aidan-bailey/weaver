@@ -2396,6 +2396,7 @@
   "memories.graph.noMatch": "Nenhum fato corresponde a estes filtros.",
   "memories.graph.details": "Detalhes do grafo",
   "memories.graph.hint": "Clique em um fato ou em uma entidade para ver os detalhes.",
+  "memories.graph.extracting": "Extraindo fatos… o grafo será atualizado quando terminar.",
   "memories.graph.invalidSince": "Inválido desde {{date}}, contradito por <0>{{label}}</0>",
   "memories.graph.contradictedBy": "Contradito por <0>{{label}}</0>",
   "memories.graph.ended": "Encerrado em {{date}}",

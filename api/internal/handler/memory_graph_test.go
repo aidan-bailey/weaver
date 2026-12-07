@@ -174,6 +174,32 @@ func TestMemoryHandler_Graph(t *testing.T) {
 			t.Errorf("fact %d has a resolved key", i)
 		}
 	}
+	if v, ok := data["extracting"]; !ok || v != false {
+		t.Errorf("extracting = %v (present %v), want false", v, ok)
+	}
+}
+
+func TestMemoryHandler_GraphExtracting(t *testing.T) {
+	f := &fakeMemory{graph: &service.MemoryGraph{Entities: []service.MemoryGraphEntity{}, Facts: []service.MemoryGraphFact{}, Extracting: true}}
+	data := decodeData(t, serveMemory(f, http.MethodGet, memBase(uuid.New())+"/graph", "", false))
+	if v, ok := data["extracting"].(bool); !ok || !v {
+		t.Errorf("extracting = %v, want true", data["extracting"])
+	}
+}
+
+func TestMemoryHandler_GraphMapsNotFoundAndForbidden(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+	}{
+		{model.ErrNotFound, http.StatusNotFound},
+		{model.ErrForbidden, http.StatusForbidden},
+	} {
+		f := &fakeMemory{err: c.err}
+		if rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+"/graph", "", false); rec.Code != c.status {
+			t.Errorf("%v: status %d, want %d: %s", c.err, rec.Code, c.status, rec.Body.String())
+		}
+	}
 }
 
 func TestMemoryHandler_GraphEmptyArrays(t *testing.T) {

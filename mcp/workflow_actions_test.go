@@ -1,10 +1,18 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/mcp"
 )
 
 const (
@@ -40,7 +48,7 @@ func actionJSON(id, prompt string, position int) string {
 	return `{"id":"` + id + `","transition_id":"` + testTransOne + `","action_type":"start_session",` +
 		`"prompt":` + jsonString(prompt) + `,"context_fields":["title","comments"],` +
 		`"session_policy":"reuse_or_new","post_output_as_comment":true,"enabled":true,"position":` +
-		string(rune('0'+position)) + `}`
+		strconv.Itoa(position) + `}`
 }
 
 func jsonString(s string) string {
@@ -294,5 +302,234 @@ func TestTransitionActionsPath_EscapesIDs(t *testing.T) {
 	want := "/api/v1/admin/workflows/a%2Fb/transitions/c%20d/actions"
 	if got != want {
 		t.Errorf("path = %q, want %q", got, want)
+	}
+}
+
+// recordedRequest is what a write-tool test's server received.
+type recordedRequest struct {
+	method string
+	path   string
+	body   map[string]any
+	calls  int
+}
+
+// newRecordingServer answers every request with status and body (none when
+// body is empty) and records the last request's method, path and JSON body.
+func newRecordingServer(t *testing.T, status int, body string) *recordedRequest {
+	t.Helper()
+	rec := &recordedRequest{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.calls++
+		rec.method = r.Method
+		rec.path = r.URL.Path
+		rec.body = nil
+		raw, _ := io.ReadAll(r.Body)
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &rec.body); err != nil {
+				t.Errorf("request body is not JSON: %v\n%s", err, raw)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if body != "" {
+			_, _ = w.Write([]byte(body))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	useServerURL(t, srv.URL)
+	return rec
+}
+
+func assertBody(t *testing.T, got map[string]any, want string) {
+	t.Helper()
+	var wantMap map[string]any
+	if err := json.Unmarshal([]byte(want), &wantMap); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, wantMap) {
+		t.Errorf("body = %v, want %s", got, want)
+	}
+}
+
+func TestCreateTransitionAction(t *testing.T) {
+	created := `{"id":"` + testActionID + `","transition_id":"` + testTransOne + `","action_type":"prompt_session",` +
+		`"prompt":"Review {{display_id}}","context_fields":["comments"],"session_policy":"reuse_or_new",` +
+		`"post_output_as_comment":false,"enabled":true,"position":0}`
+	rec := newRecordingServer(t, http.StatusCreated, `{"data":`+created+`}`)
+
+	result, err := handleCreateTransitionAction(t.Context(), toolRequest(map[string]any{
+		"workflow_id":    testWorkflowID,
+		"transition_id":  testTransOne,
+		"action_type":    "prompt_session",
+		"prompt":         "Review {{display_id}}",
+		"context_fields": []any{"comments"},
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleCreateTransitionAction: err=%v result=%s", err, resultText(t, result))
+	}
+	if rec.method != "POST" || rec.path != "/api/v1/admin/workflows/"+testWorkflowID+"/transitions/"+testTransOne+"/actions" {
+		t.Errorf("request = %s %s", rec.method, rec.path)
+	}
+	assertBody(t, rec.body, `{"action_type":"prompt_session","prompt":"Review {{display_id}}","context_fields":["comments"]}`)
+	text := resultText(t, result)
+	for _, want := range []string{testActionID, "prompt_session"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestCreateTransitionAction_SendsOnlyGivenKeys(t *testing.T) {
+	rec := newRecordingServer(t, http.StatusCreated, `{"data":`+actionJSON(testActionID, "x", 0)+`}`)
+
+	result, err := handleCreateTransitionAction(t.Context(), toolRequest(map[string]any{
+		"workflow_id": testWorkflowID, "transition_id": testTransOne,
+		"action_type": "end_session", "session_policy": "end",
+		"post_output_as_comment": false, "enabled": false,
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleCreateTransitionAction: err=%v result=%s", err, resultText(t, result))
+	}
+	assertBody(t, rec.body, `{"action_type":"end_session","session_policy":"end","post_output_as_comment":false,"enabled":false}`)
+}
+
+func TestCreateTransitionAction_KeyedError(t *testing.T) {
+	newRecordingServer(t, http.StatusBadRequest,
+		`{"error":{"code":"VALIDATION","error_key":"transition_action_policy_mismatch","message":"session policy does not fit the action type","params":{"type":"end_session","policy":"reuse"}}}`)
+
+	result, err := handleCreateTransitionAction(t.Context(), toolRequest(map[string]any{
+		"workflow_id": testWorkflowID, "transition_id": testTransOne,
+		"action_type": "end_session", "session_policy": "reuse",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatalf("want a tool error, got %s", resultText(t, result))
+	}
+	text := resultText(t, result)
+	for _, want := range []string{"transition_action_policy_mismatch", "policy=reuse", "type=end_session"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestUpdateTransitionAction_OmittedVsEmpty(t *testing.T) {
+	rec := newRecordingServer(t, http.StatusOK, `{"data":`+actionJSON(testActionID, "", 0)+`}`)
+	ids := map[string]any{"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_id": testActionID}
+	wantPath := "/api/v1/admin/workflows/" + testWorkflowID + "/transitions/" + testTransOne + "/actions/" + testActionID
+
+	args := map[string]any{"prompt": "", "context_fields": []any{}}
+	maps.Copy(args, ids)
+	result, err := handleUpdateTransitionAction(t.Context(), toolRequest(args))
+	if err != nil || result.IsError {
+		t.Fatalf("clear: err=%v result=%s", err, resultText(t, result))
+	}
+	if rec.method != "PATCH" || rec.path != wantPath {
+		t.Errorf("request = %s %s", rec.method, rec.path)
+	}
+	assertBody(t, rec.body, `{"prompt":"","context_fields":[]}`)
+
+	args = map[string]any{"enabled": false}
+	maps.Copy(args, ids)
+	result, err = handleUpdateTransitionAction(t.Context(), toolRequest(args))
+	if err != nil || result.IsError {
+		t.Fatalf("disable: err=%v result=%s", err, resultText(t, result))
+	}
+	assertBody(t, rec.body, `{"enabled":false}`)
+}
+
+func TestDeleteTransitionAction(t *testing.T) {
+	rec := newRecordingServer(t, http.StatusNoContent, "")
+
+	result, err := handleDeleteTransitionAction(t.Context(), toolRequest(map[string]any{
+		"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_id": testActionID,
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleDeleteTransitionAction: err=%v result=%s", err, resultText(t, result))
+	}
+	wantPath := "/api/v1/admin/workflows/" + testWorkflowID + "/transitions/" + testTransOne + "/actions/" + testActionID
+	if rec.method != "DELETE" || rec.path != wantPath {
+		t.Errorf("request = %s %s", rec.method, rec.path)
+	}
+	if got := resultText(t, result); got != "Deleted action "+testActionID {
+		t.Errorf("text = %q", got)
+	}
+}
+
+func TestReorderTransitionActions(t *testing.T) {
+	rec := newRecordingServer(t, http.StatusOK, `{"data":[`+actionJSON("b", "Second", 0)+`,`+actionJSON("a", "First", 1)+`]}`)
+
+	result, err := handleReorderTransitionActions(t.Context(), toolRequest(map[string]any{
+		"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_ids": []any{"b", "a"},
+	}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleReorderTransitionActions: err=%v result=%s", err, resultText(t, result))
+	}
+	wantPath := "/api/v1/admin/workflows/" + testWorkflowID + "/transitions/" + testTransOne + "/actions/order"
+	if rec.method != "PUT" || rec.path != wantPath {
+		t.Errorf("request = %s %s", rec.method, rec.path)
+	}
+	assertBody(t, rec.body, `{"action_ids":["b","a"]}`)
+	text := resultText(t, result)
+	if b, a := strings.Index(text, "Action b:"), strings.Index(text, "Action a:"); b < 0 || a < 0 || b > a {
+		t.Errorf("actions not listed in returned order b, a:\n%s", text)
+	}
+}
+
+func TestTransitionActionWriteTools_RejectBadArguments(t *testing.T) {
+	rec := newRecordingServer(t, http.StatusOK, `{"data":{}}`)
+	full := func(drop string) map[string]any {
+		args := map[string]any{
+			"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_id": testActionID,
+			"action_type": "end_session", "action_ids": []any{"a"},
+		}
+		delete(args, drop)
+		return args
+	}
+	handlers := map[string]func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error){
+		"create":  handleCreateTransitionAction,
+		"update":  handleUpdateTransitionAction,
+		"delete":  handleDeleteTransitionAction,
+		"reorder": handleReorderTransitionActions,
+	}
+	needs := map[string][]string{
+		"create":  {"workflow_id", "transition_id", "action_type"},
+		"update":  {"workflow_id", "transition_id", "action_id"},
+		"delete":  {"workflow_id", "transition_id", "action_id"},
+		"reorder": {"workflow_id", "transition_id", "action_ids"},
+	}
+	for name, h := range handlers {
+		for _, missing := range needs[name] {
+			result, err := h(t.Context(), toolRequest(full(missing)))
+			if err != nil || !result.IsError {
+				t.Errorf("%s without %s: err=%v result=%s", name, missing, err, resultText(t, result))
+			}
+		}
+	}
+
+	bad := map[string]map[string]any{
+		"create non-string context field": {"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_type": "end_session", "context_fields": []any{"title", 3}},
+		"update non-array context fields": {"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_id": testActionID, "context_fields": "title"},
+		"reorder non-string id":           {"workflow_id": testWorkflowID, "transition_id": testTransOne, "action_ids": []any{"a", 2}},
+	}
+	for name, args := range bad {
+		var result *mcp.CallToolResult
+		var err error
+		switch {
+		case strings.HasPrefix(name, "create"):
+			result, err = handleCreateTransitionAction(t.Context(), toolRequest(args))
+		case strings.HasPrefix(name, "update"):
+			result, err = handleUpdateTransitionAction(t.Context(), toolRequest(args))
+		default:
+			result, err = handleReorderTransitionActions(t.Context(), toolRequest(args))
+		}
+		if err != nil || !result.IsError {
+			t.Errorf("%s: err=%v result=%s", name, err, resultText(t, result))
+		}
+	}
+	if rec.calls != 0 {
+		t.Errorf("sent %d requests for invalid arguments", rec.calls)
 	}
 }

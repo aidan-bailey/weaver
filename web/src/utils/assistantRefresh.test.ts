@@ -10,6 +10,15 @@ describe('assistantEventChangesData', () => {
     expect(assistantEventChangesData(ev({ tool: 'create_relation' }))).toBe(true)
   })
 
+  it('classifies the workflow tools: reads do not change data, the four action writes do', () => {
+    for (const tool of ['list_workflows', 'get_workflow', 'list_transition_actions']) {
+      expect(assistantEventChangesData(ev({ tool }))).toBe(false)
+    }
+    for (const tool of ['create_transition_action', 'update_transition_action', 'delete_transition_action', 'reorder_transition_actions']) {
+      expect(assistantEventChangesData(ev({ tool }))).toBe(true)
+    }
+  })
+
   it('strips the mcp server prefix', () => {
     expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__update_work_item' }))).toBe(true)
     expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__get_work_item' }))).toBe(false)

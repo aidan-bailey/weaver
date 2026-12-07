@@ -108,6 +108,54 @@ func (c *Client) GetTransitionActionOptions() (*TransitionActionOptions, error) 
 	return &opts, nil
 }
 
+// writeTransitionAction sends body with method to path and decodes the one
+// action the API answers with.
+func (c *Client) writeTransitionAction(method, path string, body any) (*TransitionAction, error) {
+	data, err := c.doRequest(method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var a TransitionAction
+	if err := json.Unmarshal(resp.Data, &a); err != nil {
+		return nil, fmt.Errorf("decode transition action: %w", err)
+	}
+	return &a, nil
+}
+
+func (c *Client) CreateTransitionAction(workflowID, transitionID string, body map[string]any) (*TransitionAction, error) {
+	return c.writeTransitionAction("POST", transitionActionsPath(workflowID, transitionID), body)
+}
+
+func (c *Client) UpdateTransitionAction(workflowID, transitionID, actionID string, body map[string]any) (*TransitionAction, error) {
+	return c.writeTransitionAction("PATCH", transitionActionsPath(workflowID, transitionID)+"/"+url.PathEscape(actionID), body)
+}
+
+// DeleteTransitionAction deletes an action; the API answers 204 with no body.
+func (c *Client) DeleteTransitionAction(workflowID, transitionID, actionID string) error {
+	_, err := c.doRequest("DELETE", transitionActionsPath(workflowID, transitionID)+"/"+url.PathEscape(actionID), nil)
+	return err
+}
+
+func (c *Client) ReorderTransitionActions(workflowID, transitionID string, actionIDs []string) ([]TransitionAction, error) {
+	data, err := c.doRequest("PUT", transitionActionsPath(workflowID, transitionID)+"/order", map[string]any{"action_ids": actionIDs})
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var actions []TransitionAction
+	if err := json.Unmarshal(resp.Data, &actions); err != nil {
+		return nil, fmt.Errorf("decode transition actions: %w", err)
+	}
+	return actions, nil
+}
+
 // --- Tools ---
 
 func listWorkflowsTool() mcp.Tool {
@@ -128,6 +176,57 @@ func listTransitionActionsTool() mcp.Tool {
 		mcp.WithDescription("List one transition's agentic actions, in run order, with full prompts."),
 		mcp.WithString("workflow_id", mcp.Required(), mcp.Description("Workflow ID, from list_workflows")),
 		mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, from get_workflow")),
+	)
+}
+
+func createTransitionActionTool() mcp.Tool {
+	return mcp.NewTool("create_transition_action",
+		mcp.WithDescription("Add an agentic action to a transition of a system workflow; it runs when a work item takes that transition, after the actions already there. "+
+			"action_type: start_session starts a new agent session on the work item and sends it the prompt; prompt_session sends the prompt to an existing session; end_session ends the work item's session (its prompt is optional). "+
+			"session_policy defaults to end for end_session and otherwise reuse_or_new; get_workflow's Rules section lists the valid values for each type. "+
+			promptGrammarSentence+". Only one action per transition may post its output as a comment."),
+		mcp.WithString("workflow_id", mcp.Required(), mcp.Description("Workflow ID, from list_workflows")),
+		mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, from get_workflow")),
+		mcp.WithString("action_type", mcp.Required(), mcp.Description("start_session, prompt_session or end_session")),
+		mcp.WithString("session_policy", mcp.Description("Valid values depend on action_type; see get_workflow's Rules section")),
+		mcp.WithString("prompt", mcp.Description("Prompt template sent to the session; required except for end_session")),
+		mcp.WithArray("context_fields", mcp.WithStringItems(), mcp.Description("Work item fields to attach to the prompt, from get_workflow's Rules section")),
+		mcp.WithBoolean("post_output_as_comment", mcp.Description("Post the session's output as a comment on the work item")),
+		mcp.WithBoolean("enabled", mcp.Description("Whether the action runs; defaults to true")),
+	)
+}
+
+func updateTransitionActionTool() mcp.Tool {
+	return mcp.NewTool("update_transition_action",
+		mcp.WithDescription("Change an agentic action. An omitted argument is kept as it is. \"prompt\": \"\" clears the prompt (accepted only on end_session), \"context_fields\": [] clears the fields, and \"enabled\": false switches the action off. "+
+			promptGrammarSentence+". Only one action per transition may post its output as a comment."),
+		mcp.WithString("workflow_id", mcp.Required(), mcp.Description("Workflow ID, from list_workflows")),
+		mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, from get_workflow")),
+		mcp.WithString("action_id", mcp.Required(), mcp.Description("Action ID, from get_workflow or list_transition_actions")),
+		mcp.WithString("action_type", mcp.Description("start_session, prompt_session or end_session")),
+		mcp.WithString("session_policy", mcp.Description("Valid values depend on action_type; see get_workflow's Rules section")),
+		mcp.WithString("prompt", mcp.Description("New prompt template; \"\" clears it")),
+		mcp.WithArray("context_fields", mcp.WithStringItems(), mcp.Description("New context fields; [] clears them")),
+		mcp.WithBoolean("post_output_as_comment", mcp.Description("Post the session's output as a comment on the work item")),
+		mcp.WithBoolean("enabled", mcp.Description("false switches the action off, true on")),
+	)
+}
+
+func deleteTransitionActionTool() mcp.Tool {
+	return mcp.NewTool("delete_transition_action",
+		mcp.WithDescription("Delete an agentic action permanently. Prefer update_transition_action with enabled: false when the action may be wanted back."),
+		mcp.WithString("workflow_id", mcp.Required(), mcp.Description("Workflow ID, from list_workflows")),
+		mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, from get_workflow")),
+		mcp.WithString("action_id", mcp.Required(), mcp.Description("Action ID, from get_workflow or list_transition_actions")),
+	)
+}
+
+func reorderTransitionActionsTool() mcp.Tool {
+	return mcp.NewTool("reorder_transition_actions",
+		mcp.WithDescription("Set the run order of a transition's agentic actions. List every action of the transition exactly once, in the order they should run."),
+		mcp.WithString("workflow_id", mcp.Required(), mcp.Description("Workflow ID, from list_workflows")),
+		mcp.WithString("transition_id", mcp.Required(), mcp.Description("Transition ID, from get_workflow")),
+		mcp.WithArray("action_ids", mcp.Required(), mcp.WithStringItems(), mcp.Description("Every action ID of the transition, in the new order")),
 	)
 }
 
@@ -219,6 +318,167 @@ func handleListTransitionActions(_ context.Context, request mcp.CallToolRequest)
 		return mcp.NewToolResultText("No actions on this transition."), nil
 	}
 	var sb strings.Builder
+	for _, a := range actions {
+		formatTransitionAction(&sb, a)
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// actionBody builds a create or update body from the keys the model gave: a
+// key is sent exactly when it is present, so an update keeps what it omits and
+// "prompt": "" or "context_fields": [] clears the field.
+func actionBody(args map[string]any) (map[string]any, error) {
+	body := map[string]any{}
+	for _, key := range []string{"action_type", "session_policy", "prompt"} {
+		v, ok := args[key]
+		if !ok {
+			continue
+		}
+		str, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s must be a string", key)
+		}
+		body[key] = str
+	}
+	if v, ok := args["context_fields"]; ok {
+		fields, err := stringList(v, "context_fields")
+		if err != nil {
+			return nil, err
+		}
+		body["context_fields"] = fields
+	}
+	for _, key := range []string{"post_output_as_comment", "enabled"} {
+		v, ok := args[key]
+		if !ok {
+			continue
+		}
+		b, ok := v.(bool)
+		if !ok {
+			return nil, fmt.Errorf("%s must be a boolean", key)
+		}
+		body[key] = b
+	}
+	return body, nil
+}
+
+// stringList reads a JSON array of strings; mcp-go delivers it as []any.
+func stringList(v any, name string) ([]string, error) {
+	items, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("%s must be an array of strings", name)
+	}
+	out := make([]string, 0, len(items))
+	for i, item := range items {
+		str, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s[%d] must be a string", name, i)
+		}
+		out = append(out, str)
+	}
+	return out, nil
+}
+
+// requireStrings reads the named required string arguments, in order.
+func requireStrings(request mcp.CallToolRequest, names ...string) ([]string, error) {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		v, err := request.RequireString(name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func handleCreateTransitionAction(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	client, err := getClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	ids, err := requireStrings(request, "workflow_id", "transition_id", "action_type")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	body, err := actionBody(request.GetArguments())
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	action, err := client.CreateTransitionAction(ids[0], ids[1], body)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to create transition action: %v", err)), nil
+	}
+	var sb strings.Builder
+	sb.WriteString("Created action:\n")
+	formatTransitionAction(&sb, *action)
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+func handleUpdateTransitionAction(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	client, err := getClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	ids, err := requireStrings(request, "workflow_id", "transition_id", "action_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	body, err := actionBody(request.GetArguments())
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	action, err := client.UpdateTransitionAction(ids[0], ids[1], ids[2], body)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to update transition action: %v", err)), nil
+	}
+	var sb strings.Builder
+	sb.WriteString("Updated action:\n")
+	formatTransitionAction(&sb, *action)
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+func handleDeleteTransitionAction(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	client, err := getClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	ids, err := requireStrings(request, "workflow_id", "transition_id", "action_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	if err := client.DeleteTransitionAction(ids[0], ids[1], ids[2]); err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to delete transition action: %v", err)), nil
+	}
+	return mcp.NewToolResultText("Deleted action " + ids[2]), nil
+}
+
+func handleReorderTransitionActions(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	client, err := getClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	ids, err := requireStrings(request, "workflow_id", "transition_id")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	raw, ok := request.GetArguments()["action_ids"]
+	if !ok {
+		return mcp.NewToolResultError("required argument \"action_ids\" not found"), nil
+	}
+	actionIDs, err := stringList(raw, "action_ids")
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	actions, err := client.ReorderTransitionActions(ids[0], ids[1], actionIDs)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("Failed to reorder transition actions: %v", err)), nil
+	}
+	var sb strings.Builder
+	sb.WriteString("Actions in the new order:\n")
 	for _, a := range actions {
 		formatTransitionAction(&sb, a)
 	}

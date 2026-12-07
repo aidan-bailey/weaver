@@ -115,3 +115,34 @@ export interface MemoryHistoryPage {
   versions: MemoryVersion[]
   next_cursor: string | null
 }
+
+/** One file a proposal rewrites: its content at drafting time (`base_version_id`) and the new text. */
+export interface MemoryProposalFile {
+  path: string
+  base_version_id: string
+  base_version: number
+  proposed_content: string
+}
+
+/** A fact a proposal removes: `invalid` (overtaken by newer content) or `duplicate` (said twice). */
+export interface MemoryProposalFact {
+  id: string
+  fact: string
+  kind: 'invalid' | 'duplicate'
+  replaced_by: string[]
+}
+
+/** An open curation proposal. `stale` is true when a file changed since it was drafted. */
+export interface MemoryProposal {
+  id: string
+  reason: string
+  created_at: string
+  stale: boolean
+  files: MemoryProposalFile[]
+  facts: MemoryProposalFact[]
+}
+
+/** The files an accepted proposal wrote, one entry each. */
+export interface MemoryProposalAccepted {
+  versions: { path: string; version: number; version_id: string }[]
+}

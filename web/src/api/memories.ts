@@ -1,7 +1,14 @@
 import { isAxiosError } from 'axios'
 import { api } from './client'
 import { getErrorKey } from '@/utils/apiError'
-import type { MemoryFileFacts, MemoryHistoryPage, MemoryList, MemoryVersionWithContent } from '@/utils/memoryTypes'
+import type {
+  MemoryFileFacts,
+  MemoryHistoryPage,
+  MemoryList,
+  MemoryProposal,
+  MemoryProposalAccepted,
+  MemoryVersionWithContent,
+} from '@/utils/memoryTypes'
 
 interface DataResponse<T> {
   data: T
@@ -71,6 +78,26 @@ export const memoriesApi = {
   /** System admins only: re-extract every version of the repository (the API answers 202). */
   async rebuildFacts(repoId: string): Promise<void> {
     await api.post(`/admin/repositories/${repoId}/memories/rebuild`)
+  },
+
+  async listProposals(repoId: string): Promise<MemoryProposal[]> {
+    const res = await api.get<DataResponse<{ proposals: MemoryProposal[] }>>(`${base(repoId)}/proposals`)
+    return res.data.data.proposals
+  },
+
+  /** Writes the proposal's files as curation versions; one entry per file written. */
+  async acceptProposal(repoId: string, id: string): Promise<MemoryProposalAccepted> {
+    const res = await api.post<DataResponse<MemoryProposalAccepted>>(`${base(repoId)}/proposals/${id}/accept`)
+    return res.data.data
+  },
+
+  async rejectProposal(repoId: string, id: string): Promise<void> {
+    await api.post(`${base(repoId)}/proposals/${id}/reject`)
+  },
+
+  /** Supersedes the proposal; the worker drafts a new one later (the API answers 202). */
+  async regenerateProposal(repoId: string, id: string): Promise<void> {
+    await api.post(`${base(repoId)}/proposals/${id}/regenerate`)
   },
 
   /**

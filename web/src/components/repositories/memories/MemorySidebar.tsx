@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Folder, FileText, Sparkles } from 'lucide-react'
+import { AlertTriangle, Folder, FileText, ListChecks, Sparkles } from 'lucide-react'
 import { MemoryAuthorBadge } from '@/components/repositories/memories/MemoryAuthorBadge'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { backfillProgress } from '@/utils/memoryFacts'
@@ -37,13 +37,15 @@ function tooltipStyle(rect: DOMRect): CSSProperties {
 
 /**
  * The memory file list: MEMORY.md pinned first, then the files by directory, with a Show deleted
- * checkbox. `currentPath` is '' for MEMORY.md. `newFileHref` is set only when the viewer can write
- * and the page can create a file.
+ * checkbox. `currentPath` is '' for MEMORY.md, and `proposalsActive` marks the Proposals row
+ * (shown when facts are on) in its place. `newFileHref` is set only when the viewer can write and
+ * the page can create a file.
  */
 export function MemorySidebar({
   base,
   list,
   currentPath,
+  proposalsActive,
   showDeleted,
   onShowDeletedChange,
   newFileHref,
@@ -51,6 +53,7 @@ export function MemorySidebar({
   base: string
   list: MemoryList | undefined
   currentPath: string
+  proposalsActive: boolean
   showDeleted: boolean
   onShowDeletedChange: (show: boolean) => void
   newFileHref?: string
@@ -72,8 +75,8 @@ export function MemorySidebar({
     <nav aria-label={t('memories.sidebar.label')} className="space-y-1">
       <Link
         to={memoriesPath(base, '', params)}
-        aria-current={currentPath === '' ? 'page' : undefined}
-        className={`${ROW} font-medium ${currentPath === '' ? ROW_ACTIVE : ROW_IDLE}`}
+        aria-current={currentPath === '' && !proposalsActive ? 'page' : undefined}
+        className={`${ROW} font-medium ${currentPath === '' && !proposalsActive ? ROW_ACTIVE : ROW_IDLE}`}
       >
         <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span className="font-mono truncate">MEMORY.md</span>
@@ -81,6 +84,19 @@ export function MemorySidebar({
           {t('memories.generated')}
         </span>
       </Link>
+      {list?.facts && (
+        <Link
+          to={memoriesPath(base, '', { ...params, proposals: '1' })}
+          aria-current={currentPath === '' && proposalsActive ? 'page' : undefined}
+          className={`${ROW} font-medium ${currentPath === '' && proposalsActive ? ROW_ACTIVE : ROW_IDLE}`}
+        >
+          <ListChecks className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="truncate">{t('memories.proposals.title')}</span>
+          <span className="ml-auto shrink-0 rounded bg-gray-100 dark:bg-gray-700 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 dark:text-gray-300">
+            {list.open_proposals}
+          </span>
+        </Link>
+      )}
       {backfill && (
         <p role="status" className="px-2 text-xs text-gray-500 dark:text-gray-400">
           {t('memories.facts.backfill', { done: backfill.done, total: backfill.total })}

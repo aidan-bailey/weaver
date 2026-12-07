@@ -6,9 +6,9 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useFlash } from '@/hooks/useFlash'
-import { useMemoryFacts, useRebuildFacts, useRetryFacts } from '@/hooks/useMemories'
+import { useMemoryFacts, useMemoryProposals, useRebuildFacts, useRetryFacts } from '@/hooks/useMemories'
 import { getLocalizedError } from '@/utils/apiError'
-import { factsHeader, sourceLabel } from '@/utils/memoryFacts'
+import { factsHeader, proposalsTouching, sourceLabel } from '@/utils/memoryFacts'
 import type { MemoryFact, MemoryFactSource, MemoryFactsStatus } from '@/utils/memoryTypes'
 
 const SOURCE_LINK = 'font-mono text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300'
@@ -85,7 +85,8 @@ function FactRow({ fact, path, sourceHref }: { fact: MemoryFact; path: string; s
 /**
  * The facts Graphiti extracted from the file shown beside it. It renders only when the page has a
  * facts status, and stays mounted while its query errors, so a failed read is a message in the
- * panel and not a remount. `sourceHref` is the page's link to a version in a file's history.
+ * panel and not a remount. `sourceHref` is the page's link to a version in a file's history, and
+ * `proposalsHref` its link to the Proposals view, offered when a proposal rewrites this file.
  */
 export function MemoryFactsPanel({
   repoId,
@@ -93,15 +94,19 @@ export function MemoryFactsPanel({
   status,
   canWrite,
   sourceHref,
+  proposalsHref,
 }: {
   repoId: string
   path: string
   status: MemoryFactsStatus
   canWrite: boolean
   sourceHref: (src: MemoryFactSource) => string
+  proposalsHref: string
 }) {
   const { t } = useTranslation()
   const query = useMemoryFacts(repoId, path, true)
+  const proposals = useMemoryProposals(repoId, true)
+  const touching = proposalsTouching(proposals.data ?? [], path).length
   const retry = useRetryFacts(repoId)
   const facts = query.data
   const header = facts ? factsHeader(status, facts) : null
@@ -112,6 +117,13 @@ export function MemoryFactsPanel({
       className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2"
     >
       <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('memories.facts.title')}</h4>
+      {touching > 0 && (
+        <p className="text-xs">
+          <Link to={proposalsHref} className={SOURCE_LINK}>
+            {t('memories.proposals.forFile', { count: touching })}
+          </Link>
+        </p>
+      )}
       {query.isPending && (
         <div className="flex justify-center py-4">
           <Spinner />

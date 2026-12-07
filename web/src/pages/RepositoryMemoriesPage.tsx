@@ -17,6 +17,7 @@ import { MemoryEmptyState } from '@/components/repositories/memories/MemoryEmpty
 import { MemoryHistory, type HistoryNav } from '@/components/repositories/memories/MemoryHistory'
 import { MemoryFileEdit } from '@/components/repositories/memories/MemoryFileEdit'
 import { MemoryIndexPanel } from '@/components/repositories/memories/MemoryIndexPanel'
+import { MemoryProposals } from '@/components/repositories/memories/MemoryProposals'
 import { MemoryNewFile } from '@/components/repositories/memories/MemoryNewFile'
 import { MemorySidebar } from '@/components/repositories/memories/MemorySidebar'
 import { MemoryTime } from '@/components/repositories/memories/MemoryTime'
@@ -72,11 +73,12 @@ function FileHeader({ path, version, author, iso }: { path: string; version: num
 }
 
 /** What a write just did, shown for about 2 s under the file header. */
-type NoteKind = 'restored' | 'saved' | 'unchanged'
+type NoteKind = 'restored' | 'saved' | 'unchanged' | 'accepted'
 const NOTE_KEY: Record<NoteKind, string> = {
   restored: 'memories.restore.done',
   saved: 'memories.save.done',
   unchanged: 'memories.save.unchanged',
+  accepted: 'memories.proposals.accepted',
 }
 
 /** The success check after a restore or save, with the reminder that Claude reads it from the next session. */
@@ -99,6 +101,8 @@ interface PaneProps {
   facts: MemoryFactsStatus | null
   /** The address of a version in its file's history. */
   sourceHref: (src: MemoryFactSource) => string
+  /** The address of the Proposals view. */
+  proposalsHref: string
   historyActive: boolean
   contentHref: string
   historyHref: string
@@ -119,7 +123,7 @@ interface EditProps {
 }
 
 /** The pane for a file that exists: header, tab bar, then the Content view or History. */
-function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
+function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
   const { t } = useTranslation()
   const { checkThenDelete } = useMemoryWrite(repoId)
   const del = useGuardedWrite('memories.delete.failed')
@@ -192,7 +196,7 @@ function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, historyActive
               <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
             )}
           </div>
-          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} />}
+          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} proposalsHref={proposalsHref} />}
         </div>
       )}
       <DeleteMemoryModal
@@ -269,6 +273,7 @@ export function RepositoryMemoriesPage() {
   const base = p(`/projects/${projectKey}/repositories/${repoId}`)
   const showDeleted = searchParams.get('deleted') === '1'
   const historyActive = searchParams.get('tab') === 'history'
+  const proposalsActive = searchParams.get('proposals') === '1'
 
   const { data: repos, isLoading: reposLoading, error: reposError } = useProjectRepos(projectKey)
   const repo = repos?.find((r) => r.id === repoId)
@@ -354,11 +359,13 @@ export function RepositoryMemoriesPage() {
   }
   const sourceHref = (src: MemoryFactSource) =>
     memoriesPath(base, src.path, { ...keep, tab: 'history', v: src.version_id })
+  const proposalsHref = memoriesPath(base, '', { ...keep, proposals: '1' })
   const pane = {
     repoId,
     canWrite,
     facts: list.data?.facts ?? null,
     sourceHref,
+    proposalsHref,
     historyActive,
     contentHref,
     historyHref,
@@ -389,6 +396,20 @@ export function RepositoryMemoriesPage() {
         onCreated={(created, made) => afterWrite(created, made ? 'saved' : 'unchanged')}
         onOpenExisting={(p) => guard(() => navigate(fileHref(p)))}
         onCancel={() => guard(() => navigate(rootHref))}
+      />
+    )
+  } else if (path === '' && proposalsActive && list.data.facts) {
+    body = (
+      <MemoryProposals
+        repoId={repoId}
+        canWrite={canWrite}
+        onAccepted={({ versions }) => {
+          // Land on the first file written, at the version the accept made, with the check shown.
+          const first = versions[0]
+          if (!first) return
+          flashNote({ path: first.path, kind: 'accepted' })
+          navigate(sourceHref(first))
+        }}
       />
     )
   } else if (path === '') {
@@ -460,6 +481,7 @@ export function RepositoryMemoriesPage() {
             base={base}
             list={list.data}
             currentPath={path}
+            proposalsActive={proposalsActive && !!list.data?.facts}
             showDeleted={showDeleted}
             onShowDeletedChange={setShowDeleted}
             newFileHref={newFileHref}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { backfillProgress, factsHeader, sourceLabel } from './memoryFacts'
-import type { MemoryFactsState, MemoryFactsStatus, MemoryFileFacts } from './memoryTypes'
+import { backfillProgress, factsHeader, proposalsTouching, sourceLabel } from './memoryFacts'
+import type { MemoryFactsState, MemoryFactsStatus, MemoryFileFacts, MemoryProposal } from './memoryTypes'
 
 const st: MemoryFactsStatus = { available: true, caught_up: true, versions_total: 0, versions_done: 0, failed: 0 }
 const ff = (state: MemoryFactsState): MemoryFileFacts => ({
@@ -34,5 +34,28 @@ describe('sourceLabel', () => {
   it('labels sources', () => {
     expect(sourceLabel({ path: 'a.md', version: 4, version_id: 'x' }, 'a.md')).toBe('v4')
     expect(sourceLabel({ path: 'notes/b.md', version: 2, version_id: 'y' }, 'a.md')).toBe('notes/b.md v2')
+  })
+})
+
+const prop = (id: string, ...paths: string[]): MemoryProposal => ({
+  id,
+  reason: '',
+  created_at: '2026-12-07T00:00:00Z',
+  stale: false,
+  files: paths.map((path) => ({ path, base_version_id: `${path}-base`, base_version: 1, proposed_content: '' })),
+  facts: [],
+})
+
+describe('proposalsTouching', () => {
+  it('keeps only the proposals with a file at the path, in order', () => {
+    const all = [prop('p1', 'a.md', 'b.md'), prop('p2', 'c.md'), prop('p3', 'b.md'), prop('p4', 'a.md')]
+    expect(proposalsTouching(all, 'b.md').map((p) => p.id)).toEqual(['p1', 'p3'])
+    expect(proposalsTouching(all, 'a.md').map((p) => p.id)).toEqual(['p1', 'p4'])
+  })
+
+  it('matches whole paths only and returns nothing for an unknown one', () => {
+    const all = [prop('p1', 'notes/a.md')]
+    expect(proposalsTouching(all, 'a.md')).toEqual([])
+    expect(proposalsTouching([], 'a.md')).toEqual([])
   })
 })

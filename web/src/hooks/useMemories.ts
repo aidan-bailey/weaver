@@ -11,6 +11,7 @@ export const memoryKeys = {
   file: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'file', path] as const,
   versions: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'versions', path] as const,
   facts: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'facts', path] as const,
+  proposals: (repoId: string) => [...memoryKeys.all(repoId), 'proposals'] as const,
   version: (repoId: string, id: string) => [...memoryKeys.all(repoId), 'version', id] as const,
 }
 
@@ -66,6 +67,38 @@ export function useRetryFacts(repoId: string) {
 
 export function useRebuildFacts(repoId: string) {
   return useFactsMutation(repoId, () => memoriesApi.rebuildFacts(repoId))
+}
+
+/** The open proposals; `enabled` is false when facts are off, since the routes 404 then. */
+export function useMemoryProposals(repoId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: memoryKeys.proposals(repoId),
+    queryFn: () => memoriesApi.listProposals(repoId),
+    enabled,
+    retry: retryUnlessClientError,
+  })
+}
+
+export type ProposalAction = 'accept' | 'reject' | 'regenerate'
+
+/**
+ * Accept, reject or regenerate one proposal. Every outcome refreshes the repository's memory
+ * queries (list, proposals, facts, files, versions) under `memoryKeys.all`, and so does a failure:
+ * a 409 means the proposal's state changed, and the refetch shows how. Accept resolves to the
+ * versions it wrote.
+ */
+export function useProposalAction(repoId: string) {
+  const qc = useQueryClient()
+  const refresh = () => qc.invalidateQueries({ queryKey: memoryKeys.all(repoId) })
+  return useMutation({
+    mutationFn: async ({ id, action }: { id: string; action: ProposalAction }) => {
+      if (action === 'accept') return memoriesApi.acceptProposal(repoId, id)
+      if (action === 'reject') await memoriesApi.rejectProposal(repoId, id)
+      else await memoriesApi.regenerateProposal(repoId, id)
+      return null
+    },
+    onSettled: refresh,
+  })
 }
 
 export function useMemoryVersions(repoId: string, path: string, enabled: boolean) {

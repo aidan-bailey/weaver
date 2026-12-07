@@ -1,6 +1,12 @@
 // Pure helpers for the memory facts panel and the file list's backfill line. Client-free (type
 // imports only) so a Vitest suite can import it.
-import type { MemoryFactSource, MemoryFactsState, MemoryFactsStatus, MemoryFileFacts } from '@/utils/memoryTypes'
+import type {
+  MemoryFactSource,
+  MemoryFactsState,
+  MemoryFactsStatus,
+  MemoryFileFacts,
+  MemoryProposal,
+} from '@/utils/memoryTypes'
 
 /** The panel's header state: `paused` when the facts service is unreachable, else the file's own state. */
 export type FactsHeader = 'paused' | MemoryFactsState
@@ -18,4 +24,9 @@ export function backfillProgress(status: MemoryFactsStatus | null): { done: numb
 /** "v4" for a version of the file being shown, "other.md v2" for one of another file. */
 export function sourceLabel(src: MemoryFactSource, currentPath: string): string {
   return src.path === currentPath ? `v${src.version}` : `${src.path} v${src.version}`
+}
+
+/** The proposals that rewrite the file at `path`, in the order given. */
+export function proposalsTouching(proposals: MemoryProposal[], path: string): MemoryProposal[] {
+  return proposals.filter((p) => p.files.some((f) => f.path === path))
 }

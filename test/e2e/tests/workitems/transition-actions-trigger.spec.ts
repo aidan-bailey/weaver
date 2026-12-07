@@ -1,0 +1,203 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { setUpAgentItem, stubSessions } from '../../lib/loom';
+
+// A person's move across a workflow transition runs that transition's agentic
+// actions (through the loom stub here) and reports the first failure as a
+// warning while the move stands. Data is set up through the API; only the move,
+// the banner and the Activity tab go through the page.
+
+const STATUSES = [
+  { name: 'open', display_name: 'Open', category: 'todo', position: 0 },
+  { name: 'in_progress', display_name: 'In Progress', category: 'in_progress', position: 1 },
+  { name: 'in_review', display_name: 'In Review', category: 'in_progress', position: 2 },
+  { name: 'done', display_name: 'Done', category: 'done', position: 3 },
+];
+
+async function createExampleWorkflow(request: APIRequestContext) {
+  const adminToken = getAdminToken();
+  const created = await api.createWorkflow(request, adminToken, {
+    name: `E2E Trigger ${randomUUID().slice(0, 8)}`,
+    statuses: STATUSES,
+    transitions: [
+      { from_status: 'open', to_status: 'in_progress', name: 'Start Work' },
+      { from_status: 'open', to_status: 'done', name: 'Skip to Done' },
+      { from_status: 'in_progress', to_status: 'in_review', name: 'Submit for Review' },
+      { from_status: 'in_review', to_status: 'done', name: 'Approve' },
+    ],
+  });
+  return api.getWorkflow(request, adminToken, created.id);
+}
+
+function tid(wf: api.WorkflowDetail, from: string, to: string): string {
+  const t = wf.transitions.find((x) => x.from_status === from && x.to_status === to);
+  if (!t) throw new Error(`no transition ${from} -> ${to}`);
+  return t.id;
+}
+
+/** A status column of the board, named by its heading. */
+const column = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
+
+/** The draggable card titled `title` on the board. */
+const card = (page: Page, title: string) => page.locator('div[draggable]').filter({ hasText: title });
+
+/** The amber transition warning box (the board's red request-error alert has other text). */
+const warning = (page: Page) => page.getByRole('alert').filter({ hasText: 'Moved from' });
+
+async function openBoard(page: Page, projectKey: string) {
+  await page.goto(`/d/projects/${projectKey}/items?view=board`);
+  await expect(column(page, 'Open')).toBeVisible({ timeout: 10000 });
+}
+
+/** Moves a card with its "…" menu, as a person does. */
+async function moveCard(page: Page, title: string, toStatus: string) {
+  const c = card(page, title);
+  await c.getByRole('button', { name: '…', exact: true }).click();
+  await c.getByRole('button', { name: toStatus, exact: true }).click();
+}
+
+const sessionsFor = async (request: APIRequestContext, displayId: string) =>
+  (await stubSessions(request)).filter((s) => s.created.title.startsWith(`[${displayId}]`));
+
+/**
+ * A system workflow with `actions` added, set as the project's Task and default workflow before the agent item is made,
+ * so the item starts in Open. The workflow is removed afterwards (the project may still hold it; then it stays).
+ */
+async function withWorkflow(
+  request: APIRequestContext,
+  testUser: TestUser,
+  testProject: TestProject,
+  actions: { from: string; to: string; input: Partial<Omit<api.TransitionAction, 'id' | 'transition_id' | 'position' | 'created_by'>> }[],
+  body: (setup: Awaited<ReturnType<typeof setUpAgentItem>>) => Promise<void>,
+) {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    for (const a of actions) {
+      await api.createTransitionAction(request, adminToken, wf.id, tid(wf, a.from, a.to), a.input);
+    }
+    await api.setProjectTypeWorkflow(request, testUser.token, testProject.key, 'task', wf.id);
+    // The board offers the moves of the project's default workflow; the API runs the item type's. Point both at this one.
+    await api.setProjectDefaultWorkflow(request, testUser.token, testProject.key, wf.id);
+    await body(await setUpAgentItem(request, testUser, testProject));
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id).catch(() => {});
+  }
+}
+
+test.describe('Transition actions on a person\'s move', () => {
+  test('a configured move starts the agent with the rendered prompt', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.' } }],
+      async ({ item, displayId }) => {
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+
+        await moveCard(page, 'Fix login redirect', 'In Progress');
+        await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: 'Fix login redirect' })).toBeVisible({ timeout: 10000 });
+
+        await expect.poll(async () => (await sessionsFor(request, displayId)).length, { timeout: 15000 }).toBe(1);
+        const [session] = await sessionsFor(request, displayId);
+        expect(session.created.prompt).toContain(`Plan the work on ${displayId}.`);
+        await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await page.getByRole('button', { name: 'Activity', exact: true }).click();
+        await expect(page.getByText('ran action 1 (Start session) on Open → In Progress')).toBeVisible({ timeout: 10000 });
+      },
+    );
+  });
+
+  test('a failing action shows the banner and the move stands', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'prompt_session', session_policy: 'reuse', prompt: 'Review it.' } }],
+      async ({ item }) => {
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+
+        await moveCard(page, 'Fix login redirect', 'In Progress');
+
+        await expect(warning(page)).toContainText(
+          'Moved from Open to In Progress, but action 1 of 1 (Prompt session) failed: This item has no active agent session to prompt.',
+        );
+        expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('in_progress');
+
+        await page.reload();
+        await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: 'Fix login redirect' })).toBeVisible({ timeout: 10000 });
+      },
+    );
+  });
+
+  test('a mover who is not the assignee runs nothing', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.' } }],
+      async ({ item, displayId }) => {
+        await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { assignee_id: null });
+
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+
+        await moveCard(page, 'Fix login redirect', 'In Progress');
+
+        await expect(warning(page)).toContainText('Assign the item to yourself to run its transition actions.');
+        expect(await sessionsFor(request, displayId)).toHaveLength(0);
+      },
+    );
+  });
+
+  test('a skipped transition runs only its own actions', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [
+        { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Begin {{display_id}}.' } },
+        { from: 'open', to: 'done', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Wrap up {{display_id}}.' } },
+      ],
+      async ({ displayId }) => {
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+
+        await moveCard(page, 'Fix login redirect', 'Done');
+        await expect(column(page, 'Done').locator('div[draggable]').filter({ hasText: 'Fix login redirect' })).toBeVisible({ timeout: 10000 });
+
+        await expect.poll(async () => (await sessionsFor(request, displayId)).length, { timeout: 15000 }).toBe(1);
+        const [session] = await sessionsFor(request, displayId);
+        expect(session.created.prompt).toContain('Wrap up');
+        expect(session.created.prompt).not.toContain('Begin');
+      },
+    );
+  });
+
+  test('a bulk status change reports each item\'s failure', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'prompt_session', session_policy: 'reuse', prompt: 'Review it.' } }],
+      async ({ repo, displayId }) => {
+        const second = await api.createWorkItem(request, testUser.token, testProject.key, {
+          title: 'Fix logout redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+        });
+        const secondId = `${testProject.key}-${second.item_number}`;
+
+        await page.goto(`/d/projects/${testProject.key}/items`);
+        for (const id of [displayId, secondId]) {
+          const row = page.getByRole('row').filter({ hasText: id });
+          await expect(row).toBeVisible({ timeout: 10000 });
+          await row.getByRole('checkbox').check();
+        }
+        await expect(page.getByText('2 selected')).toBeVisible();
+
+        const statusSelect = page.locator('select').filter({ has: page.locator('option', { hasText: 'Change status' }) });
+        await statusSelect.selectOption({ label: 'In Progress' });
+
+        const alert = warning(page);
+        await expect(alert.locator('p')).toHaveCount(2);
+        await expect(alert.locator('p', { hasText: `${displayId}: Moved from Open to In Progress` })).toHaveCount(1);
+        await expect(alert.locator('p', { hasText: `${secondId}: Moved from Open to In Progress` })).toHaveCount(1);
+      },
+    );
+  });
+});

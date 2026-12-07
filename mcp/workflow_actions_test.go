@@ -183,6 +183,21 @@ func TestGetWorkflow_PromptWithBackticks(t *testing.T) {
 	}
 }
 
+func TestGetWorkflow_PromptWithLongBacktickRunGrowsFence(t *testing.T) {
+	prompt := "Run:\n`````\nmake test\n`````"
+	newWorkflowServer(t, workflowJSON(""), `[`+actionJSON(testActionID, prompt, 0)+`]`)
+
+	result, err := handleGetWorkflow(t.Context(), toolRequest(map[string]any{"workflow_id": testWorkflowID}))
+	if err != nil || result.IsError {
+		t.Fatalf("handleGetWorkflow: err=%v result=%s", err, resultText(t, result))
+	}
+	text := resultText(t, result)
+	want := "``````\n" + prompt + "\n``````"
+	if !strings.Contains(text, want) {
+		t.Errorf("prompt is not inside a six-backtick fence with its five-backtick run intact:\n%s", text)
+	}
+}
+
 func TestGetWorkflow_ProjectWorkflow(t *testing.T) {
 	ws := newWorkflowServer(t, workflowJSON("0198f1a0-dddd-7000-8000-000000000001"), `[]`)
 

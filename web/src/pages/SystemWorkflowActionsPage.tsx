@@ -30,9 +30,17 @@ export function SystemWorkflowActionsPage() {
   )
   const deleteAction = useDeleteTransitionAction(workflowId)
   const { available: assistantAvailable, openWithPrefill } = useAssistantPanel()
-  const { data: skills } = useSkillsInEffect(undefined, undefined, assistantAvailable)
+  const skillsQuery = useSkillsInEffect(undefined, undefined, assistantAvailable)
+  const skills = skillsQuery.data
   // The assistant works on system-wide workflows only, like this page's sections.
-  const canAsk = assistantAvailable && workflow !== undefined && !workflow.project_id
+  // The buttons wait for the skills query to settle: a click before that would
+  // prefill without the /agentic-workflow token and the turn would run without
+  // the skill. A failed query settles too, and the request goes bare.
+  const canAsk =
+    assistantAvailable &&
+    workflow !== undefined &&
+    !workflow.project_id &&
+    (skillsQuery.isSuccess || skillsQuery.isError)
   const askAssistant = (request: string) => openWithPrefill(prefillText(request, hasAgenticWorkflowSkill(skills)))
   const [deleteTarget, setDeleteTarget] = useState<{
     transition: WorkflowTransition

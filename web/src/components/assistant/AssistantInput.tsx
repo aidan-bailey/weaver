@@ -43,6 +43,9 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
   // Bumped by each prefill so the focus effect runs even when the text did not change.
   const [focusRequest, setFocusRequest] = useState(0)
   const focusPending = useRef(false)
+  // What had focus when the prefill arrived: a box that was blocked then only
+  // takes focus later if the admin has not moved on in the meantime.
+  const focusFrom = useRef<Element | null>(null)
 
   const query = pickerQuery(text, caret)
   const open = !blocked && !dismissed && query !== null
@@ -84,15 +87,24 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
     setActive(0)
     setDismissed(false)
     focusPending.current = true
+    focusFrom.current = document.activeElement
     setFocusRequest((n) => n + 1)
     onEdit()
     onPrefillApplied?.(prefill.seq)
   }, [prefill, onEdit, onPrefillApplied])
 
-  // A disabled box cannot take focus: wait until the assistant can take messages.
+  // A disabled box cannot take focus: wait until the assistant can take messages,
+  // and drop the request if focus went elsewhere (say a form's modal) meanwhile.
   useEffect(() => {
     if (!focusPending.current || blocked || !field.current) return
     focusPending.current = false
+    const now = document.activeElement
+    const unmoved =
+      now === null ||
+      now === document.body ||
+      now === focusFrom.current ||
+      !!field.current.closest('aside')?.contains(now)
+    if (!unmoved) return
     field.current.focus()
     const end = field.current.value.length
     field.current.setSelectionRange(end, end)

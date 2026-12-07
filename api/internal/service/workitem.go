@@ -1276,6 +1276,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// Run the transition's actions, only for a flagged status change inside one
 	// workflow: a type change crosses workflows and has no transition to run.
 	var triggerWarnings []model.WorkItemWarning
+	triggerRan := false
 	if input.RunTransitionActions && statusNew != "" && !typeChanged && statusWorkflowID != uuid.Nil && s.trigger != nil {
 		triggerWarnings = s.trigger.Run(ctx, info, TransitionMove{
 			Project:    project,
@@ -1284,10 +1285,17 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			From:       statusOld,
 			To:         statusNew,
 		})
+		triggerRan = true
 	}
 
-	// Re-fetch to get updated timestamp
-	updated, err := s.items.GetByProjectAndNumber(ctx, project.ID, item.ItemNumber)
+	// Re-fetch to get updated timestamp. The trigger can run for a minute or
+	// more, and a browser that left meanwhile cancels ctx: the move and its
+	// actions stand, so the re-fetch must not fail the response.
+	fetchCtx := ctx
+	if triggerRan {
+		fetchCtx = context.WithoutCancel(ctx)
+	}
+	updated, err := s.items.GetByProjectAndNumber(fetchCtx, project.ID, item.ItemNumber)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetching updated work item: %w", err)
 	}

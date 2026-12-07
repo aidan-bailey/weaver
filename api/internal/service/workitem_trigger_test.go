@@ -231,3 +231,40 @@ func TestUpdateWithWarnings_TriggerSeesSavedAssignee(t *testing.T) {
 		t.Fatalf("trigger saw assignee %v, want %v", got, ts.info.UserID)
 	}
 }
+
+// ctxStrictItems fails the re-fetch of an item whose context is canceled, as a
+// real repository does.
+type ctxStrictItems struct{ WorkItemRepository }
+
+func (c ctxStrictItems) GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, n int) (*model.WorkItem, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return c.WorkItemRepository.GetByProjectAndNumber(ctx, projectID, n)
+}
+
+// cancelingTrigger cancels the request's context while it runs, as a browser
+// that leaves during a long dispatch does.
+type cancelingTrigger struct{ cancel context.CancelFunc }
+
+func (c cancelingTrigger) Run(context.Context, *model.AuthInfo, TransitionMove) []model.WorkItemWarning {
+	c.cancel()
+	return nil
+}
+
+func TestUpdateWithWarnings_ReFetchSurvivesACanceledRequestAfterTheTrigger(t *testing.T) {
+	ts := newTriggerSetup(t)
+	ts.svc.items = ctxStrictItems{ts.itemRepo}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ts.svc.SetTransitionTrigger(cancelingTrigger{cancel})
+
+	got, _, err := ts.svc.UpdateWithWarnings(ctx, ts.info, "TEST", ts.item.ItemNumber,
+		UpdateWorkItemInput{Status: ptr("in_progress"), RunTransitionActions: true})
+	if err != nil {
+		t.Fatalf("UpdateWithWarnings after the request was canceled: %v", err)
+	}
+	if got == nil || got.Status != "in_progress" {
+		t.Fatalf("item = %+v, want the moved item", got)
+	}
+}

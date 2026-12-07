@@ -634,6 +634,19 @@ func TestCreateNamespace_ReservedSlug(t *testing.T) {
 	}
 }
 
+// "assistant-skills" is mounted as a top-level route ahead of /{namespace}/...,
+// so a namespace of that name would be unreachable.
+func TestCreateNamespace_AssistantSkillsSlugRefused(t *testing.T) {
+	svc, _, _, _, userRepo, settingsRepo := newTestNamespaceServiceWithSettings()
+	enableNamespaces(settingsRepo)
+	info := nsUserAuthInfo(userRepo.addUser(model.RoleUser))
+
+	_, err := svc.CreateNamespace(context.Background(), info, "assistant-skills", "Assistant skills")
+	if key, _ := model.ErrorKey(err); key != "namespace_slug_reserved" {
+		t.Fatalf("err = %v, key %q, want namespace_slug_reserved", err, key)
+	}
+}
+
 // "repositories" is the first segment of the code routes (/repositories/{id}),
 // so a namespace slug of that name must stay refused. The loop above would
 // pass if the slug were dropped from reservedSlugs.

@@ -2,6 +2,8 @@
 // api/internal/service/assistant.go). Kept free of '@/api/client' so pure
 // modules and their unit tests can import them.
 
+import type { AssistantSkillScope } from './assistantSkillTypes'
+
 export type AssistantEventType =
   | 'session'
   | 'text_delta'
@@ -45,6 +47,15 @@ export interface AssistantMessageContent {
   approval_id?: string
   outcome?: AssistantOutcome
   code?: AssistantErrorCode
+  /** The skill a user message invoked, as it was when sent. */
+  skill?: AssistantInvokedSkill
+}
+
+export interface AssistantInvokedSkill {
+  id: string
+  scope: AssistantSkillScope
+  name: string
+  version: number
 }
 
 export interface AssistantMessage {

@@ -288,7 +288,7 @@ Weaver can extract the facts each repository memory file states into a knowledge
    | `LLM_API_KEY` | `graphiti` | empty | Required for `anthropic`; empty is fine for Ollama. The API and worker load all of `.env` too, so treat the file as holding the key |
    | `LLM_BASE_URL` | `graphiti` | `http://ollama:11434/v1` | The OpenAI-compatible endpoint; unused for `anthropic` |
    | `GRAPHITI_MAX_EPISODE_BYTES` | `graphiti` | `32768` for `anthropic`, `12288` for `openai` | The largest file version sent for extraction; a bigger one is skipped and shown as too large |
-   | `OLLAMA_URL`, `OLLAMA_MODEL` | `graphiti` (and the API and worker, as for semantic search) | `http://ollama:11434`, `nomic-embed-text` | `OLLAMA_MODEL` is the embedding model |
+   | `OLLAMA_MODEL` | `graphiti` (and the API and worker, as for semantic search) | `nomic-embed-text` | The embedding model. In Compose `graphiti` always reaches Ollama at `http://ollama:11434`, whatever `OLLAMA_URL` says in `.env` for a host-side API |
    | `GRAPHITI_INGEST_INTERVAL` | worker | `10s` | How often the worker looks for versions to extract (Go duration) |
    | `GRAPHITI_CURATE_INTERVAL` | worker | `60s` | How often it looks for repositories due a curation draft |
    | `GRAPHITI_CURATION_DEBOUNCE` | worker | `2m` | How long after a change it waits before drafting proposals |

@@ -244,7 +244,9 @@ services:
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-}
       - GRAPHITI_MAX_EPISODE_BYTES=${GRAPHITI_MAX_EPISODE_BYTES:-}
-      - OLLAMA_URL=${OLLAMA_URL:-}
+      # Fixed, as for the api and worker: a host-side OLLAMA_URL (localhost) in
+      # .env or the shell would not reach Ollama from inside this container.
+      - OLLAMA_URL=http://ollama:11434
       - OLLAMA_MODEL=${OLLAMA_MODEL:-}
       - FALKORDB_HOST=falkordb
     healthcheck:

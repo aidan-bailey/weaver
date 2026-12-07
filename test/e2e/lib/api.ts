@@ -2393,3 +2393,44 @@ export async function linkSubItem(
   const body = await res.json();
   return body.data;
 }
+
+export interface AssistantSkillInput {
+  name: string;
+  description: string;
+  body: string;
+}
+
+/** Creates an assistant skill. `path` is relative to `/api/v1` and starts with `/`, e.g. `/default/projects/KEY/assistant-skills`. */
+export async function createAssistantSkill(
+  request: APIRequestContext,
+  token: string,
+  path: string,
+  input: AssistantSkillInput,
+): Promise<{ id: string; name: string; description: string; body: string; version: number }> {
+  const res = await request.post(`${BASE_URL}/api/v1${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: input,
+  });
+  if (!res.ok()) throw new Error(`Create assistant skill failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function deleteAssistantSkill(request: APIRequestContext, token: string, id: string): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/assistant-skills/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok()) throw new Error(`Delete assistant skill failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Lists the assistant skills of one scope. `path` is as for createAssistantSkill, e.g. `/admin/assistant-skills` or `/user/assistant-skills`. */
+export async function listAssistantSkills(
+  request: APIRequestContext,
+  token: string,
+  path: string,
+): Promise<{ id: string; name: string }[]> {
+  const res = await request.get(`${BASE_URL}/api/v1${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok()) throw new Error(`List assistant skills failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}

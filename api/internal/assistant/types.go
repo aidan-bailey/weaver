@@ -121,6 +121,7 @@ var ReadOnlyTools = []string{
 	"list_queues", "get_queue", "list_inbox", "inbox_count", "list_namespaces", "list_sub_items",
 	"set_namespace",
 	"list_repository_branches", "list_repository_files", "read_repository_file", "search_repository_code",
+	"search_memories", "read_memory",
 }
 
 // DisallowedTools are the Weaver MCP tools (short names) the assistant never

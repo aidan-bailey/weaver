@@ -1,4 +1,4 @@
-import type { AssistantConversationView, AssistantEvent, AssistantMessage } from '@/api/assistantTypes'
+import type { AssistantConversationView, AssistantEvent, AssistantInvokedSkill, AssistantMessage } from '@/api/assistantTypes'
 
 export interface TranscriptItem {
   key: string
@@ -11,6 +11,8 @@ export interface TranscriptItem {
   outcome?: string
   code?: string
   pending?: boolean
+  /** The skill a user message invoked. */
+  skill?: AssistantInvokedSkill
 }
 
 export interface TranscriptState {
@@ -29,6 +31,7 @@ function itemFromMessage(m: AssistantMessage): TranscriptItem {
   const base: TranscriptItem = { key: m.id, role: m.role }
   switch (m.role) {
     case 'user':
+      return { ...base, text: c.text ?? '', ...(c.skill ? { skill: c.skill } : {}) }
     case 'assistant':
       return { ...base, text: c.text ?? '' }
     case 'tool':

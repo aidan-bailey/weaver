@@ -3,6 +3,9 @@ package repository
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // The memory queries run only against Postgres, which no Go test here reaches
@@ -97,5 +100,62 @@ func TestMemoryQueries_EverWrittenCountsDeleted(t *testing.T) {
 	}
 	if strings.Contains(everWrittenQuery, "deleted_at") {
 		t.Errorf("everWrittenQuery filters on deleted_at: %s", everWrittenQuery)
+	}
+}
+
+func TestSearchMemoriesQuery_AccessPredicate(t *testing.T) {
+	for _, want := range []string{
+		"sr.deleted_at IS NULL",
+		"f.source_repository_id = $2::uuid",
+		"sr.namespace_id = ANY($4)",
+		"psr.project_id = ANY($5)",
+		"p.deleted_at IS NULL",
+		"p.namespace_id = sr.namespace_id",
+		"($2::uuid IS NULL AND ($3",
+	} {
+		if !strings.Contains(searchMemoriesQuery, want) {
+			t.Errorf("searchMemoriesQuery lacks %q", want)
+		}
+	}
+}
+
+func TestSearchMemoriesQuery_OneVersionPerFile(t *testing.T) {
+	for _, want := range []string{
+		"DISTINCT ON (v.memory_file_id)",
+		"ORDER BY v.memory_file_id, (v.id = f.current_version_id) DESC, v.version DESC",
+		"websearch_to_tsquery('english', $1)",
+		"ts_rank(v.search_vector, q.tsq, 1)",
+		"LIMIT $6",
+		// An empty search_vector satisfies a negation-only query, so
+		// tombstones are kept out of the match, and a NULL snippet cannot
+		// reach the scan.
+		"AND NOT v.deleted",
+		"COALESCE(ts_headline(",
+	} {
+		if !strings.Contains(searchMemoriesQuery, want) {
+			t.Errorf("searchMemoriesQuery lacks %q", want)
+		}
+	}
+	// The snippet is computed only for the page: ts_headline comes after the limit.
+	if strings.Index(searchMemoriesQuery, "ts_headline") < strings.Index(searchMemoriesQuery, "LIMIT $6") {
+		t.Errorf("ts_headline runs before the limit")
+	}
+}
+
+func TestMemorySearchStatus(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		current bool
+		deleted *time.Time
+		want    string
+	}{
+		{true, nil, model.MemoryStatusCurrent},
+		{false, nil, model.MemoryStatusSuperseded},
+		{false, &now, model.MemoryStatusDeleted},
+		{true, &now, model.MemoryStatusDeleted},
+	} {
+		if got := memorySearchStatus(c.current, c.deleted); got != c.want {
+			t.Errorf("memorySearchStatus(%v, %v) = %q, want %q", c.current, c.deleted, got, c.want)
+		}
 	}
 }

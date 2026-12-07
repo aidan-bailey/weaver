@@ -1,19 +1,24 @@
 import { NavLink, Routes, Route, Navigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Palette, Lock, Bell, User, Settings } from 'lucide-react'
+import { Palette, Lock, Bell, User, Settings, Sparkles } from 'lucide-react'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useLayout } from '@/contexts/LayoutContext'
+import { useAuth } from '@/contexts/AuthContext'
+import { isSystemAdmin } from '@/utils/sidebarNav'
 import { PreferencesSidebar } from '@/components/PreferencesSidebar'
 import { ProfilePage } from './ProfilePage'
 import { GeneralPage } from './GeneralPage'
 import { AppearancePage } from './AppearancePage'
 import { NotificationsPage } from './NotificationsPage'
 import { AuthenticationPage } from './AuthenticationPage'
+import { AssistantSkillsPreferencesPage } from './AssistantSkillsPreferencesPage'
 
 export function PreferencesPage() {
   const { t } = useTranslation()
   const { collapsed } = useSidebar('settings')
   const { containerClass } = useLayout()
+  const { user } = useAuth()
+  const showAssistantSkills = isSystemAdmin(user)
 
   const navItems = [
     { to: 'profile', label: t('preferences.sidebar.profile'), icon: User },
@@ -21,6 +26,7 @@ export function PreferencesPage() {
     { to: 'appearance', label: t('preferences.sidebar.appearance'), icon: Palette },
     { to: 'notifications', label: t('preferences.sidebar.notifications'), icon: Bell },
     { to: 'authentication', label: t('preferences.sidebar.authentication'), icon: Lock },
+    ...(showAssistantSkills ? [{ to: 'assistant-skills', label: t('preferences.sidebar.assistantSkills'), icon: Sparkles }] : []),
   ]
 
   return (
@@ -56,6 +62,10 @@ export function PreferencesPage() {
               <Route path="appearance" element={<AppearancePage />} />
               <Route path="notifications" element={<NotificationsPage />} />
               <Route path="authentication" element={<AuthenticationPage />} />
+              <Route
+                path="assistant-skills"
+                element={showAssistantSkills ? <AssistantSkillsPreferencesPage /> : <Navigate to="/preferences/profile" replace />}
+              />
               <Route path="api-keys" element={<Navigate to="/preferences/authentication" replace />} />
             </Routes>
           </div>

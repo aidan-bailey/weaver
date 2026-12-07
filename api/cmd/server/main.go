@@ -361,6 +361,8 @@ func main() {
 		NamespaceMembers: namespaceMemberRepo,
 		ProjectAccess:    projectSourceRepoRepo,
 		Users:            userRepo,
+		Scope:            projectService,
+		NamespaceIDs:     namespaceMemberRepo,
 	}
 	if loomCfg != nil {
 		memoryDeps.AgentUserEmail = loomCfg.AgentUser
@@ -390,6 +392,15 @@ func main() {
 		assistantDeps.Runner = assistant.NewClient(assistantCfg.URL, assistantCfg.Token)
 		log.Info().Str("url", assistantCfg.URL).Msg("AI assistant configured")
 	}
+	assistantSkillService := service.NewAssistantSkillService(service.AssistantSkillDeps{
+		Repo:             repository.NewAssistantSkillRepository(db),
+		Namespaces:       namespaceRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		Projects:         projectRepo,
+		ProjectMembers:   projectMemberRepo,
+	})
+	assistantSkills := handler.NewAssistantSkillHandler(assistantSkillService)
+	assistantDeps.Skills = assistantSkillService
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
@@ -587,6 +598,11 @@ func main() {
 				})
 			})
 
+			// Assistant skills: the caller's personal collection, and every
+			// skill by ID (the service hides what the caller can't read).
+			r.Route("/user/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeUser))
+			r.Route("/"+handler.PathAssistantSkills, assistantSkills.Routes)
+
 			// User inbox
 			r.Route("/user/inbox", func(r chi.Router) {
 				r.Get("/", inbox.List)
@@ -615,6 +631,9 @@ func main() {
 			// Semantic search
 			r.Get("/search", search.Search)
 
+			// Search the memories of every repository the caller can read.
+			r.Get("/"+handler.PathMemories+"/search", memories.Search)
+
 			// Repository code from read-only mirrors, and repository memories.
 			// Visibility spans a namespace and its projects, so the services
 			// check it, not middleware.Namespace.
@@ -641,6 +660,7 @@ func main() {
 					r.Get("/", namespaces.Get)
 					r.Patch("/", namespaces.Update)
 					r.Delete("/", namespaces.Delete)
+					r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeNamespace))
 					r.Route("/members", func(r chi.Router) {
 						r.Get("/", namespaces.ListMembers)
 						r.Post("/", namespaces.AddMember)
@@ -710,6 +730,7 @@ func main() {
 						r.Get("/", projects.Get)
 						r.Patch("/", projects.Update)
 						r.Delete("/", projects.Delete)
+						r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeProject))
 						r.Route("/"+handler.PathMembers, func(r chi.Router) {
 							r.Get("/", projects.ListMembers)
 							r.Post("/", projects.AddMember)
@@ -939,6 +960,7 @@ func main() {
 			// Admin routes (requires admin role)
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
+				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)

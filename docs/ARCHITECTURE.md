@@ -175,6 +175,25 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
 - Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
   `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
   only) and `GET /versions/{versionId}`.
+- Search (design: `docs/superpowers/specs/2026-12-06-memory-search-design.md`): `GET
+  /api/v1/memories/search?q=&repository_id=&limit=` and the MCP tools `search_memories` and
+  `read_memory` find text in every stored version of the memories of the repositories the caller
+  can read, with Postgres full-text search (`websearch_to_tsquery`, ranked by `ts_rank`,
+  snippets by `ts_headline` with matches marked `**…**`).
+  - `memory_file_versions.search_vector` is a generated column over only the first 100,000
+    characters of a version's content (migration `000077_memory_search`): `to_tsvector` fails
+    past 1 MB (the worst measured 256 KiB file reaches 899 KB uncapped, and 4-byte text, which
+    the cap does not bind, about 750 KB), and that error would fail the memory write itself.
+    Text beyond 100,000 characters is not searchable.
+  - One hit per file: the current version if it matches, else the newest matching version.
+    `status` is `current`, `superseded` (a live file, an older version) or `deleted` (the file
+    is currently deleted; the query excludes tombstones from matching with `NOT v.deleted`,
+    because an empty vector would satisfy a negation-only query such as `-foo`).
+  - With `repository_id`, access is `resolveRepoAccess` (a bare 404 when denied). Without it,
+    the service takes `ProjectService.ResolveScope` plus the caller's namespace memberships and
+    filters in SQL, copying `userProjectAccessQuery`'s same-namespace clause
+    (`p.namespace_id = sr.namespace_id`) so a repository a project linked before it moved
+    namespace stays hidden, as `resolveRepoAccess` hides it.
 
 ### Loom agent sessions
 
@@ -319,10 +338,26 @@ Claude credentials.
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
   bracketed preamble ahead of the user's text. An item chat ignores the page context: its preamble
   always describes its bound item, and its system prompt gains a line naming that item.
+- Assistant skills are named instructions a user invokes by typing `/name` (or `/me:name` for
+  their own) first in a message. Two tables (migration `000076_create_assistant_skills`):
+  `assistant_skills` holds the current version of each skill and `assistant_skill_versions` every
+  saved body; a delete frees the name and keeps the skill's history readable (there is no
+  undelete; restoring applies to versions). A skill has one of four
+  scopes: `global`, `namespace`, `project` or `user`; among the shared ones, project beats
+  namespace beats global, and a personal skill never replaces a shared one. `Send`
+  (`api/internal/service/assistant.go`) resolves the leading command by the chat's context (an item
+  chat's own namespace and project, else the page context's) through `AssistantSkills.Find`
+  (`api/internal/service/assistant_skill_invoke.go`), answers `assistant_skill_unknown` before
+  touching the runner when nothing matches, and puts a `<skill>` block ahead of the page-context
+  preamble. The stored user message keeps the text as typed plus `skill {id, scope, name,
+  version}`. Design:
+  [assistant skills](superpowers/specs/2026-12-06-assistant-skills-design.md).
 - Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
-  `read_repository_file`, `search_repository_code`) are in `assistant.ReadOnlyTools` and call the
-  API's `/repositories/{repoId}/…` routes (see "Read-only mirrors") with the user's key, so the
-  assistant sees only the repositories that user can see, at the mirror's last sync.
+  `read_repository_file`, `search_repository_code`) and the memory tools (`mcp/memories.go`:
+  `search_memories`, `read_memory`; see "Repository memories") are in `assistant.ReadOnlyTools`.
+  They call the API (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`)
+  with the user's key, so the assistant sees only the repositories that user can see, the code
+  at the mirror's last sync.
 
 ### Blocking dependencies
 
@@ -426,6 +461,17 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - A prompt is a template whose `{{placeholders}}` must name an entry of
   `model.TransitionActionPlaceholders`; `context_fields` must come from
   `model.TransitionActionContextFields`. Both lists live in `api/internal/model/transition_action.go`.
+  `\{{` and `\}}` are a literal `{{` and `}}`. `parsePromptTemplate`
+  (`api/internal/service/prompt_template.go`) checks a template when it is saved and again when it is
+  rendered, so a template that saves renders.
+- `TransitionPromptService.RenderTransitionPrompt` (`api/internal/service/transition_prompt.go`)
+  renders an action's prompt for the trigger engine, loading the item's data as the mover. Placeholders
+  render inline; the selected `context_fields` not used inline follow under `## Work item context`
+  (a `start_session` leaves out the title and description, which its framing already shows). The
+  item's content sits in `<work_item_data>` blocks labelled as data, not instructions. The result fits
+  `agentMaxTransitionPrompt` (48 KiB, what `ApplyTransitionAction` accepts): the oldest comments go
+  first (at most the latest 50 are sent), then the description is cut, each with a note naming the
+  MCP tool that reads the rest; past that it fails with `transition_action_prompt_too_large`.
 - `ActionsFor(workflowID, from, to)` is the trigger engine's lookup: enabled actions, by `position`.
 - A workflow edit keeps the transitions it still lists, matched by from→to pair, so their IDs and
   actions survive it; a dropped transition takes its actions with it.

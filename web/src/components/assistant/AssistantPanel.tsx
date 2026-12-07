@@ -6,6 +6,7 @@ import { Plus, Sparkles, X } from 'lucide-react'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
+import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import {
@@ -18,6 +19,7 @@ import {
 } from '@/hooks/useAssistant'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import { itemKey, stripModel, type StripTab } from '@/utils/assistantTabs'
+import { skillContextFor } from '@/utils/assistantSkills'
 import { addOptimisticUser } from '@/utils/assistantTranscript'
 import { ASSISTANT_DEFAULT_WIDTH, clampAssistantWidth } from '@/utils/assistantWidth'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
@@ -69,6 +71,8 @@ export function AssistantPanel(): ReactElement {
   const answer = useAnswerAssistantApproval()
   const newChat = useNewAssistantChat()
   const [actionError, setActionError] = useState<string | null>(null)
+  // An unknown /skill shows under the input, where the text it is about stays.
+  const [skillError, setSkillError] = useState<string | null>(null)
   const [confirmNew, setConfirmNew] = useState(false)
   const [closing, setClosing] = useState<AssistantTab | null>(null)
   // The open transcript knows whether its chat is busy sooner than the polled
@@ -112,6 +116,9 @@ export function AssistantPanel(): ReactElement {
   const unreachable = status.isError || status.data?.reachable === false
   const turnInFlight = state?.turnInFlight ?? false
 
+  const skillContext = skillContextFor(shownTab, draft, pc, dropped)
+  const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, true)
+
   const lastUserText = useMemo(() => {
     const items = state?.items ?? []
     for (let i = items.length - 1; i >= 0; i--) if (items[i].role === 'user') return items[i].text ?? ''
@@ -119,13 +126,18 @@ export function AssistantPanel(): ReactElement {
   }, [state])
 
   const reportSendError = (err: unknown) => {
-    if (getErrorKey(err) !== 'assistant_turn_in_flight') {
+    const key = getErrorKey(err)
+    if (key === 'assistant_skill_unknown') {
+      setSkillError(getLocalizedError(err, t, 'assistant.sendFailed'))
+    } else if (key !== 'assistant_turn_in_flight') {
       setActionError(getLocalizedError(err, t, 'assistant.sendFailed'))
     }
   }
 
-  const doSend = async (text: string) => {
+  /** Resolves true when the message was accepted, so the input can clear. */
+  const doSend = async (text: string): Promise<boolean> => {
     setActionError(null)
+    setSkillError(null)
     if (draft) {
       // The draft's first message creates the item's chat. The real tab takes
       // over once the message is stored, so its load shows it; after a failed
@@ -137,26 +149,30 @@ export function AssistantPanel(): ReactElement {
       } catch (err) {
         setDraftPending(null)
         reportSendError(err)
-        return
+        return false
       }
+      let sent = true
       try {
         await send.mutateAsync({ conversationId: tab.id, text, context: null })
       } catch (err) {
+        sent = false
         reportSendError(err)
       }
       adoptDraft(tab)
-      return
+      return sent
     }
-    if (conversationId === null) return
+    if (conversationId === null) return false
     // An item's chat is about that item; only General sends the page.
     const context = shownTab?.kind === 'item' || dropped ? null : pc
     setDroppedFor(null)
     setState((s) => addOptimisticUser(s, text))
     try {
       await send.mutateAsync({ conversationId, text, context })
+      return true
     } catch (err) {
       reportSendError(err)
       reload() // drops the optimistic message, or shows the turn already running
+      return false
     }
   }
 
@@ -189,6 +205,7 @@ export function AssistantPanel(): ReactElement {
   const onSelectTab = (tab: StripTab) => {
     if (tab.kind === 'draft') return
     setActionError(null)
+    setSkillError(null)
     selectTab(tab.kind === 'general' ? null : tab.id)
   }
 
@@ -305,7 +322,10 @@ export function AssistantPanel(): ReactElement {
         <AssistantInput
           busy={turnInFlight}
           disabled={!state || waitingForTabs || signedOut || unreachable}
-          onSend={(text) => void doSend(text)}
+          onSend={doSend}
+          error={skillError}
+          onEdit={() => setSkillError(null)}
+          skills={skills}
         />
       </footer>
 

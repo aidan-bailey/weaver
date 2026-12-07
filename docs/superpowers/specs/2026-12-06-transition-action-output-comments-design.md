@@ -98,7 +98,7 @@ Nothing records a run until 119 lands.
   - `CreateComment` checks the author's project role. `AgentSessionService.agentUser` checks that
     the bot exists, is active and is an owner, admin or member.
   - **Migration numbers:** ADEVT-232's branch holds `000076`. Use the next free number when this
-    lands.
+    lands. Renumbered from `000076` to `000078` at merge, after ADEVT-232 took `000076` and ADEVT-231 took `000077`.
 - **Repo rules** (`api/CLAUDE.md`, `api/internal/workers/CLAUDE.md`, root `CLAUDE.md`):
   - Consumer-side interfaces, wrapped errors, `log.Ctx(ctx)`, UTC times.
   - UUIDv7 for time-ordered rows.

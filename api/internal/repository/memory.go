@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -66,6 +68,50 @@ var (
 	ORDER BY v.version DESC
 	LIMIT $4`
 )
+
+// searchMemoriesQuery finds the memory files whose any version matches the
+// search ($1), one row per file: the version that represents it, the current
+// one if it matches, else its newest match. Parameters: $1 query text, $2
+// repository ID or NULL, $3 all, $4 namespace IDs, $5 project IDs, $6 limit.
+//
+// The access predicate copies userProjectAccessQuery's
+// `p.namespace_id = sr.namespace_id`: code access denies a link from a project
+// that moved to another namespace, and a memory search must not read what code
+// access would refuse. ts_headline is costly, so it runs only on the page.
+// A tombstone has an empty vector, which satisfies a negation-only query such
+// as `-foo`, so the join leaves tombstones out (NOT v.deleted); the COALESCE
+// keeps a NULL snippet from ever reaching the scan.
+const searchMemoriesQuery = `WITH q AS (SELECT websearch_to_tsquery('english', $1) AS tsq),
+best AS (
+	SELECT DISTINCT ON (v.memory_file_id)
+		v.id, v.memory_file_id, f.path, v.version, v.content, v.author, v.user_id, v.agent, v.created_at,
+		f.source_repository_id, sr.name AS repo_name, ns.slug AS namespace_slug,
+		cv.version AS current_version, f.deleted_at, (v.id = f.current_version_id) AS is_current,
+		ts_rank(v.search_vector, q.tsq, 1) AS rank
+	FROM q
+	JOIN memory_file_versions v ON v.search_vector @@ q.tsq AND NOT v.deleted
+	JOIN memory_files f ON f.id = v.memory_file_id
+	JOIN memory_file_versions cv ON cv.id = f.current_version_id
+	JOIN source_repositories sr ON sr.id = f.source_repository_id
+	JOIN namespaces ns ON ns.id = sr.namespace_id
+	WHERE sr.deleted_at IS NULL
+	  AND (($2::uuid IS NOT NULL AND f.source_repository_id = $2::uuid)
+	    OR ($2::uuid IS NULL AND ($3
+	      OR sr.namespace_id = ANY($4)
+	      OR EXISTS (SELECT 1 FROM project_source_repositories psr
+	                 JOIN projects p ON p.id = psr.project_id
+	                 WHERE psr.source_repository_id = sr.id AND psr.project_id = ANY($5)
+	                   AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id))))
+	ORDER BY v.memory_file_id, (v.id = f.current_version_id) DESC, v.version DESC
+),
+page AS (SELECT * FROM best ORDER BY rank DESC, created_at DESC, id DESC LIMIT $6)
+SELECT page.id, page.memory_file_id, page.path, page.version, page.author, page.user_id, u.display_name,
+	page.agent, page.created_at, page.source_repository_id, page.repo_name, page.namespace_slug,
+	page.current_version, page.deleted_at, page.is_current, page.rank,
+	COALESCE(ts_headline('english', page.content, q.tsq, 'StartSel=**, StopSel=**, MaxWords=35, MinWords=15, MaxFragments=2, FragmentDelimiter=" … "'), '')
+FROM page CROSS JOIN q
+LEFT JOIN users u ON u.id = page.user_id
+ORDER BY page.rank DESC, page.created_at DESC, page.id DESC`
 
 const (
 	upsertFileQuery = `INSERT INTO memory_files (source_repository_id, path) VALUES ($1, $2)
@@ -345,4 +391,71 @@ func insertMemoryVersion(ctx context.Context, tx *sql.Tx, fileID uuid.UUID, cont
 		return uuid.Nil, fmt.Errorf("inserting memory version: %w", err)
 	}
 	return id, nil
+}
+
+// memorySearchStatus says where a searched file stands: deleted wins over
+// everything, then whether the hit is the file's current version.
+func memorySearchStatus(isCurrent bool, deletedAt *time.Time) string {
+	switch {
+	case deletedAt != nil:
+		return model.MemoryStatusDeleted
+	case isCurrent:
+		return model.MemoryStatusCurrent
+	default:
+		return model.MemoryStatusSuperseded
+	}
+}
+
+// Search returns, for each file with a matching version, the version that
+// represents it (Content nil, a snippet instead), best rank first, at most
+// s.Limit. The caller has already authorized s.
+func (r *MemoryRepository) Search(ctx context.Context, s model.MemorySearch) ([]model.MemorySearchHit, error) {
+	var repoArg any
+	if s.RepoID != nil {
+		repoArg = *s.RepoID
+	}
+	namespaceIDs, projectIDs := s.NamespaceIDs, s.ProjectIDs
+	if namespaceIDs == nil {
+		namespaceIDs = []uuid.UUID{}
+	}
+	if projectIDs == nil {
+		projectIDs = []uuid.UUID{}
+	}
+	rows, err := r.db.QueryContext(ctx, searchMemoriesQuery,
+		s.Query, repoArg, s.All, pq.Array(namespaceIDs), pq.Array(projectIDs), s.Limit)
+	if err != nil {
+		return nil, fmt.Errorf("searching memories: %w", err)
+	}
+	defer rows.Close()
+
+	hits := []model.MemorySearchHit{}
+	for rows.Next() {
+		var h model.MemorySearchHit
+		var userID uuid.NullUUID
+		var userName, agent sql.NullString
+		var deletedAt sql.NullTime
+		var isCurrent bool
+		v := &h.Version
+		if err := rows.Scan(&v.ID, &v.FileID, &v.Path, &v.Version, &v.Author, &userID, &userName,
+			&agent, &v.CreatedAt, &h.RepoID, &h.RepoName, &h.NamespaceSlug,
+			&h.CurrentVersion, &deletedAt, &isCurrent, &h.Rank, &h.Snippet); err != nil {
+			return nil, fmt.Errorf("searching memories: scanning row: %w", err)
+		}
+		if userID.Valid {
+			v.UserID = &userID.UUID
+		}
+		v.UserDisplayName = sourceRepoNullString(userName)
+		v.Agent = sourceRepoNullString(agent)
+		v.CreatedAt = v.CreatedAt.UTC()
+		if deletedAt.Valid {
+			t := deletedAt.Time.UTC()
+			h.DeletedAt = &t
+		}
+		h.Status = memorySearchStatus(isCurrent, h.DeletedAt)
+		hits = append(hits, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("searching memories: %w", err)
+	}
+	return hits, nil
 }

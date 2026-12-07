@@ -174,6 +174,12 @@ type mockCurationStore struct {
 	cleared    []uuid.UUID
 	clearedAt  []time.Time
 	createErr  error
+
+	// failures stands in for the repository's consecutive-failure counter:
+	// RecordCurationFailure raises it, ResetCurationFailures zeroes it.
+	failures map[uuid.UUID]int
+	resets   []uuid.UUID
+	deferred map[uuid.UUID]time.Time
 }
 
 func (m *mockCurationStore) FactGraph(_ context.Context, id uuid.UUID) (*model.MemoryFactGraph, error) {
@@ -185,6 +191,25 @@ func (m *mockCurationStore) DueCurationRepos(context.Context, time.Time) ([]uuid
 func (m *mockCurationStore) ClearCurationDue(_ context.Context, id uuid.UUID, startedAt time.Time) error {
 	m.cleared = append(m.cleared, id)
 	m.clearedAt = append(m.clearedAt, startedAt)
+	return nil
+}
+func (m *mockCurationStore) RecordCurationFailure(_ context.Context, id uuid.UUID, _ time.Time) (int, error) {
+	if m.failures == nil {
+		m.failures = map[uuid.UUID]int{}
+	}
+	m.failures[id]++
+	return m.failures[id], nil
+}
+func (m *mockCurationStore) ResetCurationFailures(_ context.Context, id uuid.UUID) error {
+	m.resets = append(m.resets, id)
+	delete(m.failures, id)
+	return nil
+}
+func (m *mockCurationStore) DeferCuration(_ context.Context, id uuid.UUID, _ time.Time, at time.Time) error {
+	if m.deferred == nil {
+		m.deferred = map[uuid.UUID]time.Time{}
+	}
+	m.deferred[id] = at
 	return nil
 }
 func (m *mockCurationStore) OpenProposals(_ context.Context, id uuid.UUID) ([]model.MemoryProposal, error) {
@@ -370,11 +395,18 @@ func TestCurate_DraftErrorDoesNotStopOthers(t *testing.T) {
 	}
 }
 
-func TestCurate_UnavailableStopsRunAndKeepsDue(t *testing.T) {
+func unavailableDraft(int, graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+	return nil, fmt.Errorf("%w: POST /proposals/draft: boom", graphiti.ErrUnavailable)
+}
+
+// A draft that fails after a passing health check defers that repository only:
+// the run goes on to the next one, and the failed repository's due time is the
+// backoff, which ClearCurationDue (set before the run started) cannot wipe.
+func TestCurate_DraftUnavailableDefersOnlyThatRepository(t *testing.T) {
 	r1, r2 := newCurationRepo(3), newCurationRepo(1)
 	g := &mockGraphiti{draftFn: func(n int, req graphiti.DraftRequest) (*graphiti.DraftResult, error) {
-		if n == 2 {
-			return nil, fmt.Errorf("%w: POST /proposals/draft: boom", graphiti.ErrUnavailable)
+		if n == 1 {
+			return unavailableDraft(n, req)
 		}
 		return fixesAll(n, req)
 	}}
@@ -386,14 +418,98 @@ func TestCurate_UnavailableStopsRunAndKeepsDue(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(g.drafts) != 2 {
-		t.Errorf("drafts = %d, want 2: the run ends at the unavailable call", len(g.drafts))
+		t.Errorf("drafts = %d, want 2: r1 stops at its failed draft and r2 is still curated", len(g.drafts))
 	}
 	if len(store.created) != 1 {
-		t.Errorf("created = %d, want the one drafted before the outage", len(store.created))
+		t.Errorf("created = %d, want r2's proposal", len(store.created))
+	}
+	if !reflect.DeepEqual(store.cleared, []uuid.UUID{r2.id}) {
+		t.Errorf("cleared = %v, want only r2: r1 stays due", store.cleared)
+	}
+	if got, want := store.deferred[r1.id], memoryGraphNow.Add(10*time.Minute); !got.Equal(want) {
+		t.Errorf("r1 deferred to %v, want %v", got, want)
+	}
+	if _, ok := store.deferred[r2.id]; ok {
+		t.Errorf("r2 was deferred though its draft succeeded")
+	}
+}
+
+// Backoff is 10 minutes after the first consecutive failure, 30 after the
+// second and 2 hours from the third on.
+func TestCurate_DraftUnavailableBacksOff(t *testing.T) {
+	r := newCurationRepo(1)
+	g := &mockGraphiti{draftFn: unavailableDraft}
+	s, store := newCurationTest(r, g)
+	for i, want := range []time.Duration{10 * time.Minute, 30 * time.Minute, 2 * time.Hour, 2 * time.Hour, 2 * time.Hour} {
+		if err := s.Curate(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := store.deferred[r.id]; !got.Equal(memoryGraphNow.Add(want)) {
+			t.Errorf("failure %d: deferred to %v, want now+%v", i+1, got, want)
+		}
 	}
 	if len(store.cleared) != 0 {
-		t.Errorf("cleared = %v, want none so the next run retries", store.cleared)
+		t.Errorf("cleared = %v, want none", store.cleared)
 	}
+}
+
+// A draft that comes back, with a proposal or with nothing to change, resets
+// the count, so the next failure starts the backoff over.
+func TestCurate_DraftSuccessResetsBackoff(t *testing.T) {
+	for name, ok := range map[string]func(int, graphiti.DraftRequest) (*graphiti.DraftResult, error){
+		"proposal stored": fixesAll,
+		"nothing to change": func(int, graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+			return &graphiti.DraftResult{}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCurationRepo(1)
+			g := &mockGraphiti{draftFn: func(n int, req graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+				if n == 3 {
+					return ok(n, req)
+				}
+				return unavailableDraft(n, req)
+			}}
+			s, store := newCurationTest(r, g)
+			for i := 0; i < 3; i++ { // fail, fail, succeed
+				if err := s.Curate(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := store.failures[r.id]; got != 0 {
+				t.Fatalf("failures = %d after a success, want 0", got)
+			}
+			if err := s.Curate(context.Background()); err != nil { // fail again
+				t.Fatal(err)
+			}
+			if got, want := store.deferred[r.id], memoryGraphNow.Add(10*time.Minute); !got.Equal(want) {
+				t.Errorf("deferred to %v, want %v: the count restarts after a success", got, want)
+			}
+		})
+	}
+}
+
+// A repository whose ingest rescheduled curation during the run keeps that
+// due time: the store reports no failure then, and nothing is deferred.
+func TestCurate_DraftUnavailableDefersNothingWhenRescheduled(t *testing.T) {
+	r := newCurationRepo(1)
+	g := &mockGraphiti{draftFn: unavailableDraft}
+	s, store := newCurationTest(r, g)
+	s.store = &rescheduledStore{mockCurationStore: store}
+	if err := s.Curate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.deferred) != 0 || len(store.cleared) != 0 {
+		t.Errorf("deferred %v cleared %v, want neither", store.deferred, store.cleared)
+	}
+}
+
+// rescheduledStore answers RecordCurationFailure as the real one does when
+// the due time is no longer one the run started with.
+type rescheduledStore struct{ *mockCurationStore }
+
+func (rescheduledStore) RecordCurationFailure(context.Context, uuid.UUID, time.Time) (int, error) {
+	return 0, nil
 }
 
 func TestCurate_SkipsWhileGraphitiDown(t *testing.T) {
@@ -409,9 +525,10 @@ func TestCurate_SkipsWhileGraphitiDown(t *testing.T) {
 			if err := s.Curate(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if len(g.drafts) != 0 || len(store.cleared) != 0 || len(store.created) != 0 || len(store.superseded) != 0 {
-				t.Errorf("curation touched things: drafts %d cleared %v created %d superseded %v",
-					len(g.drafts), store.cleared, len(store.created), store.superseded)
+			if len(g.drafts) != 0 || len(store.cleared) != 0 || len(store.created) != 0 || len(store.superseded) != 0 ||
+				len(store.failures) != 0 || len(store.deferred) != 0 || len(store.resets) != 0 {
+				t.Errorf("curation touched things: drafts %d cleared %v created %d superseded %v failures %v deferred %v resets %v",
+					len(g.drafts), store.cleared, len(store.created), store.superseded, store.failures, store.deferred, store.resets)
 			}
 		})
 	}

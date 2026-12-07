@@ -119,7 +119,9 @@ const (
 	SET state = 'ingested', skip_reason = NULL, episode_id = $2, ingested_at = now(), last_error = NULL, next_attempt_at = NULL
 	WHERE version_id = $1`
 
-	mgSetCurationDueQuery = `UPDATE memory_graph_repos SET curation_due_at = $2, updated_at = now()
+	// mgSetCurationDueQuery also zeroes the failure count: an ingest or an
+	// accepted proposal is new content, which deserves a prompt retry.
+	mgSetCurationDueQuery = `UPDATE memory_graph_repos SET curation_due_at = $2, curation_failures = 0, updated_at = now()
 	WHERE source_repository_id = $1`
 
 	mgMarkRetryQuery = `UPDATE memory_graph_versions SET attempts = $2, next_attempt_at = $3, last_error = $4
@@ -276,6 +278,21 @@ const (
 	// sets it to now plus the debounce, so one set during the run is later than
 	// the run's start and survives.
 	mgClearCurationDueQuery = `UPDATE memory_graph_repos SET curation_due_at = NULL, updated_at = now()
+	WHERE source_repository_id = $1 AND curation_due_at <= $2`
+
+	// mgRecordCurationFailureQuery counts a failed draft only while the due time
+	// is one the run started with; an ingest's reschedule zeroed the count and
+	// is left alone, so no row comes back.
+	mgRecordCurationFailureQuery = `UPDATE memory_graph_repos SET curation_failures = curation_failures + 1, updated_at = now()
+	WHERE source_repository_id = $1 AND curation_due_at <= $2
+	RETURNING curation_failures`
+
+	mgResetCurationFailuresQuery = `UPDATE memory_graph_repos SET curation_failures = 0, updated_at = now()
+	WHERE source_repository_id = $1 AND curation_failures <> 0`
+
+	// mgDeferCurationQuery moves a due time the run started with to a later one,
+	// so a due time an ingest set during the run survives.
+	mgDeferCurationQuery = `UPDATE memory_graph_repos SET curation_due_at = $3, updated_at = now()
 	WHERE source_repository_id = $1 AND curation_due_at <= $2`
 
 	mgOpenProposalsQuery = `SELECT id, status, reason, issue_keys, fact_ids::text[], created_at
@@ -934,6 +951,39 @@ func (r *MemoryGraphRepository) SetCurationDue(ctx context.Context, repoID uuid.
 func (r *MemoryGraphRepository) ClearCurationDue(ctx context.Context, repoID uuid.UUID, startedAt time.Time) error {
 	if _, err := r.db.ExecContext(ctx, mgClearCurationDueQuery, repoID, startedAt.UTC()); err != nil {
 		return fmt.Errorf("clearing memory curation due: %w", err)
+	}
+	return nil
+}
+
+// RecordCurationFailure counts one more failed draft for the repository and
+// returns the consecutive count, or 0 when its due time is later than startedAt
+// (an ingest rescheduled curation during the run, which zeroed the count).
+func (r *MemoryGraphRepository) RecordCurationFailure(ctx context.Context, repoID uuid.UUID, startedAt time.Time) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, mgRecordCurationFailureQuery, repoID, startedAt.UTC()).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("recording memory curation failure: %w", err)
+	}
+	return n, nil
+}
+
+// ResetCurationFailures zeroes the repository's consecutive draft failures
+// after a draft came back.
+func (r *MemoryGraphRepository) ResetCurationFailures(ctx context.Context, repoID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, mgResetCurationFailuresQuery, repoID); err != nil {
+		return fmt.Errorf("resetting memory curation failures: %w", err)
+	}
+	return nil
+}
+
+// DeferCuration moves the repository's curation due time to at, unless it was
+// scheduled after startedAt, when the run that is deferring it began.
+func (r *MemoryGraphRepository) DeferCuration(ctx context.Context, repoID uuid.UUID, startedAt, at time.Time) error {
+	if _, err := r.db.ExecContext(ctx, mgDeferCurationQuery, repoID, startedAt.UTC(), at.UTC()); err != nil {
+		return fmt.Errorf("deferring memory curation: %w", err)
 	}
 	return nil
 }

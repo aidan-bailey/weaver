@@ -21,7 +21,23 @@ const (
 	// memoryDraftsPerRepo caps the drafts one run asks for per repository, each
 	// of which is an LLM call.
 	memoryDraftsPerRepo = 5
+	// memoryCurationBackoffCap is the longest a repository whose draft keeps
+	// failing waits for its next attempt. Curation never gives up.
+	memoryCurationBackoffCap = 2 * time.Hour
 )
+
+// curationBackoff is how long a repository waits after its failures-th
+// consecutive failed draft: 10 minutes, then 30, then the cap.
+func curationBackoff(failures int) time.Duration {
+	switch {
+	case failures <= 1:
+		return 10 * time.Minute
+	case failures == 2:
+		return 30 * time.Minute
+	default:
+		return memoryCurationBackoffCap
+	}
+}
 
 // The kinds of curation issue.
 const (
@@ -35,6 +51,12 @@ type MemoryCurationStore interface {
 	FactGraph(ctx context.Context, repoID uuid.UUID) (*model.MemoryFactGraph, error)
 	DueCurationRepos(ctx context.Context, now time.Time) ([]uuid.UUID, error)
 	ClearCurationDue(ctx context.Context, repoID uuid.UUID, startedAt time.Time) error
+	// RecordCurationFailure counts a failed draft and returns the consecutive
+	// count, or 0 when an ingest rescheduled curation after startedAt.
+	RecordCurationFailure(ctx context.Context, repoID uuid.UUID, startedAt time.Time) (int, error)
+	ResetCurationFailures(ctx context.Context, repoID uuid.UUID) error
+	// DeferCuration moves the due time to at unless it is later than startedAt.
+	DeferCuration(ctx context.Context, repoID uuid.UUID, startedAt, at time.Time) error
 	OpenProposals(ctx context.Context, repoID uuid.UUID) ([]model.MemoryProposal, error)
 	RejectedIssueKeys(ctx context.Context, repoID uuid.UUID) ([]string, error)
 	CreateProposal(ctx context.Context, p model.MemoryProposal) error
@@ -217,11 +239,13 @@ func proposalStale(p model.MemoryProposal, current map[string]model.MemoryVersio
 // down. For each repository whose curation is due it supersedes proposals gone
 // stale, finds the issues no proposal covers and no person rejected, and asks
 // Graphiti to draft a fix for each group of them, until the budget is spent.
-// A repository's curation stays due when Graphiti becomes unreachable, the
-// budget runs out mid-repository, or the cap on drafts left groups undrafted
-// after this run stored proposals (the next run drafts the next batch). The
-// due time is cleared only if it was set before the run started, so an ingest's
-// reschedule during the run survives.
+// A repository's curation stays due when the budget runs out mid-repository or
+// the cap on drafts left groups undrafted after this run stored proposals (the
+// next run drafts the next batch). A repository whose draft fails because
+// Graphiti is unavailable is deferred by a backoff that grows with its
+// consecutive failures, and the run goes on to the next repository. The due
+// time is cleared or deferred only if it was set before the run started, so an
+// ingest's reschedule during the run survives.
 func (s *MemoryCurationService) Curate(ctx context.Context) error {
 	health, err := s.graph.Health(ctx)
 	if err != nil {
@@ -258,9 +282,9 @@ func (s *MemoryCurationService) Curate(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// curateRepo runs one repository's curation. finished is false when Graphiti
-// went away or the budget ran out, which also leaves the repository due and
-// ends the run.
+// curateRepo runs one repository's curation. finished is false when the budget
+// ran out, which leaves the repository due and ends the run. A failed draft
+// defers the repository and finishes it.
 func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID, startedAt time.Time, spent func() bool) (finished bool, err error) {
 	files, err := s.files.ListCurrent(ctx, repoID)
 	if err != nil {
@@ -318,6 +342,7 @@ func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID
 
 	facts := factIndex(view, g)
 	stored := 0
+	drafted := false // a draft came back and the failure count was reset
 	for _, group := range groups {
 		if spent() {
 			return false, nil
@@ -327,8 +352,17 @@ func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID
 			stored++
 		}
 		if errors.Is(err, graphiti.ErrUnavailable) {
-			log.Ctx(ctx).Warn().Err(err).Msg("memory curation: graphiti became unavailable, stopping the run")
-			return false, nil
+			if ctx.Err() != nil {
+				return false, nil // the run was cancelled, not the draft's fault
+			}
+			return true, s.deferRepo(ctx, repoID, startedAt, err)
+		}
+		if err == nil && !drafted {
+			// The draft came back, with a proposal or with nothing to change.
+			drafted = true
+			if err := s.store.ResetCurationFailures(ctx, repoID); err != nil {
+				return false, fmt.Errorf("resetting curation failures: %w", err)
+			}
 		}
 		var storeErr *proposalStoreError
 		if errors.As(err, &storeErr) {
@@ -348,6 +382,26 @@ func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID
 		return false, fmt.Errorf("clearing curation due: %w", err)
 	}
 	return true, nil
+}
+
+// deferRepo pushes a repository's next curation attempt out by the backoff its
+// consecutive failed drafts earn. When an ingest rescheduled curation during
+// the run, the store reports no failure and the repository keeps the new due time.
+func (s *MemoryCurationService) deferRepo(ctx context.Context, repoID uuid.UUID, startedAt time.Time, cause error) error {
+	failures, err := s.store.RecordCurationFailure(ctx, repoID, startedAt)
+	if err != nil {
+		return fmt.Errorf("recording curation failure: %w", err)
+	}
+	if failures == 0 {
+		return nil
+	}
+	delay := curationBackoff(failures)
+	log.Ctx(ctx).Warn().Err(cause).Str("repo", repoID.String()).Int("failures", failures).Dur("delay", delay).
+		Msg("memory curation: drafting failed, deferring the repository")
+	if err := s.store.DeferCuration(ctx, repoID, startedAt, s.now().Add(delay)); err != nil {
+		return fmt.Errorf("deferring curation: %w", err)
+	}
+	return nil
 }
 
 // factIndex finds each live file's facts by ID.

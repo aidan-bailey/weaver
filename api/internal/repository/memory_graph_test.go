@@ -125,6 +125,20 @@ func TestMemoryGraphQueries_DueCurationNeedsLiveRepoAndNoPending(t *testing.T) {
 		"curation_due_at = NULL", "source_repository_id = $1", "curation_due_at <= $2")
 }
 
+func TestMemoryGraphQueries_CurationBackoff(t *testing.T) {
+	// An ingest's or an acceptance's reschedule zeroes the failure count.
+	requireContains(t, "mgSetCurationDueQuery", mgSetCurationDueQuery, "curation_due_at = $2", "curation_failures = 0")
+	// Counting and deferring are compare-and-set on the due time the run
+	// started with, so a due time set during the run survives.
+	requireContains(t, "mgRecordCurationFailureQuery", mgRecordCurationFailureQuery,
+		"curation_failures = curation_failures + 1", "source_repository_id = $1", "curation_due_at <= $2",
+		"RETURNING curation_failures")
+	requireContains(t, "mgDeferCurationQuery", mgDeferCurationQuery,
+		"curation_due_at = $3", "source_repository_id = $1", "curation_due_at <= $2")
+	requireContains(t, "mgResetCurationFailuresQuery", mgResetCurationFailuresQuery,
+		"curation_failures = 0", "source_repository_id = $1", "curation_failures <> 0")
+}
+
 func TestMemoryGraphQueries_ProposalReads(t *testing.T) {
 	requireContains(t, "mgOpenProposalsQuery", mgOpenProposalsQuery, "status = 'open'", "source_repository_id = $1")
 	requireContains(t, "mgProposalFilesQuery", mgProposalFilesQuery, "proposal_id = ANY($1)", "memory_file_versions")

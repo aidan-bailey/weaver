@@ -41,6 +41,7 @@ type fakeMemory struct {
 	err     error
 
 	facts   *service.MemoryFileFacts
+	graph   *service.MemoryGraph
 	retried int
 
 	proposals  []service.MemoryProposalView
@@ -89,6 +90,12 @@ func (f *fakeMemory) Facts(_ context.Context, _ *model.AuthInfo, repoID uuid.UUI
 	f.calls++
 	f.repo, f.path = repoID, path
 	return f.facts, f.err
+}
+
+func (f *fakeMemory) Graph(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) (*service.MemoryGraph, error) {
+	f.calls++
+	f.repo = repoID
+	return f.graph, f.err
 }
 
 func (f *fakeMemory) RetryFailedFacts(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) (int, error) {
@@ -154,6 +161,7 @@ func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httpt
 		r.Get("/versions", h.ListVersions)
 		r.Get("/versions/{versionId}", h.GetVersion)
 		r.Get("/facts", h.Facts)
+		r.Get("/graph", h.Graph)
 		r.Post("/facts/retry", h.RetryFacts)
 		r.Get("/proposals", h.Proposals)
 		r.Post("/proposals/{proposalId}/accept", h.AcceptProposal)

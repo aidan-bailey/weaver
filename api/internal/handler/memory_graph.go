@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -93,6 +94,91 @@ func (h *MemoryHandler) Facts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, toMemoryFactsResponse(facts))
+}
+
+type memoryGraphEntityJSON struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// memoryGraphFactJSON is an edge of the memory graph. ValidAt, InvalidAt and
+// InvalidatedBy are null when unknown or absent; CurrentIn is empty for an
+// older fact.
+type memoryGraphFactJSON struct {
+	ID             string                 `json:"id"`
+	Fact           string                 `json:"fact"`
+	Relation       string                 `json:"relation"`
+	SourceEntityID string                 `json:"source_entity_id"`
+	TargetEntityID string                 `json:"target_entity_id"`
+	Valid          bool                   `json:"valid"`
+	CurrentIn      []string               `json:"current_in"`
+	ValidAt        *string                `json:"valid_at"`
+	InvalidAt      *string                `json:"invalid_at"`
+	Sources        []memoryFactSourceJSON `json:"sources"`
+	InvalidatedBy  *memoryFactSourceJSON  `json:"invalidated_by"`
+	ReplacedBy     []memoryFactRefJSON    `json:"replaced_by"`
+}
+
+type memoryGraphResponse struct {
+	Entities []memoryGraphEntityJSON `json:"entities"`
+	Facts    []memoryGraphFactJSON   `json:"facts"`
+}
+
+func optionalMemoryTime(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := memoryTime(*t)
+	return &s
+}
+
+func toMemoryGraphResponse(g *service.MemoryGraph) memoryGraphResponse {
+	resp := memoryGraphResponse{
+		Entities: make([]memoryGraphEntityJSON, 0, len(g.Entities)),
+		Facts:    make([]memoryGraphFactJSON, 0, len(g.Facts)),
+	}
+	for _, e := range g.Entities {
+		resp.Entities = append(resp.Entities, memoryGraphEntityJSON{ID: e.ID.String(), Name: e.Name})
+	}
+	for _, f := range g.Facts {
+		j := memoryGraphFactJSON{
+			ID: f.ID.String(), Fact: f.Fact, Relation: f.Relation,
+			SourceEntityID: f.SourceEntityID.String(), TargetEntityID: f.TargetEntityID.String(),
+			Valid:     f.Valid,
+			CurrentIn: make([]string, 0, len(f.CurrentIn)),
+			ValidAt:   optionalMemoryTime(f.ValidAt), InvalidAt: optionalMemoryTime(f.InvalidAt),
+			Sources:    make([]memoryFactSourceJSON, 0, len(f.Sources)),
+			ReplacedBy: make([]memoryFactRefJSON, 0, len(f.ReplacedBy)),
+		}
+		j.CurrentIn = append(j.CurrentIn, f.CurrentIn...)
+		for _, s := range f.Sources {
+			j.Sources = append(j.Sources, toMemoryFactSourceJSON(s))
+		}
+		if f.InvalidatedBy != nil {
+			inv := toMemoryFactSourceJSON(*f.InvalidatedBy)
+			j.InvalidatedBy = &inv
+		}
+		for _, r := range f.ReplacedBy {
+			j.ReplacedBy = append(j.ReplacedBy, memoryFactRefJSON{ID: r.ID.String(), Fact: r.Fact})
+		}
+		resp.Facts = append(resp.Facts, j)
+	}
+	return resp
+}
+
+// Graph handles GET /api/v1/repositories/{repoId}/memories/graph: every fact in
+// the repository's copy as an edge between named entities.
+func (h *MemoryHandler) Graph(w http.ResponseWriter, r *http.Request) {
+	info, id, ok := h.begin(w, r)
+	if !ok {
+		return
+	}
+	g, err := h.svc.Graph(r.Context(), info, id)
+	if err != nil {
+		handleMemoryError(w, r, err, "reading repository memory graph")
+		return
+	}
+	writeData(w, http.StatusOK, toMemoryGraphResponse(g))
 }
 
 // RetryFacts handles POST /api/v1/repositories/{repoId}/memories/facts/retry:

@@ -738,6 +738,7 @@ func main() {
 					r.Get("/versions", memories.ListVersions)
 					r.Get("/versions/{versionId}", memories.GetVersion)
 					r.Get("/facts", memories.Facts)
+					r.Get("/graph", memories.Graph)
 					r.Post("/facts/retry", memories.RetryFacts)
 					r.Get("/proposals", memories.Proposals)
 					r.Post("/proposals/{proposalId}/accept", memories.AcceptProposal)

@@ -69,7 +69,7 @@ The status change is the person's decision and always stands. An action failing 
   per-action deadline must therefore normally outlast `Create`'s own 60 s timeout.
 - **Layering.** Rules live in `service`. Interfaces are declared by the consumer. Dependencies are
   injected through constructors or the existing `Set…` setters.
-- **Errors and i18n.** Reasons are error keys translated as `errors.<key>` in all 10 locales
+- **Errors and i18n.** Reasons are error keys translated as `errors.<key>` in all 9 locales
   (`web/src/i18n/*.json`, checked by `i18n.test.ts`). 120's keys already have translations.
 - **Who is a person.** A signed-in web session authenticates with a JWT (`info.KeyType == ""`).
   User API keys (`KeyType` `user`) carry their user's ID and email, and system keys (`system`)
@@ -301,7 +301,7 @@ The engine is wired even when loom is off. `ApplyTransitionAction` then fails wi
 - **Activity timeline** (`ActivityTimeline.tsx`): labels for the two event types, for example "ran
   action 1 (Start session) on Open → In Progress" and "action 1 (Start session) failed on Open → In
   Progress: <reason>". The reason uses the same `errors.<reason>` lookup.
-- **i18n**, in all 10 locales:
+- **i18n**, in all 9 locales:
   - `errors.transition_action_not_assignee`: "Assign the item to yourself to run its transition
     actions."
   - `errors.transition_action_timeout`

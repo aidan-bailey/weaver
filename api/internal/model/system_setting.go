@@ -45,6 +45,7 @@ const (
 	SettingFeatureStatsTimeline  = "feature_stats_timeline"
 	SettingFeatureSemanticSearch = "feature_semantic_search"
 	SettingOllamaAvailable      = "ollama_available"
+	SettingGraphitiAvailable    = "graphiti_available"
 	SettingNamespacesEnabled     = "namespaces_enabled"
 	// SettingAssistantEnabled turns the AI assistant panel on (with ASSISTANT_URL set).
 	SettingAssistantEnabled = "assistant_enabled"

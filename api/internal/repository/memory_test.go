@@ -129,7 +129,7 @@ func TestMemoryCurationQueries_LockThenCheckBase(t *testing.T) {
 func TestSearchMemoriesQuery_AccessPredicate(t *testing.T) {
 	for _, want := range []string{
 		"sr.deleted_at IS NULL",
-		"f.source_repository_id = $2::uuid",
+		"sr.id = $2::uuid",
 		"sr.namespace_id = ANY($4)",
 		"psr.project_id = ANY($5)",
 		"p.deleted_at IS NULL",

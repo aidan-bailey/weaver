@@ -346,7 +346,7 @@ export async function createWorkItem(projectKey: string, input: CreateWorkItemIn
 }
 
 export async function updateWorkItem(projectKey: string, itemNumber: number, input: UpdateWorkItemInput, namespaceSlug?: string) {
-  const res = await api.patch<DataResponse<WorkItem>>(`${nsPrefix(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}`, input)
+  const res = await api.patch<DataResponse<WorkItem & { warnings?: WorkItemWarning[] }>>(`${nsPrefix(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}`, input)
   return res.data.data
 }
 

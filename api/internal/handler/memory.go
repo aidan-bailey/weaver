@@ -28,6 +28,13 @@ type MemoryServicer interface {
 	Delete(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, meta model.MemoryWriteMeta) error
 	Versions(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, cursor *uuid.UUID, limit int) (*service.MemoryVersionPage, error)
 	Version(ctx context.Context, info *model.AuthInfo, repoID, versionID uuid.UUID) (*model.MemoryVersion, error)
+	Facts(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*service.MemoryFileFacts, error)
+	RetryFailedFacts(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (int, error)
+	RequestFactsRebuild(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error
+	Proposals(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) ([]service.MemoryProposalView, error)
+	AcceptProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) ([]model.MemoryVersion, error)
+	RejectProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) error
+	RegenerateProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) error
 	Search(ctx context.Context, info *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*service.MemorySearchResult, error)
 }
 
@@ -51,6 +58,8 @@ type memoryFileJSON struct {
 	ContentHash *string `json:"content_hash"`
 	Author      string  `json:"author"`
 	UpdatedAt   string  `json:"updated_at"`
+	// InvalidFacts is 0 when the file has none, or when facts are off.
+	InvalidFacts int `json:"invalid_facts"`
 }
 
 // memoryDeletedJSON is a deleted file: its tombstone version, with no content.
@@ -65,14 +74,17 @@ type memoryDeletedJSON struct {
 // memoryListResponse is the live files. EverWritten is always sent, false
 // included: Loom reads a reply without it as an older Weaver's. DeletedFiles
 // is nil, and its key absent, unless include_deleted=true was asked, then a
-// non-nil slice.
+// non-nil slice. Facts is null when Graphiti is not configured.
 type memoryListResponse struct {
-	Files          []memoryFileJSON     `json:"files"`
-	Index          string               `json:"index"`
-	IndexTruncated bool                 `json:"index_truncated"`
-	CanWrite       bool                 `json:"can_write"`
-	EverWritten    bool                 `json:"ever_written"`
-	DeletedFiles   *[]memoryDeletedJSON `json:"deleted_files,omitempty"`
+	Files          []memoryFileJSON       `json:"files"`
+	Index          string                 `json:"index"`
+	IndexTruncated bool                   `json:"index_truncated"`
+	CanWrite       bool                   `json:"can_write"`
+	EverWritten    bool                   `json:"ever_written"`
+	DeletedFiles   *[]memoryDeletedJSON   `json:"deleted_files,omitempty"`
+	Facts          *memoryFactsStatusJSON `json:"facts"`
+	OpenProposals  int                    `json:"open_proposals"`
+	IndexSource    string                 `json:"index_source"`
 }
 
 type memoryUserJSON struct {
@@ -254,11 +266,18 @@ func (h *MemoryHandler) List(w http.ResponseWriter, r *http.Request) {
 		files = append(files, memoryFileJSON{
 			Path: f.Path, Version: f.Version, VersionID: f.ID.String(), Content: content,
 			ContentHash: f.ContentHash, Author: f.Author, UpdatedAt: memoryTime(f.CreatedAt),
+			InvalidFacts: set.InvalidFacts[f.Path],
 		})
 	}
 	resp := memoryListResponse{
 		Files: files, Index: set.Index, IndexTruncated: set.IndexTruncated, CanWrite: set.CanWrite,
-		EverWritten: set.EverWritten,
+		EverWritten: set.EverWritten, OpenProposals: set.OpenProposals, IndexSource: set.IndexSource,
+	}
+	if st := set.Facts; st != nil {
+		resp.Facts = &memoryFactsStatusJSON{
+			Available: st.Available, CaughtUp: st.CaughtUp,
+			VersionsTotal: st.VersionsTotal, VersionsDone: st.VersionsDone, Failed: st.Failed,
+		}
 	}
 	if includeDeleted {
 		deleted := make([]memoryDeletedJSON, 0, len(set.Deleted))

@@ -1,7 +1,14 @@
 import { isAxiosError } from 'axios'
 import { api } from './client'
 import { getErrorKey } from '@/utils/apiError'
-import type { MemoryHistoryPage, MemoryList, MemoryVersionWithContent } from '@/utils/memoryTypes'
+import type {
+  MemoryFileFacts,
+  MemoryHistoryPage,
+  MemoryList,
+  MemoryProposal,
+  MemoryProposalAccepted,
+  MemoryVersionWithContent,
+} from '@/utils/memoryTypes'
 
 interface DataResponse<T> {
   data: T
@@ -55,6 +62,42 @@ export const memoriesApi = {
   async getVersion(repoId: string, versionId: string): Promise<MemoryVersionWithContent> {
     const res = await api.get<DataResponse<MemoryVersionWithContent>>(`${base(repoId)}/versions/${versionId}`)
     return res.data.data
+  },
+
+  async getFacts(repoId: string, path: string): Promise<MemoryFileFacts> {
+    const res = await api.get<DataResponse<MemoryFileFacts>>(`${base(repoId)}/facts`, { params: { path } })
+    return res.data.data
+  },
+
+  /** Requeue the repository's failed extractions; `retried` is how many were requeued. */
+  async retryFacts(repoId: string): Promise<{ retried: number }> {
+    const res = await api.post<DataResponse<{ retried: number }>>(`${base(repoId)}/facts/retry`)
+    return res.data.data
+  },
+
+  /** System admins only: re-extract every version of the repository (the API answers 202). */
+  async rebuildFacts(repoId: string): Promise<void> {
+    await api.post(`/admin/repositories/${repoId}/memories/rebuild`)
+  },
+
+  async listProposals(repoId: string): Promise<MemoryProposal[]> {
+    const res = await api.get<DataResponse<{ proposals: MemoryProposal[] }>>(`${base(repoId)}/proposals`)
+    return res.data.data.proposals
+  },
+
+  /** Writes the proposal's files as curation versions; one entry per file written. */
+  async acceptProposal(repoId: string, id: string): Promise<MemoryProposalAccepted> {
+    const res = await api.post<DataResponse<MemoryProposalAccepted>>(`${base(repoId)}/proposals/${id}/accept`)
+    return res.data.data
+  },
+
+  async rejectProposal(repoId: string, id: string): Promise<void> {
+    await api.post(`${base(repoId)}/proposals/${id}/reject`)
+  },
+
+  /** Supersedes the proposal; the worker drafts a new one later (the API answers 202). */
+  async regenerateProposal(repoId: string, id: string): Promise<void> {
+    await api.post(`${base(repoId)}/proposals/${id}/regenerate`)
   },
 
   /**

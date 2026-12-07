@@ -11,6 +11,7 @@ function file(path: string): MemoryFile {
     content_hash: null,
     author: 'claude',
     updated_at: '2026-01-01T00:00:00Z',
+    invalid_facts: 0,
   }
 }
 

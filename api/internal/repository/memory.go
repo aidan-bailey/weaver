@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -139,6 +140,15 @@ const (
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 
 	setLiveQuery = `UPDATE memory_files SET current_version_id = $2, deleted_at = NULL, updated_at = now() WHERE id = $1`
+
+	// acceptProposalQuery moves a proposal from open to accepted, and is the
+	// first statement of PutCuration so that its row lock serializes two
+	// accepts of one proposal: the loser sees it no longer open.
+	acceptProposalQuery = `UPDATE memory_proposals SET status = 'accepted', decided_by = $2, decided_at = now()
+	WHERE id = $1 AND source_repository_id = $3 AND status = 'open'`
+
+	setProposalFileResultQuery = `UPDATE memory_proposal_files SET result_version_id = $3
+	WHERE proposal_id = $1 AND path = $2`
 
 	setDeletedQuery = `UPDATE memory_files SET current_version_id = $2, deleted_at = now(), updated_at = now() WHERE id = $1`
 )
@@ -375,6 +385,72 @@ func (r *MemoryRepository) Delete(ctx context.Context, d model.MemoryDelete) (*m
 		return nil, fmt.Errorf("committing memory delete: %w", err)
 	}
 	return v, nil
+}
+
+// PutCuration accepts a proposal in one transaction: it marks the proposal
+// accepted, then writes a version of each file with author curation by the
+// accepting user and records it as the proposal file's result. A file that is
+// no longer live, or whose current version is not the proposal's base, fails
+// the whole write with memory_proposal_stale and nothing is written; a
+// proposal that is not open, with memory_proposal_not_open. Files are
+// processed in path order, so two accepts over overlapping files lock them in
+// the same order.
+func (r *MemoryRepository) PutCuration(ctx context.Context, w model.MemoryCurationWrite) ([]model.MemoryVersion, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("beginning memory curation write: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	res, err := tx.ExecContext(ctx, acceptProposalQuery, w.ProposalID, w.UserID, w.RepoID)
+	if err != nil {
+		return nil, fmt.Errorf("accepting memory proposal: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, fmt.Errorf("accepting memory proposal: %w", err)
+	} else if n == 0 {
+		return nil, model.NewKeyedError(model.ErrConflict, "memory_proposal_not_open", "the proposal is no longer open", nil)
+	}
+
+	files := append([]model.MemoryCurationFile(nil), w.Files...)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	out := make([]model.MemoryVersion, 0, len(files))
+	for _, cf := range files {
+		f, err := lockMemoryFile(ctx, tx, w.RepoID, cf.Path)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errMemoryProposalStale()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("locking memory file: %w", err)
+		}
+		if !f.live() || f.current.UUID != cf.BaseVersionID {
+			return nil, errMemoryProposalStale()
+		}
+		content, hash, userID := cf.Content, cf.ContentHash, w.UserID
+		id, err := insertMemoryVersion(ctx, tx, f.id, &content, &hash, model.MemoryAuthorCuration, &userID, model.MemoryWriteMeta{})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, setLiveQuery, f.id, id); err != nil {
+			return nil, fmt.Errorf("pointing memory file at its version: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, setProposalFileResultQuery, w.ProposalID, cf.Path, id); err != nil {
+			return nil, fmt.Errorf("recording memory proposal result: %w", err)
+		}
+		v, err := getMemoryVersion(ctx, tx, w.RepoID, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *v)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("committing memory curation write: %w", err)
+	}
+	return out, nil
+}
+
+func errMemoryProposalStale() error {
+	return model.NewKeyedError(model.ErrConflict, "memory_proposal_stale", "the file changed since the proposal was drafted", nil)
 }
 
 // insertMemoryVersion appends the file's next version; nil content is a

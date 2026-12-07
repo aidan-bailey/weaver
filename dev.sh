@@ -66,7 +66,7 @@ cleanup() {
 	fi
 
 	if [ "$SERVICES_STARTED" -eq 1 ]; then
-		docker compose --profile semantic-search --profile assistant down
+		docker compose --profile semantic-search --profile graphiti --profile assistant down
 	fi
 	echo "==> Dev environment stopped."
 }

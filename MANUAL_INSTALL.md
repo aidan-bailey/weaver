@@ -271,3 +271,66 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
 4. **Turn it on** in **System Settings → Features → AI assistant**: the card shows the runner reachable, Claude Code signed in, and the model and effort in use. The ✦ button (or **Ctrl+.**) then opens the panel.
 
 Each conversation's Claude Code process gets its own Weaver API key for the admin, revoked when the process stops (and expiring after 24 hours at the latest). Turning the setting off stops every running conversation.
+
+## 11. Memory facts (Graphiti, optional)
+
+Weaver can extract the facts each repository memory file states into a knowledge graph, so the repository's audit page can show them beside the file, flag a file a newer one contradicts, rank `MEMORY.md` so rules come first, and propose edits that fix contradictions and duplicates for a person to accept or reject. Weaver stays the source of truth: the graph is derived data, and a system admin can rebuild it at any time.
+
+**Data leaves your machine.** With the default provider (`LLM_PROVIDER=anthropic`), the content of every ingested memory file, and of every file a proposal draft covers, is sent to the Anthropic API. `GRAPHITI_URL` with `GRAPHITI_TOKEN` turns the feature on in the API and worker; `LLM_API_KEY` is what the service needs to call the Anthropic API, and the route by which memory content leaves your install. To keep memory on your machine, use [a local model](#running-extraction-locally).
+
+1. **Set the variables** in `.env` first (the table below), because `graphiti` exits at startup until `GRAPHITI_TOKEN` is set, and, with `LLM_PROVIDER=anthropic`, `LLM_API_KEY`. The API and worker read the `GRAPHITI_*` rows; the `graphiti` service reads its own rows from `.env` through Compose and never sees the rest of the file. An empty value means the default.
+
+   | Variable | Read by | Default | Meaning |
+   |---|---|---|---|
+   | `GRAPHITI_URL` | API, worker | unset | The service's address, `http://graphiti:8000` in Compose. Setting it turns the feature on |
+   | `GRAPHITI_TOKEN` | API, worker, `graphiti` | unset | Shared bearer token, e.g. `openssl rand -hex 32`. Required with `GRAPHITI_URL`: setting only one of the two stops the API and worker at startup |
+   | `LLM_PROVIDER` | `graphiti` | `anthropic` | `anthropic`, or `openai` for any OpenAI-compatible endpoint |
+   | `LLM_MODEL` | `graphiti` | `claude-haiku-5-5`; `qwen3:8b` with `openai` | The extraction model |
+   | `LLM_API_KEY` | `graphiti` | empty | Required for `anthropic`; empty is fine for Ollama. The API and worker load all of `.env` too, so treat the file as holding the key |
+   | `LLM_BASE_URL` | `graphiti` | `http://ollama:11434/v1` | The OpenAI-compatible endpoint; unused for `anthropic` |
+   | `GRAPHITI_MAX_EPISODE_BYTES` | `graphiti` | `32768` for `anthropic`, `12288` for `openai` | The largest file version sent for extraction; a bigger one is skipped and shown as too large |
+   | `OLLAMA_MODEL` | `graphiti` (and the API and worker, as for semantic search) | `nomic-embed-text` | The embedding model. In Compose `graphiti` always reaches Ollama at `http://ollama:11434`, whatever `OLLAMA_URL` says in `.env` for a host-side API |
+   | `GRAPHITI_INGEST_INTERVAL` | worker | `10s` | How often the worker looks for versions to extract (Go duration) |
+   | `GRAPHITI_CURATE_INTERVAL` | worker | `60s` | How often it looks for repositories due a curation draft |
+   | `GRAPHITI_CURATION_DEBOUNCE` | worker | `2m` | How long after a change it waits before drafting proposals |
+
+2. **Start the services** with the Compose profile: add `COMPOSE_PROFILES=graphiti` to `.env` (or pass `--profile graphiti` to `docker compose`). The profile starts `graphiti` (a Python service built from `docker/Dockerfile.graphiti`), `falkordb` (its graph database, in the `falkordb_data` volume) and `ollama` with `ollama-init` (the embedding model). None of them publishes a port: only the API and worker reach `graphiti`. Without Compose, run the `ghcr.io/aidan-bailey/weaver/graphiti` image beside a FalkorDB 6.2.0 or later and an Ollama with `nomic-embed-text`, and set `FALKORDB_HOST`, `FALKORDB_PORT` and `OLLAMA_URL` on it.
+
+3. **Apply it** with `docker compose up -d`, which recreates the API, worker and `graphiti` with the new values; `docker compose restart` re-reads neither `env_file` nor the Compose environment, so it would leave them on the old ones. Turning the feature on for the first time replays every stored version of every live memory file since that file's last tombstone, one version per repository per turn, so a large backfill never holds up another repository's new writes; that replay is what drives the time and cost on an install with history. The spec's §5 measurement was about $0.09 for 12 versions with the default model, roughly $0.0075 each. The audit page shows its progress ("Extracting facts: 12 of 95 versions"). A repository's `MEMORY.md` stays path-sorted until its first pass finishes, then is ranked. If `graphiti` is down, the page keeps showing the facts it has, with a "Fact extraction paused" note, and no attempt is spent.
+
+A version that fails five times (a provider outage can exhaust the retries) stays failed until someone with write access to the repository's memories chooses **Retry** in the facts panel.
+
+### Running extraction locally
+
+`LLM_PROVIDER=openai` with the Compose `ollama` service keeps memory on your machine. It is slow on an 8 GB GPU, and its judgement of which facts a newer file contradicts is less reliable than Claude's. `ollama-init` then pulls `LLM_MODEL` as well as the embedding model. Set, in `.env`:
+
+| Variable | Value | Why |
+|---|---|---|
+| `LLM_PROVIDER` | `openai` | extract through the Ollama endpoint |
+| `LLM_MODEL` | optional; default `qwen3:8b` | the model `ollama-init` pulls and the service asks for; set it to use another Ollama model |
+| `OLLAMA_FLASH_ATTENTION` | `1` | smaller attention memory |
+| `OLLAMA_KV_CACHE_TYPE` | `q8_0` | a smaller key/value cache, so a 16K context fits |
+| `OLLAMA_CONTEXT_LENGTH` | `16384` | at 8K, Ollama silently cuts these prompts to about 4K tokens |
+| `OLLAMA_NUM_PARALLEL` | `1` | one request at a time, so the context is not divided |
+
+The `ollama` service passes these four through from `.env`; an empty or unset one leaves Ollama's own default, so semantic search alone is unchanged.
+
+The GPU reservation and the `ollama` service's 2 GB memory cap depend on the host, so the base file sets neither. Put them in a `docker-compose.override.yml` (Compose merges it on `docker compose up`; with `-f docker-compose.yml` add `-f docker-compose.override.yml`). This one reserves an NVIDIA GPU, which needs the NVIDIA Container Toolkit, and raises the cap to fit the model:
+
+```yaml
+services:
+  ollama:
+    deploy:
+      resources:
+        limits:
+          memory: 12G
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+```
+
+### Rebuilding facts
+
+A system admin can drop a repository's graph and extract it again from the stored memory files: open the repository's memories page and choose **Rebuild facts**, which confirms first, since it re-extracts every version and costs API usage. Use it after changing `LLM_PROVIDER` or `LLM_MODEL`, or when the graph and the facts look out of step. The request is `POST /api/v1/admin/repositories/{repoId}/memories/rebuild`, answered `202`. Open proposals are marked superseded, because the facts they came from are gone. **A rebuild forgets rejected proposals and curation fixes.** Issue keys embed Graphiti's edge UUIDs, and a re-extraction creates new ones, so the issues a person rejected are drafted again, and the facts that an accepted curation edit removed come back as current but invalid; curation versions are never ingested, so they stay that way until Claude or a person next writes that file. Memory files themselves are never changed by a rebuild. Deleting a repository leaves its graph behind for up to an hour, until the worker's sweep drops it.

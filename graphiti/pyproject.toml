@@ -1,0 +1,27 @@
+[project]
+name = "weaver-graphiti"
+version = "0.1.0"
+description = "Weaver's Graphiti service: a FastAPI wrapper over graphiti-core and FalkorDB"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "graphiti-core[anthropic,falkordb]==0.32.1",
+    "fastapi>=0.115",
+    "uvicorn>=0.34",
+    "httpx>=0.28",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+# graphiti-core 0.32.1 itself triggers this on import; nothing here can fix it.
+filterwarnings = [
+    "ignore:Support for class-based `config` is deprecated:DeprecationWarning",
+]

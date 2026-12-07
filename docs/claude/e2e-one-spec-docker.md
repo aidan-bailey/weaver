@@ -13,7 +13,7 @@ The E2E compose file publishes no host ports, so a stack under its own project n
 ```bash
 C="docker compose -f docker-compose.e2e.yml -p weaver-e2e-<you>"
 $C build
-$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub
+$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub
 mkdir -p /tmp/e2e-auth && chmod 777 /tmp/e2e-auth
 R="$C run --rm --no-deps -v /tmp/e2e-auth:/e2e/.auth playwright"
 $R --project=setup
@@ -31,6 +31,7 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 - **The build copies the worktree as it is.** `docker/Dockerfile.web` runs `tsc -b`, so an unfinished edit anywhere in `web/` fails the build of an API-only spec. Get `npm run typecheck` green first.
 - **To iterate, keep the stack up and rebuild only what changed.** The `playwright` image copies `test/e2e/` at build time (only `test-results/` and `playwright-report/` are mounted), so a spec edit needs `$C build playwright`, and a `web/` edit needs `$C build web && $C up -d --wait web`; the database and the `.auth` login carry over, so `setup` and `chromium-setup` need not run again. Don't edit `web/` while a build is copying it: a RED run built mid-edit tests the half-made fix.
 - **That includes `web/node_modules`.** There is no `.dockerignore`, so `COPY web/ .` lays the worktree's `node_modules` over the image's `npm ci`. Running `make test` (whose `test-web` runs `npm ci`) or any `npm ci` in the same worktree during the build truncates files mid-copy: the build fails in `tsc` with `SyntaxError: Invalid or unexpected token` inside `typescript/lib/_tsc.js`. Run the two one after the other, never side by side.
+- **After `up -d` recreates `api` (a changed `environment`, a rebuilt image), run `$C restart web`.** nginx resolved the old container's address at start, so every request answers `502 Bad Gateway` (`Create user failed (502)` from a fixture) until `web` restarts.
 - **Start `worker`.** Without it, events never run: notifications, emails and repository syncs never happen.
 - **Mount `.auth`.** `setup` writes the admin token to `/e2e/.auth/admin.json`; each `compose run --rm` is a new container, so without the mount the next project finds no token.
 - **`--no-deps` skips `admin`, and with it the global settings `admin` specs leave behind.** A spec that relies on one passes in the full suite and fails here, or the reverse.

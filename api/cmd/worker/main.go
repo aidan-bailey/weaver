@@ -16,6 +16,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/graphiti"
 	applog "github.com/aidan-bailey/weaver/internal/log"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -431,6 +432,37 @@ func main() {
 			Fn:       transitionOutputs.Advance,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+	}
+
+	// Memory graph (optional): ingest memory file versions into Graphiti.
+	graphitiCfg, err := config.LoadGraphiti(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid graphiti configuration")
+	}
+	if graphitiCfg != nil {
+		memoryGraphRepo := repository.NewMemoryGraphRepository(db)
+		graphitiClient := graphiti.New(graphitiCfg.URL, graphitiCfg.Token)
+		memoryGraph := service.NewMemoryGraphService(service.MemoryGraphDeps{
+			Store:            memoryGraphRepo,
+			Graph:            graphitiClient,
+			CurationDebounce: graphitiCfg.CurationDebounce,
+		})
+		memoryCuration := service.NewMemoryCurationService(service.MemoryCurationDeps{
+			Store: memoryGraphRepo,
+			Files: repository.NewMemoryRepository(db),
+			Graph: graphitiClient,
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "memory.ingest",
+			Interval: graphitiCfg.IngestInterval,
+			Fn:       memoryGraph.Ingest,
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "memory.curate",
+			Interval: graphitiCfg.CurateInterval,
+			Fn:       memoryCuration.Curate,
+		})
+		log.Info().Str("url", graphitiCfg.URL).Msg("memory graph configured")
 	}
 
 	// AI assistant (optional): revoke the keys of conversations whose process

@@ -106,31 +106,38 @@ func memoryContentHash(c string) string {
 
 var memoryFrontmatterField = regexp.MustCompile(`^(name|description):\s*(.*)$`)
 
-// memoryFrontmatter reads the top-level name and description scalars of a
-// leading YAML frontmatter block, leniently: quotes are stripped, a block
-// scalar counts as absent, and anything malformed yields nothing.
-func memoryFrontmatter(content string) (name, description string) {
+// frontmatterBlock returns the lines between the leading "---" fences of the
+// content (BOM and CRLF tolerated), and false when there is no closed block.
+func frontmatterBlock(content string) ([]string, bool) {
 	content = strings.TrimPrefix(content, "\uFEFF")
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(content, "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+		return nil, false
+	}
+	for i, l := range lines[1:] {
+		if strings.TrimSpace(l) == "---" {
+			return lines[1 : i+1], true
+		}
+	}
+	return nil, false
+}
+
+// memoryFrontmatter reads the top-level name and description scalars of a
+// leading YAML frontmatter block, leniently: quotes are stripped, a block
+// scalar counts as absent, and anything malformed yields nothing.
+func memoryFrontmatter(content string) (name, description string) {
+	block, ok := frontmatterBlock(content)
+	if !ok {
 		return "", ""
 	}
-	var fields = map[string]string{}
-	closed := false
-	for _, l := range lines[1:] {
-		if strings.TrimSpace(l) == "---" {
-			closed = true
-			break
-		}
+	fields := map[string]string{}
+	for _, l := range block {
 		m := memoryFrontmatterField.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
 		fields[m[1]] = memoryScalar(m[2])
-	}
-	if !closed {
-		return "", ""
 	}
 	return fields["name"], fields["description"]
 }
@@ -154,10 +161,15 @@ func buildMemoryIndex(files []model.MemoryVersion) (index string, truncated bool
 	sorted := make([]model.MemoryVersion, len(files))
 	copy(sorted, files)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	return writeMemoryIndex(sorted)
+}
 
+// writeMemoryIndex writes one index line per file in the given order, stopping
+// at the line and byte caps; truncated reports that a line was dropped.
+func writeMemoryIndex(ordered []model.MemoryVersion) (index string, truncated bool) {
 	var b strings.Builder
 	lines := 0
-	for _, f := range sorted {
+	for _, f := range ordered {
 		content := ""
 		if f.Content != nil {
 			content = *f.Content

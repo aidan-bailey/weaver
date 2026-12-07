@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -17,6 +19,7 @@ type MemoryStore interface {
 	EverWritten(ctx context.Context, repoID uuid.UUID) (bool, error)
 	GetCurrent(ctx context.Context, repoID uuid.UUID, path string) (*model.MemoryVersion, error)
 	Put(ctx context.Context, w model.MemoryWrite) (*model.MemoryVersion, bool, error)
+	PutCuration(ctx context.Context, w model.MemoryCurationWrite) ([]model.MemoryVersion, error)
 	Delete(ctx context.Context, d model.MemoryDelete) (*model.MemoryVersion, error)
 	ListVersions(ctx context.Context, repoID uuid.UUID, path string, beforeVersion, limit int) ([]model.MemoryVersion, error)
 	GetVersion(ctx context.Context, repoID, versionID uuid.UUID) (*model.MemoryVersion, error)
@@ -56,6 +59,13 @@ type MemoryDeps struct {
 	Scope            MemoryScope
 	NamespaceIDs     MemoryNamespaceIDs
 	AgentUserEmail   string // LOOM_AGENT_USER; "" when Loom is not configured
+
+	// Facts is the memory graph's store; nil when Graphiti is not configured,
+	// which turns the fact features off. GraphStatus is consulted only when
+	// Facts is set: the health probe leaves its last verdict behind when
+	// Graphiti is switched off.
+	Facts       MemoryFactStore
+	GraphStatus MemoryGraphStatus
 }
 
 // MemoryService keeps each source repository's Claude memory topic files:
@@ -70,6 +80,10 @@ type MemoryService struct {
 	scope      MemoryScope
 	nsIDs      MemoryNamespaceIDs
 	agentEmail string
+
+	facts       MemoryFactStore
+	graphStatus MemoryGraphStatus
+	now         func() time.Time
 }
 
 // NewMemoryService creates a MemoryService.
@@ -77,6 +91,8 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 	return &MemoryService{
 		store: d.Store, repos: d.Repos, members: d.NamespaceMembers, access: d.ProjectAccess,
 		users: d.Users, scope: d.Scope, nsIDs: d.NamespaceIDs, agentEmail: d.AgentUserEmail,
+		facts: d.Facts, graphStatus: d.GraphStatus,
+		now: func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -85,7 +101,10 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 // whether the repository ever held a file, deleted ones included: Loom
 // imports its local memories only into a store that was never written.
 // Deleted holds the tombstones of deleted files, and is nil unless the
-// caller asked for them.
+// caller asked for them. Facts is nil when Graphiti is not configured;
+// InvalidFacts counts each live file's invalid current facts (files with none
+// are absent); OpenProposals counts the open curation proposals. IndexSource
+// says how Index was ordered.
 type MemorySet struct {
 	Files          []model.MemoryVersion
 	Index          string
@@ -93,7 +112,17 @@ type MemorySet struct {
 	CanWrite       bool
 	EverWritten    bool
 	Deleted        []model.MemoryVersion
+	Facts          *MemoryFactsStatus
+	InvalidFacts   map[string]int
+	OpenProposals  int
+	IndexSource    string
 }
+
+// The ways MemorySet.Index is ordered.
+const (
+	MemoryIndexFrontmatter = "frontmatter"
+	MemoryIndexRanked      = "ranked"
+)
 
 // MemoryVersionPage is one page of a file's history, newest first.
 type MemoryVersionPage struct {
@@ -189,7 +218,19 @@ func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID u
 		return nil, fmt.Errorf("checking whether memories were ever written: %w", err)
 	}
 	index, truncated := buildMemoryIndex(files)
-	set := &MemorySet{Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite, EverWritten: ever}
+	set := &MemorySet{
+		Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite, EverWritten: ever,
+		InvalidFacts: map[string]int{}, IndexSource: MemoryIndexFrontmatter,
+	}
+	if s.facts != nil {
+		// The fact fields are enrichment: a fault in reading them must not
+		// fail the list, which Loom's launch fetch depends on. factsForList
+		// writes to set only after both reads succeed, so the fields stay degraded.
+		if err := s.factsForList(ctx, repoID, set); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("repository_id", repoID.String()).
+				Msg("reading memory facts for the memory list; listing without them")
+		}
+	}
 	if includeDeleted {
 		if set.Deleted, err = s.store.ListDeleted(ctx, repoID); err != nil {
 			return nil, fmt.Errorf("listing deleted memories: %w", err)

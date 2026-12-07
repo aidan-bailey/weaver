@@ -1,0 +1,32 @@
+# The Graphiti service (graphiti/): FastAPI over graphiti-core and FalkorDB.
+# Build context is ./graphiti. Python lives only in this image, so the host
+# needs no Python and mise.toml pins none; the interpreter version is the base tag.
+FROM python:3.12.16-slim-bookworm AS base
+
+# Dependencies come only from graphiti/uv.lock (`uv sync --frozen` fails on drift).
+ARG UV_VERSION=0.13.0
+RUN pip install --no-cache-dir uv==${UV_VERSION}
+
+# Graphiti telemetry stays off, and the embedder's vectors are nomic-embed-text's 768 dims.
+ENV GRAPHITI_TELEMETRY_ENABLED=false \
+    EMBEDDING_DIM=768 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LINK_MODE=copy \
+    PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /srv
+COPY pyproject.toml uv.lock ./
+
+FROM base AS test
+RUN uv sync --frozen --no-install-project
+COPY app app
+COPY tests tests
+CMD ["pytest", "-q"]
+
+FROM base AS runtime
+RUN uv sync --frozen --no-dev --no-install-project
+COPY app app
+USER nobody
+EXPOSE 8000
+CMD ["uvicorn", "--factory", "app.main:build_app", "--host", "0.0.0.0", "--port", "8000"]

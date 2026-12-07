@@ -20,6 +20,7 @@ import (
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/database"
 	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/graphiti"
 	"github.com/aidan-bailey/weaver/internal/handler"
 	applog "github.com/aidan-bailey/weaver/internal/log"
 	"github.com/aidan-bailey/weaver/internal/loom"
@@ -406,6 +407,14 @@ func main() {
 	if loomCfg != nil {
 		memoryDeps.AgentUserEmail = loomCfg.AgentUser
 	}
+	// The fact features are on only while Graphiti is configured: the health
+	// probe keeps its last verdict in the settings after Graphiti is switched off.
+	if memoryGraphCfg, err := config.LoadGraphiti(os.Getenv); err != nil {
+		log.Fatal().Err(err).Msg("invalid graphiti configuration")
+	} else if memoryGraphCfg != nil {
+		memoryDeps.Facts = repository.NewMemoryGraphRepository(db)
+		memoryDeps.GraphStatus = service.NewSettingGraphStatus(systemSettingRepo)
+	}
 	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
 
 	// AI assistant (optional): the admins' chat panel, backed by the assistant runner.
@@ -522,6 +531,39 @@ func main() {
 			}
 		}
 	}()
+
+	// Start Graphiti availability probe (background goroutine), when configured
+	graphitiCfg, err := config.LoadGraphiti(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid graphiti configuration")
+	}
+	if graphitiCfg != nil {
+		graphitiClient := graphiti.New(graphitiCfg.URL, graphitiCfg.Token)
+		go func() {
+			probeAndWrite := func() {
+				h, err := graphitiClient.Health(ctx)
+				if err != nil {
+					h = graphiti.Health{}
+				}
+				val, _ := json.Marshal(h.OK)
+				_ = systemSettingRepo.Upsert(ctx, &model.SystemSetting{
+					Key:   model.SettingGraphitiAvailable,
+					Value: val,
+				})
+			}
+			probeAndWrite() // Run immediately on startup
+			ticker := time.NewTicker(60 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					probeAndWrite()
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
 
 	// Initialize handlers
 	health := handler.NewHealthHandler(db, commitSHA)
@@ -689,6 +731,12 @@ func main() {
 					r.Delete("/file", memories.DeleteFile)
 					r.Get("/versions", memories.ListVersions)
 					r.Get("/versions/{versionId}", memories.GetVersion)
+					r.Get("/facts", memories.Facts)
+					r.Post("/facts/retry", memories.RetryFacts)
+					r.Get("/proposals", memories.Proposals)
+					r.Post("/proposals/{proposalId}/accept", memories.AcceptProposal)
+					r.Post("/proposals/{proposalId}/reject", memories.RejectProposal)
+					r.Post("/proposals/{proposalId}/regenerate", memories.RegenerateProposal)
 				})
 			})
 
@@ -1002,6 +1050,7 @@ func main() {
 				r.Use(middleware.RequireAdmin)
 				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
+				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)
 					r.Post("/", auth.CreateSystemAPIKey)

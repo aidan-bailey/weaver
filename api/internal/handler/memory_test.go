@@ -39,6 +39,14 @@ type fakeMemory struct {
 	created bool
 	page    *service.MemoryVersionPage
 	err     error
+
+	facts   *service.MemoryFileFacts
+	retried int
+
+	proposals  []service.MemoryProposalView
+	accepted   []model.MemoryVersion
+	proposalID uuid.UUID
+	proposalOp string // "reject" or "regenerate", the last one asked for
 }
 
 func (f *fakeMemory) List(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*service.MemorySet, error) {
@@ -77,6 +85,48 @@ func (f *fakeMemory) Version(_ context.Context, _ *model.AuthInfo, repoID, versi
 	return f.v, f.err
 }
 
+func (f *fakeMemory) Facts(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID, path string) (*service.MemoryFileFacts, error) {
+	f.calls++
+	f.repo, f.path = repoID, path
+	return f.facts, f.err
+}
+
+func (f *fakeMemory) RetryFailedFacts(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) (int, error) {
+	f.calls++
+	f.repo = repoID
+	return f.retried, f.err
+}
+
+func (f *fakeMemory) RequestFactsRebuild(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) error {
+	f.calls++
+	f.repo = repoID
+	return f.err
+}
+
+func (f *fakeMemory) Proposals(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) ([]service.MemoryProposalView, error) {
+	f.calls++
+	f.repo = repoID
+	return f.proposals, f.err
+}
+
+func (f *fakeMemory) AcceptProposal(_ context.Context, _ *model.AuthInfo, repoID, id uuid.UUID) ([]model.MemoryVersion, error) {
+	f.calls++
+	f.repo, f.proposalID, f.proposalOp = repoID, id, "accept"
+	return f.accepted, f.err
+}
+
+func (f *fakeMemory) RejectProposal(_ context.Context, _ *model.AuthInfo, repoID, id uuid.UUID) error {
+	f.calls++
+	f.repo, f.proposalID, f.proposalOp = repoID, id, "reject"
+	return f.err
+}
+
+func (f *fakeMemory) RegenerateProposal(_ context.Context, _ *model.AuthInfo, repoID, id uuid.UUID) error {
+	f.calls++
+	f.repo, f.proposalID, f.proposalOp = repoID, id, "regenerate"
+	return f.err
+}
+
 func (f *fakeMemory) Search(_ context.Context, _ *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*service.MemorySearchResult, error) {
 	f.calls++
 	f.query, f.searchRepo, f.limit = query, repoID, limit
@@ -103,7 +153,14 @@ func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httpt
 		r.Delete("/file", h.DeleteFile)
 		r.Get("/versions", h.ListVersions)
 		r.Get("/versions/{versionId}", h.GetVersion)
+		r.Get("/facts", h.Facts)
+		r.Post("/facts/retry", h.RetryFacts)
+		r.Get("/proposals", h.Proposals)
+		r.Post("/proposals/{proposalId}/accept", h.AcceptProposal)
+		r.Post("/proposals/{proposalId}/reject", h.RejectProposal)
+		r.Post("/proposals/{proposalId}/regenerate", h.RegenerateProposal)
 	})
+	r.Post("/api/v1/admin/"+PathRepositories+"/{repoId}/"+PathMemories+"/rebuild", h.RebuildFacts)
 	r.Get("/api/v1/"+PathMemories+"/search", h.Search)
 	var rd *strings.Reader
 	if body != "" {

@@ -45,14 +45,14 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   registered `Task` to `weaver.<Task.Name()>`: manual ack, 30 s ack wait, at most 3
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
-  `oncall.rotation`, `token.cleanup`, `repository.refresh`, and `repository.mirror` when
-  `MIRROR_DIR` is set).
+  `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
+  `MIRROR_DIR` is set, and `memory.ingest` and `memory.curate` when Graphiti is configured).
 
 ### Semantic search
 
 Embeddings are stored in Postgres with pgvector (`pgvector/pgvector:pg16`) and computed with
-Ollama. Ollama only runs under the compose profile `semantic-search`, which `make dev-services`
-enables. Indexing goes through the `embed.index` / `embed.delete` events
+Ollama. Ollama only runs under the compose profiles `semantic-search` and `graphiti`; `make
+dev-services` enables `semantic-search`. Indexing goes through the `embed.index` / `embed.delete` events
 (`api/internal/service/embed_publish.go`) and is gated by the semantic-search system setting,
 read through `FeatureFlagCache` (60 s TTL, so a toggled setting takes up to a minute to bite).
 The server probes Ollama in the background, and search falls back to full-text search when
@@ -194,6 +194,79 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
     filters in SQL, copying `userProjectAccessQuery`'s same-namespace clause
     (`p.namespace_id = sr.namespace_id`) so a repository a project linked before it moved
     namespace stays hidden, as `resolveRepoAccess` hides it.
+
+#### Memory facts
+
+An optional pipeline reads each repository's memory topic files into a temporal knowledge graph
+and gives the audit page, the ranked index and curation proposals their facts (design:
+`docs/superpowers/specs/2026-12-07-graphiti-memory-curation-design.md`). It is off unless
+`GRAPHITI_URL` and `GRAPHITI_TOKEN` are both set (`api/internal/config/graphiti.go`); setting
+one without the other is a startup error. Weaver stays the source of truth: the graph is
+derived and can be dropped and rebuilt from `memory_file_versions` at any time, no agent ever
+calls the service, and MEMORY.md and `curation` versions are never fed back in.
+
+- **The service.** `graphiti/` is a Python FastAPI service on `graphiti-core`, built only through
+  `docker/Dockerfile.graphiti` (compose service `graphiti`, profile `graphiti`, port 8000,
+  internal). It talks to FalkorDB (compose service `falkordb`, port 6379, internal, volume
+  `falkordb_data`), keeping **one graph per repository**, so a rebuild is one graph drop. It
+  extracts with an LLM (the Anthropic API by default, or any OpenAI-compatible endpoint) and
+  embeds with Ollama's `nomic-embed-text`. The Go client is `api/internal/graphiti/client.go`.
+  Only the API and worker call it, over a bearer token.
+- **The queue is Postgres, not NATS.** One episode can take minutes, past the dispatcher's 30 s
+  ack wait. `memory_graph_versions` holds a state per version (`pending`, `ingested`, `failed`,
+  `skipped`) and `memory_graph_repos` a per-repository generation, lease and `caught_up_at`
+  (migration `api/internal/database/migrations/000080_memory_graph.up.sql`; the curation
+  backoff counter is in `api/internal/database/migrations/000081_memory_curation_backoff.up.sql`).
+  Two periodic tasks, registered in `api/cmd/worker/main.go` only when Graphiti is configured,
+  drain it under a time budget: `memory.ingest` (`MemoryGraphService.Ingest`,
+  `api/internal/service/memory_graph.go`) discovers versions that have no state row, so turning
+  the feature on backfills every existing version, then ingests one version per repository per
+  turn, oldest first; `memory.curate` (`api/internal/service/memory_curation.go`) drafts
+  proposals. A repository's lease keeps two worker replicas off it, and a rebuild bumps its
+  generation so a result that was in flight is dropped.
+- **Weaver reads only a copy.** Each ingest's edges are copied, in one transaction, into
+  `memory_facts` and `memory_fact_sources` (the versions that state each fact). The audit page,
+  flags, ranking and proposals are plain SQL over that copy, so they keep working while the
+  service is down and can apply rules the graph does not have. The API probes `/health` in the
+  background; when it fails the facts panel shows what it has with a "paused" note, and the
+  worker skips a tick without spending an attempt.
+- **What counts as invalid.** A file's current facts are those sourced by its latest ingested
+  non-curation version (the view is built in `api/internal/service/memory_facts.go`). When an
+  ingest result applies (`api/internal/repository/memory_graph.go`), an edge Graphiti expired
+  records `invalidated_by_version_id`, except when the invalidating version is one of the fact's
+  sources (the **same-version filter**: Graphiti resolving near-duplicates inside one file is not a
+  contradiction). Invalidation is **sticky**: the fact stays invalid even if the statement that
+  replaced it later disappears, and only two things clear it, deleting the invalidating file
+  (the **deleted-invalidator** rule: nothing is written when the file is deleted, but the read in
+  `api/internal/service/memory_facts.go` ignores an invalidation unless its version is live, meaning past its file's
+  latest tombstone, so the facts it had invalidated read as valid again, as after a rebuild) and
+  accepting a curation edit. A file is flagged when one of its current facts is invalid.
+- **The ranked index** (`api/internal/service/memory_rank.go`). `GET .../memories` orders
+  MEMORY.md by type (feedback, user, project, reference, other), then unflagged before
+  flagged, then recency, then path, and leaves out a file whose current facts are all invalid.
+  It is computed per request from the copy, never cached. It is used once the repository's
+  `caught_up_at` is set; before that (and with Graphiti off) the path-sorted frontmatter index
+  is returned, and the response's `index_source` says which (`ranked` or `frontmatter`).
+- **Proposals and `curation` versions** (`api/internal/service/memory_proposals.go`).
+  After an ingest that touches a fact current in a live file, `memory.curate` finds invalid and
+  duplicate facts in SQL, groups them by the files they touch, and asks the service to draft the
+  smallest edit, validated against the requested paths, size and frontmatter. Drafts are stored in
+  `memory_proposals` and `memory_proposal_files`, each pinned to the base version of every file.
+  Accepting one, in a single transaction, writes a new version of every file with author
+  `curation` (the only code path that does; no client can claim it), or answers
+  `409 memory_proposal_stale` when a base moved. Reject and regenerate are the other two actions.
+  Curation versions are skipped at discovery, so an accepted edit is never re-ingested; the
+  facts it removed show as resolved until a newer version is ingested.
+- **Rebuild.** `POST /api/v1/admin/repositories/{repoId}/memories/rebuild` (system admin only,
+  since it spends API money) drops the repository's graph, facts and state rows and supersedes
+  its open proposals; the next discovery pass replays every live version. A rebuild forgets
+  rejected proposals and curation fixes: issue keys embed Graphiti's edge UUIDs, which a re-extraction
+  changes, so rejected issues are drafted again and facts an accepted curation removed come back as
+  invalid until Claude or a person next writes that file. An hourly sweep in
+  `memory.ingest` drops graphs whose repository no longer exists.
+- **Data leaving.** With the default provider, memory file content goes to the Anthropic API;
+  `LLM_PROVIDER=openai` against the Compose `ollama` keeps it local. Operator setup is in
+  `MANUAL_INSTALL.md` section 11.
 
 ### Loom agent sessions
 
@@ -550,7 +623,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
 | Silo object storage (compose service `minio`) | 9000/9001 | - |
 | NATS       | 4222 (monitor 8222) | - |
 | Mailpit (dev only; all dev email lands here) | 8025 UI / 1025 SMTP | - |
-| Ollama (`semantic-search` profile) | 11434 | - |
+| Ollama (`semantic-search` and `graphiti` profiles) | 11434 | - |
+| Graphiti service (`graphiti` profile) | 8000 (published by `docker-compose.override.yml`, for an API on the host) | internal only |
+| FalkorDB (`graphiti` profile) | internal only | internal only |
 
 The API is not exposed directly in Docker: all API traffic goes through the nginx
 container's `/api` reverse proxy. Port 8080 is used only when running the API locally with

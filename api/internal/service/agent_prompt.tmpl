@@ -16,7 +16,11 @@ You are working on Weaver work item {{.DisplayID}}: {{.Title}}
 
 - Before you start, read {{.DisplayID}} and its latest comments with the weaver MCP tools get_work_item and list_comments.
 - When you start, comment on {{.DisplayID}} with a short plan (add_comment).
+{{- if .PostOutput}}
+- Ask your questions with the AskUserQuestion tool, never in a plain reply: they appear on the item's Agent tab in Weaver, and a plain reply ends your turn and is posted on {{.DisplayID}} as your output.
+{{- else}}
 - Ask your questions here, in this session: they appear on the item's Agent tab in Weaver.
+{{- end}}
 {{- if .PostOutput}}
 - When you finish, reply here with a summary, your branch and any pull request. Weaver posts your reply on {{.DisplayID}} as a comment, so don't post it yourself.
 {{- else}}

@@ -622,7 +622,7 @@ func TestApplyTransitionAction_EndThenCloseSendsFinalPrompt(t *testing.T) {
 
 func TestApplyTransitionAction_PostOutputNote(t *testing.T) {
 	const (
-		note      = "(Reply here in the session. Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself with add_comment.)"
+		note      = "(Reply here in the session. Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself with add_comment. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
 		startLine = "Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself."
 	)
 	for _, post := range []bool{true, false} {

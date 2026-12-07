@@ -458,6 +458,12 @@ Claude credentials.
   They call the API (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`)
   with the user's key, so the assistant sees only the repositories that user can see, the code
   at the mirror's last sync.
+- `semantic_search` (`mcp/semantic_search.go`, in `assistant.ReadOnlyTools`) calls
+  `/api/v1/search` (see "Semantic search") with the user's key. It returns the semantic hits,
+  then the keyword hits they missed, or, when semantic search is off or failing, the keyword hits
+  labelled as such. Only the assistant gets it: `MCPConfigJSON` sets `WEAVER_ASSISTANT=1` in the
+  Weaver MCP server's env, and `newServer` (`mcp/main.go`) registers the tool only then, so
+  Claude Code sessions, loom agents and the MCPB bundle never see it.
 
 ### Blocking dependencies
 

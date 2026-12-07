@@ -129,13 +129,16 @@ func TestMCPConfigJSON(t *testing.T) {
 	w := cfg.MCPServers["weaver"]
 	if w.Command != "/usr/local/bin/weaver-mcp" || w.Env["WEAVER_URL"] != "http://api:8080" ||
 		w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_NAMESPACE"] != "acme" ||
-		w.Env["WEAVER_CONFIG_DIR"] != "/w/.assistant/weaver" {
+		w.Env["WEAVER_CONFIG_DIR"] != "/w/.assistant/weaver" || w.Env["WEAVER_ASSISTANT"] != "1" {
 		t.Fatalf("weaver server: %+v", w)
 	}
 	a := cfg.MCPServers["assistant"]
 	if a.Command != "/usr/local/bin/assistant" || !slices.Equal(a.Args, []string{"mcp-approve"}) ||
 		a.Env["ASSISTANT_APPROVAL_SOCKET"] != "/tmp/a.sock" || a.Env["ASSISTANT_CONVERSATION"] != conv.String() {
 		t.Fatalf("assistant server: %+v", a)
+	}
+	if _, ok := a.Env["WEAVER_ASSISTANT"]; ok {
+		t.Fatalf("WEAVER_ASSISTANT belongs to the weaver server only: %+v", a)
 	}
 	if len(cfg.MCPServers) != 2 {
 		t.Fatalf("want exactly two servers, got %d", len(cfg.MCPServers))
@@ -183,5 +186,11 @@ func TestReadOnlyTools_IncludeMemoryTools(t *testing.T) {
 		if !slices.Contains(assistant.ReadOnlyTools, name) {
 			t.Errorf("ReadOnlyTools is missing %q", name)
 		}
+	}
+}
+
+func TestReadOnlyTools_IncludeSemanticSearch(t *testing.T) {
+	if !slices.Contains(assistant.ReadOnlyTools, "semantic_search") {
+		t.Error("ReadOnlyTools is missing semantic_search")
 	}
 }

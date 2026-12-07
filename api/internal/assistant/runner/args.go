@@ -116,6 +116,8 @@ func MCPConfigJSON(s MCPConfigSpec) ([]byte, error) {
 			"WEAVER_API_KEY":    s.WeaverAPIKey,
 			"WEAVER_NAMESPACE":  s.Namespace,
 			"WEAVER_CONFIG_DIR": s.WeaverConfigDir,
+			// Registers the assistant-only tools (semantic_search).
+			"WEAVER_ASSISTANT": "1",
 		}},
 		approvalServer: {Command: s.SelfPath, Args: []string{"mcp-approve"}, Env: map[string]string{
 			"ASSISTANT_APPROVAL_SOCKET": s.ApprovalSocket,

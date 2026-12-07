@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/server"
 )
 
 // searchHit is one result in a /api/v1/search fixture.
@@ -335,5 +337,42 @@ func TestSemanticSearch_APIError(t *testing.T) {
 	text, isErr := runSemanticSearch(t, map[string]any{"query": "x", "namespace": "secret"})
 	if !isErr || !strings.Contains(text, "Search failed:") || !strings.Contains(text, "namespace not found or not accessible") {
 		t.Errorf("expected the API error, got (error=%v) %s", isErr, text)
+	}
+}
+
+// Only Weaver's assistant gets semantic_search: the runner sets
+// WEAVER_ASSISTANT=1, and every other client (Claude Code sessions, loom
+// agents, the MCPB bundle) runs the server without it.
+func TestNewServer_SemanticSearchOnlyForAssistant(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == "WEAVER_ASSISTANT" {
+				return v
+			}
+			return ""
+		}
+	}
+	external := newServer(env(""))
+	assistant := newServer(env("1"))
+	other := newServer(env("true"))
+
+	if external.GetTool("semantic_search") != nil {
+		t.Error("external clients must not get semantic_search")
+	}
+	if assistant.GetTool("semantic_search") == nil {
+		t.Error("the assistant must get semantic_search")
+	}
+	if other.GetTool("semantic_search") != nil {
+		t.Error(`only WEAVER_ASSISTANT=1 enables semantic_search, not "true"`)
+	}
+	for name, s := range map[string]interface {
+		GetTool(string) *server.ServerTool
+	}{"external": external, "assistant": assistant, "other": other} {
+		if s.GetTool("get_work_item") == nil {
+			t.Errorf("%s server misses get_work_item", name)
+		}
+	}
+	if got, want := len(assistant.ListTools()), len(external.ListTools())+1; got != want {
+		t.Errorf("assistant server has %d tools, want %d", got, want)
 	}
 }

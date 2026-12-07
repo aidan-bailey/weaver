@@ -1,0 +1,23 @@
+# The test stack for `make test-graphiti`: the pytest stage of docker/Dockerfile.graphiti
+# beside a FalkorDB it can reach, since a Dockerfile stage cannot start a sibling container.
+services:
+  # Tag and digest together; the digest wins, so bump both. 6.2.0 is the first release
+  # licensed SSPLv1 or AGPLv3 at the user's option.
+  falkordb:
+    image: falkordb/falkordb:6.2.1@sha256:56160275dcd432daf441e761873c0747016ae222d9be4218433f5d009bf02079
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  tests:
+    build:
+      context: .
+      dockerfile: ../docker/Dockerfile.graphiti
+      target: test
+    depends_on:
+      falkordb:
+        condition: service_healthy
+    environment:
+      FALKORDB_HOST: falkordb

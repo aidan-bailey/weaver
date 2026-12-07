@@ -1,4 +1,4 @@
-.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-mcp test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
+.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
 
 # Required environment variables (checked by sourcing .env)
 REQUIRED_VARS := POSTGRES_USER POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD JWT_SECRET DATABASE_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY
@@ -379,7 +379,7 @@ lint-docs: check-tools-api ## Check the CLAUDE.md files, guides and docs links (
 
 LIGHT_BLUE := \033[94m
 
-test: test-api test-mcp test-web lint-docs lint-ci ## Run all tests (API + MCP + frontend + docs lint + CI lint)
+test: test-api test-mcp test-graphiti test-web lint-docs lint-ci ## Run all tests (API + MCP + Graphiti service + frontend + docs lint + CI lint)
 
 test-api: check-tools-api ## Run Go API tests
 	@echo ""
@@ -397,6 +397,21 @@ test-mcp: check-tools-api ## Run Go MCP server tests
 	@printf "$(CYAN)## Running MCP server tests...$(RESET)\n"
 	cd mcp && go test ./... -race -cover
 	@printf "$(GREEN)## MCP server tests passed$(RESET)\n"
+
+# Python lives only in docker/Dockerfile.graphiti, so this needs Docker and no
+# mise tool (and not check-toolchain: it pins nothing the Graphiti image uses).
+# The compose project is named per checkout, so two worktrees running this at
+# once do not share containers and the `down -v` of one cannot stop the other.
+GRAPHITI_TEST_PROJECT := weaver-graphiti-test-$(shell pwd | cksum | cut -d' ' -f1)
+GRAPHITI_TEST_COMPOSE := docker compose -p $(GRAPHITI_TEST_PROJECT) -f graphiti/docker-compose.test.yml
+
+test-graphiti: ## Run the Graphiti service tests (pytest in Docker, against a FalkorDB container)
+	@echo ""
+	@printf "$(CYAN)## Running Graphiti service tests (Docker)...$(RESET)\n"
+	@$(GRAPHITI_TEST_COMPOSE) run --rm --build tests; status=$$?; \
+		$(GRAPHITI_TEST_COMPOSE) down -v --remove-orphans; \
+		if [ $$status -eq 0 ]; then printf "$(GREEN)## Graphiti service tests passed$(RESET)\n"; fi; \
+		exit $$status
 
 test-web: check-tools-web ## Run frontend lint, tests and build (install, eslint, Vitest, tsc + vite build)
 	@echo ""

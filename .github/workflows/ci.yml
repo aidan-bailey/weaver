@@ -38,6 +38,9 @@ jobs:
       - name: Run MCP server tests
         run: make test-mcp
 
+      - name: Run Graphiti service tests
+        run: make test-graphiti
+
   test-web:
     name: Frontend tests
     runs-on: ubuntu-latest

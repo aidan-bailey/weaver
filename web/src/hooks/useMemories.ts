@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 import { isAxiosError } from 'axios'
 import { memoriesApi } from '@/api/memories'
 import { getErrorKey } from '@/utils/apiError'
-import { factsRefetchInterval, memoryListRefetchInterval } from '@/utils/memoryFacts'
+import { FACTS_POLL_MS, factsRefetchInterval, memoryListRefetchInterval } from '@/utils/memoryFacts'
 import { decideWrite, type WriteCheck } from '@/utils/memoryWriteCheck'
 
 export const memoryKeys = {
@@ -12,6 +12,7 @@ export const memoryKeys = {
   file: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'file', path] as const,
   versions: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'versions', path] as const,
   facts: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'facts', path] as const,
+  graph: (repoId: string) => [...memoryKeys.all(repoId), 'graph'] as const,
   proposals: (repoId: string) => [...memoryKeys.all(repoId), 'proposals'] as const,
   version: (repoId: string, id: string) => [...memoryKeys.all(repoId), 'version', id] as const,
 }
@@ -52,6 +53,20 @@ export function useMemoryFacts(repoId: string, path: string, enabled: boolean) {
     queryFn: () => memoriesApi.getFacts(repoId, path),
     enabled,
     refetchInterval: (query) => factsRefetchInterval(query.state.data),
+    retry: retryUnlessClientError,
+  })
+}
+
+/**
+ * The repository's memory graph, refetched every `FACTS_POLL_MS` while `polling` (the caller passes
+ * whether the list says extraction has not caught up). Client errors are final, so never retried.
+ */
+export function useMemoryGraph(repoId: string, enabled: boolean, polling: boolean) {
+  return useQuery({
+    queryKey: memoryKeys.graph(repoId),
+    queryFn: () => memoriesApi.graph(repoId),
+    enabled,
+    refetchInterval: polling ? FACTS_POLL_MS : false,
     retry: retryUnlessClientError,
   })
 }

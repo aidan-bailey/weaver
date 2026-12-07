@@ -147,3 +147,35 @@ export interface MemoryProposal {
 export interface MemoryProposalAccepted {
   versions: { path: string; version: number; version_id: string }[]
 }
+
+/** An entity Graphiti extracted: a node of the memory graph. */
+export interface MemoryGraphEntity {
+  id: string
+  name: string
+}
+
+/**
+ * A fact as the graph endpoint returns it: a directed link between two entities. `valid` is the
+ * facts panel's verdict; `current_in` lists the live files whose latest ingested version states it
+ * (empty for an older fact); `valid_at`/`invalid_at` are RFC 3339 UTC or null.
+ */
+export interface MemoryGraphFact {
+  id: string
+  fact: string
+  relation: string
+  source_entity_id: string
+  target_entity_id: string
+  valid: boolean
+  current_in: string[]
+  valid_at: string | null
+  invalid_at: string | null
+  sources: MemoryFactSource[]
+  invalidated_by: MemoryFactSource | null
+  replaced_by: { id: string; fact: string }[]
+}
+
+/** One repository's memory graph: the entities and the facts between them. */
+export interface MemoryGraph {
+  entities: MemoryGraphEntity[]
+  facts: MemoryGraphFact[]
+}

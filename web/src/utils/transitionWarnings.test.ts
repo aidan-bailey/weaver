@@ -20,13 +20,14 @@ const dict: Record<string, string> = {
     'Moved from {{from}} to {{to}}, but its actions could not run: {{reason}}',
   'activity.transitionActionRun': 'ran action {{number}} ({{action}}) on {{from}} → {{to}}',
   'activity.transitionActionFailed': 'action {{number}} ({{action}}) failed on {{from}} → {{to}}: {{reason}}',
+  'workitems.statuses.done': 'Erledigt',
   'admin.workflowActions.types.prompt_session': 'Prompt session',
   'admin.workflowActions.types.start_session': 'Start session',
 }
 
 const t: TranslateFn = (key, params) => {
   const tpl = dict[key]
-  if (tpl === undefined) return key
+  if (tpl === undefined) return typeof params?.defaultValue === 'string' ? params.defaultValue : key
   return tpl.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params?.[name] ?? ''))
 }
 
@@ -83,6 +84,11 @@ describe('formatTransitionWarning', () => {
     delete w.params!.from_name
     delete w.params!.to_name
     expect(formatTransitionWarning(w, t)).toContain('from open to in_progress')
+  })
+
+  it('translates built-in status names and keeps the display name of others', () => {
+    const msg = formatTransitionWarning(failed({ from: 'qa_hold', from_name: 'QA Hold', to: 'done', to_name: 'Done' }), t)
+    expect(msg).toContain('Moved from QA Hold to Erledigt,')
   })
 
   it('unknown reason falls back', () => {
@@ -156,16 +162,42 @@ describe('formatTransitionActionEvent', () => {
     )
   })
 
+  it('translates built-in status names in events', () => {
+    expect(
+      formatTransitionActionEvent(
+        {
+          event_type: 'transition_action_run',
+          metadata: { from: 'qa_hold', to: 'done', from_name: 'QA Hold', to_name: 'Done', action_type: 'start_session', action_number: 1 },
+        },
+        t,
+      ),
+    ).toBe('ran action 1 (Start session) on QA Hold → Erledigt')
+  })
+
+  it('formats an event reason with the params the API recorded', () => {
+    const withParams: TranslateFn = (key, params) =>
+      key === 'errors.agent_transition_prompt_too_long' ? `Too long, max ${String(params?.max)}` : t(key, params)
+    expect(
+      formatTransitionActionEvent(
+        {
+          event_type: 'transition_action_failed',
+          metadata: { from: 'open', to: 'done', action_type: 'prompt_session', action_number: 1, reason: 'agent_transition_prompt_too_long', reason_params: { max: '49152' } },
+        },
+        withParams,
+      ),
+    ).toContain('Too long, max 49152')
+  })
+
   it('falls back to status keys and the generic reason in events', () => {
     expect(
       formatTransitionActionEvent(
         {
           event_type: 'transition_action_failed',
-          metadata: { from: 'open', to: 'done', action_type: 'end_session', action_number: 3, reason: 'nope' },
+          metadata: { from: 'open', to: 'shipped', action_type: 'end_session', action_number: 3, reason: 'nope' },
         },
         t,
       ),
-    ).toContain('on open → done: The action could not be started.')
+    ).toContain('on open → shipped: The action could not be started.')
   })
 
   it('ignores other events', () => {

@@ -24,15 +24,18 @@ function reasonText(reason: unknown, reasonParams: Record<string, unknown> | und
   return text === key ? t(FALLBACK_REASON) : text
 }
 
-function label(name: unknown, fallback: unknown): string {
-  return String(name || fallback || '')
+/** A status's label: the translation of a built-in status, else the server's display name, else the status key. */
+function statusLabel(key: unknown, displayName: unknown, t: TranslateFn): string {
+  const fallback = String(displayName || key || '')
+  if (!key) return fallback
+  return t(`workitems.statuses.${String(key)}`, { defaultValue: fallback })
 }
 
 /** One sentence for a failed transition action, prefixed with `displayId: ` when given. */
 export function formatTransitionWarning(w: WorkItemWarning, t: TranslateFn, displayId?: string): string {
   const p = w.params ?? {}
-  const from = label(p.from_name, p.from)
-  const to = label(p.to_name, p.to)
+  const from = statusLabel(p.from, p.from_name, t)
+  const to = statusLabel(p.to, p.to_name, t)
   const reason = reasonText(p.reason, w.reason_params, t)
 
   let message: string
@@ -62,8 +65,8 @@ export function formatTransitionActionEvent(
   if (event.event_type !== EVENT_RUN && event.event_type !== EVENT_FAILED) return null
   const m = event.metadata ?? {}
   const params = {
-    from: label(m.from_name, m.from),
-    to: label(m.to_name, m.to),
+    from: statusLabel(m.from, m.from_name, t),
+    to: statusLabel(m.to, m.to_name, t),
     number: m.action_number,
     action: t(`admin.workflowActions.types.${m.action_type}`),
   }

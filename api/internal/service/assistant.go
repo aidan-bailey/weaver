@@ -88,6 +88,11 @@ type AssistantProjects interface {
 	GetByKey(ctx context.Context, key string) (*model.Project, error)
 }
 
+// AssistantWorkflows loads a workflow by ID.
+type AssistantWorkflows interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Workflow, error)
+}
+
 // AssistantNamespaces resolves a namespace by slug.
 type AssistantNamespaces interface {
 	GetBySlug(ctx context.Context, slug string) (*model.Namespace, error)
@@ -114,9 +119,11 @@ type AssistantDeps struct {
 	KeyRevoker    AgentKeyRevoker
 	SavedSearches AssistantSavedSearches
 	Projects      AssistantProjects
+	Workflows     AssistantWorkflows
 	Namespaces    AssistantNamespaces
 	WorkItems     AssistantWorkItems
 	Users         AssistantUsers
+	Skills        AssistantSkills // nil: every slash command is unknown
 	BaseURL       string
 	Now           func() time.Time
 }
@@ -133,9 +140,11 @@ type AssistantService struct {
 	revoker       AgentKeyRevoker
 	savedSearches AssistantSavedSearches
 	projects      AssistantProjects
+	workflows     AssistantWorkflows
 	namespaces    AssistantNamespaces
 	workItems     AssistantWorkItems
 	users         AssistantUsers
+	skills        AssistantSkills
 	baseURL       string
 	now           func() time.Time
 	retryBase     time.Duration
@@ -184,8 +193,8 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	bg, stop := context.WithCancel(context.Background())
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
-		savedSearches: d.SavedSearches, projects: d.Projects, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
+		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
+		users: d.Users, skills: d.Skills, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -534,6 +543,10 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 		return nil, err
 	}
 	id, user := c.id, c.user
+	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
+	if err != nil {
+		return nil, err
+	}
 	lock := s.convLock(id)
 	lock.Lock()
 	defer lock.Unlock()
@@ -602,10 +615,11 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	} else if pc != nil && validatePageContext(pc) != nil {
 		req.Namespace = pc.Namespace
 	}
-	req.Text = text
-	if pre := s.preambleFor(ctx, info, pc); pre != "" {
-		req.Text = pre + "\n\n" + text
+	var block string
+	if skill != nil {
+		block = skillBlock(skill)
 	}
+	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), request)
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
 		return nil, err
 	}
@@ -664,12 +678,60 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	}
 	s.startConsumer(id, newEpoch, minted != nil)
 
+	stored := struct {
+		Text  string                   `json:"text"`
+		Skill *model.AssistantSkillRef `json:"skill,omitempty"`
+	}{Text: text}
+	if skill != nil {
+		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
+	}
 	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
-		Content: mustJSON(map[string]any{"text": text})}
+		Content: mustJSON(stored)}
 	if err := s.repo.AppendMessage(ctx, m); err != nil {
 		return nil, fmt.Errorf("storing assistant message: %w", err)
 	}
 	return m, nil
+}
+
+// invokedSkill resolves the slash command text starts with, by the chat's
+// context: an item chat's own namespace and project, or General's page
+// context. It returns the request the skill applies to, which is text itself
+// when there is no command and a nil skill. It runs before the turn is
+// claimed, so an unknown skill touches neither the runner nor the transcript.
+func (s *AssistantService) invokedSkill(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext) (string, *model.AssistantSkill, error) {
+	inv, ok := parseSkillInvocation(text)
+	if !ok {
+		return text, nil, nil
+	}
+	var namespace, projectKey string
+	if c.item != nil {
+		namespace, projectKey = c.item.Namespace, c.item.ProjectKey
+	} else if v := validatePageContext(pc); v != nil {
+		namespace, projectKey = v.Namespace, v.ProjectKey
+	}
+	if s.skills == nil {
+		return "", nil, errAssistantSkillUnknown(inv.Token)
+	}
+	skill, err := s.skills.Find(ctx, info, namespace, projectKey, inv.Personal, inv.Name)
+	if errors.Is(err, model.ErrNotFound) {
+		return "", nil, errAssistantSkillUnknown(inv.Token)
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("finding assistant skill: %w", err)
+	}
+	return inv.Request, skill, nil
+}
+
+// SkillsInEffect lists what the user can invoke in a context, for the
+// panel's slash-command picker.
+func (s *AssistantService) SkillsInEffect(ctx context.Context, info *model.AuthInfo, namespace, projectKey string) (*model.AssistantSkillsInEffect, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	if s.skills == nil {
+		return &model.AssistantSkillsInEffect{Shared: []model.AssistantSkill{}, Personal: []model.AssistantSkill{}}, nil
+	}
+	return s.skills.InEffect(ctx, info, namespace, projectKey)
 }
 
 // makeRoom keeps the user under assistantMaxChatsPerUser live processes before
@@ -1268,8 +1330,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		msg = &model.AssistantMessage{Role: model.AssistantRoleTool,
 			Content: mustJSON(map[string]any{"tool": ev.Tool, "summary": summary, "is_error": ev.IsError})}
 	case assistant.EventApprovalRequested:
-		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(map[string]any{
-			"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""})}
+		content := map[string]any{"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""}
+		if len(ev.Input) > 0 {
+			content["input"] = ev.Input
+		}
+		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(content)}
 	case assistant.EventError:
 		msg = &model.AssistantMessage{Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": ev.Code})}
 	case assistant.EventSession, assistant.EventApprovalResolved, assistant.EventTurnDone, assistant.EventProcessExited:

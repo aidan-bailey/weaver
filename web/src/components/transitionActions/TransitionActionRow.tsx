@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronDown, ChevronUp, Pencil, Trash2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Pencil, Sparkles, Trash2 } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Toggle } from '@/components/ui/Toggle'
 import { Tooltip } from '@/components/ui/Tooltip'
@@ -18,6 +18,8 @@ interface TransitionActionRowProps {
   onToggle: (enabled: boolean) => void
   onEdit: () => void
   onDelete: () => void
+  /** Opens the assistant with a request about this action; the button shows only when given. */
+  onAskAssistant?: () => void
 }
 
 const iconButton =
@@ -34,6 +36,7 @@ export function TransitionActionRow({
   onToggle,
   onEdit,
   onDelete,
+  onAskAssistant,
 }: TransitionActionRowProps) {
   const { t } = useTranslation()
   const summary = promptSummary(action.prompt)
@@ -86,6 +89,18 @@ export function TransitionActionRow({
           </button>
         </Tooltip>
         <Toggle enabled={action.enabled} onChange={onToggle} label={t('admin.workflowActions.enabled')} />
+        {onAskAssistant && (
+          <Tooltip content={t('admin.workflowActions.askAssistant')}>
+            <button
+              type="button"
+              aria-label={t('admin.workflowActions.askAssistant')}
+              onClick={onAskAssistant}
+              className={iconButton}
+            >
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         <Tooltip content={t('admin.workflowActions.edit')}>
           <button
             type="button"

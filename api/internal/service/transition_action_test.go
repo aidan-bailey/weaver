@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -568,4 +569,190 @@ func TestTransitionActionReorder_ConcurrentDeleteIsAMismatch(t *testing.T) {
 
 	_, err := svc.Reorder(context.Background(), f.admin, f.workflowID, f.transitionID, []uuid.UUID{a.ID})
 	wantKey(t, err, model.ErrValidation, "transition_action_reorder_mismatch")
+}
+
+func TestTransitionActionCreate_OmittedFlagYieldsToAnotherPostingAction(t *testing.T) {
+	f := newTransitionActionFixture()
+	first := f.create(t, startInput("one"))
+	if !first.PostOutputAsComment {
+		t.Fatal("the first action should post by default")
+	}
+	second := f.create(t, startInput("two"))
+	if second.PostOutputAsComment {
+		t.Error("a second action defaulted to posting while the first posts")
+	}
+}
+
+func TestTransitionActionCreate_OmittedFlagPostsWhenNoneDoes(t *testing.T) {
+	f := newTransitionActionFixture()
+	in := startInput("one")
+	in.PostOutputAsComment = ptr(false)
+	f.create(t, in)
+
+	if second := f.create(t, startInput("two")); !second.PostOutputAsComment {
+		t.Error("an action defaulted to not posting although none posts")
+	}
+}
+
+func TestTransitionActionCreate_ExplicitTrueRejectedWhenTaken(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, startInput("one"))
+
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(true)
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)
+	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+	if n := len(f.repo.actions); n != 1 {
+		t.Errorf("%d actions stored, want the rejected one not stored", n)
+	}
+}
+
+func TestTransitionActionCreate_PostingActionOnAnotherTransitionDoesNotCount(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, startInput("one"))
+	other := f.repo.addTransition(f.workflowID, nil, "open", "done")
+
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(true)
+	a, err := f.svc.Create(context.Background(), f.admin, f.workflowID, other, in)
+	if err != nil || !a.PostOutputAsComment {
+		t.Fatalf("got %v, %v; want a posting action on the other transition", a, err)
+	}
+}
+
+func TestTransitionActionUpdate_SettingTrueRejectedWhenTaken(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, startInput("one"))
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(false)
+	second := f.create(t, in)
+
+	_, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, second.ID,
+		UpdateTransitionActionInput{PostOutputAsComment: ptr(true)})
+	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+	if f.repo.actions[second.ID].PostOutputAsComment {
+		t.Error("the rejected update was stored")
+	}
+}
+
+func TestTransitionActionUpdate_PostingActionMayChangeItself(t *testing.T) {
+	f := newTransitionActionFixture()
+	first := f.create(t, startInput("one"))
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(false)
+	f.create(t, in)
+
+	got, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, first.ID,
+		UpdateTransitionActionInput{Prompt: strPtr("edited"), PostOutputAsComment: ptr(true), Enabled: ptr(false)})
+	if err != nil {
+		t.Fatalf("updating the posting action itself: %v", err)
+	}
+	if !got.PostOutputAsComment || got.Prompt == nil || *got.Prompt != "edited" {
+		t.Errorf("got post=%v prompt=%v", got.PostOutputAsComment, got.Prompt)
+	}
+}
+
+func TestTransitionActionUpdate_LegacyDoublePostingActionCanStillBeEdited(t *testing.T) {
+	f := newTransitionActionFixture()
+	first := f.create(t, startInput("one"))
+	// Rows from before the rule: two actions post. Seed the second directly.
+	legacy := *first
+	legacy.ID = uuid.New()
+	legacy.Position = 1
+	f.repo.actions[legacy.ID] = &legacy
+
+	// Editing without touching the flag must not be blocked by the old state.
+	if _, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, legacy.ID,
+		UpdateTransitionActionInput{Prompt: strPtr("edited")}); err != nil {
+		t.Fatalf("editing a legacy action without the flag: %v", err)
+	}
+}
+
+func TestTransitionActionPostOutputTaken_DisabledActionStillCounts(t *testing.T) {
+	f := newTransitionActionFixture()
+	in := startInput("one")
+	in.Enabled = ptr(false)
+	f.create(t, in)
+
+	in2 := startInput("two")
+	in2.PostOutputAsComment = ptr(true)
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in2)
+	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+}
+
+func TestTransitionActionService_Options(t *testing.T) {
+	f := newTransitionActionFixture()
+	opts, err := f.svc.Options(context.Background(), f.admin)
+	if err != nil {
+		t.Fatalf("Options: %v", err)
+	}
+
+	wantOrder := []string{model.TransitionActionStartSession, model.TransitionActionPromptSession, model.TransitionActionEndSession}
+	if len(opts.ActionTypes) != len(wantOrder) {
+		t.Fatalf("got %d action types, want %d", len(opts.ActionTypes), len(wantOrder))
+	}
+	for i, rule := range opts.ActionTypes {
+		if rule.Type != wantOrder[i] {
+			t.Errorf("action type %d = %q, want %q", i, rule.Type, wantOrder[i])
+		}
+		if !slices.Equal(rule.SessionPolicies, allowedSessionPolicies[rule.Type]) {
+			t.Errorf("%s session policies = %v, want %v", rule.Type, rule.SessionPolicies, allowedSessionPolicies[rule.Type])
+		}
+		wantRequired := rule.Type != model.TransitionActionEndSession
+		if rule.PromptRequired != wantRequired {
+			t.Errorf("%s prompt_required = %v, want %v", rule.Type, rule.PromptRequired, wantRequired)
+		}
+	}
+	if !slices.Equal(opts.ContextFields, model.TransitionActionContextFields) {
+		t.Errorf("context fields = %v", opts.ContextFields)
+	}
+	if !slices.Equal(opts.Placeholders, model.TransitionActionPlaceholders) {
+		t.Errorf("placeholders = %v", opts.Placeholders)
+	}
+	if opts.PromptMaxLength != 20000 {
+		t.Errorf("prompt max length = %d, want 20000", opts.PromptMaxLength)
+	}
+
+	// The result is a copy: changing it must not change the package's lists.
+	wantFields := slices.Clone(model.TransitionActionContextFields)
+	wantPlaceholders := slices.Clone(model.TransitionActionPlaceholders)
+	wantPolicies := slices.Clone(allowedSessionPolicies[model.TransitionActionStartSession])
+	opts.ContextFields[0] = "mutated"
+	opts.Placeholders[0] = "mutated"
+	opts.ActionTypes[0].SessionPolicies[0] = "mutated"
+	if !slices.Equal(model.TransitionActionContextFields, wantFields) {
+		t.Error("mutating the result changed model.TransitionActionContextFields")
+	}
+	if !slices.Equal(model.TransitionActionPlaceholders, wantPlaceholders) {
+		t.Error("mutating the result changed model.TransitionActionPlaceholders")
+	}
+	if !slices.Equal(allowedSessionPolicies[model.TransitionActionStartSession], wantPolicies) {
+		t.Error("mutating the result changed allowedSessionPolicies")
+	}
+}
+
+func TestTransitionActionTypeOrder_CoversEveryType(t *testing.T) {
+	got := slices.Clone(transitionActionTypeOrder)
+	slices.Sort(got)
+	want := make([]string, 0, len(allowedSessionPolicies))
+	for typ := range allowedSessionPolicies {
+		want = append(want, typ)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("transitionActionTypeOrder = %v, want the keys of allowedSessionPolicies %v", got, want)
+	}
+}
+
+func TestTransitionActionService_OptionsNonAdmin(t *testing.T) {
+	f := newTransitionActionFixture()
+	for _, info := range []*model.AuthInfo{nil, {UserID: uuid.New(), GlobalRole: model.RoleUser}} {
+		opts, err := f.svc.Options(context.Background(), info)
+		if !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("Options as %v: got %v, want forbidden", info, err)
+		}
+		if opts != nil {
+			t.Errorf("Options as %v returned %v with the error", info, opts)
+		}
+	}
 }

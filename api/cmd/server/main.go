@@ -38,6 +38,10 @@ import (
 // commitSHA is set at build time via -ldflags.
 var commitSHA = "dev"
 
+// minTransitionActionTimeout is the floor under which LOOM_TRANSITION_ACTION_TIMEOUT
+// warns: loom's Create takes up to 60 s, plus a margin.
+const minTransitionActionTimeout = 65 * time.Second
+
 func main() {
 	migrateOnly := flag.Bool("migrate-only", false, "Run migrations and exit")
 	flag.Parse()
@@ -349,10 +353,45 @@ func main() {
 			WeaverURL:      loomCfg.AgentWeaverURL,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+		// A start_session action spends up to 60 s in loom's Create; a shorter
+		// deadline fires while that is in flight and the session may still start.
+		if loomCfg.TransitionActionTimeout < minTransitionActionTimeout {
+			log.Warn().Dur("timeout", loomCfg.TransitionActionTimeout).
+				Msgf("LOOM_TRANSITION_ACTION_TIMEOUT is under %s, loom's session start timeout plus its margin: a start_session action can time out while loom is still starting the session", minTransitionActionTimeout)
+		}
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
 	agentSessionService.SetItemProgress(workItemService)
+
+	// Transition triggers: after a person's status change, run the exact
+	// transition's agentic actions. AgentUserEmail and ActionTimeout stay at
+	// their zero values when loom is off.
+	transitionPrompts := service.NewTransitionPromptService(service.TransitionPromptDeps{
+		Items:         workItemService,
+		Members:       projectService,
+		Projects:      projectRepo,
+		TypeWorkflows: typeWorkflowRepo,
+		Workflows:     workflowRepo,
+		Namespaces:    projectRepo,
+		BaseURL:       cfg.BaseURL,
+	})
+	transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
+		Runs: repository.NewTransitionActionRunRepository(db),
+	})
+	triggerDeps := service.TransitionTriggerDeps{
+		Actions:  transitionActionService,
+		Renderer: transitionPrompts,
+		Sessions: agentSessionService,
+		Recorder: transitionOutputs,
+		Events:   workItemEventRepo,
+		Statuses: workflowRepo,
+	}
+	if loomCfg != nil {
+		triggerDeps.AgentUserEmail = loomCfg.AgentUser
+		triggerDeps.ActionTimeout = loomCfg.TransitionActionTimeout
+	}
+	workItemService.SetTransitionTrigger(service.NewTransitionTriggerService(triggerDeps))
 
 	// Repository memories: Claude's memory topic files, kept for Loom. Writes
 	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.
@@ -362,6 +401,8 @@ func main() {
 		NamespaceMembers: namespaceMemberRepo,
 		ProjectAccess:    projectSourceRepoRepo,
 		Users:            userRepo,
+		Scope:            projectService,
+		NamespaceIDs:     namespaceMemberRepo,
 	}
 	if loomCfg != nil {
 		memoryDeps.AgentUserEmail = loomCfg.AgentUser
@@ -388,6 +429,7 @@ func main() {
 		KeyRevoker:    apiKeyRepo,
 		SavedSearches: savedSearchRepo,
 		Projects:      projectRepo,
+		Workflows:     workflowRepo,
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
@@ -399,6 +441,15 @@ func main() {
 		assistantDeps.Runner = assistant.NewClient(assistantCfg.URL, assistantCfg.Token)
 		log.Info().Str("url", assistantCfg.URL).Msg("AI assistant configured")
 	}
+	assistantSkillService := service.NewAssistantSkillService(service.AssistantSkillDeps{
+		Repo:             repository.NewAssistantSkillRepository(db),
+		Namespaces:       namespaceRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		Projects:         projectRepo,
+		ProjectMembers:   projectMemberRepo,
+	})
+	assistantSkills := handler.NewAssistantSkillHandler(assistantSkillService)
+	assistantDeps.Skills = assistantSkillService
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
@@ -629,6 +680,11 @@ func main() {
 				})
 			})
 
+			// Assistant skills: the caller's personal collection, and every
+			// skill by ID (the service hides what the caller can't read).
+			r.Route("/user/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeUser))
+			r.Route("/"+handler.PathAssistantSkills, assistantSkills.Routes)
+
 			// User inbox
 			r.Route("/user/inbox", func(r chi.Router) {
 				r.Get("/", inbox.List)
@@ -656,6 +712,9 @@ func main() {
 
 			// Semantic search
 			r.Get("/search", search.Search)
+
+			// Search the memories of every repository the caller can read.
+			r.Get("/"+handler.PathMemories+"/search", memories.Search)
 
 			// Repository code from read-only mirrors, and repository memories.
 			// Visibility spans a namespace and its projects, so the services
@@ -689,6 +748,7 @@ func main() {
 					r.Get("/", namespaces.Get)
 					r.Patch("/", namespaces.Update)
 					r.Delete("/", namespaces.Delete)
+					r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeNamespace))
 					r.Route("/members", func(r chi.Router) {
 						r.Get("/", namespaces.ListMembers)
 						r.Post("/", namespaces.AddMember)
@@ -758,6 +818,7 @@ func main() {
 						r.Get("/", projects.Get)
 						r.Patch("/", projects.Update)
 						r.Delete("/", projects.Delete)
+						r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeProject))
 						r.Route("/"+handler.PathMembers, func(r chi.Router) {
 							r.Get("/", projects.ListMembers)
 							r.Post("/", projects.AddMember)
@@ -987,6 +1048,7 @@ func main() {
 			// Admin routes (requires admin role)
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
+				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
 				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {
@@ -1004,6 +1066,7 @@ func main() {
 				r.Route("/workflows", func(r chi.Router) {
 					r.Get("/", workflows.List)
 					r.Get("/statuses", workflows.ListSystemStatuses)
+					r.Get("/transition-action-options", transitionActions.Options)
 					r.Post("/", workflows.Create)
 					r.Route("/{workflowId}", func(r chi.Router) {
 						r.Get("/", workflows.Get)

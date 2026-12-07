@@ -463,3 +463,125 @@ func TestTransitionActionHandler_InternalError(t *testing.T) {
 		t.Error("the internal error leaked into the response")
 	}
 }
+
+func TestTransitionActionHandler_CreateRejectsSecondPostingAction(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+
+	w := e.do(t, e.admin, http.MethodPost, e.base(),
+		`{"action_type":"start_session","prompt":"two","post_output_as_comment":true}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := errorKeyOf(t, w); got != "transition_action_post_output_taken" {
+		t.Errorf("error_key = %q, want transition_action_post_output_taken", got)
+	}
+}
+
+func TestTransitionActionHandler_CreateOmittedFlagDefaultsOffWhenTaken(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	first := e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+	second := e.create(t, `{"action_type":"end_session"}`)
+	if !first.PostOutputAsComment || second.PostOutputAsComment {
+		t.Errorf("post_output_as_comment first=%v second=%v, want true/false", first.PostOutputAsComment, second.PostOutputAsComment)
+	}
+}
+
+func TestTransitionActionHandler_UpdateRejectsSecondPostingAction(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+	second := e.create(t, `{"action_type":"end_session"}`)
+
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+second.ID.String(), `{"post_output_as_comment":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_post_output_taken" {
+		t.Fatalf("expected 400 transition_action_post_output_taken, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// optionsRouter mounts the options route the way api/cmd/server/main.go does.
+func (e *transitionActionEnv) optionsRouter() chi.Router {
+	h := NewTransitionActionHandler(service.NewTransitionActionService(e.repo))
+	r := chi.NewRouter()
+	r.Route("/api/v1/admin", func(r chi.Router) {
+		r.Use(middleware.RequireAdmin)
+		r.Get("/workflows/transition-action-options", h.Options)
+	})
+	return r
+}
+
+func TestTransitionActionHandler_Options(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/workflows/transition-action-options", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.admin))
+	w := httptest.NewRecorder()
+	e.optionsRouter().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Data struct {
+			ActionTypes []struct {
+				Type            string   `json:"type"`
+				SessionPolicies []string `json:"session_policies"`
+				PromptRequired  bool     `json:"prompt_required"`
+			} `json:"action_types"`
+			ContextFields   []string `json:"context_fields"`
+			Placeholders    []string `json:"placeholders"`
+			PromptMaxLength int      `json:"prompt_max_length"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	d := resp.Data
+	if len(d.ActionTypes) != 3 {
+		t.Fatalf("action_types = %+v", d.ActionTypes)
+	}
+	if d.ActionTypes[0].Type != "start_session" {
+		t.Errorf("action_types[0].type = %q", d.ActionTypes[0].Type)
+	}
+	if d.ActionTypes[2].PromptRequired {
+		t.Error("action_types[2].prompt_required = true, want false")
+	}
+	if d.PromptMaxLength != 20000 {
+		t.Errorf("prompt_max_length = %d", d.PromptMaxLength)
+	}
+	if len(d.ContextFields) != 7 {
+		t.Errorf("context_fields = %v", d.ContextFields)
+	}
+	if len(d.Placeholders) == 0 {
+		t.Error("placeholders is empty")
+	}
+}
+
+func TestTransitionActionHandler_OptionsNonAdmin(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	for name, info := range map[string]*model.AuthInfo{"non-admin": e.user, "anonymous": nil} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/workflows/transition-action-options", nil)
+		if info != nil {
+			req = req.WithContext(model.ContextWithAuthInfo(req.Context(), info))
+		}
+		w := httptest.NewRecorder()
+		e.optionsRouter().ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: expected 403, got %d: %s", name, w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestTransitionActionHandler_OptionsNonAdminWithoutMiddleware checks the
+// service's own admin check on the options route.
+func TestTransitionActionHandler_OptionsNonAdminWithoutMiddleware(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	h := NewTransitionActionHandler(service.NewTransitionActionService(e.repo))
+	r := chi.NewRouter()
+	r.Get("/options", h.Options)
+	req := httptest.NewRequest(http.MethodGet, "/options", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.user))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+}

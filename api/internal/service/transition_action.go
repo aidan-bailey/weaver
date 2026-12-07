@@ -92,6 +92,18 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		return nil, err
 	}
 
+	taken, err := s.postOutputTaken(ctx, transitionID, uuid.Nil)
+	if err != nil {
+		return nil, err
+	}
+	post := !taken
+	if input.PostOutputAsComment != nil {
+		post = *input.PostOutputAsComment
+	}
+	if post && taken {
+		return nil, errPostOutputTaken()
+	}
+
 	a := &model.TransitionAction{
 		ID:                  uuid.New(),
 		TransitionID:        transitionID,
@@ -99,7 +111,7 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		Prompt:              input.Prompt,
 		ContextFields:       input.ContextFields,
 		SessionPolicy:       input.SessionPolicy,
-		PostOutputAsComment: input.PostOutputAsComment == nil || *input.PostOutputAsComment,
+		PostOutputAsComment: post,
 		Enabled:             input.Enabled == nil || *input.Enabled,
 	}
 	if a.SessionPolicy == "" {
@@ -148,6 +160,15 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		a.SessionPolicy = *input.SessionPolicy
 	}
 	if input.PostOutputAsComment != nil {
+		if *input.PostOutputAsComment {
+			taken, err := s.postOutputTaken(ctx, transitionID, actionID)
+			if err != nil {
+				return nil, err
+			}
+			if taken {
+				return nil, errPostOutputTaken()
+			}
+		}
 		a.PostOutputAsComment = *input.PostOutputAsComment
 	}
 	if input.Enabled != nil {
@@ -164,6 +185,24 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 		return nil, fmt.Errorf("updating transition action: %w", err)
 	}
 	return s.getAction(ctx, transitionID, actionID)
+}
+
+// postOutputTaken reports whether an action other than exceptID on the
+// transition posts its output as a comment. A disabled action counts, as it
+// does in the admin's list.
+func (s *TransitionActionService) postOutputTaken(ctx context.Context, transitionID, exceptID uuid.UUID) (bool, error) {
+	actions, err := s.repo.ListByTransition(ctx, transitionID)
+	if err != nil {
+		return false, fmt.Errorf("listing transition actions: %w", err)
+	}
+	return slices.ContainsFunc(actions, func(a model.TransitionAction) bool {
+		return a.ID != exceptID && a.PostOutputAsComment
+	}), nil
+}
+
+func errPostOutputTaken() error {
+	return model.NewKeyedError(model.ErrValidation, "transition_action_post_output_taken",
+		"Another action on this transition already posts its output as a comment.", nil)
 }
 
 // Delete removes an action.
@@ -215,6 +254,30 @@ func (s *TransitionActionService) ActionsFor(ctx context.Context, workflowID uui
 		return nil, fmt.Errorf("looking up actions for transition %s->%s: %w", from, to, err)
 	}
 	return actions, nil
+}
+
+// Options returns the rules an action is validated against: its types with
+// their session policies, the context fields and placeholders a prompt can
+// use, and the prompt length limit. Only system admins can read them, as only
+// they configure actions.
+func (s *TransitionActionService) Options(_ context.Context, info *model.AuthInfo) (*model.TransitionActionOptions, error) {
+	if info == nil || info.GlobalRole != model.RoleAdmin {
+		return nil, fmt.Errorf("only system admins can read transition action options: %w", model.ErrForbidden)
+	}
+	types := make([]model.TransitionActionTypeRule, 0, len(transitionActionTypeOrder))
+	for _, t := range transitionActionTypeOrder {
+		types = append(types, model.TransitionActionTypeRule{
+			Type:            t,
+			SessionPolicies: slices.Clone(allowedSessionPolicies[t]),
+			PromptRequired:  promptRequired(t),
+		})
+	}
+	return &model.TransitionActionOptions{
+		ActionTypes:     types,
+		ContextFields:   slices.Clone(model.TransitionActionContextFields),
+		Placeholders:    slices.Clone(model.TransitionActionPlaceholders),
+		PromptMaxLength: maxTransitionActionPromptLength,
+	}, nil
 }
 
 // authorize checks the caller is a system admin, the transition belongs to
@@ -272,6 +335,19 @@ var allowedSessionPolicies = map[string][]string{
 	model.TransitionActionEndSession:    {model.SessionPolicyEnd},
 }
 
+// transitionActionTypeOrder is the order Options lists the action types in.
+var transitionActionTypeOrder = []string{
+	model.TransitionActionStartSession,
+	model.TransitionActionPromptSession,
+	model.TransitionActionEndSession,
+}
+
+// promptRequired reports whether an action of this type needs a prompt: every
+// type but end_session, whose prompt is an optional final message.
+func promptRequired(actionType string) bool {
+	return actionType != model.TransitionActionEndSession
+}
+
 // normalizeAndValidate stores a blank prompt as nil and a nil field list as
 // empty, then checks the action can run.
 func normalizeAndValidate(a *model.TransitionAction) error {
@@ -294,7 +370,7 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	if !slices.Contains(policies, a.SessionPolicy) {
 		return errTransitionPolicyMismatch(a.ActionType, a.SessionPolicy)
 	}
-	if a.Prompt == nil && a.ActionType != model.TransitionActionEndSession {
+	if a.Prompt == nil && promptRequired(a.ActionType) {
 		return errTransitionPromptRequired(a.ActionType)
 	}
 	if a.Prompt != nil {
@@ -321,42 +397,6 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 		seen[f] = true
 	}
 	return nil
-}
-
-// validatePromptTemplate checks every {{ name }} in a prompt names a known
-// placeholder, and that no {{ or }} is left unpaired. Single braces are text.
-func validatePromptTemplate(prompt string) error {
-	rest := prompt
-	for {
-		open := strings.Index(rest, "{{")
-		text := rest
-		if open >= 0 {
-			text = rest[:open]
-		}
-		if strings.Contains(text, "}}") {
-			return malformedPlaceholder()
-		}
-		if open < 0 {
-			return nil
-		}
-
-		rest = rest[open+2:]
-		end := strings.Index(rest, "}}")
-		if end < 0 || strings.ContainsAny(rest[:end], "{}") {
-			return malformedPlaceholder()
-		}
-		name := strings.TrimSpace(rest[:end])
-		if !slices.Contains(model.TransitionActionPlaceholders, name) {
-			return model.NewKeyedError(model.ErrValidation, "transition_action_unknown_placeholder",
-				fmt.Sprintf("unknown placeholder {{%s}}", name), map[string]string{"placeholder": name})
-		}
-		rest = rest[end+2:]
-	}
-}
-
-func malformedPlaceholder() error {
-	return model.NewKeyedError(model.ErrValidation, "transition_action_malformed_placeholder",
-		"the prompt has an unpaired {{ or }}", nil)
 }
 
 func isSessionPolicy(p string) bool {

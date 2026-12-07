@@ -226,6 +226,12 @@ describe('buildNavigationCatalog — preferences', () => {
       'preferences.sidebar.authentication',
     ])
   })
+
+  it('adds assistant skills for a system admin only', () => {
+    expect(labels(inGroup(build({ user: ADMIN }), 'preferences'))).toContain('preferences.sidebar.assistantSkills')
+    expect(labels(inGroup(build({ user: MEMBER }), 'preferences'))).not.toContain('preferences.sidebar.assistantSkills')
+    expect(labels(inGroup(build({ user: null }), 'preferences'))).not.toContain('preferences.sidebar.assistantSkills')
+  })
 })
 
 describe('buildNavigationCatalog — system admin gate', () => {
@@ -240,6 +246,7 @@ describe('buildNavigationCatalog — system admin gate', () => {
       'admin.sidebar.integrations',
       'admin.sidebar.repositories',
       'admin.sidebar.features',
+      'admin.sidebar.assistantSkills',
     ])
     expect(admin[4].target).toEqual({ kind: 'route', to: '/admin/api-keys' })
   })
@@ -328,7 +335,7 @@ describe('every shared sidebar builder is wired into the catalog', () => {
     // A project scope disables nothing, so every destination is in the catalog.
     scopedNavItems: () => scopedNavItems(keyEcho, TF, ADMIN, true),
     userNavItems: () => userNavItems(keyEcho),
-    preferencesNavItems: () => preferencesNavItems(keyEcho),
+    preferencesNavItems: () => preferencesNavItems(keyEcho, { assistantSkills: true }),
     systemSettingsNavItems: () => systemSettingsNavItems(keyEcho),
   }
 

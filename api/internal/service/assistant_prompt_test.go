@@ -52,3 +52,15 @@ func TestRenderAssistantPrompt_Item(t *testing.T) {
 		t.Fatalf("item prompt is not the general prompt plus the item line:\n%s", got)
 	}
 }
+
+func TestRenderAssistantPrompt_ExplainsSkills(t *testing.T) {
+	got, err := renderAssistantPrompt(assistantPromptData{UserName: "Ada Admin", UserEmail: "ada@example.test", BaseURL: "https://weaver.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"<skill ", "</skill>", "approval"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("prompt lacks %q", s)
+		}
+	}
+}

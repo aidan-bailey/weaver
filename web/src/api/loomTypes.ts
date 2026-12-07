@@ -97,6 +97,7 @@ export interface Item {
   at: string
   blocks?: (MdNode | null)[]
   truncated?: boolean
+  // A text item's raw Markdown, sent by a newer loom.
   text?: string
   error?: boolean
   total?: number

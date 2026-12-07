@@ -4,7 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
+
+// DefaultLoomTransitionOutputTimeout is how long Weaver waits, while the
+// session sits idle, for an agent's reply to a transition action's prompt when
+// LOOM_TRANSITION_OUTPUT_TIMEOUT is unset.
+const DefaultLoomTransitionOutputTimeout = 30 * time.Minute
+
+// DefaultLoomTransitionActionTimeout is how long one transition action may
+// take to dispatch when LOOM_TRANSITION_ACTION_TIMEOUT is unset. It sits above
+// loom's own 60 s session-start timeout, so loom's fires first.
+const DefaultLoomTransitionActionTimeout = 70 * time.Second
 
 // DefaultLoomAgentMCPCommand is the Weaver MCP server command a loom session
 // runs when LOOM_AGENT_MCP_COMMAND is unset.
@@ -19,6 +30,15 @@ type Loom struct {
 	AgentWeaverURL  string // Weaver's URL as the agent on the loom host reaches it
 	AgentMCPCommand string // the MCP server command on the loom host
 	WebURL          string // loom's web app origin, for "Open in loom"; may be empty
+
+	// TransitionOutputTimeout is how long a transition action's reply is
+	// waited for, counting only the time loom shows the session idle, before
+	// the run is given up.
+	TransitionOutputTimeout time.Duration
+
+	// TransitionActionTimeout is how long one transition action may take to
+	// dispatch after a status change, before the engine gives up on it.
+	TransitionActionTimeout time.Duration
 }
 
 // LoadLoom reads the LOOM_* variables through getenv and LOOM_TOKEN_FILE
@@ -34,9 +54,11 @@ func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error))
 	agentURL := strings.TrimRight(get("LOOM_AGENT_WEAVER_URL"), "/")
 	mcpCommand := get("LOOM_AGENT_MCP_COMMAND")
 	webURL := strings.TrimRight(get("LOOM_WEB_URL"), "/")
+	outputTimeout := get("LOOM_TRANSITION_OUTPUT_TIMEOUT")
+	actionTimeout := get("LOOM_TRANSITION_ACTION_TIMEOUT")
 
 	if url == "" {
-		if token != "" || tokenFile != "" || agentUser != "" || agentURL != "" || mcpCommand != "" || webURL != "" {
+		if token != "" || tokenFile != "" || agentUser != "" || agentURL != "" || mcpCommand != "" || webURL != "" || outputTimeout != "" || actionTimeout != "" {
 			return nil, errors.New("LOOM_* variables are set but LOOM_URL is not")
 		}
 		return nil, nil
@@ -52,6 +74,22 @@ func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error))
 	}
 	if agentURL == "" {
 		return nil, errors.New("LOOM_URL is set: LOOM_AGENT_WEAVER_URL must be set too")
+	}
+	transitionOutputTimeout := DefaultLoomTransitionOutputTimeout
+	if outputTimeout != "" {
+		d, err := time.ParseDuration(outputTimeout)
+		if err != nil || d <= 0 {
+			return nil, errors.New("LOOM_TRANSITION_OUTPUT_TIMEOUT must be a positive duration")
+		}
+		transitionOutputTimeout = d
+	}
+	transitionActionTimeout := DefaultLoomTransitionActionTimeout
+	if actionTimeout != "" {
+		d, err := time.ParseDuration(actionTimeout)
+		if err != nil || d <= 0 {
+			return nil, errors.New("LOOM_TRANSITION_ACTION_TIMEOUT must be a positive duration")
+		}
+		transitionActionTimeout = d
 	}
 	if tokenFile != "" {
 		b, err := readFile(tokenFile)
@@ -73,5 +111,8 @@ func LoadLoom(getenv func(string) string, readFile func(string) ([]byte, error))
 		AgentWeaverURL:  agentURL,
 		AgentMCPCommand: mcpCommand,
 		WebURL:          webURL,
+
+		TransitionOutputTimeout: transitionOutputTimeout,
+		TransitionActionTimeout: transitionActionTimeout,
 	}, nil
 }

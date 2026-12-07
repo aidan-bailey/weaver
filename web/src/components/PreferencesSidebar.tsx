@@ -1,14 +1,16 @@
 import { NavLink } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useSidebar } from '@/contexts/SidebarContext'
-import { preferencesNavItems } from '@/utils/sidebarNav'
+import { useAuth } from '@/contexts/AuthContext'
+import { isSystemAdmin, preferencesNavItems } from '@/utils/sidebarNav'
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 
 export function PreferencesSidebar() {
   const { t } = useTranslation()
   const { collapsed, toggleCollapsed } = useSidebar('settings')
   // Shared with the command palette's navigation catalog — see @/utils/sidebarNav
-  const navItems = preferencesNavItems(t)
+  const { user } = useAuth()
+  const navItems = preferencesNavItems(t, { assistantSkills: isSystemAdmin(user) })
 
   function renderNavItems(showLabels: boolean) {
     return (

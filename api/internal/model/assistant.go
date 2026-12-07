@@ -78,11 +78,12 @@ type AssistantMessage struct {
 type AssistantPageContext struct {
 	Namespace     string              `json:"namespace,omitempty"`
 	ProjectKey    string              `json:"project_key,omitempty"`
-	Page          string              `json:"page,omitempty"` // overview|items|item|board|milestones|milestone|queues|queue|settings|other
+	Page          string              `json:"page,omitempty"` // overview|items|item|board|milestones|milestone|queues|queue|settings|workflow_actions|other
 	ItemNumber    int                 `json:"item_number,omitempty"`
 	MilestoneID   string              `json:"milestone_id,omitempty"`
 	QueueID       string              `json:"queue_id,omitempty"`
 	SavedSearchID string              `json:"saved_search_id,omitempty"`
+	WorkflowID    string              `json:"workflow_id,omitempty"`
 	Filters       map[string][]string `json:"filters,omitempty"`
 	Path          string              `json:"path,omitempty"`
 }

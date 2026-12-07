@@ -18,11 +18,12 @@ var namespaceSlugRegexp = regexp.MustCompile(`^[a-z][a-z0-9-]{1,29}$`)
 
 // Reserved namespace slugs that cannot be used.
 var reservedSlugs = map[string]bool{
-	"default":      true,
-	"api":          true,
-	"admin":        true,
-	"system":       true,
-	"repositories": true,
+	"default":          true,
+	"api":              true,
+	"admin":            true,
+	"system":           true,
+	"repositories":     true,
+	"assistant-skills": true, // mounted at /assistant-skills, ahead of /{namespace}/...
 }
 
 // NamespaceRepository defines persistence operations for namespaces.

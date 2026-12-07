@@ -93,7 +93,7 @@ func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) 
 			default:
 				return s.wrapUpDone(ctx, row, "no agent for the final prompt")
 			}
-		case wrapUpFinished(r.st, *promptSent, row.ClosePromptSince):
+		case turnEnded(r.st, *promptSent, row.ClosePromptSince):
 			// The final prompt's turn is over: go on to the wrap-up in this run.
 		case atRest(r.st.Status):
 			return s.wrapUpDone(ctx, row, "paused in loom")
@@ -106,7 +106,7 @@ func (s *AgentSessionService) closeWrappingUp(ctx context.Context, r *closeRun) 
 	case sent != nil && sent.Before(*row.CloseRequestedAt):
 		// A retry of a failed close: the message is never sent twice.
 		return s.wrapUpDone(ctx, row, "sent by an earlier close")
-	case sent != nil && wrapUpFinished(r.st, *sent, row.CloseWrapUpSince):
+	case sent != nil && turnEnded(r.st, *sent, row.CloseWrapUpSince):
 		return s.wrapUpDone(ctx, row, "finished")
 	case sent != nil && atRest(r.st.Status):
 		return s.wrapUpDone(ctx, row, "paused in loom")
@@ -138,14 +138,14 @@ func (s *AgentSessionService) wrapUpDone(ctx context.Context, row *model.LoomSes
 	return s.moveTo(ctx, row, model.LoomCloseStepPausing)
 }
 
-// wrapUpFinished reports whether the wrap-up turn has ended: loom is Ready
+// turnEnded reports whether a turn sent at `after` has ended: loom is Ready
 // again, and its `since` (when it last changed status) is a new one, after the
 // second the message was sent in. A blank or unparseable `since` is "not
 // finished": after a loom restart it stays blank until the next transition,
-// which the wrap-up turn itself supplies. prevSince is the `since` read just
-// before the send; matching it means no transition happened, whatever the two
-// clocks say.
-func wrapUpFinished(st loom.SessionState, sentAt time.Time, prevSince *string) bool {
+// which the turn itself supplies. prevSince is the `since` read just before
+// the send; matching it means no transition happened, whatever the two clocks
+// say. The wrap-up turn and a transition action's prompt turn share it.
+func turnEnded(st loom.SessionState, after time.Time, prevSince *string) bool {
 	if st.Status != loomStatusReady || st.Since == "" {
 		return false
 	}
@@ -156,7 +156,7 @@ func wrapUpFinished(st loom.SessionState, sentAt time.Time, prevSince *string) b
 	if err != nil {
 		return false
 	}
-	return since.After(sentAt.Truncate(time.Second))
+	return since.After(after.Truncate(time.Second))
 }
 
 // sendWrapUp sends the wrap-up message and records the send. It always reports

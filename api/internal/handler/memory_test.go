@@ -30,6 +30,10 @@ type fakeMemory struct {
 
 	includeDeleted bool
 
+	query      string
+	searchRepo *uuid.UUID
+	search     *service.MemorySearchResult
+
 	set     *service.MemorySet
 	v       *model.MemoryVersion
 	created bool
@@ -123,6 +127,12 @@ func (f *fakeMemory) RegenerateProposal(_ context.Context, _ *model.AuthInfo, re
 	return f.err
 }
 
+func (f *fakeMemory) Search(_ context.Context, _ *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*service.MemorySearchResult, error) {
+	f.calls++
+	f.query, f.searchRepo, f.limit = query, repoID, limit
+	return f.search, f.err
+}
+
 // serveMemory sends a request through a chi router wired like main.go, with
 // a user in the context unless noAuth.
 func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httptest.ResponseRecorder {
@@ -151,6 +161,7 @@ func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httpt
 		r.Post("/proposals/{proposalId}/regenerate", h.RegenerateProposal)
 	})
 	r.Post("/api/v1/admin/"+PathRepositories+"/{repoId}/"+PathMemories+"/rebuild", h.RebuildFacts)
+	r.Get("/api/v1/"+PathMemories+"/search", h.Search)
 	var rd *strings.Reader
 	if body != "" {
 		rd = strings.NewReader(body)
@@ -519,5 +530,161 @@ func TestMemoryHandler_BadRepoIDAndNoAuth(t *testing.T) {
 	}
 	if f.calls != 0 {
 		t.Errorf("service called %d times", f.calls)
+	}
+}
+
+func searchHits() []model.MemorySearchHit {
+	repo := uuid.New()
+	user, name, agent := uuid.New(), "Loom Agent", "claude-code"
+	deletedAt := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	mk := func(path string, version int, userID *uuid.UUID, userName, agent *string) model.MemoryVersion {
+		return model.MemoryVersion{
+			ID: uuid.New(), Path: path, Version: version, Author: model.MemoryAuthorClaude,
+			UserID: userID, UserDisplayName: userName, Agent: agent,
+			CreatedAt: time.Date(2026, 12, 3, 19, 0, 0, 0, time.FixedZone("x", 2*3600)),
+		}
+	}
+	return []model.MemorySearchHit{
+		{Version: mk("feedback/a.md", 4, &user, &name, &agent), RepoID: repo, RepoName: "weaver", NamespaceSlug: "aidan",
+			CurrentVersion: 4, Status: "current", Snippet: "a **rollback**"},
+		{Version: mk("b.md", 2, &user, &name, nil), RepoID: repo, RepoName: "weaver", NamespaceSlug: "aidan",
+			CurrentVersion: 5, Status: "superseded", Snippet: "b"},
+		{Version: mk("c.md", 3, nil, nil, nil), RepoID: repo, RepoName: "weaver", NamespaceSlug: "aidan",
+			CurrentVersion: 3, Status: "deleted", DeletedAt: &deletedAt, Snippet: "c"},
+	}
+}
+
+func TestMemoryHandler_Search(t *testing.T) {
+	hits := searchHits()
+	f := &fakeMemory{search: &service.MemorySearchResult{Hits: hits}}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=%20migration%20rollback%20", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if f.query != "migration rollback" || f.searchRepo != nil || f.limit != 0 {
+		t.Errorf("service got query %q repo %v limit %d", f.query, f.searchRepo, f.limit)
+	}
+	data := decodeData(t, rec)
+	if data["truncated"] != false {
+		t.Errorf("truncated = %v", data["truncated"])
+	}
+	results := data["results"].([]any)
+	if len(results) != 3 {
+		t.Fatalf("results = %d", len(results))
+	}
+
+	r0 := results[0].(map[string]any)
+	repo := r0["repository"].(map[string]any)
+	if repo["id"] != hits[0].RepoID.String() || repo["name"] != "weaver" || repo["namespace_slug"] != "aidan" {
+		t.Errorf("repository = %v", repo)
+	}
+	user := r0["user"].(map[string]any)
+	if user["display_name"] != "Loom Agent" || user["id"] != hits[0].Version.UserID.String() {
+		t.Errorf("user = %v", user)
+	}
+	for k, want := range map[string]any{
+		"path": "feedback/a.md", "version_id": hits[0].Version.ID.String(), "version": float64(4),
+		"current_version": float64(4), "status": "current", "author": "claude", "agent": "claude-code",
+		"created_at": "2026-12-03T17:00:00Z", "deleted_at": nil, "snippet": "a **rollback**",
+	} {
+		if got, ok := r0[k]; !ok || got != want {
+			t.Errorf("results[0][%q] = %v (present %v), want %v", k, got, ok, want)
+		}
+	}
+
+	r1 := results[1].(map[string]any)
+	if r1["status"] != "superseded" || r1["version"] != float64(2) || r1["current_version"] != float64(5) {
+		t.Errorf("superseded = %v", r1)
+	}
+	if v, ok := r1["agent"]; !ok || v != nil {
+		t.Errorf("agent = %v (present %v), want null", v, ok)
+	}
+
+	r2 := results[2].(map[string]any)
+	if r2["status"] != "deleted" {
+		t.Errorf("status = %v", r2["status"])
+	}
+	if s, ok := r2["deleted_at"].(string); !ok || s != "2026-12-04T09:00:00Z" {
+		t.Errorf("deleted_at = %v", r2["deleted_at"])
+	}
+	if v, ok := r2["user"]; !ok || v != nil {
+		t.Errorf("user = %v (present %v), want null", v, ok)
+	}
+}
+
+func TestMemoryHandler_SearchEmptyIsArray(t *testing.T) {
+	f := &fakeMemory{search: &service.MemorySearchResult{}}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=x", "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"results":[]`) {
+		t.Errorf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMemoryHandler_SearchPassesRepoAndLimit(t *testing.T) {
+	id := uuid.New()
+	f := &fakeMemory{search: &service.MemorySearchResult{Truncated: true}}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=x&repository_id="+id.String()+"&limit=5", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if f.searchRepo == nil || *f.searchRepo != id || f.limit != 5 {
+		t.Errorf("service got repo %v limit %d", f.searchRepo, f.limit)
+	}
+	if decodeData(t, rec)["truncated"] != true {
+		t.Errorf("truncated not true: %s", rec.Body.String())
+	}
+}
+
+func TestMemoryHandler_SearchBadParams(t *testing.T) {
+	for _, c := range []struct{ name, query string }{
+		{"missing q", ""},
+		{"blank q", "q=%20%20"},
+		{"q too long", "q=" + strings.Repeat("a", service.MemorySearchMaxQueryBytes+1)},
+		{"bad repository_id", "q=x&repository_id=nope"},
+		{"bad limit", "q=x&limit=abc"},
+		{"NUL byte in q", "q=%00abc"},
+		{"invalid UTF-8 in q", "q=%FF"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fakeMemory{search: &service.MemorySearchResult{}}
+			rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?"+c.query, "", false)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+			}
+			var body struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error.Code != CodeValidationError {
+				t.Errorf("code %q (%v), body %s", body.Error.Code, err, rec.Body.String())
+			}
+			if f.calls != 0 {
+				t.Errorf("service called %d times", f.calls)
+			}
+		})
+	}
+}
+
+func TestMemoryHandler_SearchQueryAtLimitAccepted(t *testing.T) {
+	f := &fakeMemory{search: &service.MemorySearchResult{}}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q="+strings.Repeat("a", service.MemorySearchMaxQueryBytes), "", false)
+	if rec.Code != http.StatusOK || f.calls != 1 {
+		t.Errorf("status %d calls %d", rec.Code, f.calls)
+	}
+}
+
+func TestMemoryHandler_SearchNotFound(t *testing.T) {
+	rec := serveMemory(&fakeMemory{err: model.ErrNotFound}, http.MethodGet, "/api/v1/memories/search?q=x", "", false)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status %d", rec.Code)
+	}
+}
+
+func TestMemoryHandler_SearchNoAuth(t *testing.T) {
+	f := &fakeMemory{}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=x", "", true)
+	if rec.Code != http.StatusUnauthorized || f.calls != 0 {
+		t.Errorf("status %d calls %d", rec.Code, f.calls)
 	}
 }

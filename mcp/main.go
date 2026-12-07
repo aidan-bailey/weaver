@@ -50,6 +50,8 @@ func main() {
 	s.AddTool(listRepositoryFilesTool(), handleListRepositoryFiles)
 	s.AddTool(readRepositoryFileTool(), handleReadRepositoryFile)
 	s.AddTool(searchRepositoryCodeTool(), handleSearchRepositoryCode)
+	s.AddTool(searchMemoriesTool(), handleSearchMemories)
+	s.AddTool(readMemoryTool(), handleReadMemory)
 
 	// Attachment tools
 	s.AddTool(listAttachmentsTool(), handleListAttachments)
@@ -68,6 +70,13 @@ func main() {
 
 	// Workflow tools
 	s.AddTool(listStatusesTool(), handleListStatuses)
+	s.AddTool(listWorkflowsTool(), handleListWorkflows)
+	s.AddTool(getWorkflowTool(), handleGetWorkflow)
+	s.AddTool(listTransitionActionsTool(), handleListTransitionActions)
+	s.AddTool(createTransitionActionTool(), handleCreateTransitionAction)
+	s.AddTool(updateTransitionActionTool(), handleUpdateTransitionAction)
+	s.AddTool(deleteTransitionActionTool(), handleDeleteTransitionAction)
+	s.AddTool(reorderTransitionActionsTool(), handleReorderTransitionActions)
 
 	// Extended work item tools
 	s.AddTool(deleteWorkItemTool(), handleDeleteWorkItem)

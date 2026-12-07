@@ -1,4 +1,4 @@
-import type { AssistantConversationView, AssistantEvent, AssistantMessage } from '@/api/assistantTypes'
+import type { AssistantConversationView, AssistantEvent, AssistantInvokedSkill, AssistantMessage } from '@/api/assistantTypes'
 
 export interface TranscriptItem {
   key: string
@@ -11,6 +11,10 @@ export interface TranscriptItem {
   outcome?: string
   code?: string
   pending?: boolean
+  /** The tool call's input, on an approval item. */
+  input?: unknown
+  /** The skill a user message invoked. */
+  skill?: AssistantInvokedSkill
 }
 
 export interface TranscriptState {
@@ -29,12 +33,13 @@ function itemFromMessage(m: AssistantMessage): TranscriptItem {
   const base: TranscriptItem = { key: m.id, role: m.role }
   switch (m.role) {
     case 'user':
+      return { ...base, text: c.text ?? '', ...(c.skill ? { skill: c.skill } : {}) }
     case 'assistant':
       return { ...base, text: c.text ?? '' }
     case 'tool':
       return { ...base, tool: c.tool, summary: c.summary, isError: c.is_error === true }
     case 'approval':
-      return { ...base, approvalId: c.approval_id, tool: c.tool, summary: c.summary, outcome: c.outcome ?? '', pending: !c.outcome }
+      return { ...base, approvalId: c.approval_id, tool: c.tool, summary: c.summary, outcome: c.outcome ?? '', pending: !c.outcome, input: c.input }
     case 'error':
       return { ...base, code: c.code }
   }
@@ -100,7 +105,7 @@ export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): Tran
       break
     }
     case 'approval_requested':
-      next.items = [...s.items, { key, role: 'approval', approvalId: e.approval_id, tool: e.tool, summary: e.summary, outcome: '', pending: true }]
+      next.items = [...s.items, { key, role: 'approval', approvalId: e.approval_id, tool: e.tool, summary: e.summary, input: e.input, outcome: '', pending: true }]
       break
     case 'approval_resolved':
       next.items = s.items.map((i) =>

@@ -69,6 +69,23 @@ type TransitionAction struct {
 	UpdatedAt           time.Time  `json:"updated_at"`
 }
 
+// TransitionActionTypeRule is what one action type allows: the session
+// policies it can run with, and whether it needs a prompt.
+type TransitionActionTypeRule struct {
+	Type            string   `json:"type"`
+	SessionPolicies []string `json:"session_policies"`
+	PromptRequired  bool     `json:"prompt_required"`
+}
+
+// TransitionActionOptions is the rule set that validates a transition action,
+// served to admin clients so none keeps its own copy.
+type TransitionActionOptions struct {
+	ActionTypes     []TransitionActionTypeRule `json:"action_types"`
+	ContextFields   []string                   `json:"context_fields"`
+	Placeholders    []string                   `json:"placeholders"`
+	PromptMaxLength int                        `json:"prompt_max_length"`
+}
+
 // TransitionScope is a transition together with its workflow's scope, which
 // decides whether actions may attach to it.
 type TransitionScope struct {

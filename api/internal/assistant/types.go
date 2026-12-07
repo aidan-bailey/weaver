@@ -5,6 +5,7 @@
 package assistant
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,6 +60,8 @@ type Event struct {
 	ApprovalID string    `json:"approval_id,omitempty"`
 	Outcome    string    `json:"outcome,omitempty"`
 	Code       string    `json:"code,omitempty"`
+	// Input is the tool call's input, on approval_requested only; omitted over approvalInputMaxBytes.
+	Input json.RawMessage `json:"input,omitempty"`
 }
 
 // TurnRequest is one user turn sent to the runner. WeaverAPIKey, Namespace,
@@ -121,6 +124,8 @@ var ReadOnlyTools = []string{
 	"list_queues", "get_queue", "list_inbox", "inbox_count", "list_namespaces", "list_sub_items",
 	"set_namespace",
 	"list_repository_branches", "list_repository_files", "read_repository_file", "search_repository_code",
+	"search_memories", "read_memory",
+	"list_workflows", "get_workflow", "list_transition_actions",
 }
 
 // DisallowedTools are the Weaver MCP tools (short names) the assistant never

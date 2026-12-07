@@ -17,6 +17,7 @@ import { formatRelativeTime } from '@/utils/duration'
 import { remainingSubItems } from '@/utils/subItems'
 import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
+import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 
 interface DetailSidebarProps {
   item: WorkItem
@@ -30,10 +31,15 @@ interface DetailSidebarProps {
   typeWorkflows?: ProjectTypeWorkflow[]
   allWorkflows?: Workflow[]
   onUpdate: (input: UpdateWorkItemInput) => void
+  /** A status change (with its type change, when it makes one) the API has not finished: the selects show it and are disabled. */
+  pendingStatusEdit?: { status: string; type?: string }
   onDelete?: () => void
   readOnly?: boolean
   updateError?: boolean
   updateErrorMessage?: string
+  /** Failed transition actions of the last status change; shown in an amber banner above the update error. */
+  transitionMessages?: string[]
+  onDismissTransitionMessages?: () => void
 }
 
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -65,7 +71,7 @@ function parseDurationString(input: string): number | null {
   return h * 3600 + m * 60
 }
 
-export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, onDelete, readOnly = false, updateError = false, updateErrorMessage }: DetailSidebarProps) {
+export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, pendingStatusEdit, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages }: DetailSidebarProps) {
   const { t } = useTranslation()
   const [pendingType, setPendingType] = useState<string | null>(null)
   const [statusWarning, setStatusWarning] = useState(false)
@@ -87,6 +93,12 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
 
   const currentWs = displayStatuses.find((s) => s.name === item.status)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
+
+  /** The workflow status named `name` in this item's or any workflow, or a bare one when none lists it. */
+  function findStatus(name: string): WorkflowStatus {
+    const found = statuses.find((s) => s.name === name) ?? allWorkflows?.flatMap((w) => w.statuses).find((s) => s.name === name)
+    return found ?? { id: name, name, display_name: name, position: 0, color: null, category: 'todo' }
+  }
 
   function handleTypeChange(newType: string) {
     if (newType === item.type) return
@@ -126,8 +138,10 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
     }
   }
 
-  // Build status options
-  const statusOptions = pendingType
+  // Build status options. While a change is pending the select holds only the requested status.
+  const statusOptions = pendingStatusEdit
+    ? [findStatus(pendingStatusEdit.status)]
+    : pendingType
     ? [...displayStatuses].sort((a, b) => a.position - b.position)
     : [
         // Current status first, then allowed transitions
@@ -138,6 +152,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   return (
     <div className="space-y-4">
       {startBlockedDialog}
+      <TransitionWarningsBanner messages={transitionMessages} onDismiss={() => onDismissTransitionMessages?.()} />
       {(updateErrorMessage || updateError) && (
         <p className="text-xs text-red-600 dark:text-red-400">
           {updateErrorMessage ?? t('workitems.detail.updateError')}
@@ -237,24 +252,25 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
       </div>
 
       <Field label={t('workitems.form.type')}>
-        <Select value={pendingType ?? item.type} onChange={(e) => handleTypeChange(e.target.value)} disabled={readOnly}>
+        <Select value={pendingStatusEdit?.type ?? pendingType ?? item.type} onChange={(e) => handleTypeChange(e.target.value)} disabled={readOnly || pendingStatusEdit !== undefined}>
           {TYPES.map((tp) => <option key={tp} value={tp}>{t(`workitems.types.${tp}`)}</option>)}
         </Select>
       </Field>
 
       <Field label={t('workitems.form.status')}>
         <Select
-          value={pendingType ? '' : item.status}
+          value={pendingStatusEdit?.status ?? (pendingType ? '' : item.status)}
           onChange={(e) => handleStatusChange(e.target.value)}
           className={statusWarning ? 'ring-2 ring-red-500 border-red-500' : ''}
-          disabled={readOnly}
+          disabled={readOnly || pendingStatusEdit !== undefined}
+          aria-busy={pendingStatusEdit !== undefined || undefined}
         >
-          {pendingType && <option value="">{t('workitems.detail.selectStatus')}</option>}
+          {pendingType && !pendingStatusEdit && <option value="">{t('workitems.detail.selectStatus')}</option>}
           {statusOptions.map((ws) => (
             <option
               key={ws.name}
               value={ws.name}
-              disabled={ws.category === 'done' && ws.name !== item.status && incompleteCount > 0}
+              disabled={!pendingStatusEdit && ws.category === 'done' && ws.name !== item.status && incompleteCount > 0}
             >
               {t(`workitems.statuses.${ws.name}`, { defaultValue: ws.display_name ?? ws.name })}
             </option>

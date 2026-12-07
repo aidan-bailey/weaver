@@ -318,10 +318,17 @@ type ahtEnv struct {
 
 func newAhtEnv(t *testing.T, enabled bool, heartbeat time.Duration) *ahtEnv {
 	t.Helper()
+	return newAhtEnvWithSkills(t, enabled, heartbeat, nil)
+}
+
+// newAhtEnvWithSkills is newAhtEnv with a skill lookup; nil leaves every slash
+// command unknown.
+func newAhtEnvWithSkills(t *testing.T, enabled bool, heartbeat time.Duration, skills service.AssistantSkills) *ahtEnv {
+	t.Helper()
 	runner := &ahtRunner{stream: make(chan assistant.Event, 16)}
 	svc := service.NewAssistantService(service.AssistantDeps{
 		Repo: &ahtRepo{convs: map[uuid.UUID]*model.AssistantConversation{}}, Runner: runner,
-		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
+		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
 	})
 	t.Cleanup(svc.Close)
 	return &ahtEnv{
@@ -866,5 +873,96 @@ func TestAssistantHandler_NonAdmin(t *testing.T) {
 		if w := e.serve(rt[0], rt[1], rt[2], user); w.Code != http.StatusForbidden {
 			t.Errorf("%s %s: %d", rt[0], rt[1], w.Code)
 		}
+	}
+}
+
+// ahtSkills is a fake service.AssistantSkills: InEffect records its context
+// arguments and answers eff.
+type ahtSkills struct {
+	mu                    sync.Mutex
+	namespace, projectKey string
+	eff                   model.AssistantSkillsInEffect
+}
+
+func (f *ahtSkills) Find(context.Context, *model.AuthInfo, string, string, bool, string) (*model.AssistantSkill, error) {
+	return nil, model.ErrNotFound
+}
+
+func (f *ahtSkills) InEffect(_ context.Context, _ *model.AuthInfo, namespace, projectKey string) (*model.AssistantSkillsInEffect, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.namespace, f.projectKey = namespace, projectKey
+	return &f.eff, nil
+}
+
+func TestAssistantHandler_Skills_PassesContext(t *testing.T) {
+	sk := &ahtSkills{}
+	e := newAhtEnvWithSkills(t, true, time.Second, sk)
+	w := e.serve("GET", ahtBase+"/skills?namespace=acme&project=ADEVT", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if sk.namespace != "acme" || sk.projectKey != "ADEVT" {
+		t.Errorf("service got namespace %q project %q", sk.namespace, sk.projectKey)
+	}
+	if got := strings.TrimSpace(w.Body.String()); got != `{"data":{"shared":[],"personal":[]}}` {
+		t.Errorf("empty body = %s", got)
+	}
+
+	id := uuid.New()
+	sk.eff = model.AssistantSkillsInEffect{
+		Shared:   []model.AssistantSkill{{ID: id, Scope: "project", Name: "review", Description: "Review it", Body: "SECRET BODY", Version: 4}},
+		Personal: []model.AssistantSkill{{ID: uuid.New(), Scope: "user", Name: "mine", Description: "Mine", Version: 1}},
+	}
+	w = e.serve("GET", ahtBase+"/skills", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if sk.namespace != "" || sk.projectKey != "" {
+		t.Errorf("no query: service got %q %q", sk.namespace, sk.projectKey)
+	}
+	if strings.Contains(w.Body.String(), "SECRET BODY") {
+		t.Errorf("in-effect list leaks bodies: %s", w.Body)
+	}
+	var resp struct {
+		Data struct {
+			Shared   []map[string]any `json:"shared"`
+			Personal []map[string]any `json:"personal"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Data.Shared) != 1 || len(resp.Data.Personal) != 1 {
+		t.Fatalf("resp = %s", w.Body)
+	}
+	got := resp.Data.Shared[0]
+	if got["id"] != id.String() || got["scope"] != "project" || got["name"] != "review" || got["description"] != "Review it" || got["version"] != float64(4) || len(got) != 5 {
+		t.Errorf("shared[0] = %v", got)
+	}
+}
+
+func TestAssistantHandler_Skills_AdminOnly(t *testing.T) {
+	e := newAhtEnvWithSkills(t, true, time.Second, &ahtSkills{})
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	if w := e.serve("GET", ahtBase+"/skills", "", user); w.Code != http.StatusForbidden {
+		t.Fatalf("%d", w.Code)
+	}
+}
+
+func TestAssistantHandler_Send_UnknownSkill_400Keyed(t *testing.T) {
+	e := newAhtEnvWithSkills(t, true, time.Second, &ahtSkills{})
+	w := e.serve("POST", ahtBase+"/conversation/messages", `{"text":"/nope do it"}`, e.admin)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "assistant_skill_unknown" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Error struct {
+			Params map[string]string `json:"params"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Error.Params["name"] != "/nope" {
+		t.Errorf("params = %v", resp.Error.Params)
 	}
 }

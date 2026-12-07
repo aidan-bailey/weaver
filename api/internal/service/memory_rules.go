@@ -22,6 +22,9 @@ const (
 	MemoryIndexMaxBytes       = 25000
 	MemoryHistoryDefaultLimit = 50
 	MemoryHistoryMaxLimit     = 100
+	MemorySearchDefaultLimit  = 10
+	MemorySearchMaxLimit      = 50
+	MemorySearchMaxQueryBytes = 500
 )
 
 // memoryIndexPath is Claude's index file, which Weaver generates and never stores.

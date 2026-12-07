@@ -59,6 +59,10 @@ export function pageContextFromLocation(
 ): AssistantPageContext | null {
   const parts = pathname.split('/').filter(Boolean)
   if (parts.length === 0) return { page: 'other', path: pathname }
+  // The admin workflow's actions page: /admin/workflows/:id/actions, exactly.
+  if (parts.length === 4 && parts[0] === 'admin' && parts[1] === 'workflows' && parts[3] === 'actions') {
+    return { page: 'workflow_actions', workflow_id: parts[2], path: pathname }
+  }
   if (GLOBAL_SECTIONS.has(parts[0])) return { page: 'other', path: pathname }
 
   const namespace = fromUrlSegment(parts[0])

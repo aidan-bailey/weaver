@@ -17,6 +17,7 @@ import {
   CONTEXT_FIELDS,
   POLICIES_BY_TYPE,
   policyAfterTypeChange,
+  postOutputTaken,
   promptError,
 } from '@/utils/transitionActions'
 import { getLocalizedError } from '@/utils/apiError'
@@ -30,6 +31,8 @@ interface TransitionActionFormModalProps {
   statuses: readonly WorkflowStatus[]
   /** The action to edit, or null to create one. */
   action: TransitionAction | null
+  /** The transition's actions, to see whether another one posts its output. */
+  actions: readonly TransitionAction[]
   onClose: () => void
   onSaved: (action: TransitionAction) => void
 }
@@ -43,14 +46,14 @@ interface FormState {
   enabled: boolean
 }
 
-function initialState(action: TransitionAction | null): FormState {
+function initialState(action: TransitionAction | null, postTaken: boolean): FormState {
   if (!action) {
     return {
       action_type: 'start_session',
       session_policy: 'reuse_or_new',
       prompt: '',
       context_fields: [],
-      post_output_as_comment: true,
+      post_output_as_comment: !postTaken,
       enabled: true,
     }
   }
@@ -59,7 +62,8 @@ function initialState(action: TransitionAction | null): FormState {
     session_policy: action.session_policy,
     prompt: action.prompt ?? '',
     context_fields: action.context_fields,
-    post_output_as_comment: action.post_output_as_comment,
+    // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
+    post_output_as_comment: action.post_output_as_comment && !postTaken,
     enabled: action.enabled,
   }
 }
@@ -81,11 +85,13 @@ export function TransitionActionFormModal({
   transition,
   statuses,
   action,
+  actions,
   onClose,
   onSaved,
 }: TransitionActionFormModalProps) {
   const { t } = useTranslation()
-  const [initial] = useState(() => initialState(action))
+  const postTaken = postOutputTaken(actions, action?.id ?? null)
+  const [initial] = useState(() => initialState(action, postTaken))
   const [form, setForm] = useState<FormState>(initial)
   const [showRequired, setShowRequired] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -122,7 +128,7 @@ export function TransitionActionFormModal({
       session_policy: form.session_policy,
       prompt: form.prompt,
       context_fields: CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
-      post_output_as_comment: form.post_output_as_comment,
+      post_output_as_comment: form.post_output_as_comment && !postTaken,
       enabled: form.enabled,
     }
     const callbacks = {
@@ -214,15 +220,21 @@ export function TransitionActionFormModal({
           </p>
         </fieldset>
 
-        <div className="flex items-center gap-3">
-          <Toggle
-            enabled={form.post_output_as_comment}
-            onChange={(v) => patch({ post_output_as_comment: v })}
-            label={t('admin.workflowActions.postOutputAsComment')}
-          />
-          <span className="text-sm text-gray-700 dark:text-gray-300">
-            {t('admin.workflowActions.postOutputAsComment')}
-          </span>
+        <div className="space-y-1">
+          <div className="flex items-center gap-3">
+            <Toggle
+              enabled={form.post_output_as_comment && !postTaken}
+              onChange={(v) => patch({ post_output_as_comment: v })}
+              disabled={postTaken}
+              label={t('admin.workflowActions.postOutputAsComment')}
+            />
+            <span className="text-sm text-gray-700 dark:text-gray-300">
+              {t('admin.workflowActions.postOutputAsComment')}
+            </span>
+          </div>
+          {postTaken && (
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.postOutputTaken')}</p>
+          )}
         </div>
         <div className="flex items-center gap-3">
           <Toggle

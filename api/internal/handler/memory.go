@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -33,6 +35,7 @@ type MemoryServicer interface {
 	AcceptProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) ([]model.MemoryVersion, error)
 	RejectProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) error
 	RegenerateProposal(ctx context.Context, info *model.AuthInfo, repoID, id uuid.UUID) error
+	Search(ctx context.Context, info *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*service.MemorySearchResult, error)
 }
 
 // MemoryHandler serves a repository's memory files under
@@ -113,6 +116,34 @@ type memoryVersionContentJSON struct {
 type memoryHistoryResponse struct {
 	Versions   []memoryVersionJSON `json:"versions"`
 	NextCursor *string             `json:"next_cursor"`
+}
+
+type memorySearchRepoJSON struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	NamespaceSlug string `json:"namespace_slug"`
+}
+
+// memorySearchResultJSON is one matching file, shown as the version that
+// matched. User, Agent and DeletedAt are null when unknown or not deleted.
+type memorySearchResultJSON struct {
+	Repository     memorySearchRepoJSON `json:"repository"`
+	Path           string               `json:"path"`
+	VersionID      string               `json:"version_id"`
+	Version        int                  `json:"version"`
+	CurrentVersion int                  `json:"current_version"`
+	Status         string               `json:"status"`
+	Author         string               `json:"author"`
+	User           *memoryUserJSON      `json:"user"`
+	Agent          *string              `json:"agent"`
+	CreatedAt      string               `json:"created_at"`
+	DeletedAt      *string              `json:"deleted_at"`
+	Snippet        string               `json:"snippet"`
+}
+
+type memorySearchResponse struct {
+	Results   []memorySearchResultJSON `json:"results"`
+	Truncated bool                     `json:"truncated"`
 }
 
 // memoryWriteRequest is a PUT body; DELETE takes the same metadata.
@@ -371,4 +402,70 @@ func (h *MemoryHandler) GetVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusOK, toMemoryVersionContentJSON(v))
+}
+
+// Search handles GET /api/v1/memories/search?q=&repository_id=&limit=: the
+// memory files of every repository the caller can read, or of one. The
+// service clamps the limit; an absent one is passed as 0, the default.
+func (h *MemoryHandler) Search(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	params := r.URL.Query()
+	query := strings.TrimSpace(params.Get("q"))
+	if query == "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "q is required")
+		return
+	}
+	if !utf8.ValidString(query) || strings.ContainsRune(query, 0) {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "q must be valid UTF-8 text without NUL bytes")
+		return
+	}
+	if len(query) > service.MemorySearchMaxQueryBytes {
+		writeError(w, http.StatusBadRequest, CodeValidationError,
+			"q must be at most "+strconv.Itoa(service.MemorySearchMaxQueryBytes)+" bytes")
+		return
+	}
+	var repoID *uuid.UUID
+	if raw := params.Get("repository_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "repository_id must be a UUID")
+			return
+		}
+		repoID = &parsed
+	}
+	limit := 0
+	if raw := params.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, CodeValidationError, "limit must be an integer")
+			return
+		}
+		limit = n
+	}
+	res, err := h.svc.Search(r.Context(), info, query, repoID, limit)
+	if err != nil {
+		handleMemoryError(w, r, err, "searching repository memories")
+		return
+	}
+	resp := memorySearchResponse{Results: make([]memorySearchResultJSON, 0, len(res.Hits)), Truncated: res.Truncated}
+	for i := range res.Hits {
+		hit := &res.Hits[i]
+		v := toMemoryVersionJSON(&hit.Version)
+		out := memorySearchResultJSON{
+			Repository: memorySearchRepoJSON{ID: hit.RepoID.String(), Name: hit.RepoName, NamespaceSlug: hit.NamespaceSlug},
+			Path:       v.Path, VersionID: v.ID, Version: v.Version, CurrentVersion: hit.CurrentVersion,
+			Status: hit.Status, Author: v.Author, User: v.User, Agent: v.Agent, CreatedAt: v.CreatedAt,
+			Snippet: hit.Snippet,
+		}
+		if hit.DeletedAt != nil {
+			d := memoryTime(*hit.DeletedAt)
+			out.DeletedAt = &d
+		}
+		resp.Results = append(resp.Results, out)
+	}
+	writeData(w, http.StatusOK, resp)
 }

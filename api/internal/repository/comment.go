@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -138,6 +140,12 @@ func (r *CommentRepository) Create(ctx context.Context, comment *model.Comment) 
 		anchorRevID, anchorStart, anchorStartCol, anchorEnd, anchorEndCol,
 		anchorSnippet, anchorHash, anchorStatus, comment.ParentCommentID)
 	if err != nil {
+		// A caller-chosen ID can collide with a comment inserted earlier, even
+		// a soft-deleted one that GetByID no longer returns.
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "comments_pkey" {
+			return fmt.Errorf("inserting comment: %w", model.ErrConflict)
+		}
 		return fmt.Errorf("inserting comment: %w", err)
 	}
 	return nil

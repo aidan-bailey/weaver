@@ -175,6 +175,25 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
 - Routes, under `/api/v1/repositories/{repoId}/memories`: `GET /` (the set and index),
   `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
   only) and `GET /versions/{versionId}`.
+- Search (design: `docs/superpowers/specs/2026-12-06-memory-search-design.md`): `GET
+  /api/v1/memories/search?q=&repository_id=&limit=` and the MCP tools `search_memories` and
+  `read_memory` find text in every stored version of the memories of the repositories the caller
+  can read, with Postgres full-text search (`websearch_to_tsquery`, ranked by `ts_rank`,
+  snippets by `ts_headline` with matches marked `**…**`).
+  - `memory_file_versions.search_vector` is a generated column over only the first 100,000
+    characters of a version's content (migration `000077_memory_search`): `to_tsvector` fails
+    past 1 MB (the worst measured 256 KiB file reaches 899 KB uncapped, and 4-byte text, which
+    the cap does not bind, about 750 KB), and that error would fail the memory write itself.
+    Text beyond 100,000 characters is not searchable.
+  - One hit per file: the current version if it matches, else the newest matching version.
+    `status` is `current`, `superseded` (a live file, an older version) or `deleted` (the file
+    is currently deleted; the query excludes tombstones from matching with `NOT v.deleted`,
+    because an empty vector would satisfy a negation-only query such as `-foo`).
+  - With `repository_id`, access is `resolveRepoAccess` (a bare 404 when denied). Without it,
+    the service takes `ProjectService.ResolveScope` plus the caller's namespace memberships and
+    filters in SQL, copying `userProjectAccessQuery`'s same-namespace clause
+    (`p.namespace_id = sr.namespace_id`) so a repository a project linked before it moved
+    namespace stays hidden, as `resolveRepoAccess` hides it.
 
 #### Memory facts
 
@@ -196,7 +215,8 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 - **The queue is Postgres, not NATS.** One episode can take minutes, past the dispatcher's 30 s
   ack wait. `memory_graph_versions` holds a state per version (`pending`, `ingested`, `failed`,
   `skipped`) and `memory_graph_repos` a per-repository generation, lease and `caught_up_at`
-  (migration `api/internal/database/migrations/000076_memory_graph.up.sql`).
+  (migration `api/internal/database/migrations/000080_memory_graph.up.sql`; the curation
+  backoff counter is in `api/internal/database/migrations/000081_memory_curation_backoff.up.sql`).
   Two periodic tasks, registered in `api/cmd/worker/main.go` only when Graphiti is configured,
   drain it under a time budget: `memory.ingest` (`MemoryGraphService.Ingest`,
   `api/internal/service/memory_graph.go`) discovers versions that have no state row, so turning
@@ -328,6 +348,14 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
+- The worker's `loom.transition_outputs` periodic task (`TransitionOutputService.Advance`, 15 s, its
+  own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
+  of each pending transition action run whose action has `post_output_as_comment` set, and posts it
+  as a comment from the agent bot exactly once. A run whose session has sat idle (not Running,
+  Loading or Prompting) for `LOOM_TRANSITION_OUTPUT_TIMEOUT` (30 minutes by default) without a reply is
+  given up; a working agent never loses its reply, and a wait without loom's status never times out. A close holds its pause
+  while the session has a pending run and loom reports Ready, capped at the wrap-up budget plus
+  2 minutes.
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
@@ -336,6 +364,17 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   row's `close_prompt_sent_at` and `close_prompt_since`, and a row that moved past `wrapping_up`, or
   ended, with `close_prompt_sent_at` still NULL means the worker dropped the prompt. A triggered start renders the prompt as
   the agent's `## Task` and leaves the item's status alone.
+- `TransitionTriggerService` (`api/internal/service/transition_trigger.go`) runs a transition's
+  actions after a person moves an item. `WorkItemService.UpdateWithWarnings` calls it once the save
+  has committed, and only when the update sets `RunTransitionActions` (only `WorkItemHandler.Update`
+  does) and the caller is a JWT session: the engine skips every API key and the agent bot. It runs the enabled actions of the
+  exact from→to transition in `position` order and stops at the first failure. Each action gets the
+  smaller of `LOOM_TRANSITION_ACTION_TIMEOUT` (default 70 s) and what remains of a 100 s budget for
+  the whole move, and an action that can start a session is refused when under 65 s remain (loom's
+  start timeout is 60 s). It works detached from the request's cancellation, so a client that
+  disconnects does not cut a dispatch off. The first failure comes back as a
+  `transition_action_failed` warning in the PATCH response, and each action leaves a
+  `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
   conversation components in `web/src/components/agent/` are ported from loom's web app.
@@ -383,10 +422,31 @@ Claude credentials.
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
   bracketed preamble ahead of the user's text. An item chat ignores the page context: its preamble
   always describes its bound item, and its system prompt gains a line naming that item.
+- Assistant skills are named instructions a user invokes by typing `/name` (or `/me:name` for
+  their own) first in a message. Two tables (migration `000076_create_assistant_skills`):
+  `assistant_skills` holds the current version of each skill and `assistant_skill_versions` every
+  saved body; a delete frees the name and keeps the skill's history readable (there is no
+  undelete; restoring applies to versions). A skill has one of four
+  scopes: `global`, `namespace`, `project` or `user`; among the shared ones, project beats
+  namespace beats global, and a personal skill never replaces a shared one. `Send`
+  (`api/internal/service/assistant.go`) resolves the leading command by the chat's context (an item
+  chat's own namespace and project, else the page context's) through `AssistantSkills.Find`
+  (`api/internal/service/assistant_skill_invoke.go`), answers `assistant_skill_unknown` before
+  touching the runner when nothing matches, and puts a `<skill>` block ahead of the page-context
+  preamble. The stored user message keeps the text as typed plus `skill {id, scope, name,
+  version}`. Design:
+  [assistant skills](superpowers/specs/2026-12-06-assistant-skills-design.md).
+- An `approval_requested` event carries the tool's input (`assistant.Event.Input`, left out past
+  128 KiB), and the API stores it with the approval message. The panel draws a dedicated card for
+  the transition-action tools (`web/src/components/assistant/TransitionActionApproval.tsx`) and
+  the one-line summary for every other tool. See "Transition actions" for what the assistant
+  does with them.
 - Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
-  `read_repository_file`, `search_repository_code`) are in `assistant.ReadOnlyTools` and call the
-  API's `/repositories/{repoId}/…` routes (see "Read-only mirrors") with the user's key, so the
-  assistant sees only the repositories that user can see, at the mirror's last sync.
+  `read_repository_file`, `search_repository_code`) and the memory tools (`mcp/memories.go`:
+  `search_memories`, `read_memory`; see "Repository memories") are in `assistant.ReadOnlyTools`.
+  They call the API (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`)
+  with the user's key, so the assistant sees only the repositories that user can see, the code
+  at the mirror's last sync.
 
 ### Blocking dependencies
 
@@ -490,6 +550,17 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - A prompt is a template whose `{{placeholders}}` must name an entry of
   `model.TransitionActionPlaceholders`; `context_fields` must come from
   `model.TransitionActionContextFields`. Both lists live in `api/internal/model/transition_action.go`.
+  `\{{` and `\}}` are a literal `{{` and `}}`. `parsePromptTemplate`
+  (`api/internal/service/prompt_template.go`) checks a template when it is saved and again when it is
+  rendered, so a template that saves renders.
+- `TransitionPromptService.RenderTransitionPrompt` (`api/internal/service/transition_prompt.go`)
+  renders an action's prompt for the trigger engine, loading the item's data as the mover. Placeholders
+  render inline; the selected `context_fields` not used inline follow under `## Work item context`
+  (a `start_session` leaves out the title and description, which its framing already shows). The
+  item's content sits in `<work_item_data>` blocks labelled as data, not instructions. The result fits
+  `agentMaxTransitionPrompt` (48 KiB, what `ApplyTransitionAction` accepts): the oldest comments go
+  first (at most the latest 50 are sent), then the description is cut, each with a note naming the
+  MCP tool that reads the rest; past that it fails with `transition_action_prompt_too_large`.
 - `ActionsFor(workflowID, from, to)` is the trigger engine's lookup: enabled actions, by `position`.
 - A workflow edit keeps the transitions it still lists, matched by from→to pair, so their IDs and
   actions survive it; a dropped transition takes its actions with it.
@@ -497,6 +568,18 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   (`web/src/pages/SystemWorkflowActionsPage.tsx`). `web/src/utils/transitionActions.ts` copies the
   type/policy pairs, the placeholder and context-field lists and the template grammar so the form
   can give instant feedback; the server stays the judge.
+- `GET /api/v1/admin/workflows/transition-action-options` serves the rules above (action types
+  with their session policies, placeholders, context fields) to admins, so a client need not copy
+  them.
+- The assistant builds actions through MCP tools in `mcp/workflow_actions.go`: `list_workflows`,
+  `get_workflow` and `list_transition_actions` run without approval, and `create_`, `update_`,
+  `delete_` and `reorder_transition_actions` ask for it, each approval card showing the change.
+  The panel sends the actions page as the `workflow_actions` page context (the preamble's
+  `Page: agentic actions for workflow "<name>" (<id>)` line). The global skill
+  `/agentic-workflow` (migration `000079_seed_agentic_workflow_skill`) guides the model through
+  drafting, and the actions page's **Suggest a workflow**, **Draft with assistant** and **Ask
+  assistant** buttons open the panel with a request typed in for it, unsent. Design:
+  [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
 
 ### Identity and data patterns
 
@@ -574,6 +657,7 @@ The Makefile puts the pinned tools on `PATH` for every target, and `make check-t
 `make test-e2e` runs the whole stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker,
 web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs`, and a loom stub, `test/e2e/stubs/loom/server.mjs`, whose `/__stub/sessions` shows what Weaver sent it), with the frontend served by the API. Playwright's projects run in order:
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
+`admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →
 `namespace-toggle` → `cleanup` (`test/e2e/tests/cleanup.teardown.ts`), as
 `test/e2e/playwright.config.ts` declares. Fixtures (`test/e2e/lib/fixtures.ts`) give each test

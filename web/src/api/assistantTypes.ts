@@ -2,6 +2,8 @@
 // api/internal/service/assistant.go). Kept free of '@/api/client' so pure
 // modules and their unit tests can import them.
 
+import type { AssistantSkillScope } from './assistantSkillTypes'
+
 export type AssistantEventType =
   | 'session'
   | 'text_delta'
@@ -33,6 +35,8 @@ export interface AssistantEvent {
   approval_id?: string
   outcome?: AssistantOutcome
   code?: AssistantErrorCode
+  /** The tool call's input, on approval_requested only; absent when the runner left it out as too large. */
+  input?: unknown
 }
 
 export type AssistantRole = 'user' | 'assistant' | 'tool' | 'approval' | 'error'
@@ -45,6 +49,17 @@ export interface AssistantMessageContent {
   approval_id?: string
   outcome?: AssistantOutcome
   code?: AssistantErrorCode
+  /** The tool call's input, on an approval message. */
+  input?: unknown
+  /** The skill a user message invoked, as it was when sent. */
+  skill?: AssistantInvokedSkill
+}
+
+export interface AssistantInvokedSkill {
+  id: string
+  scope: AssistantSkillScope
+  name: string
+  version: number
 }
 
 export interface AssistantMessage {
@@ -90,6 +105,7 @@ export type AssistantPage =
   | 'queues'
   | 'queue'
   | 'settings'
+  | 'workflow_actions'
   | 'other'
 
 export interface AssistantPageContext {
@@ -100,6 +116,7 @@ export interface AssistantPageContext {
   milestone_id?: string
   queue_id?: string
   saved_search_id?: string
+  workflow_id?: string
   filters?: Record<string, string[]>
   path?: string
 }

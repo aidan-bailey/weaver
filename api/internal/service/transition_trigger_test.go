@@ -312,13 +312,13 @@ func TestTransitionTrigger_RunsInOrder(t *testing.T) {
 	if ws := tt.run(context.Background()); len(ws) != 0 {
 		t.Fatalf("warnings = %+v", ws)
 	}
+	if len(tt.sessions.calls) != 3 {
+		t.Fatalf("dispatches = %d", len(tt.sessions.calls))
+	}
 	for i, a := range []model.TransitionAction{a1, a2, a3} {
 		if tt.sessions.calls[i].ActionID != a.ID || tt.sessions.calls[i].Prompt != "rendered "+a.ID.String() {
 			t.Fatalf("dispatch %d = %+v", i, tt.sessions.calls[i])
 		}
-	}
-	if len(tt.sessions.calls) != 3 {
-		t.Fatalf("dispatches = %d", len(tt.sessions.calls))
 	}
 
 	evs := tt.itemEvents()
@@ -396,32 +396,33 @@ func TestTransitionTrigger_StopsOnFirstFailure(t *testing.T) {
 
 func TestTransitionTrigger_KeyedReasons(t *testing.T) {
 	tests := []struct {
-		key string
-		err error
+		name string
+		key  string // the literal reason the web's locale keys depend on
+		err  error
 	}{
-		{"transition_action_session_active", errTransitionSessionActive()},
-		{"transition_action_no_session", errTransitionNoSession()},
-		{"agent_session_starting", errAgentSessionStarting()},
-		{"agent_session_paused", errAgentSessionPaused()},
-		{"agent_session_closing", errAgentSessionClosing()},
-		{"agent_transition_prompt_too_long", errAgentTransitionPromptTooLong()},
-		{"agent_multiple_repos", errAgentMultipleRepos(2)},
-		{"agent_repo_not_linked", errAgentRepoNotLinked()},
-		{"agent_repo_no_workspace", errAgentRepoNoWorkspace()},
-		{"loom_not_configured", errLoomNotConfigured()},
-		{"agent_not_assignee", errAgentNotAssignee()},
-		{"keyed with params, wrapped", fmt.Errorf("starting: %w",
+		{"transition_action_session_active", "transition_action_session_active", errTransitionSessionActive()},
+		{"transition_action_no_session", "transition_action_no_session", errTransitionNoSession()},
+		{"agent_session_starting", "agent_session_starting", errAgentSessionStarting()},
+		{"agent_session_paused", "agent_session_paused", errAgentSessionPaused()},
+		{"agent_session_closing", "agent_session_closing", errAgentSessionClosing()},
+		{"agent_transition_prompt_too_long", "agent_transition_prompt_too_long", errAgentTransitionPromptTooLong()},
+		{"agent_multiple_repos", "agent_multiple_repos", errAgentMultipleRepos(2)},
+		{"agent_repo_not_linked", "agent_repo_not_linked", errAgentRepoNotLinked()},
+		{"agent_repo_no_workspace", "agent_repo_no_workspace", errAgentRepoNoWorkspace()},
+		{"loom_not_configured", "loom_not_configured", errLoomNotConfigured()},
+		{"agent_not_assignee", "agent_not_assignee", errAgentNotAssignee()},
+		{"keyed with params, wrapped", "agent_transition_prompt_too_long", fmt.Errorf("starting: %w",
 			model.NewKeyedError(model.ErrValidation, "agent_transition_prompt_too_long", "too long", map[string]string{"max": "49152"}))},
 	}
 	for _, tc := range tests {
-		t.Run(tc.key, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			tt := newTriggerTest()
 			tt.setActions(trigPrompt(model.SessionPolicyReuse))
 			tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
 				return nil, tc.err
 			}
-			key, params := model.ErrorKey(tc.err)
-			w := wantReason(t, tt.run(context.Background()), key)
+			_, params := model.ErrorKey(tc.err)
+			w := wantReason(t, tt.run(context.Background()), tc.key)
 			if !reflect.DeepEqual(w.ReasonParams, params) {
 				t.Fatalf("ReasonParams = %+v, want %+v", w.ReasonParams, params)
 			}
@@ -626,6 +627,10 @@ func TestTransitionTrigger_EmptyPromptPassesThrough(t *testing.T) {
 	evs := tt.itemEvents()
 	if len(evs) != 1 || evs[0].Metadata["outcome"] != DispatchCloseRequested {
 		t.Fatalf("events = %+v", evs)
+	}
+	if len(tt.recorder.inputs) != 1 || tt.recorder.inputs[0].Dispatch == nil ||
+		tt.recorder.inputs[0].Dispatch.Outcome != DispatchCloseRequested {
+		t.Fatalf("RecordRun inputs = %+v", tt.recorder.inputs)
 	}
 }
 

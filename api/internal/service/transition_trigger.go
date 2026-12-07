@@ -187,7 +187,7 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 		timedOut := errors.Is(err, context.DeadlineExceeded) || actx.Err() == context.DeadlineExceeded
 		cancel()
 		if err != nil {
-			reason, params := reasonFor(base, err, timedOut)
+			reason, params := reasonFor(base, a.ID, err, timedOut)
 			return r.fail(actions, i, reason, params)
 		}
 
@@ -217,14 +217,15 @@ func canStartSession(a model.TransitionAction) bool {
 // reasonFor maps a failed action's error to the reason a warning carries. The
 // timeout check comes first: a deadline inside a start comes back wrapped and
 // unkeyed.
-func reasonFor(ctx context.Context, err error, timedOut bool) (string, map[string]string) {
+func reasonFor(ctx context.Context, actionID uuid.UUID, err error, timedOut bool) (string, map[string]string) {
 	if timedOut {
+		log.Ctx(ctx).Warn().Err(err).Str("action", actionID.String()).Msg("transition trigger: an action timed out")
 		return reasonTransitionTimeout, nil
 	}
 	if key, params := model.ErrorKey(err); key != "" {
 		return key, params
 	}
-	log.Ctx(ctx).Error().Err(err).Msg("transition trigger: an action failed")
+	log.Ctx(ctx).Error().Err(err).Str("action", actionID.String()).Msg("transition trigger: an action failed")
 	return reasonTransitionDispatchError, nil
 }
 

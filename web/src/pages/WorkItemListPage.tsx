@@ -746,7 +746,7 @@ export function WorkItemListPage() {
         <div className="flex items-center gap-3 rounded-md bg-indigo-50 dark:bg-indigo-900/30 px-4 py-2">
           <span className="text-sm font-medium text-indigo-700 dark:text-indigo-300">{t('workitems.selected', { count: selected.size })}</span>
           <div className="w-40">
-            <Select onChange={(e) => handleBulkStatus(e.target.value)} value="">
+            <Select onChange={(e) => handleBulkStatus(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.changeStatus')}</option>
               {(allStatuses ?? statuses).map((s) => (
                 <option key={s.name} value={s.name}>{t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}</option>
@@ -754,7 +754,7 @@ export function WorkItemListPage() {
             </Select>
           </div>
           <div className="w-44">
-            <Select onChange={(e) => handleBulkAssign(e.target.value)} value="">
+            <Select onChange={(e) => handleBulkAssign(e.target.value)} value="" disabled={bulkMutation.isPending}>
               <option value="">{t('workitems.bulk.assign')}</option>
               <option value="unassign">{t('workitems.bulk.unassign')}</option>
               {(members ?? []).map((m) => (
@@ -764,7 +764,7 @@ export function WorkItemListPage() {
           </div>
           {milestones && milestones.length > 0 && (
             <div className="w-44">
-              <Select onChange={(e) => handleBulkMilestone(e.target.value)} value="">
+              <Select onChange={(e) => handleBulkMilestone(e.target.value)} value="" disabled={bulkMutation.isPending}>
                 <option value="">{t('workitems.bulk.milestone')}</option>
                 <option value="none">{t('milestones.noMilestone')}</option>
                 {milestones.filter((m) => m.status === 'open').map((m) => (

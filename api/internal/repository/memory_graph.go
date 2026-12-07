@@ -1,0 +1,602 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// MemoryGraphRepository persists the memory graph's ingestion queue
+// (memory_graph_versions, memory_graph_repos) and the copy of Graphiti's
+// facts (memory_facts, memory_fact_sources).
+type MemoryGraphRepository struct {
+	db *sql.DB
+}
+
+// NewMemoryGraphRepository creates a MemoryGraphRepository.
+func NewMemoryGraphRepository(db *sql.DB) *MemoryGraphRepository {
+	return &MemoryGraphRepository{db: db}
+}
+
+// The queries are package-level so the tests can pin the clauses their
+// guarantees rest on; they run only against Postgres.
+const (
+	// mgListUndiscoveredQuery finds versions the queue has not seen, in the
+	// repositories that still exist. FileDeleted and LatestTombstone let the
+	// worker decide a new version's state without reading the file again.
+	mgListUndiscoveredQuery = `SELECT v.id, f.source_repository_id, f.id, v.version, v.author, v.deleted,
+	f.deleted_at IS NOT NULL,
+	COALESCE((SELECT MAX(t.version) FROM memory_file_versions t WHERE t.memory_file_id = f.id AND t.deleted), 0)
+	FROM memory_file_versions v
+	JOIN memory_files f ON f.id = v.memory_file_id
+	JOIN source_repositories sr ON sr.id = f.source_repository_id
+	WHERE sr.deleted_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM memory_graph_versions g WHERE g.version_id = v.id)
+	ORDER BY v.id
+	LIMIT $1`
+
+	mgInsertRepoQuery = `INSERT INTO memory_graph_repos (source_repository_id) VALUES ($1)
+	ON CONFLICT DO NOTHING`
+
+	mgInsertStateQuery = `INSERT INTO memory_graph_versions (version_id, source_repository_id, memory_file_id, state, skip_reason)
+	VALUES ($1, $2, $3, $4, NULLIF($5, ''))
+	ON CONFLICT (version_id) DO NOTHING`
+
+	mgReposWithPendingQuery = `SELECT DISTINCT g.source_repository_id
+	FROM memory_graph_versions g
+	JOIN source_repositories sr ON sr.id = g.source_repository_id
+	WHERE g.state = 'pending' AND sr.deleted_at IS NULL
+	ORDER BY g.source_repository_id`
+
+	// mgClaimRepoQuery takes the repository's lease unless a live one holds
+	// it; no returned row means someone else has it (or it is gone).
+	mgClaimRepoQuery = `UPDATE memory_graph_repos SET lease_until = $2
+	WHERE source_repository_id = $1
+	AND (lease_until IS NULL OR lease_until < now())
+	AND EXISTS (SELECT 1 FROM source_repositories sr WHERE sr.id = $1 AND sr.deleted_at IS NULL)
+	RETURNING generation`
+
+	mgReleaseRepoQuery = `UPDATE memory_graph_repos SET lease_until = NULL WHERE source_repository_id = $1`
+
+	mgListPendingQuery = `SELECT g.version_id, g.memory_file_id, v.version, v.deleted, g.attempts, g.next_attempt_at
+	FROM memory_graph_versions g
+	JOIN memory_file_versions v ON v.id = g.version_id
+	WHERE g.source_repository_id = $1 AND g.state = 'pending'
+	ORDER BY g.version_id`
+
+	// mgIngestInputQuery reads a version with the episode it follows: the
+	// same file's highest earlier version still held by the graph. A removed
+	// version has no episode_id, so it is passed over.
+	mgIngestInputQuery = `SELECT v.id, f.source_repository_id, f.id, f.path, COALESCE(v.content, ''), v.author,
+	v.agent, v.loom_session, v.created_at,
+	(SELECT pg.episode_id FROM memory_graph_versions pg
+		JOIN memory_file_versions pv ON pv.id = pg.version_id
+		WHERE pv.memory_file_id = v.memory_file_id AND pv.version < v.version
+		AND pg.state = 'ingested' AND pg.episode_id IS NOT NULL
+		ORDER BY pv.version DESC
+		LIMIT 1)
+	FROM memory_file_versions v
+	JOIN memory_files f ON f.id = v.memory_file_id
+	WHERE v.id = $1`
+
+	mgEpisodeVersionsQuery = `SELECT episode_id, version_id, memory_file_id FROM memory_graph_versions
+	WHERE source_repository_id = $1 AND episode_id = ANY($2)`
+
+	mgOpenProposalQuery = `SELECT EXISTS (SELECT 1 FROM memory_proposals p
+	JOIN memory_proposal_files pf ON pf.proposal_id = p.id
+	WHERE p.source_repository_id = $1 AND p.status = 'open' AND pf.memory_file_id = $2)`
+
+	// mgGenerationQuery locks the repository row, so a rebuild's bump of the
+	// generation waits for an apply in flight and the apply sees the bump.
+	mgGenerationQuery = `SELECT generation FROM memory_graph_repos WHERE source_repository_id = $1 FOR UPDATE`
+
+	// mgUpsertFactQuery keeps the first version that invalidated a fact: a
+	// later ingest that sees the same invalidation must not move it.
+	mgUpsertFactQuery = `INSERT INTO memory_facts
+	(id, source_repository_id, fact, relation, source_entity_id, source_entity, target_entity_id, target_entity,
+	valid_at, invalid_at, invalidated_by_version_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	ON CONFLICT (id) DO UPDATE SET
+	fact = EXCLUDED.fact, relation = EXCLUDED.relation,
+	source_entity_id = EXCLUDED.source_entity_id, source_entity = EXCLUDED.source_entity,
+	target_entity_id = EXCLUDED.target_entity_id, target_entity = EXCLUDED.target_entity,
+	valid_at = EXCLUDED.valid_at, invalid_at = EXCLUDED.invalid_at, updated_at = now(),
+	invalidated_by_version_id = COALESCE(memory_facts.invalidated_by_version_id, EXCLUDED.invalidated_by_version_id)`
+
+	mgDeleteFactSourcesQuery = `DELETE FROM memory_fact_sources WHERE fact_id = $1`
+
+	mgInsertFactSourceQuery = `INSERT INTO memory_fact_sources (fact_id, version_id) VALUES ($1, $2)
+	ON CONFLICT DO NOTHING`
+
+	mgMarkIngestedQuery = `UPDATE memory_graph_versions
+	SET state = 'ingested', skip_reason = NULL, episode_id = $2, ingested_at = now(), last_error = NULL, next_attempt_at = NULL
+	WHERE version_id = $1`
+
+	mgSetCurationDueQuery = `UPDATE memory_graph_repos SET curation_due_at = $2, updated_at = now()
+	WHERE source_repository_id = $1`
+
+	mgMarkRetryQuery = `UPDATE memory_graph_versions SET attempts = $2, next_attempt_at = $3, last_error = $4
+	WHERE version_id = $1`
+
+	mgMarkFailedQuery = `UPDATE memory_graph_versions
+	SET state = 'failed', attempts = $2, last_error = $3, next_attempt_at = NULL
+	WHERE version_id = $1`
+
+	mgMarkSkippedQuery = `UPDATE memory_graph_versions SET state = 'skipped', skip_reason = $2, next_attempt_at = NULL
+	WHERE version_id = $1`
+
+	mgEpisodesBeforeQuery = `SELECT g.episode_id, g.version_id, g.memory_file_id
+	FROM memory_graph_versions g
+	JOIN memory_file_versions v ON v.id = g.version_id
+	WHERE g.memory_file_id = $1 AND v.version < $2
+	AND g.state = 'ingested' AND g.episode_id IS NOT NULL
+	ORDER BY v.version`
+
+	mgDeleteSourcesOfVersionsQuery = `DELETE FROM memory_fact_sources WHERE version_id = ANY($1)`
+
+	// mgDeleteOrphanFactsQuery drops the facts no remaining version supports.
+	mgDeleteOrphanFactsQuery = `DELETE FROM memory_facts f
+	WHERE f.source_repository_id = $1
+	AND NOT EXISTS (SELECT 1 FROM memory_fact_sources s WHERE s.fact_id = f.id)`
+
+	mgClearEpisodesQuery = `UPDATE memory_graph_versions SET episode_id = NULL WHERE version_id = ANY($1)`
+
+	mgMarkTombstoneQuery = `UPDATE memory_graph_versions
+	SET state = 'ingested', skip_reason = NULL, ingested_at = now(), last_error = NULL, next_attempt_at = NULL
+	WHERE version_id = $1`
+
+	// mgMarkCaughtUpQuery stamps repositories that have drained their queue
+	// and are not waiting on a rebuild.
+	mgMarkCaughtUpQuery = `UPDATE memory_graph_repos r SET caught_up_at = $1, updated_at = now()
+	WHERE r.caught_up_at IS NULL AND r.rebuild_requested_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM memory_graph_versions g
+		WHERE g.source_repository_id = r.source_repository_id AND g.state = 'pending')`
+
+	mgRebuildRequestsQuery = `SELECT r.source_repository_id
+	FROM memory_graph_repos r
+	JOIN source_repositories sr ON sr.id = r.source_repository_id
+	WHERE r.rebuild_requested_at IS NOT NULL AND sr.deleted_at IS NULL
+	ORDER BY r.source_repository_id`
+
+	mgDeleteFactsQuery = `DELETE FROM memory_facts WHERE source_repository_id = $1`
+
+	mgDeleteVersionStatesQuery = `DELETE FROM memory_graph_versions WHERE source_repository_id = $1`
+
+	mgSupersedeProposalsQuery = `UPDATE memory_proposals SET status = 'superseded'
+	WHERE source_repository_id = $1 AND status = 'open'`
+
+	// mgResetRepoQuery leaves generation alone: RequestRebuild already bumped it.
+	mgResetRepoQuery = `UPDATE memory_graph_repos
+	SET caught_up_at = NULL, rebuild_requested_at = NULL, curation_due_at = NULL, updated_at = now()
+	WHERE source_repository_id = $1`
+
+	mgLiveRepoIDsQuery = `SELECT id FROM source_repositories WHERE id = ANY($1) AND deleted_at IS NULL`
+
+	mgDeleteRepoQuery = `DELETE FROM memory_graph_repos WHERE source_repository_id = $1`
+)
+
+// ListUndiscovered returns up to limit versions with no graph state yet, by
+// version ID, from repositories that are not deleted.
+func (r *MemoryGraphRepository) ListUndiscovered(ctx context.Context, limit int) ([]model.MemoryGraphCandidate, error) {
+	rows, err := r.db.QueryContext(ctx, mgListUndiscoveredQuery, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing undiscovered memory versions: %w", err)
+	}
+	defer rows.Close()
+	out := []model.MemoryGraphCandidate{}
+	for rows.Next() {
+		var c model.MemoryGraphCandidate
+		if err := rows.Scan(&c.VersionID, &c.RepoID, &c.FileID, &c.Version, &c.Author,
+			&c.Deleted, &c.FileDeleted, &c.LatestTombstone); err != nil {
+			return nil, fmt.Errorf("scanning undiscovered memory version: %w", err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating undiscovered memory versions: %w", err)
+	}
+	return out, nil
+}
+
+// InsertStates records the graph state of newly discovered versions, and the
+// repositories' queue rows. A version that already has a state is left alone.
+func (r *MemoryGraphRepository) InsertStates(ctx context.Context, states []model.MemoryGraphStateInsert) error {
+	if len(states) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning memory graph state insert: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	seen := map[uuid.UUID]bool{}
+	for _, s := range states {
+		if seen[s.RepoID] {
+			continue
+		}
+		seen[s.RepoID] = true
+		if _, err := tx.ExecContext(ctx, mgInsertRepoQuery, s.RepoID); err != nil {
+			return fmt.Errorf("creating memory graph repository row: %w", err)
+		}
+	}
+	for _, s := range states {
+		if _, err := tx.ExecContext(ctx, mgInsertStateQuery, s.VersionID, s.RepoID, s.FileID, s.State, s.SkipReason); err != nil {
+			return fmt.Errorf("inserting memory graph version state: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing memory graph state insert: %w", err)
+	}
+	return nil
+}
+
+// queryUUIDs runs a query whose rows are one UUID each.
+func (r *MemoryGraphRepository) queryUUIDs(ctx context.Context, what, query string, args ...any) ([]uuid.UUID, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	defer rows.Close()
+	out := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning %s: %w", what, err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating %s: %w", what, err)
+	}
+	return out, nil
+}
+
+// ReposWithPending returns the live repositories with a pending version, by ID.
+func (r *MemoryGraphRepository) ReposWithPending(ctx context.Context) ([]uuid.UUID, error) {
+	return r.queryUUIDs(ctx, "listing repositories with pending memory versions", mgReposWithPendingQuery)
+}
+
+// ClaimRepo takes the repository's lease until the given time and returns its
+// generation; ok is false when another worker holds an unexpired lease.
+func (r *MemoryGraphRepository) ClaimRepo(ctx context.Context, repoID uuid.UUID, until time.Time) (int64, bool, error) {
+	var gen int64
+	err := r.db.QueryRowContext(ctx, mgClaimRepoQuery, repoID, until.UTC()).Scan(&gen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("claiming memory graph repository: %w", err)
+	}
+	return gen, true, nil
+}
+
+// ReleaseRepo gives up the repository's lease.
+func (r *MemoryGraphRepository) ReleaseRepo(ctx context.Context, repoID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, mgReleaseRepoQuery, repoID); err != nil {
+		return fmt.Errorf("releasing memory graph repository: %w", err)
+	}
+	return nil
+}
+
+// ListPending returns the repository's pending versions, by version ID.
+func (r *MemoryGraphRepository) ListPending(ctx context.Context, repoID uuid.UUID) ([]model.MemoryGraphPending, error) {
+	rows, err := r.db.QueryContext(ctx, mgListPendingQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("listing pending memory versions: %w", err)
+	}
+	defer rows.Close()
+	out := []model.MemoryGraphPending{}
+	for rows.Next() {
+		var p model.MemoryGraphPending
+		var next sql.NullTime
+		if err := rows.Scan(&p.VersionID, &p.FileID, &p.Version, &p.Deleted, &p.Attempts, &next); err != nil {
+			return nil, fmt.Errorf("scanning pending memory version: %w", err)
+		}
+		if next.Valid {
+			t := next.Time.UTC()
+			p.NextAttemptAt = &t
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating pending memory versions: %w", err)
+	}
+	return out, nil
+}
+
+// IngestInput returns what the worker sends to Graphiti for a version;
+// model.ErrNotFound when the version does not exist.
+func (r *MemoryGraphRepository) IngestInput(ctx context.Context, versionID uuid.UUID) (*model.MemoryGraphIngestInput, error) {
+	var in model.MemoryGraphIngestInput
+	var agent, session, prev sql.NullString
+	err := r.db.QueryRowContext(ctx, mgIngestInputQuery, versionID).Scan(&in.VersionID, &in.RepoID, &in.FileID,
+		&in.Path, &in.Content, &in.Author, &agent, &session, &in.CreatedAt, &prev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, model.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading memory version for ingest: %w", err)
+	}
+	in.Agent = sourceRepoNullString(agent)
+	in.LoomSession = sourceRepoNullString(session)
+	in.PreviousEpisodeID = sourceRepoNullString(prev)
+	in.CreatedAt = in.CreatedAt.UTC()
+	return &in, nil
+}
+
+func scanMemoryEpisodeRefs(rows *sql.Rows) ([]model.MemoryEpisodeRef, error) {
+	defer rows.Close()
+	out := []model.MemoryEpisodeRef{}
+	for rows.Next() {
+		var e model.MemoryEpisodeRef
+		if err := rows.Scan(&e.EpisodeID, &e.VersionID, &e.FileID); err != nil {
+			return nil, fmt.Errorf("scanning memory episode: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating memory episodes: %w", err)
+	}
+	return out, nil
+}
+
+// EpisodeVersions maps Graphiti episode IDs of a repository to their versions.
+// An unknown episode ID is left out.
+func (r *MemoryGraphRepository) EpisodeVersions(ctx context.Context, repoID uuid.UUID, episodeIDs []string) ([]model.MemoryEpisodeRef, error) {
+	rows, err := r.db.QueryContext(ctx, mgEpisodeVersionsQuery, repoID, pq.Array(episodeIDs))
+	if err != nil {
+		return nil, fmt.Errorf("mapping memory episodes to versions: %w", err)
+	}
+	return scanMemoryEpisodeRefs(rows)
+}
+
+// FileHasOpenProposal reports whether an open curation proposal rewrites the file.
+func (r *MemoryGraphRepository) FileHasOpenProposal(ctx context.Context, repoID, fileID uuid.UUID) (bool, error) {
+	var open bool
+	if err := r.db.QueryRowContext(ctx, mgOpenProposalQuery, repoID, fileID).Scan(&open); err != nil {
+		return false, fmt.Errorf("checking for an open memory proposal: %w", err)
+	}
+	return open, nil
+}
+
+// lockGeneration locks the repository's queue row and checks the generation
+// the caller's work started under; model.ErrMemoryGraphGenerationChanged when
+// a rebuild has bumped it, or the row is gone.
+func lockGeneration(ctx context.Context, tx *sql.Tx, repoID uuid.UUID, generation int64) error {
+	var current int64
+	err := tx.QueryRowContext(ctx, mgGenerationQuery, repoID).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.ErrMemoryGraphGenerationChanged
+	}
+	if err != nil {
+		return fmt.Errorf("locking memory graph repository: %w", err)
+	}
+	if current != generation {
+		return model.ErrMemoryGraphGenerationChanged
+	}
+	return nil
+}
+
+// execOne runs a statement that must change exactly one row.
+func execOne(ctx context.Context, tx *sql.Tx, what, query string, args ...any) error {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	} else if n != 1 {
+		return fmt.Errorf("%s: %d rows changed, want 1", what, n)
+	}
+	return nil
+}
+
+// ApplyIngest records an ingested version, with the facts Graphiti returned
+// for it, in one transaction. model.ErrMemoryGraphGenerationChanged when a
+// rebuild started since the work began; nothing is written then.
+func (r *MemoryGraphRepository) ApplyIngest(ctx context.Context, a model.MemoryGraphIngestApply) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning memory graph ingest: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	if err := lockGeneration(ctx, tx, a.RepoID, a.Generation); err != nil {
+		return err
+	}
+	for _, f := range a.Facts {
+		if _, err := tx.ExecContext(ctx, mgUpsertFactQuery, f.ID, a.RepoID, f.Fact, f.Relation,
+			f.SourceEntityID, f.SourceEntity, f.TargetEntityID, f.TargetEntity,
+			memoryGraphNullTime(f.ValidAt), memoryGraphNullTime(f.InvalidAt), f.InvalidatedBy); err != nil {
+			return fmt.Errorf("upserting memory fact: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, mgDeleteFactSourcesQuery, f.ID); err != nil {
+			return fmt.Errorf("clearing memory fact sources: %w", err)
+		}
+		for _, src := range f.Sources {
+			if _, err := tx.ExecContext(ctx, mgInsertFactSourceQuery, f.ID, src); err != nil {
+				return fmt.Errorf("inserting memory fact source: %w", err)
+			}
+		}
+	}
+	if err := execOne(ctx, tx, "marking memory version ingested", mgMarkIngestedQuery, a.VersionID, a.EpisodeID); err != nil {
+		return err
+	}
+	if a.CurationDueAt != nil {
+		if _, err := tx.ExecContext(ctx, mgSetCurationDueQuery, a.RepoID, a.CurationDueAt.UTC()); err != nil {
+			return fmt.Errorf("scheduling memory curation: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing memory graph ingest: %w", err)
+	}
+	return nil
+}
+
+// memoryGraphNullTime passes a nullable time to the driver in UTC.
+func memoryGraphNullTime(t *time.Time) any {
+	if t == nil {
+		return nil
+	}
+	return t.UTC()
+}
+
+// MarkRetry keeps a version pending for another attempt after next.
+func (r *MemoryGraphRepository) MarkRetry(ctx context.Context, versionID uuid.UUID, attempts int, next time.Time, lastErr string) error {
+	if _, err := r.db.ExecContext(ctx, mgMarkRetryQuery, versionID, attempts, next.UTC(), lastErr); err != nil {
+		return fmt.Errorf("marking memory version for retry: %w", err)
+	}
+	return nil
+}
+
+// MarkFailed gives up on a version.
+func (r *MemoryGraphRepository) MarkFailed(ctx context.Context, versionID uuid.UUID, attempts int, lastErr string) error {
+	if _, err := r.db.ExecContext(ctx, mgMarkFailedQuery, versionID, attempts, lastErr); err != nil {
+		return fmt.Errorf("marking memory version failed: %w", err)
+	}
+	return nil
+}
+
+// MarkSkipped leaves a version out of the graph, for one of the model.MemorySkip* reasons.
+func (r *MemoryGraphRepository) MarkSkipped(ctx context.Context, versionID uuid.UUID, reason string) error {
+	if _, err := r.db.ExecContext(ctx, mgMarkSkippedQuery, versionID, reason); err != nil {
+		return fmt.Errorf("marking memory version skipped: %w", err)
+	}
+	return nil
+}
+
+// IngestedEpisodesBefore returns the file's episodes still held by the graph
+// for versions below the given one, oldest first.
+func (r *MemoryGraphRepository) IngestedEpisodesBefore(ctx context.Context, fileID uuid.UUID, version int) ([]model.MemoryEpisodeRef, error) {
+	rows, err := r.db.QueryContext(ctx, mgEpisodesBeforeQuery, fileID, version)
+	if err != nil {
+		return nil, fmt.Errorf("listing ingested memory episodes: %w", err)
+	}
+	return scanMemoryEpisodeRefs(rows)
+}
+
+// ApplyRemoval records a tombstone's removal of earlier versions from the
+// graph in one transaction: their fact sources go, facts left with no source
+// go, and the versions lose their episode. model.ErrMemoryGraphGenerationChanged
+// when a rebuild started since the work began; nothing is written then.
+func (r *MemoryGraphRepository) ApplyRemoval(ctx context.Context, a model.MemoryGraphRemovalApply) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning memory graph removal: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	if err := lockGeneration(ctx, tx, a.RepoID, a.Generation); err != nil {
+		return err
+	}
+	removed := pq.Array(a.RemovedVersionIDs)
+	if _, err := tx.ExecContext(ctx, mgDeleteSourcesOfVersionsQuery, removed); err != nil {
+		return fmt.Errorf("deleting memory fact sources: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, mgDeleteOrphanFactsQuery, a.RepoID); err != nil {
+		return fmt.Errorf("deleting orphaned memory facts: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, mgClearEpisodesQuery, removed); err != nil {
+		return fmt.Errorf("clearing removed memory episodes: %w", err)
+	}
+	if err := execOne(ctx, tx, "marking memory tombstone ingested", mgMarkTombstoneQuery, a.TombstoneID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing memory graph removal: %w", err)
+	}
+	return nil
+}
+
+// MarkCaughtUp stamps the repositories whose queue has drained, that are not
+// waiting on a rebuild and have not been stamped yet.
+func (r *MemoryGraphRepository) MarkCaughtUp(ctx context.Context, now time.Time) error {
+	if _, err := r.db.ExecContext(ctx, mgMarkCaughtUpQuery, now.UTC()); err != nil {
+		return fmt.Errorf("marking memory graph repositories caught up: %w", err)
+	}
+	return nil
+}
+
+// RebuildRequests returns the live repositories waiting on a rebuild, by ID.
+func (r *MemoryGraphRepository) RebuildRequests(ctx context.Context) ([]uuid.UUID, error) {
+	return r.queryUUIDs(ctx, "listing memory graph rebuild requests", mgRebuildRequestsQuery)
+}
+
+// clearMemoryGraph drops what the graph holds for a repository: its facts
+// (their sources cascade), its version states, and its open proposals, which
+// are superseded and kept as history.
+func clearMemoryGraph(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) error {
+	for _, step := range []struct{ what, query string }{
+		{"deleting memory facts", mgDeleteFactsQuery},
+		{"deleting memory version states", mgDeleteVersionStatesQuery},
+		{"superseding open memory proposals", mgSupersedeProposalsQuery},
+	} {
+		if _, err := tx.ExecContext(ctx, step.query, repoID); err != nil {
+			return fmt.Errorf("%s: %w", step.what, err)
+		}
+	}
+	return nil
+}
+
+// ResetRepo empties the repository's graph state so discovery starts over,
+// and clears its rebuild request. The generation stays as RequestRebuild left it.
+func (r *MemoryGraphRepository) ResetRepo(ctx context.Context, repoID uuid.UUID) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning memory graph reset: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	if err := clearMemoryGraph(ctx, tx, repoID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, mgResetRepoQuery, repoID); err != nil {
+		return fmt.Errorf("resetting memory graph repository: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing memory graph reset: %w", err)
+	}
+	return nil
+}
+
+// LiveRepoIDs returns which of the given repositories exist and are not deleted.
+func (r *MemoryGraphRepository) LiveRepoIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	live, err := r.queryUUIDs(ctx, "checking live repositories", mgLiveRepoIDsQuery, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]bool, len(live))
+	for _, id := range live {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// ForgetRepo drops everything the graph holds for a repository, its queue row
+// included. Proposals stay as history; open ones become superseded.
+func (r *MemoryGraphRepository) ForgetRepo(ctx context.Context, repoID uuid.UUID) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning memory graph forget: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	if err := clearMemoryGraph(ctx, tx, repoID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, mgDeleteRepoQuery, repoID); err != nil {
+		return fmt.Errorf("deleting memory graph repository row: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing memory graph forget: %w", err)
+	}
+	return nil
+}

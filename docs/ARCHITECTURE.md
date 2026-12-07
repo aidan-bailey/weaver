@@ -198,7 +198,7 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   `skipped`) and `memory_graph_repos` a per-repository generation, lease and `caught_up_at`
   (migration `api/internal/database/migrations/000076_memory_graph.up.sql`).
   Two periodic tasks, registered in `api/cmd/worker/main.go` only when Graphiti is configured,
-  drain it under a time budget: `memory.ingest` (`MemoryService.Ingest`,
+  drain it under a time budget: `memory.ingest` (`MemoryGraphService.Ingest`,
   `api/internal/service/memory_graph.go`) discovers versions that have no state row, so turning
   the feature on backfills every existing version, then ingests one version per repository per
   turn, oldest first; `memory.curate` (`api/internal/service/memory_curation.go`) drafts
@@ -213,12 +213,13 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 - **What counts as invalid.** A file's current facts are those sourced by its latest ingested
   non-curation version (the view is built in `api/internal/service/memory_facts.go`). When an
   ingest result applies (`api/internal/repository/memory_graph.go`), an edge Graphiti expired
-  records `invalidated_by_version_id`, except when its only source is the invalidating version itself
-  (the **same-version filter**: Graphiti resolving near-duplicates inside one file is not a
+  records `invalidated_by_version_id`, except when the invalidating version is one of the fact's
+  sources (the **same-version filter**: Graphiti resolving near-duplicates inside one file is not a
   contradiction). Invalidation is **sticky**: the fact stays invalid even if the statement that
   replaced it later disappears, and only two things clear it, deleting the invalidating file
-  (the **deleted-invalidator** rule: a delete removes that file's episodes and un-invalidates the
-  facts its versions had invalidated, so the live copy equals what a rebuild would produce) and
+  (the **deleted-invalidator** rule: nothing is written when the file is deleted, but the read in
+  `api/internal/service/memory_facts.go` ignores an invalidation unless its version is live, meaning past its file's
+  latest tombstone, so the facts it had invalidated read as valid again, as after a rebuild) and
   accepting a curation edit. A file is flagged when one of its current facts is invalid.
 - **The ranked index** (`api/internal/service/memory_rank.go`). `GET .../memories` orders
   MEMORY.md by type (feedback, user, project, reference, other), then unflagged before
@@ -238,7 +239,10 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   facts it removed show as resolved until a newer version is ingested.
 - **Rebuild.** `POST /api/v1/admin/repositories/{repoId}/memories/rebuild` (system admin only,
   since it spends API money) drops the repository's graph, facts and state rows and supersedes
-  its open proposals; the next discovery pass replays every live version. An hourly sweep in
+  its open proposals; the next discovery pass replays every live version. A rebuild forgets
+  rejected proposals and curation fixes: issue keys embed Graphiti's edge UUIDs, which a re-extraction
+  changes, so rejected issues are drafted again and facts an accepted curation removed come back as
+  invalid until Claude or a person next writes that file. An hourly sweep in
   `memory.ingest` drops graphs whose repository no longer exists.
 - **Data leaving.** With the default provider, memory file content goes to the Anthropic API;
   `LLM_PROVIDER=openai` against the Compose `ollama` keeps it local. Operator setup is in

@@ -62,14 +62,18 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
   return out as TransitionActionPatch
 }
 
-function nonEmptyString(v: unknown): v is string {
-  return typeof v === 'string' && v !== ''
+// The API parses every path ID as a UUID and answers 400 otherwise, so an ID
+// that is not one is never worth a request: the card would put it into a URL.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isUuid(v: unknown): v is string {
+  return typeof v === 'string' && UUID_RE.test(v)
 }
 
 export function parseTransitionActionChange(tool: string, input: unknown): TransitionActionChange | null {
   if (!TRANSITION_ACTION_TOOLS.includes(tool) || !isRecord(input)) return null
   const { workflow_id: workflowId, transition_id: transitionId } = input
-  if (!nonEmptyString(workflowId) || !nonEmptyString(transitionId)) return null
+  if (!isUuid(workflowId) || !isUuid(transitionId)) return null
   const ref: ActionRef = { workflowId, transitionId }
 
   if (tool === 'create_transition_action') {
@@ -80,12 +84,12 @@ export function parseTransitionActionChange(tool: string, input: unknown): Trans
 
   if (tool === 'reorder_transition_actions') {
     const ids = input.action_ids
-    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) return null
+    if (!Array.isArray(ids) || !ids.every(isUuid)) return null
     return { ...ref, kind: 'reorder', actionIds: ids as string[] }
   }
 
   const actionId = input.action_id
-  if (!nonEmptyString(actionId)) return null
+  if (!isUuid(actionId)) return null
 
   if (tool === 'delete_transition_action') return { ...ref, kind: 'delete', actionId }
 

@@ -103,12 +103,15 @@ export function TransitionActionApproval({ change }: { change: TransitionActionC
     enabled: needsList,
   })
 
-  const transition = workflow.data?.transitions.find((tr) => tr.id === transitionId)
+  // A response of the wrong shape counts as not loaded, so the card falls back
+  // to the tool input instead of throwing during render.
+  const transitions = Array.isArray(workflow.data?.transitions) ? workflow.data.transitions : undefined
+  const transition = transitions?.find((tr) => tr.id === transitionId)
   const transitionText = transition
     ? transitionLabel(t, transition.from_status, transition.to_status, workflow.data?.statuses ?? [])
     : t('assistant.actionCard.transitionId', { id: transitionId })
 
-  const actions: TransitionAction[] | undefined = list.data
+  const actions: TransitionAction[] | undefined = Array.isArray(list.data) ? list.data : undefined
   const current =
     change.kind === 'create' || change.kind === 'reorder' ? undefined : actions?.find((a) => a.id === change.actionId)
   const gone =
@@ -221,25 +224,25 @@ export function TransitionActionApproval({ change }: { change: TransitionActionC
       body = (
         <>
           <Headline>{t('assistant.actionCard.reorder', { transition: transitionText })}</Headline>
-          {actions && (
-            <ol className="list-decimal space-y-1 pl-5 text-xs text-gray-700 dark:text-gray-300">
-              {change.actionIds.map((id, i) => {
-                const action = actions.find((a) => a.id === id)
-                return (
-                  <li key={`${id}-${i}`} className="break-words">
-                    {action ? (
-                      <>
-                        <span className="font-medium">{typeLabel(t, action.action_type)}</span>
-                        {action.prompt ? ` · ${promptStart(action.prompt, 80)}` : ''}
-                      </>
-                    ) : (
-                      t('assistant.actionCard.actionGone')
-                    )}
-                  </li>
-                )
-              })}
-            </ol>
-          )}
+          <ol className="list-decimal space-y-1 pl-5 text-xs text-gray-700 dark:text-gray-300">
+            {change.actionIds.map((id, i) => {
+              const action = actions?.find((a) => a.id === id)
+              return (
+                <li key={`${id}-${i}`} className="break-words">
+                  {!actions ? (
+                    <span className="font-mono">{id}</span>
+                  ) : action ? (
+                    <>
+                      <span className="font-medium">{typeLabel(t, action.action_type)}</span>
+                      {action.prompt ? ` · ${promptStart(action.prompt, 80)}` : ''}
+                    </>
+                  ) : (
+                    t('assistant.actionCard.actionGone')
+                  )}
+                </li>
+              )
+            })}
+          </ol>
         </>
       )
       break

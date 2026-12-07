@@ -9,12 +9,17 @@ import {
   settingChanges,
 } from './transitionActionApproval'
 
-const ids = { workflow_id: 'w1', transition_id: 't1' }
+const W = '11111111-1111-4111-8111-111111111111'
+const T = '22222222-2222-4222-8222-222222222222'
+const A = '33333333-3333-4333-8333-333333333333'
+const B = '44444444-4444-4444-8444-444444444444'
+
+const ids = { workflow_id: W, transition_id: T }
 
 function action(over: Partial<TransitionAction> = {}): TransitionAction {
   return {
-    id: 'a1',
-    transition_id: 't1',
+    id: A,
+    transition_id: T,
     action_type: 'start_session',
     prompt: 'old prompt',
     context_fields: ['title'],
@@ -46,8 +51,8 @@ describe('parseTransitionActionChange', () => {
   })
 
   it('returns null without a workflow or transition id', () => {
-    expect(parseTransitionActionChange('create_transition_action', { transition_id: 't1', action_type: 'start_session' })).toBeNull()
-    expect(parseTransitionActionChange('create_transition_action', { workflow_id: 'w1', action_type: 'start_session' })).toBeNull()
+    expect(parseTransitionActionChange('create_transition_action', { transition_id: T, action_type: 'start_session' })).toBeNull()
+    expect(parseTransitionActionChange('create_transition_action', { workflow_id: W, action_type: 'start_session' })).toBeNull()
     expect(parseTransitionActionChange('create_transition_action', { ...ids, workflow_id: 5, action_type: 'start_session' })).toBeNull()
   })
 
@@ -62,8 +67,8 @@ describe('parseTransitionActionChange', () => {
       parseTransitionActionChange('create_transition_action', { ...ids, action_type: 'prompt_session', prompt: 'hi', enabled: false }),
     ).toEqual({
       kind: 'create',
-      workflowId: 'w1',
-      transitionId: 't1',
+      workflowId: W,
+      transitionId: T,
       fields: { action_type: 'prompt_session', prompt: 'hi', enabled: false },
     })
   })
@@ -80,8 +85,8 @@ describe('parseTransitionActionChange', () => {
     })
     expect(change).toEqual({
       kind: 'create',
-      workflowId: 'w1',
-      transitionId: 't1',
+      workflowId: W,
+      transitionId: T,
       fields: {
         action_type: 'start_session',
         session_policy: 'reuse_or_new',
@@ -98,34 +103,34 @@ describe('parseTransitionActionChange', () => {
   })
 
   it('reads enabled alone as disable or enable', () => {
-    expect(parseTransitionActionChange('update_transition_action', { ...ids, action_id: 'a1', enabled: false })).toEqual({
+    expect(parseTransitionActionChange('update_transition_action', { ...ids, action_id: A, enabled: false })).toEqual({
       kind: 'disable',
-      workflowId: 'w1',
-      transitionId: 't1',
-      actionId: 'a1',
+      workflowId: W,
+      transitionId: T,
+      actionId: A,
     })
-    expect(parseTransitionActionChange('update_transition_action', { ...ids, action_id: 'a1', enabled: true })).toEqual({
+    expect(parseTransitionActionChange('update_transition_action', { ...ids, action_id: A, enabled: true })).toEqual({
       kind: 'enable',
-      workflowId: 'w1',
-      transitionId: 't1',
-      actionId: 'a1',
+      workflowId: W,
+      transitionId: T,
+      actionId: A,
     })
   })
 
   it('reads enabled with other fields as an update', () => {
     expect(
-      parseTransitionActionChange('update_transition_action', { ...ids, action_id: 'a1', enabled: false, prompt: 'x' }),
+      parseTransitionActionChange('update_transition_action', { ...ids, action_id: A, enabled: false, prompt: 'x' }),
     ).toEqual({
       kind: 'update',
-      workflowId: 'w1',
-      transitionId: 't1',
-      actionId: 'a1',
+      workflowId: W,
+      transitionId: T,
+      actionId: A,
       patch: { enabled: false, prompt: 'x' },
     })
   })
 
   it('keeps an empty context field list and an empty prompt in an update patch', () => {
-    const change = parseTransitionActionChange('update_transition_action', { ...ids, action_id: 'a1', context_fields: [], prompt: '' })
+    const change = parseTransitionActionChange('update_transition_action', { ...ids, action_id: A, context_fields: [], prompt: '' })
     expect(change).toMatchObject({ kind: 'update', patch: { context_fields: [], prompt: '' } })
   })
 
@@ -134,32 +139,53 @@ describe('parseTransitionActionChange', () => {
   })
 
   it('parses a delete', () => {
-    expect(parseTransitionActionChange('delete_transition_action', { ...ids, action_id: 'a1' })).toEqual({
+    expect(parseTransitionActionChange('delete_transition_action', { ...ids, action_id: A })).toEqual({
       kind: 'delete',
-      workflowId: 'w1',
-      transitionId: 't1',
-      actionId: 'a1',
+      workflowId: W,
+      transitionId: T,
+      actionId: A,
     })
     expect(parseTransitionActionChange('delete_transition_action', ids)).toBeNull()
   })
 
   it('parses a reorder', () => {
-    expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, action_ids: ['b', 'a'] })).toEqual({
+    expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, action_ids: [B, A] })).toEqual({
       kind: 'reorder',
-      workflowId: 'w1',
-      transitionId: 't1',
-      actionIds: ['b', 'a'],
+      workflowId: W,
+      transitionId: T,
+      actionIds: [B, A],
     })
+  })
+
+  it('returns null for an id that is not a UUID, so it never reaches a request path', () => {
+    for (const bad of ['#', '?x', '../a', 'x/../../../../../auth/me?', '', 'w1']) {
+      expect(parseTransitionActionChange('create_transition_action', { ...ids, workflow_id: bad, action_type: 'start_session' })).toBeNull()
+      expect(parseTransitionActionChange('create_transition_action', { ...ids, transition_id: bad, action_type: 'start_session' })).toBeNull()
+      for (const tool of ['update_transition_action', 'delete_transition_action']) {
+        expect(parseTransitionActionChange(tool, { ...ids, workflow_id: bad, action_id: A, enabled: false })).toBeNull()
+        expect(parseTransitionActionChange(tool, { ...ids, transition_id: bad, action_id: A, enabled: false })).toBeNull()
+        expect(parseTransitionActionChange(tool, { ...ids, action_id: bad, enabled: false })).toBeNull()
+      }
+      expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, workflow_id: bad, action_ids: [A] })).toBeNull()
+      expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, transition_id: bad, action_ids: [A] })).toBeNull()
+      expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, action_ids: [B, bad] })).toBeNull()
+    }
+  })
+
+  it('accepts UUIDs in either case', () => {
+    expect(
+      parseTransitionActionChange('delete_transition_action', { ...ids, action_id: 'ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF' }),
+    ).not.toBeNull()
   })
 
   it('returns null for a reorder whose action_ids is not an array of strings', () => {
     expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, action_ids: 'a' })).toBeNull()
-    expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, action_ids: ['a', 2] })).toBeNull()
+    expect(parseTransitionActionChange('reorder_transition_actions', { ...ids, action_ids: [A, 2] })).toBeNull()
     expect(parseTransitionActionChange('reorder_transition_actions', ids)).toBeNull()
   })
 
   it('returns null, never a half-parsed change, when a field has the wrong type', () => {
-    const base = { ...ids, action_id: 'a1' }
+    const base = { ...ids, action_id: A }
     expect(parseTransitionActionChange('update_transition_action', { ...base, enabled: 'no' })).toBeNull()
     expect(parseTransitionActionChange('update_transition_action', { ...base, context_fields: [1] })).toBeNull()
     expect(parseTransitionActionChange('update_transition_action', { ...base, context_fields: 'title' })).toBeNull()
@@ -179,7 +205,7 @@ describe('parseTransitionActionChange', () => {
     expect(
       parseTransitionActionChange('update_transition_action', {
         ...ids,
-        action_id: 'a1',
+        action_id: A,
         session_policy: 'sometimes',
         context_fields: ['title', 'bogus'],
       }),
@@ -190,7 +216,7 @@ describe('parseTransitionActionChange', () => {
     const prompt = 'Run ```bash\nls\n``` then <b>bold</b> & "quote"'
     const created = parseTransitionActionChange('create_transition_action', { ...ids, action_type: 'start_session', prompt })
     expect(created).toMatchObject({ kind: 'create', fields: { prompt } })
-    const updated = parseTransitionActionChange('update_transition_action', { ...ids, action_id: 'a1', prompt })
+    const updated = parseTransitionActionChange('update_transition_action', { ...ids, action_id: A, prompt })
     expect(updated).toMatchObject({ kind: 'update', patch: { prompt } })
   })
 })

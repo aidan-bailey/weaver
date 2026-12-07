@@ -71,12 +71,21 @@ func IsValidDependency(v string) bool {
 // moves a work item with open blockers into an in-progress status.
 const WarningBlockedItemStarted = "blocked_item_started"
 
+// WarningTransitionActionFailed is the code of the warning returned when a
+// transition action fails after the status change was saved.
+const WarningTransitionActionFailed = "transition_action_failed"
+
 // WorkItemWarning is advice returned alongside a successful update. It never
 // stops the update.
 type WorkItemWarning struct {
 	Code           string   `json:"code"`
 	Blockers       []string `json:"blockers"`        // display IDs of open blockers the caller can read
 	HiddenBlockers int      `json:"hidden_blockers"` // open blockers in projects the caller can't read
+
+	// Params and ReasonParams carry the values a client interpolates into the
+	// message for Code and into the message for Params["reason"].
+	Params       map[string]string `json:"params,omitempty"`
+	ReasonParams map[string]string `json:"reason_params,omitempty"`
 }
 
 // SubItemSummary holds rollup counts of a work item's direct sub-items.

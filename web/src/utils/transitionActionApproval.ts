@@ -24,29 +24,22 @@ export type TransitionActionChange =
   | (ActionRef & { kind: 'disable' | 'enable' | 'delete'; actionId: string })
   | (ActionRef & { kind: 'reorder'; actionIds: string[] })
 
-const ACTION_TYPES = ['start_session', 'prompt_session', 'end_session']
-const SESSION_POLICIES = ['new', 'reuse', 'reuse_or_new', 'end']
-const CONTEXT_FIELDS = ['title', 'description', 'comments', 'repositories', 'relations', 'labels', 'sub_items']
-
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function isOneOf(v: unknown, allowed: string[]): boolean {
-  return typeof v === 'string' && allowed.includes(v)
-}
-
 // The settable fields of an action, read from a tool input. Only keys the
 // input holds appear in the result. A field of the wrong type makes the whole
-// result null, never a partial one.
+// result null, never a partial one. Values are not checked against the rule
+// lists: the server judges them, and the card shows what the model sent.
 function parseFields(input: Record<string, unknown>): TransitionActionPatch | null {
   const out: Record<string, unknown> = {}
   if ('action_type' in input) {
-    if (!isOneOf(input.action_type, ACTION_TYPES)) return null
+    if (typeof input.action_type !== 'string') return null
     out.action_type = input.action_type
   }
   if ('session_policy' in input) {
-    if (!isOneOf(input.session_policy, SESSION_POLICIES)) return null
+    if (typeof input.session_policy !== 'string') return null
     out.session_policy = input.session_policy
   }
   if ('prompt' in input) {
@@ -55,7 +48,7 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
   }
   if ('context_fields' in input) {
     const cf = input.context_fields
-    if (!Array.isArray(cf) || !cf.every((f) => isOneOf(f, CONTEXT_FIELDS))) return null
+    if (!Array.isArray(cf) || !cf.every((f) => typeof f === 'string')) return null
     out.context_fields = cf
   }
   if ('post_output_as_comment' in input) {

@@ -165,11 +165,25 @@ describe('parseTransitionActionChange', () => {
     expect(parseTransitionActionChange('update_transition_action', { ...base, context_fields: 'title' })).toBeNull()
     expect(parseTransitionActionChange('update_transition_action', { ...base, prompt: 5 })).toBeNull()
     expect(parseTransitionActionChange('update_transition_action', { ...base, post_output_as_comment: 1 })).toBeNull()
-    expect(parseTransitionActionChange('update_transition_action', { ...base, session_policy: 'sometimes' })).toBeNull()
     expect(parseTransitionActionChange('update_transition_action', { ...base, action_type: 7 })).toBeNull()
     expect(parseTransitionActionChange('update_transition_action', { ...base, prompt: 'ok', enabled: 'no' })).toBeNull()
     expect(parseTransitionActionChange('create_transition_action', { ...ids, action_type: 'start_session', enabled: 'no' })).toBeNull()
-    expect(parseTransitionActionChange('create_transition_action', { ...ids, action_type: 'nope' })).toBeNull()
+    expect(parseTransitionActionChange('update_transition_action', { ...base, session_policy: 3 })).toBeNull()
+  })
+
+  it('carries an unknown action type, session policy or context field through as given', () => {
+    expect(parseTransitionActionChange('create_transition_action', { ...ids, action_type: 'start-session' })).toMatchObject({
+      kind: 'create',
+      fields: { action_type: 'start-session' },
+    })
+    expect(
+      parseTransitionActionChange('update_transition_action', {
+        ...ids,
+        action_id: 'a1',
+        session_policy: 'sometimes',
+        context_fields: ['title', 'bogus'],
+      }),
+    ).toMatchObject({ kind: 'update', patch: { session_policy: 'sometimes', context_fields: ['title', 'bogus'] } })
   })
 
   it('passes prompt text through untouched', () => {

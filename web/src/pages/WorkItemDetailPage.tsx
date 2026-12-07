@@ -79,14 +79,24 @@ export function WorkItemDetailPage() {
   const { data: milestones } = useMilestones(projectKey ?? '')
   const { user } = useAuth()
   const updateMutation = useUpdateWorkItem(projectKey ?? '')
-  const [transitionMessages, setTransitionMessages] = useState<string[]>([])
-  const dismissTransitionMessages = useCallback(() => setTransitionMessages([]), [])
+  // The failed transition actions of the last status change, with the item they belong to:
+  // the page stays mounted when the route moves to another item, so they show only for that item.
+  const [transitionState, setTransitionState] = useState<{ projectKey: string; itemNumber: number; messages: string[] } | null>(null)
+  const transitionMessages =
+    transitionState && transitionState.projectKey === (projectKey ?? '') && transitionState.itemNumber === itemNumber
+      ? transitionState.messages
+      : []
+  const dismissTransitionMessages = useCallback(() => setTransitionState(null), [])
   /** A sidebar edit; a status change shows the transition actions that failed. */
   const updateFromSidebar = (input: UpdateWorkItemInput) => {
-    setTransitionMessages([])
+    const target = { projectKey: projectKey ?? '', itemNumber }
+    setTransitionState(null)
     updateMutation.mutate(
       { itemNumber, input },
-      { onSuccess: (data) => setTransitionMessages(transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))) },
+      {
+        onSuccess: (data) =>
+          setTransitionState({ ...target, messages: transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t)) }),
+      },
     )
   }
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')

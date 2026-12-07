@@ -330,6 +330,10 @@ func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID
 			log.Ctx(ctx).Warn().Err(err).Msg("memory curation: graphiti became unavailable, stopping the run")
 			return false, nil
 		}
+		var storeErr *proposalStoreError
+		if errors.As(err, &storeErr) {
+			return false, err
+		}
 		if err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("repo", repoID.String()).Msg("memory curation: drafting a proposal failed")
 		}
@@ -377,6 +381,8 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 	sort.Strings(sortedPaths)
 
 	req := graphiti.DraftRequest{}
+	// base is the files the request names: a draft may rewrite only those.
+	base := make(map[string]model.MemoryVersion, len(sortedPaths))
 	for _, p := range sortedPaths {
 		v, ok := current[p]
 		if !ok {
@@ -386,6 +392,7 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 		if v.Content != nil {
 			content = *v.Content
 		}
+		base[p] = v
 		req.Files = append(req.Files, graphiti.DraftFile{Path: p, Content: content})
 	}
 	var factIDs []uuid.UUID
@@ -414,7 +421,7 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 	if err != nil {
 		return false, fmt.Errorf("drafting a proposal: %w", err)
 	}
-	proposed, err := validateDraft(current, res)
+	proposed, err := validateDraft(base, res)
 	if err != nil {
 		return false, fmt.Errorf("draft refused: %w", err)
 	}
@@ -429,7 +436,14 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 		ID: id, RepoID: repoID, Status: model.MemoryProposalOpen, Reason: res.Reason,
 		IssueKeys: keys, FactIDs: factIDs, CreatedAt: s.now(), Files: proposed,
 	}); err != nil {
-		return false, fmt.Errorf("storing proposal: %w", err)
+		return false, &proposalStoreError{err: err}
 	}
 	return true, nil
 }
+
+// proposalStoreError is a failure to store a valid draft. It is not the
+// draft's fault, so the repository stays due and the draft is made again.
+type proposalStoreError struct{ err error }
+
+func (e *proposalStoreError) Error() string { return "storing proposal: " + e.err.Error() }
+func (e *proposalStoreError) Unwrap() error { return e.err }

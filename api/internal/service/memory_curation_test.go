@@ -515,3 +515,48 @@ func TestCurate_NoCapClearsDueAfterStoring(t *testing.T) {
 		t.Errorf("created = %d, cleared = %v, want %d and the repository", len(store.created), store.cleared, memoryDraftsPerRepo)
 	}
 }
+
+func TestCurate_DraftOutsideRequestStoresNothing(t *testing.T) {
+	r := newCurationRepo(2) // f0.md and f1.md are both live; each group names one
+	g := &mockGraphiti{draftFn: func(n int, req graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+		res, _ := fixesAll(n, req)
+		if n == 1 { // also rewrites the other live file, which the request never named
+			other := r.current[1]
+			if req.Files[0].Path == "f1.md" {
+				other = r.current[0]
+			}
+			res.Files = append(res.Files, graphiti.DraftFile{Path: other.Path, Content: strings.Replace(*other.Content, "body", "fixed body", 1)})
+		}
+		return res, nil
+	}}
+	s, store := newCurationTest(r, g)
+	if err := s.Curate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.drafts) != 2 || len(store.created) != 1 {
+		t.Fatalf("drafts = %d, created = %d, want 2 and 1: the overreaching draft is refused", len(g.drafts), len(store.created))
+	}
+	if len(store.created[0].Files) != 1 {
+		t.Errorf("stored files = %+v, want only the file its request named", store.created[0].Files)
+	}
+}
+
+func TestCurate_StoreErrorKeepsDueAndContinuesWithNextRepo(t *testing.T) {
+	r1, r2 := newCurationRepo(1), newCurationRepo(1)
+	g := &mockGraphiti{draftFn: fixesAll}
+	s, store := newCurationTest(r1, g)
+	store.due = []uuid.UUID{r1.id, r2.id}
+	store.graphs[r2.id] = r2.x.g
+	s.files = &mockCurrentFiles{files: map[uuid.UUID][]model.MemoryVersion{r1.id: r1.current, r2.id: r2.current}}
+	store.createErr = errors.New("connection reset")
+	err := s.Curate(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "storing proposal") || !strings.Contains(err.Error(), "connection reset") {
+		t.Errorf("err = %v, want the store failure returned", err)
+	}
+	if len(g.drafts) != 2 {
+		t.Errorf("drafts = %d, want 2: the next repository still runs", len(g.drafts))
+	}
+	if len(store.cleared) != 0 {
+		t.Errorf("cleared = %v, want none: the drafts are lost unless the repositories stay due", store.cleared)
+	}
+}

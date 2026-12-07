@@ -1,0 +1,753 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// --- fakes ---
+
+type fakeTriggerActions struct {
+	list  []model.TransitionAction
+	err   error
+	calls int
+}
+
+func (f *fakeTriggerActions) ActionsFor(_ context.Context, _ uuid.UUID, _, _ string) ([]model.TransitionAction, error) {
+	f.calls++
+	return f.list, f.err
+}
+
+type fakeTriggerRenderer struct {
+	errs  map[uuid.UUID]error
+	out   map[uuid.UUID]string
+	calls []uuid.UUID
+}
+
+func (f *fakeTriggerRenderer) RenderTransitionPrompt(_ context.Context, _ *model.AuthInfo, _ *model.WorkItem,
+	action model.TransitionAction, _, _ string) (string, error) {
+	f.calls = append(f.calls, action.ID)
+	if err := f.errs[action.ID]; err != nil {
+		return "", err
+	}
+	if out, ok := f.out[action.ID]; ok {
+		return out, nil
+	}
+	return "rendered " + action.ID.String(), nil
+}
+
+type triggerCall struct {
+	ActionID uuid.UUID
+	Prompt   string
+	Deadline time.Time
+	Canceled bool // the context was already canceled when called
+}
+
+type fakeTriggerSessions struct {
+	fn    func(ctx context.Context, action model.TransitionAction, prompt string) (*SessionDispatch, error)
+	calls []triggerCall
+}
+
+func (f *fakeTriggerSessions) ApplyTransitionAction(ctx context.Context, _ *model.AuthInfo, _ string, _ int,
+	action model.TransitionAction, prompt string) (*SessionDispatch, error) {
+	dl, _ := ctx.Deadline()
+	f.calls = append(f.calls, triggerCall{ActionID: action.ID, Prompt: prompt, Deadline: dl, Canceled: ctx.Err() != nil})
+	if f.fn != nil {
+		return f.fn(ctx, action, prompt)
+	}
+	return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchPrompted}, nil
+}
+
+func (f *fakeTriggerSessions) ids() []uuid.UUID {
+	var out []uuid.UUID
+	for _, c := range f.calls {
+		out = append(out, c.ActionID)
+	}
+	return out
+}
+
+type fakeTriggerRecorder struct {
+	inputs []TransitionRunInput
+	err    error
+}
+
+func (f *fakeTriggerRecorder) RecordRun(_ context.Context, in TransitionRunInput) error {
+	f.inputs = append(f.inputs, in)
+	return f.err
+}
+
+type fakeTriggerStatuses struct {
+	err   error
+	names map[string]string
+	calls int
+}
+
+func (f *fakeTriggerStatuses) ListStatuses(_ context.Context, workflowID uuid.UUID) ([]model.WorkflowStatus, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []model.WorkflowStatus
+	for name, display := range f.names {
+		out = append(out, model.WorkflowStatus{WorkflowID: workflowID, Name: name, DisplayName: display})
+	}
+	return out, nil
+}
+
+// failingTriggerEvents fails every Create.
+type failingTriggerEvents struct{ calls int }
+
+func (f *failingTriggerEvents) Create(context.Context, *model.WorkItemEvent) error {
+	f.calls++
+	return errors.New("events down")
+}
+
+// --- harness ---
+
+type triggerTest struct {
+	svc      *TransitionTriggerService
+	deps     TransitionTriggerDeps
+	actions  *fakeTriggerActions
+	renderer *fakeTriggerRenderer
+	sessions *fakeTriggerSessions
+	recorder *fakeTriggerRecorder
+	statuses *fakeTriggerStatuses
+	events   *mockWorkItemEventRepo
+	clock    *time.Time
+	info     *model.AuthInfo
+	move     TransitionMove
+	userID   uuid.UUID
+}
+
+func newTriggerTest() *triggerTest {
+	u := uuid.New()
+	clock := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	tt := &triggerTest{
+		actions:  &fakeTriggerActions{},
+		renderer: &fakeTriggerRenderer{},
+		sessions: &fakeTriggerSessions{},
+		recorder: &fakeTriggerRecorder{},
+		statuses: &fakeTriggerStatuses{names: map[string]string{"open": "Open", "in_progress": "In Progress", "review": "Review"}},
+		events:   newMockWorkItemEventRepo(),
+		clock:    &clock,
+		userID:   u,
+		info:     &model.AuthInfo{UserID: u, Email: "mover@test"},
+	}
+	item := &model.WorkItem{ID: uuid.New(), ProjectID: uuid.New(), ItemNumber: 7, AssigneeID: &u}
+	tt.move = TransitionMove{
+		Project:    &model.Project{ID: item.ProjectID, Key: "PROJ"},
+		Item:       item,
+		WorkflowID: uuid.New(),
+		From:       "open",
+		To:         "in_progress",
+	}
+	tt.deps = TransitionTriggerDeps{
+		Actions:        tt.actions,
+		Renderer:       tt.renderer,
+		Sessions:       tt.sessions,
+		Recorder:       tt.recorder,
+		Events:         tt.events,
+		Statuses:       tt.statuses,
+		AgentUserEmail: "loom-agent@e2e.test",
+		Now:            func() time.Time { return *tt.clock },
+	}
+	tt.svc = NewTransitionTriggerService(tt.deps)
+	return tt
+}
+
+// rebuild applies f to the deps and builds the service again.
+func (tt *triggerTest) rebuild(f func(d *TransitionTriggerDeps)) {
+	f(&tt.deps)
+	tt.svc = NewTransitionTriggerService(tt.deps)
+}
+
+func (tt *triggerTest) run(ctx context.Context) []model.WorkItemWarning {
+	return tt.svc.Run(ctx, tt.info, tt.move)
+}
+
+func (tt *triggerTest) itemEvents() []model.WorkItemEvent {
+	return tt.events.events[tt.move.Item.ID]
+}
+
+// advance moves the test clock forward.
+func (tt *triggerTest) advance(d time.Duration) { *tt.clock = tt.clock.Add(d) }
+
+func trigAction(actionType, policy string) model.TransitionAction {
+	return model.TransitionAction{ID: uuid.New(), ActionType: actionType, SessionPolicy: policy, Enabled: true}
+}
+
+func trigPrompt(policy string) model.TransitionAction {
+	return trigAction(model.TransitionActionPromptSession, policy)
+}
+
+func (tt *triggerTest) setActions(list ...model.TransitionAction) {
+	for i := range list {
+		list[i].Position = i
+	}
+	tt.actions.list = list
+}
+
+func wantReason(t *testing.T, ws []model.WorkItemWarning, reason string) model.WorkItemWarning {
+	t.Helper()
+	if len(ws) != 1 {
+		t.Fatalf("warnings = %d, want 1: %+v", len(ws), ws)
+	}
+	if ws[0].Code != model.WarningTransitionActionFailed {
+		t.Fatalf("code = %q", ws[0].Code)
+	}
+	if ws[0].Params["reason"] != reason {
+		t.Fatalf("reason = %q, want %q", ws[0].Params["reason"], reason)
+	}
+	return ws[0]
+}
+
+// --- tests ---
+
+func TestTransitionTrigger_NoActions(t *testing.T) {
+	tt := newTriggerTest()
+	if ws := tt.run(context.Background()); ws != nil {
+		t.Fatalf("warnings = %+v, want nil", ws)
+	}
+	if tt.actions.calls != 1 {
+		t.Fatalf("ActionsFor calls = %d, want 1", tt.actions.calls)
+	}
+	if len(tt.renderer.calls)+len(tt.sessions.calls)+len(tt.recorder.inputs)+tt.statuses.calls+len(tt.itemEvents()) != 0 {
+		t.Fatal("an unconfigured transition made calls besides ActionsFor")
+	}
+}
+
+func TestTransitionTrigger_ExcludedMovers(t *testing.T) {
+	tests := []struct {
+		name string
+		info func(tt *triggerTest) *model.AuthInfo
+	}{
+		{"nil info", func(*triggerTest) *model.AuthInfo { return nil }},
+		{"user API key assignee", func(tt *triggerTest) *model.AuthInfo {
+			return &model.AuthInfo{KeyType: model.KeyTypeUser, UserID: tt.userID}
+		}},
+		{"system key whose creator is assignee", func(tt *triggerTest) *model.AuthInfo {
+			return &model.AuthInfo{KeyType: model.KeyTypeSystem, UserID: tt.userID}
+		}},
+		{"agent bot", func(tt *triggerTest) *model.AuthInfo {
+			return &model.AuthInfo{UserID: tt.userID, Email: "loom-agent@e2e.test"}
+		}},
+		{"agent bot other case", func(tt *triggerTest) *model.AuthInfo {
+			return &model.AuthInfo{UserID: tt.userID, Email: "Loom-Agent@E2E.test"}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTriggerTest()
+			tt.setActions(trigPrompt(model.SessionPolicyReuse))
+			if ws := tt.svc.Run(context.Background(), tc.info(tt), tt.move); ws != nil {
+				t.Fatalf("warnings = %+v, want nil", ws)
+			}
+			if tt.actions.calls != 0 {
+				t.Fatalf("ActionsFor calls = %d, want 0", tt.actions.calls)
+			}
+		})
+	}
+}
+
+func TestTransitionTrigger_BotCheckNeedsAConfiguredEmail(t *testing.T) {
+	tt := newTriggerTest()
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.AgentUserEmail = "" })
+	tt.info.Email = ""
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	if ws := tt.run(context.Background()); ws != nil {
+		t.Fatalf("warnings = %+v, want nil", ws)
+	}
+	if len(tt.sessions.calls) != 1 {
+		t.Fatalf("dispatches = %d, want 1: an empty email must not match an unset bot", len(tt.sessions.calls))
+	}
+}
+
+func TestTransitionTrigger_NotAssignee(t *testing.T) {
+	for name, assignee := range map[string]*uuid.UUID{"someone else": func() *uuid.UUID { o := uuid.New(); return &o }(), "nobody": nil} {
+		t.Run(name, func(t *testing.T) {
+			tt := newTriggerTest()
+			tt.move.Item.AssigneeID = assignee
+			tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+
+			w := wantReason(t, tt.run(context.Background()), "transition_action_not_assignee")
+			if w.Params["action_number"] != "1" || w.Params["action_count"] != "2" {
+				t.Fatalf("params = %+v", w.Params)
+			}
+			if w.Params["action_id"] != tt.actions.list[0].ID.String() {
+				t.Fatalf("action_id = %q, want the first action", w.Params["action_id"])
+			}
+			if len(tt.renderer.calls) != 0 || len(tt.sessions.calls) != 0 {
+				t.Fatal("an action ran for a mover who is not the assignee")
+			}
+			evs := tt.itemEvents()
+			if len(evs) != 1 || evs[0].EventType != "transition_action_failed" {
+				t.Fatalf("events = %+v", evs)
+			}
+			if evs[0].Metadata["reason"] != "transition_action_not_assignee" {
+				t.Fatalf("metadata = %+v", evs[0].Metadata)
+			}
+		})
+	}
+}
+
+func TestTransitionTrigger_RunsInOrder(t *testing.T) {
+	tt := newTriggerTest()
+	a1, a2, a3 := trigPrompt(model.SessionPolicyReuse), trigAction(model.TransitionActionEndSession, model.SessionPolicyEnd), trigPrompt(model.SessionPolicyReuseOrNew)
+	a1.Position, a2.Position, a3.Position = 0, 2, 5
+	tt.actions.list = []model.TransitionAction{a1, a2, a3}
+	outcomes := map[uuid.UUID]string{a1.ID: DispatchPrompted, a2.ID: DispatchCloseRequested, a3.ID: DispatchStarted}
+	rows := map[uuid.UUID]uuid.UUID{a1.ID: uuid.New(), a2.ID: uuid.New(), a3.ID: uuid.Nil}
+	tt.sessions.fn = func(_ context.Context, a model.TransitionAction, _ string) (*SessionDispatch, error) {
+		return &SessionDispatch{RowID: rows[a.ID], Outcome: outcomes[a.ID]}, nil
+	}
+
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	for i, a := range []model.TransitionAction{a1, a2, a3} {
+		if tt.sessions.calls[i].ActionID != a.ID || tt.sessions.calls[i].Prompt != "rendered "+a.ID.String() {
+			t.Fatalf("dispatch %d = %+v", i, tt.sessions.calls[i])
+		}
+	}
+	if len(tt.sessions.calls) != 3 {
+		t.Fatalf("dispatches = %d", len(tt.sessions.calls))
+	}
+
+	evs := tt.itemEvents()
+	if len(evs) != 3 {
+		t.Fatalf("events = %d, want 3", len(evs))
+	}
+	for i, a := range []model.TransitionAction{a1, a2, a3} {
+		ev := evs[i]
+		if ev.EventType != "transition_action_run" || ev.Visibility != model.VisibilityInternal || ev.ActorType != model.ActorTypeUser {
+			t.Fatalf("event %d = %+v", i, ev)
+		}
+		if ev.ActorID == nil || *ev.ActorID != tt.userID || ev.ID == uuid.Nil || ev.WorkItemID != tt.move.Item.ID {
+			t.Fatalf("event %d actor/ids = %+v", i, ev)
+		}
+		md := ev.Metadata
+		if md["action_number"] != i+1 || md["outcome"] != outcomes[a.ID] || md["action_id"] != a.ID.String() ||
+			md["action_type"] != a.ActionType || md["from"] != "open" || md["to"] != "in_progress" ||
+			md["from_name"] != "Open" || md["to_name"] != "In Progress" {
+			t.Fatalf("event %d metadata = %+v", i, md)
+		}
+		if rows[a.ID] == uuid.Nil {
+			if _, has := md["session_id"]; has {
+				t.Fatalf("event %d has a session_id for a nil row: %+v", i, md)
+			}
+		} else if md["session_id"] != rows[a.ID].String() {
+			t.Fatalf("event %d session_id = %v", i, md["session_id"])
+		}
+	}
+
+	if len(tt.recorder.inputs) != 3 {
+		t.Fatalf("RecordRun calls = %d, want 3", len(tt.recorder.inputs))
+	}
+	for i, a := range []model.TransitionAction{a1, a2, a3} {
+		in := tt.recorder.inputs[i]
+		if in.Action.ID != a.ID || in.FromStatus != "open" || in.ToStatus != "in_progress" ||
+			in.WorkflowID != tt.move.WorkflowID || in.WorkItemID != tt.move.Item.ID || in.TriggeredBy != tt.userID ||
+			in.Dispatch == nil || in.Dispatch.Outcome != outcomes[a.ID] {
+			t.Fatalf("RecordRun %d = %+v", i, in)
+		}
+	}
+}
+
+func TestTransitionTrigger_StopsOnFirstFailure(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	second := tt.actions.list[1].ID
+	tt.sessions.fn = func(_ context.Context, a model.TransitionAction, _ string) (*SessionDispatch, error) {
+		if a.ID == second {
+			return nil, errTransitionNoSession()
+		}
+		return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchPrompted}, nil
+	}
+
+	w := wantReason(t, tt.run(context.Background()), "transition_action_no_session")
+	if w.Params["action_number"] != "2" || w.Params["action_count"] != "3" ||
+		w.Params["from_name"] != "Open" || w.Params["to_name"] != "In Progress" ||
+		w.Params["from"] != "open" || w.Params["to"] != "in_progress" ||
+		w.Params["action_id"] != second.String() || w.Params["action_type"] != model.TransitionActionPromptSession {
+		t.Fatalf("params = %+v", w.Params)
+	}
+	if len(tt.renderer.calls) != 2 || len(tt.sessions.calls) != 2 {
+		t.Fatalf("action 3 ran: renders=%d dispatches=%d", len(tt.renderer.calls), len(tt.sessions.calls))
+	}
+	evs := tt.itemEvents()
+	if len(evs) != 2 || evs[0].EventType != "transition_action_run" || evs[1].EventType != "transition_action_failed" {
+		t.Fatalf("events = %+v", evs)
+	}
+	if evs[1].Metadata["reason"] != "transition_action_no_session" || evs[1].Metadata["action_number"] != 2 {
+		t.Fatalf("failed event metadata = %+v", evs[1].Metadata)
+	}
+	if len(tt.recorder.inputs) != 1 {
+		t.Fatalf("RecordRun calls = %d, want only the success", len(tt.recorder.inputs))
+	}
+}
+
+func TestTransitionTrigger_KeyedReasons(t *testing.T) {
+	tests := []struct {
+		key string
+		err error
+	}{
+		{"transition_action_session_active", errTransitionSessionActive()},
+		{"transition_action_no_session", errTransitionNoSession()},
+		{"agent_session_starting", errAgentSessionStarting()},
+		{"agent_session_paused", errAgentSessionPaused()},
+		{"agent_session_closing", errAgentSessionClosing()},
+		{"agent_transition_prompt_too_long", errAgentTransitionPromptTooLong()},
+		{"agent_multiple_repos", errAgentMultipleRepos(2)},
+		{"agent_repo_not_linked", errAgentRepoNotLinked()},
+		{"agent_repo_no_workspace", errAgentRepoNoWorkspace()},
+		{"loom_not_configured", errLoomNotConfigured()},
+		{"agent_not_assignee", errAgentNotAssignee()},
+		{"keyed with params, wrapped", fmt.Errorf("starting: %w",
+			model.NewKeyedError(model.ErrValidation, "agent_transition_prompt_too_long", "too long", map[string]string{"max": "49152"}))},
+	}
+	for _, tc := range tests {
+		t.Run(tc.key, func(t *testing.T) {
+			tt := newTriggerTest()
+			tt.setActions(trigPrompt(model.SessionPolicyReuse))
+			tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+				return nil, tc.err
+			}
+			key, params := model.ErrorKey(tc.err)
+			w := wantReason(t, tt.run(context.Background()), key)
+			if !reflect.DeepEqual(w.ReasonParams, params) {
+				t.Fatalf("ReasonParams = %+v, want %+v", w.ReasonParams, params)
+			}
+			if len(params) == 0 && w.ReasonParams != nil {
+				t.Fatalf("ReasonParams = %+v, want nil", w.ReasonParams)
+			}
+		})
+	}
+	// The with-params case is not vacuous.
+	_, params := model.ErrorKey(errAgentTransitionPromptTooLong())
+	if params["max"] != "49152" {
+		t.Fatalf("max = %q", params["max"])
+	}
+}
+
+func TestTransitionTrigger_UnkeyedError(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		return nil, fmt.Errorf("loading repos: %w", errors.New("db down"))
+	}
+	w := wantReason(t, tt.run(context.Background()), "transition_action_dispatch_failed")
+	if w.ReasonParams != nil {
+		t.Fatalf("ReasonParams = %+v, want nil", w.ReasonParams)
+	}
+}
+
+func TestTransitionTrigger_Timeout(t *testing.T) {
+	tt := newTriggerTest()
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.ActionTimeout = 20 * time.Millisecond })
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	tt.sessions.fn = func(ctx context.Context, _ model.TransitionAction, _ string) (*SessionDispatch, error) {
+		<-ctx.Done()
+		return nil, fmt.Errorf("minting key: %w", ctx.Err())
+	}
+	w := wantReason(t, tt.run(context.Background()), "transition_action_timeout")
+	if w.Params["action_number"] != "1" || len(tt.sessions.calls) != 1 {
+		t.Fatalf("params = %+v, dispatches = %d", w.Params, len(tt.sessions.calls))
+	}
+}
+
+func TestTransitionTrigger_TimeoutWithUnwrappedError(t *testing.T) {
+	// A dependency that swallows the deadline into an unkeyed error of its own
+	// is still a timeout: the action's context expired.
+	tt := newTriggerTest()
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.ActionTimeout = 20 * time.Millisecond })
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	tt.sessions.fn = func(ctx context.Context, _ model.TransitionAction, _ string) (*SessionDispatch, error) {
+		<-ctx.Done()
+		return nil, errors.New("loom create failed")
+	}
+	wantReason(t, tt.run(context.Background()), "transition_action_timeout")
+}
+
+func TestTransitionTrigger_BudgetExhausted(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		tt.advance(101 * time.Second)
+		return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchPrompted}, nil
+	}
+	w := wantReason(t, tt.run(context.Background()), "transition_action_timeout")
+	if w.Params["action_number"] != "2" || len(tt.sessions.calls) != 1 || len(tt.renderer.calls) != 1 {
+		t.Fatalf("params = %+v, dispatches = %d, renders = %d", w.Params, len(tt.sessions.calls), len(tt.renderer.calls))
+	}
+}
+
+func TestTransitionTrigger_StartFloor(t *testing.T) {
+	slow := func(tt *triggerTest, first model.TransitionAction) {
+		tt.sessions.fn = func(_ context.Context, a model.TransitionAction, _ string) (*SessionDispatch, error) {
+			if a.ID == first.ID {
+				tt.advance(40 * time.Second)
+			}
+			return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchPrompted}, nil
+		}
+	}
+
+	t.Run("a session start is refused below the floor", func(t *testing.T) {
+		tt := newTriggerTest()
+		first := trigPrompt(model.SessionPolicyReuse)
+		tt.setActions(first, trigAction(model.TransitionActionStartSession, model.SessionPolicyNew))
+		slow(tt, first)
+		w := wantReason(t, tt.run(context.Background()), "transition_action_timeout")
+		if w.Params["action_number"] != "2" || len(tt.sessions.calls) != 1 || len(tt.renderer.calls) != 1 {
+			t.Fatalf("params = %+v, dispatches = %d", w.Params, len(tt.sessions.calls))
+		}
+	})
+
+	t.Run("a reuse_or_new prompt is refused below the floor", func(t *testing.T) {
+		tt := newTriggerTest()
+		first := trigPrompt(model.SessionPolicyReuse)
+		tt.setActions(first, trigPrompt(model.SessionPolicyReuseOrNew))
+		slow(tt, first)
+		wantReason(t, tt.run(context.Background()), "transition_action_timeout")
+		if len(tt.sessions.calls) != 1 {
+			t.Fatalf("dispatches = %d, want 1", len(tt.sessions.calls))
+		}
+	})
+
+	t.Run("a reuse prompt takes what remains", func(t *testing.T) {
+		tt := newTriggerTest()
+		first := trigPrompt(model.SessionPolicyReuse)
+		second := trigPrompt(model.SessionPolicyReuse)
+		tt.setActions(first, second)
+		slow(tt, first)
+		if ws := tt.run(context.Background()); len(ws) != 0 {
+			t.Fatalf("warnings = %+v", ws)
+		}
+		if len(tt.sessions.calls) != 2 {
+			t.Fatalf("dispatches = %d, want 2", len(tt.sessions.calls))
+		}
+		left := time.Until(tt.sessions.calls[1].Deadline)
+		if left < 59*time.Second || left > 61*time.Second {
+			t.Fatalf("deadline is %v away, want about 60s", left)
+		}
+	})
+}
+
+func TestTransitionTrigger_DefaultAndCappedTimeout(t *testing.T) {
+	deadline := func(timeout time.Duration) time.Duration {
+		tt := newTriggerTest()
+		tt.rebuild(func(d *TransitionTriggerDeps) { d.ActionTimeout = timeout })
+		tt.setActions(trigPrompt(model.SessionPolicyReuse))
+		if ws := tt.run(context.Background()); len(ws) != 0 {
+			t.Fatalf("warnings = %+v", ws)
+		}
+		return time.Until(tt.sessions.calls[0].Deadline)
+	}
+	within := func(got, want time.Duration) bool { return got > want-time.Second && got <= want }
+	if got := deadline(0); !within(got, defaultTransitionActionTimeout) {
+		t.Fatalf("zero timeout gave a deadline %v away, want the default %v", got, defaultTransitionActionTimeout)
+	}
+	if got := deadline(-time.Second); !within(got, defaultTransitionActionTimeout) {
+		t.Fatalf("negative timeout gave a deadline %v away, want the default", got)
+	}
+	if got := deadline(time.Hour); !within(got, transitionTriggerBudget) {
+		t.Fatalf("an hour's timeout gave a deadline %v away, want the %v budget", got, transitionTriggerBudget)
+	}
+}
+
+func TestTransitionTrigger_DetachedFromRequest(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ws := tt.run(ctx); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if len(tt.sessions.calls) != 1 || tt.sessions.calls[0].Canceled {
+		t.Fatalf("dispatch calls = %+v, want one with a live context", tt.sessions.calls)
+	}
+	evs := tt.itemEvents()
+	if len(evs) != 1 || evs[0].EventType != "transition_action_run" {
+		t.Fatalf("events = %+v", evs)
+	}
+	if len(tt.recorder.inputs) != 1 {
+		t.Fatalf("RecordRun calls = %d", len(tt.recorder.inputs))
+	}
+}
+
+func TestTransitionTrigger_RenderErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		reason string
+		params map[string]string
+	}{
+		{"keyed", errTransitionPromptTooLarge(), "transition_action_prompt_too_large", nil},
+		{"unkeyed", errors.New("loading the item"), "transition_action_dispatch_failed", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := newTriggerTest()
+			tt.setActions(trigPrompt(model.SessionPolicyReuse))
+			tt.renderer.errs = map[uuid.UUID]error{tt.actions.list[0].ID: tc.err}
+			w := wantReason(t, tt.run(context.Background()), tc.reason)
+			_, want := model.ErrorKey(tc.err)
+			if !reflect.DeepEqual(w.ReasonParams, want) {
+				t.Fatalf("ReasonParams = %+v, want %+v", w.ReasonParams, want)
+			}
+			if len(tt.sessions.calls) != 0 || len(tt.recorder.inputs) != 0 {
+				t.Fatal("a render failure still dispatched or recorded")
+			}
+		})
+	}
+}
+
+func TestTransitionTrigger_EmptyPromptPassesThrough(t *testing.T) {
+	tt := newTriggerTest()
+	end := trigAction(model.TransitionActionEndSession, model.SessionPolicyEnd)
+	tt.setActions(end)
+	tt.renderer.out = map[uuid.UUID]string{end.ID: ""}
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchCloseRequested}, nil
+	}
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if len(tt.sessions.calls) != 1 || tt.sessions.calls[0].Prompt != "" {
+		t.Fatalf("dispatch calls = %+v", tt.sessions.calls)
+	}
+	evs := tt.itemEvents()
+	if len(evs) != 1 || evs[0].Metadata["outcome"] != DispatchCloseRequested {
+		t.Fatalf("events = %+v", evs)
+	}
+}
+
+func TestTransitionTrigger_RecorderErrorIsNotAWarning(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	tt.recorder.err = errors.New("db down")
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	evs := tt.itemEvents()
+	if len(evs) != 2 || evs[0].EventType != "transition_action_run" || evs[1].EventType != "transition_action_run" {
+		t.Fatalf("events = %+v", evs)
+	}
+}
+
+func TestTransitionTrigger_EventErrorIsNotReturned(t *testing.T) {
+	tt := newTriggerTest()
+	events := &failingTriggerEvents{}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Events = events })
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	second := tt.actions.list[1].ID
+	tt.sessions.fn = func(_ context.Context, a model.TransitionAction, _ string) (*SessionDispatch, error) {
+		if a.ID == second {
+			return nil, errTransitionNoSession()
+		}
+		return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchPrompted}, nil
+	}
+	wantReason(t, tt.run(context.Background()), "transition_action_no_session")
+	if events.calls != 2 {
+		t.Fatalf("Events.Create calls = %d, want 2", events.calls)
+	}
+}
+
+func TestTransitionTrigger_LookupError(t *testing.T) {
+	tt := newTriggerTest()
+	tt.actions.err = errors.New("db down")
+	w := wantReason(t, tt.run(context.Background()), "transition_action_lookup_failed")
+	if w.Params["from"] != "open" || w.Params["to"] != "in_progress" {
+		t.Fatalf("params = %+v", w.Params)
+	}
+	for _, k := range []string{"action_id", "action_type", "action_number", "action_count"} {
+		if _, has := w.Params[k]; has {
+			t.Fatalf("params has %q: %+v", k, w.Params)
+		}
+	}
+	if w.ReasonParams != nil {
+		t.Fatalf("ReasonParams = %+v, want nil", w.ReasonParams)
+	}
+	if len(tt.sessions.calls) != 0 {
+		t.Fatal("dispatched after a lookup failure")
+	}
+}
+
+func TestTransitionTrigger_DisplayNameFallback(t *testing.T) {
+	fail := func(tt *triggerTest) model.WorkItemWarning {
+		tt.setActions(trigPrompt(model.SessionPolicyReuse))
+		tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+			return nil, errTransitionNoSession()
+		}
+		return wantReason(t, tt.run(context.Background()), "transition_action_no_session")
+	}
+
+	t.Run("ListStatuses errors", func(t *testing.T) {
+		tt := newTriggerTest()
+		tt.statuses.err = errors.New("db down")
+		w := fail(tt)
+		if w.Params["from_name"] != "open" || w.Params["to_name"] != "in_progress" {
+			t.Fatalf("params = %+v", w.Params)
+		}
+	})
+
+	t.Run("the list lacks a status", func(t *testing.T) {
+		tt := newTriggerTest()
+		delete(tt.statuses.names, "in_progress")
+		w := fail(tt)
+		if w.Params["from_name"] != "Open" || w.Params["to_name"] != "in_progress" {
+			t.Fatalf("params = %+v", w.Params)
+		}
+	})
+
+	t.Run("a blank display name falls back", func(t *testing.T) {
+		tt := newTriggerTest()
+		tt.statuses.names["open"] = ""
+		w := fail(tt)
+		if w.Params["from_name"] != "open" {
+			t.Fatalf("params = %+v", w.Params)
+		}
+	})
+}
+
+func TestTransitionTrigger_StatusesLoadedOnce(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if tt.statuses.calls != 1 {
+		t.Fatalf("ListStatuses calls = %d, want 1", tt.statuses.calls)
+	}
+}
+
+func TestTransitionTrigger_StatusesLoadedOnceAfterError(t *testing.T) {
+	tt := newTriggerTest()
+	tt.statuses.err = errors.New("db down")
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), trigPrompt(model.SessionPolicyReuse))
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if tt.statuses.calls != 1 {
+		t.Fatalf("ListStatuses calls = %d, want 1 even after an error", tt.statuses.calls)
+	}
+}
+
+func TestTransitionTrigger_NowDefaultsToTheWallClock(t *testing.T) {
+	tt := newTriggerTest()
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Now = nil })
+	tt.setActions(trigPrompt(model.SessionPolicyReuse))
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if len(tt.sessions.calls) != 1 {
+		t.Fatalf("dispatches = %d, want 1", len(tt.sessions.calls))
+	}
+}

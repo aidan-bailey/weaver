@@ -115,6 +115,19 @@ test.describe('Memory graph', () => {
     await page.getByRole('combobox', { name: 'File' }).selectOption(DB_SETUP);
     await expect(summary(page)).toHaveText('2 entities · 1 fact');
     await expect(page.getByLabel('Memory graph')).toBeVisible();
+
+    // A canvas chunk that fails to load (a network blip, or an upgrade that removed the old hashed
+    // chunk) shows the error and Retry in place of the canvas, not a blank app; Retry loads it again.
+    const chunk = '**/assets/MemoryGraphCanvas-*.js';
+    await page.route(chunk, (route) => route.abort());
+    await page.reload();
+    const failed = page.getByRole('alert').filter({ hasText: "Couldn't load the graph" });
+    await expect(failed).toBeVisible();
+    await expect(summary(page)).toHaveText('2 entities · 1 fact');
+    await page.unroute(chunk);
+    await failed.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(page.getByLabel('Memory graph')).toBeVisible();
+    await expect(failed).toHaveCount(0);
   });
 
   test('older facts and the entity detail panel', async ({ page, request, testUser, testProject, repo }) => {

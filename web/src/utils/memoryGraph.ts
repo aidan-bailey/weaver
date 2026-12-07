@@ -73,22 +73,26 @@ export interface GraphColors {
   olderLink: string
 }
 
+// Tailwind shades, checked on screenshots in both themes. Node captions are drawn in black or white
+// by contrast with the node, and link captions on a box of the background colour, so both stay
+// readable. An invalid link is amber at reduced opacity (and dashed); an older one fades towards
+// the background.
 const LIGHT: GraphColors = {
-  background: '#ffffff',
-  foreground: '#1f2937',
-  node: '#6366f1',
-  link: '#64748b',
-  invalidLink: '#fca5a5',
-  olderLink: '#cbd5e1',
+  background: '#ffffff', // white
+  foreground: '#111827', // gray-900
+  node: '#6366f1', // indigo-500
+  link: '#6b7280', // gray-500
+  invalidLink: '#d97706b3', // amber-600 at 70%
+  olderLink: '#9ca3af', // gray-400
 }
 
 const DARK: GraphColors = {
-  background: '#0f172a',
-  foreground: '#e2e8f0',
-  node: '#818cf8',
-  link: '#94a3b8',
-  invalidLink: '#b45353',
-  olderLink: '#475569',
+  background: '#111827', // gray-900
+  foreground: '#f3f4f6', // gray-100
+  node: '#818cf8', // indigo-400
+  link: '#9ca3af', // gray-400
+  invalidLink: '#f59e0bb3', // amber-500 at 70%
+  olderLink: '#4b5563', // gray-600
 }
 
 export function graphColors(theme: 'light' | 'dark'): GraphColors {

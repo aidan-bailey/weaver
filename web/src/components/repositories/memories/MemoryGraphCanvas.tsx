@@ -57,6 +57,11 @@ export default function MemoryGraphCanvas({
     if (height > 0) canvas.setHeight(Math.floor(height))
     canvas.setConfig({
       captionsKeys: ['name'],
+      // A repository's graph is many small components, which the default forces push far apart; the
+      // fit then zooms out below the library's label threshold (zoom 1) and no caption is drawn.
+      // Pull the components together, and keep captions until the graph is far zoomed out.
+      simulation: { centerStrength: 0.2, chargeStrength: -200 },
+      largeGraph: { lowZoomThreshold: 0.25 },
       linkLineDash: (l: GraphLink) => (l.data.dashed ? [4, 4] : []),
       eventHandlers: {
         onNodeClick: (node: GraphNode) => handlers.current.onEntityClick(String(node.data.entityId)),

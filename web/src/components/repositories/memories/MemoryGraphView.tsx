@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, type ReactElement } from 'react'
+import { Component, lazy, Suspense, useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
@@ -20,6 +20,23 @@ import {
 import type { MemoryFactSource, MemoryFile, MemoryGraphFact } from '@/utils/memoryTypes'
 
 const MemoryGraphCanvas = lazy(() => import('./MemoryGraphCanvas'))
+
+/**
+ * Shows `fallback` instead of its children once they throw: a canvas chunk that fails to load (a
+ * network blip, or an upgrade that removed the old hashed chunk while the tab was open) or a canvas
+ * that throws. `web/src` has no error boundary, so without this the whole app would unmount.
+ */
+class CanvasBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
+}
 
 const SOURCE_LINK = 'font-mono text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300'
 const CHECKBOX = 'rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800'
@@ -149,24 +166,38 @@ export function MemoryGraphView({
     canvas = <p className="py-8 text-center text-sm text-gray-500 dark:text-gray-400">{t('memories.graph.noMatch')}</p>
   } else {
     canvas = (
-      <Suspense
+      <CanvasBoundary
         fallback={
-          <div className="flex items-center justify-center py-12">
-            <Spinner />
+          <div role="alert" className="flex flex-wrap items-center justify-center gap-2 py-12 text-sm text-red-700 dark:text-red-400">
+            <span>{t('memories.graph.loadFailed')}</span>
+            {/* A reload, not a new import(): the browser keeps a failed module import for the life of
+                the page, and after an upgrade only the new page knows the new chunk's name. The
+                filters are in the address, so nothing is lost. */}
+            <Button size="sm" variant="secondary" onClick={() => window.location.reload()}>
+              {t('memories.graph.retry')}
+            </Button>
           </div>
         }
       >
-        <MemoryGraphCanvas
-          data={canvasData}
-          colors={colors}
-          selectedFactId={selectedFact?.id ?? null}
-          selectedEntityId={selectedEntity?.id ?? null}
-          label={t('memories.graph.canvasLabel')}
-          onFactClick={(id) => setSelected({ kind: 'fact', id })}
-          onEntityClick={(id) => setSelected({ kind: 'entity', id })}
-          onBackgroundClick={() => setSelected(null)}
-        />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center py-12">
+              <Spinner />
+            </div>
+          }
+        >
+          <MemoryGraphCanvas
+            data={canvasData}
+            colors={colors}
+            selectedFactId={selectedFact?.id ?? null}
+            selectedEntityId={selectedEntity?.id ?? null}
+            label={t('memories.graph.canvasLabel')}
+            onFactClick={(id) => setSelected({ kind: 'fact', id })}
+            onEntityClick={(id) => setSelected({ kind: 'entity', id })}
+            onBackgroundClick={() => setSelected(null)}
+          />
+        </Suspense>
+      </CanvasBoundary>
     )
   }
 

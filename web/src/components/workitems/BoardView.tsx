@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { useUpdateWorkItem } from '@/hooks/useWorkItems'
@@ -10,6 +10,16 @@ import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 import { getLocalizedError } from '@/utils/apiError'
 import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
+import {
+  NO_PENDING_MOVES,
+  dropMove,
+  pendingTarget,
+  pruneSettledMoves,
+  settleMove,
+  startMove,
+  statusWithPending,
+  type PendingMoves,
+} from '@/utils/pendingMoves'
 import { hasIncompleteSubItems, remainingSubItems } from '@/utils/subItems'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { statusBoardColumns } from '@/utils/workItemBoard'
@@ -36,6 +46,11 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
   const [transitionMessages, setTransitionMessages] = useState<string[]>([])
   // Moves still waiting for the API: the banner is cleared only when none is, so a second move keeps the first one's warning.
   const movesInFlight = useRef(0)
+  // Where each moving card sits until its move is done and the items show it there; the API can hold a move for a minute while actions run.
+  const [pending, setPending] = useState<PendingMoves>(NO_PENDING_MOVES)
+  useEffect(() => {
+    setPending((prev) => pruneSettledMoves(prev, items))
+  }, [items, pending])
 
   const columns = useMemo(
     () => statusBoardColumns(statuses, (s) => t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })),
@@ -52,12 +67,15 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
       }
       if (movesInFlight.current === 0) setTransitionMessages([])
       movesInFlight.current++
+      setPending((prev) => startMove(prev, item.id, toStatus))
       try {
         const data = await updateMutation.mutateAsync({ itemNumber: item.item_number, input: { status: toStatus } })
+        setPending((prev) => settleMove(prev, item.id))
         const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, item.display_id))
         if (added.length > 0) setTransitionMessages((prev) => [...prev, ...added])
       } catch {
-        // The red banner reads the mutation's error state.
+        // The card goes back at once; the red banner reads the mutation's error state.
+        setPending((prev) => dropMove(prev, item.id))
       } finally {
         movesInFlight.current--
       }
@@ -72,12 +90,14 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
     return {
       canDrop: (item, toKey) => {
         if (!transitionsMap) return false
+        if (pendingTarget(pending, item) !== undefined) return false
         if (item.status === toKey) return false
         if (!allowedFrom(item).includes(toKey)) return false
         if (hasIncompleteSubItems(item.sub_item_summary) && isDone(toKey)) return false
         return true
       },
       targets: (item) => {
+        if (pendingTarget(pending, item) !== undefined) return []
         const incompleteCount = remainingSubItems(item.sub_item_summary)
         return allowedFrom(item).map((toStatus) => {
           const ws = statuses.find((s) => s.name === toStatus)
@@ -90,7 +110,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
       },
       onMove: (item, toKey) => { void moveItem(item, toKey) },
     }
-  }, [readOnly, transitionsMap, statuses, t, moveItem])
+  }, [readOnly, transitionsMap, statuses, t, moveItem, pending])
 
   const banner = (
     <>
@@ -119,7 +139,8 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
     <WorkItemBoard
       items={items}
       columns={columns}
-      columnOf={(item) => item.status}
+      columnOf={(item) => statusWithPending(pending, item)}
+      isPending={(item) => pendingTarget(pending, item) !== undefined}
       hrefFor={hrefFor}
       onOpen={onItemClick}
       strikethroughCompleted={strikethroughCompleted}

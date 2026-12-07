@@ -87,12 +87,29 @@ export function WorkItemDetailPage() {
       ? transitionState.messages
       : []
   const dismissTransitionMessages = useCallback(() => setTransitionState(null), [])
+  // The status change waiting for the API, with the item it belongs to: a move that starts agent sessions holds
+  // its response for a minute or more, and the sidebar shows the requested status until the item catches up.
+  const [statusEdit, setStatusEdit] = useState<{ projectKey: string; itemNumber: number; status: string; type?: string; settled: boolean } | null>(null)
+  const pendingStatusEdit =
+    statusEdit && statusEdit.projectKey === (projectKey ?? '') && statusEdit.itemNumber === itemNumber &&
+    !(statusEdit.settled && item?.status === statusEdit.status)
+      ? { status: statusEdit.status, type: statusEdit.type }
+      : undefined
+  useEffect(() => {
+    if (statusEdit?.settled && item && item.status === statusEdit.status) setStatusEdit(null)
+  }, [statusEdit, item])
   /** A sidebar edit. A status change clears the shown warnings, and the actions it fails are added to them. */
   const updateFromSidebar = async (input: UpdateWorkItemInput) => {
     const target = { projectKey: projectKey ?? '', itemNumber }
-    if (input.status !== undefined) setTransitionState(null)
+    if (input.status !== undefined) {
+      setTransitionState(null)
+      setStatusEdit({ ...target, status: input.status, type: input.type, settled: false })
+    }
     try {
       const data = await updateMutation.mutateAsync({ itemNumber, input })
+      if (input.status !== undefined) {
+        setStatusEdit((prev) => (prev && prev.projectKey === target.projectKey && prev.itemNumber === target.itemNumber ? { ...prev, settled: true } : prev))
+      }
       const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))
       if (added.length === 0) return
       setTransitionState((prev) => {
@@ -100,7 +117,10 @@ export function WorkItemDetailPage() {
         return { ...target, messages: [...kept, ...added] }
       })
     } catch {
-      // The update error shows from the mutation's error state.
+      // The update error shows from the mutation's error state; the select goes back to the item's status.
+      if (input.status !== undefined) {
+        setStatusEdit((prev) => (prev && prev.projectKey === target.projectKey && prev.itemNumber === target.itemNumber ? null : prev))
+      }
     }
   }
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
@@ -756,6 +776,7 @@ export function WorkItemDetailPage() {
             typeWorkflows={typeWorkflows}
             allWorkflows={allWorkflows}
             onUpdate={updateFromSidebar}
+            pendingStatusEdit={pendingStatusEdit}
             onDelete={() => setShowDelete(true)}
             readOnly={readOnly}
             transitionMessages={transitionMessages}
@@ -787,6 +808,7 @@ export function WorkItemDetailPage() {
           typeWorkflows={typeWorkflows}
           allWorkflows={allWorkflows}
           onUpdate={updateFromSidebar}
+          pendingStatusEdit={pendingStatusEdit}
           onDelete={() => { setShowProperties(false); setShowDelete(true) }}
           readOnly={readOnly}
           transitionMessages={transitionMessages}

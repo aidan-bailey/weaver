@@ -174,6 +174,9 @@ type UpdateWorkItemInput struct {
 	EstimatedSeconds *int
 	ClearEstimate    bool
 	CustomFields     map[string]interface{}
+	// RunTransitionActions asks UpdateWithWarnings to run the transition's
+	// actions after a status change. Only a person's move sets it.
+	RunTransitionActions bool
 }
 
 // CreateTimeEntryInput holds the input for logging a time entry.
@@ -262,6 +265,7 @@ type WorkItemService struct {
 	publisher     EventPublisher
 	embedCache    *FeatureFlagCache
 	agentSessions AgentSessionEnder
+	trigger       TransitionTrigger
 	repoLinks       WorkItemSourceRepoRepository
 	repoCatalog     WorkItemSourceRepoCatalog
 	repoAssignments WorkItemSourceRepoAssignments
@@ -388,6 +392,24 @@ func (s *WorkItemService) SetAgentSessions(e AgentSessionEnder) { s.agentSession
 func (s *WorkItemService) SetSLANotifications(repo SLANotificationRepository) {
 	s.slaNotifications = repo
 }
+
+// TransitionMove describes a saved status change within one workflow.
+type TransitionMove struct {
+	Project    *model.Project
+	Item       *model.WorkItem // as saved, after the move
+	WorkflowID uuid.UUID
+	From, To   string
+}
+
+// TransitionTrigger runs the actions bound to a status transition and returns
+// a warning for each one that failed. It never stops the update.
+type TransitionTrigger interface {
+	Run(ctx context.Context, info *model.AuthInfo, move TransitionMove) []model.WorkItemWarning
+}
+
+// SetTransitionTrigger configures the trigger UpdateWithWarnings runs after a
+// flagged status change.
+func (s *WorkItemService) SetTransitionTrigger(t TransitionTrigger) { s.trigger = t }
 
 // SetEmbedCache configures the feature flag cache for semantic search indexing.
 func (s *WorkItemService) SetEmbedCache(cache *FeatureFlagCache) { s.embedCache = cache }
@@ -771,7 +793,9 @@ func (s *WorkItemService) Update(ctx context.Context, info *model.AuthInfo, proj
 
 // UpdateWithWarnings is Update, also returning advice about the change: a
 // blocked_item_started warning when the update moves an item with open
-// blockers into an in-progress status. Warnings never stop the update.
+// blockers into an in-progress status, and a transition_action_failed warning
+// for each transition action that failed when input.RunTransitionActions is
+// set. Warnings never stop the update.
 func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, input UpdateWorkItemInput) (*model.WorkItem, []model.WorkItemWarning, error) {
 	project, err := s.projects.GetByKey(ctx, projectKey)
 	if err != nil {
@@ -795,6 +819,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	var watcherChanges []fieldChange
 	var statusOld, statusNew, statusCategory string // for status change notification
 	var statusOldCategory string                     // category before the status change
+	var statusWorkflowID uuid.UUID                   // workflow that validated the status change
 
 	// Apply changes and record events
 	if input.Title != nil && *input.Title != item.Title {
@@ -902,6 +927,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			// already verified the new status exists in the target workflow.
 			// Normal transition rules don't apply across workflow boundaries.
 			if !typeChanged {
+				statusWorkflowID = wfID
 				valid, err := s.workflows.ValidateTransition(ctx, wfID, item.Status, *input.Status)
 				if err != nil {
 					return nil, nil, fmt.Errorf("validating transition: %w", err)
@@ -1247,8 +1273,29 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	// Publish embed.index event for semantic search (reindex on update)
 	publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, item.ID, &project.ID)
 
-	// Re-fetch to get updated timestamp
-	updated, err := s.items.GetByProjectAndNumber(ctx, project.ID, item.ItemNumber)
+	// Run the transition's actions, only for a flagged status change inside one
+	// workflow: a type change crosses workflows and has no transition to run.
+	var triggerWarnings []model.WorkItemWarning
+	triggerRan := false
+	if input.RunTransitionActions && statusNew != "" && !typeChanged && statusWorkflowID != uuid.Nil && s.trigger != nil {
+		triggerWarnings = s.trigger.Run(ctx, info, TransitionMove{
+			Project:    project,
+			Item:       item,
+			WorkflowID: statusWorkflowID,
+			From:       statusOld,
+			To:         statusNew,
+		})
+		triggerRan = true
+	}
+
+	// Re-fetch to get updated timestamp. The trigger can run for a minute or
+	// more, and a browser that left meanwhile cancels ctx: the move and its
+	// actions stand, so the re-fetch must not fail the response.
+	fetchCtx := ctx
+	if triggerRan {
+		fetchCtx = context.WithoutCancel(ctx)
+	}
+	updated, err := s.items.GetByProjectAndNumber(fetchCtx, project.ID, item.ItemNumber)
 	if err != nil {
 		return nil, nil, fmt.Errorf("fetching updated work item: %w", err)
 	}
@@ -1261,6 +1308,7 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			warnings = append(warnings, *w)
 		}
 	}
+	warnings = append(warnings, triggerWarnings...)
 	return &enriched[0], warnings, nil
 }
 

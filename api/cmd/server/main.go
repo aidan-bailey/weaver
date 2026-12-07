@@ -37,6 +37,10 @@ import (
 // commitSHA is set at build time via -ldflags.
 var commitSHA = "dev"
 
+// minTransitionActionTimeout is the floor under which LOOM_TRANSITION_ACTION_TIMEOUT
+// warns: loom's Create takes up to 60 s, plus a margin.
+const minTransitionActionTimeout = 65 * time.Second
+
 func main() {
 	migrateOnly := flag.Bool("migrate-only", false, "Run migrations and exit")
 	flag.Parse()
@@ -348,10 +352,45 @@ func main() {
 			WeaverURL:      loomCfg.AgentWeaverURL,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
+		// A start_session action spends up to 60 s in loom's Create; a shorter
+		// deadline fires while that is in flight and the session may still start.
+		if loomCfg.TransitionActionTimeout < minTransitionActionTimeout {
+			log.Warn().Dur("timeout", loomCfg.TransitionActionTimeout).
+				Msgf("LOOM_TRANSITION_ACTION_TIMEOUT is under %s, loom's session start timeout plus its margin: a start_session action can time out while loom is still starting the session", minTransitionActionTimeout)
+		}
 	}
 	agentSessionService := service.NewAgentSessionService(agentDeps)
 	workItemService.SetAgentSessions(agentSessionService)
 	agentSessionService.SetItemProgress(workItemService)
+
+	// Transition triggers: after a person's status change, run the exact
+	// transition's agentic actions. AgentUserEmail and ActionTimeout stay at
+	// their zero values when loom is off.
+	transitionPrompts := service.NewTransitionPromptService(service.TransitionPromptDeps{
+		Items:         workItemService,
+		Members:       projectService,
+		Projects:      projectRepo,
+		TypeWorkflows: typeWorkflowRepo,
+		Workflows:     workflowRepo,
+		Namespaces:    projectRepo,
+		BaseURL:       cfg.BaseURL,
+	})
+	transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
+		Runs: repository.NewTransitionActionRunRepository(db),
+	})
+	triggerDeps := service.TransitionTriggerDeps{
+		Actions:  transitionActionService,
+		Renderer: transitionPrompts,
+		Sessions: agentSessionService,
+		Recorder: transitionOutputs,
+		Events:   workItemEventRepo,
+		Statuses: workflowRepo,
+	}
+	if loomCfg != nil {
+		triggerDeps.AgentUserEmail = loomCfg.AgentUser
+		triggerDeps.ActionTimeout = loomCfg.TransitionActionTimeout
+	}
+	workItemService.SetTransitionTrigger(service.NewTransitionTriggerService(triggerDeps))
 
 	// Repository memories: Claude's memory topic files, kept for Loom. Writes
 	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.

@@ -669,6 +669,11 @@ func (h *WorkItemHandler) Update(w http.ResponseWriter, r *http.Request) {
 		input.CustomFields = cf
 	}
 
+	// Only this handler path is a person's move; code that calls the service
+	// directly leaves the flag unset, so its status changes run no transition
+	// actions.
+	input.RunTransitionActions = true
+
 	item, warnings, err := h.items.UpdateWithWarnings(r.Context(), info, projectKey, itemNumber, input)
 	if err != nil {
 		handleWorkItemError(w, r, err, "failed to update work item")

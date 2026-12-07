@@ -780,6 +780,20 @@ export async function setProjectTypeWorkflow(
   if (!res.ok()) throw new Error(`Set type workflow failed (${res.status()}): ${await res.text()}`);
 }
 
+/** Sets the project's default workflow, the one its board and list page show (they don't resolve a per-type workflow). */
+export async function setProjectDefaultWorkflow(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  workflowId: string,
+): Promise<void> {
+  const res = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { default_workflow_id: workflowId },
+  });
+  if (!res.ok()) throw new Error(`Set project default workflow failed (${res.status()}): ${await res.text()}`);
+}
+
 export interface WorkflowDetail {
   id: string;
   project_id?: string;

@@ -12,6 +12,7 @@ import type { WorkItemEvent } from '@/api/workitems'
 import type { ProjectMember } from '@/api/projects'
 import { safeRepoHref } from '@/utils/sourceRepo'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
+import { formatTransitionActionEvent } from '@/utils/transitionWarnings'
 
 /** Fields whose values are user UUIDs that should be resolved to display names */
 const userFields = new Set(['assignee_id', 'reporter_id'])
@@ -39,6 +40,8 @@ function fieldLabel(name: string, t: TFunction): string {
 }
 
 function formatEventLabel(event: WorkItemEvent, t: TFunction): string {
+  const transitionAction = formatTransitionActionEvent(event, (k, p) => t(k, p))
+  if (transitionAction) return transitionAction
   if (event.event_type === 'created') return t('activity.createdItem')
   if (event.event_type === 'comment_added') return t('activity.addedComment')
   if (event.event_type === 'comment_updated') return t('activity.editedComment')

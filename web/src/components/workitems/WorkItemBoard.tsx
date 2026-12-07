@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { PriorityBadge } from './PriorityBadge'
 import { RepoTags } from './RepoTags'
 import { ParentChip, SubItemRollup } from './SubItemBadges'
@@ -58,6 +58,8 @@ export interface WorkItemBoardProps<T extends WorkItem> {
   agentSessions?: ReadonlyMap<string, AgentSession>
   /** Absent: the board is read-only, with no drag and no "Move to" menu. */
   moves?: BoardMoves<T>
+  /** True while an item's move is in flight: its card shows a spinner and can't be dragged. Absent: no card is pending. */
+  isPending?: (item: T) => boolean
   /** Shown above the columns. */
   banner?: ReactNode
 }
@@ -74,6 +76,7 @@ export function WorkItemBoard<T extends WorkItem>({
   strikethroughCompleted = true,
   agentSessions,
   moves,
+  isPending,
   banner,
 }: WorkItemBoardProps<T>) {
   const { t } = useTranslation()
@@ -233,6 +236,7 @@ export function WorkItemBoard<T extends WorkItem>({
                       agentSession={agentSessions?.get(item.id)}
                       moves={moves}
                       isDragging={draggedItem?.id === item.id}
+                      isPending={isPending?.(item) ?? false}
                       isCompleted={completed}
                       onOpen={() => onOpen(item)}
                       onMiddleClick={() => openInNewWindow(hrefFor(item))}
@@ -264,6 +268,7 @@ function BoardCard<T extends WorkItem>({
   agentSession,
   moves,
   isDragging,
+  isPending = false,
   isCompleted,
   onOpen,
   onMiddleClick,
@@ -279,6 +284,7 @@ function BoardCard<T extends WorkItem>({
   agentSession?: AgentSession
   moves?: BoardMoves<T>
   isDragging?: boolean
+  isPending?: boolean
   isCompleted?: boolean
   onOpen: () => void
   onMiddleClick: () => void
@@ -291,8 +297,9 @@ function BoardCard<T extends WorkItem>({
 
   return (
     <div
-      className={`bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-3 shadow-sm hover:shadow-md cursor-pointer relative ${isDragging ? 'opacity-50' : ''}`}
-      draggable={moves !== undefined}
+      className={`bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-3 shadow-sm hover:shadow-md cursor-pointer relative ${isDragging ? 'opacity-50' : ''} ${isPending ? 'opacity-60' : ''}`}
+      aria-busy={isPending || undefined}
+      draggable={moves !== undefined && !isPending}
       onClick={onOpen}
       {...middleClickProps(onMiddleClick)}
       onDragStart={(e) => {
@@ -310,6 +317,9 @@ function BoardCard<T extends WorkItem>({
         <span className={isCompleted ? 'opacity-40' : ''}><PriorityBadge priority={item.priority} /></span>
         {showStatus && (
           <span className={isCompleted ? 'opacity-40' : ''}><StatusBadge status={item.status} statuses={statuses} /></span>
+        )}
+        {isPending && (
+          <Loader2 role="status" aria-label={t('common.saving')} className="ml-auto h-3.5 w-3.5 animate-spin text-gray-400 dark:text-gray-500" />
         )}
         {targets.length > 0 && (
           <div className="relative ml-auto" onClick={(e) => e.stopPropagation()}>

@@ -12,8 +12,13 @@ export interface BlockerSummary {
 /** Advice the API returns alongside a successful update. */
 export interface WorkItemWarning {
   code: string
-  blockers: string[]
-  hidden_blockers: number
+  /** Set on `blocked_item_started`; null or absent on other warnings. */
+  blockers?: string[] | null
+  hidden_blockers?: number
+  /** Set on `transition_action_failed`; every value is a string. */
+  params?: Record<string, string>
+  /** Params for translating `params.reason` as an `errors.<reason>` key. */
+  reason_params?: Record<string, string>
 }
 
 /** True when the item has at least one open blocker. */

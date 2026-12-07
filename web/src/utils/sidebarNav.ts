@@ -35,6 +35,7 @@ import {
   ToggleRight,
   FolderGit2,
   Bot,
+  Sparkles,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { projectPath } from '@/utils/globalView'
@@ -169,8 +170,12 @@ export function scopedNavItems(
   })
 }
 
-/** User Preferences pages. Available to every signed-in user. */
-export function preferencesNavItems(t: Translate): SidebarNavItem[] {
+/**
+ * User Preferences pages. Available to every signed-in user, except Assistant
+ * skills, which `opts.assistantSkills` adds for system admins (the assistant
+ * is not open to anyone else).
+ */
+export function preferencesNavItems(t: Translate, opts: { assistantSkills?: boolean } = {}): SidebarNavItem[] {
   const base = '/preferences'
   return [
     { to: `${base}/profile`, label: t('preferences.sidebar.profile'), icon: User, end: false },
@@ -178,6 +183,9 @@ export function preferencesNavItems(t: Translate): SidebarNavItem[] {
     { to: `${base}/appearance`, label: t('preferences.sidebar.appearance'), icon: Palette, end: false },
     { to: `${base}/notifications`, label: t('preferences.sidebar.notifications'), icon: Bell, end: false },
     { to: `${base}/authentication`, label: t('preferences.sidebar.authentication'), icon: Lock, end: false },
+    ...(opts.assistantSkills
+      ? [{ to: `${base}/assistant-skills`, label: t('preferences.sidebar.assistantSkills'), icon: Sparkles, end: false }]
+      : []),
   ]
 }
 
@@ -193,5 +201,6 @@ export function systemSettingsNavItems(t: Translate): SidebarNavItem[] {
     { to: `${base}/integrations`, label: t('admin.sidebar.integrations'), icon: Plug, end: false },
     { to: `${base}/repositories`, label: t('admin.sidebar.repositories'), icon: FolderGit2, end: false },
     { to: `${base}/features`, label: t('admin.sidebar.features'), icon: ToggleRight, end: false },
+    { to: `${base}/assistant-skills`, label: t('admin.sidebar.assistantSkills'), icon: Sparkles, end: false },
   ]
 }

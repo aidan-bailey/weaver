@@ -33,4 +33,5 @@ const (
 	PathAgentSessions    = "agent-sessions"
 	PathAssistant        = "assistant"
 	PathTransitionActions = "actions"
+	PathAssistantSkills   = "assistant-skills"
 )

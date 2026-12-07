@@ -24,6 +24,7 @@ import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete'
 import { getLocalizedError } from '@/utils/apiError'
 import { TeamsPage } from './TeamsPage'
 import { ProjectRepositoriesTab } from '@/components/repositories/ProjectRepositoriesTab'
+import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
 import type { UserSearchResult } from '@/api/users'
 
 function TruncatedName({ name, className }: { name: string; className?: string }) {
@@ -345,6 +346,7 @@ export function ProjectSettingsPage() {
       { key: 'invites', label: t('projects.settings.tab.invites') },
       { key: 'workItems', label: t('projects.settings.tab.workItems') },
       { key: 'repositories', label: t('projects.settings.tab.repositories') },
+      { key: 'assistantSkills', label: t('assistantSkills.tab') },
     ] : []),
   ]
 
@@ -933,6 +935,14 @@ export function ProjectSettingsPage() {
             <p className="text-sm text-gray-500 dark:text-gray-400">{t('projects.settings.noInvites')}</p>
           )}
         </div>
+      )}
+
+      {/* ───── Assistant skills tab ───── */}
+      {effectiveTab === 'assistantSkills' && (
+        <AssistantSkillsManager
+          scopeRef={{ scope: 'project', namespace: activeNamespace?.slug ?? 'default', projectKey: project.key }}
+          canManage={canManageMembers}
+        />
       )}
 
       {/* ───── Work Items tab ───── */}

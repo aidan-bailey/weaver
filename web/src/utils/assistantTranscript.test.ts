@@ -25,6 +25,20 @@ describe('transcript', () => {
     expect(s.items[1]).toMatchObject({ approvalId: 'a0', pending: true })
   })
 
+  it('copies the invoked skill of a user message onto its item', () => {
+    const skill = { id: 's1', scope: 'project' as const, name: 'triage', version: 3 }
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [
+        { id: 'u1', role: 'user', content: { text: '/triage this', skill }, created_at: '2026-12-02T10:00:00Z' },
+        { id: 'u2', role: 'user', content: { text: 'plain' }, created_at: '2026-12-02T10:00:01Z' },
+      ],
+    })
+    expect(s.items[0].skill).toEqual(skill)
+    expect(s.items[1].skill).toBeUndefined()
+  })
+
   it('accumulates deltas and moves them into an assistant item on text_done', () => {
     let s = transcriptFromView({ ...view, partial_text: '', messages: [], pending_approvals: [] })
     s = applyAssistantEvent(s, ev({ seq: 5, type: 'text_delta', text: 'Hel' }))

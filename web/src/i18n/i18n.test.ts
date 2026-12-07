@@ -43,6 +43,14 @@ const SAME_VALUE_ALLOWED = new Set([
   'repositories.code.branches', // de, fr, pt: git's own word "Branches"
   'repositories.code.tags', // de, pt: git's own word "Tags"
   'scope.global', // de, es, fr, pt: "Global" is the word there too
+  'assistantSkills.scope.global', // de, es, fr, pt: "Global" is the word there too
+  'assistantSkills.scope.user', // es: "Personal" is the word there too
+  'assistantSkills.version', // "v{{version}}": an abbreviation and a number
+  'assistantSkills.weaver', // the product name
+  'assistantSkills.form.name', // de: "Name" is the word there too
+  'assistantSkills.form.description', // fr: "Description" is the word there too
+  'assistantSkills.form.body', // fr: "Instructions" is the word there too
+  'assistantSkills.form.bodyCounter', // es, pt: "bytes" is the word there too
 
   // Placeholder examples (emails, domains, format strings)
   'repositories.urlPlaceholder',

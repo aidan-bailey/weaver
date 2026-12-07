@@ -109,7 +109,9 @@ function askApproval(c, proc, tool, summary) {
 
 async function playTurn(c, proc, record) {
   const text = record.text
-  const userText = text.includes(PREAMBLE_END) ? text.slice(text.indexOf(PREAMBLE_END) + PREAMBLE_END.length) : text
+  // A skill turn leads with its <skill …>…</skill> block, ahead of the page context: the trigger words match only what the person typed.
+  const afterSkill = text.replace(/^<skill [^>]*>[\s\S]*?<\/skill>\s*/, '')
+  const userText = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(afterSkill.indexOf(PREAMBLE_END) + PREAMBLE_END.length) : afterSkill
   const alive = () => c.proc === proc && !proc.gone
   await tick()
   if (!alive()) return

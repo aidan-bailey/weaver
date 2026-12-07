@@ -46,7 +46,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, and `memory.ingest` and `memory.curate` when Graphiti is configured).
+  `MIRROR_DIR` is set, and `memory.ingest` and `memory.curate` when Graphiti is configured, plus
+  `memory.embed` when `OLLAMA_URL` is also set).
 
 ### Semantic search
 
@@ -179,7 +180,8 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
   /api/v1/memories/search?q=&repository_id=&limit=` and the MCP tools `search_memories` and
   `read_memory` find text in every stored version of the memories of the repositories the caller
   can read, with Postgres full-text search (`websearch_to_tsquery`, ranked by `ts_rank`,
-  snippets by `ts_headline` with matches marked `**…**`).
+  snippets by `ts_headline` with matches marked `**…**`). With the memory graph on, the response and the tool output also carry a
+  facts section (see **Fact search** in the memory graph section).
   - `memory_file_versions.search_vector` is a generated column over only the first 100,000
     characters of a version's content (migration `000077_memory_search`): `to_tsvector` fails
     past 1 MB (the worst measured 256 KiB file reaches 899 KB uncapped, and 4-byte text, which
@@ -257,6 +259,23 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   `409 memory_proposal_stale` when a base moved. Reject and regenerate are the other two actions.
   Curation versions are skipped at discovery, so an accepted edit is never re-ingested; the
   facts it removed show as resolved until a newer version is ingested.
+- **Fact search.** `GET /api/v1/memories/search` and `search_memories` add a `facts` section
+  (`mode`, `results`, `truncated`) read from the `memory_facts` copy only, never from Graphiti, so
+  it works while the service is down. Migration
+  `api/internal/database/migrations/000082_memory_fact_search.up.sql` adds
+  `memory_facts.search_vector` and `embedding` / `embedding_model`. The worker task `memory.embed`
+  (`api/internal/service/memory_fact_embed.go`, only when `OLLAMA_URL` is set, on
+  `GRAPHITI_INGEST_INTERVAL`) fills the vectors with `OLLAMA_MODEL` and re-embeds a fact whose text
+  or model changed. Search (`api/internal/service/memory_fact_search.go`) runs one query that fuses a
+  keyword list (any word of the query) and a cosine list (similarity of at least 0.5) by reciprocal
+  rank fusion, behind the caught-up gate: only a repository whose `caught_up_at` is set has
+  searchable facts (the SQL gate), and a search scoped to one that is still extracting answers
+  `catching_up` with no results. Each result's validity, replacements and sources come from
+  `computeFactView`, the same view as the audit page. `mode` is one of four values: `hybrid`
+  (keyword and meaning), `keyword` (the query could not be embedded), `catching_up` and `off`
+  (Graphiti is not configured). The API tries to embed the query with a 2 s timeout and falls
+  back to keywords alone; it never reads the Ollama probe, so the work-item semantic search
+  switch does not affect it.
 - **Rebuild.** `POST /api/v1/admin/repositories/{repoId}/memories/rebuild` (system admin only,
   since it spends API money) drops the repository's graph, facts and state rows and supersedes
   its open proposals; the next discovery pass replays every live version. A rebuild forgets

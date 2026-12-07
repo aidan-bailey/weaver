@@ -272,8 +272,11 @@ const (
 		WHERE g.source_repository_id = r.source_repository_id AND g.state = 'pending')
 	ORDER BY r.curation_due_at, r.source_repository_id`
 
+	// mgClearCurationDueQuery clears only a due time the run started with: ingest
+	// sets it to now plus the debounce, so one set during the run is later than
+	// the run's start and survives.
 	mgClearCurationDueQuery = `UPDATE memory_graph_repos SET curation_due_at = NULL, updated_at = now()
-	WHERE source_repository_id = $1`
+	WHERE source_repository_id = $1 AND curation_due_at <= $2`
 
 	mgOpenProposalsQuery = `SELECT id, status, reason, issue_keys, fact_ids::text[], created_at
 	FROM memory_proposals
@@ -917,9 +920,10 @@ func (r *MemoryGraphRepository) SetCurationDue(ctx context.Context, repoID uuid.
 }
 
 // ClearCurationDue marks the repository's curation done until the next ingest
-// schedules it again.
-func (r *MemoryGraphRepository) ClearCurationDue(ctx context.Context, repoID uuid.UUID) error {
-	if _, err := r.db.ExecContext(ctx, mgClearCurationDueQuery, repoID); err != nil {
+// schedules it again, unless it was scheduled after startedAt, when the run
+// that is finishing began.
+func (r *MemoryGraphRepository) ClearCurationDue(ctx context.Context, repoID uuid.UUID, startedAt time.Time) error {
+	if _, err := r.db.ExecContext(ctx, mgClearCurationDueQuery, repoID, startedAt.UTC()); err != nil {
 		return fmt.Errorf("clearing memory curation due: %w", err)
 	}
 	return nil

@@ -172,6 +172,7 @@ type mockCurationStore struct {
 	created    []model.MemoryProposal
 	superseded []uuid.UUID
 	cleared    []uuid.UUID
+	clearedAt  []time.Time
 	createErr  error
 }
 
@@ -181,8 +182,9 @@ func (m *mockCurationStore) FactGraph(_ context.Context, id uuid.UUID) (*model.M
 func (m *mockCurationStore) DueCurationRepos(context.Context, time.Time) ([]uuid.UUID, error) {
 	return m.due, nil
 }
-func (m *mockCurationStore) ClearCurationDue(_ context.Context, id uuid.UUID) error {
+func (m *mockCurationStore) ClearCurationDue(_ context.Context, id uuid.UUID, startedAt time.Time) error {
 	m.cleared = append(m.cleared, id)
+	m.clearedAt = append(m.clearedAt, startedAt)
 	return nil
 }
 func (m *mockCurationStore) OpenProposals(_ context.Context, id uuid.UUID) ([]model.MemoryProposal, error) {
@@ -452,5 +454,64 @@ func TestCurate_MissingFileSkipsGroupAndContinues(t *testing.T) {
 	}
 	if len(store.created) != 1 || store.created[0].RepoID != r2.id {
 		t.Errorf("created = %+v, want one for r2", store.created)
+	}
+}
+
+func TestCurate_ClearsDueWithRunStart(t *testing.T) {
+	r := newCurationRepo(1)
+	g := &mockGraphiti{draftFn: fixesAll}
+	s, store := newCurationTest(r, g)
+	if err := s.Curate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.clearedAt) != 1 || !store.clearedAt[0].Equal(memoryGraphNow) {
+		t.Errorf("cleared at %v, want the run's start %v", store.clearedAt, memoryGraphNow)
+	}
+}
+
+func TestCurate_CapWithProgressLeavesDue(t *testing.T) {
+	r := newCurationRepo(7)
+	g := &mockGraphiti{draftFn: func(n int, req graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+		if n == 3 { // one stored proposal is progress enough
+			return fixesAll(n, req)
+		}
+		return &graphiti.DraftResult{}, nil
+	}}
+	s, store := newCurationTest(r, g)
+	if err := s.Curate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.drafts) != memoryDraftsPerRepo || len(store.created) != 1 {
+		t.Fatalf("drafts = %d, created = %d, want %d and 1", len(g.drafts), len(store.created), memoryDraftsPerRepo)
+	}
+	if len(store.cleared) != 0 {
+		t.Errorf("cleared = %v, want the repository left due for the next batch", store.cleared)
+	}
+}
+
+func TestCurate_CapWithoutProgressClearsDue(t *testing.T) {
+	r := newCurationRepo(7)
+	g := &mockGraphiti{} // every draft comes back empty
+	s, store := newCurationTest(r, g)
+	if err := s.Curate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.drafts) != memoryDraftsPerRepo || len(store.created) != 0 {
+		t.Fatalf("drafts = %d, created = %d, want %d and 0", len(g.drafts), len(store.created), memoryDraftsPerRepo)
+	}
+	if !reflect.DeepEqual(store.cleared, []uuid.UUID{r.id}) {
+		t.Errorf("cleared = %v, want the repository, or it redrafts the same groups every run", store.cleared)
+	}
+}
+
+func TestCurate_NoCapClearsDueAfterStoring(t *testing.T) {
+	r := newCurationRepo(memoryDraftsPerRepo) // exactly the cap: nothing cut off
+	g := &mockGraphiti{draftFn: fixesAll}
+	s, store := newCurationTest(r, g)
+	if err := s.Curate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.created) != memoryDraftsPerRepo || !reflect.DeepEqual(store.cleared, []uuid.UUID{r.id}) {
+		t.Errorf("created = %d, cleared = %v, want %d and the repository", len(store.created), store.cleared, memoryDraftsPerRepo)
 	}
 }

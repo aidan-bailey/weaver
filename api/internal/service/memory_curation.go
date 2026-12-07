@@ -34,7 +34,7 @@ const (
 type MemoryCurationStore interface {
 	FactGraph(ctx context.Context, repoID uuid.UUID) (*model.MemoryFactGraph, error)
 	DueCurationRepos(ctx context.Context, now time.Time) ([]uuid.UUID, error)
-	ClearCurationDue(ctx context.Context, repoID uuid.UUID) error
+	ClearCurationDue(ctx context.Context, repoID uuid.UUID, startedAt time.Time) error
 	OpenProposals(ctx context.Context, repoID uuid.UUID) ([]model.MemoryProposal, error)
 	RejectedIssueKeys(ctx context.Context, repoID uuid.UUID) ([]string, error)
 	CreateProposal(ctx context.Context, p model.MemoryProposal) error
@@ -217,8 +217,11 @@ func proposalStale(p model.MemoryProposal, current map[string]model.MemoryVersio
 // down. For each repository whose curation is due it supersedes proposals gone
 // stale, finds the issues no proposal covers and no person rejected, and asks
 // Graphiti to draft a fix for each group of them, until the budget is spent.
-// A repository's curation stays due when Graphiti becomes unreachable or the
-// budget runs out mid-repository, so the next run picks it up.
+// A repository's curation stays due when Graphiti becomes unreachable, the
+// budget runs out mid-repository, or the cap on drafts left groups undrafted
+// after this run stored proposals (the next run drafts the next batch). The
+// due time is cleared only if it was set before the run started, so an ingest's
+// reschedule during the run survives.
 func (s *MemoryCurationService) Curate(ctx context.Context) error {
 	health, err := s.graph.Health(ctx)
 	if err != nil {
@@ -242,7 +245,7 @@ func (s *MemoryCurationService) Curate(ctx context.Context) error {
 		if spent() {
 			break
 		}
-		finished, err := s.curateRepo(ctx, repoID, spent)
+		finished, err := s.curateRepo(ctx, repoID, start, spent)
 		if err != nil {
 			log.Ctx(ctx).Error().Err(err).Str("repo", repoID.String()).Msg("memory curation: curating the repository failed")
 			errs = append(errs, fmt.Errorf("curating repository %s: %w", repoID, err))
@@ -258,7 +261,7 @@ func (s *MemoryCurationService) Curate(ctx context.Context) error {
 // curateRepo runs one repository's curation. finished is false when Graphiti
 // went away or the budget ran out, which also leaves the repository due and
 // ends the run.
-func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID, spent func() bool) (finished bool, err error) {
+func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID, startedAt time.Time, spent func() bool) (finished bool, err error) {
 	files, err := s.files.ListCurrent(ctx, repoID)
 	if err != nil {
 		return false, fmt.Errorf("reading memory files: %w", err)
@@ -308,16 +311,21 @@ func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID
 		}
 	}
 	groups := groupIssues(issues)
-	if len(groups) > memoryDraftsPerRepo {
+	capped := len(groups) > memoryDraftsPerRepo
+	if capped {
 		groups = groups[:memoryDraftsPerRepo]
 	}
 
 	facts := factIndex(view, g)
+	stored := 0
 	for _, group := range groups {
 		if spent() {
 			return false, nil
 		}
-		err := s.draftGroup(ctx, repoID, group, current, facts)
+		ok, err := s.draftGroup(ctx, repoID, group, current, facts)
+		if ok {
+			stored++
+		}
 		if errors.Is(err, graphiti.ErrUnavailable) {
 			log.Ctx(ctx).Warn().Err(err).Msg("memory curation: graphiti became unavailable, stopping the run")
 			return false, nil
@@ -326,7 +334,13 @@ func (s *MemoryCurationService) curateRepo(ctx context.Context, repoID uuid.UUID
 			log.Ctx(ctx).Error().Err(err).Str("repo", repoID.String()).Msg("memory curation: drafting a proposal failed")
 		}
 	}
-	if err := s.store.ClearCurationDue(ctx, repoID); err != nil {
+	if capped && stored > 0 {
+		// Groups are left, and the proposals stored now cover their issues, so
+		// the next run drafts the next batch. With nothing stored, a next run
+		// would draft the same groups again.
+		return true, nil
+	}
+	if err := s.store.ClearCurationDue(ctx, repoID, startedAt); err != nil {
 		return false, fmt.Errorf("clearing curation due: %w", err)
 	}
 	return true, nil
@@ -346,9 +360,9 @@ func factIndex(v *memoryFactView, g *model.MemoryFactGraph) map[uuid.UUID]Memory
 }
 
 // draftGroup asks Graphiti for one fix to the group's issues and stores it as
-// an open proposal when it changes anything.
+// an open proposal when it changes anything; stored says whether it did.
 func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID, group []curationIssue,
-	current map[string]model.MemoryVersion, facts map[uuid.UUID]MemoryFact) error {
+	current map[string]model.MemoryVersion, facts map[uuid.UUID]MemoryFact) (stored bool, err error) {
 
 	paths := map[string]bool{}
 	for _, is := range group {
@@ -366,7 +380,7 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 	for _, p := range sortedPaths {
 		v, ok := current[p]
 		if !ok {
-			return fmt.Errorf("memory file %q is no longer live", p)
+			return false, fmt.Errorf("memory file %q is no longer live", p)
 		}
 		content := ""
 		if v.Content != nil {
@@ -381,7 +395,7 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 		keys = append(keys, is.Key)
 		fact, ok := facts[is.FactID]
 		if !ok {
-			return fmt.Errorf("fact %s is no longer in the graph", is.FactID)
+			return false, fmt.Errorf("fact %s is no longer in the graph", is.FactID)
 		}
 		replaced := []string{}
 		for _, r := range fact.ReplacedBy {
@@ -398,24 +412,24 @@ func (s *MemoryCurationService) draftGroup(ctx context.Context, repoID uuid.UUID
 
 	res, err := s.graph.Draft(ctx, req)
 	if err != nil {
-		return fmt.Errorf("drafting a proposal: %w", err)
+		return false, fmt.Errorf("drafting a proposal: %w", err)
 	}
 	proposed, err := validateDraft(current, res)
 	if err != nil {
-		return fmt.Errorf("draft refused: %w", err)
+		return false, fmt.Errorf("draft refused: %w", err)
 	}
 	if len(proposed) == 0 {
-		return nil
+		return false, nil
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		return fmt.Errorf("generating proposal ID: %w", err)
+		return false, fmt.Errorf("generating proposal ID: %w", err)
 	}
 	if err := s.store.CreateProposal(ctx, model.MemoryProposal{
 		ID: id, RepoID: repoID, Status: model.MemoryProposalOpen, Reason: res.Reason,
 		IssueKeys: keys, FactIDs: factIDs, CreatedAt: s.now(), Files: proposed,
 	}); err != nil {
-		return fmt.Errorf("storing proposal: %w", err)
+		return false, fmt.Errorf("storing proposal: %w", err)
 	}
-	return nil
+	return true, nil
 }

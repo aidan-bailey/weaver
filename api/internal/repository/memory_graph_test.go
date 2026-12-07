@@ -120,7 +120,9 @@ func TestMemoryGraphQueries_DueCurationNeedsLiveRepoAndNoPending(t *testing.T) {
 	requireContains(t, "mgDueCurationReposQuery", mgDueCurationReposQuery,
 		"curation_due_at <= $1", "sr.deleted_at IS NULL",
 		"NOT EXISTS (SELECT 1 FROM memory_graph_versions g", "g.state = 'pending'")
-	requireContains(t, "mgClearCurationDueQuery", mgClearCurationDueQuery, "curation_due_at = NULL", "source_repository_id = $1")
+	// Clearing is compare-and-clear: a due time set after the run started survives.
+	requireContains(t, "mgClearCurationDueQuery", mgClearCurationDueQuery,
+		"curation_due_at = NULL", "source_repository_id = $1", "curation_due_at <= $2")
 }
 
 func TestMemoryGraphQueries_ProposalReads(t *testing.T) {

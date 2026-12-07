@@ -197,8 +197,8 @@ func TestOutputCommentBody(t *testing.T) {
 }
 
 func TestFailureNoteBody(t *testing.T) {
-	got := failureNoteBody("In Progress", "In Review", 1, "prompt_session", "no reply within 30 minutes")
-	want := "**Agent output: In Progress → In Review**\n\nNo reply was collected for action 2 (prompt_session): no reply within 30 minutes."
+	got := failureNoteBody("In Progress", "In Review", 1, "prompt_session", "no reply after the session sat idle for 30 minutes")
+	want := "**Agent output: In Progress → In Review**\n\nNo reply was collected for action 2 (prompt_session): no reply after the session sat idle for 30 minutes."
 	if got != want {
 		t.Errorf("body = %q, want %q", got, want)
 	}

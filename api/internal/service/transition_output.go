@@ -18,7 +18,7 @@ import (
 
 const (
 	// defaultTransitionOutputTimeout is how long a run may wait for the
-	// agent's reply before it is marked timed_out.
+	// agent's reply, with the session sitting idle, before it is marked timed_out.
 	defaultTransitionOutputTimeout = 30 * time.Minute
 	// transitionOutputBudget bounds one worker pass over the runs.
 	transitionOutputBudget = time.Minute
@@ -189,7 +189,7 @@ const (
 	reasonErrorPrefix     = "the agent stopped with an error: "
 	reasonEmptyReply      = "the agent's reply was empty"
 	reasonNoSendTime      = "the send time was not recorded"
-	reasonNoReplyPrefix   = "no reply within "
+	reasonIdlePrefix      = "no reply after the session sat idle for "
 )
 
 // Advance is the worker's pass over the pending runs: it delivers the replies
@@ -346,7 +346,7 @@ func (s *TransitionOutputService) giveUp(ctx context.Context, run *model.Transit
 
 // collect settles one pending run when loom has its reply, or the run can no
 // longer get one. Otherwise it leaves the run for the next pass, and times it
-// out once it has waited longer than the Timeout.
+// out once loom has shown the session idle for longer than the Timeout.
 func (s *TransitionOutputService) collect(ctx context.Context, run *model.TransitionActionRun) {
 	row, err := s.d.Sessions.GetForItem(ctx, run.LoomSessionRowID, run.WorkItemID)
 	if errors.Is(err, model.ErrNotFound) {
@@ -450,22 +450,32 @@ func (s *TransitionOutputService) collect(ctx context.Context, run *model.Transi
 	}
 }
 
-// waitOrPaused fails a run whose session is at rest without having replied,
-// and otherwise waits.
+// waitOrPaused fails a run whose session is at rest without having replied.
+// Otherwise it times the run out once the session has sat idle for longer than
+// the Timeout, counted from the later of the run's creation and loom's since.
+// A session that is running, loading or prompting never times out: the agent
+// is working, starting, or waiting on an answer.
 func (s *TransitionOutputService) waitOrPaused(ctx context.Context, run *model.TransitionActionRun, st loom.SessionState) {
 	if atRest(st.Status) {
 		s.decide(ctx, run, model.TransitionRunFailed, reasonPaused, nil, nil)
 		return
 	}
-	s.wait(ctx, run)
-}
-
-// wait leaves a run pending, unless it has waited longer than the Timeout.
-func (s *TransitionOutputService) wait(ctx context.Context, run *model.TransitionActionRun) {
-	if s.d.Now().After(run.CreatedAt.Add(s.d.Timeout)) {
-		s.decide(ctx, run, model.TransitionRunTimedOut, reasonNoReplyPrefix+durationWords(s.d.Timeout), nil, nil)
+	switch st.Status {
+	case loomStatusRunning, loomStatusLoading, loomStatusPrompting:
+		return
+	}
+	idleFrom := run.CreatedAt
+	if since, err := time.Parse(time.RFC3339, st.Since); err == nil && since.After(idleFrom) {
+		idleFrom = since
+	}
+	if s.d.Now().After(idleFrom.Add(s.d.Timeout)) {
+		s.decide(ctx, run, model.TransitionRunTimedOut, reasonIdlePrefix+durationWords(s.d.Timeout), nil, nil)
 	}
 }
+
+// wait leaves a run pending. Without loom's status there is no idle time to
+// count, so a wait never times out: the run waits for the next pass.
+func (s *TransitionOutputService) wait(_ context.Context, _ *model.TransitionActionRun) {}
 
 // readUntilSend reads loom's turns, newest page first and then the pages
 // before it, until a page reaches back past sentAt or loom has no earlier

@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// DefaultLoomTransitionOutputTimeout is how long Weaver waits for an agent's
-// reply to a transition action's prompt when LOOM_TRANSITION_OUTPUT_TIMEOUT is unset.
+// DefaultLoomTransitionOutputTimeout is how long Weaver waits, while the
+// session sits idle, for an agent's reply to a transition action's prompt when
+// LOOM_TRANSITION_OUTPUT_TIMEOUT is unset.
 const DefaultLoomTransitionOutputTimeout = 30 * time.Minute
 
 // DefaultLoomAgentMCPCommand is the Weaver MCP server command a loom session
@@ -26,7 +27,8 @@ type Loom struct {
 	WebURL          string // loom's web app origin, for "Open in loom"; may be empty
 
 	// TransitionOutputTimeout is how long a transition action's reply is
-	// waited for before the run is given up.
+	// waited for, counting only the time loom shows the session idle, before
+	// the run is given up.
 	TransitionOutputTimeout time.Duration
 }
 

@@ -793,6 +793,10 @@ func TestAdvance_RowLookupErrorWaits(t *testing.T) {
 	h.rows.err = errors.New("db down")
 	h.advance(t)
 	h.wantPending(t)
+
+	h.now = toT0.Add(31 * time.Minute)
+	h.advance(t)
+	h.wantPending(t)
 }
 
 func TestAdvance_RowWithoutLoomSessionWaits(t *testing.T) {
@@ -840,9 +844,10 @@ func TestAdvance_LoomUnreachableStaysPending(t *testing.T) {
 			h.advance(t)
 			h.wantPending(t)
 
+			// Without loom's status there is no idle time to count.
 			h.now = toT0.Add(defaultTransitionOutputTimeout + time.Second)
-			got := h.advance(t)
-			wantRun(t, got, model.TransitionRunTimedOut, "no reply within 30 minutes")
+			h.advance(t)
+			h.wantPending(t)
 		})
 	}
 }
@@ -850,10 +855,44 @@ func TestAdvance_LoomUnreachableStaysPending(t *testing.T) {
 func TestAdvance_TimeoutNote(t *testing.T) {
 	h := newToHarness(DispatchStarted)
 	h.newestPage()
+	h.ready(toT0)
 	h.now = toT0.Add(31 * time.Minute)
 	got := h.advance(t)
-	wantRun(t, got, model.TransitionRunTimedOut, "no reply within 30 minutes")
-	wantBody(t, got, toHeader+"\n\nNo reply was collected for action 1 (prompt_session): no reply within 30 minutes.")
+	wantRun(t, got, model.TransitionRunTimedOut, "no reply after the session sat idle for 30 minutes")
+	wantBody(t, got, toHeader+"\n\nNo reply was collected for action 1 (prompt_session): no reply after the session sat idle for 30 minutes.")
+}
+
+func TestAdvance_RunningNeverTimesOut(t *testing.T) {
+	for _, status := range []string{loomStatusRunning, loomStatusLoading, loomStatusPrompting} {
+		t.Run(status, func(t *testing.T) {
+			h := newToHarness(DispatchStarted)
+			h.newestPage()
+			h.loom.state = loom.SessionState{Status: status, Since: toT0.Format(time.RFC3339)}
+			h.now = toT0.Add(3 * time.Hour)
+			h.advance(t)
+			h.wantPending(t)
+		})
+	}
+}
+
+func TestAdvance_IdleCountsFromSince(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.newestPage()
+	h.ready(toT0.Add(20 * time.Minute))
+	h.now = toT0.Add(45 * time.Minute)
+	h.advance(t)
+	h.wantPending(t)
+
+	h.now = toT0.Add(51 * time.Minute)
+	wantRun(t, h.advance(t), model.TransitionRunTimedOut, "no reply after the session sat idle for 30 minutes")
+}
+
+func TestAdvance_IdleUnparseableSinceCountsFromCreated(t *testing.T) {
+	h := newToHarness(DispatchStarted)
+	h.newestPage()
+	h.loom.state = loom.SessionState{Status: loomStatusReady, Since: "garbage"}
+	h.now = toT0.Add(31 * time.Minute)
+	wantRun(t, h.advance(t), model.TransitionRunTimedOut, "no reply after the session sat idle for 30 minutes")
 }
 
 func TestAdvance_FinishedReplyPostedAfterTheTimeout(t *testing.T) {

@@ -306,8 +306,8 @@ type memFacts struct {
 	status  *model.MemoryGraphRepoStatus
 	retried int
 	err     error
-	// statusErr, when set, fails only RepoStatus.
-	statusErr error
+	// statusErr, when set, fails only RepoStatus; graphErr, only FactGraph.
+	statusErr, graphErr error
 
 	graphCalls, statusCalls, retryCalls, rebuildCalls int
 }
@@ -332,6 +332,9 @@ func (f *memFacts) RepoStatus(_ context.Context, _ uuid.UUID) (*model.MemoryGrap
 
 func (f *memFacts) FactGraph(_ context.Context, _ uuid.UUID) (*model.MemoryFactGraph, error) {
 	f.graphCalls++
+	if f.graphErr != nil {
+		return nil, f.graphErr
+	}
 	return f.graph, f.err
 }
 
@@ -429,7 +432,7 @@ func TestMemoryService_ListAddsStatusWhenEnabled(t *testing.T) {
 	if want := map[string]int{"a.md": 1}; !reflect.DeepEqual(set.InvalidFacts, want) {
 		t.Errorf("InvalidFacts = %v, want %v", set.InvalidFacts, want)
 	}
-	if set.OpenProposals != 2 || set.IndexSource != "frontmatter" {
+	if set.OpenProposals != 2 || set.IndexSource != "ranked" {
 		t.Errorf("OpenProposals = %d, IndexSource = %q", set.OpenProposals, set.IndexSource)
 	}
 	gs.up = false
@@ -458,7 +461,8 @@ func TestMemoryService_ListSurvivesFactsErrors(t *testing.T) {
 		name  string
 		facts *memFacts
 	}{
-		{"FactGraph fails", &memFacts{err: boom, status: &model.MemoryGraphRepoStatus{}}},
+		// RepoStatus succeeds and says caught up, so the ranked index is in reach: only FactGraph fails.
+		{"FactGraph fails", &memFacts{graphErr: boom, status: &model.MemoryGraphRepoStatus{CaughtUp: true}}},
 		{"RepoStatus fails", &memFacts{graph: ok, statusErr: boom}},
 	} {
 		e := newFactsEnv(c.facts, &memGraphStatus{up: true})
@@ -470,6 +474,9 @@ func TestMemoryService_ListSurvivesFactsErrors(t *testing.T) {
 		}
 		if len(set.Files) != 1 || set.Facts != nil || len(set.InvalidFacts) != 0 || set.OpenProposals != 0 || set.IndexSource != "frontmatter" {
 			t.Errorf("%s: set = %+v, want the files with the fact fields degraded", c.name, set)
+		}
+		if c.name == "FactGraph fails" && c.facts.graphCalls != 1 {
+			t.Errorf("%s: FactGraph called %d times, want 1", c.name, c.facts.graphCalls)
 		}
 	}
 	// A failure of the existing list queries still fails the list.

@@ -100,6 +100,7 @@ type MemorySet struct {
 // The ways MemorySet.Index is ordered.
 const (
 	MemoryIndexFrontmatter = "frontmatter"
+	MemoryIndexRanked      = "ranked"
 )
 
 // MemoryVersionPage is one page of a file's history, newest first.

@@ -359,7 +359,8 @@ func (s *MemoryService) RequestFactsRebuild(ctx context.Context, info *model.Aut
 }
 
 // factsForList fills the list's fact fields: the extraction status, the
-// invalid fact count per live file, and the open proposal count.
+// invalid fact count per live file, the open proposal count, and, once the
+// facts copy has caught up, the ranked MEMORY.md.
 func (s *MemoryService) factsForList(ctx context.Context, repoID uuid.UUID, set *MemorySet) error {
 	st, err := s.facts.RepoStatus(ctx, repoID)
 	if err != nil {
@@ -380,5 +381,9 @@ func (s *MemoryService) factsForList(ctx context.Context, repoID uuid.UUID, set 
 		}
 	}
 	set.OpenProposals = st.OpenProposals
+	if st.CaughtUp {
+		set.Index, set.IndexTruncated = buildRankedMemoryIndex(set.Files, view)
+		set.IndexSource = MemoryIndexRanked
+	}
 	return nil
 }

@@ -92,7 +92,13 @@ queues, teams, comments and attachments by meaning.
   (`KEY-N` for a work item, "on `KEY-N`" for a comment or attachment, `KEY` for a project), a
   work item's status, the score for semantic hits, a snippet with whitespace collapsed, and the
   `url`. Each section holds at most `limit` results. Keyword hits already among the semantic
-  hits are dropped (deduped by entity type and ID).
+  hits are dropped (deduped by entity type and ID). The endpoint lists keyword hits grouped by
+  source, so the tool interleaves them by type before the cap; otherwise `limit` work items
+  would crowd out every team, queue and milestone hit. (Added after the branch review.)
+- A query over 200 bytes (the endpoint's `MaxSearchQueryLen`, which it reports as an opaque
+  500) is refused with a message telling the assistant to shorten it. The `project` description
+  tells the assistant to pass `namespace` too, since keys repeat across namespaces. (Added after
+  the branch review.)
 - Fallback header: "Semantic search is turned off" or "Semantic search is unavailable right
   now", then "these are keyword matches" and the types keyword search can't return.
 - The server registers the tool only when `WEAVER_ASSISTANT=1`.

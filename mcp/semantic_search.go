@@ -25,15 +25,18 @@ const (
 	semanticSearchDefaultLimit = 10
 	semanticSearchMaxLimit     = 100
 	searchSnippetRunes         = 200
+	// searchMaxQueryBytes is the endpoint's model.MaxSearchQueryLen, counted
+	// in bytes; a longer query fails there as an unexplained HTTP 500.
+	searchMaxQueryBytes = 200
 )
 
 // semanticSearchTool is registered only for Weaver's assistant (see newServer).
 func semanticSearchTool() mcp.Tool {
 	return mcp.NewTool("semantic_search",
 		mcp.WithDescription("Search Weaver by meaning across the work items, projects, milestones, queues, teams, comments and attachments you can access, with the same search as the Ctrl+K palette. Returns semantic matches first, then keyword matches the semantic search missed, each with a link. If semantic search is off or unavailable, returns keyword matches only and says so. Searches every namespace unless you pass namespace or project; the namespace chosen with set_namespace does not apply."),
-		mcp.WithString("query", mcp.Required(), mcp.Description("What to look for, in natural language or keywords")),
+		mcp.WithString("query", mcp.Required(), mcp.Description("What to look for, in natural language or keywords (at most 200 bytes)")),
 		mcp.WithString("entity_types", mcp.Description("Comma-separated types to return: work_item, project, milestone, queue, team, comment, attachment (default: all)")),
-		mcp.WithString("project", mcp.Description("Project key; narrows every type except project to this project")),
+		mcp.WithString("project", mcp.Description("Project key; narrows every type except project to this project. Keys can repeat across namespaces: pass namespace too, or the first project with this key is used")),
 		mcp.WithString("namespace", mcp.Description("Namespace slug; narrows every type, projects included, to this namespace")),
 		mcp.WithNumber("limit", mcp.Description("Most results per section (default 10, max 100)")),
 	)
@@ -43,6 +46,9 @@ func handleSemanticSearch(_ context.Context, request mcp.CallToolRequest) (*mcp.
 	query := strings.TrimSpace(request.GetString("query", ""))
 	if query == "" {
 		return mcp.NewToolResultError("query is required"), nil
+	}
+	if len(query) > searchMaxQueryBytes {
+		return mcp.NewToolResultError(fmt.Sprintf("query is too long (%d bytes; the search takes at most %d). Shorten it to its key words.", len(query), searchMaxQueryBytes)), nil
 	}
 	types, err := parseEntityTypes(request.GetString("entity_types", ""))
 	if err != nil {
@@ -105,7 +111,7 @@ func formatSearch(query string, types []string, limit int, res *SearchResponse) 
 		if res.Semantic.Available {
 			reason = "Semantic search is unavailable right now"
 		}
-		keyword := capResults(res.FTS.Results, limit)
+		keyword := capResults(interleaveByType(res.FTS.Results), limit)
 		if len(keyword) == 0 {
 			fmt.Fprintf(&sb, "%s, and keyword search found no matches for %q.\n", reason, query)
 		} else {
@@ -124,7 +130,7 @@ func formatSearch(query string, types []string, limit int, res *SearchResponse) 
 		seen[r.EntityType+":"+r.EntityID] = true
 	}
 	var missed []SearchResult
-	for _, r := range res.FTS.Results {
+	for _, r := range interleaveByType(res.FTS.Results) {
 		if !seen[r.EntityType+":"+r.EntityID] {
 			missed = append(missed, r)
 		}
@@ -145,6 +151,31 @@ func formatSearch(query string, types []string, limit int, res *SearchResponse) 
 		writeHits(&sb, missed, false)
 	}
 	return sb.String()
+}
+
+// interleaveByType deals results round-robin across entity types, in the order
+// each type first appears, keeping each type's own order. The endpoint lists
+// keyword hits grouped by source (work items, then teams, queues, milestones),
+// so capping that list would drop every other type whenever limit work items
+// match.
+func interleaveByType(results []SearchResult) []SearchResult {
+	var order []string
+	byType := map[string][]SearchResult{}
+	for _, r := range results {
+		if _, ok := byType[r.EntityType]; !ok {
+			order = append(order, r.EntityType)
+		}
+		byType[r.EntityType] = append(byType[r.EntityType], r)
+	}
+	out := make([]SearchResult, 0, len(results))
+	for i := 0; len(out) < len(results); i++ {
+		for _, t := range order {
+			if i < len(byType[t]) {
+				out = append(out, byType[t][i])
+			}
+		}
+	}
+	return out
 }
 
 func capResults(results []SearchResult, limit int) []SearchResult {

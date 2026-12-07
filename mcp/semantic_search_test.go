@@ -376,3 +376,81 @@ func TestNewServer_SemanticSearchOnlyForAssistant(t *testing.T) {
 		t.Errorf("assistant server has %d tools, want %d", got, want)
 	}
 }
+
+// The endpoint rejects a query over 200 bytes with an opaque 500, so the tool
+// refuses it first with a message the assistant can act on.
+func TestSemanticSearch_QueryTooLong(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"ascii", strings.Repeat("a", 201)},
+		{"multibyte counts bytes", strings.Repeat("é", 101)}, // 202 bytes
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seen := searchServer(t, searchFixture{semanticAvailable: true})
+			text, isErr := runSemanticSearch(t, map[string]any{"query": tc.query})
+			if !isErr || !strings.Contains(text, "query is too long") || !strings.Contains(text, "at most 200") {
+				t.Errorf("expected a too-long error, got (error=%v) %s", isErr, text)
+			}
+			if len(*seen) != 0 {
+				t.Errorf("expected no request, got %d", len(*seen))
+			}
+		})
+	}
+
+	seen := searchServer(t, searchFixture{semanticAvailable: true})
+	if _, isErr := runSemanticSearch(t, map[string]any{"query": strings.Repeat("a", 200)}); isErr || len(*seen) != 1 {
+		t.Errorf("a 200-byte query must be sent (error=%v, requests=%d)", isErr, len(*seen))
+	}
+}
+
+// Project keys repeat across namespaces and `project` alone takes the first
+// match, so the tool tells the assistant to pass namespace with it.
+func TestSemanticSearchTool_ProjectNeedsNamespaceHint(t *testing.T) {
+	props := semanticSearchTool().InputSchema.Properties
+	desc, _ := props["project"].(map[string]any)["description"].(string)
+	if !strings.Contains(desc, "pass namespace too") {
+		t.Errorf("project description %q does not tell the assistant to pass namespace", desc)
+	}
+	query, _ := props["query"].(map[string]any)["description"].(string)
+	if !strings.Contains(query, "200 bytes") {
+		t.Errorf("query description %q does not state the length limit", query)
+	}
+}
+
+// The endpoint lists keyword hits grouped by source (work items, then teams,
+// queues, milestones), so capping that list would drop every other type
+// whenever `limit` work items match. Keyword hits are interleaved by type first.
+func TestSemanticSearch_KeywordHitsInterleavedByType(t *testing.T) {
+	fts := []searchHit{
+		workItemHit("w1", "TF", 1, "todo", 0.1, "Q3 release", "u"),
+		workItemHit("w2", "TF", 2, "todo", 0.1, "Q3 release", "u"),
+		workItemHit("w3", "TF", 3, "todo", 0.1, "Q3 release", "u"),
+		workItemHit("w4", "TF", 4, "todo", 0.1, "Q3 release", "u"),
+		{"entity_type": "team", "entity_id": "t1", "project_key": "TF", "snippet": "Q3 release crew", "url": "u"},
+		{"entity_type": "milestone", "entity_id": "m1", "project_key": "TF", "snippet": "Q3 release", "url": "u"},
+	}
+	for _, tc := range []struct {
+		name     string
+		semantic bool
+		heading  string
+	}{
+		{"fallback", false, `keyword matches for "q3" (3):`},
+		{"missed by semantic", true, "Keyword matches the semantic search missed (3):"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			searchServer(t, searchFixture{semanticAvailable: tc.semantic, fts: fts})
+			text, _ := runSemanticSearch(t, map[string]any{"query": "q3", "limit": float64(3)})
+			kw := section(text, tc.heading)
+			for _, want := range []string{"\n1. TF-1 · todo\n", "\n2. team in TF\n", "\n3. milestone in TF\n"} {
+				if !strings.Contains(kw, want) {
+					t.Errorf("keyword section missing %q:\n%s", want, text)
+				}
+			}
+			if strings.Contains(kw, "TF-2") {
+				t.Errorf("expected work items to give up slots to other types:\n%s", text)
+			}
+		})
+	}
+}

@@ -141,9 +141,59 @@ type memorySearchResultJSON struct {
 	Snippet        string               `json:"snippet"`
 }
 
+// memoryFactHitJSON is one matching fact, shown as its file-independent
+// status: CurrentIn lists the paths of the live files that hold it.
+type memoryFactHitJSON struct {
+	ID            string                 `json:"id"`
+	Kind          string                 `json:"kind"`
+	Fact          string                 `json:"fact"`
+	Valid         bool                   `json:"valid"`
+	CurrentIn     []string               `json:"current_in"`
+	Repository    memorySearchRepoJSON   `json:"repository"`
+	InvalidatedBy *memoryFactSourceJSON  `json:"invalidated_by"`
+	ReplacedBy    []memoryFactRefJSON    `json:"replaced_by"`
+	Sources       []memoryFactSourceJSON `json:"sources"`
+}
+
+// memoryFactSearchJSON is the facts section of a search: Mode names how the
+// facts were ranked ("off" when the fact search is unavailable).
+type memoryFactSearchJSON struct {
+	Mode      string              `json:"mode"`
+	Results   []memoryFactHitJSON `json:"results"`
+	Truncated bool                `json:"truncated"`
+}
+
 type memorySearchResponse struct {
 	Results   []memorySearchResultJSON `json:"results"`
 	Truncated bool                     `json:"truncated"`
+	Facts     memoryFactSearchJSON     `json:"facts"`
+}
+
+func toMemoryFactSearchJSON(f service.MemoryFactResults) memoryFactSearchJSON {
+	out := memoryFactSearchJSON{Mode: f.Mode, Results: make([]memoryFactHitJSON, 0, len(f.Hits)), Truncated: f.Truncated}
+	for i := range f.Hits {
+		hit := &f.Hits[i]
+		mf := &hit.Fact
+		j := memoryFactHitJSON{
+			ID: mf.ID.String(), Kind: service.MemoryFactKindMemory, Fact: mf.Fact, Valid: mf.Valid,
+			CurrentIn:  append(make([]string, 0, len(hit.CurrentIn)), hit.CurrentIn...),
+			Repository: memorySearchRepoJSON{ID: hit.RepoID.String(), Name: hit.RepoName, NamespaceSlug: hit.NamespaceSlug},
+			ReplacedBy: make([]memoryFactRefJSON, 0, len(mf.ReplacedBy)),
+			Sources:    make([]memoryFactSourceJSON, 0, len(mf.Sources)),
+		}
+		if mf.InvalidatedBy != nil {
+			inv := toMemoryFactSourceJSON(*mf.InvalidatedBy)
+			j.InvalidatedBy = &inv
+		}
+		for _, r := range mf.ReplacedBy {
+			j.ReplacedBy = append(j.ReplacedBy, memoryFactRefJSON{ID: r.ID.String(), Fact: r.Fact})
+		}
+		for _, src := range mf.Sources {
+			j.Sources = append(j.Sources, toMemoryFactSourceJSON(src))
+		}
+		out.Results = append(out.Results, j)
+	}
+	return out
 }
 
 // memoryWriteRequest is a PUT body; DELETE takes the same metadata.
@@ -451,7 +501,10 @@ func (h *MemoryHandler) Search(w http.ResponseWriter, r *http.Request) {
 		handleMemoryError(w, r, err, "searching repository memories")
 		return
 	}
-	resp := memorySearchResponse{Results: make([]memorySearchResultJSON, 0, len(res.Hits)), Truncated: res.Truncated}
+	resp := memorySearchResponse{
+		Results: make([]memorySearchResultJSON, 0, len(res.Hits)), Truncated: res.Truncated,
+		Facts: toMemoryFactSearchJSON(res.Facts),
+	}
 	for i := range res.Hits {
 		hit := &res.Hits[i]
 		v := toMemoryVersionJSON(&hit.Version)

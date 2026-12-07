@@ -61,3 +61,18 @@ func TestWorkItem(t *testing.T) {
 		})
 	}
 }
+
+func TestSupportTicket(t *testing.T) {
+	tests := []struct {
+		namespaceSlug string
+		want          string
+	}{
+		{"default", "https://w.example.com/d/projects/TF/support/7"},
+		{"acme", "https://w.example.com/acme/projects/TF/support/7"},
+	}
+	for _, tt := range tests {
+		if got := SupportTicket("https://w.example.com", tt.namespaceSlug, "TF", 7); got != tt.want {
+			t.Errorf("SupportTicket(%q) = %q, want %q", tt.namespaceSlug, got, tt.want)
+		}
+	}
+}

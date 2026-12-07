@@ -32,3 +32,9 @@ func WorkItem(baseURL, namespaceSlug, projectKey string, itemNumber int) string 
 func Project(baseURL, namespaceSlug, projectKey string) string {
 	return fmt.Sprintf("%s/%s/projects/%s", baseURL, Segment(namespaceSlug), projectKey)
 }
+
+// SupportTicket returns the customer portal URL of a work item, the page a
+// project's customers open instead of the staff item page.
+func SupportTicket(baseURL, namespaceSlug, projectKey string, itemNumber int) string {
+	return fmt.Sprintf("%s/support/%d", Project(baseURL, namespaceSlug, projectKey), itemNumber)
+}

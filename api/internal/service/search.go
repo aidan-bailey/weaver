@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -138,6 +139,7 @@ func (s *SearchService) SearchFTS(ctx context.Context, info *model.AuthInfo, fil
 		results = append(results, entityResults...)
 	}
 
+	markCustomerResults(results, access)
 	return results, nil
 }
 
@@ -166,7 +168,21 @@ func (s *SearchService) SearchSemantic(ctx context.Context, info *model.AuthInfo
 	if err != nil {
 		return nil, fmt.Errorf("searching embeddings: %w", err)
 	}
+	markCustomerResults(results, access)
 	return results, nil
+}
+
+// markCustomerResults sets CustomerProject on every result whose project the
+// caller reaches only as a customer, so its link can point at the portal.
+func markCustomerResults(results []model.SearchResult, access model.SearchAccess) {
+	if len(access.CustomerProjectIDs) == 0 {
+		return
+	}
+	for i := range results {
+		if pid := results[i].ProjectID; pid != nil && slices.Contains(access.CustomerProjectIDs, *pid) {
+			results[i].CustomerProject = true
+		}
+	}
 }
 
 // SemanticEnabled returns whether semantic search is enabled and available.

@@ -89,7 +89,7 @@ func newTestSearchHandler(workItemResults []model.SearchResult, semanticEnabled 
 		&mockSearchMemberRepo{},
 		&mockSearchSettingsRepo{settings: settings},
 	)
-	return NewSearchHandler(svc)
+	return NewSearchHandler(svc, testSearchBaseURL)
 }
 
 func TestSearchHandler_MissingQuery(t *testing.T) {
@@ -351,7 +351,7 @@ func newScopedSearchHandler(memberships []model.ProjectMemberWithProject, embedB
 		&mockSearchMemberRepo{memberships: memberships},
 		&mockSearchSettingsRepo{settings: settings},
 	)
-	return NewSearchHandler(svc), mocks
+	return NewSearchHandler(svc, testSearchBaseURL), mocks
 }
 
 func scopedMembership(projectID uuid.UUID, key, role string) model.ProjectMemberWithProject {
@@ -743,5 +743,78 @@ func TestSearchHandler_ProjectWithinNamespace(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "project not found or not accessible") {
 		t.Errorf("unexpected body %q", w.Body.String())
+	}
+}
+
+// --- web links (ADEVT-369) ---
+
+const testSearchBaseURL = "https://weaver.example.com"
+
+func TestSearchHandler_ResultURLs(t *testing.T) {
+	id := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	n := 5
+	const base = "https://w.example.com"
+	const ids = "11111111-1111-1111-1111-111111111111"
+	r := func(entityType string, item *int, customer bool) model.SearchResult {
+		return model.SearchResult{EntityType: entityType, EntityID: id, ProjectKey: "TF", ItemNumber: item, NamespaceSlug: "acme", CustomerProject: customer}
+	}
+	tests := []struct {
+		name string
+		r    model.SearchResult
+		want string
+	}{
+		{"work item", r(model.EntityTypeWorkItem, &n, false), base + "/acme/projects/TF/items/5"},
+		{"comment", r(model.EntityTypeComment, &n, false), base + "/acme/projects/TF/items/5?tab=comments&highlight=" + ids},
+		{"attachment", r(model.EntityTypeAttachment, &n, false), base + "/acme/projects/TF/items/5?tab=attachments&highlight=" + ids},
+		{"project", r(model.EntityTypeProject, nil, false), base + "/acme/projects/TF"},
+		{"milestone", r(model.EntityTypeMilestone, nil, false), base + "/acme/projects/TF/milestones/" + ids},
+		{"queue", r(model.EntityTypeQueue, nil, false), base + "/acme/projects/TF/queues/" + ids + "/items"},
+		{"team", r(model.EntityTypeTeam, nil, false), base + "/acme/projects/TF/teams/" + ids},
+		{"customer work item", r(model.EntityTypeWorkItem, &n, true), base + "/acme/projects/TF/support/5"},
+		{"customer comment", r(model.EntityTypeComment, &n, true), base + "/acme/projects/TF/support/5"},
+		{"customer attachment", r(model.EntityTypeAttachment, &n, true), base + "/acme/projects/TF/support/5"},
+		{"default namespace", model.SearchResult{EntityType: model.EntityTypeWorkItem, EntityID: id, ProjectKey: "TF", ItemNumber: &n}, base + "/d/projects/TF/items/5"},
+		{"work item without number", r(model.EntityTypeWorkItem, nil, false), ""},
+		{"milestone without project key", model.SearchResult{EntityType: model.EntityTypeMilestone, EntityID: id, NamespaceSlug: "acme"}, ""},
+		{"unknown type", r("memory", &n, false), ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resultURL(base, tt.r); got != tt.want {
+				t.Errorf("resultURL() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The JSON response carries each result's web link and never the internal
+// customer mark.
+func TestSearchHandler_JSONIncludesURL(t *testing.T) {
+	n := 5
+	h := newTestSearchHandler([]model.SearchResult{
+		{EntityType: model.EntityTypeWorkItem, EntityID: uuid.New(), ProjectKey: "TF", ItemNumber: &n, NamespaceSlug: "acme"},
+	}, false)
+
+	w := doSearch(h, uuid.New(), "/search?q=login")
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			FTS struct {
+				Results []struct {
+					URL string `json:"url"`
+				} `json:"results"`
+			} `json:"fts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+	if len(resp.Data.FTS.Results) != 1 || resp.Data.FTS.Results[0].URL != testSearchBaseURL+"/acme/projects/TF/items/5" {
+		t.Errorf("unexpected results %+v", resp.Data.FTS.Results)
+	}
+	if body := w.Body.String(); strings.Contains(body, "CustomerProject") || strings.Contains(body, "customer_project") {
+		t.Errorf("the customer mark leaked into the response: %s", body)
 	}
 }

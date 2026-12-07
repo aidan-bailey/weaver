@@ -30,8 +30,8 @@ type Embedding struct {
 
 // EmbedIndexEvent is the NATS payload for embed.index events.
 type EmbedIndexEvent struct {
-	EntityType string    `json:"entity_type"`
-	EntityID   uuid.UUID `json:"entity_id"`
+	EntityType string     `json:"entity_type"`
+	EntityID   uuid.UUID  `json:"entity_id"`
 	ProjectID  *uuid.UUID `json:"project_id,omitempty"`
 }
 
@@ -48,17 +48,23 @@ type EmbedBackfillEvent struct {
 
 // SearchResult represents a single result from a semantic search.
 type SearchResult struct {
-	EntityType     string     `json:"entity_type"`
-	EntityID       uuid.UUID  `json:"entity_id"`
-	ProjectID      *uuid.UUID `json:"project_id,omitempty"`
-	Score          float64    `json:"score"`
-	Content        string     `json:"snippet"`
-	ProjectKey     string     `json:"project_key,omitempty"`
-	ItemNumber     *int       `json:"item_number,omitempty"`
-	NamespaceSlug  string     `json:"namespace_slug,omitempty"`
-	ResourcePath   string     `json:"resource_path,omitempty"`
-	Status         string     `json:"status,omitempty"`
-	StatusCategory string     `json:"status_category,omitempty"`
+	EntityType    string     `json:"entity_type"`
+	EntityID      uuid.UUID  `json:"entity_id"`
+	ProjectID     *uuid.UUID `json:"project_id,omitempty"`
+	Score         float64    `json:"score"`
+	Content       string     `json:"snippet"`
+	ProjectKey    string     `json:"project_key,omitempty"`
+	ItemNumber    *int       `json:"item_number,omitempty"`
+	NamespaceSlug string     `json:"namespace_slug,omitempty"`
+	ResourcePath  string     `json:"resource_path,omitempty"`
+	// URL is the result's page in the web app, built from BASE_URL.
+	URL            string `json:"url,omitempty"`
+	Status         string `json:"status,omitempty"`
+	StatusCategory string `json:"status_category,omitempty"`
+	// CustomerProject marks a result in a project where the caller holds only
+	// the customer role, whose work items open on the portal (/support/N)
+	// rather than the staff item page. Set by SearchService; never serialized.
+	CustomerProject bool `json:"-"`
 }
 
 // SearchFilter holds the parameters for a semantic search query.

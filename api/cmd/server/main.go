@@ -592,7 +592,7 @@ func main() {
 	escalations := handler.NewEscalationHandler(escalationService)
 	inbox := handler.NewInboxHandler(inboxService, slaService)
 	stats := handler.NewStatsHandler(statsService)
-	search := handler.NewSearchHandler(searchService)
+	search := handler.NewSearchHandler(searchService, cfg.BaseURL)
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
 	githubApp := handler.NewGitHubAppHandler(githubAppService)

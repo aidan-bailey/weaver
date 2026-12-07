@@ -13,16 +13,19 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
 // SearchHandler handles the search endpoint (FTS + semantic).
 type SearchHandler struct {
-	search *service.SearchService
+	search  *service.SearchService
+	baseURL string
 }
 
-// NewSearchHandler creates a new SearchHandler.
-func NewSearchHandler(search *service.SearchService) *SearchHandler {
-	return &SearchHandler{search: search}
+// NewSearchHandler creates a new SearchHandler. baseURL is the web app's
+// public address (BASE_URL), used for each result's url.
+func NewSearchHandler(search *service.SearchService, baseURL string) *SearchHandler {
+	return &SearchHandler{search: search, baseURL: baseURL}
 }
 
 // --- SSE/JSON response DTOs ---
@@ -203,7 +206,7 @@ func (h *SearchHandler) searchSSE(w http.ResponseWriter, r *http.Request, info *
 	if ftsResults == nil {
 		ftsResults = []model.SearchResult{}
 	}
-	enrichResourcePaths(ftsResults)
+	enrichResults(ftsResults, h.baseURL)
 
 	semStatus := "pending"
 	if !semanticAvailable {
@@ -235,7 +238,7 @@ func (h *SearchHandler) searchSSE(w http.ResponseWriter, r *http.Request, info *
 			if semResults == nil {
 				semResults = []model.SearchResult{}
 			}
-			enrichResourcePaths(semResults)
+			enrichResults(semResults, h.baseURL)
 			writeSSEEvent(w, "semantic", semanticEventPayload{
 				Semantic: semanticSection{
 					Results:   semResults,
@@ -290,7 +293,7 @@ func (h *SearchHandler) searchJSON(w http.ResponseWriter, r *http.Request, info 
 	if ftsResults == nil {
 		ftsResults = []model.SearchResult{}
 	}
-	enrichResourcePaths(ftsResults)
+	enrichResults(ftsResults, h.baseURL)
 
 	semSection := semanticSection{
 		Available: semanticAvailable,
@@ -306,7 +309,7 @@ func (h *SearchHandler) searchJSON(w http.ResponseWriter, r *http.Request, info 
 			if semResults == nil {
 				semResults = []model.SearchResult{}
 			}
-			enrichResourcePaths(semResults)
+			enrichResults(semResults, h.baseURL)
 			semSection.Results = semResults
 			semSection.Total = len(semResults)
 		}
@@ -322,10 +325,12 @@ func (h *SearchHandler) searchJSON(w http.ResponseWriter, r *http.Request, info 
 	})
 }
 
-// enrichResourcePaths populates the ResourcePath field for each search result.
-func enrichResourcePaths(results []model.SearchResult) {
+// enrichResults populates the ResourcePath (API path) and URL (web page)
+// fields of each search result.
+func enrichResults(results []model.SearchResult, baseURL string) {
 	for i := range results {
 		r := &results[i]
+		r.URL = resultURL(baseURL, *r)
 		ns := r.NamespaceSlug
 		if ns == "" {
 			ns = "default"
@@ -362,6 +367,45 @@ func enrichResourcePaths(results []model.SearchResult) {
 			}
 		}
 	}
+}
+
+// resultURL returns a search result's page in the web app, matching the
+// command palette's routes, or "" when the result lacks the project key or
+// item number its page needs. Work items, comments and attachments in a
+// project where the caller is a customer open on the portal (/support/N),
+// because customers cannot open the staff item page.
+func resultURL(baseURL string, r model.SearchResult) string {
+	if r.ProjectKey == "" {
+		return ""
+	}
+	project := weburl.Project(baseURL, r.NamespaceSlug, r.ProjectKey)
+	id := r.EntityID.String()
+	switch r.EntityType {
+	case model.EntityTypeWorkItem, model.EntityTypeComment, model.EntityTypeAttachment:
+		if r.ItemNumber == nil {
+			return ""
+		}
+		if r.CustomerProject {
+			return weburl.SupportTicket(baseURL, r.NamespaceSlug, r.ProjectKey, *r.ItemNumber)
+		}
+		item := weburl.WorkItem(baseURL, r.NamespaceSlug, r.ProjectKey, *r.ItemNumber)
+		switch r.EntityType {
+		case model.EntityTypeComment:
+			return item + "?tab=comments&highlight=" + id
+		case model.EntityTypeAttachment:
+			return item + "?tab=attachments&highlight=" + id
+		}
+		return item
+	case model.EntityTypeProject:
+		return project
+	case model.EntityTypeMilestone:
+		return project + "/milestones/" + id
+	case model.EntityTypeQueue:
+		return project + "/queues/" + id + "/items"
+	case model.EntityTypeTeam:
+		return project + "/teams/" + id
+	}
+	return ""
 }
 
 // writeSSEEvent writes a single SSE event in the format: event: <name>\ndata: <json>\n\n

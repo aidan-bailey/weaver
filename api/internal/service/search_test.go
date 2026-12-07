@@ -824,3 +824,54 @@ func TestSearchService_ResolveProjectScope_WithinNamespace(t *testing.T) {
 		})
 	}
 }
+
+// Results in a project where the caller is only a customer are marked, so the
+// handler can link them to the portal instead of the staff item page.
+func TestSearchService_MarksCustomerResults(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"embeddings":[[0.1,0.2,0.3]]}`)
+	}))
+	defer srv.Close()
+
+	cust, own := uuid.New(), uuid.New()
+	hits := func() []model.SearchResult {
+		return []model.SearchResult{
+			{EntityType: model.EntityTypeWorkItem, EntityID: uuid.New(), ProjectID: &cust, ProjectKey: "CU"},
+			{EntityType: model.EntityTypeWorkItem, EntityID: uuid.New(), ProjectID: &own, ProjectKey: "OWN"},
+		}
+	}
+	svc := NewSearchService(
+		NewEmbeddingService(srv.URL, "test-model"),
+		&mockSearchEmbedding{results: hits()},
+		&mockSearchWorkItems{results: hits()},
+		&mockSearchEntityFTS{}, &mockSearchEntityFTS{}, &mockSearchEntityFTS{},
+		&mockSearchMembers{memberships: []model.ProjectMemberWithProject{
+			membershipWithKey(cust, "CU", model.ProjectRoleCustomer),
+			membershipWithKey(own, "OWN", model.ProjectRoleOwner),
+		}},
+		&mockSearchSettings{settings: map[string]*model.SystemSetting{}},
+	)
+	info := &model.AuthInfo{UserID: uuid.New()}
+	filter := &model.SearchFilter{Query: "test", Limit: 20}
+
+	fts, err := svc.SearchFTS(context.Background(), info, filter)
+	if err != nil {
+		t.Fatalf("SearchFTS: %v", err)
+	}
+	sem, err := svc.SearchSemantic(context.Background(), info, filter)
+	if err != nil {
+		t.Fatalf("SearchSemantic: %v", err)
+	}
+	for name, results := range map[string][]model.SearchResult{"fts": fts, "semantic": sem} {
+		if len(results) != 2 {
+			t.Fatalf("%s: expected 2 results, got %d", name, len(results))
+		}
+		if !results[0].CustomerProject {
+			t.Errorf("%s: expected the customer-project hit to be marked", name)
+		}
+		if results[1].CustomerProject {
+			t.Errorf("%s: expected the owner-project hit to be unmarked", name)
+		}
+	}
+}

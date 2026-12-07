@@ -1,6 +1,7 @@
 """The HTTP surface of the Graphiti service."""
 
 import hmac
+import logging
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -8,11 +9,15 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from graphiti_core.errors import NodeNotFoundError
 from graphiti_core.llm_client import LLMClient
 from starlette.exceptions import HTTPException
 
-from app.graph import GROUP_RE, GraphStore
+from app.clients import build_cross_encoder, build_embedder, build_llm
+from app.graph import GROUP_RE, GraphStore, IngestBody, IngestOut, RemoveOut, TooLarge, check_episode_size
 from app.settings import Settings, load_settings
+
+log = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
@@ -59,17 +64,46 @@ def create_app(settings: Settings, store: GraphStore, llm: LLMClient | None) -> 
     async def list_groups() -> dict[str, Any]:
         return {'groups': await store.list_groups()}
 
-    @app.delete('/groups/{group}', status_code=204, dependencies=[Depends(require_token)])
-    async def drop_group(group: str) -> Response:
+    def valid_group(group: str) -> str:
         if not GROUP_RE.match(group):
             raise ApiError(400, 'invalid_group')
+        return group
+
+    @app.delete('/groups/{group}', status_code=204, dependencies=[Depends(require_token)])
+    async def drop_group(group: str = Depends(valid_group)) -> Response:
         await store.drop_group(group)
         return Response(status_code=204)
+
+    @app.post('/groups/{group}/episodes', dependencies=[Depends(require_token)])
+    async def ingest(body: IngestBody, group: str = Depends(valid_group)) -> IngestOut:
+        try:
+            # Checked here too, so an oversized episode never waits on the group's lock.
+            check_episode_size(settings, body)
+            return await store.ingest(group, body)
+        except TooLarge:
+            raise ApiError(413, 'episode_too_large') from None
+        except Exception:
+            log.exception('ingest of version %s into %s failed', body.version_id, group)
+            raise ApiError(502, 'upstream_failed') from None
+
+    @app.delete('/groups/{group}/episodes/{episode_id}', dependencies=[Depends(require_token)])
+    async def remove(episode_id: str, group: str = Depends(valid_group)) -> RemoveOut:
+        try:
+            return await store.remove(group, episode_id)
+        except NodeNotFoundError:
+            raise ApiError(404, 'episode_not_found') from None
+        except Exception:
+            log.exception('removal of episode %s from %s failed', episode_id, group)
+            raise ApiError(502, 'upstream_failed') from None
 
     return app
 
 
 def build_app() -> FastAPI:
-    """The uvicorn app factory: settings from the environment, the real store, no LLM client yet."""
+    """The uvicorn app factory: settings from the environment and the real clients."""
     settings = load_settings(os.environ)
-    return create_app(settings, GraphStore(settings), None)
+    llm = build_llm(settings)
+    store = GraphStore(
+        settings, llm=llm, embedder=build_embedder(settings), cross_encoder=build_cross_encoder(settings)
+    )
+    return create_app(settings, store, llm)

@@ -85,8 +85,9 @@ function FactRow({ fact, path, sourceHref }: { fact: MemoryFact; path: string; s
 /**
  * The facts Graphiti extracted from the file shown beside it. It renders only when the page has a
  * facts status, and stays mounted while its query errors, so a failed read is a message in the
- * panel and not a remount. `sourceHref` is the page's link to a version in a file's history, and
- * `proposalsHref` its link to the Proposals view, offered when a proposal rewrites this file.
+ * panel and not a remount. `sourceHref` is the page's link to a version in a file's history,
+ * `proposalsHref` its link to the Proposals view, offered when a proposal rewrites this file, and
+ * `graphHref` its link to the Graph view filtered to this file.
  */
 export function MemoryFactsPanel({
   repoId,
@@ -95,6 +96,7 @@ export function MemoryFactsPanel({
   canWrite,
   sourceHref,
   proposalsHref,
+  graphHref,
 }: {
   repoId: string
   path: string
@@ -102,6 +104,7 @@ export function MemoryFactsPanel({
   canWrite: boolean
   sourceHref: (src: MemoryFactSource) => string
   proposalsHref: string
+  graphHref: string
 }) {
   const { t } = useTranslation()
   const query = useMemoryFacts(repoId, path, true)
@@ -117,6 +120,11 @@ export function MemoryFactsPanel({
       className="w-full md:w-80 md:shrink-0 rounded-lg border border-gray-200 dark:border-gray-700 p-3 space-y-2"
     >
       <h4 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('memories.facts.title')}</h4>
+      <p className="text-xs">
+        <Link to={graphHref} className={SOURCE_LINK}>
+          {t('memories.graph.showInGraph')}
+        </Link>
+      </p>
       {touching > 0 && (
         <p className="text-xs">
           <Link to={proposalsHref} className={SOURCE_LINK}>

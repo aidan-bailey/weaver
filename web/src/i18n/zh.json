@@ -2384,6 +2384,7 @@
   "memories.graph.allFiles": "所有文件",
   "memories.graph.showInvalid": "显示已失效",
   "memories.graph.showOlder": "显示旧事实",
+  "memories.graph.showInGraph": "在图中显示",
   "memories.graph.summary": "{{entities}} · {{facts}}",
   "memories.graph.entityCount_one": "{{count}} 个实体",
   "memories.graph.entityCount_other": "{{count}} 个实体",

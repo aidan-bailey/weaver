@@ -2489,6 +2489,7 @@
   "memories.graph.allFiles": "All files",
   "memories.graph.showInvalid": "Show invalidated",
   "memories.graph.showOlder": "Show older facts",
+  "memories.graph.showInGraph": "Show in graph",
   "memories.graph.summary": "{{entities}} · {{facts}}",
   "memories.graph.entityCount_one": "{{count}} entity",
   "memories.graph.entityCount_other": "{{count}} entities",

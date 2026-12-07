@@ -106,6 +106,8 @@ interface PaneProps {
   sourceHref: (src: MemoryFactSource) => string
   /** The address of the Proposals view. */
   proposalsHref: string
+  /** The address of the Graph view filtered to one file. */
+  graphHref: (path: string) => string
   historyActive: boolean
   contentHref: string
   historyHref: string
@@ -126,7 +128,7 @@ interface EditProps {
 }
 
 /** The pane for a file that exists: header, tab bar, then the Content view or History. */
-function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
+function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref, graphHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
   const { t } = useTranslation()
   const { checkThenDelete } = useMemoryWrite(repoId)
   const del = useGuardedWrite('memories.delete.failed')
@@ -199,7 +201,7 @@ function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref
               <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
             )}
           </div>
-          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} proposalsHref={proposalsHref} />}
+          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} proposalsHref={proposalsHref} graphHref={graphHref(file.path)} />}
         </div>
       )}
       <DeleteMemoryModal
@@ -364,12 +366,15 @@ export function RepositoryMemoriesPage() {
   const sourceHref = (src: MemoryFactSource) =>
     memoriesPath(base, src.path, { ...keep, tab: 'history', v: src.version_id })
   const proposalsHref = memoriesPath(base, '', { ...keep, proposals: '1' })
+  const graphHref = (p: string) =>
+    memoriesPath(base, '', { ...keep, ...graphFilterParams({ file: p, showInvalid: true, showOlder: false }) })
   const pane = {
     repoId,
     canWrite,
     facts: list.data?.facts ?? null,
     sourceHref,
     proposalsHref,
+    graphHref,
     historyActive,
     contentHref,
     historyHref,

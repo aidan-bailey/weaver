@@ -182,4 +182,29 @@ test.describe('Memory graph', () => {
     await devDb.getByRole('link', { name: `${DB_SETUP} v1`, exact: true }).click();
     await expect(page).toHaveURL(/tab=history&v=/);
   });
+
+  test('Show in graph opens the graph filtered to the file', async ({ page, request, testUser, testProject, repo }) => {
+    test.setTimeout(120_000);
+    expect(GRAPHITI_STUB_URL, 'GRAPHITI_STUB_URL is unset in the Docker stack: check the playwright service in docker-compose.e2e.yml').toBeTruthy();
+    await putMemory(request, testUser.token, repo.id, FEEDBACK, `---\nname: Tests\n---\n- ${DEV_DB}\n- commits: small\n`);
+    await putMemory(request, testUser.token, repo.id, DB_SETUP, `---\nname: DB\n---\n- ${WORKTREE_DB}\n`);
+
+    await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories/${FEEDBACK}`);
+
+    // The page does not poll for extraction: reload until the panel shows the dev-DB fact as invalid,
+    // which needs both files ingested.
+    const facts = page.getByRole('complementary', { name: 'Facts' });
+    const devDb = facts.getByRole('listitem').filter({ hasText: DEV_DB });
+    await expect(async () => {
+      await page.reload();
+      await expect(devDb).toContainText('Invalid', { timeout: 3000 });
+    }).toPass({ timeout: 60_000, intervals: [1000, 2000] });
+
+    await facts.getByRole('link', { name: 'Show in graph' }).click();
+    await expect(page).toHaveURL(/graph=1/);
+    await expect(page).toHaveURL(/file=feedback-tests\.md/);
+    await expect(page.getByRole('combobox', { name: 'File' })).toHaveValue(FEEDBACK);
+    // The file's two facts, the invalid one included: tests, use the dev DB, commits and small.
+    await expect(summary(page)).toHaveText('4 entities · 2 facts');
+  });
 });

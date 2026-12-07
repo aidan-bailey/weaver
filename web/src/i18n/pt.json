@@ -2384,6 +2384,7 @@
   "memories.graph.allFiles": "Todos os arquivos",
   "memories.graph.showInvalid": "Mostrar invalidados",
   "memories.graph.showOlder": "Mostrar fatos antigos",
+  "memories.graph.showInGraph": "Mostrar no grafo",
   "memories.graph.summary": "{{entities}} · {{facts}}",
   "memories.graph.entityCount_one": "{{count}} entidade",
   "memories.graph.entityCount_other": "{{count}} entidades",

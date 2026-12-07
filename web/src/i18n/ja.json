@@ -2384,6 +2384,7 @@
   "memories.graph.allFiles": "すべてのファイル",
   "memories.graph.showInvalid": "無効化されたファクトを表示",
   "memories.graph.showOlder": "古いファクトを表示",
+  "memories.graph.showInGraph": "グラフで表示",
   "memories.graph.summary": "{{entities}} · {{facts}}",
   "memories.graph.entityCount_one": "エンティティ {{count}} 件",
   "memories.graph.entityCount_other": "エンティティ {{count}} 件",

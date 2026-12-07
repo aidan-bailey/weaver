@@ -2384,6 +2384,7 @@
   "memories.graph.allFiles": "كل الملفات",
   "memories.graph.showInvalid": "إظهار الحقائق المُبطلة",
   "memories.graph.showOlder": "إظهار الحقائق الأقدم",
+  "memories.graph.showInGraph": "عرض في الرسم البياني",
   "memories.graph.summary": "{{entities}} · {{facts}}",
   "memories.graph.entityCount_one": "{{count}} كيان",
   "memories.graph.entityCount_other": "{{count}} كيانات",

@@ -2384,6 +2384,7 @@
   "memories.graph.allFiles": "모든 파일",
   "memories.graph.showInvalid": "무효화된 팩트 표시",
   "memories.graph.showOlder": "이전 팩트 표시",
+  "memories.graph.showInGraph": "그래프에서 보기",
   "memories.graph.summary": "{{entities}} · {{facts}}",
   "memories.graph.entityCount_one": "엔티티 {{count}}개",
   "memories.graph.entityCount_other": "엔티티 {{count}}개",

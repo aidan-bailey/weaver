@@ -23,6 +23,7 @@ type MemoryFactStore interface {
 	GetProposal(ctx context.Context, repoID, id uuid.UUID) (*model.MemoryProposal, error)         // model.ErrNotFound
 	SetProposalStatus(ctx context.Context, id uuid.UUID, from, to string, userID uuid.UUID) error // model.ErrConflict when the status is not from
 	SetCurationDue(ctx context.Context, repoID uuid.UUID, at time.Time) error
+	SearchFacts(ctx context.Context, s model.MemoryFactSearch) ([]model.MemoryFactSearchHit, error)
 }
 
 // MemoryGraphStatus reports whether Graphiti answered the API's last health probe.

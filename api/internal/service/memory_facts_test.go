@@ -303,14 +303,22 @@ func TestFactView_PanelOrderAndStates(t *testing.T) {
 
 // memFacts is a MemoryFactStore of canned results.
 type memFacts struct {
-	graph   *model.MemoryFactGraph
-	status  *model.MemoryGraphRepoStatus
+	graph  *model.MemoryFactGraph
+	status *model.MemoryGraphRepoStatus
+	// graphs, when it holds the repository, answers FactGraph instead of graph.
+	graphs  map[uuid.UUID]*model.MemoryFactGraph
 	retried int
 	err     error
 	// statusErr, when set, fails only RepoStatus; graphErr, only FactGraph.
 	statusErr, graphErr error
 
 	graphCalls, statusCalls, retryCalls, rebuildCalls int
+
+	// Fact search: searchHits answers SearchFacts, which records its argument.
+	searchHits  []model.MemoryFactSearchHit
+	searchErr   error
+	lastSearch  model.MemoryFactSearch
+	searchCalls int
 
 	// Proposals: proposals answers GetProposal by ID, open is OpenProposals'
 	// answer, statusSets and dues record the writes.
@@ -368,12 +376,21 @@ func (f *memFacts) RepoStatus(_ context.Context, _ uuid.UUID) (*model.MemoryGrap
 	return f.status, f.err
 }
 
-func (f *memFacts) FactGraph(_ context.Context, _ uuid.UUID) (*model.MemoryFactGraph, error) {
+func (f *memFacts) FactGraph(_ context.Context, repoID uuid.UUID) (*model.MemoryFactGraph, error) {
 	f.graphCalls++
 	if f.graphErr != nil {
 		return nil, f.graphErr
 	}
+	if g, ok := f.graphs[repoID]; ok {
+		return g, f.err
+	}
 	return f.graph, f.err
+}
+
+func (f *memFacts) SearchFacts(_ context.Context, s model.MemoryFactSearch) ([]model.MemoryFactSearchHit, error) {
+	f.searchCalls++
+	f.lastSearch = s
+	return f.searchHits, f.searchErr
 }
 
 type memGraphStatus struct {
@@ -391,6 +408,7 @@ func newFactsEnv(facts *memFacts, status *memGraphStatus) *memEnv {
 	e := newMemEnv("")
 	deps := MemoryDeps{
 		Store: e.store, Repos: e.repos, NamespaceMembers: e.members, ProjectAccess: e.access, Users: e.users,
+		Scope: e.scope, NamespaceIDs: e.nsIDs,
 	}
 	if facts != nil {
 		deps.Facts = facts

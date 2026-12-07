@@ -414,6 +414,8 @@ func main() {
 	} else if memoryGraphCfg != nil {
 		memoryDeps.Facts = repository.NewMemoryGraphRepository(db)
 		memoryDeps.GraphStatus = service.NewSettingGraphStatus(systemSettingRepo)
+		memoryDeps.Embedder = embeddingService
+		memoryDeps.EmbeddingModel = cfg.OllamaModel
 	}
 	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
 

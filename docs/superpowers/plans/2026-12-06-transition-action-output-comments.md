@@ -755,3 +755,86 @@ durationWords(Timeout)`.
 - [ ] **Step 2: Tell the ADEVT-121 session about the template change** (`loom session send "[ADEVT-121] Prompt context buil…"`, its exact title from `loom session list`).
   - The `PostOutput` line in `agent_prompt.tmpl`'s "How to work".
   - The note appended in `ApplyTransitionAction`.
+
+---
+
+## Addendum: owner decisions after the final review (spec section 14)
+
+Tasks 10–12 implement spec section 14. Global Constraints still apply.
+
+### Task 10: The timeout counts idle time only (spec 14.1)
+
+**Files:**
+- Modify: `api/internal/service/transition_output.go` (`wait`, `waitOrPaused`, the reason constant)
+- Modify: `api/internal/config/loom.go` (the doc comment), `.env.template`, `MANUAL_INSTALL.md`, `docs/ARCHITECTURE.md` (the timeout wording: idle time)
+- Test: `api/internal/service/transition_output_test.go`
+
+**Interfaces:**
+- `wait(ctx, run)` never times out; it leaves the run pending.
+- `waitOrPaused(ctx, run, st)`:
+  - at rest → `failed` with `reasonPaused`, as before;
+  - `st.Status` is Running, Loading or Prompting → pending;
+  - otherwise, if `now.After(max(run.CreatedAt, since) + Timeout)` → `timed_out`. `since` is `st.Since` parsed as RFC 3339; if it doesn't parse, use `run.CreatedAt` alone;
+  - otherwise → pending.
+- The reason is `"no reply after the session sat idle for " + durationWords(s.d.Timeout)`. Rename the constant to `reasonIdlePrefix`.
+- Add the loom status constants that the package lacks (`loomStatusLoading`, `loomStatusPrompting`) beside `loomStatusReady`, if they aren't defined already.
+
+- [ ] **Step 1: Update and write the failing tests.**
+  - `TestAdvance_TimeoutNote`: Ready since `toT0`, now = `toT0 + 31m` → `timed_out`. The body ends `...: no reply after the session sat idle for 30 minutes.`
+  - `TestAdvance_RunningNeverTimesOut`: Running, now = `toT0 + 3h` → pending. Do the same for Loading and Prompting, as subtests.
+  - `TestAdvance_IdleCountsFromSince`:
+    - Ready since `toT0 + 20m`, now = `toT0 + 45m` → pending.
+    - The same, with now = `toT0 + 51m` → `timed_out`.
+  - `TestAdvance_IdleUnparseableSinceCountsFromCreated`: Ready with since `"garbage"`, now = `toT0 + 31m` → `timed_out`.
+  - `TestAdvance_LoomUnreachableStaysPending`: at `toT0 + 31m` it stays pending, where it timed out before. Do the same for `TestAdvance_RowLookupErrorWaits` at `+31m`.
+- [ ] **Step 2: Run them to see them fail:** `loom job run -d "122 idle timeout" -- nix develop -c sh -c 'cd api && go test ./internal/service/ -run TestAdvance'`
+- [ ] **Step 3: Implement it.** Update the docs wording: the setting is how long a run waits *while the session is idle* before the internal "no reply" note.
+- [ ] **Step 4: Run** `cd api && go test ./internal/service/ ./internal/config/ -race` and `make lint-docs`. Both should pass.
+- [ ] **Step 5: Commit** with `[ADEVT-122] The output timeout counts only the time the session sits idle`.
+
+### Task 11: Questions go through the question tool (spec 14.2)
+
+**Files:**
+- Modify: `api/internal/service/agent_prompt.tmpl` (the question line under `.PostOutput`), `api/internal/service/agent_session_transition.go` (`postOutputNote`)
+- Test: `api/internal/service/agent_prompt_test.go`, `api/internal/service/agent_session_transition_test.go`
+
+**Interfaces:** the exact strings are in spec 14.2. Without `.PostOutput`, the template renders byte-for-byte as before, and `TestRenderAgentPrompt_Golden` stays unchanged.
+
+- [ ] **Step 1: Update the tests.**
+  - `TestRenderAgentPrompt_PostOutput`: contains the new question line and lacks `Ask your questions here, in this session`.
+  - `TestApplyTransitionAction_PostOutputNote`: the expected note matches spec 14.2.
+- [ ] **Step 2: Run them to see them fail. Step 3: Implement it. Step 4: Run** `cd api && go test ./internal/service/ -run "TestRenderAgentPrompt|TestApplyTransitionAction" -race`.
+- [ ] **Step 5: Commit** with `[ADEVT-122] Tell the agent to ask through the question tool when its reply is posted`.
+
+### Task 12: One posting action per transition (spec 14.3)
+
+**Files:**
+- Modify: `api/internal/service/transition_action.go` (Create and Update), plus tests in `transition_action_test.go`
+- Test: the transition action handler test (the entry point the admin form hits). Find it under `api/internal/handler/`.
+- Modify: `web/src/utils/transitionActions.ts` (`postOutputTaken`) and its `.test.ts`
+- Modify: `web/src/components/transitionActions/TransitionActionFormModal.tsx`. It needs the transition's actions; pass them from the parent that renders the modal.
+- Modify: `web/src/i18n/*.json` (all nine locale files): `errors.transition_action_post_output_taken` and `admin.workflowActions.postOutputTaken`, translated
+- Modify: `test/e2e/tests/admin/transition-actions.spec.ts`, only if an existing assertion breaks
+
+**Interfaces:**
+- The keyed error is in spec 14.3.
+- `postOutputTaken(actions: readonly { id: string; post_output_as_comment: boolean }[], editingId: string | null): boolean` returns true when an action other than `editingId` has the flag.
+
+- [ ] **Step 1: Write the failing tests.**
+  - **Service:**
+    - Create with the flag omitted when another action posts → false.
+    - Create with the flag omitted when none posts → true.
+    - Create with explicit true when another posts → `ErrValidation`, key `transition_action_post_output_taken`.
+    - Update to true when another posts → the same error.
+    - Updating the posting action itself (any field) → ok.
+    - A disabled posting action still counts.
+  - **Handler:** POST with `post_output_as_comment: true` on a transition whose other action posts → 400, with `error_key` `transition_action_post_output_taken`.
+  - **Web unit:** `postOutputTaken` with none, with another, and with only the edited action posting.
+- [ ] **Step 2: Run them to see them fail.**
+- [ ] **Step 3: Implement it.** The modal behaviour:
+  - A new action's toggle starts on only when `!postOutputTaken(actions, null)`.
+  - While another action posts, the toggle is off and disabled, and the hint shows beneath it.
+- [ ] **Step 4: Run**
+  - `cd api && go test ./internal/service/ ./internal/handler/ -race`
+  - `make test-web` (lint, Vitest including the i18n completeness suite, typecheck and build)
+- [ ] **Step 5: Commit** with `[ADEVT-122] Allow one action per transition to post its output`.

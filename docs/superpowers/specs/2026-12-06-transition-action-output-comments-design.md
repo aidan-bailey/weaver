@@ -470,3 +470,41 @@ output, `ApplyTransitionAction` tells the agent to reply in the session instead.
   private helpers.
 - How the worker assembles `WorkItemService`'s options.
 - Log fields and levels. Every settled run logs its run ID, state and reason.
+
+## 14. Owner decisions after the final review (2026-12-07)
+
+The whole-branch review found three gaps. The owner chose the rules below, and they override anything above that disagrees.
+
+### 14.1 The timeout counts idle time only
+
+- A run times out only while loom shows the session idle.
+- With loom's status in hand (`waitOrPaused`):
+  - A session at rest (Paused, Recoverable) fails as before.
+  - Otherwise, when the status is not Running, Loading or Prompting, and now is after `max(run.CreatedAt, loom's since) + Timeout`, the run settles `timed_out`. Its reason is `no reply after the session sat idle for <durationWords(Timeout)>`.
+- Running, Loading and Prompting never time out: the agent is working, starting, or waiting on an answer.
+- A wait without loom's status never times out; the run waits for the next pass. That covers a store or loom read error, a session not yet in loom, and a close before its final prompt.
+- An unparseable `since` counts from `run.CreatedAt` alone.
+- `LOOM_TRANSITION_OUTPUT_TIMEOUT` keeps its name and its 30m default. It now means idle time.
+
+### 14.2 Questions go through the question tool
+
+- With `.PostOutput`, the start prompt's line `- Ask your questions here, in this session: they appear on the item's Agent tab in Weaver.` becomes `- Ask your questions with the AskUserQuestion tool, never in a plain reply: they appear on the item's Agent tab in Weaver, and a plain reply ends your turn and is posted on {{.DisplayID}} as your output.`
+- `postOutputNote(displayID)` becomes `"\n\n(Reply here in the session. Weaver posts your reply on " + displayID + " as a comment, so don't post it yourself with add_comment. Ask any question with the AskUserQuestion tool, not in a plain reply.)"`.
+- The question tool keeps the turn open while loom reports Prompting, so the turn's last reply is the summary. Under 14.1, a Prompting session never times out.
+
+### 14.3 One posting action per transition
+
+At most one action on a transition has `post_output_as_comment` set. Every action targets the item's one session, so this removes the same-second race between two runs.
+
+`TransitionActionService`:
+- **Create with the flag omitted:** the flag is true only when no other action on the transition has it, and false otherwise.
+- **Create with the flag true, or Update setting it true, while another action on the transition has it:** 400 with `model.NewKeyedError(model.ErrValidation, "transition_action_post_output_taken", "Another action on this transition already posts its output as a comment.", nil)`.
+- An action counts whether or not it is `enabled`, matching what the admin sees in the list.
+
+The admin form:
+- Mirror the rule in `web/src/utils/transitionActions.ts` as `postOutputTaken(actions, editingId): boolean`.
+- A new action's toggle starts on only when no other action posts.
+- While another action posts, the toggle is off and disabled, with the hint `admin.workflowActions.postOutputTaken` ("Another action on this transition already posts its output.").
+- `errors.transition_action_post_output_taken` and the hint are in `en.json` and every other locale file.
+
+Existing rows with two flagged actions are left as they are, with no migration.

@@ -1,15 +1,17 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { useUpdateWorkItem } from '@/hooks/useWorkItems'
 import { WorkItemBoard, type BoardMoves } from './WorkItemBoard'
 import { useStartBlockedConfirm } from './StartBlockedConfirm'
+import { TransitionWarningsBanner } from './TransitionWarningsBanner'
 import type { AgentSession } from '@/api/agentSessions'
 import type { WorkItem } from '@/api/workitems'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
 import { getLocalizedError } from '@/utils/apiError'
 import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { hasIncompleteSubItems, remainingSubItems } from '@/utils/subItems'
+import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { statusBoardColumns } from '@/utils/workItemBoard'
 
 interface BoardViewProps {
@@ -31,6 +33,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
   const { t } = useTranslation()
   const updateMutation = useUpdateWorkItem(projectKey)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
+  const [transitionMessages, setTransitionMessages] = useState<string[]>([])
 
   const columns = useMemo(
     () => statusBoardColumns(statuses, (s) => t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })),
@@ -45,9 +48,13 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
       if (needsStartConfirm({ blocker_summary: item.blocker_summary }, from, to) && !(await confirmStartBlocked({ projectKey, itemNumber: item.item_number }))) {
         return
       }
-      updateMutation.mutate({ itemNumber: item.item_number, input: { status: toStatus } })
+      setTransitionMessages([])
+      updateMutation.mutate(
+        { itemNumber: item.item_number, input: { status: toStatus } },
+        { onSuccess: (data) => setTransitionMessages(transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))) },
+      )
     },
-    [statuses, confirmStartBlocked, projectKey, updateMutation],
+    [statuses, confirmStartBlocked, projectKey, updateMutation, t],
   )
 
   const moves = useMemo<BoardMoves<WorkItem> | undefined>(() => {
@@ -96,6 +103,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
           </button>
         </div>
       )}
+      <TransitionWarningsBanner messages={transitionMessages} onDismiss={() => setTransitionMessages([])} />
     </>
   )
 

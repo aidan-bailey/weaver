@@ -29,6 +29,8 @@ import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workite
 import { openInNewWindow } from '@/utils/middleClick'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
+import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
+import { formatTransitionWarning } from '@/utils/transitionWarnings'
 import type { WorkflowStatus } from '@/api/workflows'
 
 type ViewMode = 'list' | 'board'
@@ -109,6 +111,7 @@ export function QueueWorkItemsPage() {
   // Selection & bulk actions
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [bulkError, setBulkError] = useState<string | null>(null)
+  const [bulkWarnings, setBulkWarnings] = useState<string[]>([])
   const [activeRow, setActiveRow] = useState(-1)
 
   // Pagination
@@ -145,6 +148,11 @@ export function QueueWorkItemsPage() {
   }
 
   function handleBulkResult(result: BulkUpdateResult) {
+    setBulkWarnings(
+      result.warnings.map(({ itemNumber, displayId, warning }) =>
+        formatTransitionWarning(warning, t, displayId ?? allItems.find((i) => i.item_number === itemNumber)?.display_id ?? `#${itemNumber}`),
+      ),
+    )
     if (result.failed.length === 0) {
       setSelected(new Set())
       setBulkError(null)
@@ -164,6 +172,7 @@ export function QueueWorkItemsPage() {
     const blocked = countNeedingStartConfirm(selectedItems, allStatuses ?? statuses, status)
     if (blocked > 0 && !(await confirmStartBlocked({ projectKey, itemNumber: 0, count: blocked }))) return
     setBulkError(null)
+    setBulkWarnings([])
     const updates = Array.from(selected).map((itemNumber) => ({ itemNumber, input: { status } }))
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
@@ -171,6 +180,7 @@ export function QueueWorkItemsPage() {
   function handleBulkAssign(value: string) {
     if (!value) return
     setBulkError(null)
+    setBulkWarnings([])
     const input = value === 'unassign' ? { assignee_id: null } : { assignee_id: value }
     const updates = Array.from(selected).map((itemNumber) => ({ itemNumber, input }))
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
@@ -404,6 +414,9 @@ export function QueueWorkItemsPage() {
         hideTypeFilter
       />
 
+      {/* Failed transition actions of the last bulk change; stays after the selection clears */}
+      <TransitionWarningsBanner messages={bulkWarnings} onDismiss={() => setBulkWarnings([])} />
+
       {/* Bulk action toolbar */}
       {!readOnly && selected.size > 0 && (
         <div className="flex items-center gap-3 rounded-md bg-indigo-50 dark:bg-indigo-900/30 px-4 py-2">
@@ -425,7 +438,7 @@ export function QueueWorkItemsPage() {
               ))}
             </Select>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => { setSelected(new Set()); setBulkError(null) }}>{t('common.clear')}</Button>
+          <Button variant="ghost" size="sm" onClick={() => { setSelected(new Set()); setBulkError(null); setBulkWarnings([]) }}>{t('common.clear')}</Button>
           {bulkMutation.isPending && <Spinner size="sm" />}
           {bulkError && (
             <span className="text-sm text-red-600 dark:text-red-400">{bulkError}</span>

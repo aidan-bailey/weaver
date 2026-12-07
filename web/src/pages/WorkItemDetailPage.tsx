@@ -21,6 +21,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { DetailSidebar } from '@/components/workitems/DetailSidebar'
+import type { UpdateWorkItemInput } from '@/api/workitems'
+import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { ParentBreadcrumb } from '@/components/workitems/ParentBreadcrumb'
 import { SubItemList } from '@/components/workitems/SubItemList'
 import { CommentList } from '@/components/workitems/CommentList'
@@ -77,6 +79,16 @@ export function WorkItemDetailPage() {
   const { data: milestones } = useMilestones(projectKey ?? '')
   const { user } = useAuth()
   const updateMutation = useUpdateWorkItem(projectKey ?? '')
+  const [transitionMessages, setTransitionMessages] = useState<string[]>([])
+  const dismissTransitionMessages = useCallback(() => setTransitionMessages([]), [])
+  /** A sidebar edit; a status change shows the transition actions that failed. */
+  const updateFromSidebar = (input: UpdateWorkItemInput) => {
+    setTransitionMessages([])
+    updateMutation.mutate(
+      { itemNumber, input },
+      { onSuccess: (data) => setTransitionMessages(transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))) },
+    )
+  }
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
   const currentDisplayId = projectKey && itemNumber ? `${projectKey}-${itemNumber}` : ''
   const { data: subItemsData } = useSubItems(projectKey ?? '', itemNumber)
@@ -729,9 +741,11 @@ export function WorkItemDetailPage() {
             allowedComplexityValues={project?.allowed_complexity_values}
             typeWorkflows={typeWorkflows}
             allWorkflows={allWorkflows}
-            onUpdate={(input) => updateMutation.mutate({ itemNumber, input })}
+            onUpdate={updateFromSidebar}
             onDelete={() => setShowDelete(true)}
             readOnly={readOnly}
+            transitionMessages={transitionMessages}
+            onDismissTransitionMessages={dismissTransitionMessages}
             updateError={updateMutation.isError}
             updateErrorMessage={updateMutation.isError ? getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError') : undefined}
           />
@@ -758,9 +772,11 @@ export function WorkItemDetailPage() {
           allowedComplexityValues={project?.allowed_complexity_values}
           typeWorkflows={typeWorkflows}
           allWorkflows={allWorkflows}
-          onUpdate={(input) => updateMutation.mutate({ itemNumber, input })}
+          onUpdate={updateFromSidebar}
           onDelete={() => { setShowProperties(false); setShowDelete(true) }}
           readOnly={readOnly}
+          transitionMessages={transitionMessages}
+          onDismissTransitionMessages={dismissTransitionMessages}
           updateError={updateMutation.isError}
           updateErrorMessage={updateMutation.isError ? getLocalizedError(updateMutation.error, t, 'workitems.detail.updateError') : undefined}
         />

@@ -49,6 +49,8 @@ import {
   type CreateSubItemFromCheckboxInput,
   type SplitItemInput,
 } from '@/api/workitems'
+import type { WorkItemWarning } from '@/utils/dependencies'
+import { transitionActionWarnings } from '@/utils/transitionWarnings'
 
 export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, refetchInterval?: number) {
   return useQuery({
@@ -115,17 +117,22 @@ export interface BulkUpdateFailure {
 export interface BulkUpdateResult {
   succeeded: number
   failed: BulkUpdateFailure[]
+  /** Transition actions that failed after a successful status change, one entry per failed action. */
+  warnings: { itemNumber: number; displayId?: string; warning: WorkItemWarning }[]
 }
 
 export function useBulkUpdateWorkItems(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (updates: { itemNumber: number; displayId?: string; input: UpdateWorkItemInput }[]): Promise<BulkUpdateResult> => {
-      const result: BulkUpdateResult = { succeeded: 0, failed: [] }
+      const result: BulkUpdateResult = { succeeded: 0, failed: [], warnings: [] }
       for (const { itemNumber, displayId, input } of updates) {
         try {
-          await updateWorkItem(projectKey, itemNumber, input)
+          const updated = await updateWorkItem(projectKey, itemNumber, input)
           result.succeeded++
+          for (const warning of transitionActionWarnings(updated.warnings)) {
+            result.warnings.push({ itemNumber, displayId, warning })
+          }
         } catch (err) {
           const data = (err as { response?: { data?: { error?: { message?: string }; message?: string } } })?.response?.data
           const msg = data?.error?.message ?? data?.message ?? 'Unknown error'

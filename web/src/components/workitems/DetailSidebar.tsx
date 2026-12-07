@@ -17,6 +17,7 @@ import { formatRelativeTime } from '@/utils/duration'
 import { remainingSubItems } from '@/utils/subItems'
 import { needsStartConfirm, statusCategory } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
+import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 
 interface DetailSidebarProps {
   item: WorkItem
@@ -34,6 +35,9 @@ interface DetailSidebarProps {
   readOnly?: boolean
   updateError?: boolean
   updateErrorMessage?: string
+  /** Failed transition actions of the last status change; shown in an amber banner above the update error. */
+  transitionMessages?: string[]
+  onDismissTransitionMessages?: () => void
 }
 
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -65,7 +69,7 @@ function parseDurationString(input: string): number | null {
   return h * 3600 + m * 60
 }
 
-export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, onDelete, readOnly = false, updateError = false, updateErrorMessage }: DetailSidebarProps) {
+export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedTransitions, members, milestones = [], allowedComplexityValues = [], typeWorkflows, allWorkflows, onUpdate, onDelete, readOnly = false, updateError = false, updateErrorMessage, transitionMessages = [], onDismissTransitionMessages }: DetailSidebarProps) {
   const { t } = useTranslation()
   const [pendingType, setPendingType] = useState<string | null>(null)
   const [statusWarning, setStatusWarning] = useState(false)
@@ -138,6 +142,7 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   return (
     <div className="space-y-4">
       {startBlockedDialog}
+      <TransitionWarningsBanner messages={transitionMessages} onDismiss={() => onDismissTransitionMessages?.()} />
       {(updateErrorMessage || updateError) && (
         <p className="text-xs text-red-600 dark:text-red-400">
           {updateErrorMessage ?? t('workitems.detail.updateError')}

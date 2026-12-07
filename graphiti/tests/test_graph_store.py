@@ -145,11 +145,29 @@ async def test_retry_with_same_version_replaces_episode(store, db, G):
     assert a.episode_id != b.episode_id
 
 
-async def test_previous_episode_is_only_context(store, G, spy_add_episode):
+async def test_previous_episode_is_only_context(store, db, G, spy_add_episode):
+    await db.select_graph(G).query(f'CREATE (:Episodic {{uuid: "E1", group_id: "{G}", name: "v1"}})')
     await store.ingest(G, body(version_id='v2', previous_episode_id='E1'))
     assert spy_add_episode.kwargs['previous_episode_uuids'] == ['E1']
     await store.ingest(G, body(version_id='v3', previous_episode_id=None))
     assert spy_add_episode.kwargs['previous_episode_uuids'] == []
+
+
+async def test_missing_previous_episode_is_dropped(store, G, spy_add_episode):
+    await store.ingest(G, body(version_id='v2', previous_episode_id='E-gone'))
+    assert spy_add_episode.kwargs['previous_episode_uuids'] == []  # never None: no default context
+
+
+async def test_ingest_with_missing_previous_episode_succeeds(store, G, caplog):
+    out = await store.ingest(G, body(version_id='v2', previous_episode_id=str(uuid.uuid4())))
+    assert out.episode_id and out.edges
+    assert any('has no previous episode' in r.getMessage() for r in caplog.records)
+
+
+async def test_ingest_with_previous_episode(store, G):
+    a = await store.ingest(G, body(version_id='v1'))
+    b = await store.ingest(G, body(version_id='v2', previous_episode_id=a.episode_id))
+    assert b.episode_id and b.episode_id != a.episode_id
 
 
 async def test_remove_partitions_edges(store, db, G):

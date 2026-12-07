@@ -1,6 +1,7 @@
 """The graph store: the only module that talks to FalkorDB and the embedder."""
 
 import asyncio
+import logging
 import re
 from datetime import datetime
 
@@ -19,6 +20,8 @@ from redis.exceptions import ResponseError
 
 from app.instructions import EXTRACTION_INSTRUCTIONS
 from app.settings import Settings
+
+log = logging.getLogger(__name__)
 
 # One FalkorDB graph per source repository: repo_<uuid hex>.
 GROUP_RE = re.compile(r'^repo_[0-9a-f]{32}$')
@@ -157,6 +160,18 @@ class GraphStore:
             for stale in await self._episodes_named(graphiti, group, body.version_id):
                 await graphiti.remove_episode(stale, group_id=group)
 
+            # graphiti-core fails the whole call when a previous episode is missing, and every
+            # retry would fail the same way, so a previous episode the graph has lost (a reset
+            # volume, a removal outside Weaver) only costs this episode its context.
+            previous = await self._existing_episode(graphiti, group, body.previous_episode_id)
+            if body.previous_episode_id and previous is None:
+                log.warning(
+                    'group %s has no previous episode %s; ingesting version %s without it',
+                    group,
+                    body.previous_episode_id,
+                    body.version_id,
+                )
+
             res = await graphiti.add_episode(
                 group_id=group,
                 name=body.version_id,
@@ -170,7 +185,7 @@ class GraphStore:
                 custom_extraction_instructions=EXTRACTION_INSTRUCTIONS,
                 # Never None, which means graphiti-core's default: the group's last three
                 # episodes, here unrelated files.
-                previous_episode_uuids=[body.previous_episode_id] if body.previous_episode_id else [],
+                previous_episode_uuids=[previous] if previous else [],
             )
             nodes = await self._nodes_by_uuid(graphiti, group, res.nodes, res.edges)
             return IngestOut(episode_id=res.episode.uuid, edges=[_edge_out(e, nodes) for e in res.edges])
@@ -222,6 +237,18 @@ class GraphStore:
                 graph_driver=driver,
             )
         return self._graphitis[group]
+
+    @staticmethod
+    async def _existing_episode(graphiti: Graphiti, group: str, episode_id: str | None) -> str | None:
+        """`episode_id` if the group's graph holds that episode, else None."""
+        if not episode_id:
+            return None
+        records, _, _ = await graphiti.driver.execute_query(
+            'MATCH (e:Episodic {group_id: $group_id, uuid: $uuid}) RETURN e.uuid AS uuid',
+            group_id=group,
+            uuid=episode_id,
+        )
+        return episode_id if records else None
 
     @staticmethod
     async def _episodes_named(graphiti: Graphiti, group: str, name: str) -> list[str]:

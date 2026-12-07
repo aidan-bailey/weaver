@@ -5,6 +5,9 @@ import * as api from '../../lib/api';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const GRAPHITI_STUB_URL = process.env.GRAPHITI_STUB_URL;
+// The same test playwright.config.ts uses for `isDocker`: BASE_URL names the stack's web
+// container rather than localhost (the Vite dev server).
+const IN_DOCKER_STACK = !!process.env.BASE_URL && !process.env.BASE_URL.includes('localhost');
 
 // The facts side of the memory audit page, against the Graphiti stub in the E2E stack
 // (test/e2e/stubs/graphiti/server.mjs): the facts panel, the invalid-fact flag in the
@@ -51,11 +54,15 @@ const DEV_DB = 'tests: use the dev DB';
 const WORKTREE_DB = 'tests: run on a worktree DB';
 
 test.describe('Memory facts', () => {
-  test.skip(!GRAPHITI_STUB_URL, 'needs the Graphiti stub (GRAPHITI_STUB_URL), which only the Docker stack runs');
+  // Only the Docker stack runs the stub. There a missing GRAPHITI_STUB_URL means the compose
+  // environment lost it, so the test below fails instead of the spec vanishing green.
+  test.skip(!IN_DOCKER_STACK, 'needs the Graphiti stub, which only the Docker stack runs');
 
   test('an invalid fact is flagged, and accepting its proposal writes a curation version', async ({ page, request, testUser, testProject, repo }) => {
     // Two ingests and a curation draft, each on a one-second tick, then the accept.
     test.setTimeout(120_000);
+    expect(GRAPHITI_STUB_URL, 'GRAPHITI_STUB_URL is unset in the Docker stack: check the playwright service in docker-compose.e2e.yml').toBeTruthy();
+    const stubUrl = GRAPHITI_STUB_URL as string;
     await putMemory(request, testUser.token, repo.id, FEEDBACK, `---\nname: Tests\n---\n- ${DEV_DB}\n- commits: small\n`);
     await putMemory(request, testUser.token, repo.id, 'db-setup.md', `---\nname: DB\n---\n- ${WORKTREE_DB}\n`);
 
@@ -76,7 +83,11 @@ test.describe('Memory facts', () => {
     // The file's row in the list carries the flag, and the open proposal is counted.
     const row = sidebar(page).getByRole('link', { name: new RegExp(`^${FEEDBACK.replace('.', '\\.')}`) });
     await expect(row).toContainText('1 invalid fact');
-    await expect(sidebar(page).getByRole('link', { name: /^Proposals/ })).toContainText('1');
+    // The draft follows the ingest by a debounce and a tick, and the page does not poll for it.
+    await expect(async () => {
+      await page.reload();
+      await expect(sidebar(page).getByRole('link', { name: /^Proposals/ })).toContainText('1', { timeout: 3000 });
+    }).toPass({ timeout: 30_000, intervals: [1000, 2000] });
 
     // A source link opens that version in the file's History tab.
     await devDb.getByRole('link', { name: 'v1', exact: true }).click();
@@ -106,18 +117,31 @@ test.describe('Memory facts', () => {
     await expect(selectedVersion(page, 2)).toBeVisible();
     await expect(page.getByText('Proposal accepted')).toBeVisible();
 
-    // The fact it removed is no longer flagged.
+    // The fact it removed is no longer flagged. The row must be there, or "not flagged" proves nothing.
+    await expect(row).toBeVisible();
     await expect(row).not.toContainText('invalid fact');
     await expect(sidebar(page).getByRole('link', { name: /^Proposals/ })).toContainText('0');
 
-    // A curation version is never sent to the graph.
+    // A curation version is never sent to the graph. The worker ingests one version per repository
+    // per one-second tick, oldest first, so a later ordinary write that reaches the stub proves
+    // the ticks ran past the curation version: ingested, it would be listed before this write.
     const curationVersion = new URL(page.url()).searchParams.get('v');
     expect(curationVersion).toBeTruthy();
     const group = `repo_${repo.id.replaceAll('-', '')}`;
-    const res = await request.get(`${GRAPHITI_STUB_URL}/__stub/ingests`, { params: { group } });
-    expect(res.ok()).toBe(true);
-    const { version_ids } = await res.json();
-    expect(version_ids).toHaveLength(2);
-    expect(version_ids).not.toContain(curationVersion);
+    const ingested = async (): Promise<string[]> => {
+      const res = await request.get(`${stubUrl}/__stub/ingests`, { params: { group } });
+      expect(res.ok()).toBe(true);
+      return (await res.json()).version_ids;
+    };
+    await putMemory(request, testUser.token, repo.id, 'notes.md', '---\nname: Notes\n---\n- notes: written after the curation\n');
+    await expect.poll(async () => (await ingested()).length, { timeout: 30_000, intervals: [500] }).toBe(3);
+    // Keep watching across a few more ticks, in case the curation version is ingested late.
+    const watchUntil = Date.now() + 4000;
+    do {
+      const ids = await ingested();
+      expect(ids).toHaveLength(3);
+      expect(ids).not.toContain(curationVersion);
+      await page.waitForTimeout(500);
+    } while (Date.now() < watchUntil);
   });
 });

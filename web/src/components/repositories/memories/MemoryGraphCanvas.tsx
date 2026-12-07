@@ -59,8 +59,11 @@ export default function MemoryGraphCanvas({
       captionsKeys: ['name'],
       // A repository's graph is many small components, which the default forces push far apart; the
       // fit then zooms out below the library's label threshold (zoom 1) and no caption is drawn.
-      // Pull the components together, and keep captions until the graph is far zoomed out.
-      simulation: { centerStrength: 0.2, chargeStrength: -200 },
+      // Pull the components together and pack nodes closer (the default collision padding and link
+      // distance dominate the spacing), and keep captions until the graph is far zoomed out. A
+      // ~200-fact graph then fits a 280px-wide canvas at zoom ~0.38, and a 920px one at ~0.96.
+      simulation: { centerStrength: 0.2, chargeStrength: -80 },
+      layoutOptions: { force: { collisionPadding: 8, linkDistance: 20 } },
       largeGraph: { lowZoomThreshold: 0.25 },
       linkLineDash: (l: GraphLink) => (l.data.dashed ? [4, 4] : []),
       eventHandlers: {

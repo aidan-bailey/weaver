@@ -58,6 +58,17 @@ read through `FeatureFlagCache` (60 s TTL, so a toggled setting takes up to a mi
 The server probes Ollama in the background, and search falls back to full-text search when
 Ollama is unavailable.
 
+`GET /api/v1/search` (`api/internal/handler/search.go`) takes `q`, `entity_type`
+(comma-separated), `project`, `namespace` and `limit` (max 100), and answers with an `fts` and a
+`semantic` section; `semantic.available` is false when the setting is off, and `semantic.status`
+is `error` when the embedding call failed. Full-text search covers only work items, teams, queues
+and milestones; the semantic index also holds projects, comments and attachments. `project` (a
+key) scopes every type but `project`, whose rows stay global for the palette. `namespace` (a
+slug) narrows every type to the caller's memberships there, through `SearchFilter.ProjectIDs`,
+and `project` then resolves inside it. A scope that resolves to nothing is a 403, never an
+unscoped search. Every result carries a web `url` built from `BASE_URL`; work items, comments
+and attachments in a project where the caller is a customer link to `/support/N`.
+
 ### Source repositories
 
 Namespaces keep a catalog of source repositories (`source_repositories`). Projects choose
@@ -447,6 +458,12 @@ Claude credentials.
   They call the API (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`)
   with the user's key, so the assistant sees only the repositories that user can see, the code
   at the mirror's last sync.
+- `semantic_search` (`mcp/semantic_search.go`, in `assistant.ReadOnlyTools`) calls
+  `/api/v1/search` (see "Semantic search") with the user's key. It returns the semantic hits,
+  then the keyword hits they missed, or, when semantic search is off or failing, the keyword hits
+  labelled as such. Only the assistant gets it: `MCPConfigJSON` sets `WEAVER_ASSISTANT=1` in the
+  Weaver MCP server's env, and `newServer` (`mcp/main.go`) registers the tool only then, so
+  Claude Code sessions, loom agents and the MCPB bundle never see it.
 
 ### Blocking dependencies
 

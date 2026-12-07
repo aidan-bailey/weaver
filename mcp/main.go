@@ -8,6 +8,17 @@ import (
 )
 
 func main() {
+	if err := server.ServeStdio(newServer(os.Getenv)); err != nil {
+		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// newServer builds the MCP server with every tool. Tools only Weaver's
+// assistant gets are registered when getenv("WEAVER_ASSISTANT") is "1", which
+// the assistant runner sets (api/internal/assistant/runner/args.go); Claude
+// Code sessions, loom agents and the MCPB bundle run without it.
+func newServer(getenv func(string) string) *server.MCPServer {
 	s := server.NewMCPServer(
 		"weaver",
 		"0.1.0",
@@ -123,8 +134,10 @@ func main() {
 	s.AddTool(inboxCountTool(), handleInboxCount)
 	s.AddTool(clearCompletedInboxTool(), handleClearCompletedInbox)
 
-	if err := server.ServeStdio(s); err != nil {
-		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
-		os.Exit(1)
+	// Assistant-only tools
+	if getenv("WEAVER_ASSISTANT") == "1" {
+		s.AddTool(semanticSearchTool(), handleSemanticSearch)
 	}
+
+	return s
 }

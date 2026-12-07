@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -486,7 +487,7 @@ func TestSearchService_ResolveProjectScope(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, _, _ := newScopeTestService(memberships)
-			got, err := svc.ResolveProjectScope(context.Background(), info, tc.key)
+			got, err := svc.ResolveProjectScope(context.Background(), info, tc.key, "")
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("expected error %v, got %v", tc.wantErr, err)
@@ -514,8 +515,8 @@ func TestSearchService_ResolveProjectScope_NonMember(t *testing.T) {
 		membershipWithKey(uuid.New(), "TF", model.ProjectRoleMember),
 	})
 
-	_, notMemberErr := svc.ResolveProjectScope(context.Background(), info, "SECRET")
-	_, unknownErr := svc.ResolveProjectScope(context.Background(), info, "DOESNOTEXIST")
+	_, notMemberErr := svc.ResolveProjectScope(context.Background(), info, "SECRET", "")
+	_, unknownErr := svc.ResolveProjectScope(context.Background(), info, "DOESNOTEXIST", "")
 
 	if !errors.Is(notMemberErr, model.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden for a non-member project, got %v", notMemberErr)
@@ -535,7 +536,7 @@ func TestSearchService_ResolveProjectScope_MembershipError(t *testing.T) {
 		&mockSearchSettings{settings: map[string]*model.SystemSetting{}},
 	)
 
-	_, err := svc.ResolveProjectScope(context.Background(), &model.AuthInfo{UserID: uuid.New()}, "TF")
+	_, err := svc.ResolveProjectScope(context.Background(), &model.AuthInfo{UserID: uuid.New()}, "TF", "")
 	if err == nil {
 		t.Fatal("expected an error when listing memberships fails")
 	}
@@ -706,5 +707,171 @@ func TestSearchService_SemanticProjectScope(t *testing.T) {
 	// carve-out applied in SQL.
 	if len(embeddings.lastAccess.FullProjectIDs) != 2 {
 		t.Errorf("expected access to keep both projects, got %v", embeddings.lastAccess.FullProjectIDs)
+	}
+}
+
+// inNamespace builds a membership with a project key in the given namespace.
+func inNamespace(projectID uuid.UUID, key, role, ns string) model.ProjectMemberWithProject {
+	m := membershipWithKey(projectID, key, role)
+	m.NamespaceSlug = ns
+	return m
+}
+
+func TestSearchService_ResolveNamespaceScope(t *testing.T) {
+	a1, a2, b1, cust := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	info := &model.AuthInfo{UserID: uuid.New()}
+	memberships := []model.ProjectMemberWithProject{
+		inNamespace(a1, "A1", model.ProjectRoleMember, "acme"),
+		inNamespace(a2, "A2", model.ProjectRoleOwner, "acme"),
+		inNamespace(cust, "CU", model.ProjectRoleCustomer, "acme"),
+		inNamespace(b1, "B1", model.ProjectRoleMember, "default"),
+	}
+
+	tests := []struct {
+		name    string
+		slug    string
+		want    []uuid.UUID
+		wantErr error
+	}{
+		{name: "every membership in the namespace, customers included", slug: "acme", want: []uuid.UUID{a1, a2, cust}},
+		{name: "case-insensitive and trimmed", slug: "  ACME ", want: []uuid.UUID{a1, a2, cust}},
+		{name: "default namespace", slug: "default", want: []uuid.UUID{b1}},
+		{name: "empty slug", slug: "  ", wantErr: model.ErrValidation},
+		{name: "no visible projects", slug: "secret", wantErr: model.ErrForbidden},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := newScopeTestService(memberships)
+			got, err := svc.ResolveNamespaceScope(context.Background(), info, tc.slug)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+				}
+				if len(got) != 0 {
+					t.Errorf("expected no project IDs on error, got %v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("expected %v, got %v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestSearchService_ResolveNamespaceScope_MembershipError(t *testing.T) {
+	svc := NewSearchService(
+		&EmbeddingService{},
+		&mockSearchEmbedding{},
+		&mockSearchWorkItems{},
+		&mockSearchEntityFTS{}, &mockSearchEntityFTS{}, &mockSearchEntityFTS{},
+		&mockSearchMembers{err: errors.New("boom")},
+		&mockSearchSettings{settings: map[string]*model.SystemSetting{}},
+	)
+
+	_, err := svc.ResolveNamespaceScope(context.Background(), &model.AuthInfo{UserID: uuid.New()}, "acme")
+	if err == nil {
+		t.Fatal("expected an error when listing memberships fails")
+	}
+	if errors.Is(err, model.ErrForbidden) {
+		t.Fatal("a repository failure must not be reported as forbidden")
+	}
+}
+
+// Project keys are unique per namespace, not globally: with a namespace, the
+// key resolves only among that namespace's memberships.
+func TestSearchService_ResolveProjectScope_WithinNamespace(t *testing.T) {
+	acmeTF, defaultTF := uuid.New(), uuid.New()
+	info := &model.AuthInfo{UserID: uuid.New()}
+	memberships := []model.ProjectMemberWithProject{
+		inNamespace(acmeTF, "TF", model.ProjectRoleMember, "acme"),
+		inNamespace(defaultTF, "TF", model.ProjectRoleMember, "default"),
+	}
+
+	tests := []struct {
+		name      string
+		key       string
+		namespace string
+		want      uuid.UUID
+		wantErr   error
+	}{
+		{name: "default namespace", key: "TF", namespace: "default", want: defaultTF},
+		{name: "acme namespace", key: "TF", namespace: "acme", want: acmeTF},
+		{name: "namespace case-insensitive", key: "tf", namespace: "ACME", want: acmeTF},
+		{name: "key not in namespace", key: "TF", namespace: "other", wantErr: model.ErrForbidden},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := newScopeTestService(memberships)
+			got, err := svc.ResolveProjectScope(context.Background(), info, tc.key, tc.namespace)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("expected %s, got %s", tc.want, got)
+			}
+		})
+	}
+}
+
+// Results in a project where the caller is only a customer are marked, so the
+// handler can link them to the portal instead of the staff item page.
+func TestSearchService_MarksCustomerResults(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"embeddings":[[0.1,0.2,0.3]]}`)
+	}))
+	defer srv.Close()
+
+	cust, own := uuid.New(), uuid.New()
+	hits := func() []model.SearchResult {
+		return []model.SearchResult{
+			{EntityType: model.EntityTypeWorkItem, EntityID: uuid.New(), ProjectID: &cust, ProjectKey: "CU"},
+			{EntityType: model.EntityTypeWorkItem, EntityID: uuid.New(), ProjectID: &own, ProjectKey: "OWN"},
+		}
+	}
+	svc := NewSearchService(
+		NewEmbeddingService(srv.URL, "test-model"),
+		&mockSearchEmbedding{results: hits()},
+		&mockSearchWorkItems{results: hits()},
+		&mockSearchEntityFTS{}, &mockSearchEntityFTS{}, &mockSearchEntityFTS{},
+		&mockSearchMembers{memberships: []model.ProjectMemberWithProject{
+			membershipWithKey(cust, "CU", model.ProjectRoleCustomer),
+			membershipWithKey(own, "OWN", model.ProjectRoleOwner),
+		}},
+		&mockSearchSettings{settings: map[string]*model.SystemSetting{}},
+	)
+	info := &model.AuthInfo{UserID: uuid.New()}
+	filter := &model.SearchFilter{Query: "test", Limit: 20}
+
+	fts, err := svc.SearchFTS(context.Background(), info, filter)
+	if err != nil {
+		t.Fatalf("SearchFTS: %v", err)
+	}
+	sem, err := svc.SearchSemantic(context.Background(), info, filter)
+	if err != nil {
+		t.Fatalf("SearchSemantic: %v", err)
+	}
+	for name, results := range map[string][]model.SearchResult{"fts": fts, "semantic": sem} {
+		if len(results) != 2 {
+			t.Fatalf("%s: expected 2 results, got %d", name, len(results))
+		}
+		if !results[0].CustomerProject {
+			t.Errorf("%s: expected the customer-project hit to be marked", name)
+		}
+		if results[1].CustomerProject {
+			t.Errorf("%s: expected the owner-project hit to be unmarked", name)
+		}
 	}
 }

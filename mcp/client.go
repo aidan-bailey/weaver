@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -220,8 +221,29 @@ type SearchResult struct {
 	ItemNumber    *int    `json:"item_number,omitempty"`
 	NamespaceSlug string  `json:"namespace_slug,omitempty"`
 	ResourcePath  string  `json:"resource_path,omitempty"`
+	URL           string  `json:"url,omitempty"`
+	Status        string  `json:"status,omitempty"`
 	Score         float64 `json:"score"`
 	Content       string  `json:"snippet"`
+}
+
+// SearchParams are the /api/v1/search query parameters; zero values are omitted.
+type SearchParams struct {
+	Query, EntityTypes, Project, Namespace string // EntityTypes is comma-separated
+	Limit                                  int
+}
+
+// SearchSection is the fts or semantic half of a /api/v1/search response.
+type SearchSection struct {
+	Results   []SearchResult `json:"results"`
+	Available bool           `json:"available"` // semantic only
+	Status    string         `json:"status"`    // semantic only: "complete" or "error"
+}
+
+// SearchResponse is a /api/v1/search response: full-text and semantic hits.
+type SearchResponse struct {
+	FTS      SearchSection `json:"fts"`
+	Semantic SearchSection `json:"semantic"`
 }
 
 // nsPrefix returns the namespace path prefix for project-scoped API routes.
@@ -324,31 +346,44 @@ func (c *Client) ListNamespaces() ([]Namespace, error) {
 	return namespaces, nil
 }
 
-// Search performs a cross-project search via /api/v1/search (namespace-agnostic).
+// Search performs a cross-project search via /api/v1/search (namespace-agnostic)
+// and returns its full-text hits.
 func (c *Client) Search(query, entityType string, limit int) ([]SearchResult, error) {
-	q := url.Values{}
-	q.Set("q", query)
-	if entityType != "" {
-		q.Set("entity_type", entityType)
+	res, err := c.SearchAll(SearchParams{Query: query, EntityTypes: entityType, Limit: limit})
+	if err != nil {
+		return nil, err
 	}
-	if limit > 0 {
-		q.Set("limit", fmt.Sprintf("%d", limit))
+	return res.FTS.Results, nil
+}
+
+// SearchAll calls /api/v1/search and returns both its full-text and semantic
+// sections. The endpoint ignores the client's namespace; Namespace narrows it.
+func (c *Client) SearchAll(p SearchParams) (*SearchResponse, error) {
+	q := url.Values{}
+	q.Set("q", p.Query)
+	if p.EntityTypes != "" {
+		q.Set("entity_type", p.EntityTypes)
+	}
+	if p.Project != "" {
+		q.Set("project", p.Project)
+	}
+	if p.Namespace != "" {
+		q.Set("namespace", p.Namespace)
+	}
+	if p.Limit > 0 {
+		q.Set("limit", strconv.Itoa(p.Limit))
 	}
 	data, err := c.doRequest("GET", "/api/v1/search?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
 	var resp struct {
-		Data struct {
-			FTS struct {
-				Results []SearchResult `json:"results"`
-			} `json:"fts"`
-		} `json:"data"`
+		Data SearchResponse `json:"data"`
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, fmt.Errorf("decode search response: %w", err)
 	}
-	return resp.Data.FTS.Results, nil
+	return &resp.Data, nil
 }
 
 func (c *Client) ListProjects() ([]Project, error) {

@@ -13,16 +13,19 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
+	"github.com/aidan-bailey/weaver/internal/weburl"
 )
 
 // SearchHandler handles the search endpoint (FTS + semantic).
 type SearchHandler struct {
-	search *service.SearchService
+	search  *service.SearchService
+	baseURL string
 }
 
-// NewSearchHandler creates a new SearchHandler.
-func NewSearchHandler(search *service.SearchService) *SearchHandler {
-	return &SearchHandler{search: search}
+// NewSearchHandler creates a new SearchHandler. baseURL is the web app's
+// public address (BASE_URL), used for each result's url.
+func NewSearchHandler(search *service.SearchService, baseURL string) *SearchHandler {
+	return &SearchHandler{search: search, baseURL: baseURL}
 }
 
 // --- SSE/JSON response DTOs ---
@@ -55,7 +58,7 @@ type errorEventPayload struct {
 	} `json:"error"`
 }
 
-// Search handles GET /api/v1/search?q=...&entity_type=work_item,comment&project=TF&limit=20
+// Search handles GET /api/v1/search?q=...&entity_type=work_item,comment&project=TF&namespace=acme&limit=20
 // Supports SSE streaming (Accept: text/event-stream) and regular JSON responses.
 //
 // The optional `project` parameter takes a project key and scopes the
@@ -63,6 +66,10 @@ type errorEventPayload struct {
 // attachment) to that project. Results of type `project` stay global so a
 // client can navigate across projects. Omitting it searches everything the
 // caller can reach, which is the historical behaviour.
+//
+// The optional `namespace` parameter takes a namespace slug and narrows every
+// entity type, `project` included, to the caller's memberships in that
+// namespace. With it, `project` resolves its key inside that namespace.
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
@@ -91,12 +98,31 @@ func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Optional namespace scope, given as a namespace slug. Like the project
+	// scope below, it is resolved before any streaming starts and is fatal when
+	// it cannot be resolved: an empty ProjectIDs means "no narrowing", so a
+	// namespace with no visible projects must never reach the search.
+	namespaceSlug := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	if namespaceSlug != "" {
+		projectIDs, err := h.search.ResolveNamespaceScope(r.Context(), info, namespaceSlug)
+		if err != nil {
+			if errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrNotFound) {
+				writeError(w, http.StatusForbidden, CodeForbidden, "namespace not found or not accessible")
+				return
+			}
+			log.Ctx(r.Context()).Error().Err(err).Str("namespace", namespaceSlug).Msg("failed to resolve search namespace scope")
+			writeError(w, http.StatusInternalServerError, CodeInternalError, "search failed")
+			return
+		}
+		filter.ProjectIDs = projectIDs
+	}
+
 	// Optional project scope, given as a project key like the rest of the API.
 	// Resolved before any streaming starts so a bad scope is reported as a
 	// normal JSON error even for SSE requests, and treated as fatal — a scope
 	// that cannot be resolved must never degrade into an unscoped search.
 	if projectKey := strings.TrimSpace(r.URL.Query().Get("project")); projectKey != "" {
-		projectID, err := h.search.ResolveProjectScope(r.Context(), info, projectKey)
+		projectID, err := h.search.ResolveProjectScope(r.Context(), info, projectKey, namespaceSlug)
 		if err != nil {
 			if errors.Is(err, model.ErrForbidden) || errors.Is(err, model.ErrNotFound) {
 				// Identical response whether the project does not exist or the
@@ -180,7 +206,7 @@ func (h *SearchHandler) searchSSE(w http.ResponseWriter, r *http.Request, info *
 	if ftsResults == nil {
 		ftsResults = []model.SearchResult{}
 	}
-	enrichResourcePaths(ftsResults)
+	enrichResults(ftsResults, h.baseURL)
 
 	semStatus := "pending"
 	if !semanticAvailable {
@@ -212,7 +238,7 @@ func (h *SearchHandler) searchSSE(w http.ResponseWriter, r *http.Request, info *
 			if semResults == nil {
 				semResults = []model.SearchResult{}
 			}
-			enrichResourcePaths(semResults)
+			enrichResults(semResults, h.baseURL)
 			writeSSEEvent(w, "semantic", semanticEventPayload{
 				Semantic: semanticSection{
 					Results:   semResults,
@@ -267,7 +293,7 @@ func (h *SearchHandler) searchJSON(w http.ResponseWriter, r *http.Request, info 
 	if ftsResults == nil {
 		ftsResults = []model.SearchResult{}
 	}
-	enrichResourcePaths(ftsResults)
+	enrichResults(ftsResults, h.baseURL)
 
 	semSection := semanticSection{
 		Available: semanticAvailable,
@@ -283,7 +309,7 @@ func (h *SearchHandler) searchJSON(w http.ResponseWriter, r *http.Request, info 
 			if semResults == nil {
 				semResults = []model.SearchResult{}
 			}
-			enrichResourcePaths(semResults)
+			enrichResults(semResults, h.baseURL)
 			semSection.Results = semResults
 			semSection.Total = len(semResults)
 		}
@@ -299,10 +325,12 @@ func (h *SearchHandler) searchJSON(w http.ResponseWriter, r *http.Request, info 
 	})
 }
 
-// enrichResourcePaths populates the ResourcePath field for each search result.
-func enrichResourcePaths(results []model.SearchResult) {
+// enrichResults populates the ResourcePath (API path) and URL (web page)
+// fields of each search result.
+func enrichResults(results []model.SearchResult, baseURL string) {
 	for i := range results {
 		r := &results[i]
+		r.URL = resultURL(baseURL, *r)
 		ns := r.NamespaceSlug
 		if ns == "" {
 			ns = "default"
@@ -339,6 +367,45 @@ func enrichResourcePaths(results []model.SearchResult) {
 			}
 		}
 	}
+}
+
+// resultURL returns a search result's page in the web app, matching the
+// command palette's routes, or "" when the result lacks the project key or
+// item number its page needs. Work items, comments and attachments in a
+// project where the caller is a customer open on the portal (/support/N),
+// because customers cannot open the staff item page.
+func resultURL(baseURL string, r model.SearchResult) string {
+	if r.ProjectKey == "" {
+		return ""
+	}
+	project := weburl.Project(baseURL, r.NamespaceSlug, r.ProjectKey)
+	id := r.EntityID.String()
+	switch r.EntityType {
+	case model.EntityTypeWorkItem, model.EntityTypeComment, model.EntityTypeAttachment:
+		if r.ItemNumber == nil {
+			return ""
+		}
+		if r.CustomerProject {
+			return weburl.SupportTicket(baseURL, r.NamespaceSlug, r.ProjectKey, *r.ItemNumber)
+		}
+		item := weburl.WorkItem(baseURL, r.NamespaceSlug, r.ProjectKey, *r.ItemNumber)
+		switch r.EntityType {
+		case model.EntityTypeComment:
+			return item + "?tab=comments&highlight=" + id
+		case model.EntityTypeAttachment:
+			return item + "?tab=attachments&highlight=" + id
+		}
+		return item
+	case model.EntityTypeProject:
+		return project
+	case model.EntityTypeMilestone:
+		return project + "/milestones/" + id
+	case model.EntityTypeQueue:
+		return project + "/queues/" + id + "/items"
+	case model.EntityTypeTeam:
+		return project + "/teams/" + id
+	}
+	return ""
 }
 
 // writeSSEEvent writes a single SSE event in the format: event: <name>\ndata: <json>\n\n

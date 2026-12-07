@@ -20,6 +20,12 @@ services:
     ports:
       - "11434:11434"
 
+  # So an API and worker running on the host (`make dev`) can reach it:
+  # GRAPHITI_URL=http://localhost:8000. Production publishes nothing.
+  graphiti:
+    ports:
+      - "${GRAPHITI_PORT:-8000}:8000"
+
   mailpit:
     image: axllent/mailpit:latest
     ports:

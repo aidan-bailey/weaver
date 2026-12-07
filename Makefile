@@ -166,7 +166,7 @@ dev: check-env check-air dev-services ## Start all services for development (API
 dev-stop: ## Stop dev services (including semantic-search profile)
 	@echo ""
 	@printf "$(CYAN)## Stopping dev services...$(RESET)\n"
-	docker compose --profile semantic-search down
+	docker compose --profile semantic-search --profile graphiti down
 	@printf "$(GREEN)## Dev services stopped$(RESET)\n"
 
 dev-services: check-env ## Start PostgreSQL, MinIO, NATS, Mailpit and Ollama
@@ -212,7 +212,7 @@ logs-api: ## Tail API logs
 	docker compose logs -f api
 
 GHCR_REPO := ghcr.io/aidan-bailey/weaver
-PUSH_IMAGES := api web worker assistant
+PUSH_IMAGES := api web worker assistant graphiti
 
 push: check-toolchain ## Push images to GHCR (usage: RELEASE_VERSION=0.2.0 make push)
 	@echo ""

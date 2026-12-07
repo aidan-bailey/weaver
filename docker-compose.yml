@@ -169,25 +169,96 @@ services:
 
   ollama:
     image: ollama/ollama:latest
-    profiles: ["semantic-search"]
+    profiles: ["semantic-search", "graphiti"]
     volumes:
       - ollama_data:/root/.ollama
+    environment:
+      # Tuning for running extraction locally (MANUAL_INSTALL.md, "Running
+      # extraction locally"). Empty leaves Ollama's own defaults.
+      - OLLAMA_FLASH_ATTENTION=${OLLAMA_FLASH_ATTENTION:-}
+      - OLLAMA_KV_CACHE_TYPE=${OLLAMA_KV_CACHE_TYPE:-}
+      - OLLAMA_CONTEXT_LENGTH=${OLLAMA_CONTEXT_LENGTH:-}
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-}
     deploy:
       resources:
         limits:
           memory: 2G
     restart: unless-stopped
 
-  # Pull the embedding model on first startup
+  # Pull the embedding model on first startup, and the extraction model too
+  # when Graphiti runs locally (LLM_PROVIDER=openai). A Claude model is not
+  # an Ollama model, so the default provider pulls nothing more.
   ollama-init:
     image: ollama/ollama:latest
-    profiles: ["semantic-search"]
+    profiles: ["semantic-search", "graphiti"]
     depends_on:
       - ollama
     restart: "no"
-    entrypoint: ["ollama", "pull", "nomic-embed-text"]
+    entrypoint: ["sh", "-c", 'ollama pull nomic-embed-text && if [ "$$LLM_PROVIDER" = openai ]; then ollama pull "$$LLM_MODEL"; fi']
     environment:
       OLLAMA_HOST: http://ollama:11434
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+
+  # Memory facts (optional, profile "graphiti"): a Weaver-owned service that
+  # extracts the facts repository memory files state, into FalkorDB. Only the
+  # API and worker reach it, with GRAPHITI_URL=http://graphiti:8000 and the
+  # same GRAPHITI_TOKEN in .env. It takes an explicit environment and no
+  # env_file, so it never sees the rest of .env. With the default provider it
+  # sends memory file content to the Anthropic API (MANUAL_INSTALL.md section 11).
+  falkordb:
+    # Tag and digest together; the digest wins, so bump both. 6.2.0 is the
+    # first release licensed SSPLv1 or AGPLv3 at the user's option.
+    image: falkordb/falkordb:6.2.1@sha256:56160275dcd432daf441e761873c0747016ae222d9be4218433f5d009bf02079
+    profiles: ["graphiti"]
+    volumes:
+      - falkordb_data:/var/lib/falkordb/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  graphiti:
+    image: ghcr.io/aidan-bailey/weaver/graphiti:${IMAGE_TAG:-latest}
+    profiles: ["graphiti"]
+    build:
+      context: ./graphiti
+      dockerfile: ../docker/Dockerfile.graphiti
+      target: runtime
+    depends_on:
+      falkordb:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      # Empty means the service's own default for each.
+      - GRAPHITI_TOKEN=${GRAPHITI_TOKEN:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-}
+      - LLM_MODEL=${LLM_MODEL:-}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - GRAPHITI_MAX_EPISODE_BYTES=${GRAPHITI_MAX_EPISODE_BYTES:-}
+      - OLLAMA_URL=${OLLAMA_URL:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-}
+      - FALKORDB_HOST=falkordb
+    healthcheck:
+      # The slim Python image has no curl or wget.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
 
   # AI assistant (optional, profile "assistant"): Claude Code with Weaver's MCP
   # server, driven by the assistant runner. Sign Claude Code in once with
@@ -224,6 +295,7 @@ volumes:
   miniodata:
   natsdata:
   ollama_data:
+  falkordb_data:
   assistant_claude:
   assistant_work:
   repomirrors:

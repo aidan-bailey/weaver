@@ -84,7 +84,27 @@ It ends by offering to activate mise in your shell — see [Toolchain pins](#too
 make test                      # Go tests + frontend build
 make test-e2e                  # Playwright E2E tests (fully containerized)
 make test-storage-migration    # MinIO -> Silo -> MinIO upgrade/rollback test on real data
+make test-graphiti             # pytest for the Graphiti service (graphiti/), in Docker, against a FalkorDB container
 ```
+
+### Memory facts (Graphiti)
+
+`make test-graphiti` builds the `test` stage of `docker/Dockerfile.graphiti` and runs it beside a
+FalkorDB from `graphiti/docker-compose.test.yml`; Python lives only in that image, so the host
+needs none. To run the feature against the real stack, start the `graphiti` profile beside the
+dev services, then point the host API and worker at it in `.env`:
+
+```bash
+docker compose --profile graphiti up -d falkordb graphiti ollama ollama-init
+# .env: GRAPHITI_URL=http://localhost:8000, GRAPHITI_TOKEN=<any long string>, LLM_API_KEY=<Anthropic key>
+```
+
+`docker-compose.override.yml` publishes the service on `GRAPHITI_PORT` (default 8000) for the
+host-side API; FalkorDB is never published. With the default provider the memory files you write go
+to the Anthropic API, so use a throwaway repository, or `LLM_PROVIDER=openai` for local Ollama
+(settings in `MANUAL_INSTALL.md` section 11). `make dev-stop` and `./dev.sh` stop the profile
+with the rest. In a worktree, give `.env` its own `COMPOSE_PROJECT_NAME` and `POSTGRES_PORT`
+first ([`docs/claude/worktree-dev-stack.md`](docs/claude/worktree-dev-stack.md)).
 
 ### Object storage (Silo)
 

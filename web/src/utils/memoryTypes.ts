@@ -14,6 +14,8 @@ export interface MemoryFile {
   content_hash: string | null
   author: MemoryAuthor
   updated_at: string
+  /** How many of the file's facts are no longer valid; 0 when facts are off. */
+  invalid_facts: number
 }
 
 /** A memory file whose latest version is a deletion, returned under `include_deleted`. */
@@ -36,6 +38,52 @@ export interface MemoryList {
   can_write: boolean
   ever_written: boolean
   deleted_files?: MemoryDeletedFile[]
+  /** The facts service's progress; null when Graphiti is off or the facts read failed. */
+  facts: MemoryFactsStatus | null
+  open_proposals: number
+  /** What ordered MEMORY.md: the facts ranking, or the files' paths. */
+  index_source: 'ranked' | 'frontmatter'
+}
+
+/** The facts service's state for a repository. */
+export interface MemoryFactsStatus {
+  available: boolean
+  caught_up: boolean
+  versions_total: number
+  versions_done: number
+  failed: number
+}
+
+/** Where a file's facts stand: extracted from its head, being extracted, failed, over the size cap, or never queued. */
+export type MemoryFactsState = 'current' | 'extracting' | 'failed' | 'too_large' | 'not_extracted'
+
+/** The memory version a fact came from or was invalidated by. */
+export interface MemoryFactSource {
+  path: string
+  version: number
+  version_id: string
+}
+
+/** One fact about a file; `replaced_by` names the facts that took over when it is invalid. */
+export interface MemoryFact {
+  id: string
+  fact: string
+  valid: boolean
+  /** Removed by a curation proposal rather than overtaken by newer content. */
+  resolved: boolean
+  sources: MemoryFactSource[]
+  invalidated_by: MemoryFactSource | null
+  replaced_by: { id: string; fact: string }[]
+}
+
+/** The facts read for one file. */
+export interface MemoryFileFacts {
+  state: MemoryFactsState
+  error: string | null
+  /** The version the facts were extracted from; null when nothing is ingested. */
+  from_version_id: string | null
+  from_version: number | null
+  facts: MemoryFact[]
 }
 
 /** The user who made a memory version. */

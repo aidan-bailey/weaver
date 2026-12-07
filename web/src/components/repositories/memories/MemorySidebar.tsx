@@ -1,8 +1,10 @@
 import { useState, type CSSProperties } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Folder, FileText, Sparkles } from 'lucide-react'
+import { AlertTriangle, Folder, FileText, Sparkles } from 'lucide-react'
 import { MemoryAuthorBadge } from '@/components/repositories/memories/MemoryAuthorBadge'
+import { Tooltip } from '@/components/ui/Tooltip'
+import { backfillProgress } from '@/utils/memoryFacts'
 import { splitMemory } from '@/utils/memoryFrontmatter'
 import { memoriesPath } from '@/utils/memoryUrls'
 import { buildMemoryTree } from '@/utils/memoryTree'
@@ -64,6 +66,7 @@ export function MemorySidebar({
   const tipFront = tipFile?.file ? splitMemory(tipFile.file.content).frontmatter : null
   const tipDescription = tipFront?.status === 'ok' ? tipFront.description : ''
   const params: Record<string, string> = showDeleted ? { deleted: '1' } : {}
+  const backfill = backfillProgress(list?.facts ?? null)
 
   return (
     <nav aria-label={t('memories.sidebar.label')} className="space-y-1">
@@ -78,6 +81,11 @@ export function MemorySidebar({
           {t('memories.generated')}
         </span>
       </Link>
+      {backfill && (
+        <p role="status" className="px-2 text-xs text-gray-500 dark:text-gray-400">
+          {t('memories.facts.backfill', { done: backfill.done, total: backfill.total })}
+        </p>
+      )}
       <hr className="border-gray-200 dark:border-gray-700 my-1" />
 
       {rows.map((row) => {
@@ -116,6 +124,14 @@ export function MemorySidebar({
                 <span className={`block truncate ${row.deleted ? 'line-through text-gray-400 dark:text-gray-500' : ''}`}>{row.name}</span>
                 {title && <span className="block truncate text-xs text-gray-500 dark:text-gray-400">{title}</span>}
               </span>
+              {row.file && row.file.invalid_facts > 0 && (
+                <Tooltip content={t('memories.facts.invalidCount', { count: row.file.invalid_facts })} position="right">
+                  <span className="shrink-0 mt-0.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-500" aria-hidden="true" />
+                    <span className="sr-only">{t('memories.facts.invalidCount', { count: row.file.invalid_facts })}</span>
+                  </span>
+                </Tooltip>
+              )}
               {row.deleted && (
                 <span className="shrink-0 rounded bg-red-100 dark:bg-red-900/40 px-1.5 py-0.5 text-[10px] font-medium text-red-700 dark:text-red-300">
                   {t('memories.deleted')}

@@ -12,6 +12,7 @@ import { MemoryContentView } from '@/components/repositories/memories/MemoryCont
 import { MemoryDeletedView } from '@/components/repositories/memories/MemoryDeletedView'
 import { DeleteMemoryModal } from '@/components/repositories/memories/DeleteMemoryModal'
 import { ChangedSinceModal } from '@/components/repositories/memories/ChangedSinceModal'
+import { MemoryFactsPanel, RebuildFactsButton } from '@/components/repositories/memories/MemoryFactsPanel'
 import { MemoryEmptyState } from '@/components/repositories/memories/MemoryEmptyState'
 import { MemoryHistory, type HistoryNav } from '@/components/repositories/memories/MemoryHistory'
 import { MemoryFileEdit } from '@/components/repositories/memories/MemoryFileEdit'
@@ -19,6 +20,7 @@ import { MemoryIndexPanel } from '@/components/repositories/memories/MemoryIndex
 import { MemoryNewFile } from '@/components/repositories/memories/MemoryNewFile'
 import { MemorySidebar } from '@/components/repositories/memories/MemorySidebar'
 import { MemoryTime } from '@/components/repositories/memories/MemoryTime'
+import { useAuth } from '@/contexts/AuthContext'
 import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useFlash } from '@/hooks/useFlash'
 import { useGuardedWrite } from '@/hooks/useGuardedWrite'
@@ -29,7 +31,8 @@ import { getLocalizedError } from '@/utils/apiError'
 import { toEditorText, toStoredText, usesCrlf } from '@/utils/memoryEol'
 import { NEW_MEMORY_TEMPLATE } from '@/utils/memoryFrontmatter'
 import { memoriesPath } from '@/utils/memoryUrls'
-import type { MemoryDeletedFile, MemoryFile } from '@/utils/memoryTypes'
+import { isSystemAdmin } from '@/utils/sidebarNav'
+import type { MemoryDeletedFile, MemoryFactSource, MemoryFactsStatus, MemoryFile } from '@/utils/memoryTypes'
 
 const LINK_CLASS = 'text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300'
 
@@ -92,6 +95,10 @@ interface PaneProps {
   repoId: string
   /** Whether the viewer may write; the edit, delete and restore controls gate on it. */
   canWrite: boolean
+  /** The facts service's status; null when facts are off, which hides the facts panel. */
+  facts: MemoryFactsStatus | null
+  /** The address of a version in its file's history. */
+  sourceHref: (src: MemoryFactSource) => string
   historyActive: boolean
   contentHref: string
   historyHref: string
@@ -112,7 +119,7 @@ interface EditProps {
 }
 
 /** The pane for a file that exists: header, tab bar, then the Content view or History. */
-function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
+function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
   const { t } = useTranslation()
   const { checkThenDelete } = useMemoryWrite(repoId)
   const del = useGuardedWrite('memories.delete.failed')
@@ -166,8 +173,8 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
           onRestored={onRestored}
         />
       ) : (
-        // A flex row with one child: room beside the file for the facts ADEVT-88 adds.
-        <div className="flex gap-4 items-start">
+        // The file, with its facts beside it from `md:` up and below it otherwise.
+        <div className="flex flex-col md:flex-row gap-4 items-start">
           <div className="min-w-0 flex-1">
             {edit.draft ? (
               <MemoryFileEdit
@@ -185,6 +192,7 @@ function LiveFilePane({ file, repoId, canWrite, historyActive, contentHref, hist
               <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
             )}
           </div>
+          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} />}
         </div>
       )}
       <DeleteMemoryModal
@@ -251,6 +259,7 @@ export function RepositoryMemoriesPage() {
   const { projectKey = '', repoId = '', '*': path = '' } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const { p } = useNamespacePath()
+  const { user } = useAuth()
   const [filesOpen, setFilesOpen] = useState(false)
   // The write just done, and the path whose pane shows its note.
   const [flash, flashNote] = useFlash<{ path: string; kind: NoteKind }>()
@@ -343,9 +352,13 @@ export function RepositoryMemoriesPage() {
     onSaved: (created) => afterWrite(path, created ? 'saved' : 'unchanged'),
     onDeleted: () => navigate(rootHref),
   }
+  const sourceHref = (src: MemoryFactSource) =>
+    memoriesPath(base, src.path, { ...keep, tab: 'history', v: src.version_id })
   const pane = {
     repoId,
     canWrite,
+    facts: list.data?.facts ?? null,
+    sourceHref,
     historyActive,
     contentHref,
     historyHref,
@@ -382,7 +395,8 @@ export function RepositoryMemoriesPage() {
     body = (
       <div className="space-y-6">
         {list.data.files.length === 0 && <MemoryEmptyState newFileHref={newFileHref} />}
-        <MemoryIndexPanel index={list.data.index} truncated={list.data.index_truncated} />
+        {list.data.facts && isSystemAdmin(user) && <RebuildFactsButton repoId={repoId} />}
+        <MemoryIndexPanel index={list.data.index} truncated={list.data.index_truncated} indexSource={list.data.index_source} />
       </div>
     )
   } else if (!live && edit.draft) {

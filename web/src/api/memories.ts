@@ -1,7 +1,7 @@
 import { isAxiosError } from 'axios'
 import { api } from './client'
 import { getErrorKey } from '@/utils/apiError'
-import type { MemoryHistoryPage, MemoryList, MemoryVersionWithContent } from '@/utils/memoryTypes'
+import type { MemoryFileFacts, MemoryHistoryPage, MemoryList, MemoryVersionWithContent } from '@/utils/memoryTypes'
 
 interface DataResponse<T> {
   data: T
@@ -55,6 +55,22 @@ export const memoriesApi = {
   async getVersion(repoId: string, versionId: string): Promise<MemoryVersionWithContent> {
     const res = await api.get<DataResponse<MemoryVersionWithContent>>(`${base(repoId)}/versions/${versionId}`)
     return res.data.data
+  },
+
+  async getFacts(repoId: string, path: string): Promise<MemoryFileFacts> {
+    const res = await api.get<DataResponse<MemoryFileFacts>>(`${base(repoId)}/facts`, { params: { path } })
+    return res.data.data
+  },
+
+  /** Requeue the repository's failed extractions; `retried` is how many were requeued. */
+  async retryFacts(repoId: string): Promise<{ retried: number }> {
+    const res = await api.post<DataResponse<{ retried: number }>>(`${base(repoId)}/facts/retry`)
+    return res.data.data
+  },
+
+  /** System admins only: re-extract every version of the repository (the API answers 202). */
+  async rebuildFacts(repoId: string): Promise<void> {
+    await api.post(`/admin/repositories/${repoId}/memories/rebuild`)
   },
 
   /**

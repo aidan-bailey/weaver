@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { memoriesApi } from '@/api/memories'
 import { getErrorKey } from '@/utils/apiError'
@@ -10,6 +10,7 @@ export const memoryKeys = {
   list: (repoId: string, includeDeleted: boolean) => [...memoryKeys.all(repoId), 'list', includeDeleted] as const,
   file: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'file', path] as const,
   versions: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'versions', path] as const,
+  facts: (repoId: string, path: string) => [...memoryKeys.all(repoId), 'facts', path] as const,
   version: (repoId: string, id: string) => [...memoryKeys.all(repoId), 'version', id] as const,
 }
 
@@ -38,6 +39,33 @@ export function useMemoryFile(repoId: string, path: string, enabled: boolean) {
     enabled,
     retry: retryUnlessClientError,
   })
+}
+
+/** A file's facts. A 404 (`memory_facts_disabled`) is final, so it is never retried. */
+export function useMemoryFacts(repoId: string, path: string, enabled: boolean) {
+  return useQuery({
+    queryKey: memoryKeys.facts(repoId, path),
+    queryFn: () => memoriesApi.getFacts(repoId, path),
+    enabled,
+    retry: retryUnlessClientError,
+  })
+}
+
+/** Both facts mutations refresh the list (its facts status and flags) and every facts query of the repo. */
+function useFactsMutation(repoId: string, run: () => Promise<unknown>) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: run,
+    onSuccess: () => qc.invalidateQueries({ queryKey: memoryKeys.all(repoId) }),
+  })
+}
+
+export function useRetryFacts(repoId: string) {
+  return useFactsMutation(repoId, () => memoriesApi.retryFacts(repoId))
+}
+
+export function useRebuildFacts(repoId: string) {
+  return useFactsMutation(repoId, () => memoriesApi.rebuildFacts(repoId))
 }
 
 export function useMemoryVersions(repoId: string, path: string, enabled: boolean) {

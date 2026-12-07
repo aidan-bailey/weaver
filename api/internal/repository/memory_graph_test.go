@@ -115,3 +115,22 @@ func TestMemoryGraphQueries_ResolvedOnlyFromAcceptedProposals(t *testing.T) {
 	requireContains(t, "mgFactResolvedQuery", mgFactResolvedQuery,
 		"p.status = 'accepted'", "unnest(p.fact_ids)", "pf.result_version_id", "rv.version")
 }
+
+func TestMemoryGraphQueries_DueCurationNeedsLiveRepoAndNoPending(t *testing.T) {
+	requireContains(t, "mgDueCurationReposQuery", mgDueCurationReposQuery,
+		"curation_due_at <= $1", "sr.deleted_at IS NULL",
+		"NOT EXISTS (SELECT 1 FROM memory_graph_versions g", "g.state = 'pending'")
+	requireContains(t, "mgClearCurationDueQuery", mgClearCurationDueQuery, "curation_due_at = NULL", "source_repository_id = $1")
+}
+
+func TestMemoryGraphQueries_ProposalReads(t *testing.T) {
+	requireContains(t, "mgOpenProposalsQuery", mgOpenProposalsQuery, "status = 'open'", "source_repository_id = $1")
+	requireContains(t, "mgProposalFilesQuery", mgProposalFilesQuery, "proposal_id = ANY($1)", "memory_file_versions")
+	requireContains(t, "mgRejectedIssueKeysQuery", mgRejectedIssueKeysQuery,
+		"unnest(issue_keys)", "status = 'rejected'", "source_repository_id = $1")
+}
+
+func TestMemoryGraphQueries_SupersedeByIDOnlyOpen(t *testing.T) {
+	requireContains(t, "mgSupersedeProposalsByIDQuery", mgSupersedeProposalsByIDQuery,
+		"status = 'superseded'", "id = ANY($1)", "status = 'open'")
+}

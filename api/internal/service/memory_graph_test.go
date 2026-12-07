@@ -468,6 +468,9 @@ type mockGraphiti struct {
 	dropErrFor map[string]error // by group
 	listErr    error
 	dropped    []string
+
+	drafts  []graphiti.DraftRequest
+	draftFn func(n int, req graphiti.DraftRequest) (*graphiti.DraftResult, error) // n counts from 1; nil answers an empty draft
 }
 
 func (g *mockGraphiti) Health(context.Context) (graphiti.Health, error) {
@@ -504,7 +507,11 @@ func (g *mockGraphiti) DropGroup(_ context.Context, group string) error {
 	g.dropped = append(g.dropped, group)
 	return nil
 }
-func (g *mockGraphiti) Draft(context.Context, graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+func (g *mockGraphiti) Draft(_ context.Context, req graphiti.DraftRequest) (*graphiti.DraftResult, error) {
+	g.drafts = append(g.drafts, req)
+	if g.draftFn != nil {
+		return g.draftFn(len(g.drafts), req)
+	}
 	return &graphiti.DraftResult{}, nil
 }
 

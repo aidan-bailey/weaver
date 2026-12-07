@@ -403,15 +403,27 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid graphiti configuration")
 	}
 	if graphitiCfg != nil {
+		memoryGraphRepo := repository.NewMemoryGraphRepository(db)
+		graphitiClient := graphiti.New(graphitiCfg.URL, graphitiCfg.Token)
 		memoryGraph := service.NewMemoryGraphService(service.MemoryGraphDeps{
-			Store:            repository.NewMemoryGraphRepository(db),
-			Graph:            graphiti.New(graphitiCfg.URL, graphitiCfg.Token),
+			Store:            memoryGraphRepo,
+			Graph:            graphitiClient,
 			CurationDebounce: graphitiCfg.CurationDebounce,
+		})
+		memoryCuration := service.NewMemoryCurationService(service.MemoryCurationDeps{
+			Store: memoryGraphRepo,
+			Files: repository.NewMemoryRepository(db),
+			Graph: graphitiClient,
 		})
 		scheduler.Add(workers.PeriodicTask{
 			Name:     "memory.ingest",
 			Interval: graphitiCfg.IngestInterval,
 			Fn:       memoryGraph.Ingest,
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "memory.curate",
+			Interval: graphitiCfg.CurateInterval,
+			Fn:       memoryCuration.Curate,
 		})
 		log.Info().Str("url", graphitiCfg.URL).Msg("memory graph configured")
 	}

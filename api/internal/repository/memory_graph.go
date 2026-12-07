@@ -260,6 +260,50 @@ const (
 	JOIN memory_file_versions rv ON rv.id = pf.result_version_id
 	CROSS JOIN LATERAL unnest(p.fact_ids) AS fid
 	WHERE p.source_repository_id = $1 AND p.status = 'accepted'`
+
+	// mgDueCurationReposQuery lists the live repositories whose curation is
+	// due and whose queue is empty: curation drafts from the facts of every
+	// version, so it waits for pending ones.
+	mgDueCurationReposQuery = `SELECT r.source_repository_id
+	FROM memory_graph_repos r
+	JOIN source_repositories sr ON sr.id = r.source_repository_id
+	WHERE r.curation_due_at IS NOT NULL AND r.curation_due_at <= $1 AND sr.deleted_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM memory_graph_versions g
+		WHERE g.source_repository_id = r.source_repository_id AND g.state = 'pending')
+	ORDER BY r.curation_due_at, r.source_repository_id`
+
+	mgClearCurationDueQuery = `UPDATE memory_graph_repos SET curation_due_at = NULL, updated_at = now()
+	WHERE source_repository_id = $1`
+
+	mgOpenProposalsQuery = `SELECT id, status, reason, issue_keys, fact_ids::text[], created_at
+	FROM memory_proposals
+	WHERE source_repository_id = $1 AND status = 'open'
+	ORDER BY created_at, id`
+
+	mgProposalFilesQuery = `SELECT proposal_id, path, memory_file_id, base_version_id,
+	(SELECT v.version FROM memory_file_versions v WHERE v.id = base_version_id),
+	proposed_content, result_version_id
+	FROM memory_proposal_files
+	WHERE proposal_id = ANY($1)
+	ORDER BY proposal_id, path`
+
+	// mgRejectedIssueKeysQuery lists the issues a person turned down, so
+	// curation does not draft them again.
+	mgRejectedIssueKeysQuery = `SELECT DISTINCT unnest(issue_keys)
+	FROM memory_proposals
+	WHERE source_repository_id = $1 AND status = 'rejected'
+	ORDER BY 1`
+
+	mgInsertProposalQuery = `INSERT INTO memory_proposals (id, source_repository_id, status, reason, issue_keys, fact_ids, created_at)
+	VALUES ($1, $2, $3, $4, $5, $6::uuid[], $7)`
+
+	mgInsertProposalFileQuery = `INSERT INTO memory_proposal_files (proposal_id, path, memory_file_id, base_version_id, proposed_content)
+	VALUES ($1, $2, $3, $4, $5)`
+
+	// mgSupersedeProposalsByIDQuery only moves proposals still open: one a
+	// person accepted or rejected meanwhile keeps its decision.
+	mgSupersedeProposalsByIDQuery = `UPDATE memory_proposals SET status = 'superseded'
+	WHERE id = ANY($1) AND status = 'open'`
 )
 
 // ListUndiscovered returns up to limit versions with no graph state yet, by
@@ -856,4 +900,162 @@ func readMemoryResolvedPairs(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) 
 		return nil, fmt.Errorf("iterating resolved memory facts: %w", err)
 	}
 	return out, nil
+}
+
+// DueCurationRepos returns the live repositories whose curation is due at
+// now and that have no version still pending, oldest due first.
+func (r *MemoryGraphRepository) DueCurationRepos(ctx context.Context, now time.Time) ([]uuid.UUID, error) {
+	return r.queryUUIDs(ctx, "listing repositories due for memory curation", mgDueCurationReposQuery, now.UTC())
+}
+
+// SetCurationDue schedules the repository's curation for at.
+func (r *MemoryGraphRepository) SetCurationDue(ctx context.Context, repoID uuid.UUID, at time.Time) error {
+	if _, err := r.db.ExecContext(ctx, mgSetCurationDueQuery, repoID, at.UTC()); err != nil {
+		return fmt.Errorf("scheduling memory curation: %w", err)
+	}
+	return nil
+}
+
+// ClearCurationDue marks the repository's curation done until the next ingest
+// schedules it again.
+func (r *MemoryGraphRepository) ClearCurationDue(ctx context.Context, repoID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, mgClearCurationDueQuery, repoID); err != nil {
+		return fmt.Errorf("clearing memory curation due: %w", err)
+	}
+	return nil
+}
+
+// OpenProposals returns the repository's open curation proposals with their
+// files, oldest first.
+func (r *MemoryGraphRepository) OpenProposals(ctx context.Context, repoID uuid.UUID) ([]model.MemoryProposal, error) {
+	rows, err := r.db.QueryContext(ctx, mgOpenProposalsQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("listing open memory proposals: %w", err)
+	}
+	defer rows.Close()
+	out := []model.MemoryProposal{}
+	byID := map[uuid.UUID]int{}
+	ids := []string{}
+	for rows.Next() {
+		p := model.MemoryProposal{RepoID: repoID, Files: []model.MemoryProposalFile{}}
+		var keys, factIDs pq.StringArray
+		if err := rows.Scan(&p.ID, &p.Status, &p.Reason, &keys, &factIDs, &p.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scanning open memory proposal: %w", err)
+		}
+		p.IssueKeys = []string(keys)
+		p.FactIDs = make([]uuid.UUID, 0, len(factIDs))
+		for _, s := range factIDs {
+			id, err := uuid.Parse(s)
+			if err != nil {
+				return nil, fmt.Errorf("parsing memory proposal fact %q: %w", s, err)
+			}
+			p.FactIDs = append(p.FactIDs, id)
+		}
+		byID[p.ID] = len(out)
+		ids = append(ids, p.ID.String())
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating open memory proposals: %w", err)
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+
+	frows, err := r.db.QueryContext(ctx, mgProposalFilesQuery, pq.Array(ids))
+	if err != nil {
+		return nil, fmt.Errorf("listing memory proposal files: %w", err)
+	}
+	defer frows.Close()
+	for frows.Next() {
+		var pid uuid.UUID
+		var f model.MemoryProposalFile
+		var baseVersion sql.NullInt64
+		var result uuid.NullUUID
+		if err := frows.Scan(&pid, &f.Path, &f.FileID, &f.BaseVersionID, &baseVersion, &f.ProposedContent, &result); err != nil {
+			return nil, fmt.Errorf("scanning memory proposal file: %w", err)
+		}
+		f.BaseVersion = int(baseVersion.Int64)
+		if result.Valid {
+			id := result.UUID
+			f.ResultVersionID = &id
+		}
+		i := byID[pid]
+		out[i].Files = append(out[i].Files, f)
+	}
+	if err := frows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating memory proposal files: %w", err)
+	}
+	return out, nil
+}
+
+// RejectedIssueKeys returns the issue keys of the repository's rejected
+// proposals, sorted.
+func (r *MemoryGraphRepository) RejectedIssueKeys(ctx context.Context, repoID uuid.UUID) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, mgRejectedIssueKeysQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("listing rejected memory issue keys: %w", err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, fmt.Errorf("scanning rejected memory issue key: %w", err)
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rejected memory issue keys: %w", err)
+	}
+	return out, nil
+}
+
+// CreateProposal stores a proposal and its files in one transaction. The
+// caller sets the ID and the status.
+func (r *MemoryGraphRepository) CreateProposal(ctx context.Context, p model.MemoryProposal) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning memory proposal create: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+
+	keys := p.IssueKeys
+	if keys == nil {
+		keys = []string{}
+	}
+	factIDs := make([]string, 0, len(p.FactIDs))
+	for _, id := range p.FactIDs {
+		factIDs = append(factIDs, id.String())
+	}
+	if _, err := tx.ExecContext(ctx, mgInsertProposalQuery, p.ID, p.RepoID, p.Status, p.Reason,
+		pq.Array(keys), pq.Array(factIDs), p.CreatedAt.UTC()); err != nil {
+		return fmt.Errorf("inserting memory proposal: %w", err)
+	}
+	for _, f := range p.Files {
+		if _, err := tx.ExecContext(ctx, mgInsertProposalFileQuery, p.ID, f.Path, f.FileID,
+			f.BaseVersionID, f.ProposedContent); err != nil {
+			return fmt.Errorf("inserting memory proposal file: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing memory proposal create: %w", err)
+	}
+	return nil
+}
+
+// SupersedeProposals marks the given proposals superseded, those still open
+// only.
+func (r *MemoryGraphRepository) SupersedeProposals(ctx context.Context, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	strs := make([]string, len(ids))
+	for i, id := range ids {
+		strs[i] = id.String()
+	}
+	if _, err := r.db.ExecContext(ctx, mgSupersedeProposalsByIDQuery, pq.Array(strs)); err != nil {
+		return fmt.Errorf("superseding memory proposals: %w", err)
+	}
+	return nil
 }

@@ -14,6 +14,7 @@ from graphiti_core.llm_client import LLMClient
 from starlette.exceptions import HTTPException
 
 from app.clients import build_cross_encoder, build_embedder, build_llm
+from app.drafts import DraftBody, DraftOut, draft_proposal
 from app.graph import GROUP_RE, GraphStore, IngestBody, IngestOut, RemoveOut, TooLarge, check_episode_size
 from app.settings import Settings, load_settings
 
@@ -94,6 +95,16 @@ def create_app(settings: Settings, store: GraphStore, llm: LLMClient | None) -> 
             raise ApiError(404, 'episode_not_found') from None
         except Exception:
             log.exception('removal of episode %s from %s failed', episode_id, group)
+            raise ApiError(502, 'upstream_failed') from None
+
+    @app.post('/proposals/draft', dependencies=[Depends(require_token)])
+    async def draft(body: DraftBody) -> DraftOut:
+        try:
+            if app.state.llm is None:
+                raise RuntimeError('no LLM is configured')
+            return await draft_proposal(app.state.llm, body)
+        except Exception:
+            log.exception('drafting a proposal for %d files failed', len(body.files))
             raise ApiError(502, 'upstream_failed') from None
 
     return app

@@ -395,7 +395,35 @@ func startWrite(t *testing.T, h *harness) (*recorder, assistant.Event) {
 	if req.ApprovalID == "" || req.Tool != "update_work_item" || req.Summary != "update_work_item TF-1: status → Done" {
 		t.Fatalf("approval_requested %+v", req)
 	}
+	if string(req.Input) != `{"display_id":"TF-1","status":"Done"}` {
+		t.Fatalf("approval_requested input %s", req.Input)
+	}
 	return r, req
+}
+
+func TestApprovalInput(t *testing.T) {
+	small := json.RawMessage(`{"display_id":"TF-1","status":"Done"}`)
+	// 20,000 four-byte runes: the longest prompt, 80,000+ bytes, still fits the cap.
+	wide := json.RawMessage(`{"prompt":"` + strings.Repeat("𝄞", 20000) + `"}`)
+	tooBig := json.RawMessage(strings.Repeat("1", approvalInputMaxBytes+1))
+	cases := []struct {
+		name string
+		in   json.RawMessage
+		want json.RawMessage
+	}{
+		{"small", small, small},
+		{"max-length non-Latin prompt", wide, wide},
+		{"over the cap", tooBig, nil},
+		{"not json", json.RawMessage("not json"), nil},
+		{"empty", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := approvalInput(tc.in); string(got) != string(tc.want) {
+				t.Fatalf("approvalInput = %.60s (len %d), want len %d", got, len(got), len(tc.want))
+			}
+		})
+	}
 }
 
 func TestManager_ApprovalAllow(t *testing.T) {

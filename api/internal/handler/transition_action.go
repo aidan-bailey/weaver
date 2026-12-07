@@ -217,6 +217,17 @@ func (h *TransitionActionHandler) Reorder(w http.ResponseWriter, r *http.Request
 	writeData(w, http.StatusOK, toTransitionActionResponses(actions))
 }
 
+// Options handles GET /api/v1/admin/workflows/transition-action-options: the
+// rules an action is validated against.
+func (h *TransitionActionHandler) Options(w http.ResponseWriter, r *http.Request) {
+	opts, err := h.actions.Options(r.Context(), model.AuthInfoFromContext(r.Context()))
+	if err != nil {
+		handleTransitionActionError(w, r, err, "failed to load transition action options")
+		return
+	}
+	writeData(w, http.StatusOK, opts)
+}
+
 func parseTransitionParams(w http.ResponseWriter, r *http.Request) (workflowID, transitionID uuid.UUID, ok bool) {
 	if workflowID, ok = parseUUIDParam(w, r, "workflowId", "invalid workflow ID"); !ok {
 		return

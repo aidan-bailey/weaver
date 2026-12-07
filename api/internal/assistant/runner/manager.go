@@ -352,6 +352,19 @@ func (m *Manager) Answer(_ context.Context, conv uuid.UUID, approvalID string, a
 	return nil
 }
 
+// approvalInputMaxBytes caps the tool input sent with an approval request. A
+// 20,000-rune prompt of four-byte runes is 80,000 bytes and fits.
+const approvalInputMaxBytes = 128 << 10
+
+// approvalInput returns input for an approval event, or nil when it is empty,
+// over approvalInputMaxBytes or not valid JSON: the card then shows the summary alone.
+func approvalInput(input json.RawMessage) json.RawMessage {
+	if len(input) == 0 || len(input) > approvalInputMaxBytes || !json.Valid(input) {
+		return nil
+	}
+	return input
+}
+
 // RequestApproval asks the user about one tool call and blocks until they
 // answer, the approval times out, the process stops, or ctx ends.
 func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool string, input json.RawMessage) (bool, string) {
@@ -369,7 +382,7 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 	p := &pendingApproval{result: make(chan approvalResult, 1)}
 	c.pending[id] = p
 	short := shortTool(tool)
-	m.emit(c, assistant.Event{Type: assistant.EventApprovalRequested, ApprovalID: id, Tool: short, Summary: Summarize(short, input)})
+	m.emit(c, assistant.Event{Type: assistant.EventApprovalRequested, ApprovalID: id, Tool: short, Summary: Summarize(short, input), Input: approvalInput(input)})
 	m.mu.Unlock()
 
 	timeout := time.NewTimer(m.cfg.ApprovalTimeout)

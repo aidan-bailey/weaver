@@ -20,6 +20,9 @@ const closed: AssistantContextValue = {
   generalId: null,
   tabsError: null,
   retryTabs: () => {},
+  prefill: null,
+  openWithPrefill: () => {},
+  clearPrefill: () => {},
 }
 
 /** The panel's state; closed and unavailable outside an AssistantProvider. */

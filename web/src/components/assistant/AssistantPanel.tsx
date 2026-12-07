@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { useWorkflow } from '@/hooks/useWorkflows'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import {
   useAnswerAssistantApproval,
@@ -35,7 +36,7 @@ const WIDTH_PREF = 'assistant_width'
 /** The docked assistant chat: a column at lg and up, an overlay below. */
 export function AssistantPanel(): ReactElement {
   const { t } = useTranslation()
-  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs } = useAssistantPanel()
+  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, clearPrefill } = useAssistantPanel()
   const location = useLocation()
   const status = useAssistantStatus(true)
 
@@ -108,6 +109,15 @@ export function AssistantPanel(): ReactElement {
     [location.pathname, location.search, extras],
   )
   const pcKey = JSON.stringify(pc)
+  // On a workflow's actions page the chip names the workflow. The query is
+  // the page's own (same key), so this reads the cache, not a second request.
+  const workflowName = useWorkflow(pc?.page === 'workflow_actions' ? (pc.workflow_id ?? '') : '').data?.name
+  const pageLabel =
+    pc?.page === 'workflow_actions'
+      ? workflowName
+        ? t('assistant.context.workflowActions', { name: workflowName })
+        : t('assistant.context.workflowActionsUnnamed')
+      : contextLabel(pc)
   // The chip's × leaves out this page's context for the next message only.
   const [droppedFor, setDroppedFor] = useState<string | null>(null)
   const dropped = droppedFor === pcKey
@@ -314,7 +324,7 @@ export function AssistantPanel(): ReactElement {
       <footer className="space-y-2 border-t border-gray-200 px-4 py-3 dark:border-gray-700">
         {actionError && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{actionError}</p>}
         <ContextChip
-          label={pinnedItem ?? contextLabel(pc)}
+          label={pinnedItem ?? pageLabel}
           dropped={dropped}
           onDrop={() => setDroppedFor(pcKey)}
           pinned={pinnedItem !== undefined}
@@ -326,6 +336,8 @@ export function AssistantPanel(): ReactElement {
           error={skillError}
           onEdit={() => setSkillError(null)}
           skills={skills}
+          prefill={prefill}
+          onPrefillApplied={clearPrefill}
         />
       </footer>
 

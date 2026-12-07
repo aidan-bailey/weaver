@@ -34,15 +34,25 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
+      testIgnore: /assistant-agentic-workflow/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
+    },
+    {
+      // assistant.spec.ts (admin project) and the agentic workflow spec both switch
+      // the global assistant_enabled setting, so the second runs after the first's
+      // project: in parallel, one turns the panel off under the other.
+      name: 'admin-assistant',
+      testMatch: /assistant-agentic-workflow/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin'],
     },
     {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin'],
+      dependencies: ['admin', 'admin-assistant'],
     },
     {
       name: 'chromium',

@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/weburl"
@@ -29,6 +31,7 @@ var preambleSlug = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 type PreambleRefs struct {
 	BaseURL     string
 	SavedSearch *model.SavedSearch
+	Workflow    *model.Workflow
 }
 
 // BuildPreamble renders the page-context block put before the user's text. It
@@ -44,7 +47,7 @@ func BuildPreamble(pc *model.AssistantPageContext, r PreambleRefs) string {
 	if pc.ProjectKey != "" {
 		lines = append(lines, "Project: "+pc.ProjectKey)
 	}
-	if page := preamblePage(pc, r.BaseURL); page != "" {
+	if page := preamblePage(pc, r); page != "" {
 		lines = append(lines, "Page: "+page)
 	}
 	if ss := r.SavedSearch; ss != nil {
@@ -63,7 +66,8 @@ func BuildPreamble(pc *model.AssistantPageContext, r PreambleRefs) string {
 	return "[Weaver page context: what the user is looking at]\n" + strings.Join(lines, "\n") + "\n[End page context]"
 }
 
-func preamblePage(pc *model.AssistantPageContext, base string) string {
+func preamblePage(pc *model.AssistantPageContext, refs PreambleRefs) string {
+	base := refs.BaseURL
 	project := func() string { return weburl.Project(base, pc.Namespace, pc.ProjectKey) }
 	hasProject := pc.ProjectKey != ""
 	switch pc.Page {
@@ -92,6 +96,20 @@ func preamblePage(pc *model.AssistantPageContext, base string) string {
 		return "project overview"
 	case "settings":
 		return "project settings"
+	case "workflow_actions":
+		if pc.WorkflowID == "" {
+			return ""
+		}
+		wf := refs.Workflow
+		if wf == nil {
+			return "agentic actions for workflow " + pc.WorkflowID
+		}
+		line := fmt.Sprintf("agentic actions for workflow %q (%s) (%s/admin/workflows/%s/actions)",
+			cleanText(wf.Name, preambleMaxValueLen), pc.WorkflowID, base, pc.WorkflowID)
+		if wf.ProjectID != nil {
+			line += " (project workflow: actions can't attach to it)"
+		}
+		return line
 	case "other":
 		return pc.Path
 	}
@@ -185,6 +203,7 @@ func validatePageContext(pc *model.AssistantPageContext) *model.AssistantPageCon
 		MilestoneID:   validUUID(pc.MilestoneID),
 		QueueID:       validUUID(pc.QueueID),
 		SavedSearchID: validUUID(pc.SavedSearchID),
+		WorkflowID:    validUUID(pc.WorkflowID),
 		Path:          cleanText(pc.Path, preambleMaxPathRunes),
 	}
 	if pc.ItemNumber > 0 {
@@ -201,8 +220,9 @@ func validatePageContext(pc *model.AssistantPageContext) *model.AssistantPageCon
 	return out
 }
 
-// preambleFor validates pc and renders its preamble, loading the saved search
-// only when it belongs to the context's project and is shared or the caller's.
+// preambleFor validates pc and renders its preamble. It loads the saved search
+// only when it belongs to the context's project and is shared or the caller's,
+// and the workflow only on the actions page.
 func (s *AssistantService) preambleFor(ctx context.Context, info *model.AuthInfo, raw *model.AssistantPageContext) string {
 	pc := validatePageContext(raw)
 	if pc == nil {
@@ -211,6 +231,15 @@ func (s *AssistantService) preambleFor(ctx context.Context, info *model.AuthInfo
 	refs := PreambleRefs{BaseURL: s.baseURL}
 	if pc.SavedSearchID != "" && pc.ProjectKey != "" && s.savedSearches != nil && s.projects != nil {
 		refs.SavedSearch = s.visibleSavedSearch(ctx, info, pc)
+	}
+	if pc.Page == "workflow_actions" && pc.WorkflowID != "" && s.workflows != nil {
+		wf, err := s.workflows.GetByID(ctx, uuid.MustParse(pc.WorkflowID))
+		switch {
+		case err == nil:
+			refs.Workflow = wf
+		case !errors.Is(err, model.ErrNotFound):
+			log.Ctx(ctx).Warn().Err(err).Str("workflow_id", pc.WorkflowID).Msg("assistant: load workflow for page context")
+		}
 	}
 	return BuildPreamble(pc, refs)
 }

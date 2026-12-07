@@ -21,7 +21,7 @@ import {
   routeItem,
   type TabState,
 } from '@/utils/assistantTabs'
-import { AssistantContext, type AssistantPageExtras } from './assistantPanelContext'
+import { AssistantContext, type AssistantPageExtras, type AssistantPrefill } from './assistantPanelContext'
 
 const OPEN_PREF = 'assistant_open'
 const NO_TABS: AssistantTab[] = []
@@ -187,9 +187,25 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [commit, qc, seedTab],
   )
 
+  // A request for the message box. General is the only tab that sends page
+  // context, so a prefill always lands there; the box applies it once it is
+  // mounted (the panel may be closed when this is set) and then clears it.
+  const [prefill, setPrefill] = useState<AssistantPrefill | null>(null)
+  const prefillSeq = useRef(0)
+  const openWithPrefill = useCallback(
+    (text: string) => {
+      prefillSeq.current += 1
+      setPrefill({ text, seq: prefillSeq.current })
+      selectTab(null)
+      setOpen(true)
+    },
+    [selectTab, setOpen],
+  )
+  const clearPrefill = useCallback((seq: number) => setPrefill((p) => (p?.seq === seq ? null : p)), [])
+
   const value = useMemo(
-    () => ({ open, setOpen, toggle, available, extras, setExtras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs }),
-    [open, setOpen, toggle, available, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs],
+    () => ({ open, setOpen, toggle, available, extras, setExtras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill }),
+    [open, setOpen, toggle, available, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill],
   )
   return <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>
 }

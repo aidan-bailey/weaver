@@ -256,6 +256,30 @@ func (s *TransitionActionService) ActionsFor(ctx context.Context, workflowID uui
 	return actions, nil
 }
 
+// Options returns the rules an action is validated against: its types with
+// their session policies, the context fields and placeholders a prompt can
+// use, and the prompt length limit. Only system admins can read them, as only
+// they configure actions.
+func (s *TransitionActionService) Options(_ context.Context, info *model.AuthInfo) (*model.TransitionActionOptions, error) {
+	if info == nil || info.GlobalRole != model.RoleAdmin {
+		return nil, fmt.Errorf("only system admins can read transition action options: %w", model.ErrForbidden)
+	}
+	types := make([]model.TransitionActionTypeRule, 0, len(transitionActionTypeOrder))
+	for _, t := range transitionActionTypeOrder {
+		types = append(types, model.TransitionActionTypeRule{
+			Type:            t,
+			SessionPolicies: slices.Clone(allowedSessionPolicies[t]),
+			PromptRequired:  promptRequired(t),
+		})
+	}
+	return &model.TransitionActionOptions{
+		ActionTypes:     types,
+		ContextFields:   slices.Clone(model.TransitionActionContextFields),
+		Placeholders:    slices.Clone(model.TransitionActionPlaceholders),
+		PromptMaxLength: maxTransitionActionPromptLength,
+	}, nil
+}
+
 // authorize checks the caller is a system admin, the transition belongs to
 // the workflow, and the workflow is system-wide.
 func (s *TransitionActionService) authorize(ctx context.Context, info *model.AuthInfo, workflowID, transitionID uuid.UUID) error {
@@ -311,6 +335,19 @@ var allowedSessionPolicies = map[string][]string{
 	model.TransitionActionEndSession:    {model.SessionPolicyEnd},
 }
 
+// transitionActionTypeOrder is the order Options lists the action types in.
+var transitionActionTypeOrder = []string{
+	model.TransitionActionStartSession,
+	model.TransitionActionPromptSession,
+	model.TransitionActionEndSession,
+}
+
+// promptRequired reports whether an action of this type needs a prompt: every
+// type but end_session, whose prompt is an optional final message.
+func promptRequired(actionType string) bool {
+	return actionType != model.TransitionActionEndSession
+}
+
 // normalizeAndValidate stores a blank prompt as nil and a nil field list as
 // empty, then checks the action can run.
 func normalizeAndValidate(a *model.TransitionAction) error {
@@ -333,7 +370,7 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	if !slices.Contains(policies, a.SessionPolicy) {
 		return errTransitionPolicyMismatch(a.ActionType, a.SessionPolicy)
 	}
-	if a.Prompt == nil && a.ActionType != model.TransitionActionEndSession {
+	if a.Prompt == nil && promptRequired(a.ActionType) {
 		return errTransitionPromptRequired(a.ActionType)
 	}
 	if a.Prompt != nil {

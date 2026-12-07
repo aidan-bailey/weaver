@@ -420,6 +420,7 @@ func main() {
 		KeyRevoker:    apiKeyRepo,
 		SavedSearches: savedSearchRepo,
 		Projects:      projectRepo,
+		Workflows:     workflowRepo,
 		Namespaces:    namespaceRepo,
 		WorkItems:     workItemRepo,
 		Users:         userRepo,
@@ -1016,6 +1017,7 @@ func main() {
 				r.Route("/workflows", func(r chi.Router) {
 					r.Get("/", workflows.List)
 					r.Get("/statuses", workflows.ListSystemStatuses)
+					r.Get("/transition-action-options", transitionActions.Options)
 					r.Post("/", workflows.Create)
 					r.Route("/{workflowId}", func(r chi.Router) {
 						r.Get("/", workflows.Get)

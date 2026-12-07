@@ -6,6 +6,15 @@
 //   then it calls GET /api/v1/auth/me with the conversation's Weaver key and
 //   records whose key it is. A message containing "close" asks for approval of
 //   update_work_item and waits; otherwise it replies "Stub reply.". turn_done ends it.
+//   A message containing "draft action" or "improve prompt" plays an agentic-workflow turn
+//   against the workflow named in the turn's "Page: agentic actions for workflow" line,
+//   acting with the conversation's key:
+//     draft action    asks approval of create_transition_action (start_session, new session,
+//                     context title) for the first transition, creates it if allowed and
+//                     replies "Created it.", else "Left it.".
+//     improve prompt  asks approval of update_transition_action with a longer prompt for the
+//                     first action of the first transition, applies it with PATCH if allowed
+//                     and replies "Updated it.", else "Left it.".
 // GET /__stub/turns (no auth) returns what Weaver sent; POST /__stub/reset forgets it.
 import http from 'node:http'
 
@@ -95,16 +104,67 @@ async function keyEmail(key) {
 }
 
 // askApproval resolves to 'allowed', 'denied' or 'cancelled'.
-function askApproval(c, proc, tool, summary) {
+function askApproval(c, proc, tool, summary, input) {
   if (proc.approveAll) return Promise.resolve('allowed')
   const id = `ap-${nextApproval++}`
   return new Promise((resolve) => {
     c.pending.set(id, resolve)
-    emit(c, { type: 'approval_requested', approval_id: id, tool, summary })
+    emit(c, { type: 'approval_requested', approval_id: id, tool, summary, ...(input !== undefined && { input }) })
   }).then((outcome) => {
     if (outcome !== 'cancelled') emit(c, { type: 'approval_resolved', approval_id: id, outcome })
     return outcome
   })
+}
+
+const WORKFLOW_PAGE = /Page: agentic actions for workflow ".*?" \(([0-9a-f-]{36})\)/
+
+// weaverCall calls the Weaver API with the conversation's key and returns the response's data.
+async function weaverCall(proc, method, path, body) {
+  const res = await fetch(`${WEAVER_URL}/api/v1${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${proc.key}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  })
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`)
+  return res.status === 204 ? undefined : (await res.json()).data
+}
+
+// agenticWorkflowTurn plays the "draft action" and "improve prompt" scripts; it resolves to the reply, or null when the turn was cancelled.
+async function agenticWorkflowTurn(c, proc, text, draft, alive) {
+  const workflowId = text.match(WORKFLOW_PAGE)?.[1]
+  if (!workflowId) return 'No agentic workflow page.'
+  const workflow = await weaverCall(proc, 'GET', `/admin/workflows/${workflowId}`)
+  const transition = workflow.transitions[0]
+  const actionsPath = `/admin/workflows/${workflowId}/transitions/${transition.id}/actions`
+  if (draft) {
+    const input = {
+      workflow_id: workflowId,
+      transition_id: transition.id,
+      action_type: 'start_session',
+      session_policy: 'new',
+      context_fields: ['title'],
+      prompt: 'Start work on {{display_id}}.',
+    }
+    const outcome = await askApproval(c, proc, 'create_transition_action', 'create_transition_action: start_session', input)
+    if (outcome === 'cancelled' || !alive()) return null
+    if (outcome !== 'allowed') return 'Left it.'
+    const { workflow_id, transition_id, ...body } = input
+    await weaverCall(proc, 'POST', actionsPath, body)
+    return 'Created it.'
+  }
+  const action = (await weaverCall(proc, 'GET', actionsPath))[0]
+  if (!action) return 'No action to improve.'
+  const input = {
+    workflow_id: workflowId,
+    transition_id: transition.id,
+    action_id: action.id,
+    prompt: 'Start work on {{display_id}} and report back.',
+  }
+  const outcome = await askApproval(c, proc, 'update_transition_action', 'update_transition_action: prompt', input)
+  if (outcome === 'cancelled' || !alive()) return null
+  if (outcome !== 'allowed') return 'Left it.'
+  await weaverCall(proc, 'PATCH', `${actionsPath}/${action.id}`, { prompt: input.prompt })
+  return 'Updated it.'
 }
 
 async function playTurn(c, proc, record) {
@@ -129,9 +189,19 @@ async function playTurn(c, proc, record) {
   const link = userText.match(/link (\/\S+)/)
   if (link) reply = `Here it is: [the item](${WEB_URL}${link[1]})`
   if (/close/i.test(userText)) {
-    const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done')
+    const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done', undefined)
     if (outcome === 'cancelled' || !alive()) return
     reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
+  }
+  const draft = /draft action/i.test(userText)
+  if (draft || /improve prompt/i.test(userText)) {
+    try {
+      const done = await agenticWorkflowTurn(c, proc, text, draft, alive)
+      if (done === null) return
+      reply = done
+    } catch (err) {
+      reply = `Stub error: ${err.message}`
+    }
   }
   emit(c, { type: 'text_done', text: reply })
   c.inFlight = false

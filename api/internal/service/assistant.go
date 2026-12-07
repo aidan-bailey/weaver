@@ -88,6 +88,11 @@ type AssistantProjects interface {
 	GetByKey(ctx context.Context, key string) (*model.Project, error)
 }
 
+// AssistantWorkflows loads a workflow by ID.
+type AssistantWorkflows interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Workflow, error)
+}
+
 // AssistantNamespaces resolves a namespace by slug.
 type AssistantNamespaces interface {
 	GetBySlug(ctx context.Context, slug string) (*model.Namespace, error)
@@ -114,6 +119,7 @@ type AssistantDeps struct {
 	KeyRevoker    AgentKeyRevoker
 	SavedSearches AssistantSavedSearches
 	Projects      AssistantProjects
+	Workflows     AssistantWorkflows
 	Namespaces    AssistantNamespaces
 	WorkItems     AssistantWorkItems
 	Users         AssistantUsers
@@ -134,6 +140,7 @@ type AssistantService struct {
 	revoker       AgentKeyRevoker
 	savedSearches AssistantSavedSearches
 	projects      AssistantProjects
+	workflows     AssistantWorkflows
 	namespaces    AssistantNamespaces
 	workItems     AssistantWorkItems
 	users         AssistantUsers
@@ -186,7 +193,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	bg, stop := context.WithCancel(context.Background())
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
-		savedSearches: d.SavedSearches, projects: d.Projects, namespaces: d.Namespaces, workItems: d.WorkItems,
+		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
 		users: d.Users, skills: d.Skills, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
@@ -1323,8 +1330,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		msg = &model.AssistantMessage{Role: model.AssistantRoleTool,
 			Content: mustJSON(map[string]any{"tool": ev.Tool, "summary": summary, "is_error": ev.IsError})}
 	case assistant.EventApprovalRequested:
-		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(map[string]any{
-			"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""})}
+		content := map[string]any{"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""}
+		if len(ev.Input) > 0 {
+			content["input"] = ev.Input
+		}
+		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(content)}
 	case assistant.EventError:
 		msg = &model.AssistantMessage{Role: model.AssistantRoleError, Content: mustJSON(map[string]any{"code": ev.Code})}
 	case assistant.EventSession, assistant.EventApprovalResolved, assistant.EventTurnDone, assistant.EventProcessExited:

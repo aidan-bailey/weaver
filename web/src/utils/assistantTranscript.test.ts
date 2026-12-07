@@ -57,6 +57,25 @@ describe('transcript', () => {
     expect(s.items.at(-1)).toMatchObject({ role: 'tool', tool: 'get_work_item', summary: 'get_work_item TF-1', isError: true })
   })
 
+  it('carries a tool call input on approval items, live and stored', () => {
+    let s = transcriptFromView({ ...view, messages: [], pending_approvals: [] })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'a1', tool: 'create_transition_action', summary: 's', input: { action_id: 'a' } }))
+    expect(s.items.at(-1)?.input).toEqual({ action_id: 'a' })
+    const stored = transcriptFromView({
+      ...view,
+      messages: [{ id: 'm', role: 'approval', content: { approval_id: 'a2', tool: 't', summary: 's', outcome: '', input: { action_id: 'a' } }, created_at: '' }],
+      pending_approvals: [],
+    })
+    expect(stored.items[0].input).toEqual({ action_id: 'a' })
+  })
+
+  it('leaves input undefined on an approval without one', () => {
+    let s = transcriptFromView({ ...view, messages: [], pending_approvals: [] })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'a1', tool: 't', summary: 's' }))
+    expect(s.items.at(-1)?.input).toBeUndefined()
+    expect(transcriptFromView(view).items[1].input).toBeUndefined()
+  })
+
   it('adds a pending approval and resolves it', () => {
     let s = transcriptFromView({ ...view, messages: [], pending_approvals: [] })
     s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'a1', tool: 'create_work_item', summary: 'create' }))

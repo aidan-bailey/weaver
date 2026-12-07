@@ -23,6 +23,7 @@ type MemoryFactStore interface {
 	GetProposal(ctx context.Context, repoID, id uuid.UUID) (*model.MemoryProposal, error)         // model.ErrNotFound
 	SetProposalStatus(ctx context.Context, id uuid.UUID, from, to string, userID uuid.UUID) error // model.ErrConflict when the status is not from
 	SetCurationDue(ctx context.Context, repoID uuid.UUID, at time.Time) error
+	SearchFacts(ctx context.Context, s model.MemoryFactSearch) ([]model.MemoryFactSearchHit, error)
 }
 
 // MemoryGraphStatus reports whether Graphiti answered the API's last health probe.
@@ -118,6 +119,18 @@ type memoryFactView struct {
 	files map[string]*memoryFileView
 	// currentIn lists, per fact, the live files where it is current and unresolved.
 	currentIn map[uuid.UUID][]string
+	// byID holds every fact row of the graph, and describe turns one into the
+	// audit page's MemoryFact; both serve status.
+	byID     map[uuid.UUID]*model.MemoryFactRow
+	describe func(f *model.MemoryFactRow, resolved bool) MemoryFact
+}
+
+// MemoryFactStatus is how fact search shows one fact: the audit page's
+// description of it (Resolved is always false) and the live files where it
+// is current and unresolved, sorted; empty means historical.
+type MemoryFactStatus struct {
+	Fact      MemoryFact
+	CurrentIn []string // never nil
 }
 
 type memoryFileView struct {
@@ -165,7 +178,7 @@ func computeFactView(g *model.MemoryFactGraph) *memoryFactView {
 		}
 		return source(*f.InvalidatedBy)
 	}
-	toFact := func(f *model.MemoryFactRow, resolved bool) MemoryFact {
+	describe := func(f *model.MemoryFactRow, resolved bool) MemoryFact {
 		out := MemoryFact{ID: f.ID, Fact: f.Fact, Valid: true, Resolved: resolved, Sources: []MemoryFactSource{}, ReplacedBy: []MemoryFactRef{}}
 		for _, id := range f.Sources {
 			if s, ok := source(id); ok {
@@ -194,7 +207,7 @@ func computeFactView(g *model.MemoryFactGraph) *memoryFactView {
 		return out
 	}
 
-	v := &memoryFactView{files: map[string]*memoryFileView{}, currentIn: map[uuid.UUID][]string{}}
+	v := &memoryFactView{files: map[string]*memoryFileView{}, currentIn: map[uuid.UUID][]string{}, byID: byID, describe: describe}
 	for _, file := range g.Files {
 		fv := &memoryFileView{facts: &MemoryFileFacts{State: factsState(file.Newest), Facts: []MemoryFact{}}}
 		if file.Newest != nil && file.Newest.State == model.MemoryGraphFailed {
@@ -205,7 +218,7 @@ func computeFactView(g *model.MemoryFactGraph) *memoryFactView {
 			fv.facts.FromVersionID, fv.facts.FromVersion = &id, li.Version
 			for _, f := range bySource[li.ID] {
 				resolved := resolvedAt[pair{f.ID, file.FileID}] > li.Version
-				mf := toFact(f, resolved)
+				mf := describe(f, resolved)
 				fv.facts.Facts = append(fv.facts.Facts, mf)
 				if resolved {
 					continue
@@ -301,6 +314,19 @@ func (v *memoryFactView) allInvalid(path string) bool {
 // currentPaths lists the live files where the fact is current and unresolved.
 func (v *memoryFactView) currentPaths(factID uuid.UUID) []string {
 	return v.currentIn[factID]
+}
+
+// status describes any fact of the graph, including one that only older
+// versions state; false when the graph has no such fact.
+func (v *memoryFactView) status(id uuid.UUID) (MemoryFactStatus, bool) {
+	f, ok := v.byID[id]
+	if !ok {
+		return MemoryFactStatus{}, false
+	}
+	return MemoryFactStatus{
+		Fact:      v.describe(f, false),
+		CurrentIn: append([]string{}, v.currentPaths(id)...),
+	}, true
 }
 
 func errMemoryFactsDisabled() error {

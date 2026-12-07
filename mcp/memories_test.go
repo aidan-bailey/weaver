@@ -191,3 +191,215 @@ func TestReadMemory_Args(t *testing.T) {
 		}
 	}
 }
+
+const (
+	memFactInvalid = "cccccccc-0000-0000-0000-000000000001"
+	memFactValid   = "cccccccc-0000-0000-0000-000000000002"
+	memFactNew     = "cccccccc-0000-0000-0000-000000000003"
+)
+
+func factSource(path string, version int, versionID string) string {
+	return `{"path":"` + path + `","version":` + strconv.Itoa(version) + `,"version_id":"` + versionID + `"}`
+}
+
+// factHit is one entry of the API's facts.results; invalidatedBy, replacedBy
+// and currentIn are already JSON; sources is comma-joined objects.
+func factHit(id, fact string, valid bool, currentIn, invalidatedBy, replacedBy, sources string) string {
+	return `{"id":"` + id + `","kind":"decision","fact":"` + fact + `","valid":` + strconv.FormatBool(valid) + `,` +
+		`"current_in":` + currentIn + `,"repository":{"id":"` + memRepoWeaver + `","name":"weaver","namespace_slug":"aidan"},` +
+		`"invalidated_by":` + invalidatedBy + `,"replaced_by":` + replacedBy + `,"sources":[` + sources + `]}`
+}
+
+func factsBody(mode, facts string, factsTruncated bool, files []string, filesTruncated bool) string {
+	return `{"data":{"facts":{"mode":"` + mode + `","results":[` + facts + `],"truncated":` + strconv.FormatBool(factsTruncated) + `},` +
+		`"results":[` + strings.Join(files, ",") + `],"truncated":` + strconv.FormatBool(filesTruncated) + `}}`
+}
+
+func searchMemoriesText(t *testing.T, body, query string) string {
+	t.Helper()
+	srv := codeAPIServer(t, "/api/v1/memories/search", map[string]string{"q": query}, 200, body)
+	useServerURL(t, srv.URL)
+	result, text := callTool(t, handleSearchMemories, map[string]any{"query": query})
+	if result.IsError {
+		t.Fatalf("unexpected tool error: %s", text)
+	}
+	return text
+}
+
+func oneFileHit() string {
+	return memoryHit(memRepoWeaver, "weaver", "aidan", "db-setup.md", memVerA, 1, 1, "current", "claude", "2026-11-20T10:00:00Z", "", "hit")
+}
+
+func TestSearchMemories_FactsSection(t *testing.T) {
+	invalid := factHit(memFactInvalid, "Postgres runs on 5432", false, `[]`,
+		factSource("db-setup.md", 2, memVerB),
+		`[{"id":"`+memFactNew+`","fact":"Postgres runs on 5433"}]`,
+		factSource("db-setup.md", 1, memVerA)+","+factSource("notes.md", 3, memVerC))
+	valid := factHit(memFactValid, "Migrations run on startup", true, `["main","dev"]`, `null`, `[]`,
+		factSource("migrations.md", 4, memVerA))
+	body := factsBody("hybrid", invalid+","+valid, false, []string{oneFileHit()}, false)
+
+	text := searchMemoriesText(t, body, "postgres port")
+	for _, want := range []string{
+		"Facts (2) for \"postgres port\":\n",
+		"1. ✗ no longer valid · Postgres runs on 5432\n",
+		"   replaced by: Postgres runs on 5433 (db-setup.md v2)\n",
+		"   aidan/weaver · historical · repository_id: " + memRepoWeaver + "\n",
+		"   stated in: db-setup.md v1 (version_id: " + memVerA + "), notes.md v3 (version_id: " + memVerC + ")\n",
+		"2. ✓ valid · Migrations run on startup\n",
+		"   aidan/weaver · current in main, dev · repository_id: " + memRepoWeaver + "\n",
+		"   stated in: migrations.md v4 (version_id: " + memVerA + ")\n",
+		"\nFiles (1) for \"postgres port\":\n",
+		"1. aidan/weaver · db-setup.md · v1 (current) · claude · 2026-11-20",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("output missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Index(text, "Facts (2)") > strings.Index(text, "Files (1)") {
+		t.Errorf("facts must come before files:\n%s", text)
+	}
+	if strings.Contains(text, "Found 1 memory") {
+		t.Errorf("files heading should replace the Found line when facts are shown:\n%s", text)
+	}
+}
+
+func TestSearchMemories_FactsKeywordNote(t *testing.T) {
+	fact := factHit(memFactValid, "Migrations run on startup", true, `["main"]`, `null`, `[]`, factSource("migrations.md", 4, memVerA))
+	text := searchMemoriesText(t, factsBody("keyword", fact, false, nil, false), "migrations")
+	want := "Facts (1) for \"migrations\":\n   (matched by keyword only: meaning search is unavailable right now)\n1. "
+	if !strings.Contains(text, want) {
+		t.Errorf("output missing %q:\n%s", want, text)
+	}
+}
+
+func TestSearchMemories_FactsCatchingUp(t *testing.T) {
+	text := searchMemoriesText(t, factsBody("catching_up", "", false, []string{oneFileHit()}, false), "hit")
+	if !strings.HasPrefix(text, "Facts for this repository are still being extracted; showing file matches only.\n\n") {
+		t.Errorf("output does not start with the catching-up line:\n%s", text)
+	}
+	if !strings.Contains(text, `Found 1 memory for "hit":`) {
+		t.Errorf("output missing today's file output:\n%s", text)
+	}
+	if strings.Contains(text, "Facts (") {
+		t.Errorf("no facts section expected:\n%s", text)
+	}
+}
+
+func TestSearchMemories_FactsCatchingUpNoFiles(t *testing.T) {
+	text := searchMemoriesText(t, factsBody("catching_up", "", false, nil, false), "zzz")
+	want := "Facts for this repository are still being extracted; showing file matches only.\n\n" +
+		"No memories match \"zzz\". Use distinctive keywords; common words are ignored.\n"
+	if text != want {
+		t.Errorf("output = %q, want %q", text, want)
+	}
+}
+
+func todaysThreeHitBody(extra string) (string, string) {
+	hits := []string{
+		memoryHit(memRepoWeaver, "weaver", "aidan", "feedback/migrations.md", memVerA, 4, 4, "current", "claude", "2026-11-20T10:00:00Z", "", `never edit\n  a shipped **migration**`),
+		memoryHit(memRepoLoom, "loom", "aidan", "project_db.md", memVerB, 2, 5, "superseded", "human", "2026-10-02T09:00:00Z", "", `rollback plan`),
+		memoryHit(memRepoWeaver, "weaver", "aidan", "old_notes.md", memVerC, 3, 4, "deleted", "claude", "2026-09-14T12:00:00Z", "2026-11-01T08:00:00Z", `old`),
+	}
+	return `{"data":` + extra + `"results":[` + strings.Join(hits, ",") + `],"truncated":false}}`, "migration rollback"
+}
+
+func TestSearchMemories_FactsOffIsTodaysOutput(t *testing.T) {
+	plain, q := todaysThreeHitBody(`{`)
+	want := searchMemoriesText(t, plain, q)
+	withOff, _ := todaysThreeHitBody(`{"facts":{"mode":"off","results":[],"truncated":false},`)
+	got := searchMemoriesText(t, withOff, q)
+	if got != want {
+		t.Errorf("mode off changed the output:\n got: %q\nwant: %q", got, want)
+	}
+	if !strings.HasPrefix(got, `Found 3 memories for "migration rollback":`) || strings.Contains(got, "Facts") {
+		t.Errorf("unexpected output:\n%s", got)
+	}
+}
+
+func TestSearchMemories_NoFactsFieldIsTodaysOutput(t *testing.T) {
+	body, q := todaysThreeHitBody(`{`)
+	got := searchMemoriesText(t, body, q)
+	if !strings.HasPrefix(got, `Found 3 memories for "migration rollback":`) || strings.Contains(got, "Facts") || strings.Contains(got, "Files (") {
+		t.Errorf("unexpected output:\n%s", got)
+	}
+}
+
+func TestSearchMemories_FactsOnlyNoFiles(t *testing.T) {
+	fact := factHit(memFactValid, "Migrations run on startup", true, `["main"]`, `null`, `[]`, factSource("migrations.md", 4, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "migrations")
+	if !strings.Contains(text, "Facts (1) for \"migrations\":") {
+		t.Errorf("missing facts section:\n%s", text)
+	}
+	if strings.Contains(text, "No memories match") || strings.Contains(text, "Files (") {
+		t.Errorf("no file section expected:\n%s", text)
+	}
+}
+
+func TestSearchMemories_ContradictedWithoutReplacement(t *testing.T) {
+	fact := factHit(memFactInvalid, "Postgres runs on 5432", false, `[]`, factSource("db-setup.md", 1, memVerA), `[]`, factSource("notes.md", 3, memVerC))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "postgres")
+	if !strings.Contains(text, "   contradicted by db-setup.md v1\n") {
+		t.Errorf("output missing the contradicted line:\n%s", text)
+	}
+	if strings.Contains(text, "replaced by") {
+		t.Errorf("no replaced-by line expected:\n%s", text)
+	}
+}
+
+func TestSearchMemories_FactSourcesCapped(t *testing.T) {
+	var sources []string
+	for i := 1; i <= 5; i++ {
+		sources = append(sources, factSource("s"+strconv.Itoa(i)+".md", i, memVerA))
+	}
+	fact := factHit(memFactValid, "Migrations run on startup", true, `["main"]`, `null`, `[]`, strings.Join(sources, ","))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "migrations")
+	want := "   stated in: s3.md v3 (version_id: " + memVerA + "), s4.md v4 (version_id: " + memVerA + "), s5.md v5 (version_id: " + memVerA + ") · and 2 more\n"
+	if !strings.Contains(text, want) {
+		t.Errorf("output missing %q:\n%s", want, text)
+	}
+	if strings.Contains(text, "s2.md") {
+		t.Errorf("only the last three sources should be listed:\n%s", text)
+	}
+}
+
+func TestSearchMemories_FactsTruncated(t *testing.T) {
+	fact := factHit(memFactValid, "Migrations run on startup", true, `["main"]`, `null`, `[]`, factSource("migrations.md", 4, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, true, nil, false), "migrations")
+	if !strings.Contains(text, "More facts exist; narrow the query or raise limit (max 50).\n") {
+		t.Errorf("output missing the facts truncation line:\n%s", text)
+	}
+}
+
+func TestSearchMemories_ValidFactWithoutCurrentInIsHistorical(t *testing.T) {
+	fact := factHit(memFactValid, "Migrations run on startup", true, `[]`, `null`, `[]`, factSource("migrations.md", 4, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "migrations")
+	if !strings.Contains(text, "· historical ·") {
+		t.Errorf("output missing the historical location:\n%s", text)
+	}
+	if strings.Contains(text, "current in") {
+		t.Errorf("a fact in no file must not say current in:\n%s", text)
+	}
+}
+
+func TestSearchMemories_InvalidFactStillCurrent(t *testing.T) {
+	fact := factHit(memFactInvalid, "Postgres runs on 5432", false, `["a.md"]`, factSource("db-setup.md", 2, memVerB), `[]`, factSource("a.md", 1, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "postgres")
+	if !strings.Contains(text, "· current in a.md ·") {
+		t.Errorf("output missing the live location:\n%s", text)
+	}
+	if strings.Contains(text, "historical") {
+		t.Errorf("a fact a live file still states is not historical:\n%s", text)
+	}
+}
+
+func TestSearchMemories_InvalidWithoutInvalidatorOrReplacement(t *testing.T) {
+	fact := factHit(memFactInvalid, "Postgres runs on 5432", false, `[]`, `null`, `[]`, factSource("a.md", 1, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "postgres")
+	if !strings.Contains(text, "1. ✗ no longer valid · Postgres runs on 5432\n") {
+		t.Errorf("output missing the fact:\n%s", text)
+	}
+	if strings.Contains(text, "replaced by") || strings.Contains(text, "contradicted by") {
+		t.Errorf("no replaced-by or contradicted-by line expected:\n%s", text)
+	}
+}

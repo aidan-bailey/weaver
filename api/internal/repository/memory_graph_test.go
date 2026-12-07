@@ -159,3 +159,67 @@ func TestMemoryGraphQueries_SetProposalStatusGuardsFrom(t *testing.T) {
 	requireContains(t, "mgSetProposalStatusQuery", mgSetProposalStatusQuery,
 		"status = $3", "decided_by = $4", "decided_at = now()", "WHERE id = $1 AND status = $2")
 }
+
+func TestMemorySearchAccess_SharedByBothSearches(t *testing.T) {
+	requireContains(t, "searchMemoriesQuery", searchMemoriesQuery, memorySearchAccess)
+	requireContains(t, "mgSearchFactsQuery", mgSearchFactsQuery, memorySearchAccess)
+	requireContains(t, "memorySearchAccess", memorySearchAccess,
+		"sr.id = $2::uuid",
+		"sr.namespace_id = ANY($4)",
+		"psr.project_id = ANY($5)",
+		"p.deleted_at IS NULL",
+		"p.namespace_id = sr.namespace_id",
+		"($2::uuid IS NULL AND ($3",
+	)
+}
+
+func TestSearchFactsQuery_Gates(t *testing.T) {
+	requireContains(t, "mgSearchFactsQuery", mgSearchFactsQuery,
+		// Only a caught-up repository's facts are searchable, and not a
+		// deleted repository's.
+		"caught_up_at IS NOT NULL",
+		"sr.deleted_at IS NULL",
+		"websearch_to_tsquery('english', $1)",
+		// A vector from another model is not comparable.
+		"f.embedding_model = $7",
+		"1 - (f.embedding <=> $6::vector) >= $8",
+		"LIMIT $9",
+		"1.0 / (60 + ",
+		"LIMIT $10",
+	)
+}
+
+func TestUpsertFactQuery_ClearsEmbeddingOnNewText(t *testing.T) {
+	requireContains(t, "mgUpsertFactQuery", mgUpsertFactQuery,
+		"embedding = CASE WHEN memory_facts.fact = EXCLUDED.fact THEN memory_facts.embedding END",
+		"embedding_model = CASE WHEN memory_facts.fact = EXCLUDED.fact THEN memory_facts.embedding_model END",
+	)
+}
+
+func TestFactsToEmbedQuery_PicksMissingAndStale(t *testing.T) {
+	requireContains(t, "mgFactsToEmbedQuery", mgFactsToEmbedQuery,
+		"f.embedding IS NULL OR f.embedding_model <> $1",
+		"sr.deleted_at IS NULL",
+		"ORDER BY f.created_at, f.id",
+		"LIMIT $2",
+	)
+}
+
+func TestSetFactEmbeddingQuery_OnlyUnchangedText(t *testing.T) {
+	requireContains(t, "mgSetFactEmbeddingQuery", mgSetFactEmbeddingQuery,
+		"WHERE id = $1 AND fact = $2")
+}
+
+func TestMemoryFactKeywordQuery(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"how do we run E2E?", "how or do or we or run or E2E?"},
+		{`"dev db" -docker`, "dev or db or docker"},
+		{"postgres or mysql", "postgres or mysql"},
+		{`OR or -- ""`, ""},
+		{"", ""},
+	} {
+		if got := memoryFactKeywordQuery(tc.in); got != tc.want {
+			t.Errorf("memoryFactKeywordQuery(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

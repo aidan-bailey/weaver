@@ -198,3 +198,31 @@ type MemoryCurationWrite struct {
 	RepoID, ProposalID, UserID uuid.UUID
 	Files                      []MemoryCurationFile
 }
+
+// MemoryEmbeddingDim is the width of the fact embedding column.
+const MemoryEmbeddingDim = 768
+
+// MemoryFactSearch is an authorized fact search. MemorySearch carries the
+// query, the scope and Limit (rows to return). Vector is the query's
+// embedding from Model, nil to rank by keyword alone. Pool caps each
+// candidate list; MinSimilarity is the meaning list's cosine floor.
+type MemoryFactSearch struct {
+	MemorySearch
+	Vector        []float32
+	Model         string
+	Pool          int
+	MinSimilarity float64
+}
+
+// MemoryFactSearchHit is one ranked fact and its repository.
+type MemoryFactSearchHit struct {
+	FactID, RepoID          uuid.UUID
+	RepoName, NamespaceSlug string
+	Score                   float64
+}
+
+// MemoryFactText is a fact waiting for an embedding.
+type MemoryFactText struct {
+	ID   uuid.UUID
+	Fact string
+}

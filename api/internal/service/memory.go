@@ -66,6 +66,12 @@ type MemoryDeps struct {
 	// Graphiti is switched off.
 	Facts       MemoryFactStore
 	GraphStatus MemoryGraphStatus
+
+	// Embedder embeds search queries for fact search; nil ranks facts by
+	// keyword alone. EmbeddingModel names the model (OLLAMA_MODEL), whose
+	// fact embeddings the search compares against.
+	Embedder       MemoryQueryEmbedder
+	EmbeddingModel string
 }
 
 // MemoryService keeps each source repository's Claude memory topic files:
@@ -81,9 +87,11 @@ type MemoryService struct {
 	nsIDs      MemoryNamespaceIDs
 	agentEmail string
 
-	facts       MemoryFactStore
-	graphStatus MemoryGraphStatus
-	now         func() time.Time
+	facts          MemoryFactStore
+	graphStatus    MemoryGraphStatus
+	embedder       MemoryQueryEmbedder
+	embeddingModel string
+	now            func() time.Time
 }
 
 // NewMemoryService creates a MemoryService.
@@ -91,7 +99,7 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 	return &MemoryService{
 		store: d.Store, repos: d.Repos, members: d.NamespaceMembers, access: d.ProjectAccess,
 		users: d.Users, scope: d.Scope, nsIDs: d.NamespaceIDs, agentEmail: d.AgentUserEmail,
-		facts: d.Facts, graphStatus: d.GraphStatus,
+		facts: d.Facts, graphStatus: d.GraphStatus, embedder: d.Embedder, embeddingModel: d.EmbeddingModel,
 		now: func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -376,11 +384,12 @@ func (s *MemoryService) Version(ctx context.Context, info *model.AuthInfo, repoI
 	return v, nil
 }
 
-// MemorySearchResult is one page of hits, best first. Truncated says more
-// files matched than the page holds.
+// MemorySearchResult is one page of file hits, best first. Truncated says
+// more files matched than the page holds. Facts is the ranked facts section.
 type MemorySearchResult struct {
 	Hits      []model.MemorySearchHit
 	Truncated bool
+	Facts     MemoryFactResults
 }
 
 // Search finds the memory files any of whose versions match query, best first,
@@ -391,7 +400,9 @@ type MemorySearchResult struct {
 // namespaces and of the projects in their scope, or all of them for an admin.
 // That set equals resolveRepoAccess's, except that an admin with
 // hide_non_member_projects sees only their memberships. A system key that is
-// not an admin searches nothing. A limit outside 1 to MemorySearchMaxLimit
+// not an admin searches nothing. The facts section ranks the facts of the same
+// repositories (see searchFacts); a fault there is logged and leaves the
+// facts section off, with the file hits intact. A limit outside 1 to MemorySearchMaxLimit
 // becomes the default or the maximum.
 func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*MemorySearchResult, error) {
 	switch {
@@ -408,7 +419,7 @@ func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query 
 		}
 	} else {
 		if info.IsSystemKey() && info.GlobalRole != model.RoleAdmin {
-			return &MemorySearchResult{Hits: []model.MemorySearchHit{}}, nil
+			return &MemorySearchResult{Hits: []model.MemorySearchHit{}, Facts: s.factsNotSearched()}, nil
 		}
 		scope, err := s.scope.ResolveScope(ctx, info, model.ScopeQuery{})
 		if err != nil {
@@ -422,7 +433,7 @@ func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query 
 			}
 			q.ProjectIDs = scope.IDs()
 			if len(q.NamespaceIDs) == 0 && len(q.ProjectIDs) == 0 {
-				return &MemorySearchResult{Hits: []model.MemorySearchHit{}}, nil
+				return &MemorySearchResult{Hits: []model.MemorySearchHit{}, Facts: s.factsNotSearched()}, nil
 			}
 		}
 	}
@@ -436,6 +447,12 @@ func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query 
 	}
 	if res.Hits == nil {
 		res.Hits = []model.MemorySearchHit{}
+	}
+	// The facts are enrichment, as in List: a fault in reading them must not
+	// lose the file hits, so the section degrades to off.
+	if res.Facts, err = s.searchFacts(ctx, q, limit); err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("searching memory facts; returning the file hits without them")
+		res.Facts = factsIdle(MemoryFactModeOff)
 	}
 	return res, nil
 }

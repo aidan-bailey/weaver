@@ -462,6 +462,21 @@ func main() {
 			Interval: graphitiCfg.CurateInterval,
 			Fn:       memoryCuration.Curate,
 		})
+		// Fact vectors come from the same Ollama model as work item search.
+		if cfg.OllamaURL != "" {
+			factEmbed := service.NewMemoryFactEmbedService(service.MemoryFactEmbedDeps{
+				Store:    memoryGraphRepo,
+				Embedder: embeddingService,
+				Model:    cfg.OllamaModel,
+			})
+			scheduler.Add(workers.PeriodicTask{
+				Name:     "memory.embed",
+				Interval: graphitiCfg.IngestInterval,
+				Fn:       factEmbed.Embed,
+			})
+		} else {
+			log.Info().Msg("memory fact embedding is off: OLLAMA_URL is unset")
+		}
 		log.Info().Str("url", graphitiCfg.URL).Msg("memory graph configured")
 	}
 

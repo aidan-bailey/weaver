@@ -303,14 +303,22 @@ func TestFactView_PanelOrderAndStates(t *testing.T) {
 
 // memFacts is a MemoryFactStore of canned results.
 type memFacts struct {
-	graph   *model.MemoryFactGraph
-	status  *model.MemoryGraphRepoStatus
+	graph  *model.MemoryFactGraph
+	status *model.MemoryGraphRepoStatus
+	// graphs, when it holds the repository, answers FactGraph instead of graph.
+	graphs  map[uuid.UUID]*model.MemoryFactGraph
 	retried int
 	err     error
 	// statusErr, when set, fails only RepoStatus; graphErr, only FactGraph.
 	statusErr, graphErr error
 
 	graphCalls, statusCalls, retryCalls, rebuildCalls int
+
+	// Fact search: searchHits answers SearchFacts, which records its argument.
+	searchHits  []model.MemoryFactSearchHit
+	searchErr   error
+	lastSearch  model.MemoryFactSearch
+	searchCalls int
 
 	// Proposals: proposals answers GetProposal by ID, open is OpenProposals'
 	// answer, statusSets and dues record the writes.
@@ -368,12 +376,21 @@ func (f *memFacts) RepoStatus(_ context.Context, _ uuid.UUID) (*model.MemoryGrap
 	return f.status, f.err
 }
 
-func (f *memFacts) FactGraph(_ context.Context, _ uuid.UUID) (*model.MemoryFactGraph, error) {
+func (f *memFacts) FactGraph(_ context.Context, repoID uuid.UUID) (*model.MemoryFactGraph, error) {
 	f.graphCalls++
 	if f.graphErr != nil {
 		return nil, f.graphErr
 	}
+	if g, ok := f.graphs[repoID]; ok {
+		return g, f.err
+	}
 	return f.graph, f.err
+}
+
+func (f *memFacts) SearchFacts(_ context.Context, s model.MemoryFactSearch) ([]model.MemoryFactSearchHit, error) {
+	f.searchCalls++
+	f.lastSearch = s
+	return f.searchHits, f.searchErr
 }
 
 type memGraphStatus struct {
@@ -391,6 +408,7 @@ func newFactsEnv(facts *memFacts, status *memGraphStatus) *memEnv {
 	e := newMemEnv("")
 	deps := MemoryDeps{
 		Store: e.store, Repos: e.repos, NamespaceMembers: e.members, ProjectAccess: e.access, Users: e.users,
+		Scope: e.scope, NamespaceIDs: e.nsIDs,
 	}
 	if facts != nil {
 		deps.Facts = facts
@@ -595,5 +613,115 @@ func TestSettingGraphStatus(t *testing.T) {
 		if c.s.key != model.SettingGraphitiAvailable {
 			t.Errorf("%s: read key %q", c.name, c.s.key)
 		}
+	}
+}
+
+func TestFactView_StatusOfCurrentValidFact(t *testing.T) {
+	x := newFactFixture()
+	_, v1 := x.file("a.md", 1)
+	e1, e2 := uuid.New(), uuid.New()
+	id := x.fact("x", e1, e2, nil, v1)
+	got, ok := computeFactView(x.g).status(id)
+	if !ok {
+		t.Fatalf("status ok = false, want true")
+	}
+	if !got.Fact.Valid || got.Fact.Resolved {
+		t.Errorf("Valid = %v, Resolved = %v, want true and false", got.Fact.Valid, got.Fact.Resolved)
+	}
+	if want := []string{"a.md"}; !reflect.DeepEqual(got.CurrentIn, want) {
+		t.Errorf("CurrentIn = %v, want %v", got.CurrentIn, want)
+	}
+	if want := []MemoryFactSource{{Path: "a.md", Version: 1, VersionID: v1}}; !reflect.DeepEqual(got.Fact.Sources, want) {
+		t.Errorf("Sources = %+v, want %+v", got.Fact.Sources, want)
+	}
+}
+
+func TestFactView_StatusOfHistoricalFact(t *testing.T) {
+	x := newFactFixture()
+	a, _ := x.file("a.md", 2)
+	v1 := x.version(a, 1, true)
+	e1, e2 := uuid.New(), uuid.New()
+	id := x.fact("old", e1, e2, nil, v1)
+	got, ok := computeFactView(x.g).status(id)
+	if !ok {
+		t.Fatalf("status ok = false, want true")
+	}
+	if !got.Fact.Valid {
+		t.Errorf("Valid = false, want true")
+	}
+	if got.CurrentIn == nil || len(got.CurrentIn) != 0 {
+		t.Errorf("CurrentIn = %#v, want non-nil and empty", got.CurrentIn)
+	}
+	if want := []MemoryFactSource{{Path: "a.md", Version: 1, VersionID: v1}}; !reflect.DeepEqual(got.Fact.Sources, want) {
+		t.Errorf("Sources = %+v, want %+v", got.Fact.Sources, want)
+	}
+}
+
+func TestFactView_StatusOfInvalidFactNamesReplacement(t *testing.T) {
+	x := newFactFixture()
+	_, va := x.file("a.md", 1)
+	_, vb := x.file("b.md", 1)
+	e1, e2 := uuid.New(), uuid.New()
+	old := x.fact("db: dev", e1, e2, &vb, va)
+	x.fact("db: worktree", e1, uuid.New(), nil, vb)
+	got, ok := computeFactView(x.g).status(old)
+	if !ok {
+		t.Fatalf("status ok = false, want true")
+	}
+	if got.Fact.Valid {
+		t.Errorf("Valid = true, want false")
+	}
+	if want := (&MemoryFactSource{Path: "b.md", Version: 1, VersionID: vb}); !reflect.DeepEqual(got.Fact.InvalidatedBy, want) {
+		t.Errorf("InvalidatedBy = %+v, want %+v", got.Fact.InvalidatedBy, want)
+	}
+	var texts []string
+	for _, r := range got.Fact.ReplacedBy {
+		texts = append(texts, r.Fact)
+	}
+	if want := []string{"db: worktree"}; !reflect.DeepEqual(texts, want) {
+		t.Errorf("replacements = %v, want %v", texts, want)
+	}
+	if want := []string{"a.md"}; !reflect.DeepEqual(got.CurrentIn, want) {
+		t.Errorf("CurrentIn = %v, want %v", got.CurrentIn, want)
+	}
+}
+
+func TestFactView_StatusIgnoresDeletedInvalidator(t *testing.T) {
+	x := newFactFixture()
+	_, va := x.file("a.md", 1)
+	b, _ := x.file("b.md", 1)
+	vb := x.version(b, 1, false)
+	id := x.fact("db: dev", uuid.New(), uuid.New(), &vb, va)
+	got, ok := computeFactView(x.g).status(id)
+	if !ok {
+		t.Fatalf("status ok = false, want true")
+	}
+	if !got.Fact.Valid || got.Fact.InvalidatedBy != nil {
+		t.Errorf("Valid = %v, InvalidatedBy = %+v, want true and nil", got.Fact.Valid, got.Fact.InvalidatedBy)
+	}
+}
+
+func TestFactView_StatusOfResolvedFactIsHistorical(t *testing.T) {
+	x := newFactFixture()
+	a, v2 := x.file("a.md", 2)
+	id := x.fact("x", uuid.New(), uuid.New(), nil, v2)
+	x.resolve(id, a, 3)
+	got, ok := computeFactView(x.g).status(id)
+	if !ok {
+		t.Fatalf("status ok = false, want true")
+	}
+	if got.CurrentIn == nil || len(got.CurrentIn) != 0 {
+		t.Errorf("CurrentIn = %#v, want non-nil and empty", got.CurrentIn)
+	}
+	if got.Fact.Resolved {
+		t.Errorf("Resolved = true, want always false")
+	}
+}
+
+func TestFactView_StatusUnknownFact(t *testing.T) {
+	x := newFactFixture()
+	x.file("a.md", 1)
+	if _, ok := computeFactView(x.g).status(uuid.New()); ok {
+		t.Errorf("status of an unknown fact: ok = true, want false")
 	}
 }

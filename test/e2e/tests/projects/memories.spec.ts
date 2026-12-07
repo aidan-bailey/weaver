@@ -330,9 +330,13 @@ test.describe('Repository memory search API', () => {
 
   test('stop words and stray syntax return 200, and a missing q is 400', async ({ request, testUser }) => {
     const user = testUser.token;
-    expect(await hits(await search(request, user, { q: 'the' }))).toEqual([]);
+    const stop = await search(request, user, { q: 'the' });
+    expect(await hits(stop)).toEqual([]);
+    expect(Array.isArray((await stop.json()).data.facts.results)).toBe(true);
     for (const q of ['"unclosed', '-', 'or']) {
-      expect((await search(request, user, { q })).status()).toBe(200);
+      const res = await search(request, user, { q });
+      expect(res.status()).toBe(200);
+      expect(Array.isArray((await res.json()).data.facts.results)).toBe(true);
     }
     const res = await search(request, user, {});
     expect(res.status()).toBe(400);

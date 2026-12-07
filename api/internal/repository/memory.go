@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -70,15 +69,29 @@ var (
 	LIMIT $4`
 )
 
+// memorySearchAccess is the access predicate of every memory search, over a
+// source_repositories row aliased sr. Parameters: $2 repository ID or NULL, $3
+// all, $4 namespace IDs, $5 project IDs. File search and fact search share it,
+// so neither can read what the other would refuse.
+//
+// It copies userProjectAccessQuery's `p.namespace_id = sr.namespace_id`: code
+// access denies a link from a project that moved to another namespace, and a
+// memory search must not read what code access would refuse.
+const memorySearchAccess = `(($2::uuid IS NOT NULL AND sr.id = $2::uuid)
+	    OR ($2::uuid IS NULL AND ($3
+	      OR sr.namespace_id = ANY($4)
+	      OR EXISTS (SELECT 1 FROM project_source_repositories psr
+	                 JOIN projects p ON p.id = psr.project_id
+	                 WHERE psr.source_repository_id = sr.id AND psr.project_id = ANY($5)
+	                   AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id))))`
+
 // searchMemoriesQuery finds the memory files whose any version matches the
 // search ($1), one row per file: the version that represents it, the current
 // one if it matches, else its newest match. Parameters: $1 query text, $2
 // repository ID or NULL, $3 all, $4 namespace IDs, $5 project IDs, $6 limit.
 //
-// The access predicate copies userProjectAccessQuery's
-// `p.namespace_id = sr.namespace_id`: code access denies a link from a project
-// that moved to another namespace, and a memory search must not read what code
-// access would refuse. ts_headline is costly, so it runs only on the page.
+// The access predicate is memorySearchAccess. ts_headline is costly, so it
+// runs only on the page.
 // A tombstone has an empty vector, which satisfies a negation-only query such
 // as `-foo`, so the join leaves tombstones out (NOT v.deleted); the COALESCE
 // keeps a NULL snippet from ever reaching the scan.
@@ -96,13 +109,7 @@ best AS (
 	JOIN source_repositories sr ON sr.id = f.source_repository_id
 	JOIN namespaces ns ON ns.id = sr.namespace_id
 	WHERE sr.deleted_at IS NULL
-	  AND (($2::uuid IS NOT NULL AND f.source_repository_id = $2::uuid)
-	    OR ($2::uuid IS NULL AND ($3
-	      OR sr.namespace_id = ANY($4)
-	      OR EXISTS (SELECT 1 FROM project_source_repositories psr
-	                 JOIN projects p ON p.id = psr.project_id
-	                 WHERE psr.source_repository_id = sr.id AND psr.project_id = ANY($5)
-	                   AND p.deleted_at IS NULL AND p.namespace_id = sr.namespace_id))))
+	  AND ` + memorySearchAccess + `
 	ORDER BY v.memory_file_id, (v.id = f.current_version_id) DESC, v.version DESC
 ),
 page AS (SELECT * FROM best ORDER BY rank DESC, created_at DESC, id DESC LIMIT $6)
@@ -486,19 +493,9 @@ func memorySearchStatus(isCurrent bool, deletedAt *time.Time) string {
 // represents it (Content nil, a snippet instead), best rank first, at most
 // s.Limit. The caller has already authorized s.
 func (r *MemoryRepository) Search(ctx context.Context, s model.MemorySearch) ([]model.MemorySearchHit, error) {
-	var repoArg any
-	if s.RepoID != nil {
-		repoArg = *s.RepoID
-	}
-	namespaceIDs, projectIDs := s.NamespaceIDs, s.ProjectIDs
-	if namespaceIDs == nil {
-		namespaceIDs = []uuid.UUID{}
-	}
-	if projectIDs == nil {
-		projectIDs = []uuid.UUID{}
-	}
-	rows, err := r.db.QueryContext(ctx, searchMemoriesQuery,
-		s.Query, repoArg, s.All, pq.Array(namespaceIDs), pq.Array(projectIDs), s.Limit)
+	scope := memorySearchScopeArgs(s)
+	args := append(append([]any{s.Query}, scope...), s.Limit)
+	rows, err := r.db.QueryContext(ctx, searchMemoriesQuery, args...)
 	if err != nil {
 		return nil, fmt.Errorf("searching memories: %w", err)
 	}

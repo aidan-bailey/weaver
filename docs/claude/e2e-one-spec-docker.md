@@ -13,7 +13,7 @@ The E2E compose file publishes no host ports, so a stack under its own project n
 ```bash
 C="docker compose -f docker-compose.e2e.yml -p weaver-e2e-<you>"
 $C build
-$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub
+$C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub ollama-stub
 mkdir -p /tmp/e2e-auth && chmod 777 /tmp/e2e-auth
 R="$C run --rm --no-deps -v /tmp/e2e-auth:/e2e/.auth playwright"
 $R --project=setup

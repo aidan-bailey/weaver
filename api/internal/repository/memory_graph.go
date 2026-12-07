@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -108,7 +109,65 @@ const (
 	source_entity_id = EXCLUDED.source_entity_id, source_entity = EXCLUDED.source_entity,
 	target_entity_id = EXCLUDED.target_entity_id, target_entity = EXCLUDED.target_entity,
 	valid_at = EXCLUDED.valid_at, invalid_at = EXCLUDED.invalid_at, updated_at = now(),
+	embedding = CASE WHEN memory_facts.fact = EXCLUDED.fact THEN memory_facts.embedding END,
+	embedding_model = CASE WHEN memory_facts.fact = EXCLUDED.fact THEN memory_facts.embedding_model END,
 	invalidated_by_version_id = COALESCE(memory_facts.invalidated_by_version_id, EXCLUDED.invalidated_by_version_id)`
+
+	// mgSearchFactsQuery fuses a keyword list and a meaning list of the facts
+	// in the caught-up repositories the search may read, by reciprocal rank.
+	// Parameters: $1 keyword query, $2-$5 the scope as in searchMemoriesQuery,
+	// $6 query vector or NULL, $7 embedding model, $8 minimum cosine
+	// similarity, $9 candidates per list, $10 rows to return. The meaning
+	// list is an exact scan of the scope's facts: an index would cut the
+	// candidates before the access filter.
+	mgSearchFactsQuery = `WITH scope AS (
+	SELECT sr.id, sr.name, ns.slug
+	FROM source_repositories sr
+	JOIN namespaces ns ON ns.id = sr.namespace_id
+	JOIN memory_graph_repos g ON g.source_repository_id = sr.id AND g.caught_up_at IS NOT NULL
+	WHERE sr.deleted_at IS NULL AND ` + memorySearchAccess + `
+),
+kw AS (
+	SELECT f.id, row_number() OVER (ORDER BY ts_rank(f.search_vector, q.tsq) DESC, f.id) AS r
+	FROM (SELECT websearch_to_tsquery('english', $1) AS tsq) q
+	JOIN memory_facts f ON f.search_vector @@ q.tsq
+	JOIN scope s ON s.id = f.source_repository_id
+	ORDER BY r LIMIT $9
+),
+vec AS (
+	SELECT f.id, row_number() OVER (ORDER BY f.embedding <=> $6::vector, f.id) AS r
+	FROM memory_facts f
+	JOIN scope s ON s.id = f.source_repository_id
+	WHERE $6::vector IS NOT NULL AND f.embedding IS NOT NULL AND f.embedding_model = $7
+	  AND 1 - (f.embedding <=> $6::vector) >= $8
+	ORDER BY r LIMIT $9
+),
+fused AS (
+	SELECT id, SUM(1.0 / (60 + r)) AS score
+	FROM (SELECT id, r FROM kw UNION ALL SELECT id, r FROM vec) u
+	GROUP BY id
+)
+SELECT f.id, f.source_repository_id, s.name, s.slug, fused.score
+FROM fused
+JOIN memory_facts f ON f.id = fused.id
+JOIN scope s ON s.id = f.source_repository_id
+ORDER BY fused.score DESC, f.updated_at DESC, f.id DESC
+LIMIT $10`
+
+	// mgFactsToEmbedQuery finds the facts with no embedding or one from
+	// another model, oldest first, in the repositories that still exist.
+	mgFactsToEmbedQuery = `SELECT f.id, f.fact
+	FROM memory_facts f
+	JOIN source_repositories sr ON sr.id = f.source_repository_id AND sr.deleted_at IS NULL
+	WHERE f.embedding IS NULL OR f.embedding_model <> $1
+	ORDER BY f.created_at, f.id
+	LIMIT $2`
+
+	// mgSetFactEmbeddingQuery writes an embedding only while the fact still
+	// has the text that was embedded. It leaves updated_at alone: the text did
+	// not change.
+	mgSetFactEmbeddingQuery = `UPDATE memory_facts SET embedding = $3::vector, embedding_model = $4
+	WHERE id = $1 AND fact = $2`
 
 	mgDeleteFactSourcesQuery = `DELETE FROM memory_fact_sources WHERE fact_id = $1`
 
@@ -1173,4 +1232,105 @@ func (r *MemoryGraphRepository) SupersedeProposals(ctx context.Context, ids []uu
 		return fmt.Errorf("superseding memory proposals: %w", err)
 	}
 	return nil
+}
+
+// memoryFactKeywordQuery turns free text into a websearch_to_tsquery input
+// that matches a fact holding any of the words: the words are joined with
+// `or`, and quotes, leading `-` and a bare `or` are dropped so none of them
+// changes the meaning of the join. websearch_to_tsquery never raises on its
+// input, so the result is safe to pass as a parameter.
+func memoryFactKeywordQuery(q string) string {
+	words := []string{}
+	for _, w := range strings.Fields(q) {
+		w = strings.TrimLeft(strings.ReplaceAll(w, `"`, ""), "-")
+		if w == "" || strings.EqualFold(w, "or") {
+			continue
+		}
+		words = append(words, w)
+	}
+	return strings.Join(words, " or ")
+}
+
+// memorySearchScopeArgs builds $2-$5 of a memory search, empty arrays where
+// the scope has none: a nil slice would reach Postgres as NULL.
+func memorySearchScopeArgs(s model.MemorySearch) []any {
+	var repoArg any
+	if s.RepoID != nil {
+		repoArg = *s.RepoID
+	}
+	namespaceIDs, projectIDs := s.NamespaceIDs, s.ProjectIDs
+	if namespaceIDs == nil {
+		namespaceIDs = []uuid.UUID{}
+	}
+	if projectIDs == nil {
+		projectIDs = []uuid.UUID{}
+	}
+	return []any{repoArg, s.All, pq.Array(namespaceIDs), pq.Array(projectIDs)}
+}
+
+// SearchFacts ranks the facts the search may read, by keyword and, when
+// s.Vector is set, by meaning. It returns a non-nil slice.
+func (r *MemoryGraphRepository) SearchFacts(ctx context.Context, s model.MemoryFactSearch) ([]model.MemoryFactSearchHit, error) {
+	var vecArg any
+	if s.Vector != nil {
+		vecArg = vectorToString(s.Vector)
+	}
+	args := []any{memoryFactKeywordQuery(s.Query)}
+	args = append(args, memorySearchScopeArgs(s.MemorySearch)...)
+	args = append(args, vecArg, s.Model, s.MinSimilarity, s.Pool, s.Limit)
+	rows, err := r.db.QueryContext(ctx, mgSearchFactsQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("searching memory facts: %w", err)
+	}
+	defer rows.Close()
+
+	hits := []model.MemoryFactSearchHit{}
+	for rows.Next() {
+		var h model.MemoryFactSearchHit
+		if err := rows.Scan(&h.FactID, &h.RepoID, &h.RepoName, &h.NamespaceSlug, &h.Score); err != nil {
+			return nil, fmt.Errorf("searching memory facts: scanning row: %w", err)
+		}
+		hits = append(hits, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("searching memory facts: %w", err)
+	}
+	return hits, nil
+}
+
+// FactsToEmbed returns up to limit facts that have no embedding from
+// embedModel, oldest first.
+func (r *MemoryGraphRepository) FactsToEmbed(ctx context.Context, embedModel string, limit int) ([]model.MemoryFactText, error) {
+	rows, err := r.db.QueryContext(ctx, mgFactsToEmbedQuery, embedModel, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing memory facts to embed: %w", err)
+	}
+	defer rows.Close()
+
+	facts := []model.MemoryFactText{}
+	for rows.Next() {
+		var f model.MemoryFactText
+		if err := rows.Scan(&f.ID, &f.Fact); err != nil {
+			return nil, fmt.Errorf("listing memory facts to embed: scanning row: %w", err)
+		}
+		facts = append(facts, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing memory facts to embed: %w", err)
+	}
+	return facts, nil
+}
+
+// SetFactEmbedding writes the vector only while the fact's text is still
+// fact; false when it changed or the fact is gone.
+func (r *MemoryGraphRepository) SetFactEmbedding(ctx context.Context, id uuid.UUID, fact string, vec []float32, embedModel string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, mgSetFactEmbeddingQuery, id, fact, vectorToString(vec), embedModel)
+	if err != nil {
+		return false, fmt.Errorf("setting memory fact embedding: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("setting memory fact embedding: %w", err)
+	}
+	return n == 1, nil
 }

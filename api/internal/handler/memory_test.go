@@ -620,6 +620,90 @@ func TestMemoryHandler_SearchEmptyIsArray(t *testing.T) {
 	}
 }
 
+func TestMemoryHandler_SearchFacts(t *testing.T) {
+	repo, factID, replID, vA, vB := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f := &fakeMemory{search: &service.MemorySearchResult{Facts: service.MemoryFactResults{
+		Mode: service.MemoryFactModeHybrid, Truncated: true,
+		Hits: []service.MemoryFactHit{{
+			MemoryFactStatus: service.MemoryFactStatus{
+				Fact: service.MemoryFact{
+					ID: factID, Fact: "dev DB is shared", Valid: false,
+					Sources:       []service.MemoryFactSource{{Path: "feedback-db.md", Version: 1, VersionID: vA}},
+					InvalidatedBy: &service.MemoryFactSource{Path: "db-setup.md", Version: 1, VersionID: vB},
+					ReplacedBy:    []service.MemoryFactRef{{ID: replID, Fact: "tests: run on a worktree DB"}},
+				},
+				CurrentIn: []string{},
+			},
+			RepoID: repo, RepoName: "weaver", NamespaceSlug: "aidan",
+		}},
+	}}}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=dev+db", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	facts := decodeData(t, rec)["facts"].(map[string]any)
+	if facts["mode"] != "hybrid" || facts["truncated"] != true {
+		t.Errorf("facts = %v", facts)
+	}
+	results := facts["results"].([]any)
+	if len(results) != 1 {
+		t.Fatalf("results = %d", len(results))
+	}
+	r0 := results[0].(map[string]any)
+	for k, want := range map[string]any{
+		"id": factID.String(), "kind": "memory", "fact": "dev DB is shared", "valid": false,
+	} {
+		if r0[k] != want {
+			t.Errorf("results[0][%q] = %v, want %v", k, r0[k], want)
+		}
+	}
+	if cur, ok := r0["current_in"].([]any); !ok || len(cur) != 0 {
+		t.Errorf("current_in = %v", r0["current_in"])
+	}
+	rp := r0["repository"].(map[string]any)
+	if rp["id"] != repo.String() || rp["name"] != "weaver" || rp["namespace_slug"] != "aidan" {
+		t.Errorf("repository = %v", rp)
+	}
+	inv := r0["invalidated_by"].(map[string]any)
+	if inv["path"] != "db-setup.md" || inv["version"] != float64(1) || inv["version_id"] != vB.String() {
+		t.Errorf("invalidated_by = %v", inv)
+	}
+	rb := r0["replaced_by"].([]any)[0].(map[string]any)
+	if rb["id"] != replID.String() || rb["fact"] != "tests: run on a worktree DB" {
+		t.Errorf("replaced_by = %v", rb)
+	}
+	src := r0["sources"].([]any)[0].(map[string]any)
+	if src["path"] != "feedback-db.md" || src["version_id"] != vA.String() {
+		t.Errorf("sources = %v", src)
+	}
+}
+
+func TestMemoryHandler_SearchFactsEmptyArrays(t *testing.T) {
+	f := &fakeMemory{search: &service.MemorySearchResult{Facts: service.MemoryFactResults{Mode: service.MemoryFactModeOff}}}
+	rec := serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=x", "", false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"facts":{"mode":"off","results":[],"truncated":false}`) {
+		t.Errorf("status %d body %s", rec.Code, rec.Body.String())
+	}
+
+	f = &fakeMemory{search: &service.MemorySearchResult{Facts: service.MemoryFactResults{
+		Mode: service.MemoryFactModeKeyword,
+		Hits: []service.MemoryFactHit{{
+			MemoryFactStatus: service.MemoryFactStatus{Fact: service.MemoryFact{ID: uuid.New(), Fact: "f", Valid: true}},
+			RepoID:           uuid.New(), RepoName: "weaver", NamespaceSlug: "aidan",
+		}},
+	}}}
+	rec = serveMemory(f, http.MethodGet, "/api/v1/memories/search?q=x", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"current_in":[]`, `"sources":[]`, `"replaced_by":[]`, `"invalidated_by":null`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %s: %s", want, body)
+		}
+	}
+}
+
 func TestMemoryHandler_SearchPassesRepoAndLimit(t *testing.T) {
 	id := uuid.New()
 	f := &fakeMemory{search: &service.MemorySearchResult{Truncated: true}}

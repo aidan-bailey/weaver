@@ -234,9 +234,15 @@ func writeMemoryFacts(sb *strings.Builder, query string, facts *MemoryFactSearch
 	}
 	for i, f := range facts.Results {
 		repo := f.Repository.NamespaceSlug + "/" + f.Repository.Name
+		// Where a fact is stated follows current_in alone, whatever its
+		// validity: empty means historical, and an invalid fact a live file
+		// still states is not.
+		location := "historical"
+		if len(f.CurrentIn) > 0 {
+			location = "current in " + strings.Join(f.CurrentIn, ", ")
+		}
 		if f.Valid {
 			fmt.Fprintf(sb, "%d. ✓ valid · %s\n", i+1, f.Fact)
-			fmt.Fprintf(sb, "   %s · current in %s · repository_id: %s\n", repo, strings.Join(f.CurrentIn, ", "), f.Repository.ID)
 		} else {
 			fmt.Fprintf(sb, "%d. ✗ no longer valid · %s\n", i+1, f.Fact)
 			if len(f.ReplacedBy) > 0 {
@@ -252,8 +258,8 @@ func writeMemoryFacts(sb *strings.Builder, query string, facts *MemoryFactSearch
 			} else if f.InvalidatedBy != nil {
 				fmt.Fprintf(sb, "   contradicted by %s v%d\n", f.InvalidatedBy.Path, f.InvalidatedBy.Version)
 			}
-			fmt.Fprintf(sb, "   %s · historical · repository_id: %s\n", repo, f.Repository.ID)
 		}
+		fmt.Fprintf(sb, "   %s · %s · repository_id: %s\n", repo, location, f.Repository.ID)
 		writeFactSources(sb, f.Sources)
 	}
 	if facts.Truncated {

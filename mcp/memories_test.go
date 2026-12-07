@@ -370,3 +370,36 @@ func TestSearchMemories_FactsTruncated(t *testing.T) {
 		t.Errorf("output missing the facts truncation line:\n%s", text)
 	}
 }
+
+func TestSearchMemories_ValidFactWithoutCurrentInIsHistorical(t *testing.T) {
+	fact := factHit(memFactValid, "Migrations run on startup", true, `[]`, `null`, `[]`, factSource("migrations.md", 4, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "migrations")
+	if !strings.Contains(text, "· historical ·") {
+		t.Errorf("output missing the historical location:\n%s", text)
+	}
+	if strings.Contains(text, "current in") {
+		t.Errorf("a fact in no file must not say current in:\n%s", text)
+	}
+}
+
+func TestSearchMemories_InvalidFactStillCurrent(t *testing.T) {
+	fact := factHit(memFactInvalid, "Postgres runs on 5432", false, `["a.md"]`, factSource("db-setup.md", 2, memVerB), `[]`, factSource("a.md", 1, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "postgres")
+	if !strings.Contains(text, "· current in a.md ·") {
+		t.Errorf("output missing the live location:\n%s", text)
+	}
+	if strings.Contains(text, "historical") {
+		t.Errorf("a fact a live file still states is not historical:\n%s", text)
+	}
+}
+
+func TestSearchMemories_InvalidWithoutInvalidatorOrReplacement(t *testing.T) {
+	fact := factHit(memFactInvalid, "Postgres runs on 5432", false, `[]`, `null`, `[]`, factSource("a.md", 1, memVerA))
+	text := searchMemoriesText(t, factsBody("hybrid", fact, false, nil, false), "postgres")
+	if !strings.Contains(text, "1. ✗ no longer valid · Postgres runs on 5432\n") {
+		t.Errorf("output missing the fact:\n%s", text)
+	}
+	if strings.Contains(text, "replaced by") || strings.Contains(text, "contradicted by") {
+		t.Errorf("no replaced-by or contradicted-by line expected:\n%s", text)
+	}
+}

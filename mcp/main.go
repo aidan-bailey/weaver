@@ -50,6 +50,8 @@ func main() {
 	s.AddTool(listRepositoryFilesTool(), handleListRepositoryFiles)
 	s.AddTool(readRepositoryFileTool(), handleReadRepositoryFile)
 	s.AddTool(searchRepositoryCodeTool(), handleSearchRepositoryCode)
+	s.AddTool(searchMemoriesTool(), handleSearchMemories)
+	s.AddTool(readMemoryTool(), handleReadMemory)
 
 	// Attachment tools
 	s.AddTool(listAttachmentsTool(), handleListAttachments)

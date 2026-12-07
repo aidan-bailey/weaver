@@ -361,6 +361,8 @@ func main() {
 		NamespaceMembers: namespaceMemberRepo,
 		ProjectAccess:    projectSourceRepoRepo,
 		Users:            userRepo,
+		Scope:            projectService,
+		NamespaceIDs:     namespaceMemberRepo,
 	}
 	if loomCfg != nil {
 		memoryDeps.AgentUserEmail = loomCfg.AgentUser
@@ -628,6 +630,9 @@ func main() {
 
 			// Semantic search
 			r.Get("/search", search.Search)
+
+			// Search the memories of every repository the caller can read.
+			r.Get("/"+handler.PathMemories+"/search", memories.Search)
 
 			// Repository code from read-only mirrors, and repository memories.
 			// Visibility spans a namespace and its projects, so the services

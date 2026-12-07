@@ -169,3 +169,11 @@ func TestReadOnlyTools_IncludeRepoCodeTools(t *testing.T) {
 		}
 	}
 }
+
+func TestReadOnlyTools_IncludeMemoryTools(t *testing.T) {
+	for _, name := range []string{"search_memories", "read_memory"} {
+		if !slices.Contains(assistant.ReadOnlyTools, name) {
+			t.Errorf("ReadOnlyTools is missing %q", name)
+		}
+	}
+}

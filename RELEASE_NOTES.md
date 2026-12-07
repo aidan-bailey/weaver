@@ -19,6 +19,8 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 
 - **Assistant and API read access to mirrored code** — `GET /api/v1/repositories/{repoId}/branches`, `/tree`, `/file` and `/search` read a repository's mirror for anyone who can see the repository (system admins, namespace members, and non-customer members of a project it is assigned to), and the MCP server gains matching read-only tools (`list_repository_branches`, `list_repository_files`, `read_repository_file`, `search_repository_code`). **`repositories` is now a reserved namespace slug**, because the new routes start with it: creating or renaming a namespace to that slug is refused
 
+- **Memory search** — `GET /api/v1/memories/search` and the MCP tools `search_memories` and `read_memory` search every stored version of the memories of the repositories the caller can read, returning one hit per file marked current, superseded or deleted. Only the first 100,000 characters of a file are indexed, so text past that is not found
+
 - **Repository code viewer** — each repository on a project's Repositories page now opens on its own page. The page browses the mirror's files in a folder tree, highlights code, links to individual lines, renders READMEs and markdown, and switches between branches and tags. The branches endpoint (`GET /api/v1/repositories/{repoId}/branches`) also returns `tags` and `truncated`
 
 ## Security

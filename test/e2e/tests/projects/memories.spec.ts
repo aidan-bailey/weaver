@@ -236,3 +236,185 @@ test.describe('Repository memories API', () => {
     }
   });
 });
+
+async function search(request: APIRequestContext, token: string, params: Record<string, string>) {
+  return request.get(`${BASE_URL}/api/v1/memories/search?${new URLSearchParams(params)}`, { headers: auth(token) });
+}
+
+interface Hit {
+  repository: { id: string };
+  path: string;
+  version: number;
+  current_version: number;
+  status: string;
+  deleted_at: string | null;
+  snippet: string;
+}
+
+async function hits(res: { status(): number; json(): Promise<any> }): Promise<Hit[]> {
+  expect(res.status()).toBe(200);
+  return (await res.json()).data.results;
+}
+
+test.describe('Repository memory search API', () => {
+  test('finds current, superseded and deleted files once each', async ({ request, testUser, testProject }) => {
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const user = testUser.token;
+      const tok = `zq${suffix}`;
+      expect((await put(request, user, repo.id, 'cur.md', { content: `alpha ${tok}` })).status()).toBe(201);
+      expect((await put(request, user, repo.id, 'old.md', { content: `${tok} beta` })).status()).toBe(201);
+      expect((await put(request, user, repo.id, 'old.md', { content: 'gamma' })).status()).toBe(201);
+      expect((await put(request, user, repo.id, 'both.md', { content: `${tok} one` })).status()).toBe(201);
+      expect((await put(request, user, repo.id, 'both.md', { content: `${tok} two` })).status()).toBe(201);
+      expect((await put(request, user, repo.id, 'del.md', { content: `${tok} delta` })).status()).toBe(201);
+      expect((await request.delete(memories(repo.id, '/file?path=del.md'), { headers: auth(user) })).status()).toBe(204);
+
+      let found = await hits(await search(request, user, { q: tok }));
+      expect(found.map((h) => h.path).sort()).toEqual(['both.md', 'cur.md', 'del.md', 'old.md']);
+      const by = (path: string) => found.find((h) => h.path === path)!;
+
+      expect(by('cur.md')).toMatchObject({ status: 'current', version: 1, current_version: 1 });
+      expect(by('cur.md').snippet).toContain(`**${tok}**`);
+      expect(by('old.md')).toMatchObject({ status: 'superseded', version: 1, current_version: 2 });
+      expect(by('both.md')).toMatchObject({ status: 'current', version: 2 });
+      expect(by('del.md')).toMatchObject({ status: 'deleted', version: 1, current_version: 2 });
+      expect(by('del.md').deleted_at).toBeTruthy();
+
+      // Writing the path again ends the deletion: the old match is superseded.
+      expect((await put(request, user, repo.id, 'del.md', { content: 'epsilon' })).status()).toBe(201);
+      found = await hits(await search(request, user, { q: tok }));
+      expect(found).toHaveLength(4);
+      expect(found.find((h) => h.path === 'del.md')).toMatchObject({
+        status: 'superseded', version: 1, current_version: 3, deleted_at: null,
+      });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('an outsider finds nothing, an admin finds all, repository_id narrows, deleted repositories drop out', async ({ request, testUser, testProject }) => {
+    const { repo: repoA, suffix } = await setUp(request, testUser, testProject);
+    const adminToken = getAdminToken();
+    let repoB: { id: string } | undefined;
+    try {
+      repoB = await api.createNamespaceRepository(request, adminToken, 'default', {
+        url: `https://git.example.test/e2e/mem-b-${suffix}`,
+        name: `mem-repo-b-${suffix}`,
+      });
+      await api.assignProjectRepository(request, testUser.token, testProject.key, repoB.id);
+      const user = testUser.token;
+      const tok = `zq${suffix}`;
+      expect((await put(request, user, repoA.id, 'a.md', { content: tok })).status()).toBe(201);
+      expect((await put(request, user, repoB.id, 'b.md', { content: tok })).status()).toBe(201);
+
+      expect(await hits(await search(request, user, { q: tok }))).toHaveLength(2);
+      const narrowed = await hits(await search(request, user, { q: tok, repository_id: repoA.id }));
+      expect(narrowed.map((h) => h.path)).toEqual(['a.md']);
+
+      const outsider = await createLoggedInUser(request, adminToken, `mem-search-outsider-${suffix}@e2e.test`, 'Memory Searcher');
+      expect(await hits(await search(request, outsider.token, { q: tok }))).toHaveLength(0);
+      expect((await search(request, outsider.token, { q: tok, repository_id: repoA.id })).status()).toBe(404);
+
+      expect(await hits(await search(request, adminToken, { q: tok }))).toHaveLength(2);
+
+      await api.deleteNamespaceRepository(request, adminToken, 'default', repoB.id);
+      repoB = undefined;
+      const remaining = await hits(await search(request, user, { q: tok }));
+      expect(remaining.map((h) => h.path)).toEqual(['a.md']);
+    } finally {
+      if (repoB) await api.deleteNamespaceRepository(request, adminToken, 'default', repoB.id);
+      await api.deleteNamespaceRepository(request, adminToken, 'default', repoA.id);
+    }
+  });
+
+  test('stop words and stray syntax return 200, and a missing q is 400', async ({ request, testUser }) => {
+    const user = testUser.token;
+    expect(await hits(await search(request, user, { q: 'the' }))).toEqual([]);
+    for (const q of ['"unclosed', '-', 'or']) {
+      expect((await search(request, user, { q })).status()).toBe(200);
+    }
+    const res = await search(request, user, {});
+    expect(res.status()).toBe(400);
+  });
+
+  test('a worst-case file near 256 KiB is written and indexed up to 100,000 characters', async ({ request, testUser, testProject }) => {
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const head = `zqh${suffix}`;
+      const tail = `zqt${suffix}`;
+      // Many distinct short lexemes make the tsvector as large as the content allows.
+      let content = head;
+      let bytes = Buffer.byteLength(`${content} ${tail}`, 'utf8');
+      for (let i = 1; ; i++) {
+        const hex = i.toString(16);
+        const word = ` Ⱥ${hex}-Ⱥq${hex}`;
+        const size = Buffer.byteLength(word, 'utf8');
+        if (bytes + size > 262000) break;
+        content += word;
+        bytes += size;
+      }
+      content += ` ${tail}`;
+
+      const res = await put(request, testUser.token, repo.id, 'big.md', { content });
+      expect(res.status()).toBe(201);
+      expect(await hits(await search(request, testUser.token, { q: head }))).toHaveLength(1);
+      // The tail sits past the first 100,000 characters, which is all that is indexed.
+      expect(await hits(await search(request, testUser.token, { q: tail }))).toHaveLength(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a file of 4-byte characters near 256 KiB is written and searchable', async ({ request, testUser, testProject }) => {
+    // The 100,000-character cap does not bind here (256 KiB of 4-byte characters is about
+    // 65,000 characters), so the content cap alone bounds the tsvector: this is the worst
+    // measured pattern, hyphenated pairs of distinct ideographs, at about 72% of the 1 MB limit.
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const head = `zqi${suffix}`;
+      const pairs: string[] = [];
+      let bytes = Buffer.byteLength(head, 'utf8');
+      for (let i = 0; ; i++) {
+        const pair = String.fromCodePoint(0x20000 + 2 * i) + '-' + String.fromCodePoint(0x20001 + 2 * i);
+        const size = Buffer.byteLength(` ${pair}`, 'utf8');
+        if (bytes + size > 262000) break;
+        pairs.push(pair);
+        bytes += size;
+      }
+      const content = `${head} ${pairs.join(' ')}`;
+      expect(Buffer.byteLength(content, 'utf8')).toBeLessThanOrEqual(262000);
+      expect(Buffer.byteLength(content, 'utf8')).toBeGreaterThan(250000);
+
+      const res = await put(request, testUser.token, repo.id, 'wide.md', { content });
+      expect(res.status()).toBe(201);
+      expect(await hits(await search(request, testUser.token, { q: head }))).toHaveLength(1);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a negation-only query never matches a deleted file by its tombstone', async ({ request, testUser, testProject }) => {
+    // A tombstone's empty tsvector satisfies a negated term, so the query must exclude
+    // tombstones from matching: one that did would be a hit with a NULL snippet and a 500.
+    const { repo, suffix } = await setUp(request, testUser, testProject);
+    try {
+      const user = testUser.token;
+      const tok = `zq${suffix}`;
+      const never = `zqnever${suffix}`;
+      expect((await put(request, user, repo.id, 'del.md', { content: `${tok} delta` })).status()).toBe(201);
+      expect((await request.delete(memories(repo.id, '/file?path=del.md'), { headers: auth(user) })).status()).toBe(204);
+      expect((await put(request, user, repo.id, 'live.md', { content: 'epsilon' })).status()).toBe(201);
+
+      for (const q of [`-${never}`, `${tok} or -${never}`]) {
+        const found = await hits(await search(request, user, { q, repository_id: repo.id }));
+        for (const h of found) expect(typeof h.snippet).toBe('string');
+        const del = found.find((h) => h.path === 'del.md')!;
+        expect(del).toMatchObject({ status: 'deleted', version: 1 });
+        expect(found.find((h) => h.path === 'live.md')).toMatchObject({ status: 'current' });
+      }
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+});

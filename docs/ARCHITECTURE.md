@@ -363,6 +363,11 @@ Claude credentials.
   preamble. The stored user message keeps the text as typed plus `skill {id, scope, name,
   version}`. Design:
   [assistant skills](superpowers/specs/2026-12-06-assistant-skills-design.md).
+- An `approval_requested` event carries the tool's input (`assistant.Event.Input`, left out past
+  128 KiB), and the API stores it with the approval message. The panel draws a dedicated card for
+  the transition-action tools (`web/src/components/assistant/TransitionActionApproval.tsx`) and
+  the one-line summary for every other tool. See "Transition actions" for what the assistant
+  does with them.
 - Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
   `read_repository_file`, `search_repository_code`) and the memory tools (`mcp/memories.go`:
   `search_memories`, `read_memory`; see "Repository memories") are in `assistant.ReadOnlyTools`.
@@ -490,6 +495,18 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   (`web/src/pages/SystemWorkflowActionsPage.tsx`). `web/src/utils/transitionActions.ts` copies the
   type/policy pairs, the placeholder and context-field lists and the template grammar so the form
   can give instant feedback; the server stays the judge.
+- `GET /api/v1/admin/workflows/transition-action-options` serves the rules above (action types
+  with their session policies, placeholders, context fields) to admins, so a client need not copy
+  them.
+- The assistant builds actions through MCP tools in `mcp/workflow_actions.go`: `list_workflows`,
+  `get_workflow` and `list_transition_actions` run without approval, and `create_`, `update_`,
+  `delete_` and `reorder_transition_actions` ask for it, each approval card showing the change.
+  The panel sends the actions page as the `workflow_actions` page context (the preamble's
+  `Page: agentic actions for workflow "<name>" (<id>)` line). The global skill
+  `/agentic-workflow` (migration `000079_seed_agentic_workflow_skill`) guides the model through
+  drafting, and the actions page's **Suggest a workflow**, **Draft with assistant** and **Ask
+  assistant** buttons open the panel with a request typed in for it, unsent. Design:
+  [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
 
 ### Identity and data patterns
 

@@ -36,7 +36,7 @@ const WIDTH_PREF = 'assistant_width'
 /** The docked assistant chat: a column at lg and up, an overlay below. */
 export function AssistantPanel(): ReactElement {
   const { t } = useTranslation()
-  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs } = useAssistantPanel()
+  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, clearPrefill } = useAssistantPanel()
   const location = useLocation()
   const status = useAssistantStatus(true)
 
@@ -336,6 +336,8 @@ export function AssistantPanel(): ReactElement {
           error={skillError}
           onEdit={() => setSkillError(null)}
           skills={skills}
+          prefill={prefill}
+          onPrefillApplied={clearPrefill}
         />
       </footer>
 

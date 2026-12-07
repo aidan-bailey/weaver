@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, Plus } from 'lucide-react'
+import { ChevronRight, Plus, Sparkles } from 'lucide-react'
 import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import type { WorkflowStatus, WorkflowTransition } from '@/api/workflows'
@@ -24,6 +24,10 @@ interface TransitionActionsSectionProps {
   onEdit: (transition: WorkflowTransition, action: TransitionAction) => void
   onDelete: (transition: WorkflowTransition, action: TransitionAction) => void
   onSaved: (actionId: string) => void
+  /** Opens the assistant to draft this transition's first action; the button shows only when given and the transition has no actions. */
+  onDraftWithAssistant?: (transition: WorkflowTransition) => void
+  /** Opens the assistant with a request about one action; each row's button shows only when given. */
+  onAskAssistant?: (transition: WorkflowTransition, action: TransitionAction) => void
 }
 
 export function TransitionActionsSection({
@@ -37,6 +41,8 @@ export function TransitionActionsSection({
   onEdit,
   onDelete,
   onSaved,
+  onDraftWithAssistant,
+  onAskAssistant,
 }: TransitionActionsSectionProps) {
   const { t } = useTranslation()
   const { showNotification } = useNotification()
@@ -111,6 +117,7 @@ export function TransitionActionsSection({
                   onToggle={(enabled) => toggle(action, enabled)}
                   onEdit={() => onEdit(transition, action)}
                   onDelete={() => onDelete(transition, action)}
+                  onAskAssistant={onAskAssistant && (() => onAskAssistant(transition, action))}
                 />
               ))}
             </ul>
@@ -122,11 +129,19 @@ export function TransitionActionsSection({
             )
           )}
           {!failed && actions && (
-            <div className={`p-3 ${sorted.length > 0 ? 'border-t border-gray-200 dark:border-gray-700' : ''}`}>
+            <div
+              className={`flex flex-wrap items-center gap-2 p-3 ${sorted.length > 0 ? 'border-t border-gray-200 dark:border-gray-700' : ''}`}
+            >
               <Button variant="secondary" size="sm" onClick={() => onAdd(transition)}>
                 <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
                 {t('admin.workflowActions.addAction')}
               </Button>
+              {onDraftWithAssistant && sorted.length === 0 && (
+                <Button variant="secondary" size="sm" onClick={() => onDraftWithAssistant(transition)}>
+                  <Sparkles className="mr-1 h-4 w-4" aria-hidden="true" />
+                  {t('admin.workflowActions.draftWithAssistant')}
+                </Button>
+              )}
             </div>
           )}
         </div>

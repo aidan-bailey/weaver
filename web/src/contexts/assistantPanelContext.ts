@@ -6,6 +6,11 @@ export interface AssistantPageExtras {
   savedSearchId?: string | null
 }
 
+export interface AssistantPrefill {
+  text: string
+  seq: number
+}
+
 export interface AssistantContextValue {
   open: boolean
   setOpen: (v: boolean) => void
@@ -30,6 +35,12 @@ export interface AssistantContextValue {
   tabsError: unknown
   /** Refetches the tab list. */
   retryTabs: () => void
+  /** A request waiting to be typed into the message box; seq grows with each one. */
+  prefill: AssistantPrefill | null
+  /** Opens the panel on General and types `text` into its box; never sends. */
+  openWithPrefill: (text: string) => void
+  /** The box took the prefill: drops it, unless a newer one replaced it. */
+  clearPrefill: (seq: number) => void
 }
 
 /** The assistant panel's state; provided by AssistantProvider. */

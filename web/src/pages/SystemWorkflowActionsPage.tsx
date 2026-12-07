@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Sparkles } from 'lucide-react'
 import { useWorkflow } from '@/hooks/useWorkflows'
+import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useTransitionActionLists, useDeleteTransitionAction } from '@/hooks/useTransitionActions'
 import { Spinner } from '@/components/ui/Spinner'
 import { Modal } from '@/components/ui/Modal'
@@ -10,6 +12,7 @@ import { Button } from '@/components/ui/Button'
 import { useNotification } from '@/contexts/NotificationContext'
 import { getLocalizedError } from '@/utils/apiError'
 import { transitionLabel } from '@/utils/workflowStatus'
+import { hasAgenticWorkflowSkill, prefillText } from '@/utils/agenticWorkflowPrefill'
 import type { WorkflowTransition } from '@/api/workflows'
 import type { TransitionAction } from '@/api/transitionActions'
 import { TransitionActionsSection } from '@/components/transitionActions/TransitionActionsSection'
@@ -26,6 +29,11 @@ export function SystemWorkflowActionsPage() {
     transitions.map((tr) => tr.id),
   )
   const deleteAction = useDeleteTransitionAction(workflowId)
+  const { available: assistantAvailable, openWithPrefill } = useAssistantPanel()
+  const { data: skills } = useSkillsInEffect(undefined, undefined, assistantAvailable)
+  // The assistant works on system-wide workflows only, like this page's sections.
+  const canAsk = assistantAvailable && workflow !== undefined && !workflow.project_id
+  const askAssistant = (request: string) => openWithPrefill(prefillText(request, hasAgenticWorkflowSkill(skills)))
   const [deleteTarget, setDeleteTarget] = useState<{
     transition: WorkflowTransition
     action: TransitionAction
@@ -99,6 +107,28 @@ export function SystemWorkflowActionsPage() {
             onEdit={(tr, action) => setFormTarget({ transition: tr, action })}
             onDelete={(tr, action) => setDeleteTarget({ transition: tr, action })}
             onSaved={flashSaved}
+            onDraftWithAssistant={
+              canAsk
+                ? (tr) =>
+                    askAssistant(
+                      t('admin.workflowActions.prefill.draft', {
+                        transition: transitionLabel(t, tr.from_status, tr.to_status, workflow.statuses),
+                      }),
+                    )
+                : undefined
+            }
+            onAskAssistant={
+              canAsk
+                ? (tr, action) =>
+                    askAssistant(
+                      t('admin.workflowActions.prefill.improve', {
+                        type: t(`admin.workflowActions.types.${action.action_type}`),
+                        transition: transitionLabel(t, tr.from_status, tr.to_status, workflow.statuses),
+                        id: action.id,
+                      }),
+                    )
+                : undefined
+            }
           />
         ))}
       </div>
@@ -115,9 +145,22 @@ export function SystemWorkflowActionsPage() {
         {t('admin.workflowActions.back')}
       </Link>
       <div className="sticky-page-header [--page-header-gap:1.5rem]">
-        <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-          {workflow ? t('admin.workflowActions.title', { name: workflow.name }) : t('admin.workflowActions.open')}
-        </h2>
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+            {workflow ? t('admin.workflowActions.title', { name: workflow.name }) : t('admin.workflowActions.open')}
+          </h2>
+          {canAsk && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="shrink-0"
+              onClick={() => askAssistant(t('admin.workflowActions.prefill.suggest'))}
+            >
+              <Sparkles className="mr-1 h-4 w-4" aria-hidden="true" />
+              {t('admin.workflowActions.suggestWorkflow')}
+            </Button>
+          )}
+        </div>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('admin.workflowActions.description')}</p>
       </div>
       {body}

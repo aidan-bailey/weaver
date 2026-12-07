@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { SendHorizontal } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
+import type { AssistantPrefill } from '@/contexts/assistantPanelContext'
 import { SkillPicker } from './SkillPicker'
 
 interface AssistantInputProps {
@@ -19,10 +20,14 @@ interface AssistantInputProps {
   onEdit: () => void
   /** The skills the `/` picker offers; undefined while they load. */
   skills: AssistantSkillsInEffect | undefined
+  /** A request to put in the box (it replaces the text and is never sent); applied once per seq. */
+  prefill?: AssistantPrefill | null
+  /** The prefill is in the box: the panel drops it. */
+  onPrefillApplied?: (seq: number) => void
 }
 
 /** The message box: Enter sends, Shift+Enter starts a new line, `/` at the start opens the skill picker. */
-export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }: AssistantInputProps): ReactElement {
+export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, prefill, onPrefillApplied }: AssistantInputProps): ReactElement {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const [caret, setCaret] = useState(0)
@@ -34,6 +39,10 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
   const pendingCaret = useRef<number | null>(null)
   const sending = useRef(false)
   const blocked = busy || disabled
+  const appliedSeq = useRef<number | null>(null)
+  // Bumped by each prefill so the focus effect runs even when the text did not change.
+  const [focusRequest, setFocusRequest] = useState(0)
+  const focusPending = useRef(false)
 
   const query = pickerQuery(text, caret)
   const open = !blocked && !dismissed && query !== null
@@ -63,6 +72,31 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills }
     field.current.setSelectionRange(pendingCaret.current, pendingCaret.current)
     pendingCaret.current = null
   }, [text])
+
+  // The box may mount together with the prefill (the panel was closed), and
+  // nothing restores an older draft over it. The caret goes to the end; the
+  // text has no space-free `/token` at the caret, so the skill picker stays shut.
+  useEffect(() => {
+    if (!prefill || appliedSeq.current === prefill.seq) return
+    appliedSeq.current = prefill.seq
+    setText(prefill.text)
+    setCaret(prefill.text.length)
+    setActive(0)
+    setDismissed(false)
+    focusPending.current = true
+    setFocusRequest((n) => n + 1)
+    onEdit()
+    onPrefillApplied?.(prefill.seq)
+  }, [prefill, onEdit, onPrefillApplied])
+
+  // A disabled box cannot take focus: wait until the assistant can take messages.
+  useEffect(() => {
+    if (!focusPending.current || blocked || !field.current) return
+    focusPending.current = false
+    field.current.focus()
+    const end = field.current.value.length
+    field.current.setSelectionRange(end, end)
+  }, [blocked, focusRequest])
 
   const submit = async () => {
     const raw = text

@@ -1,9 +1,10 @@
 -- ADEVT-288: the built-in /agentic-workflow, a global skill with no author. It helps an admin
 -- draft a workflow's agentic actions and prompts. Migrations run once, so an admin can edit or
 -- delete it and it stays edited or deleted.
+-- Skips the seed if a live global skill of this name exists (an admin may have made one), so the unique index can't abort startup.
 WITH s AS (
     INSERT INTO assistant_skills (scope, name, description, body, current_version)
-    VALUES ('global', 'agentic-workflow', 'Draft agentic actions and prompts for a workflow''s transitions', $body$Help an admin set up the agentic actions on a system-wide workflow: what runs when someone moves a
+    SELECT 'global', 'agentic-workflow', 'Draft agentic actions and prompts for a workflow''s transitions', $body$Help an admin set up the agentic actions on a system-wide workflow: what runs when someone moves a
 work item across a transition. Every change you make waits for the admin's approval.
 
 1. Work out the workflow: the one in the page context (the agentic actions page names it), or the
@@ -33,7 +34,11 @@ work item across a transition. Every change you make waits for the admin's appro
    (`enabled: false`) instead of deleting it.
 9. Finish with a short summary of what changed, and link the workflow's agentic actions page when
    the page context gives its address.
-$body$, 1)
+$body$, 1
+    WHERE NOT EXISTS (
+        SELECT 1 FROM assistant_skills
+        WHERE scope = 'global' AND name = 'agentic-workflow' AND deleted_at IS NULL
+    )
     RETURNING id, name, description, body
 )
 INSERT INTO assistant_skill_versions (skill_id, version, name, description, body)

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-90
 builds_on:
   - docs/superpowers/specs/2026-12-06-memory-search-design.md
@@ -258,8 +258,10 @@ the existing `results` and `truncated` fields, and adds a `facts` object:
 ```
 
 - `facts.mode`: `off` (Graphiti not configured; `results` empty), `catching_up` (a
-  `repository_id` was given and that repository hasn't caught up; `results` empty), `hybrid`
-  (keyword and meaning), or `keyword` (the query could not be embedded).
+  `repository_id` was given and that repository hasn't caught up but has versions to extract;
+  `results` empty), `hybrid` (keyword and meaning), or `keyword` (the query could not be
+  embedded, or its vector was not 768 long). A repository with no memories at all is not
+  catching up: it reads as an ordinary empty search (my call, settled while planning).
 - `limit` (default 10, max 50, clamped as today) bounds each section separately.
 - Arrays are never `null`.
 
@@ -320,9 +322,12 @@ takes.
   `test/e2e/tests/admin/semantic-search.spec.ts` passes unchanged. The spec proves: a query
   sharing no word with a fact finds it by meaning; a keyword query finds a fact; an invalidated
   fact shows its replacement and source versions, and `read_memory`'s route reads a source by
-  `version_id`; another user's repository's facts never appear; a repository not caught up
-  gives `catching_up`. Facts get vectors only once `memory.embed` has run, so the spec polls
+  `version_id`; another user's repository's facts never appear; a query of stop words answers
+  200 with a facts list. Facts get vectors only once `memory.embed` has run, so the spec polls
   the meaning-only query until it returns the fact, the way the ADEVT-88 spec waits for facts.
+  `catching_up` is not proven in E2E: the ingest ticks every second, so a repository can't be
+  held short of caught up deterministically. Service tests pin the mode and a clause test the
+  SQL gate (settled while planning).
 
 ### Docs
 

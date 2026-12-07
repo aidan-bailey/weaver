@@ -91,18 +91,24 @@ test.describe('Memory fact search', () => {
     expect(body!.data.facts.mode).toBe('hybrid');
     expect(body!.data.results).toEqual([]);
 
-    // The old fact is invalid, and the keyword list finds it.
-    const keyword = await search(request, token, { q: 'dev DB', repository_id: repo.id });
-    expect(keyword.status()).toBe(200);
-    const devDb = ((await keyword.json()).data.facts.results as FactResult[]).find((f) => f.fact === DEV_DB);
-    expect(devDb, `no fact "${DEV_DB}" in the results`).toBeDefined();
-    expect(devDb!.valid).toBe(false);
-    expect(devDb!.kind).toBe('memory');
-    expect(devDb!.replaced_by.map((r) => r.fact)).toContain(WORKTREE_DB);
-    expect(devDb!.invalidated_by?.path).toBe('db-setup.md');
-    expect(devDb!.current_in).toEqual(['feedback-db.md']);
-    expect(devDb!.sources[0].path).toBe('feedback-db.md');
-    expect(devDb!.sources[0].version).toBe(1);
+    // The old fact is invalid, and the keyword list finds it. A repository counts as caught up
+    // as soon as nothing is pending, and a one-second ingest tick can land between two of the
+    // PUTs above, so the containers poll can pass while the DB files are still pending: poll
+    // this whole block too.
+    let devDb: FactResult | undefined;
+    await expect(async () => {
+      const keyword = await search(request, token, { q: 'dev DB', repository_id: repo.id });
+      expect(keyword.status()).toBe(200);
+      devDb = ((await keyword.json()).data.facts.results as FactResult[]).find((f) => f.fact === DEV_DB);
+      expect(devDb, `no fact "${DEV_DB}" in the results`).toBeDefined();
+      expect(devDb!.valid).toBe(false);
+      expect(devDb!.kind).toBe('memory');
+      expect(devDb!.replaced_by.map((r) => r.fact)).toContain(WORKTREE_DB);
+      expect(devDb!.invalidated_by?.path).toBe('db-setup.md');
+      expect(devDb!.current_in).toEqual(['feedback-db.md']);
+      expect(devDb!.sources[0].path).toBe('feedback-db.md');
+      expect(devDb!.sources[0].version).toBe(1);
+    }).toPass({ timeout: 60_000, intervals: [1000, 2000] });
 
     // The source link resolves to the version that stated the fact.
     const version = await request.get(`${BASE_URL}/api/v1/repositories/${repo.id}/memories/versions/${devDb!.sources[0].version_id}`, {
@@ -110,6 +116,12 @@ test.describe('Memory fact search', () => {
     });
     expect(version.status()).toBe(200);
     expect((await version.json()).data.content).toContain('use the dev DB');
+
+    // The owner's unscoped search finds the fact, so the outsider's empty result below means
+    // something.
+    const ownerOpen = await search(request, token, { q: 'containers' });
+    expect(ownerOpen.status()).toBe(200);
+    expect(((await ownerOpen.json()).data.facts.results as FactResult[]).map((f) => f.fact)).toContain(CI_FACT);
 
     // A user who cannot read the repository sees none of its facts, and cannot scope to it.
     const outsider = await createLoggedInUser(request, getAdminToken(), `e2e-factsearch-${randomUUID().slice(0, 8)}@test.local`, 'E2E Outsider');

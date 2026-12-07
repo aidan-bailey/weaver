@@ -519,6 +519,7 @@
   "errors.memory_content_invalid": "Der Speicherinhalt muss UTF-8-Text sein",
   "errors.memory_metadata_too_long": "Loom-Arbeitsbereich, Sitzung und Agent dürfen jeweils höchstens 200 Byte lang sein",
   "errors.memory_file_not_found": "Speicherdatei nicht gefunden",
+  "errors.memory_facts_disabled": "Speicherfakten sind nicht aktiviert",
   "errors.memory_version_not_found": "Speicherversion nicht gefunden",
   "errors.memory_file_limit_reached": "Dieses Repository hat die maximale Anzahl an Speicherdateien",
   "errors.memory_write_forbidden": "Projektbetrachter können Repository-Speicher nicht ändern",

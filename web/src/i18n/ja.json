@@ -519,6 +519,7 @@
   "errors.memory_content_invalid": "メモリの内容は UTF-8 テキストである必要があります",
   "errors.memory_metadata_too_long": "Loom のワークスペース、セッション、エージェントはそれぞれ 200 バイト以下である必要があります",
   "errors.memory_file_not_found": "メモリファイルが見つかりません",
+  "errors.memory_facts_disabled": "メモリのファクトは有効になっていません",
   "errors.memory_version_not_found": "メモリのバージョンが見つかりません",
   "errors.memory_file_limit_reached": "このリポジトリのメモリファイル数は上限に達しています",
   "errors.memory_write_forbidden": "プロジェクトの閲覧者はリポジトリのメモリを変更できません",

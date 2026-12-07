@@ -81,3 +81,37 @@ func TestMemoryGraphQueries_ResetKeepsGenerationAndSupersedesOpenProposals(t *te
 	requireContains(t, "mgResetRepoQuery", mgResetRepoQuery,
 		"caught_up_at = NULL", "rebuild_requested_at = NULL", "curation_due_at = NULL")
 }
+
+func TestMemoryGraphQueries_RebuildBumpsGeneration(t *testing.T) {
+	requireContains(t, "mgRequestRebuildQuery", mgRequestRebuildQuery,
+		"INSERT INTO memory_graph_repos", "ON CONFLICT (source_repository_id) DO UPDATE",
+		"generation = memory_graph_repos.generation + 1", "rebuild_requested_at = now()")
+}
+
+func TestMemoryGraphQueries_RetryResetsFailedOnly(t *testing.T) {
+	requireContains(t, "mgRetryFailedQuery", mgRetryFailedQuery,
+		"state = 'pending'", "attempts = 0", "next_attempt_at = NULL", "state = 'failed'", "source_repository_id = $1")
+}
+
+func TestMemoryGraphQueries_StatusCountsPendingInTotalNotDone(t *testing.T) {
+	requireContains(t, "mgRepoStatusQuery", mgRepoStatusQuery,
+		"COUNT(*),", "FILTER (WHERE g.state <> 'pending')", "FILTER (WHERE g.state = 'failed')",
+		"caught_up_at IS NOT NULL", "p.status = 'open'")
+}
+
+func TestMemoryGraphQueries_FactFilesSelectCurrentAndNewest(t *testing.T) {
+	requireContains(t, "mgFactFilesQuery", mgFactFilesQuery,
+		"f.deleted_at IS NULL", "g.state = 'ingested' AND g.episode_id IS NOT NULL", "NOT v.deleted",
+		"v.author <> 'curation'", "MAX(t.version)", "t.deleted", "ORDER BY v.version DESC")
+}
+
+func TestMemoryGraphQueries_FactVersionsAreLiveOnlyPastTombstone(t *testing.T) {
+	requireContains(t, "mgFactVersionsQuery", mgFactVersionsQuery,
+		"f.deleted_at IS NULL AND v.version > COALESCE", "MAX(t.version)", "t.deleted",
+		"memory_fact_sources", "invalidated_by_version_id")
+}
+
+func TestMemoryGraphQueries_ResolvedOnlyFromAcceptedProposals(t *testing.T) {
+	requireContains(t, "mgFactResolvedQuery", mgFactResolvedQuery,
+		"p.status = 'accepted'", "unnest(p.fact_ids)", "pf.result_version_id", "rv.version")
+}

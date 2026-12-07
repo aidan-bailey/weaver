@@ -42,6 +42,13 @@ type MemoryDeps struct {
 	ProjectAccess    MemoryProjectAccess
 	Users            MemoryUsers
 	AgentUserEmail   string // LOOM_AGENT_USER; "" when Loom is not configured
+
+	// Facts is the memory graph's store; nil when Graphiti is not configured,
+	// which turns the fact features off. GraphStatus is consulted only when
+	// Facts is set: the health probe leaves its last verdict behind when
+	// Graphiti is switched off.
+	Facts       MemoryFactStore
+	GraphStatus MemoryGraphStatus
 }
 
 // MemoryService keeps each source repository's Claude memory topic files:
@@ -54,13 +61,16 @@ type MemoryService struct {
 	access     MemoryProjectAccess
 	users      MemoryUsers
 	agentEmail string
+
+	facts       MemoryFactStore
+	graphStatus MemoryGraphStatus
 }
 
 // NewMemoryService creates a MemoryService.
 func NewMemoryService(d MemoryDeps) *MemoryService {
 	return &MemoryService{
 		store: d.Store, repos: d.Repos, members: d.NamespaceMembers, access: d.ProjectAccess,
-		users: d.Users, agentEmail: d.AgentUserEmail,
+		users: d.Users, agentEmail: d.AgentUserEmail, facts: d.Facts, graphStatus: d.GraphStatus,
 	}
 }
 
@@ -69,7 +79,10 @@ func NewMemoryService(d MemoryDeps) *MemoryService {
 // whether the repository ever held a file, deleted ones included: Loom
 // imports its local memories only into a store that was never written.
 // Deleted holds the tombstones of deleted files, and is nil unless the
-// caller asked for them.
+// caller asked for them. Facts is nil when Graphiti is not configured;
+// InvalidFacts counts each live file's invalid current facts (files with none
+// are absent); OpenProposals counts the open curation proposals. IndexSource
+// says how Index was ordered.
 type MemorySet struct {
 	Files          []model.MemoryVersion
 	Index          string
@@ -77,7 +90,16 @@ type MemorySet struct {
 	CanWrite       bool
 	EverWritten    bool
 	Deleted        []model.MemoryVersion
+	Facts          *MemoryFactsStatus
+	InvalidFacts   map[string]int
+	OpenProposals  int
+	IndexSource    string
 }
+
+// The ways MemorySet.Index is ordered.
+const (
+	MemoryIndexFrontmatter = "frontmatter"
+)
 
 // MemoryVersionPage is one page of a file's history, newest first.
 type MemoryVersionPage struct {
@@ -173,7 +195,15 @@ func (s *MemoryService) List(ctx context.Context, info *model.AuthInfo, repoID u
 		return nil, fmt.Errorf("checking whether memories were ever written: %w", err)
 	}
 	index, truncated := buildMemoryIndex(files)
-	set := &MemorySet{Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite, EverWritten: ever}
+	set := &MemorySet{
+		Files: files, Index: index, IndexTruncated: truncated, CanWrite: canWrite, EverWritten: ever,
+		InvalidFacts: map[string]int{}, IndexSource: MemoryIndexFrontmatter,
+	}
+	if s.facts != nil {
+		if err := s.factsForList(ctx, repoID, set); err != nil {
+			return nil, err
+		}
+	}
 	if includeDeleted {
 		if set.Deleted, err = s.store.ListDeleted(ctx, repoID); err != nil {
 			return nil, fmt.Errorf("listing deleted memories: %w", err)

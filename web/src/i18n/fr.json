@@ -519,6 +519,7 @@
   "errors.memory_content_invalid": "Le contenu de la mémoire doit être du texte UTF-8",
   "errors.memory_metadata_too_long": "L'espace de travail Loom, la session et l'agent ne doivent pas dépasser 200 octets chacun",
   "errors.memory_file_not_found": "Fichier de mémoire introuvable",
+  "errors.memory_facts_disabled": "Les faits de mémoire ne sont pas activés",
   "errors.memory_version_not_found": "Version de mémoire introuvable",
   "errors.memory_file_limit_reached": "Ce dépôt a atteint le nombre maximal de fichiers de mémoire",
   "errors.memory_write_forbidden": "Les lecteurs du projet ne peuvent pas modifier les mémoires du dépôt",

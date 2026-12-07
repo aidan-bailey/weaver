@@ -519,6 +519,7 @@
   "errors.memory_content_invalid": "记忆内容必须是 UTF-8 文本",
   "errors.memory_metadata_too_long": "Loom 工作区、会话和代理各自不得超过 200 字节",
   "errors.memory_file_not_found": "未找到记忆文件",
+  "errors.memory_facts_disabled": "未启用记忆事实",
   "errors.memory_version_not_found": "未找到记忆版本",
   "errors.memory_file_limit_reached": "此仓库的记忆文件数量已达上限",
   "errors.memory_write_forbidden": "项目查看者无法更改仓库记忆",

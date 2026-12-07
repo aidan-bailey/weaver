@@ -180,6 +180,86 @@ const (
 	mgLiveRepoIDsQuery = `SELECT id FROM source_repositories WHERE id = ANY($1) AND deleted_at IS NULL`
 
 	mgDeleteRepoQuery = `DELETE FROM memory_graph_repos WHERE source_repository_id = $1`
+
+	// mgRequestRebuildQuery upserts so a repository that never entered the
+	// graph can still be rebuilt. The bump of generation tells work in flight
+	// that its result is stale.
+	mgRequestRebuildQuery = `INSERT INTO memory_graph_repos (source_repository_id, generation, rebuild_requested_at)
+	VALUES ($1, 1, now())
+	ON CONFLICT (source_repository_id) DO UPDATE SET
+	generation = memory_graph_repos.generation + 1, rebuild_requested_at = now(), updated_at = now()`
+
+	mgRetryFailedQuery = `UPDATE memory_graph_versions
+	SET state = 'pending', attempts = 0, next_attempt_at = NULL, last_error = NULL
+	WHERE source_repository_id = $1 AND state = 'failed'`
+
+	// mgRepoStatusQuery counts every version with a state row; done is
+	// everything that is no longer pending.
+	mgRepoStatusQuery = `SELECT
+	COALESCE((SELECT r.caught_up_at IS NOT NULL FROM memory_graph_repos r WHERE r.source_repository_id = $1), false),
+	COUNT(*),
+	COUNT(*) FILTER (WHERE g.state <> 'pending'),
+	COUNT(*) FILTER (WHERE g.state = 'failed'),
+	(SELECT COUNT(*) FROM memory_proposals p WHERE p.source_repository_id = $1 AND p.status = 'open')
+	FROM memory_graph_versions g
+	WHERE g.source_repository_id = $1`
+
+	// mgFactFilesQuery reads each live file with the newest version the graph
+	// holds (latest ingested: an episode, past the file's latest tombstone) and
+	// the state of its newest version the queue tracks (not a curation version,
+	// not a tombstone, past the latest tombstone).
+	mgFactFilesQuery = `SELECT f.id, f.path, f.current_version_id,
+	li.id, li.version,
+	nw.id, nw.version, nw.state, nw.skip_reason, nw.last_error
+	FROM memory_files f
+	LEFT JOIN LATERAL (
+		SELECT v.id, v.version FROM memory_file_versions v
+		JOIN memory_graph_versions g ON g.version_id = v.id
+		WHERE v.memory_file_id = f.id AND NOT v.deleted
+		AND g.state = 'ingested' AND g.episode_id IS NOT NULL
+		AND v.version > COALESCE((SELECT MAX(t.version) FROM memory_file_versions t WHERE t.memory_file_id = f.id AND t.deleted), 0)
+		ORDER BY v.version DESC
+		LIMIT 1) li ON true
+	LEFT JOIN LATERAL (
+		SELECT v.id, v.version, g.state, g.skip_reason, g.last_error FROM memory_file_versions v
+		JOIN memory_graph_versions g ON g.version_id = v.id
+		WHERE v.memory_file_id = f.id AND NOT v.deleted AND v.author <> 'curation'
+		AND v.version > COALESCE((SELECT MAX(t.version) FROM memory_file_versions t WHERE t.memory_file_id = f.id AND t.deleted), 0)
+		ORDER BY v.version DESC
+		LIMIT 1) nw ON true
+	WHERE f.source_repository_id = $1 AND f.deleted_at IS NULL
+	ORDER BY f.path`
+
+	mgFactRowsQuery = `SELECT f.id, f.fact, f.source_entity_id, f.target_entity_id, f.invalidated_by_version_id,
+	COALESCE(array_agg(s.version_id::text) FILTER (WHERE s.version_id IS NOT NULL), '{}')
+	FROM memory_facts f
+	LEFT JOIN memory_fact_sources s ON s.fact_id = f.id
+	WHERE f.source_repository_id = $1
+	GROUP BY f.id
+	ORDER BY f.id`
+
+	// mgFactVersionsQuery reads every version a fact cites, as a source or as
+	// its invalidator. live is false for a version of a deleted file and for
+	// one at or before the file's latest tombstone.
+	mgFactVersionsQuery = `SELECT v.id, v.memory_file_id, f.path, v.version,
+	(f.deleted_at IS NULL AND v.version > COALESCE((SELECT MAX(t.version) FROM memory_file_versions t WHERE t.memory_file_id = f.id AND t.deleted), 0))
+	FROM memory_file_versions v
+	JOIN memory_files f ON f.id = v.memory_file_id
+	WHERE v.id IN (
+		SELECT s.version_id FROM memory_fact_sources s JOIN memory_facts mf ON mf.id = s.fact_id
+		WHERE mf.source_repository_id = $1
+		UNION
+		SELECT mf.invalidated_by_version_id FROM memory_facts mf
+		WHERE mf.source_repository_id = $1 AND mf.invalidated_by_version_id IS NOT NULL)`
+
+	// mgFactResolvedQuery pairs each fact of an accepted proposal with each
+	// file it rewrote, and the number of the version that rewrote it.
+	mgFactResolvedQuery = `SELECT fid, pf.memory_file_id, rv.version
+	FROM memory_proposals p
+	JOIN memory_proposal_files pf ON pf.proposal_id = p.id
+	JOIN memory_file_versions rv ON rv.id = pf.result_version_id
+	CROSS JOIN LATERAL unnest(p.fact_ids) AS fid
+	WHERE p.source_repository_id = $1 AND p.status = 'accepted'`
 )
 
 // ListUndiscovered returns up to limit versions with no graph state yet, by
@@ -599,4 +679,181 @@ func (r *MemoryGraphRepository) ForgetRepo(ctx context.Context, repoID uuid.UUID
 		return fmt.Errorf("committing memory graph forget: %w", err)
 	}
 	return nil
+}
+
+// RequestRebuild asks for the repository's graph to be rebuilt from its
+// memory versions: the queue row is created if needed, its generation is
+// bumped, and the worker's next tick clears and re-ingests.
+func (r *MemoryGraphRepository) RequestRebuild(ctx context.Context, repoID uuid.UUID) error {
+	if _, err := r.db.ExecContext(ctx, mgRequestRebuildQuery, repoID); err != nil {
+		return fmt.Errorf("requesting a memory graph rebuild: %w", err)
+	}
+	return nil
+}
+
+// RetryFailed puts the repository's failed versions back in the queue and
+// returns how many.
+func (r *MemoryGraphRepository) RetryFailed(ctx context.Context, repoID uuid.UUID) (int, error) {
+	res, err := r.db.ExecContext(ctx, mgRetryFailedQuery, repoID)
+	if err != nil {
+		return 0, fmt.Errorf("retrying failed memory versions: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("counting retried memory versions: %w", err)
+	}
+	return int(n), nil
+}
+
+// RepoStatus returns the repository's ingest progress. A repository that never
+// entered the graph has the zero status.
+func (r *MemoryGraphRepository) RepoStatus(ctx context.Context, repoID uuid.UUID) (*model.MemoryGraphRepoStatus, error) {
+	var st model.MemoryGraphRepoStatus
+	err := r.db.QueryRowContext(ctx, mgRepoStatusQuery, repoID).Scan(
+		&st.CaughtUp, &st.Total, &st.Done, &st.Failed, &st.OpenProposals)
+	if err != nil {
+		return nil, fmt.Errorf("reading memory graph status: %w", err)
+	}
+	return &st, nil
+}
+
+// FactGraph reads the repository's live files, facts, the versions they cite
+// and the pairs curation settled, in one snapshot.
+func (r *MemoryGraphRepository) FactGraph(ctx context.Context, repoID uuid.UUID) (*model.MemoryFactGraph, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("beginning memory fact graph read: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a read-only transaction
+
+	g := &model.MemoryFactGraph{
+		Files:    []model.MemoryFactFile{},
+		Facts:    []model.MemoryFactRow{},
+		Versions: map[uuid.UUID]model.MemoryFactVersion{},
+		Resolved: []model.MemoryResolvedPair{},
+	}
+	if g.Files, err = readMemoryFactFiles(ctx, tx, repoID); err != nil {
+		return nil, err
+	}
+	if g.Facts, err = readMemoryFactRows(ctx, tx, repoID); err != nil {
+		return nil, err
+	}
+	if err := readMemoryFactVersions(ctx, tx, repoID, g.Versions); err != nil {
+		return nil, err
+	}
+	if g.Resolved, err = readMemoryResolvedPairs(ctx, tx, repoID); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+func readMemoryFactFiles(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) ([]model.MemoryFactFile, error) {
+	rows, err := tx.QueryContext(ctx, mgFactFilesQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("reading memory fact files: %w", err)
+	}
+	defer rows.Close()
+	out := []model.MemoryFactFile{}
+	for rows.Next() {
+		var f model.MemoryFactFile
+		var curr, liID, nwID uuid.NullUUID
+		var liVersion, nwVersion sql.NullInt64
+		var nwState, nwSkip, nwErr sql.NullString
+		if err := rows.Scan(&f.FileID, &f.Path, &curr, &liID, &liVersion,
+			&nwID, &nwVersion, &nwState, &nwSkip, &nwErr); err != nil {
+			return nil, fmt.Errorf("scanning memory fact file: %w", err)
+		}
+		f.CurrentVersionID = curr.UUID
+		if liID.Valid {
+			// A latest ingested version is live: the query keeps only versions
+			// past the file's latest tombstone, of a file that is not deleted.
+			f.LatestIngested = &model.MemoryFactVersion{
+				ID: liID.UUID, FileID: f.FileID, Path: f.Path, Version: int(liVersion.Int64), Live: true,
+			}
+		}
+		if nwID.Valid {
+			f.Newest = &model.MemoryFactFileState{
+				VersionID: nwID.UUID, Version: int(nwVersion.Int64), State: nwState.String, SkipReason: nwSkip.String,
+				LastError: sourceRepoNullString(nwErr),
+			}
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating memory fact files: %w", err)
+	}
+	return out, nil
+}
+
+func readMemoryFactRows(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) ([]model.MemoryFactRow, error) {
+	rows, err := tx.QueryContext(ctx, mgFactRowsQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("reading memory facts: %w", err)
+	}
+	defer rows.Close()
+	out := []model.MemoryFactRow{}
+	for rows.Next() {
+		var f model.MemoryFactRow
+		var inv uuid.NullUUID
+		var sources pq.StringArray
+		if err := rows.Scan(&f.ID, &f.Fact, &f.SourceEntityID, &f.TargetEntityID, &inv, &sources); err != nil {
+			return nil, fmt.Errorf("scanning memory fact: %w", err)
+		}
+		if inv.Valid {
+			id := inv.UUID
+			f.InvalidatedBy = &id
+		}
+		f.Sources = make([]uuid.UUID, 0, len(sources))
+		for _, s := range sources {
+			id, err := uuid.Parse(s)
+			if err != nil {
+				return nil, fmt.Errorf("parsing memory fact source %q: %w", s, err)
+			}
+			f.Sources = append(f.Sources, id)
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating memory facts: %w", err)
+	}
+	return out, nil
+}
+
+func readMemoryFactVersions(ctx context.Context, tx *sql.Tx, repoID uuid.UUID, into map[uuid.UUID]model.MemoryFactVersion) error {
+	rows, err := tx.QueryContext(ctx, mgFactVersionsQuery, repoID)
+	if err != nil {
+		return fmt.Errorf("reading memory fact versions: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v model.MemoryFactVersion
+		if err := rows.Scan(&v.ID, &v.FileID, &v.Path, &v.Version, &v.Live); err != nil {
+			return fmt.Errorf("scanning memory fact version: %w", err)
+		}
+		into[v.ID] = v
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating memory fact versions: %w", err)
+	}
+	return nil
+}
+
+func readMemoryResolvedPairs(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) ([]model.MemoryResolvedPair, error) {
+	rows, err := tx.QueryContext(ctx, mgFactResolvedQuery, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("reading resolved memory facts: %w", err)
+	}
+	defer rows.Close()
+	out := []model.MemoryResolvedPair{}
+	for rows.Next() {
+		var p model.MemoryResolvedPair
+		if err := rows.Scan(&p.FactID, &p.FileID, &p.CurationVersion); err != nil {
+			return nil, fmt.Errorf("scanning resolved memory fact: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating resolved memory facts: %w", err)
+	}
+	return out, nil
 }

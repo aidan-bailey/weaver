@@ -366,6 +366,14 @@ func main() {
 	if loomCfg != nil {
 		memoryDeps.AgentUserEmail = loomCfg.AgentUser
 	}
+	// The fact features are on only while Graphiti is configured: the health
+	// probe keeps its last verdict in the settings after Graphiti is switched off.
+	if memoryGraphCfg, err := config.LoadGraphiti(os.Getenv); err != nil {
+		log.Fatal().Err(err).Msg("invalid graphiti configuration")
+	} else if memoryGraphCfg != nil {
+		memoryDeps.Facts = repository.NewMemoryGraphRepository(db)
+		memoryDeps.GraphStatus = service.NewSettingGraphStatus(systemSettingRepo)
+	}
 	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
 
 	// AI assistant (optional): the admins' chat panel, backed by the assistant runner.
@@ -664,6 +672,8 @@ func main() {
 					r.Delete("/file", memories.DeleteFile)
 					r.Get("/versions", memories.ListVersions)
 					r.Get("/versions/{versionId}", memories.GetVersion)
+					r.Get("/facts", memories.Facts)
+					r.Post("/facts/retry", memories.RetryFacts)
 				})
 			})
 
@@ -974,6 +984,7 @@ func main() {
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
 				r.Get("/loom", agentSessions.AdminStatus)
+				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)
 					r.Post("/", auth.CreateSystemAPIKey)

@@ -117,6 +117,7 @@
   "errors.memory_content_invalid": "Memory content must be UTF-8 text",
   "errors.memory_metadata_too_long": "Loom workspace, session and agent must each be at most 200 bytes",
   "errors.memory_file_not_found": "Memory file not found",
+  "errors.memory_facts_disabled": "Memory facts are not enabled",
   "errors.memory_version_not_found": "Memory version not found",
   "errors.memory_file_limit_reached": "This repository has the maximum number of memory files",
   "errors.memory_write_forbidden": "Project viewers cannot change repository memories",

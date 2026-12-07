@@ -519,6 +519,7 @@
   "errors.memory_content_invalid": "El contenido de la memoria debe ser texto UTF-8",
   "errors.memory_metadata_too_long": "El espacio de trabajo de Loom, la sesión y el agente deben tener como máximo 200 bytes cada uno",
   "errors.memory_file_not_found": "Archivo de memoria no encontrado",
+  "errors.memory_facts_disabled": "Los hechos de memoria no están habilitados",
   "errors.memory_version_not_found": "Versión de memoria no encontrada",
   "errors.memory_file_limit_reached": "Este repositorio tiene el número máximo de archivos de memoria",
   "errors.memory_write_forbidden": "Los observadores del proyecto no pueden cambiar las memorias del repositorio",

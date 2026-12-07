@@ -35,6 +35,9 @@ type fakeMemory struct {
 	created bool
 	page    *service.MemoryVersionPage
 	err     error
+
+	facts   *service.MemoryFileFacts
+	retried int
 }
 
 func (f *fakeMemory) List(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*service.MemorySet, error) {
@@ -73,6 +76,24 @@ func (f *fakeMemory) Version(_ context.Context, _ *model.AuthInfo, repoID, versi
 	return f.v, f.err
 }
 
+func (f *fakeMemory) Facts(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID, path string) (*service.MemoryFileFacts, error) {
+	f.calls++
+	f.repo, f.path = repoID, path
+	return f.facts, f.err
+}
+
+func (f *fakeMemory) RetryFailedFacts(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) (int, error) {
+	f.calls++
+	f.repo = repoID
+	return f.retried, f.err
+}
+
+func (f *fakeMemory) RequestFactsRebuild(_ context.Context, _ *model.AuthInfo, repoID uuid.UUID) error {
+	f.calls++
+	f.repo = repoID
+	return f.err
+}
+
 // serveMemory sends a request through a chi router wired like main.go, with
 // a user in the context unless noAuth.
 func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httptest.ResponseRecorder {
@@ -93,7 +114,10 @@ func serveMemory(f *fakeMemory, method, target, body string, noAuth bool) *httpt
 		r.Delete("/file", h.DeleteFile)
 		r.Get("/versions", h.ListVersions)
 		r.Get("/versions/{versionId}", h.GetVersion)
+		r.Get("/facts", h.Facts)
+		r.Post("/facts/retry", h.RetryFacts)
 	})
+	r.Post("/api/v1/admin/"+PathRepositories+"/{repoId}/"+PathMemories+"/rebuild", h.RebuildFacts)
 	var rd *strings.Reader
 	if body != "" {
 		rd = strings.NewReader(body)

@@ -281,7 +281,11 @@ type actionPosition struct {
 // fail records the failed event for actions[i] and returns the one warning.
 func (r *triggerRun) fail(actions []model.TransitionAction, i int, reason string, reasonParams map[string]string) []model.WorkItemWarning {
 	ap := &actionPosition{action: actions[i], number: i + 1, count: len(actions)}
-	r.record(transitionActionFailedEvent, ap.action, ap.number, map[string]interface{}{"reason": reason})
+	meta := map[string]interface{}{"reason": reason}
+	if len(reasonParams) > 0 {
+		meta["reason_params"] = reasonParams
+	}
+	r.record(transitionActionFailedEvent, ap.action, ap.number, meta)
 	return []model.WorkItemWarning{r.warning(reason, reasonParams, ap)}
 }
 

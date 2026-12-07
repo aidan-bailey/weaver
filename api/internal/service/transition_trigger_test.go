@@ -429,6 +429,19 @@ func TestTransitionTrigger_KeyedReasons(t *testing.T) {
 			if len(params) == 0 && w.ReasonParams != nil {
 				t.Fatalf("ReasonParams = %+v, want nil", w.ReasonParams)
 			}
+			// The Activity timeline formats the event with the same params.
+			evs := tt.itemEvents()
+			if len(evs) != 1 || evs[0].EventType != "transition_action_failed" {
+				t.Fatalf("events = %+v", evs)
+			}
+			got, present := evs[0].Metadata["reason_params"]
+			if len(params) == 0 {
+				if present {
+					t.Fatalf("event reason_params = %+v, want the key omitted", got)
+				}
+			} else if !reflect.DeepEqual(got, params) {
+				t.Fatalf("event reason_params = %+v, want %+v", got, params)
+			}
 		})
 	}
 	// The with-params case is not vacuous.

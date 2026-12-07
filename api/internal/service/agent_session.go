@@ -163,6 +163,12 @@ type AgentItemProgress interface {
 	StartProgress(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error)
 }
 
+// AgentOutputHold reports whether a session still has an agent output run to
+// collect (*repository.TransitionActionRunRepository).
+type AgentOutputHold interface {
+	HasPendingForSession(ctx context.Context, rowID uuid.UUID) (bool, error)
+}
+
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
@@ -219,6 +225,7 @@ type AgentSessionService struct {
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
 	itemProgress      AgentItemProgress
+	outputHold        AgentOutputHold
 	now               func() time.Time
 }
 
@@ -242,6 +249,11 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 // and already holds this service; left nil (as in the worker), Start moves
 // nothing.
 func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgress = p }
+
+// SetOutputHold sets what a close asks before pausing a Ready session: while
+// the session has an agent output run to collect, the pause waits. It is a
+// setter for the reason SetItemProgress is; left nil, a close never waits.
+func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
 
 // Enabled reports whether the loom integration is configured.
 func (s *AgentSessionService) Enabled() bool {
@@ -409,6 +421,9 @@ type StartAgentInput struct {
 	// TransitionPrompt is the agent's task, rendered by the caller. It is
 	// trimmed and capped at agentMaxTransitionPrompt bytes.
 	TransitionPrompt string
+	// PostOutput says Weaver posts the agent's reply as a comment, so the
+	// prompt tells the agent not to. It applies only with a TransitionPrompt.
+	PostOutput bool
 	// SkipStartProgress leaves a to-do item where it is instead of moving it
 	// to in progress once loom has the session.
 	SkipStartProgress bool
@@ -469,6 +484,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		RepoName:         repoName,
 		Instructions:     instructions,
 		TransitionPrompt: transitionPrompt,
+		PostOutput:       in.PostOutput && transitionPrompt != "",
 	}
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
@@ -566,7 +582,14 @@ func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Proje
 // agentUser returns the bot user, which must exist, be active and be an
 // owner, admin or member of the project.
 func (s *AgentSessionService) agentUser(ctx context.Context, projectID uuid.UUID) (*model.User, error) {
-	u, err := s.users.GetByEmail(ctx, s.agentUserEmail)
+	return resolveAgentUser(ctx, s.users, s.members, s.agentUserEmail, projectID)
+}
+
+// resolveAgentUser returns the user with the given email, which must exist,
+// be active and be an owner, admin or member of the project. It is the bot
+// both the agent sessions and the transition output comments act as.
+func resolveAgentUser(ctx context.Context, users AgentUsers, members AgentProjectMembers, email string, projectID uuid.UUID) (*model.User, error) {
+	u, err := users.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAgentUserMissing()
@@ -576,7 +599,7 @@ func (s *AgentSessionService) agentUser(ctx context.Context, projectID uuid.UUID
 	if !u.IsActive {
 		return nil, errAgentUserMissing()
 	}
-	m, err := s.members.GetByProjectAndUser(ctx, projectID, u.ID)
+	m, err := members.GetByProjectAndUser(ctx, projectID, u.ID)
 	if err != nil {
 		if errors.Is(err, model.ErrNotFound) {
 			return nil, errAgentUserNotMember()

@@ -127,6 +127,7 @@ export function SystemWorkflowActionsPage() {
           transition={formTarget.transition}
           statuses={workflow.statuses}
           action={formTarget.action}
+          actions={lists[formTarget.transition.id] ?? []}
           onClose={() => setFormTarget(null)}
           onSaved={(saved) => flashSaved(saved.id)}
         />

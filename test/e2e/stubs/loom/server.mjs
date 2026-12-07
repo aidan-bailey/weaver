@@ -97,7 +97,7 @@ function readBody(req) {
 }
 
 function textItem(v) {
-  return { kind: 'text', at: now(), blocks: [{ t: 'p', c: [{ t: 'text', v }] }] }
+  return { kind: 'text', at: now(), blocks: [{ t: 'p', c: [{ t: 'text', v }] }], text: v }
 }
 
 function addTurn(s, text, claudeSays) {

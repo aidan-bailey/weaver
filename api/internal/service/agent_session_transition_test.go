@@ -619,3 +619,80 @@ func TestApplyTransitionAction_EndThenCloseSendsFinalPrompt(t *testing.T) {
 		t.Fatalf("sent %q, want the wrap-up second", texts)
 	}
 }
+
+func TestApplyTransitionAction_PostOutputNote(t *testing.T) {
+	const (
+		note      = "(Reply here in the session. Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself with add_comment. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
+		startLine = "Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself."
+	)
+	for _, post := range []bool{true, false} {
+		name := "flag off"
+		if post {
+			name = "flag on"
+		}
+		run := func(t *testing.T, e *asEnv, actionType, policy, prompt string) {
+			t.Helper()
+			_, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+				model.TransitionAction{ActionType: actionType, SessionPolicy: policy, PostOutputAsComment: post}, prompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Run(name+"/prompt", func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, "Ready")
+			run(t, e, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt)
+			texts := sentTexts(t, e)
+			if len(texts) != 1 {
+				t.Fatalf("sent %q", texts)
+			}
+			if post && texts[0] != startPrompt+"\n\n"+note {
+				t.Errorf("sent %q, want the prompt then the note", texts[0])
+			}
+			if !post && texts[0] != startPrompt {
+				t.Errorf("sent %q, want the bare prompt", texts[0])
+			}
+		})
+		t.Run(name+"/end with a prompt", func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, "Ready")
+			run(t, e, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+			got := e.sessions.requestClosePrompts[len(e.sessions.requestClosePrompts)-1]
+			if got == nil {
+				t.Fatal("no final prompt")
+			}
+			if post && *got != endPrompt+"\n\n"+note {
+				t.Errorf("final prompt %q, want the prompt then the note", *got)
+			}
+			if !post && *got != endPrompt {
+				t.Errorf("final prompt %q, want the bare prompt", *got)
+			}
+		})
+		t.Run(name+"/end with a blank prompt", func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, "Ready")
+			run(t, e, model.TransitionActionEndSession, model.SessionPolicyEnd, "  ")
+			if got := e.sessions.requestClosePrompts[len(e.sessions.requestClosePrompts)-1]; got != nil {
+				t.Errorf("final prompt %q, want nil", *got)
+			}
+		})
+		t.Run(name+"/start", func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, "none")
+			run(t, e, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+			if len(e.loom.created) != 1 {
+				t.Fatalf("created %d sessions", len(e.loom.created))
+			}
+			p := e.loom.created[0].Prompt
+			if !strings.Contains(p, startPrompt) {
+				t.Errorf("prompt lacks the task:\n%s", p)
+			}
+			if got := strings.Contains(p, startLine); got != post {
+				t.Errorf("reply line present = %v, want %v:\n%s", got, post, p)
+			}
+			if strings.Contains(p, "so don't post it yourself with add_comment") {
+				t.Errorf("a start's prompt carries the trailing note:\n%s", p)
+			}
+		})
+	}
+}

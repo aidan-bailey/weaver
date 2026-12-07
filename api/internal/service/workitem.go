@@ -192,7 +192,12 @@ type UpdateTimeEntryInput struct {
 }
 
 // CreateCommentInput holds the input for creating a comment.
+//
+// ID fixes the new comment's ID, which lets a caller that may retry (the
+// transition output worker) tell whether an earlier attempt's insert landed.
+// A zero ID means a fresh UUIDv7; the handler never sets it.
 type CreateCommentInput struct {
+	ID         uuid.UUID
 	Body       string
 	Visibility string
 }
@@ -1566,8 +1571,11 @@ func (s *WorkItemService) CreateComment(ctx context.Context, info *model.AuthInf
 		return nil, fmt.Errorf("invalid comment visibility %q: %w", input.Visibility, model.ErrValidation)
 	}
 
+	if input.ID == uuid.Nil {
+		input.ID = uuid.Must(uuid.NewV7())
+	}
 	comment := &model.Comment{
-		ID:         uuid.Must(uuid.NewV7()),
+		ID:         input.ID,
 		WorkItemID: item.ID,
 		AuthorID:   &info.UserID,
 		Body:       input.Body,

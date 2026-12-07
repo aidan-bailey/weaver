@@ -474,7 +474,7 @@ func TestAgentWrapUp_RowWithoutAStepStartsAtPausing(t *testing.T) {
 	}
 }
 
-func TestAgentWrapUp_Unit(t *testing.T) {
+func TestTurnEnded(t *testing.T) {
 	sentAt := time.Date(2026, 11, 30, 12, 0, 0, 700_000_000, time.UTC)
 	prev := "2026-11-30T11:00:00Z"
 	cases := []struct {
@@ -498,8 +498,8 @@ func TestAgentWrapUp_Unit(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := wrapUpFinished(c.st, sentAt, c.prev); got != c.want {
-				t.Errorf("wrapUpFinished = %v, want %v", got, c.want)
+			if got := turnEnded(c.st, sentAt, c.prev); got != c.want {
+				t.Errorf("turnEnded = %v, want %v", got, c.want)
 			}
 		})
 	}

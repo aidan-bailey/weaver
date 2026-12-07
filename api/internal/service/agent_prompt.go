@@ -38,6 +38,9 @@ type agentPromptData struct {
 	DescriptionCut   bool
 	Instructions     string
 	TransitionPrompt string // the task a workflow transition gives the agent
+	// PostOutput is set when Weaver posts the agent's reply as a comment, so
+	// the agent is told to reply in the session instead of commenting.
+	PostOutput bool
 }
 
 // agentSessionTitle is "[<displayID>] <title>" with whitespace collapsed, cut

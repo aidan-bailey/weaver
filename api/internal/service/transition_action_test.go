@@ -569,3 +569,112 @@ func TestTransitionActionReorder_ConcurrentDeleteIsAMismatch(t *testing.T) {
 	_, err := svc.Reorder(context.Background(), f.admin, f.workflowID, f.transitionID, []uuid.UUID{a.ID})
 	wantKey(t, err, model.ErrValidation, "transition_action_reorder_mismatch")
 }
+
+func TestTransitionActionCreate_OmittedFlagYieldsToAnotherPostingAction(t *testing.T) {
+	f := newTransitionActionFixture()
+	first := f.create(t, startInput("one"))
+	if !first.PostOutputAsComment {
+		t.Fatal("the first action should post by default")
+	}
+	second := f.create(t, startInput("two"))
+	if second.PostOutputAsComment {
+		t.Error("a second action defaulted to posting while the first posts")
+	}
+}
+
+func TestTransitionActionCreate_OmittedFlagPostsWhenNoneDoes(t *testing.T) {
+	f := newTransitionActionFixture()
+	in := startInput("one")
+	in.PostOutputAsComment = ptr(false)
+	f.create(t, in)
+
+	if second := f.create(t, startInput("two")); !second.PostOutputAsComment {
+		t.Error("an action defaulted to not posting although none posts")
+	}
+}
+
+func TestTransitionActionCreate_ExplicitTrueRejectedWhenTaken(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, startInput("one"))
+
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(true)
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in)
+	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+	if n := len(f.repo.actions); n != 1 {
+		t.Errorf("%d actions stored, want the rejected one not stored", n)
+	}
+}
+
+func TestTransitionActionCreate_PostingActionOnAnotherTransitionDoesNotCount(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, startInput("one"))
+	other := f.repo.addTransition(f.workflowID, nil, "open", "done")
+
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(true)
+	a, err := f.svc.Create(context.Background(), f.admin, f.workflowID, other, in)
+	if err != nil || !a.PostOutputAsComment {
+		t.Fatalf("got %v, %v; want a posting action on the other transition", a, err)
+	}
+}
+
+func TestTransitionActionUpdate_SettingTrueRejectedWhenTaken(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, startInput("one"))
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(false)
+	second := f.create(t, in)
+
+	_, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, second.ID,
+		UpdateTransitionActionInput{PostOutputAsComment: ptr(true)})
+	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+	if f.repo.actions[second.ID].PostOutputAsComment {
+		t.Error("the rejected update was stored")
+	}
+}
+
+func TestTransitionActionUpdate_PostingActionMayChangeItself(t *testing.T) {
+	f := newTransitionActionFixture()
+	first := f.create(t, startInput("one"))
+	in := startInput("two")
+	in.PostOutputAsComment = ptr(false)
+	f.create(t, in)
+
+	got, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, first.ID,
+		UpdateTransitionActionInput{Prompt: strPtr("edited"), PostOutputAsComment: ptr(true), Enabled: ptr(false)})
+	if err != nil {
+		t.Fatalf("updating the posting action itself: %v", err)
+	}
+	if !got.PostOutputAsComment || got.Prompt == nil || *got.Prompt != "edited" {
+		t.Errorf("got post=%v prompt=%v", got.PostOutputAsComment, got.Prompt)
+	}
+}
+
+func TestTransitionActionUpdate_LegacyDoublePostingActionCanStillBeEdited(t *testing.T) {
+	f := newTransitionActionFixture()
+	first := f.create(t, startInput("one"))
+	// Rows from before the rule: two actions post. Seed the second directly.
+	legacy := *first
+	legacy.ID = uuid.New()
+	legacy.Position = 1
+	f.repo.actions[legacy.ID] = &legacy
+
+	// Editing without touching the flag must not be blocked by the old state.
+	if _, err := f.svc.Update(context.Background(), f.admin, f.workflowID, f.transitionID, legacy.ID,
+		UpdateTransitionActionInput{Prompt: strPtr("edited")}); err != nil {
+		t.Fatalf("editing a legacy action without the flag: %v", err)
+	}
+}
+
+func TestTransitionActionPostOutputTaken_DisabledActionStillCounts(t *testing.T) {
+	f := newTransitionActionFixture()
+	in := startInput("one")
+	in.Enabled = ptr(false)
+	f.create(t, in)
+
+	in2 := startInput("two")
+	in2.PostOutputAsComment = ptr(true)
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, in2)
+	wantKey(t, err, model.ErrValidation, "transition_action_post_output_taken")
+}

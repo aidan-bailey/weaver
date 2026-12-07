@@ -275,6 +275,14 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   chat records its kind, loom id, agent type, turn count and storage key. The archived chats are
   read back through `…/agent-session/archives` and the zip through its download route. The worker
   therefore opens object storage (`STORAGE_*`, as the API does) at startup.
+- The worker's `loom.transition_outputs` periodic task (`TransitionOutputService.Advance`, 15 s, its
+  own task so a slow transcript read never delays `loom.sync` or `loom.close`) collects the reply
+  of each pending transition action run whose action has `post_output_as_comment` set, and posts it
+  as a comment from the agent bot exactly once. A run whose session has sat idle (not Running,
+  Loading or Prompting) for `LOOM_TRANSITION_OUTPUT_TIMEOUT` (30 minutes by default) without a reply is
+  given up; a working agent never loses its reply, and a wait without loom's status never times out. A close holds its pause
+  while the session has a pending run and loom reports Ready, capped at the wrap-up budget plus
+  2 minutes.
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,

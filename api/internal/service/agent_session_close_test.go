@@ -933,3 +933,100 @@ func TestArchiveKey(t *testing.T) {
 		t.Errorf("agentChatKey = %q, want %q", got, want)
 	}
 }
+
+// --- the output hold ---
+
+// fakeOutputHold answers HasPendingForSession with a fixed result.
+type fakeOutputHold struct {
+	pending bool
+	err     error
+	asked   []uuid.UUID
+}
+
+func (f *fakeOutputHold) HasPendingForSession(_ context.Context, rowID uuid.UUID) (bool, error) {
+	f.asked = append(f.asked, rowID)
+	return f.pending, f.err
+}
+
+// holdEnv is a closing session in the pausing step, in loom status loomStatus,
+// with the hold set to hold (nil leaves SetOutputHold uncalled).
+func holdEnv(t *testing.T, loomStatus string, hold *fakeOutputHold) (*asEnv, *model.LoomSession) {
+	t.Helper()
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: loomStatus}
+	if hold != nil {
+		e.svc.SetOutputHold(hold)
+	}
+	return e, row
+}
+
+func TestAgentClose_PausingHoldsForPendingOutputWhileReady(t *testing.T) {
+	hold := &fakeOutputHold{pending: true}
+	e, row := holdEnv(t, "Ready", hold)
+	e.advance(t)
+	if e.loom.called("pause") != 0 {
+		t.Errorf("paused a session with a pending output: %v", e.loom.calls)
+	}
+	if strVal(row.CloseStep) != "pausing" || row.EndedAt != nil || row.CloseError != nil {
+		t.Errorf("row: step %s error %s", strVal(row.CloseStep), strVal(row.CloseError))
+	}
+	if len(hold.asked) != 1 || hold.asked[0] != row.ID {
+		t.Errorf("hold asked about %v, want the row once", hold.asked)
+	}
+}
+
+func TestAgentClose_PausingNoHoldWhenRunning(t *testing.T) {
+	e, _ := holdEnv(t, "Running", &fakeOutputHold{pending: true})
+	e.loom.sessions = []loom.SessionState{{Status: "Running"}, {Status: "Paused"}}
+	e.advance(t)
+	if e.loom.called("pause") != 1 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+}
+
+func TestAgentClose_PausingNoHoldWithoutPending(t *testing.T) {
+	e, _ := holdEnv(t, "Ready", &fakeOutputHold{})
+	e.loom.sessions = []loom.SessionState{{Status: "Ready"}, {Status: "Paused"}}
+	e.advance(t)
+	if e.loom.called("pause") != 1 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+}
+
+func TestAgentClose_PausingNoHoldUnset(t *testing.T) {
+	e, _ := holdEnv(t, "Ready", nil)
+	e.loom.sessions = []loom.SessionState{{Status: "Ready"}, {Status: "Paused"}}
+	e.advance(t)
+	if e.loom.called("pause") != 1 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+}
+
+func TestAgentClose_PausingNoHoldPastCap(t *testing.T) {
+	e, row := holdEnv(t, "Ready", &fakeOutputHold{pending: true})
+	e.loom.sessions = []loom.SessionState{{Status: "Ready"}, {Status: "Paused"}}
+	e.now = row.CloseRequestedAt.Add(wrapUpBudget(row) + agentOutputHoldGrace)
+	e.advance(t)
+	if e.loom.called("pause") != 1 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+}
+
+func TestAgentClose_PausingHoldsJustBeforeCap(t *testing.T) {
+	e, row := holdEnv(t, "Ready", &fakeOutputHold{pending: true})
+	e.now = row.CloseRequestedAt.Add(wrapUpBudget(row) + agentOutputHoldGrace - time.Second)
+	e.advance(t)
+	if e.loom.called("pause") != 0 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+}
+
+func TestAgentClose_PausingNoHoldOnLookupError(t *testing.T) {
+	e, _ := holdEnv(t, "Ready", &fakeOutputHold{pending: true, err: errors.New("db down")})
+	e.loom.sessions = []loom.SessionState{{Status: "Ready"}, {Status: "Paused"}}
+	e.advance(t)
+	if e.loom.called("pause") != 1 {
+		t.Errorf("calls: %v", e.loom.calls)
+	}
+}

@@ -222,3 +222,15 @@ export function dropWarnings<T extends TransitionPair & { id: string }>(
 export function promptSummary(prompt: string | null): string {
   return (prompt ?? '').split('\n').map((line) => line.trim()).find((line) => line !== '') ?? ''
 }
+
+/**
+ * True when an action other than `editingId` already posts its output as a
+ * comment. A transition may have at most one such action, and a disabled one
+ * still counts. Pass `null` as `editingId` when adding a new action.
+ */
+export function postOutputTaken(
+  actions: readonly { id: string; post_output_as_comment: boolean }[],
+  editingId: string | null,
+): boolean {
+  return actions.some((a) => a.id !== editingId && a.post_output_as_comment)
+}

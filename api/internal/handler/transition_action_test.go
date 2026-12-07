@@ -463,3 +463,37 @@ func TestTransitionActionHandler_InternalError(t *testing.T) {
 		t.Error("the internal error leaked into the response")
 	}
 }
+
+func TestTransitionActionHandler_CreateRejectsSecondPostingAction(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+
+	w := e.do(t, e.admin, http.MethodPost, e.base(),
+		`{"action_type":"start_session","prompt":"two","post_output_as_comment":true}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := errorKeyOf(t, w); got != "transition_action_post_output_taken" {
+		t.Errorf("error_key = %q, want transition_action_post_output_taken", got)
+	}
+}
+
+func TestTransitionActionHandler_CreateOmittedFlagDefaultsOffWhenTaken(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	first := e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+	second := e.create(t, `{"action_type":"end_session"}`)
+	if !first.PostOutputAsComment || second.PostOutputAsComment {
+		t.Errorf("post_output_as_comment first=%v second=%v, want true/false", first.PostOutputAsComment, second.PostOutputAsComment)
+	}
+}
+
+func TestTransitionActionHandler_UpdateRejectsSecondPostingAction(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	e.create(t, `{"action_type":"start_session","prompt":"one"}`)
+	second := e.create(t, `{"action_type":"end_session"}`)
+
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+second.ID.String(), `{"post_output_as_comment":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_post_output_taken" {
+		t.Fatalf("expected 400 transition_action_post_output_taken, got %d: %s", w.Code, w.Body.String())
+	}
+}

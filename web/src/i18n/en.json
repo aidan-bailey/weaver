@@ -182,6 +182,7 @@
   "errors.transition_action_malformed_placeholder": "The prompt has an unclosed or stray placeholder bracket.",
   "errors.transition_action_project_workflow": "Actions can only be added to transitions of system-wide workflows.",
   "errors.transition_action_reorder_mismatch": "The new order must list each of the transition's actions exactly once.",
+  "errors.transition_action_post_output_taken": "Another action on this transition already posts its output as a comment.",
 
   "brand.name": "Weaver",
 
@@ -1506,6 +1507,7 @@
   "admin.workflowActions.fields.labels": "Labels",
   "admin.workflowActions.fields.sub_items": "Sub-items",
   "admin.workflowActions.postOutputAsComment": "Post the agent's output as a comment",
+  "admin.workflowActions.postOutputTaken": "Another action on this transition already posts its output.",
   "admin.workflowActions.saveError": "Couldn't save the action.",
   "admin.workflowActions.dropTitle": "Remove agentic actions?",
   "admin.workflowActions.dropBody": "Saving removes these transitions, and their agentic actions are deleted with them:",

@@ -93,6 +93,12 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	if len(prompt) > agentMaxTransitionPrompt {
 		return nil, errAgentTransitionPromptTooLong()
 	}
+	// The note goes on after the length check: the cap is on what the
+	// workflow author wrote.
+	sent := prompt
+	if action.PostOutputAsComment && prompt != "" {
+		sent = prompt + postOutputNote(fmt.Sprintf("%s-%d", projectKey, itemNumber))
+	}
 	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
 	if err != nil {
 		return nil, err
@@ -103,11 +109,11 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	}
 
 	start := func() (*SessionDispatch, error) {
-		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt)
+		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment)
 	}
 	switch {
 	case action.ActionType == model.TransitionActionEndSession:
-		return s.requestTransitionClose(ctx, info, row, prompt)
+		return s.requestTransitionClose(ctx, info, row, sent)
 
 	case action.SessionPolicy == model.SessionPolicyNew:
 		switch {
@@ -127,7 +133,7 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 		if row == nil {
 			return nil, errTransitionNoSession()
 		}
-		return s.promptRow(ctx, row, prompt)
+		return s.promptRow(ctx, row, sent)
 
 	default: // reuse_or_new
 		if row == nil {
@@ -143,9 +149,9 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 			if winner == nil {
 				return nil, errAgentSessionStarting()
 			}
-			return s.promptRow(ctx, winner, prompt)
+			return s.promptRow(ctx, winner, sent)
 		}
-		d, err := s.promptRow(ctx, row, prompt)
+		d, err := s.promptRow(ctx, row, sent)
 		if hasErrorKey(err, "agent_session_gone") {
 			return start()
 		}
@@ -168,11 +174,20 @@ func (s *AgentSessionService) activeRow(ctx context.Context, itemID uuid.UUID) (
 	return row, nil
 }
 
-// startForTransition starts the item's session with prompt as its task.
+// postOutputNote is what a prompt or final prompt ends with when Weaver posts
+// the agent's reply as a comment. A start's prompt gets the same message in
+// its template instead.
+func postOutputNote(displayID string) string {
+	return "\n\n(Reply here in the session. Weaver posts your reply on " + displayID +
+		" as a comment, so don't post it yourself with add_comment. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
+}
+
+// startForTransition starts the item's session with prompt as its task. With
+// postOutput its prompt tells the agent that Weaver posts the reply.
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
-	projectKey string, itemNumber int, prompt string) (*SessionDispatch, error) {
+	projectKey string, itemNumber int, prompt string, postOutput bool) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, SkipStartProgress: true})
+	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, SkipStartProgress: true})
 	if err != nil {
 		return nil, err
 	}

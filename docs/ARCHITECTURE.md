@@ -273,7 +273,8 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   `catching_up` with no results. Each result's validity, replacements and sources come from
   `computeFactView`, the same view as the audit page. `mode` is one of four values: `hybrid`
   (keyword and meaning), `keyword` (the query could not be embedded), `catching_up` and `off`
-  (Graphiti is not configured). The API tries to embed the query with a 2 s timeout and falls
+  (Graphiti is not configured, or reading the facts failed: the error is logged and the file hits
+  are still returned). The API tries to embed the query with a 2 s timeout and falls
   back to keywords alone; it never reads the Ollama probe, so the work-item semantic search
   switch does not affect it.
 - **Rebuild.** `POST /api/v1/admin/repositories/{repoId}/memories/rebuild` (system admin only,

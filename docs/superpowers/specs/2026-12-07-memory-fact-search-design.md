@@ -257,7 +257,7 @@ the existing `results` and `truncated` fields, and adds a `facts` object:
 }
 ```
 
-- `facts.mode`: `off` (Graphiti not configured; `results` empty), `catching_up` (a
+- `facts.mode`: `off` (Graphiti not configured, or the facts layer failed this request, which is logged; `results` empty), `catching_up` (a
   `repository_id` was given and that repository hasn't caught up but has versions to extract;
   `results` empty), `hybrid` (keyword and meaning), or `keyword` (the query could not be
   embedded, or its vector was not 768 long). A repository with no memories at all is not

@@ -401,7 +401,8 @@ type MemorySearchResult struct {
 // That set equals resolveRepoAccess's, except that an admin with
 // hide_non_member_projects sees only their memberships. A system key that is
 // not an admin searches nothing. The facts section ranks the facts of the same
-// repositories (see searchFacts). A limit outside 1 to MemorySearchMaxLimit
+// repositories (see searchFacts); a fault there is logged and leaves the
+// facts section off, with the file hits intact. A limit outside 1 to MemorySearchMaxLimit
 // becomes the default or the maximum.
 func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query string, repoID *uuid.UUID, limit int) (*MemorySearchResult, error) {
 	switch {
@@ -447,8 +448,11 @@ func (s *MemoryService) Search(ctx context.Context, info *model.AuthInfo, query 
 	if res.Hits == nil {
 		res.Hits = []model.MemorySearchHit{}
 	}
+	// The facts are enrichment, as in List: a fault in reading them must not
+	// lose the file hits, so the section degrades to off.
 	if res.Facts, err = s.searchFacts(ctx, q, limit); err != nil {
-		return nil, err
+		log.Ctx(ctx).Error().Err(err).Msg("searching memory facts; returning the file hits without them")
+		res.Facts = factsIdle(MemoryFactModeOff)
 	}
 	return res, nil
 }

@@ -18,7 +18,7 @@ type MemoryQueryEmbedder interface {
 
 // How a fact search ranked, or why it did not run.
 const (
-	MemoryFactModeOff        = "off"         // Graphiti is not configured
+	MemoryFactModeOff        = "off"         // Graphiti is not configured, or the facts layer failed this request
 	MemoryFactModeCatchingUp = "catching_up" // the repository's facts are not extracted yet
 	MemoryFactModeHybrid     = "hybrid"      // keyword and meaning
 	MemoryFactModeKeyword    = "keyword"     // keyword alone: no query embedding

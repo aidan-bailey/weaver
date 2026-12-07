@@ -305,7 +305,7 @@ func TestMemoryFactSearch_EmptyScopeWithoutGraphitiIsOff(t *testing.T) {
 	}
 }
 
-func TestMemoryFactSearch_ErrorsWrapped(t *testing.T) {
+func TestMemoryFactSearch_StoreErrorsKeepFileHits(t *testing.T) {
 	boom := errors.New("boom")
 	g, _, _, valid := statusFixture()
 	cases := map[string]func(f *memFacts){
@@ -318,10 +318,18 @@ func TestMemoryFactSearch_ErrorsWrapped(t *testing.T) {
 			facts := &memFacts{graph: g}
 			e := newFactSearchEnv(facts, &memEmbedder{vec: vec768()})
 			facts.searchHits = []model.MemoryFactSearchHit{hitOf(e.repoID, valid)}
+			fileHits := []model.MemorySearchHit{{Version: model.MemoryVersion{Path: "a.md", Version: 1}, Snippet: "s"}}
+			e.store.searchHits = fileHits
 			setup(facts)
-			_, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, 0)
-			if !errors.Is(err, boom) || err == boom {
-				t.Errorf("err = %v, want boom wrapped", err)
+			res, err := e.svc.Search(context.Background(), e.info, "x", &e.repoID, 0)
+			if err != nil {
+				t.Fatalf("err = %v, want none: the file hits survive", err)
+			}
+			if !reflect.DeepEqual(res.Hits, fileHits) {
+				t.Errorf("Hits = %#v, want the file hits %#v", res.Hits, fileHits)
+			}
+			if res.Facts.Mode != MemoryFactModeOff || res.Facts.Hits == nil || len(res.Facts.Hits) != 0 || res.Facts.Truncated {
+				t.Errorf("Facts = %#v, want mode off and non-nil empty hits", res.Facts)
 			}
 		})
 	}

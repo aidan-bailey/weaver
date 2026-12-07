@@ -414,8 +414,12 @@ func main() {
 	} else if memoryGraphCfg != nil {
 		memoryDeps.Facts = repository.NewMemoryGraphRepository(db)
 		memoryDeps.GraphStatus = service.NewSettingGraphStatus(systemSettingRepo)
-		memoryDeps.Embedder = embeddingService
-		memoryDeps.EmbeddingModel = cfg.OllamaModel
+		// Query embedding needs Ollama, as the worker's memory.embed task does:
+		// without it a search ranks by keyword alone, with no warning per search.
+		if cfg.OllamaURL != "" {
+			memoryDeps.Embedder = embeddingService
+			memoryDeps.EmbeddingModel = cfg.OllamaModel
+		}
 	}
 	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
 

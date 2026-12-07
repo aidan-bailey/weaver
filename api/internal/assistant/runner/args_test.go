@@ -170,6 +170,14 @@ func TestReadOnlyTools_IncludeRepoCodeTools(t *testing.T) {
 	}
 }
 
+func TestReadOnlyTools_IncludeWorkflowTools(t *testing.T) {
+	for _, name := range []string{"list_workflows", "get_workflow", "list_transition_actions"} {
+		if !slices.Contains(assistant.ReadOnlyTools, name) {
+			t.Errorf("ReadOnlyTools is missing %q", name)
+		}
+	}
+}
+
 func TestReadOnlyTools_IncludeMemoryTools(t *testing.T) {
 	for _, name := range []string{"search_memories", "read_memory"} {
 		if !slices.Contains(assistant.ReadOnlyTools, name) {

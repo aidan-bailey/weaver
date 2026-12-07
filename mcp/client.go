@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -53,8 +56,10 @@ type apiResponse struct {
 
 type apiError struct {
 	Error struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
+		Code     string            `json:"code"`
+		ErrorKey string            `json:"error_key"`
+		Message  string            `json:"message"`
+		Params   map[string]string `json:"params"`
 	} `json:"error"`
 }
 
@@ -263,12 +268,28 @@ func (c *Client) doRequest(method, path string, body interface{}) ([]byte, error
 	if resp.StatusCode >= 400 {
 		var apiErr apiError
 		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error.Message != "" {
-			return nil, fmt.Errorf("%s (HTTP %d)", apiErr.Error.Message, resp.StatusCode)
+			return nil, errors.New(formatAPIError(apiErr, resp.StatusCode))
 		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
 	}
 
 	return respBody, nil
+}
+
+// formatAPIError renders an API error as "<message> (HTTP <code>)". A keyed
+// error adds its key and params, sorted by name, so a caller can tell one
+// failure from another with the same status: "<message> (HTTP 400, error_key
+// k, a=1, b=2)".
+func formatAPIError(apiErr apiError, status int) string {
+	e := apiErr.Error
+	if e.ErrorKey == "" {
+		return fmt.Sprintf("%s (HTTP %d)", e.Message, status)
+	}
+	details := fmt.Sprintf("HTTP %d, error_key %s", status, e.ErrorKey)
+	for _, k := range slices.Sorted(maps.Keys(e.Params)) {
+		details += fmt.Sprintf(", %s=%s", k, e.Params[k])
+	}
+	return fmt.Sprintf("%s (%s)", e.Message, details)
 }
 
 func (c *Client) GetMe() (*User, error) {
@@ -641,7 +662,7 @@ func (c *Client) UploadAttachment(projectKey string, itemNumber int, filePath, c
 	if resp.StatusCode >= 400 {
 		var apiErr apiError
 		if json.Unmarshal(respBody, &apiErr) == nil && apiErr.Error.Message != "" {
-			return nil, fmt.Errorf("%s (HTTP %d)", apiErr.Error.Message, resp.StatusCode)
+			return nil, errors.New(formatAPIError(apiErr, resp.StatusCode))
 		}
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, string(respBody))
 	}

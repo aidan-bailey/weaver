@@ -70,6 +70,9 @@ func main() {
 
 	// Workflow tools
 	s.AddTool(listStatusesTool(), handleListStatuses)
+	s.AddTool(listWorkflowsTool(), handleListWorkflows)
+	s.AddTool(getWorkflowTool(), handleGetWorkflow)
+	s.AddTool(listTransitionActionsTool(), handleListTransitionActions)
 
 	// Extended work item tools
 	s.AddTool(deleteWorkItemTool(), handleDeleteWorkItem)

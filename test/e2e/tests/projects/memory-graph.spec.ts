@@ -72,28 +72,84 @@ async function reloadUntilSummary(page: Page, text: string) {
 }
 
 /**
- * Clicks the node of the entity `name` on the canvas. Its position comes from the canvas itself:
- * the node's simulated position, through force-graph's `graph2ScreenCoords`, offset by the
- * element's place on the page. The layout may still be settling, so the caller retries.
+ * The canvas's read-only test handle, `memoryGraph` on the element labelled "Memory graph"
+ * (`MemoryGraphTestHandle` in web/src/components/repositories/memories/MemoryGraphCanvas.tsx;
+ * declared here because the spec doesn't import the web app). Points are `{ x, y }`.
  */
-async function clickNode(page: Page, name: string) {
-  const canvas = page.locator('falkordb-canvas');
+interface GraphHandle {
+  /** The first layout has been applied and the camera is not animating. */
+  ready(): boolean;
+  /** Canvases mounted in the page since it loaded. */
+  mountCount(): number;
+  /** Layouts applied since mount. */
+  layoutCount(): number;
+  /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
+  viewportPoint(entityName: string): { x: number; y: number } | null;
+  /** The node's position in graph space, or null if unknown. */
+  graphPosition(entityName: string): { x: number; y: number } | null;
+  /** Names of the focused entities, sorted. */
+  focusedEntities(): string[];
+}
+
+function graphPosition(page: Page, name: string) {
+  return page
+    .getByLabel('Memory graph')
+    .evaluate((el, entity) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.graphPosition(entity), name);
+}
+
+function viewportPoint(page: Page, name: string) {
+  return page
+    .getByLabel('Memory graph')
+    .evaluate((el, entity) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.viewportPoint(entity), name);
+}
+
+function layoutCount(page: Page) {
+  return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.layoutCount());
+}
+
+function mountCount(page: Page) {
+  return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.mountCount());
+}
+
+function focusedEntities(page: Page) {
+  return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.focusedEntities());
+}
+
+/** Waits until the first layout is drawn and the camera is still; a canvas still loading has no handle yet. */
+async function waitReady(page: Page) {
+  await expect
+    .poll(
+      () =>
+        page
+          .getByLabel('Memory graph')
+          .evaluate((el) => (el as unknown as { memoryGraph?: GraphHandle }).memoryGraph?.ready() ?? false),
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+}
+
+/** The page point of the node of the entity `name`, from the viewport point the canvas's handle reports. */
+async function nodePagePoint(page: Page, name: string) {
+  const canvas = page.getByLabel('Memory graph');
   await canvas.scrollIntoViewIfNeeded();
-  const point = await canvas.evaluate((el, entity) => {
-    // The element's API, as @falkordb/canvas declares it; the spec doesn't import the package.
-    const c = el as unknown as {
-      getGraphData(): { nodes: { x?: number; y?: number; data: { name?: string } }[] };
-      getGraph(): { graph2ScreenCoords(x: number, y: number): { x: number; y: number } } | undefined;
-    };
-    const node = c.getGraphData().nodes.find((n) => n.data.name === entity);
-    const graph = c.getGraph();
-    if (!node || node.x === undefined || node.y === undefined || !graph) return null;
-    const p = graph.graph2ScreenCoords(node.x, node.y);
-    const box = el.getBoundingClientRect();
-    return { x: box.left + p.x, y: box.top + p.y };
-  }, name);
-  expect(point, `node ${name} has no position yet`).not.toBeNull();
-  await page.mouse.click(point!.x, point!.y);
+  await waitReady(page);
+  const point = await viewportPoint(page, name);
+  expect(point, `node ${name} has no position`).not.toBeNull();
+  const box = await canvas.boundingBox();
+  expect(box, 'the graph has no box').not.toBeNull();
+  return { x: box!.x + point!.x, y: box!.y + point!.y };
+}
+
+/** Clicks the node of the entity `name`. */
+async function clickNode(page: Page, name: string) {
+  const { x, y } = await nodePagePoint(page, name);
+  await page.mouse.click(x, y);
+}
+
+/** Moves the mouse over the node of the entity `name`; the selection is unchanged. */
+async function hoverNode(page: Page, name: string) {
+  const { x, y } = await nodePagePoint(page, name);
+  await page.mouse.move(x, y);
 }
 
 const FEEDBACK = 'feedback-tests.md';
@@ -120,6 +176,11 @@ test.describe('Memory graph', () => {
     // tests, use the dev DB, commits, small and run on a worktree DB; the dev-DB fact is invalid
     // (db-setup.md contradicts it) and drawn by default.
     await reloadUntilSummary(page, '5 entities · 3 facts');
+    await waitReady(page);
+    // Filters and the theme hide and restyle in place: the canvas stays mounted, a node keeps its position, and nothing is laid out again.
+    const mounts = await mountCount(page);
+    const before = await graphPosition(page, 'tests');
+    expect(before, 'tests has no position').not.toBeNull();
 
     // The checkboxes follow the address, which React Router updates in a transition, so the state
     // flips just after the click: click, then assert, as repo-memories.spec.ts does for Show deleted.
@@ -127,11 +188,40 @@ test.describe('Memory graph', () => {
     await expect(page.getByLabel('Show invalidated', { exact: true })).not.toBeChecked();
     await expect(summary(page)).toHaveText('4 entities · 2 facts');
     await expect(page).toHaveURL(/invalid=0/);
+    expect(await graphPosition(page, 'tests')).toEqual(before);
 
     await page.getByRole('combobox', { name: 'File' }).selectOption(DB_SETUP);
     await expect(summary(page)).toHaveText('2 entities · 1 fact');
+    expect(await graphPosition(page, 'tests')).toEqual(before);
+    expect(await mountCount(page)).toBe(mounts);
+    const canvas = page.getByLabel('Memory graph');
+    const background = () => canvas.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const lightBackground = await background();
+    await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+    // The theme reaches the canvas through its colours: wait for the repaint before asserting.
+    await expect.poll(background).not.toBe(lightBackground);
+    expect(await graphPosition(page, 'tests')).toEqual(before);
+    expect(await layoutCount(page)).toBe(1);
+    expect(await mountCount(page)).toBe(mounts);
     await expect(page.getByLabel('Memory graph')).toBeVisible();
     await expect(page.getByRole('complementary', { name: 'Graph details' })).toHaveText('Click a fact or an entity to see its details.');
+
+    // Find entity: choosing a match selects it, fills the detail panel and centres the camera on it.
+    const details = page.getByRole('complementary', { name: 'Graph details' });
+    const find = page.getByRole('combobox', { name: 'Find entity' });
+    await find.fill('zzz');
+    await expect(page.getByText('No matching entities')).toBeVisible();
+    await find.fill('work');
+    await page.getByRole('option', { name: 'run on a worktree DB', exact: true }).click();
+    await expect(details.getByRole('heading', { name: 'run on a worktree DB', exact: true })).toBeVisible();
+    await expect.poll(() => focusedEntities(page)).toEqual(['run on a worktree DB', 'tests']);
+    await waitReady(page);
+    const canvasBox = await page.getByLabel('Memory graph').boundingBox();
+    const centred = await viewportPoint(page, 'run on a worktree DB');
+    expect(canvasBox, 'the graph has no box').not.toBeNull();
+    expect(centred, 'the found entity has no position').not.toBeNull();
+    expect(Math.abs(centred!.x - canvasBox!.width / 2)).toBeLessThan(3);
+    expect(Math.abs(centred!.y - canvasBox!.height / 2)).toBeLessThan(3);
 
     // A canvas chunk that fails to load (a network blip, or an upgrade that removed the old hashed
     // chunk) shows the error and Retry in place of the canvas, not a blank app; Retry loads it again.
@@ -189,6 +279,13 @@ test.describe('Memory graph', () => {
       await expect(details.getByRole('heading', { name: 'tests', exact: true })).toBeVisible({ timeout: 1000 });
     }).toPass({ timeout: 20_000, intervals: [500, 1000] });
 
+    await expect.poll(() => focusedEntities(page)).toEqual(['run on a worktree DB', 'tests', 'use the dev DB']);
+    await hoverNode(page, 'quotes');
+    await expect.poll(() => focusedEntities(page)).toEqual(['double', 'quotes']);
+    await page.mouse.move(0, 0); // off the canvas
+    await expect.poll(() => focusedEntities(page)).toEqual(['run on a worktree DB', 'tests', 'use the dev DB']);
+    expect(await layoutCount(page)).toBe(1);
+
     const items = details.getByRole('listitem');
     await expect(items).toHaveCount(2);
     await expect(items.filter({ hasText: WORKTREE_DB })).not.toHaveCount(0);
@@ -222,6 +319,9 @@ test.describe('Memory graph', () => {
 
     await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories?graph=1`);
     await expect(summary(page)).toHaveText('4 entities · 2 facts');
+    await waitReady(page);
+    const anchor = await viewportPoint(page, 'commits');
+    expect(anchor, 'commits has no viewport point').not.toBeNull();
     const extracting = page.getByRole('status').filter({ hasText: 'Extracting facts' });
     await expect(extracting).toBeVisible();
 
@@ -230,6 +330,12 @@ test.describe('Memory graph', () => {
     await page.unroute(graphUrl);
     // No reload: the next poll (FACTS_POLL_MS) brings the new fact, once the worker has extracted it.
     await expect(summary(page)).toHaveText('6 entities · 3 facts', { timeout: 40_000 });
+    // The new fact is merged into the drawn graph, not laid out again, and what was drawn stays put on screen.
+    expect(await layoutCount(page)).toBe(1);
+    const after = await viewportPoint(page, 'commits');
+    expect(after, 'commits has no viewport point').not.toBeNull();
+    expect(Math.abs(after!.x - anchor!.x), `commits moved from ${JSON.stringify(anchor)} to ${JSON.stringify(after)}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(after!.y - anchor!.y), `commits moved from ${JSON.stringify(anchor)} to ${JSON.stringify(after)}`).toBeLessThanOrEqual(1);
     // The real response says false once the new version is extracted.
     await expect(extracting).toHaveCount(0);
   });
@@ -253,6 +359,8 @@ test.describe('Memory graph', () => {
     await putMemory(request, testUser.token, repo.id, FEEDBACK, `---\nname: Tests\n---\n- ${DEV_DB}\n- commits: small\n`);
     await putMemory(request, testUser.token, repo.id, DB_SETUP, `---\nname: DB\n---\n- ${WORKTREE_DB}\n`);
 
+    const pageErrors: Error[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err));
     await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories/${FEEDBACK}`);
 
     // The page does not poll for extraction: reload until the panel shows the dev-DB fact as invalid,
@@ -266,9 +374,17 @@ test.describe('Memory graph', () => {
 
     await facts.getByRole('link', { name: 'Show in graph' }).click();
     await expect(page).toHaveURL(/graph=1/);
+    // Leave the view at once, while the canvas is still loading or laying out, and come back: a layout
+    // result that lands after the canvas unmounted must do nothing.
+    await sidebar(page).getByRole('link', { name: /^MEMORY\.md/ }).click();
+    await expect(page).not.toHaveURL(/graph=1/);
+    await page.goBack();
+    await expect(page).toHaveURL(/graph=1/);
     await expect(page).toHaveURL(/file=feedback-tests\.md/);
     await expect(page.getByRole('combobox', { name: 'File' })).toHaveValue(FEEDBACK);
     // The file's two facts, the invalid one included: tests, use the dev DB, commits and small.
     await expect(summary(page)).toHaveText('4 entities · 2 facts');
+    await waitReady(page);
+    expect(pageErrors).toEqual([]);
   });
 });

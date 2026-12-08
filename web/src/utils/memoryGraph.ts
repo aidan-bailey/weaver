@@ -1,8 +1,7 @@
-// Filters, canvas data and status lines for the memory Graph view. Client-free so a Vitest suite
-// can import it; the canvas package is imported as a type only, so neither the main bundle nor a
-// test loads it.
-import type { Data } from '@falkordb/canvas'
+// Filters, colours and status lines for the memory Graph view. Client-free, and it imports no
+// rendering library, so a Vitest suite can import it.
 import { FACTS_POLL_MS } from './memoryFacts'
+import type { FactStatus } from './memoryGraphModel'
 import type { MemoryFactSource, MemoryGraph, MemoryGraphEntity, MemoryGraphFact } from './memoryTypes'
 
 /**
@@ -80,12 +79,13 @@ export interface GraphColors {
   link: string
   invalidLink: string
   olderLink: string
+  /** What a node or link outside the focus fades to. */
+  faded: string
 }
 
-// Tailwind shades, checked on screenshots in both themes. Node captions are drawn in black or white
-// by contrast with the node, and link captions on a box of the background colour, so both stay
-// readable. An invalid link is amber at reduced opacity (and dashed); an older one fades towards
-// the background.
+// Tailwind shades for both themes. Labels are drawn beside their node or along their link in the
+// foreground colour, on the background, so they stay readable. An invalid link is amber at reduced
+// opacity (and dashed); an older one fades towards the background.
 const LIGHT: GraphColors = {
   background: '#ffffff', // white
   foreground: '#111827', // gray-900
@@ -93,6 +93,7 @@ const LIGHT: GraphColors = {
   link: '#6b7280', // gray-500
   invalidLink: '#d97706b3', // amber-600 at 70%
   olderLink: '#9ca3af', // gray-400
+  faded: '#e5e7eb', // gray-200
 }
 
 const DARK: GraphColors = {
@@ -102,6 +103,7 @@ const DARK: GraphColors = {
   link: '#9ca3af', // gray-400
   invalidLink: '#f59e0bb3', // amber-500 at 70%
   olderLink: '#4b5563', // gray-600
+  faded: '#374151', // gray-700
 }
 
 export function graphColors(theme: 'light' | 'dark'): GraphColors {
@@ -109,37 +111,48 @@ export function graphColors(theme: 'light' | 'dark'): GraphColors {
 }
 
 /**
- * The canvas data for the visible graph. A node's id is its entity's 1-based index in `g.entities`
- * and a link's id its fact's 1-based index in `g.facts`, so a number survives a filter change. A
- * fact whose entity is not in `g.entities` is left out rather than dangling.
+ * A node's colours for the canvas, set on it as attributes so that its styles read them through
+ * attribute bindings, never through function values (which make Sigma restyle every item on any
+ * graph-state change).
  */
-export function toCanvasData(g: MemoryGraph, v: VisibleGraph, colors: GraphColors): Data {
-  const nodeId = new Map(g.entities.map((e, i) => [e.id, i + 1]))
-  const factId = new Map(g.facts.map((f, i) => [f.id, i + 1]))
-  const nodes = v.entities.map((e) => ({
-    id: nodeId.get(e.id)!,
-    labels: ['Entity'],
-    visible: true,
-    color: colors.node,
-    data: { name: e.name, entityId: e.id },
-  }))
-  const links = v.facts.flatMap((f) => {
-    const source = nodeId.get(f.source_entity_id)
-    const target = nodeId.get(f.target_entity_id)
-    if (source === undefined || target === undefined) return []
-    return [
-      {
-        id: factId.get(f.id)!,
-        relationship: f.relation,
-        source,
-        target,
-        visible: true,
-        color: !f.valid ? colors.invalidLink : isOlder(f) ? colors.olderLink : colors.link,
-        data: { factId: f.id, dashed: !f.valid },
-      },
-    ]
-  })
-  return { nodes, links }
+export interface NodePaint {
+  color: string
+  fadedColor: string
+  labelColor: string
+}
+
+/**
+ * A link's colours for the canvas, as `NodePaint` is a node's. An invalid link draws only its dashed
+ * layer, so its solid layer is transparent whether faded or not.
+ */
+export interface LinkPaint {
+  color: string
+  fadedColor: string
+  solidColor: string
+  fadedSolidColor: string
+  dashSize: number
+  labelColor: string
+  labelBackgroundColor: string
+}
+
+export function nodePaint(c: GraphColors): NodePaint {
+  return { color: c.node, fadedColor: c.faded, labelColor: c.foreground }
+}
+
+const LINK_COLOR: Record<FactStatus, keyof GraphColors> = { current: 'link', invalid: 'invalidLink', older: 'olderLink' }
+
+export function linkPaint(c: GraphColors, status: FactStatus): LinkPaint {
+  const color = c[LINK_COLOR[status]]
+  const dashed = status === 'invalid'
+  return {
+    color,
+    fadedColor: c.faded,
+    solidColor: dashed ? 'transparent' : color,
+    fadedSolidColor: dashed ? 'transparent' : c.faded,
+    dashSize: dashed ? 4 : 0,
+    labelColor: c.foreground,
+    labelBackgroundColor: c.background,
+  }
 }
 
 /** One status line under a fact in the detail panel; `date` is the ISO string as the API sent it. */

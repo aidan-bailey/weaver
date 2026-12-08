@@ -89,6 +89,70 @@ func TestCreate(t *testing.T) {
 	if _, ok := mcp["args"]; ok {
 		t.Fatal("empty args must be omitted")
 	}
+	if _, ok := body["account"]; ok {
+		t.Fatal("an empty account must be omitted, so loom uses the workspace default")
+	}
+}
+
+func TestCreate_Account(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions", 201, `{"id":1}`)
+	if _, err := c.Create(context.Background(), CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p", Account: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(s.lastBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["account"] != "work" {
+		t.Fatalf("request body %s", s.lastBody)
+	}
+}
+
+func TestLaunchDefaults(t *testing.T) {
+	s, c := newStub(t)
+	s.on(http.MethodGet, "/api/v1/launch-defaults", 200, `{"account":"work","accounts":["default","work"],
+		"model":"opus","models":["opus"],"usage":[{"account":"work","plan":"max","five_hour":{"pct":42.4,"resets_at":"2026-12-08T15:00:00Z"},
+		"seven_day":null,"at":"2026-12-08T12:00:00Z"}],"usage_stale_after_s":240}`)
+	got, err := c.LaunchDefaults(context.Background(), "my ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.lastQuery.Get("workspace") != "my ws" || s.lastAuth != "Bearer secret" {
+		t.Fatalf("query %v auth %q", s.lastQuery, s.lastAuth)
+	}
+	if got.Account != "work" || strings.Join(got.Accounts, ",") != "default,work" || got.UsageStaleAfterS != 240 ||
+		len(got.Usage) != 1 || got.Usage[0].Account != "work" || got.Usage[0].Plan != "max" ||
+		got.Usage[0].FiveHour == nil || got.Usage[0].FiveHour.Pct != 42.4 || got.Usage[0].FiveHour.ResetsAt != "2026-12-08T15:00:00Z" ||
+		got.Usage[0].SevenDay != nil || got.Usage[0].At != "2026-12-08T12:00:00Z" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestLaunchDefaults_NullSlicesAreEmpty(t *testing.T) {
+	s, c := newStub(t)
+	s.on(http.MethodGet, "/api/v1/launch-defaults", 200, `{"account":"","accounts":null,"usage":null,"usage_stale_after_s":240}`)
+	got, err := c.LaunchDefaults(context.Background(), "ws")
+	if err != nil || got.Accounts == nil || got.Usage == nil || len(got.Accounts)+len(got.Usage) != 0 {
+		t.Fatalf("got %+v err %v", got, err)
+	}
+}
+
+func TestLaunchDefaults_ErrorMapping(t *testing.T) {
+	s, c := newStub(t)
+	// No route registered: the stub answers 404, as a loom older than ADEVT-402 does.
+	if _, err := c.LaunchDefaults(context.Background(), "ws"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on(http.MethodGet, "/api/v1/launch-defaults", 400, `{"error":"workspace: no such workspace"}`)
+	var rej *RejectedError
+	if _, err := c.LaunchDefaults(context.Background(), "ws"); !errors.As(err, &rej) || rej.Message != "workspace: no such workspace" {
+		t.Fatalf("400: %v", err)
+	}
+	s.on(http.MethodGet, "/api/v1/launch-defaults", 200, `not json`)
+	if _, err := c.LaunchDefaults(context.Background(), "ws"); err == nil || !strings.Contains(err.Error(), "decoding loom launch defaults") {
+		t.Fatalf("bad body: %v", err)
+	}
 }
 
 func TestCreate_NoID(t *testing.T) {

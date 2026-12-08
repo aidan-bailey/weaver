@@ -114,7 +114,7 @@ Rules for the result list:
   - Projects from `ProjectService.ResolveScope` with an empty query, and their items and milestones.
   - The caller's namespaces from `NamespaceService.ListUserNamespaces`.
   - The repositories `SourceRepoService.ListAcross` lists over that scope.
-- **Ranking:** exact matches first (an exact key or display ID), then the context project's entities, then the rest by most recently updated.
+- **Ranking:** exact matches first (an exact key or display ID), then the context project's entities, then the rest by most recently updated. Projects, namespaces and repositories carry no update time in the scope, so after exact and context matches they sort by namespace slug and then key or name.
 - **Limits:** up to 8 work items and up to 5 of each other kind. Deleted rows are excluded (`deleted_at IS NULL`).
 - **Empty query** (a bare `@`): the context project, its namespace, and the context project's 8 most recently updated items. With no context project, the 8 most recently updated items in scope.
 
@@ -132,7 +132,7 @@ The mechanism is the builder's choice: `to_tsquery('simple', '<word>:*')` on `se
 - **Rows:** each shows the kind's icon, the label, the title, and the subtitle.
 - **Picking** replaces `@<query>` with `<label> ` and puts the caret after the space. It adds the result to the box's list of tags.
   - **One label maps to one ref.** A pick replaces any earlier pick with the same label, so the last pick wins, and the chip shows that entity's title. This way two refs can never hide behind one label in the text, the chips or the transcript.
-- **Chips:** a tag counts while its label occurs in the text followed by the end of the text or a character other than a letter, digit, `-`, `_` or `:`. That stops `@ADEVT` from counting inside `@ADEVT-22`. Counted tags show as read-only chips beside the page-context chip; deleting a tag's text removes its chip.
+- **Chips:** a tag counts while its label occurs in the text followed by the end of the text or a character other than a letter, digit, `-`, `_`, `:` or `/`. That stops `@ADEVT` from counting inside `@ADEVT-22`, and `@personal` inside `@personal/ADEVT-22`. A full stop still ends a tag, so "see @ADEVT-22." counts. Counted tags show as read-only chips beside the page-context chip; deleting a tag's text removes its chip.
 - **Sending** sends the counted tags, in the order their labels first appear. A send that succeeds clears the list along with the text. A prefill replaces the list with an empty one.
 - **Shared helpers:** the trigger rule, the label rule, picking and the counted-tags filter are pure helpers in a client-free module beside `assistantSkills.ts`, unit-tested like `pickerQuery` and `applySkillPick`.
 
@@ -238,7 +238,7 @@ The mechanism is the builder's choice: `to_tsquery('simple', '<word>:*')` on `se
 - Search scope and ranking: everything visible, context project first, with the limits above.
 - Only picked tags count; a tag typed by hand stays plain text.
 - Context is sent once, on the tagging turn.
-- Activity window and sizes: 25 events, 14 days, 20 in-progress items, 50 namespace projects.
+- Activity window and sizes: 25 events, 14 days, 20 in-progress items, 50 namespace projects, and 10 open milestones (soonest due first). A namespace's "open" count is its projects' to-do count.
 - Description cuts (2,000 and 1,000 characters), the memory index cut (8 KiB), the 32 KiB block budget, and the maximum of 10 tags.
 - An unavailable tag fails the send with a keyed error rather than sending without it.
 - Chips are read-only: deleting a tag's text removes its chip, and chips have no ×.

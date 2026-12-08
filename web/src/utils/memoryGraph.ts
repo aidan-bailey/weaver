@@ -1,6 +1,7 @@
 // Filters, colours and status lines for the memory Graph view. Client-free, and it imports no
 // rendering library, so a Vitest suite can import it.
 import { FACTS_POLL_MS } from './memoryFacts'
+import type { FactStatus } from './memoryGraphModel'
 import type { MemoryFactSource, MemoryGraph, MemoryGraphEntity, MemoryGraphFact } from './memoryTypes'
 
 /**
@@ -107,6 +108,51 @@ const DARK: GraphColors = {
 
 export function graphColors(theme: 'light' | 'dark'): GraphColors {
   return theme === 'dark' ? DARK : LIGHT
+}
+
+/**
+ * A node's colours for the canvas, set on it as attributes so that its styles read them through
+ * attribute bindings, never through function values (which make Sigma restyle every item on any
+ * graph-state change).
+ */
+export interface NodePaint {
+  color: string
+  fadedColor: string
+  labelColor: string
+}
+
+/**
+ * A link's colours for the canvas, as `NodePaint` is a node's. An invalid link draws only its dashed
+ * layer, so its solid layer is transparent whether faded or not.
+ */
+export interface LinkPaint {
+  color: string
+  fadedColor: string
+  solidColor: string
+  fadedSolidColor: string
+  dashSize: number
+  labelColor: string
+  labelBackgroundColor: string
+}
+
+export function nodePaint(c: GraphColors): NodePaint {
+  return { color: c.node, fadedColor: c.faded, labelColor: c.foreground }
+}
+
+const LINK_COLOR: Record<FactStatus, keyof GraphColors> = { current: 'link', invalid: 'invalidLink', older: 'olderLink' }
+
+export function linkPaint(c: GraphColors, status: FactStatus): LinkPaint {
+  const color = c[LINK_COLOR[status]]
+  const dashed = status === 'invalid'
+  return {
+    color,
+    fadedColor: c.faded,
+    solidColor: dashed ? 'transparent' : color,
+    fadedSolidColor: dashed ? 'transparent' : c.faded,
+    dashSize: dashed ? 4 : 0,
+    labelColor: c.foreground,
+    labelBackgroundColor: c.background,
+  }
 }
 
 /** One status line under a fact in the detail panel; `date` is the ISO string as the API sent it. */

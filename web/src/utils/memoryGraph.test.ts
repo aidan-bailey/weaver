@@ -5,6 +5,8 @@ import {
   graphColors,
   graphFilterParams,
   graphRefetchInterval,
+  linkPaint,
+  nodePaint,
   readGraphFilters,
   visibleGraph,
   type GraphFilters,
@@ -181,6 +183,43 @@ describe('graphColors', () => {
       expect(c.faded).not.toBe(c.background)
       expect(c.faded).not.toBe(c.node)
     }
+  })
+})
+
+describe('nodePaint', () => {
+  it('takes the node, faded and label colours from the theme', () => {
+    const c = graphColors('light')
+    expect(nodePaint(c)).toEqual({ color: c.node, fadedColor: c.faded, labelColor: c.foreground })
+  })
+})
+
+describe('linkPaint', () => {
+  const c = graphColors('dark')
+
+  it('draws a current link solid in the link colour, fading to the faded colour', () => {
+    expect(linkPaint(c, 'current')).toEqual({
+      color: c.link,
+      fadedColor: c.faded,
+      solidColor: c.link,
+      fadedSolidColor: c.faded,
+      dashSize: 0,
+      labelColor: c.foreground,
+      labelBackgroundColor: c.background,
+    })
+  })
+
+  it('draws an older link solid in the lighter older colour', () => {
+    expect(linkPaint(c, 'older')).toMatchObject({ color: c.olderLink, solidColor: c.olderLink, dashSize: 0 })
+  })
+
+  it('draws an invalid link dashed only, faded or not', () => {
+    expect(linkPaint(c, 'invalid')).toMatchObject({
+      color: c.invalidLink,
+      fadedColor: c.faded,
+      solidColor: 'transparent',
+      fadedSolidColor: 'transparent',
+      dashSize: 4,
+    })
   })
 })
 

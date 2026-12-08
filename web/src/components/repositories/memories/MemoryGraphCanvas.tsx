@@ -9,7 +9,7 @@ import Sigma from 'sigma'
 import { extremityArrow, layerDashed, layerPlain, pathCurved, pathLine, pathLoop } from 'sigma/rendering'
 import { fitViewportToNodes } from '@sigma/utils'
 import { Spinner } from '@/components/ui/Spinner'
-import type { GraphColors, VisibleGraph } from '@/utils/memoryGraph'
+import { graphColors, linkPaint, nodePaint, type GraphColors, type LinkPaint, type NodePaint, type VisibleGraph } from '@/utils/memoryGraph'
 import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import {
   activeFocus,
@@ -21,6 +21,7 @@ import {
   visibleIds,
   type EntityAttrs,
   type FactAttrs,
+  type FactStatus,
   type Focus,
   type GraphModel,
   type IdSets,
@@ -59,26 +60,54 @@ export interface MemoryGraphTestHandle {
 }
 
 // Graphology's attribute types need index-signature-compatible object types, which interfaces are not.
+// Every node and link also carries its colours for the theme (see `paint`).
 type Flat<T> = { [K in keyof T]: T[K] }
-type NodeAttrs = Flat<EntityAttrs & Point>
-type EdgeAttrs = Flat<FactAttrs>
+type NodeAttrs = Flat<EntityAttrs & Point & NodePaint>
+type EdgeAttrs = Flat<FactAttrs & LinkPaint>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
 type Handlers = Pick<MemoryGraphCanvasProps, 'onFactClick' | 'onEntityClick' | 'onBackgroundClick'>
 
 /** How far apart the seed positions spread: wider for bigger graphs, so the layout starts untangled. */
 const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
 
+/** The attributes `paint` writes onto every node and link (the same in any theme). */
+const PAINT_KEYS = {
+  nodes: Object.keys(nodePaint(graphColors('light'))) as (keyof NodePaint)[],
+  edges: Object.keys(linkPaint(graphColors('light'), 'current')) as (keyof LinkPaint)[],
+}
+
+/** Each fact status's link colours in the theme, shared by every link of that status. */
+const linkPaints = (colors: GraphColors): Record<FactStatus, LinkPaint> => ({
+  current: linkPaint(colors, 'current'),
+  invalid: linkPaint(colors, 'invalid'),
+  older: linkPaint(colors, 'older'),
+})
+
+/**
+ * Gives every node and link its colours for the theme as attributes (one pass over the graph). An
+ * attribute binding is the only way a style reads a value chosen at runtime without being a
+ * function, and a function value would make Sigma restyle everything on every graph-state change.
+ */
+function paint(graph: Graph, colors: GraphColors) {
+  const node = nodePaint(colors)
+  const links = linkPaints(colors)
+  graph.updateEachNodeAttributes((_, a) => ({ ...a, ...node }), { attributes: PAINT_KEYS.nodes })
+  graph.updateEachEdgeAttributes((_, a) => ({ ...a, ...links[a.status] }), { attributes: PAINT_KEYS.edges })
+}
+
 /**
  * The renderer: straight directed links, curved when parallel and looped when a fact names one
- * entity twice, dashed when invalid. The style functions read the colours from `colors`, so a theme
- * change needs only a refresh. While the graph state `hasFocus` is set, a node or link without the
- * `focused` state fades and loses its label, and a focused one draws on the top depth layer.
+ * entity twice, dashed when invalid. A node or link with the `faded` state takes the faded colour
+ * and loses its label; a `focused` one draws on the top depth layer with its label shown.
+ *
+ * No style value is a function: colours come from the attributes `paint` sets, and the rest from
+ * item state (`whenState`). Sigma then classes the styles as depending on item state only, so a
+ * state change restyles just the items whose state changed, and graph-state flips (its own
+ * `hasHovered`, `isPanning`, `isZooming`) restyle nothing. The values test item state only: a
+ * link's colours by status are worked out once, by `linkPaint`.
  */
-function createRenderer(graph: Graph, container: HTMLElement, colors: { current: GraphColors }) {
+function createRenderer(graph: Graph, container: HTMLElement) {
   const fontFamily = getComputedStyle(document.body).fontFamily
-  const linkColor = (a: EdgeAttrs) =>
-    a.status === 'invalid' ? colors.current.invalidLink : a.status === 'older' ? colors.current.olderLink : colors.current.link
-  const fadedOut = (s: { focused: boolean }, gs: { hasFocus: boolean }) => gs.hasFocus && !s.focused
   return new Sigma(graph, container, {
     settings: {
       allowInvalidContainer: true,
@@ -104,21 +133,20 @@ function createRenderer(graph: Graph, container: HTMLElement, colors: { current:
         ],
       },
     },
-    customNodeState: { hidden: false, focused: false },
-    customEdgeState: { hidden: false, focused: false },
-    customGraphState: { hasFocus: false },
+    customNodeState: { hidden: false, focused: false, faded: false },
+    customEdgeState: { hidden: false, focused: false, faded: false },
     styles: {
       nodes: {
         x: { attribute: 'x' },
         y: { attribute: 'y' },
         size: { attribute: 'size' },
-        color: (_a, s, gs) => (fadedOut(s, gs) ? colors.current.faded : colors.current.node),
+        color: { whenState: 'faded', then: { attribute: 'fadedColor' }, else: { attribute: 'color' } },
         depth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
         label: { attribute: 'label' },
-        labelColor: () => colors.current.foreground,
+        labelColor: { attribute: 'labelColor' },
         labelFont: fontFamily,
         labelDepth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
-        labelVisibility: (_a, s, gs) => (s.focused ? 'visible' : gs.hasFocus ? 'hidden' : 'auto'),
+        labelVisibility: { whenState: 'focused', then: 'visible', else: { whenState: 'faded', then: 'hidden', else: 'auto' } },
         visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
       },
       edges: {
@@ -127,14 +155,13 @@ function createRenderer(graph: Graph, container: HTMLElement, colors: { current:
         selfLoopPath: 'loop',
         head: 'arrow',
         size: 1.5,
-        color: (a: EdgeAttrs, s, gs) => (fadedOut(s, gs) ? colors.current.faded : linkColor(a)),
-        solidColor: (a: EdgeAttrs, s, gs) =>
-          a.status === 'invalid' ? 'transparent' : fadedOut(s, gs) ? colors.current.faded : linkColor(a),
-        dashSize: (a: EdgeAttrs) => (a.status === 'invalid' ? 4 : 0),
+        color: { whenState: 'faded', then: { attribute: 'fadedColor' }, else: { attribute: 'color' } },
+        solidColor: { whenState: 'faded', then: { attribute: 'fadedSolidColor' }, else: { attribute: 'solidColor' } },
+        dashSize: { attribute: 'dashSize' },
         depth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
         label: { attribute: 'label' },
-        labelColor: () => colors.current.foreground,
-        labelBackgroundColor: () => colors.current.background,
+        labelColor: { attribute: 'labelColor' },
+        labelBackgroundColor: { attribute: 'labelBackgroundColor' },
         labelFont: fontFamily,
         labelDepth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
         labelVisibility: { whenState: 'focused', then: 'visible', else: 'hidden' },
@@ -174,33 +201,47 @@ interface FocusTracker {
 }
 
 /**
- * Lights the neighbourhood of the hovered entity, else of the selection, and fades the rest. Only
- * the nodes and links whose `focused` state changed are marked dirty, and nothing is re-indexed
- * (Sigma's state setters schedule an in-place restyle, and the styles don't depend on position). But
- * the restyle itself covers every node and link, on every enter or leave of a node: the style values
- * are functions, so Sigma treats the styles as dependent on graph state, and its own `isHovered`
- * flips the graph state `hasHovered` (as `hasFocus` does here). Fading everything outside the
- * focus costs O(nodes + links) per hover change however it is written, so a move over blank canvas
- * or within one node costs nothing and a change of hovered node costs one pass. Measured at 1,800
- * nodes and 5,000 links in headless Chromium: about 13 ms of script per change.
+ * Lights the neighbourhood of the hovered entity, else of the selection, and fades the rest, through
+ * the `focused` and `faded` states. With a focus, every node and link is one or the other (hidden
+ * ones included, so a filter change needs no pass); without one, neither. A move from one focus to
+ * another touches only the items that enter or leave it, and Sigma restyles only those. Lighting a
+ * focus from nothing, or clearing it, touches every item once; so does `all`, which a change of the
+ * graph needs, since the diff can't know about new items.
  */
-function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, tracker: FocusTracker) {
+function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, tracker: FocusTracker, all = false) {
   const next = focusSet(visible, activeFocus(tracker.hovered, tracker.selected))
   const prev = tracker.lit
   tracker.lit = next
-  const nothing: IdSets = { entities: new Set(), facts: new Set() }
-  const before = prev ?? nothing
-  const after = next ?? nothing
-  for (const id of before.entities) if (!after.entities.has(id) && graph.hasNode(id)) renderer.setNodeState(id, { focused: false })
-  for (const id of before.facts) if (!after.facts.has(id) && graph.hasEdge(id)) renderer.setEdgeState(id, { focused: false })
-  for (const id of after.entities) if (!before.entities.has(id) && graph.hasNode(id)) renderer.setNodeState(id, { focused: true })
-  for (const id of after.facts) if (!before.facts.has(id) && graph.hasEdge(id)) renderer.setEdgeState(id, { focused: true })
-  renderer.setGraphState({ hasFocus: next !== null })
+  if (all || prev === null || next === null) {
+    if (prev === null && next === null && !all) return
+    const lit = { nodes: [] as string[], edges: [] as string[] }
+    const dim = { nodes: [] as string[], edges: [] as string[] }
+    graph.forEachNode((id) => (next?.entities.has(id) ? lit : dim).nodes.push(id))
+    graph.forEachEdge((id) => (next?.facts.has(id) ? lit : dim).edges.push(id))
+    const dimmed = { focused: false, faded: next !== null }
+    renderer.setNodesState(lit.nodes, { focused: true, faded: false })
+    renderer.setEdgesState(lit.edges, { focused: true, faded: false })
+    renderer.setNodesState(dim.nodes, dimmed)
+    renderer.setEdgesState(dim.edges, dimmed)
+    return
+  }
+  // The drawn IDs in `a` and not in `b`.
+  const nodesOnlyIn = (a: Set<string>, b: Set<string>) => [...a].filter((id) => !b.has(id) && graph.hasNode(id))
+  const edgesOnlyIn = (a: Set<string>, b: Set<string>) => [...a].filter((id) => !b.has(id) && graph.hasEdge(id))
+  renderer.setNodesState(nodesOnlyIn(prev.entities, next.entities), { focused: false, faded: true })
+  renderer.setEdgesState(edgesOnlyIn(prev.facts, next.facts), { focused: false, faded: true })
+  renderer.setNodesState(nodesOnlyIn(next.entities, prev.entities), { focused: true, faded: false })
+  renderer.setEdgesState(edgesOnlyIn(next.facts, prev.facts), { focused: true, faded: false })
 }
 
-/** Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours. */
-function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel) {
+/**
+ * Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours,
+ * and new or changed nodes and links take their colours for the theme.
+ */
+function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel, colors: GraphColors) {
   const d = diffModels(prev, next)
+  const node = nodePaint(colors)
+  const links = linkPaints(colors)
   for (const id of d.dropEdges) if (graph.hasEdge(id)) graph.dropEdge(id)
   for (const id of d.dropNodes) if (graph.hasNode(id)) graph.dropNode(id)
 
@@ -232,13 +273,16 @@ function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel) {
       const a = graph.getNodeAttributes(n)
       return { x: a.x, y: a.y }
     })
-    graph.addNode(id, { ...next.nodes.get(id)!, ...placeNear(id, placed, jitter, seedScale(next.nodes.size)) })
+    graph.addNode(id, { ...next.nodes.get(id)!, ...placeNear(id, placed, jitter, seedScale(next.nodes.size)), ...node })
   }
   for (const id of d.updateNodes) graph.mergeNodeAttributes(id, next.nodes.get(id)!)
-  for (const id of d.updateEdges) graph.mergeEdgeAttributes(id, next.edges.get(id)!)
+  for (const id of d.updateEdges) {
+    const e = next.edges.get(id)!
+    graph.mergeEdgeAttributes(id, { ...e, ...links[e.status] })
+  }
   for (const id of d.addEdges) {
     const e = next.edges.get(id)!
-    graph.addEdgeWithKey(id, e.source, e.target, { ...e })
+    graph.addEdgeWithKey(id, e.source, e.target, { ...e, ...links[e.status] })
   }
 }
 
@@ -295,17 +339,41 @@ export default function MemoryGraphCanvas({
     if (!container) return
     let live = true
     const g: Graph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>()
-    const renderer = createRenderer(g, container, colorsRef)
+    const renderer = createRenderer(g, container)
     container.style.background = colorsRef.current.background
     renderer.on('clickNode', ({ node }) => handlers.current.onEntityClick(node))
     renderer.on('clickEdge', ({ edge }) => handlers.current.onFactClick(edge))
     renderer.on('clickStage', () => handlers.current.onBackgroundClick())
+    // Sigma reports a move from one node to the next as a leave then an enter in one task: the
+    // focus follows once, after both, so the move restyles only what differs between the two
+    // neighbourhoods instead of clearing the focus and lighting it again. While the pointer is
+    // pressed (a drag pans the stage) the focus waits for the release, so a drag across nodes
+    // restyles nothing until then.
+    let pressed = false
+    let hoverQueued = false
+    const followHover = () => {
+      hoverQueued = false
+      if (live && !pressed) syncFocus(g, renderer, visibleRef.current, focusRef.current)
+    }
     const hover = (node: string | null) => {
       focusRef.current.hovered = node
-      syncFocus(g, renderer, visibleRef.current, focusRef.current)
+      if (pressed || hoverQueued) return
+      hoverQueued = true
+      queueMicrotask(followHover)
     }
     renderer.on('enterNode', ({ node }) => hover(node))
     renderer.on('leaveNode', () => hover(null))
+    const press = () => {
+      pressed = true
+    }
+    const release = () => {
+      if (!pressed) return
+      pressed = false
+      followHover()
+    }
+    container.addEventListener('pointerdown', press)
+    document.addEventListener('pointerup', release)
+    document.addEventListener('pointercancel', release)
 
     const worker = new Worker(new URL('../../../workers/memoryGraphLayout.worker.ts', import.meta.url), { type: 'module' })
     const fail = (err: Error) => {
@@ -320,11 +388,13 @@ export default function MemoryGraphCanvas({
       try {
         const { model } = pending
         const scale = seedScale(model.nodes.size)
-        for (const [id, attrs] of model.nodes) g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)) })
-        for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs })
+        const node = nodePaint(colorsRef.current)
+        const links = linkPaints(colorsRef.current)
+        for (const [id, attrs] of model.nodes) g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...node })
+        for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...links[attrs.status] })
         modelRef.current = model
         applyVisibility(g, renderer, visibleRef.current)
-        syncFocus(g, renderer, visibleRef.current, focusRef.current)
+        syncFocus(g, renderer, visibleRef.current, focusRef.current, true)
         renderer.refresh()
         // Freeze the normalisation frame at the laid-out graph's extent: otherwise a merged node
         // outside it rescales the frame, and the whole picture shifts under a still camera.
@@ -379,6 +449,9 @@ export default function MemoryGraphCanvas({
     focusRef.current.lit = null
     return () => {
       live = false
+      container.removeEventListener('pointerdown', press)
+      document.removeEventListener('pointerup', release)
+      document.removeEventListener('pointercancel', release)
       worker.terminate()
       renderer.kill()
       observer.disconnect()
@@ -412,10 +485,10 @@ export default function MemoryGraphCanvas({
       worker.postMessage(request)
       return
     }
-    mergeModel(g, prev, next)
+    mergeModel(g, prev, next, colorsRef.current)
     modelRef.current = next
     applyVisibility(g, renderer, visibleRef.current)
-    syncFocus(g, renderer, visibleRef.current, focusRef.current)
+    syncFocus(g, renderer, visibleRef.current, focusRef.current, true)
   }, [graph])
 
   useEffect(() => {
@@ -466,7 +539,9 @@ export default function MemoryGraphCanvas({
     colorsRef.current = colors
     const container = containerRef.current
     if (container) container.style.background = colors.background
-    rendererRef.current?.refresh()
+    // A theme change repaints every node and link once; nothing moves or is laid out again.
+    const g = graphRef.current
+    if (g) paint(g, colors)
   }, [colors])
 
   return (

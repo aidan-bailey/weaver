@@ -9,8 +9,11 @@ import { useAgentLaunchOptions, useStartAgentSession } from '@/hooks/useAgentSes
 import {
   agentAccountChoices,
   agentAccountLabel,
+  agentLaunchChoices,
+  agentLaunchOptionLabel,
   agentRepoChoices,
   agentSelectedAccount,
+  agentSelectedLaunchValue,
   agentStartBlocked,
   repoDisplayName,
 } from '@/utils/agentSession'
@@ -33,13 +36,20 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   const choices = agentRepoChoices(repos ?? [])
   const [repoId, setRepoId] = useState('')
   const selected = repoId || choices.preselect
-  // The picker shows only with two or more accounts from loom; loading or a failure hides it, and the
-  // start then leaves the account to loom's default. The fetch time stands in for "now" when judging
-  // a stale sample (Date.now() in render is impure).
+  // The account picker shows only with two or more accounts from loom, and the model and effort pickers
+  // with any values loom offers; loading or a failure hides them all, and the start then leaves each
+  // to the workspace's setting. While a picker shows, its selection is sent, the default included.
+  // The fetch time stands in for "now" when judging a stale sample (Date.now() in render is impure).
   const launch = useAgentLaunchOptions(projectKey, itemNumber, selected, namespace)
   const accounts = agentAccountChoices(launch.data, launch.dataUpdatedAt)
   const [account, setAccount] = useState('')
   const selectedAccount = agentSelectedAccount(accounts, account)
+  const models = agentLaunchChoices(launch.data?.models, launch.data?.model)
+  const [model, setModel] = useState('')
+  const selectedModel = agentSelectedLaunchValue(models, model)
+  const efforts = agentLaunchChoices(launch.data?.efforts, launch.data?.effort)
+  const [effort, setEffort] = useState('')
+  const selectedEffort = agentSelectedLaunchValue(efforts, effort)
   const [instructions, setInstructions] = useState('')
   const [error, setError] = useState('')
   const start = useStartAgentSession(projectKey, itemNumber, namespace)
@@ -57,6 +67,8 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
         source_repository_id: selected || undefined,
         instructions: instructions.trim() || undefined,
         account: selectedAccount || undefined,
+        model: selectedModel || undefined,
+        effort: selectedEffort || undefined,
       })
     } catch (err) {
       setError(getLocalizedError(err, t, 'agent.startFailed'))
@@ -115,6 +127,24 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
               <option key={o.name} value={o.name}>{agentAccountLabel(o, t, launch.dataUpdatedAt)}</option>
             ))}
           </Select>
+        )}
+        {(models || efforts) && (
+          <div className="grid grid-cols-2 gap-3">
+            {models && (
+              <Select label={t('agent.model')} value={selectedModel} onChange={(e) => setModel(e.target.value)}>
+                {models.options.map((o) => (
+                  <option key={o.value} value={o.value}>{agentLaunchOptionLabel(o, t)}</option>
+                ))}
+              </Select>
+            )}
+            {efforts && (
+              <Select label={t('agent.effort')} value={selectedEffort} onChange={(e) => setEffort(e.target.value)}>
+                {efforts.options.map((o) => (
+                  <option key={o.value} value={o.value}>{agentLaunchOptionLabel(o, t)}</option>
+                ))}
+              </Select>
+            )}
+          </div>
         )}
         <div className="space-y-1">
           <label htmlFor="agent-instructions" className="block text-sm font-medium text-gray-700 dark:text-gray-300">

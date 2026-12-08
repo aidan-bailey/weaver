@@ -10,7 +10,7 @@ import { useAgentDock } from '@/hooks/useAgentDock'
 import { useMembers } from '@/hooks/useProjects'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
-import { agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
+import { agentLaunchValueLabel, agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { AgentArchives } from './AgentArchives'
 import { AgentClosing } from './AgentClosing'
@@ -116,6 +116,8 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
         <AgentStatusBadge session={session} />
         <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
         {loom?.branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: loom.branch })}</span>}
+        {session.model && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionModel', { model: agentLaunchValueLabel(session.model, t) })}</span>}
+        {session.effort && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.sessionEffort', { effort: agentLaunchValueLabel(session.effort, t) })}</span>}
         {live && !closingNow && !isCloseFailed(session) && canManage && (
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}

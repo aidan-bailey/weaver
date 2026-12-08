@@ -27,6 +27,10 @@ import {
   agentAccountChoices,
   agentAccountLabel,
   agentSelectedAccount,
+  agentLaunchChoices,
+  agentLaunchOptionLabel,
+  agentLaunchValueLabel,
+  agentSelectedLaunchValue,
   usageStale,
   type AgentAccountOption,
 } from './agentSession'
@@ -36,6 +40,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
   title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
   wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
   close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
+  model: null, effort: null,
   ...over,
 })
 
@@ -355,7 +360,7 @@ describe('the Start dialog account picker', () => {
     at: ago(10), ...over,
   })
   const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
-    account: 'work', accounts: ['default', 'work', 'spare'],
+    account: 'work', accounts: ['default', 'work', 'spare'], model: 'default', models: [], effort: 'default', efforts: [],
     usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, ...over,
   })
   const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
@@ -411,5 +416,48 @@ describe('the Start dialog account picker', () => {
     expect(agentAccountLabel(option({ name: 'spare', usage: undefined }), t, NOW)).toBe('spare · no usage yet')
     expect(agentAccountLabel(option({ name: 'spare', usage: entry('spare', { five_hour: null, seven_day: null }), stale: true }), t, NOW))
       .toBe('spare · no usage yet')
+  })
+})
+
+describe('the Start dialog model and effort pickers', () => {
+  const EN: Record<string, string> = {
+    'agent.claudeDecides': 'Claude decides',
+    'agent.launchOptionDefault': '{{name}} (default)',
+  }
+  const t = ((key: string, vars?: Record<string, string>) =>
+    (EN[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, v: string) => vars?.[v] ?? '')) as unknown as TFunction
+
+  it('hides without a list', () => {
+    expect(agentLaunchChoices(undefined, 'opus')).toBeNull()
+    expect(agentLaunchChoices([], 'opus')).toBeNull()
+  })
+
+  it('lists the values in order, marks the default, and preselects it', () => {
+    const c = agentLaunchChoices(['default', 'sonnet', 'opus'], 'sonnet')!
+    expect(c.options.map((o) => o.value)).toEqual(['default', 'sonnet', 'opus'])
+    expect(c.options.filter((o) => o.isDefault).map((o) => o.value)).toEqual(['sonnet'])
+    expect(c.preselect).toBe('sonnet')
+  })
+
+  it('preselects the first value when the default is not listed', () => {
+    const c = agentLaunchChoices(['default', 'opus'], 'gone')!
+    expect(c.preselect).toBe('default')
+    expect(c.options.some((o) => o.isDefault)).toBe(false)
+  })
+
+  it('keeps a listed choice, else falls back to the preselect', () => {
+    const c = agentLaunchChoices(['default', 'sonnet', 'opus'], 'sonnet')
+    expect(agentSelectedLaunchValue(null, 'opus')).toBe('')
+    expect(agentSelectedLaunchValue(c, 'opus')).toBe('opus')
+    expect(agentSelectedLaunchValue(c, 'other')).toBe('sonnet')
+    expect(agentSelectedLaunchValue(c, '')).toBe('sonnet')
+  })
+
+  it('reads default as Claude decides and marks the workspace default', () => {
+    expect(agentLaunchValueLabel('default', t)).toBe('Claude decides')
+    expect(agentLaunchValueLabel('opus', t)).toBe('opus')
+    expect(agentLaunchOptionLabel({ value: 'opus', isDefault: true }, t)).toBe('opus (default)')
+    expect(agentLaunchOptionLabel({ value: 'default', isDefault: true }, t)).toBe('Claude decides (default)')
+    expect(agentLaunchOptionLabel({ value: 'high', isDefault: false }, t)).toBe('high')
   })
 })

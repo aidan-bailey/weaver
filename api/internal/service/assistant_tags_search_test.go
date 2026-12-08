@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ type fakeTagStore struct {
 	memCounts   map[uuid.UUID]int
 	gotItems    model.TagItemSearch
 	gotMsQuery  string
+	gotMsProjs  []uuid.UUID
 	gotMsLimit  int
 	itemCalls   int
 	msCalls     int
@@ -42,10 +44,19 @@ func (f *fakeTagStore) SearchWorkItems(_ context.Context, s model.TagItemSearch)
 	return f.items, nil
 }
 
-func (f *fakeTagStore) SearchMilestones(_ context.Context, _ []uuid.UUID, query, _ string, _ uuid.UUID, limit int) ([]model.TagMilestoneHit, error) {
+// SearchMilestones serves the milestones in the asked projects (as the SQL's
+// project_id = ANY does) whose name starts with the query or a word of it; an
+// empty query matches all.
+func (f *fakeTagStore) SearchMilestones(_ context.Context, ids []uuid.UUID, query, _ string, _ uuid.UUID, limit int) ([]model.TagMilestoneHit, error) {
 	f.msCalls++
-	f.gotMsQuery, f.gotMsLimit = query, limit
-	return f.milestones, nil
+	f.gotMsQuery, f.gotMsLimit, f.gotMsProjs = query, limit, ids
+	var out []model.TagMilestoneHit
+	for _, m := range f.milestones {
+		if slices.Contains(ids, m.ProjectID) && (query == "" || tagWordPrefix(m.Name, strings.ToLower(query))) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeTagStore) WorkItemDetail(context.Context, uuid.UUID, int) (*model.TagWorkItemDetail, error) {
@@ -357,4 +368,139 @@ func TestAssistantTagSearch_ScopeErrorWrapped(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+func tagSearch(t *testing.T, f *tagFixture, q string) []model.AssistantTagResult {
+	t.Helper()
+	got, err := f.svc.Search(context.Background(), &model.AuthInfo{}, q, tagCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestAssistantTagSearch_NamespacePrefixRestrictsAndIsRemoved(t *testing.T) {
+	f := newTagFixture()
+	got := tagSearch(t, f, "personal/ADEVT")
+	wantTagLabels(t, got, "@personal/ADEVT")
+	if gi := f.store.gotItems; gi.Query != "ADEVT" || gi.Pattern != "ADEVT" || len(gi.ProjectIDs) != 2 ||
+		slices.Contains(gi.ProjectIDs, f.acmeADEVT.ProjectID) {
+		t.Fatalf("items searched with %+v", gi)
+	}
+
+	// Case-insensitive on the slug, and the rest is matched as a normal query.
+	wantTagLabels(t, tagSearch(t, f, "PERSONAL/we"), "@WEB", "@weaver")
+
+	// Repositories outside the namespace are left out.
+	twin := f.loom
+	twin.Repo.ID, twin.Repo.Name, twin.NamespaceSlug = uuid.New(), "loomx", "acme"
+	twin.LinkedProjectIDs = nil
+	f.repos.rows = []model.ScopedSourceRepo{f.loom, twin}
+	wantTagLabels(t, tagSearch(t, f, "acme/lo"), "@loomx")
+	wantTagLabels(t, tagSearch(t, f, "personal/lo"), "@loom", "@loom:memories")
+}
+
+func TestAssistantTagSearch_NamespaceOnlyListsItsEntities(t *testing.T) {
+	f := newTagFixture()
+	f.store.items = []model.TagItemHit{{ProjectID: f.acmeADEVT.ProjectID, Number: 5, Title: "Other", Status: "Open"}}
+	got := tagSearch(t, f, "acme/")
+	wantTagLabels(t, got, "@acme/ADEVT-5", "@acme/ADEVT", "@acme")
+	if gi := f.store.gotItems; gi.Query != "" || len(gi.ProjectIDs) != 1 || gi.ProjectIDs[0] != f.acmeADEVT.ProjectID {
+		t.Fatalf("items searched with %+v", gi)
+	}
+}
+
+func TestAssistantTagSearch_UnknownNamespacePrefixMatchesAsBefore(t *testing.T) {
+	f := newTagFixture()
+	// "aidan" is no namespace slug: the query is the repositories' full-name prefix.
+	wantTagLabels(t, tagSearch(t, f, "aidan/wea"), "@weaver")
+	if f.store.gotItems.Query != "aidan/wea" {
+		t.Fatalf("items query = %q", f.store.gotItems.Query)
+	}
+	wantTagLabels(t, tagSearch(t, f, "nope/ADEVT"))
+}
+
+func milestonesFixture(f *tagFixture) {
+	due := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+	f.store.milestones = []model.TagMilestoneHit{
+		{ID: uuid.New(), ProjectID: f.personalADEVT.ProjectID, Name: "Release Sprint", Status: "open"},
+		{ID: uuid.New(), ProjectID: f.personalADEVT.ProjectID, Name: "Sprint 3", Status: "open", DueDate: &due},
+		{ID: uuid.New(), ProjectID: f.personalADEVT.ProjectID, Name: "Sprint 2", Status: "closed"},
+		{ID: uuid.New(), ProjectID: f.acmeADEVT.ProjectID, Name: "Sprint 1", Status: "open"},
+		{ID: uuid.New(), ProjectID: f.personalWEB.ProjectID, Name: "Sprint web", Status: "open"},
+	}
+}
+
+func TestAssistantTagSearch_ProjectKeyColonPrefixFindsMilestones(t *testing.T) {
+	f := newTagFixture()
+	milestonesFixture(f)
+	got := tagSearch(t, f, "ADEVT:Spr")
+	wantTagLabels(t, got, "@personal/ADEVT:Sprint 3", "@personal/ADEVT:Sprint 2", "@acme/ADEVT:Sprint 1")
+	if f.store.gotMsQuery != "Spr" || len(f.store.gotMsProjs) != 2 ||
+		slices.Contains(f.store.gotMsProjs, f.personalWEB.ProjectID) {
+		t.Fatalf("milestones searched with %q in %v", f.store.gotMsQuery, f.store.gotMsProjs)
+	}
+	if got[0].Kind != model.AssistantTagMilestone || got[0].Ref.ProjectKey != "ADEVT" || got[0].Ref.Namespace != "personal" ||
+		got[0].Subtitle != "ADEVT · open · due 2027-01-15" {
+		t.Fatalf("row = %+v", got[0])
+	}
+
+	// An exact label ranks first, case-insensitively.
+	wantTagLabels(t, tagSearch(t, f, "adevt:sprint 1"), "@acme/ADEVT:Sprint 1")
+	got = tagSearch(t, f, "ADEVT:Sprint 2")
+	wantTagLabels(t, got, "@personal/ADEVT:Sprint 2")
+
+	// The namespace prefix narrows to one project.
+	wantTagLabels(t, tagSearch(t, f, "acme/ADEVT:S"), "@acme/ADEVT:Sprint 1")
+}
+
+func TestAssistantTagSearch_ExactMilestoneLabelRanksFirst(t *testing.T) {
+	f := newTagFixture()
+	f.store.milestones = []model.TagMilestoneHit{
+		{ID: uuid.New(), ProjectID: f.personalADEVT.ProjectID, Name: "Sprint 22", Status: "open"},
+		{ID: uuid.New(), ProjectID: f.personalADEVT.ProjectID, Name: "Sprint 2", Status: "open"},
+	}
+	wantTagLabels(t, tagSearch(t, f, "personal/ADEVT:Sprint 2"), "@personal/ADEVT:Sprint 2", "@personal/ADEVT:Sprint 22")
+}
+
+func TestAssistantTagSearch_ProjectKeyColonAloneListsItsMilestones(t *testing.T) {
+	f := newTagFixture()
+	milestonesFixture(f)
+	got := tagSearch(t, f, "ADEVT:")
+	// All of ADEVT's milestones, capped at five, none from WEB.
+	wantTagLabels(t, got, "@personal/ADEVT:Release Sprint", "@personal/ADEVT:Sprint 3", "@personal/ADEVT:Sprint 2", "@acme/ADEVT:Sprint 1")
+	if f.store.gotMsQuery != "" {
+		t.Fatalf("label search query = %q", f.store.gotMsQuery)
+	}
+	wantTagLabels(t, tagSearch(t, f, "NOPE:Sprint"))
+}
+
+func TestAssistantTagSearch_RepoColonPrefixFindsMemories(t *testing.T) {
+	f := newTagFixture()
+	got := tagSearch(t, f, "loom:mem")
+	wantTagLabels(t, got, "@loom:memories")
+	if got[0].Kind != model.AssistantTagMemories || got[0].Ref.RepositoryID != f.loom.Repo.ID.String() ||
+		got[0].Subtitle != "3 files" || got[0].Path == "" {
+		t.Fatalf("row = %+v", got[0])
+	}
+	wantTagLabels(t, tagSearch(t, f, "loom:"), "@loom:memories")
+	wantTagLabels(t, tagSearch(t, f, "aidan/loom:MEM"), "@loom:memories") // by full name
+	wantTagLabels(t, tagSearch(t, f, "loom:x"))                           // not a prefix of "memories"
+	wantTagLabels(t, tagSearch(t, f, "weaver:mem"))                       // no memory files
+}
+
+func TestAssistantTagSearch_QualifiedMemoriesLabel(t *testing.T) {
+	f := newTagFixture()
+	wantTagLabels(t, tagSearch(t, f, "personal/loom:memories"), "@loom:memories")
+	wantTagLabels(t, tagSearch(t, f, "acme/loom:memories"))
+
+	// With two repositories of that name the label is qualified, and still typeable.
+	twin := f.loom
+	twin.Repo.ID = uuid.New()
+	twin.NamespaceSlug = "acme"
+	twin.LinkedProjectIDs = nil
+	f.repos.rows = []model.ScopedSourceRepo{f.loom, twin}
+	f.store.memCounts[twin.Repo.ID] = 1
+	wantTagLabels(t, tagSearch(t, f, "personal/loom:memories"), "@personal/loom:memories")
+	wantTagLabels(t, tagSearch(t, f, "loom:memories"), "@personal/loom:memories", "@acme/loom:memories")
 }

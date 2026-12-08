@@ -29,6 +29,8 @@ Weaver forked from Taskwondo at `ac6bd4d` (2026-11-08); see `NOTICE.md`. The rel
 
 - **Memory graph view** — a repository's memories page gains a **Graph** view (with the `graphiti` profile on) that draws the entities and facts extracted from its memory files. It can be filtered by file, can hide invalidated facts or show older ones, and opens a fact's source version from its details. New endpoint `GET /api/v1/repositories/{repoId}/memories/graph`; existing endpoints are unchanged.
 
+- **Memory graph on Sigma.js** — the Graph view is drawn with Sigma.js and Graphology, with its ForceAtlas2 layout computed in a Web Worker so a large graph no longer freezes the page. Hovering or selecting an entity highlights it, its facts and its neighbours and dims the rest, relation labels show on focused links long enough to carry them, a **Find entity** field centres the graph on an entity by name, and the file and invalidated-fact filters keep every node where it is instead of laying the graph out again. No API change
+
 ## Security
 
 - **Microsoft sign-in no longer links to existing accounts by email** — Microsoft Graph's `mail` and `userPrincipalName` can be set to any address by any Entra tenant's admin, so a Microsoft login whose email matched an existing user signed in as that user, admins included ("nOAuth"). Microsoft emails are now treated as unverified: Microsoft accounts already linked keep working, and a first Microsoft login with a new email still creates an account, but one whose email belongs to an existing user is refused. The same refusal applies to any provider that reports an email as unverified

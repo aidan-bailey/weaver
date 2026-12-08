@@ -9,7 +9,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { MAX_MESSAGE_BYTES, utf8Length } from '@/utils/loomAsks'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
 
-/** ReplyBox sends a reply to the session; Ctrl/Cmd+Enter sends too. */
+/** ReplyBox sends a reply to the session; Enter sends too, Shift+Enter starts a new line. */
 export function ReplyBox({ projectKey, itemNumber, namespace, session }: { projectKey: string; itemNumber: number; namespace?: string; session: Session }): ReactElement | null {
   const { t } = useTranslation()
   const [text, setText] = useState('')
@@ -39,7 +39,8 @@ export function ReplyBox({ projectKey, itemNumber, namespace, session }: { proje
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            // An Enter that confirms an IME candidate is not a send.
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               submit()
             }

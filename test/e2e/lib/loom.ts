@@ -45,6 +45,7 @@ export interface StubSession {
     workspace: string;
     title: string;
     prompt: string;
+    account?: string;
     mcp_servers?: Record<string, { command: string; env?: Record<string, string> }>;
   };
   answers: { ask: string; body: Record<string, unknown> }[];

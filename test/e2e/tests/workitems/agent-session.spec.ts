@@ -16,6 +16,11 @@ test.describe('Agent sessions', () => {
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('heading', { name: `Start an agent on ${displayId}`, exact: true })).toBeVisible();
       await expect(dialog.getByRole('combobox', { name: 'Repository', exact: true })).toHaveValue(repo.id);
+      // Loom's accounts for the workspace, the default preselected, each with its usage (the stub's `work` sample is stale).
+      const account = dialog.getByRole('combobox', { name: 'Account', exact: true });
+      await expect(account).toHaveValue('default');
+      await expect(account.locator('option')).toHaveText(['default (default) · 5h 42% · 7d 18%', 'work · 5h 91% · 7d 64% · stale']);
+      await account.selectOption('work');
       await dialog.getByLabel('Extra instructions (optional)', { exact: true }).fill('Start with the API side only.');
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
@@ -29,6 +34,7 @@ test.describe('Agent sessions', () => {
       const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
       expect(sent).toBeTruthy();
       expect(sent!.created.workspace).toBe(LOOM_WORKSPACE);
+      expect(sent!.created.account).toBe('work');
       expect(sent!.created.prompt).toContain(`Prefix every commit message with [${displayId}].`);
       expect(sent!.created.prompt).toContain('Start with the API side only.');
       const env = sent!.created.mcp_servers?.weaver?.env ?? {};

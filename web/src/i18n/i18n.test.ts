@@ -30,6 +30,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'tabs.agent',
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
+  'agentDock.title', // "Agents" is the French word too
   'agents.title',
   'agents.column.repository', // "Repository" in German
   'agents.column.status', // "Status" in German and Portuguese

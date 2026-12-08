@@ -1697,6 +1697,7 @@
   "shortcuts.general.closeModal": "モーダルを閉じる",
   "shortcuts.general.showShortcuts": "キーボードショートカットを表示",
   "shortcuts.general.toggleAssistant": "アシスタントを開く/閉じる",
+  "shortcuts.general.toggleAgents": "エージェントパネルを開く/閉じる",
   "shortcuts.inbox": "受信トレイ",
   "shortcuts.inbox.moveDown": "下に移動 / 並べ替え下",
   "shortcuts.inbox.moveUp": "上に移動 / 並べ替え上",
@@ -2426,5 +2427,12 @@
   "memories.index.ranked": "ファクトで順位付け",
   "memories.index.ordered": "パス順",
   "agentDock.earlier": "以前のセッション ({{count}})",
-  "agentDock.backToChat": "チャットに戻る"
+  "agentDock.backToChat": "チャットに戻る",
+  "agentDock.title": "エージェント",
+  "agentDock.toggle": "エージェントパネル",
+  "agentDock.close": "エージェントパネルを閉じる",
+  "agentDock.resize": "エージェントパネルのサイズを変更",
+  "agentDock.yourAgents": "あなたのエージェント",
+  "agentDock.empty": "実行中のエージェントはありません。自分に割り当てられたアイテムから開始してください。",
+  "agentDock.loadFailed": "エージェントを読み込めませんでした。"
 }

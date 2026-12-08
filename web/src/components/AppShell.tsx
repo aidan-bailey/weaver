@@ -2,7 +2,7 @@ import { Outlet, useNavigate, useMatch } from 'react-router-dom'
 
 import { useTranslation } from 'react-i18next'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
-import { Settings, UserCog, Menu, HelpCircle, Inbox, LogOut, Search, Home, Sparkles } from 'lucide-react'
+import { Settings, UserCog, Menu, HelpCircle, Inbox, LogOut, Search, Home, Sparkles, Bot } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
@@ -27,6 +27,9 @@ import { AppSidebar } from '@/components/AppSidebar'
 import { AssistantProvider } from '@/contexts/AssistantContext'
 import { AgentDockProvider } from '@/contexts/AgentDockContext'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { useAgentDock } from '@/hooks/useAgentDock'
+import { useNeedsYouCount } from '@/hooks/useAgentSession'
+import { AgentDock } from '@/components/agent/AgentDock'
 import { AssistantPanel } from '@/components/assistant/AssistantPanel'
 
 export function AppShell() {
@@ -161,6 +164,11 @@ function AppShellContent() {
   // Works from the assistant's own input too, so Ctrl+. also closes it.
   useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, toggleAssistant, assistantAvailable)
 
+  const agentDock = useAgentDock()
+  const needsYouCount = useNeedsYouCount()
+  // Works from the dock's own reply box too, so Ctrl+; also closes it.
+  useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, agentDock.toggle, agentDock.available)
+
   const handleLogout = () => {
     logout()
     navigate('/login')
@@ -232,6 +240,22 @@ function AppShellContent() {
                   {inboxCount != null && inboxCount > 0 && (
                     <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white">
                       {inboxCount > 99 ? '99+' : inboxCount}
+                    </span>
+                  )}
+                </button>
+              )}
+              {agentDock.available && (
+                <button
+                  onClick={agentDock.toggle}
+                  className={`relative p-2 rounded-md ${agentDock.open ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
+                  aria-label={t('agentDock.toggle')}
+                  aria-pressed={agentDock.open}
+                  data-testid="agent-dock-toggle"
+                >
+                  <Bot className="h-5 w-5" />
+                  {needsYouCount !== undefined && needsYouCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white">
+                      {needsYouCount > 99 ? '99+' : needsYouCount}
                     </span>
                   )}
                 </button>
@@ -314,7 +338,7 @@ function AppShellContent() {
           </main>
           <PoweredByFooter />
         </div>
-        {assistantAvailable && assistantOpen && <AssistantPanel />}
+        {agentDock.open ? <AgentDock /> : assistantAvailable && assistantOpen && <AssistantPanel />}
       </div>
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} projectKey={activeProjectKey} />
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

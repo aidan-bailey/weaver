@@ -13,14 +13,18 @@ interface Props {
   onCommit: (width: number) => void
   /** Called on a double-click, to go back to the default width. */
   onReset: () => void
+  /** The separator's accessible name; the assistant's by default. */
+  label?: string
+  /** The separator's `data-testid`; the assistant's by default. */
+  testId?: string
 }
 
 /**
- * The draggable left edge of the assistant panel. It is a focusable
- * separator, so the arrow keys resize the panel too. Hidden on phones, where
- * the panel fills the screen.
+ * The draggable left edge of a right-hand dock (the assistant panel, the Agents dock). It is a focusable
+ * separator, so the arrow keys resize the dock too. Hidden on phones, where
+ * the dock fills the screen.
  */
-export function AssistantResizeHandle({ width, onResize, onCommit, onReset }: Props): ReactElement {
+export function AssistantResizeHandle({ width, onResize, onCommit, onReset, label, testId = 'assistant-resize' }: Props): ReactElement {
   const { t } = useTranslation()
   const drag = useRef<{ startX: number; startWidth: number; width: number } | null>(null)
 
@@ -47,12 +51,12 @@ export function AssistantResizeHandle({ width, onResize, onCommit, onReset }: Pr
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={t('assistant.resize')}
+      aria-label={label ?? t('assistant.resize')}
       aria-valuenow={width}
       aria-valuemin={ASSISTANT_MIN_WIDTH}
       aria-valuemax={assistantMaxWidth(window.innerWidth)}
       tabIndex={0}
-      data-testid="assistant-resize"
+      data-testid={testId}
       className="absolute inset-y-0 left-0 z-10 hidden w-1.5 -translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-indigo-400/50 focus-visible:bg-indigo-500/60 focus-visible:outline-none active:bg-indigo-500/60 sm:block dark:hover:bg-indigo-400/40"
       onPointerDown={(e) => {
         if (e.button !== 0) return

@@ -1697,6 +1697,7 @@
   "shortcuts.general.closeModal": "Fechar modal",
   "shortcuts.general.showShortcuts": "Mostrar atalhos de teclado",
   "shortcuts.general.toggleAssistant": "Abrir ou fechar o assistente",
+  "shortcuts.general.toggleAgents": "Abrir ou fechar o painel de agentes",
   "shortcuts.inbox": "Caixa de entrada",
   "shortcuts.inbox.moveDown": "Mover para baixo / reordenar para baixo",
   "shortcuts.inbox.moveUp": "Mover para cima / reordenar para cima",
@@ -2426,5 +2427,12 @@
   "memories.index.ranked": "Classificado por fatos",
   "memories.index.ordered": "Ordenado por caminho",
   "agentDock.earlier": "Sessões anteriores ({{count}})",
-  "agentDock.backToChat": "Voltar ao chat"
+  "agentDock.backToChat": "Voltar ao chat",
+  "agentDock.title": "Agentes",
+  "agentDock.toggle": "Painel de agentes",
+  "agentDock.close": "Fechar o painel de agentes",
+  "agentDock.resize": "Redimensionar o painel de agentes",
+  "agentDock.yourAgents": "Seus agentes",
+  "agentDock.empty": "Nenhum agente está em execução para você. Inicie um a partir de um item atribuído a você.",
+  "agentDock.loadFailed": "Não foi possível carregar seus agentes."
 }

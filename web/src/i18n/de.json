@@ -1697,6 +1697,7 @@
   "shortcuts.general.closeModal": "Dialog schließen",
   "shortcuts.general.showShortcuts": "Tastenkürzel anzeigen",
   "shortcuts.general.toggleAssistant": "Assistent öffnen oder schließen",
+  "shortcuts.general.toggleAgents": "Agenten-Bereich öffnen oder schließen",
   "shortcuts.inbox": "Posteingang",
   "shortcuts.inbox.moveDown": "Nach unten / Reihenfolge nach unten",
   "shortcuts.inbox.moveUp": "Nach oben / Reihenfolge nach oben",
@@ -2426,5 +2427,12 @@
   "memories.index.ranked": "Nach Fakten gewichtet",
   "memories.index.ordered": "Nach Pfad sortiert",
   "agentDock.earlier": "Frühere Sitzungen ({{count}})",
-  "agentDock.backToChat": "Zurück zum Chat"
+  "agentDock.backToChat": "Zurück zum Chat",
+  "agentDock.title": "Agenten",
+  "agentDock.toggle": "Agenten-Bereich",
+  "agentDock.close": "Agenten-Bereich schließen",
+  "agentDock.resize": "Größe des Agenten-Bereichs ändern",
+  "agentDock.yourAgents": "Ihre Agenten",
+  "agentDock.empty": "Für Sie läuft kein Agent. Starten Sie einen über ein Element, das Ihnen zugewiesen ist.",
+  "agentDock.loadFailed": "Ihre Agenten konnten nicht geladen werden."
 }

@@ -1697,6 +1697,7 @@
   "shortcuts.general.closeModal": "关闭弹窗",
   "shortcuts.general.showShortcuts": "显示键盘快捷键",
   "shortcuts.general.toggleAssistant": "打开或关闭助手",
+  "shortcuts.general.toggleAgents": "打开或关闭代理面板",
   "shortcuts.inbox": "收件箱",
   "shortcuts.inbox.moveDown": "下移 / 重新排序下移",
   "shortcuts.inbox.moveUp": "上移 / 重新排序上移",
@@ -2426,5 +2427,12 @@
   "memories.index.ranked": "按事实排序",
   "memories.index.ordered": "按路径排序",
   "agentDock.earlier": "以前的会话（{{count}}）",
-  "agentDock.backToChat": "返回聊天"
+  "agentDock.backToChat": "返回聊天",
+  "agentDock.title": "代理",
+  "agentDock.toggle": "代理面板",
+  "agentDock.close": "关闭代理面板",
+  "agentDock.resize": "调整代理面板大小",
+  "agentDock.yourAgents": "你的代理",
+  "agentDock.empty": "当前没有为你运行的代理。请从分配给你的工作项启动一个。",
+  "agentDock.loadFailed": "无法加载你的代理。"
 }

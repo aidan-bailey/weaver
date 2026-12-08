@@ -1697,6 +1697,7 @@
   "shortcuts.general.closeModal": "إغلاق النافذة",
   "shortcuts.general.showShortcuts": "عرض اختصارات لوحة المفاتيح",
   "shortcuts.general.toggleAssistant": "فتح المساعد أو إغلاقه",
+  "shortcuts.general.toggleAgents": "فتح لوحة الوكلاء أو إغلاقها",
   "shortcuts.inbox": "صندوق الوارد",
   "shortcuts.inbox.moveDown": "التحريك لأسفل / إعادة الترتيب لأسفل",
   "shortcuts.inbox.moveUp": "التحريك لأعلى / إعادة الترتيب لأعلى",
@@ -2426,5 +2427,12 @@
   "memories.index.ranked": "مرتّب حسب الحقائق",
   "memories.index.ordered": "مرتّب حسب المسار",
   "agentDock.earlier": "الجلسات السابقة ({{count}})",
-  "agentDock.backToChat": "العودة إلى المحادثة"
+  "agentDock.backToChat": "العودة إلى المحادثة",
+  "agentDock.title": "الوكلاء",
+  "agentDock.toggle": "لوحة الوكلاء",
+  "agentDock.close": "إغلاق لوحة الوكلاء",
+  "agentDock.resize": "تغيير حجم لوحة الوكلاء",
+  "agentDock.yourAgents": "وكلاؤك",
+  "agentDock.empty": "لا يوجد وكلاء يعملون لأجلك. ابدأ وكيلًا من عنصر مُسند إليك.",
+  "agentDock.loadFailed": "تعذّر تحميل وكلائك."
 }

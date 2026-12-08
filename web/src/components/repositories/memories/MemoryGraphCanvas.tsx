@@ -169,10 +169,14 @@ interface FocusTracker {
 
 /**
  * Lights the neighbourhood of the hovered entity, else of the selection, and fades the rest. Only
- * the nodes and links whose `focused` state changed are touched: Sigma's state setters re-style
- * just those items in place (no re-index, which the position-independent styles don't need), so a
- * mouse move over a large graph stays cheap. Entering or leaving focus flips the graph state
- * `hasFocus`, which restyles every item once.
+ * the nodes and links whose `focused` state changed are marked dirty, and nothing is re-indexed
+ * (Sigma's state setters schedule an in-place restyle, and the styles don't depend on position). But
+ * the restyle itself covers every node and link, on every enter or leave of a node: the style values
+ * are functions, so Sigma treats the styles as dependent on graph state, and its own `isHovered`
+ * flips the graph state `hasHovered` (as `hasFocus` does here). Fading everything outside the
+ * focus costs O(nodes + links) per hover change however it is written, so a move over blank canvas
+ * or within one node costs nothing and a change of hovered node costs one pass. Measured at 1,800
+ * nodes and 5,000 links in headless Chromium: about 13 ms of script per change.
  */
 function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, tracker: FocusTracker) {
   const next = focusSet(visible, activeFocus(tracker.hovered, tracker.selected))

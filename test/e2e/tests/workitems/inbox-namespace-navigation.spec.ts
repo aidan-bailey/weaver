@@ -1,26 +1,38 @@
 import { test as base, expect } from '../../lib/fixtures';
 import { getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { createAssistantAdmin } from '../../lib/assistant';
 import { randomUUID } from 'crypto';
 
 // These tests toggle namespaces_enabled — run serially.
 base.describe.configure({ mode: 'serial' });
 
-// Use admin context since namespace creation requires admin role.
+// Namespace creation needs the admin role. The tests read their own inbox, whose items and
+// saved project filter belong to the user they drive, so they run as an admin of their own:
+// on the setup admin, a filter another spec saved there mid-run hid these tests' items.
+let admin: { id: string; email: string; token: string } | undefined;
+
 const test = base.extend({
   storageState: async ({}, use) => {
-    const adminToken = getAdminToken();
     const state = {
       cookies: [],
-      origins: [
-        {
-          origin: process.env.BASE_URL || 'http://localhost:5173',
-          localStorage: [{ name: 'weaver_token', value: adminToken }],
-        },
-      ],
+      // Playwright's request fixture reads storageState too, before beforeAll has made the admin.
+      origins: admin
+        ? [{ origin: process.env.BASE_URL || 'http://localhost:5173', localStorage: [{ name: 'weaver_token', value: admin.token }] }]
+        : [],
     };
     await use(state as any);
   },
+});
+
+function specAdminToken(): string {
+  if (!admin) throw new Error('the spec admin is created in beforeAll');
+  return admin.token;
+}
+
+test.beforeAll(async ({ request }) => {
+  const suffix = randomUUID().slice(0, 8);
+  admin = await createAssistantAdmin(request, getAdminToken(), `e2e-inbox-nav-${suffix}@test.local`, `Inbox Nav Admin ${suffix}`);
 });
 
 function uniqueSlug() {
@@ -40,7 +52,7 @@ test.describe('Inbox — cross-namespace work item navigation', () => {
   let nsItemNumber: number;
 
   test.beforeAll(async ({ request }) => {
-    const adminToken = getAdminToken();
+    const adminToken = specAdminToken();
 
     await api.enableNamespaces(request, adminToken);
 
@@ -74,8 +86,7 @@ test.describe('Inbox — cross-namespace work item navigation', () => {
   });
 
   test.afterAll(async ({ request }) => {
-    const adminToken = getAdminToken();
-    await api.deleteNamespace(request, adminToken, nsSlug).catch(() => {});
+    if (admin) await api.deleteNamespace(request, admin.token, nsSlug).catch(() => {});
   });
 
   test('clicking inbox item from different namespace loads work item detail page', async ({ page }) => {

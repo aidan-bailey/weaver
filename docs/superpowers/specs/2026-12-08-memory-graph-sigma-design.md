@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-386
 builds_on:
   - docs/superpowers/specs/2026-12-07-memory-graph-view-design.md

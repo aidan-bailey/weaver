@@ -21,7 +21,7 @@ import {
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import { itemKey, stripModel, type StripTab } from '@/utils/assistantTabs'
 import { skillContextFor } from '@/utils/assistantSkills'
-import { addOptimisticUser } from '@/utils/assistantTranscript'
+import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
 import { ASSISTANT_DEFAULT_WIDTH, clampAssistantWidth } from '@/utils/assistantWidth'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
@@ -58,17 +58,17 @@ export function AssistantPanel(): ReactElement {
   const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
   // The draft's first message is on screen from the send until its real tab
   // takes over, and only on the draft of the item it was sent from.
-  const [draftPending, setDraftPending] = useState<{ item: string; text: string } | null>(null)
+  const [draftPending, setDraftPending] = useState<{ item: string; text: string; tags: AssistantStoredTag[] } | null>(null)
   // It dies with the draft: once the real tab took over (or the draft went
   // away), a later draft of the same item must not show it again.
   const hasPending = draftPending !== null
   useEffect(() => {
     if (!draft && hasPending) setDraftPending(null)
   }, [draft, hasPending])
-  const pendingText = draft && draftPending?.item === itemKey(draft) ? draftPending.text : null
+  const pending = draft && draftPending?.item === itemKey(draft) ? draftPending : null
   const state = useMemo(
-    () => (loadedState && pendingText !== null ? addOptimisticUser(loadedState, pendingText) : loadedState),
-    [loadedState, pendingText],
+    () => (loadedState && pending !== null ? addOptimisticUser(loadedState, pending.text, pending.tags) : loadedState),
+    [loadedState, pending],
   )
   const send = useSendAssistantMessage()
   const createItemChat = useCreateItemConversation()
@@ -132,11 +132,7 @@ export function AssistantPanel(): ReactElement {
   const skillContext = skillContextFor(shownTab, draft, pc, dropped)
   const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, true)
 
-  const lastUserText = useMemo(() => {
-    const items = state?.items ?? []
-    for (let i = items.length - 1; i >= 0; i--) if (items[i].role === 'user') return items[i].text ?? ''
-    return ''
-  }, [state])
+  const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
   const reportSendError = (err: unknown) => {
     const key = getErrorKey(err)
@@ -157,7 +153,7 @@ export function AssistantPanel(): ReactElement {
       // over once the message is stored, so its load shows it; after a failed
       // send the chat still exists, so it takes over then too.
       let tab: AssistantTab
-      setDraftPending({ item: itemKey(draft), text })
+      setDraftPending({ item: itemKey(draft), text, tags: tagged })
       try {
         tab = await createItemChat.mutateAsync(draft)
       } catch (err) {
@@ -179,7 +175,7 @@ export function AssistantPanel(): ReactElement {
     // An item's chat is about that item; only General sends the page.
     const context = shownTab?.kind === 'item' || dropped ? null : pc
     setDroppedFor(null)
-    setState((s) => addOptimisticUser(s, text))
+    setState((s) => addOptimisticUser(s, text, tagged))
     try {
       await send.mutateAsync({ conversationId, text, context, tags })
       return true
@@ -312,7 +308,7 @@ export function AssistantPanel(): ReactElement {
           turnInFlight={turnInFlight}
           answering={answer.isPending}
           onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
-          onRetry={lastUserText && !turnInFlight ? () => void doSend(lastUserText) : null}
+          onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
           onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
           olderStatus={olderStatus}
           webUrl={status.data?.web_url}

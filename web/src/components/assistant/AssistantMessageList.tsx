@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Spinner } from '@/components/ui/Spinner'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
 import { inAppPath } from '@/utils/assistantLinks'
+import { tagSegments } from '@/utils/assistantTags'
 import { ApprovalCard } from './ApprovalCard'
 import { ToolCard } from './ToolCard'
 
@@ -152,7 +153,20 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
                       })}
                     </span>
                   )}
-                  {item.text}
+                  {tagSegments(item.text ?? '', item.tags ?? []).map((seg, n) =>
+                    seg.tag?.path ? (
+                      <Link
+                        key={n}
+                        to={seg.tag.path}
+                        data-testid="assistant-user-tag"
+                        className="underline decoration-white/60 hover:decoration-white"
+                      >
+                        {seg.text}
+                      </Link>
+                    ) : (
+                      <span key={n}>{seg.text}</span>
+                    ),
+                  )}
                 </div>
               </div>
             )

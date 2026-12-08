@@ -166,9 +166,19 @@ function createRenderer(graph: Graph, container: HTMLElement) {
     },
     primitives: {
       nodes: {
-        // One ring over the fill: the fill still follows the `color` style, so a faded node greys out.
+        // A 1 px ring over the fill. The transparent fill border after it is needed: a lone border makes
+        // the shader colour everything inside the ring with that border's colour, hiding `layerFill`.
+        // With it the fill shows inside the ring and still follows the `color` style, so a faded node greys out.
         variables: { borderColor: { type: 'color', default: 'transparent' } },
-        layers: [layerFill(), layerBorder({ borders: [{ size: 1, mode: 'pixels', color: { attribute: 'borderColor' } }] })],
+        layers: [
+          layerFill(),
+          layerBorder({
+            borders: [
+              { size: 1, mode: 'pixels', color: { attribute: 'borderColor' } },
+              { size: 0, fill: true, color: 'transparent' },
+            ],
+          }),
+        ],
       },
       edges: {
         paths: [pathLine(), pathCurved(), pathLoop()],

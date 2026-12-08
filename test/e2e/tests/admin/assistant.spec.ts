@@ -669,4 +669,76 @@ test.describe('AI assistant (admin)', () => {
     await expect(input).toHaveValue(text);
     expect(await adminTurns(request, seen)).toHaveLength(0);
   });
+
+  test('@ tags: the popup narrows as you type, a picked item reaches the assistant, and the message links it', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    const key = projectKey();
+    const word = 'tagz' + randomUUID().replace(/[^a-f]/g, '').slice(0, 6);
+    await api.createProject(request, specAdmin().token, key, `Assistant ${key}`);
+    itemProjects.push(key);
+    await api.createWorkItem(request, specAdmin().token, key, { title: `${word} alpha`, type: 'task' });
+    const beta = await api.createWorkItem(request, specAdmin().token, key, { title: `${word}zz beta`, type: 'task' });
+    await page.goto(`/d/projects/${key}/items`);
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    const listbox = panel.getByRole('listbox', { name: 'Tags', exact: true });
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.pressSequentially(`@${word}`);
+    await expect(panel.getByTestId('assistant-tag-option')).toHaveCount(2, { timeout: 10000 });
+    await input.pressSequentially('zz');
+    await expect(panel.getByTestId('assistant-tag-option')).toHaveCount(1);
+    // Enter is held while the rows are for an earlier query, so wait until they are current for the typed text.
+    await expect(listbox).toHaveAttribute('aria-busy', 'false');
+    await input.press('Enter');
+    const label = `@${key}-${beta.item_number}`;
+    await expect(input).toHaveValue(`${label} `);
+    await expect(panel.getByTestId('assistant-tag-chip')).toContainText(label);
+    await input.pressSequentially('summarise this');
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].text).toContain('[Weaver tagged context');
+    expect(turns[0].text).toContain(`### Work item ${key}-${beta.item_number}: ${word}zz beta`);
+    expect(turns[0].text.indexOf('[End tagged context]')).toBeLessThan(turns[0].text.indexOf('summarise this'));
+    expect(turns[0].text.endsWith(`${label} summarise this`)).toBe(true);
+    const link = panel.getByTestId('assistant-user-tag');
+    await expect(link).toHaveText(label);
+    await expect(link).toHaveAttribute('href', `/d/projects/${key}/items/${beta.item_number}`);
+  });
+
+  test('@ tags: a project tag sends its in-progress items and recent activity', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    const key = projectKey();
+    await api.createProject(request, specAdmin().token, key, `Assistant ${key}`);
+    itemProjects.push(key);
+    const item = await api.createWorkItem(request, specAdmin().token, key, { title: 'Ship it', type: 'task' });
+    // The default workflow's path to In progress, as test/e2e/tests/workitems/done-effect.spec.ts walks it.
+    await api.updateWorkItem(request, specAdmin().token, key, item.item_number, { status: 'open' });
+    await api.updateWorkItem(request, specAdmin().token, key, item.item_number, { status: 'in_progress' });
+    await page.goto(`/d/projects/${key}/items`);
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    const listbox = panel.getByRole('listbox', { name: 'Tags', exact: true });
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.pressSequentially(`@${key}`);
+    const projectRow = panel.getByTestId('assistant-tag-option').filter({ hasText: `Assistant ${key}` });
+    await expect(projectRow).toHaveCount(1, { timeout: 10000 });
+    // A click picks whatever row it lands on, so wait until the rows are current for the typed text.
+    await expect(listbox).toHaveAttribute('aria-busy', 'false');
+    await projectRow.click();
+    await expect(input).toHaveValue(new RegExp(`^@(\\S+/)?${key} $`));
+    await expect(panel.getByTestId('assistant-tag-chip')).toHaveCount(1);
+    await input.pressSequentially('what is happening');
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].text).toContain(`### Project ${key}: Assistant ${key}`);
+    expect(turns[0].text).toContain('Items by status category:');
+    expect(turns[0].text).toContain('In progress:');
+    expect(turns[0].text).toContain(`${key}-${item.item_number} Ship it`);
+    expect(turns[0].text).toContain('Recent activity (last 14 days, newest first):');
+    await expect(panel.getByTestId('assistant-user-tag')).toHaveAttribute('href', `/d/projects/${key}`);
+  });
 });

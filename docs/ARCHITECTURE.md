@@ -480,6 +480,17 @@ Claude credentials.
   preamble. The stored user message keeps the text as typed plus `skill {id, scope, name,
   version}`. Design:
   [assistant skills](superpowers/specs/2026-12-06-assistant-skills-design.md).
+- An `@` in the chat input tags work items, projects, milestones, repositories, memories and
+  namespaces. The popup calls `GET /api/v1/assistant/tags` (`AssistantTagService.Search`,
+  `api/internal/service/assistant_tags_search.go`), which searches only what the caller may see. A query shaped like a label (`ns/…`, `KEY:name`,
+  `repo:mem`) finds what that label names.
+  `Send` takes the picked tags with the text, and `AssistantTagService.Render`
+  (`api/internal/service/assistant_tags_render.go`) turns them into a `[Weaver tagged context …]`
+  block (10 tags and 32 KiB at most) that follows the page-context preamble and precedes the
+  user's own words. A tag whose entity is gone or hidden fails the send with
+  `assistant_tag_unavailable`, before the runner is touched. The stored user message keeps the
+  text as typed plus `tags`, which the transcript links and Retry resends. Design:
+  [assistant @ tags](superpowers/specs/2026-12-08-assistant-at-tags-design.md).
 - An `approval_requested` event carries the tool's input (`assistant.Event.Input`, left out past
   128 KiB), and the API stores it with the approval message. The panel draws a dedicated card for
   the transition-action tools (`web/src/components/assistant/TransitionActionApproval.tsx`) and

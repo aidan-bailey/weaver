@@ -2439,5 +2439,19 @@
   "memories.proposals.acceptConfirm": "Aceptar",
   "memories.proposals.accepted": "Propuesta aceptada",
   "memories.index.ranked": "Ordenado por hechos",
-  "memories.index.ordered": "Ordenado por ruta"
+  "memories.index.ordered": "Ordenado por ruta",
+  "assistant.tags.picker": "Etiquetas",
+  "assistant.tags.kind.work_item": "Elementos de trabajo",
+  "assistant.tags.kind.project": "Proyectos",
+  "assistant.tags.kind.milestone": "Hitos",
+  "assistant.tags.kind.namespace": "Espacios de nombres",
+  "assistant.tags.kind.repository": "Repositorios",
+  "assistant.tags.kind.memories": "Memorias del repositorio",
+  "assistant.tags.loading": "Buscando…",
+  "assistant.tags.none": "Sin coincidencias",
+  "assistant.tags.searchFailed": "La búsqueda falló",
+  "assistant.tags.chips": "Etiquetado",
+  "errors.assistant_tag_invalid": "Una etiqueta de este mensaje no es válida. Elimínala y vuelve a elegirla desde la búsqueda con @.",
+  "errors.assistant_tag_unavailable": "No se encuentra {{tag}}, o no puedes verlo. Elimina la etiqueta e inténtalo de nuevo.",
+  "errors.assistant_tags_too_many": "Un mensaje puede etiquetar como máximo {{max}} elementos."
 }

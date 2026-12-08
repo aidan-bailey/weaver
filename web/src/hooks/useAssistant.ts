@@ -11,7 +11,7 @@ import {
   sendAssistantMessage,
   streamAssistantEvents,
 } from '@/api/assistant'
-import type { AssistantItemRef, AssistantPageContext } from '@/api/assistantTypes'
+import type { AssistantItemRef, AssistantPageContext, AssistantTagRef } from '@/api/assistantTypes'
 import { assistantEventChangesData } from '@/utils/assistantRefresh'
 import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
 
@@ -161,8 +161,17 @@ export function useAssistantConversation(open: boolean, conversationId: string |
 export function useSendAssistantMessage() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ conversationId, text, context }: { conversationId: string; text: string; context: AssistantPageContext | null }) =>
-      sendAssistantMessage(conversationId, text, context),
+    mutationFn: ({
+      conversationId,
+      text,
+      context,
+      tags,
+    }: {
+      conversationId: string
+      text: string
+      context: AssistantPageContext | null
+      tags: AssistantTagRef[]
+    }) => sendAssistantMessage(conversationId, text, context, tags),
     onSuccess: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
   })
 }

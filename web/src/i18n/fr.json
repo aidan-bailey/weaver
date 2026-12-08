@@ -2439,5 +2439,19 @@
   "memories.proposals.acceptConfirm": "Accepter",
   "memories.proposals.accepted": "Proposition acceptée",
   "memories.index.ranked": "Classé par faits",
-  "memories.index.ordered": "Trié par chemin"
+  "memories.index.ordered": "Trié par chemin",
+  "assistant.tags.picker": "Mentions",
+  "assistant.tags.kind.work_item": "Éléments de travail",
+  "assistant.tags.kind.project": "Projets",
+  "assistant.tags.kind.milestone": "Jalons",
+  "assistant.tags.kind.namespace": "Espaces de noms",
+  "assistant.tags.kind.repository": "Dépôts",
+  "assistant.tags.kind.memories": "Mémoires du dépôt",
+  "assistant.tags.loading": "Recherche…",
+  "assistant.tags.none": "Aucun résultat",
+  "assistant.tags.searchFailed": "La recherche a échoué",
+  "assistant.tags.chips": "Mentionné",
+  "errors.assistant_tag_invalid": "Une mention de ce message n'est pas valide. Supprimez-la et choisissez-la de nouveau depuis la recherche @.",
+  "errors.assistant_tag_unavailable": "{{tag}} est introuvable, ou vous ne pouvez pas le voir. Supprimez la mention et réessayez.",
+  "errors.assistant_tags_too_many": "Un message peut mentionner au plus {{max}} éléments."
 }

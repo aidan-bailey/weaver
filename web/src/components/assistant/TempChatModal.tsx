@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
 import { AssistantStreamError, closeAssistantConversation } from '@/api/assistant'
+import type { AssistantStoredTag } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
@@ -13,10 +14,14 @@ import {
   useCreateTempConversation,
   useSendAssistantMessage,
 } from '@/hooks/useAssistant'
-import { addOptimisticUser } from '@/utils/assistantTranscript'
+import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
+import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
+
+/** No page context: @ search ranks nothing first. */
+const NO_TAG_CONTEXT = {}
 
 /** The temp chat's conversation was deleted on the server (closed elsewhere, or swept). */
 function isGone(err: unknown): boolean {
@@ -36,14 +41,14 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   // null until the first message creates the conversation.
   const [conversationId, setConversationId] = useState<string | null>(null)
   // The first message, on screen while its conversation is created and it is stored.
-  const [pendingText, setPendingText] = useState<string | null>(null)
+  const [pending, setPending] = useState<{ text: string; tags: AssistantStoredTag[] } | null>(null)
   const [ended, setEnded] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [skillError, setSkillError] = useState<string | null>(null)
   const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
   const state = useMemo(
-    () => (loadedState && pendingText !== null ? addOptimisticUser(loadedState, pendingText) : loadedState),
-    [loadedState, pendingText],
+    () => (loadedState && pending !== null ? addOptimisticUser(loadedState, pending.text, pending.tags) : loadedState),
+    [loadedState, pending],
   )
   const createTemp = useCreateTempConversation()
   const send = useSendAssistantMessage()
@@ -83,7 +88,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
 
   const reportSendError = (err: unknown) => {
     const key = getErrorKey(err)
-    if (key === 'assistant_skill_unknown') {
+    if (key && SEND_ERRORS_UNDER_BOX.includes(key)) {
       setSkillError(getLocalizedError(err, t, 'assistant.sendFailed'))
     } else if (key !== 'assistant_turn_in_flight') {
       setActionError(getLocalizedError(err, t, 'assistant.sendFailed'))
@@ -91,19 +96,20 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   }
 
   /** Resolves true when the message was accepted, so the input can clear. */
-  const doSend = async (text: string): Promise<boolean> => {
+  const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
     setActionError(null)
     setSkillError(null)
+    const tags = tagged.map((tag) => tag.ref)
     if (conversationId === null) {
       // The first message creates the chat; it takes over once the message is
       // stored, so its load shows it. After a failed send it still exists, so
       // it takes over then too.
-      setPendingText(text)
+      setPending({ text, tags: tagged })
       let id: string
       try {
         id = (await createTemp.mutateAsync()).id
       } catch (err) {
-        setPendingText(null)
+        setPending(null)
         reportSendError(err)
         return false
       }
@@ -116,20 +122,20 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
       idRef.current = id
       let sent = true
       try {
-        await send.mutateAsync({ conversationId: id, text, context: null })
+        await send.mutateAsync({ conversationId: id, text, context: null, tags })
       } catch (err) {
         sent = false
         reportSendError(err)
       }
       if (!mountedRef.current) return false // closed meanwhile: the cleanup deleted it
-      setPendingText(null)
+      setPending(null)
       setEnded(false)
       adopt(id)
       return sent
     }
-    setState((s) => addOptimisticUser(s, text))
+    setState((s) => addOptimisticUser(s, text, tagged))
     try {
-      await send.mutateAsync({ conversationId, text, context: null })
+      await send.mutateAsync({ conversationId, text, context: null, tags })
       return true
     } catch (err) {
       if (isGone(err)) {
@@ -157,11 +163,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   }
 
   const turnInFlight = state?.turnInFlight ?? false
-  const lastUserText = useMemo(() => {
-    const items = state?.items ?? []
-    for (let i = items.length - 1; i >= 0; i--) if (items[i].role === 'user') return items[i].text ?? ''
-    return ''
-  }, [state])
+  const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
   return (
     <Modal open onClose={onClose} onEscape={onClose} dismissable={false} className="flex h-[min(80dvh,40rem)] flex-col !overflow-hidden !p-0">
@@ -194,7 +196,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
             turnInFlight={turnInFlight}
             answering={answer.isPending}
             onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
-            onRetry={lastUserText && !turnInFlight && conversationId !== null ? () => void doSend(lastUserText) : null}
+            onRetry={lastUser?.text && !turnInFlight && conversationId !== null ? () => void doSend(lastUser.text, lastUser.tags) : null}
             onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
             olderStatus={olderStatus}
             webUrl={status.data?.web_url}
@@ -216,6 +218,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
             error={skillError}
             onEdit={() => setSkillError(null)}
             skills={skills}
+            tagContext={NO_TAG_CONTEXT}
           />
         </footer>
       </div>

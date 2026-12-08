@@ -2439,5 +2439,19 @@
   "memories.proposals.acceptConfirm": "承認",
   "memories.proposals.accepted": "提案を承認しました",
   "memories.index.ranked": "ファクトで順位付け",
-  "memories.index.ordered": "パス順"
+  "memories.index.ordered": "パス順",
+  "assistant.tags.picker": "タグ",
+  "assistant.tags.kind.work_item": "作業項目",
+  "assistant.tags.kind.project": "プロジェクト",
+  "assistant.tags.kind.milestone": "マイルストーン",
+  "assistant.tags.kind.namespace": "名前空間",
+  "assistant.tags.kind.repository": "リポジトリ",
+  "assistant.tags.kind.memories": "リポジトリのメモリ",
+  "assistant.tags.loading": "検索中…",
+  "assistant.tags.none": "一致なし",
+  "assistant.tags.searchFailed": "検索に失敗しました",
+  "assistant.tags.chips": "タグ付け済み",
+  "errors.assistant_tag_invalid": "このメッセージのタグが無効です。削除して、@検索から選び直してください。",
+  "errors.assistant_tag_unavailable": "{{tag}} が見つからないか、表示する権限がありません。タグを削除してもう一度お試しください。",
+  "errors.assistant_tags_too_many": "1 件のメッセージでタグ付けできるのは最大 {{max}} 件です。"
 }

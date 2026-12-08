@@ -2439,5 +2439,19 @@
   "memories.proposals.acceptConfirm": "接受",
   "memories.proposals.accepted": "提案已接受",
   "memories.index.ranked": "按事实排序",
-  "memories.index.ordered": "按路径排序"
+  "memories.index.ordered": "按路径排序",
+  "assistant.tags.picker": "标签",
+  "assistant.tags.kind.work_item": "工作项",
+  "assistant.tags.kind.project": "项目",
+  "assistant.tags.kind.milestone": "里程碑",
+  "assistant.tags.kind.namespace": "命名空间",
+  "assistant.tags.kind.repository": "仓库",
+  "assistant.tags.kind.memories": "仓库记忆",
+  "assistant.tags.loading": "搜索中…",
+  "assistant.tags.none": "没有匹配项",
+  "assistant.tags.searchFailed": "搜索失败",
+  "assistant.tags.chips": "已标记",
+  "errors.assistant_tag_invalid": "此消息中的某个标签无效。请删除它，然后从 @ 搜索中重新选择。",
+  "errors.assistant_tag_unavailable": "找不到 {{tag}}，或您无权查看。请删除该标签后重试。",
+  "errors.assistant_tags_too_many": "一条消息最多可以标记 {{max}} 项。"
 }

@@ -1,4 +1,10 @@
-import type { AssistantConversationView, AssistantEvent, AssistantInvokedSkill, AssistantMessage } from '@/api/assistantTypes'
+import type {
+  AssistantConversationView,
+  AssistantEvent,
+  AssistantInvokedSkill,
+  AssistantMessage,
+  AssistantStoredTag,
+} from '@/api/assistantTypes'
 
 export interface TranscriptItem {
   key: string
@@ -15,6 +21,8 @@ export interface TranscriptItem {
   input?: unknown
   /** The skill a user message invoked. */
   skill?: AssistantInvokedSkill
+  /** The @ tags a user message carried; their labels in the text become links. */
+  tags?: AssistantStoredTag[]
 }
 
 export interface TranscriptState {
@@ -33,7 +41,12 @@ function itemFromMessage(m: AssistantMessage): TranscriptItem {
   const base: TranscriptItem = { key: m.id, role: m.role }
   switch (m.role) {
     case 'user':
-      return { ...base, text: c.text ?? '', ...(c.skill ? { skill: c.skill } : {}) }
+      return {
+        ...base,
+        text: c.text ?? '',
+        ...(c.skill ? { skill: c.skill } : {}),
+        ...(c.tags?.length ? { tags: c.tags } : {}),
+      }
     case 'assistant':
       return { ...base, text: c.text ?? '' }
     case 'tool':
@@ -128,7 +141,16 @@ export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): Tran
 let optimisticId = 0
 
 /** Shows the user's message at once and marks the turn in flight. */
-export function addOptimisticUser(s: TranscriptState, text: string): TranscriptState {
+export function addOptimisticUser(s: TranscriptState, text: string, tags: AssistantStoredTag[] = []): TranscriptState {
   optimisticId += 1
-  return { ...s, turnInFlight: true, items: [...s.items, { key: `local-${optimisticId}`, role: 'user', text }] }
+  const item: TranscriptItem = { key: `local-${optimisticId}`, role: 'user', text, ...(tags.length ? { tags } : {}) }
+  return { ...s, turnInFlight: true, items: [...s.items, item] }
+}
+
+/** The last user message with its tags, which Retry sends again; null when there is none. */
+export function lastUserTurn(items: TranscriptItem[]): { text: string; tags: AssistantStoredTag[] } | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].role === 'user') return { text: items[i].text ?? '', tags: items[i].tags ?? [] }
+  }
+  return null
 }

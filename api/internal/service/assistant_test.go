@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -2421,6 +2422,152 @@ func TestSkillsInEffect_Gated(t *testing.T) {
 	*e.settings.enabled = false
 	if _, err := e.svc.SkillsInEffect(ctx, e.admin, "", ""); !errors.Is(err, errAssistantUnavailable) {
 		t.Fatalf("disabled: %v", err)
+	}
+}
+
+// --- @ tags: Send and SearchTags ---
+
+// asvTags is a fake AssistantTags that records its arguments.
+type asvTags struct {
+	mu      sync.Mutex
+	block   string
+	stored  []model.AssistantStoredTag
+	results []model.AssistantTagResult
+	err     error
+
+	renderRefs []model.AssistantTagRef
+	renderCtx  model.AssistantTagContext
+	renders    int
+}
+
+func (f *asvTags) Search(context.Context, *model.AuthInfo, string, model.AssistantTagContext) ([]model.AssistantTagResult, error) {
+	return f.results, f.err
+}
+
+func (f *asvTags) Render(_ context.Context, _ *model.AuthInfo, refs []model.AssistantTagRef, c model.AssistantTagContext) (string, []model.AssistantStoredTag, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renders++
+	f.renderRefs, f.renderCtx = refs, c
+	return f.block, f.stored, f.err
+}
+
+func asvTagRef() model.AssistantTagRef {
+	return model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "personal", ProjectKey: "ADEVT", Number: 22}
+}
+
+func TestAssistantSend_TagsJoinedAndStored(t *testing.T) {
+	e := newAsvEnv(t)
+	ref := asvTagRef()
+	fake := &asvTags{block: "[TAG BLOCK]", stored: []model.AssistantStoredTag{{Kind: model.AssistantTagWorkItem, Label: "@ADEVT-22", Ref: ref}}}
+	e.svc.tags = fake
+	pc := &model.AssistantPageContext{Namespace: "personal", ProjectKey: "ADEVT", Page: "board"}
+	m, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hello", pc, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preamble := e.svc.preambleFor(context.Background(), e.admin, pc)
+	if want := preamble + "\n\n[TAG BLOCK]\n\nhello"; e.runner.turnsCopy()[0].Text != want {
+		t.Fatalf("turn text %q, want %q", e.runner.turnsCopy()[0].Text, want)
+	}
+	if fake.renderCtx != (model.AssistantTagContext{Namespace: "personal", ProjectKey: "ADEVT"}) {
+		t.Fatalf("render context %+v", fake.renderCtx)
+	}
+	if len(fake.renderRefs) != 1 || fake.renderRefs[0] != ref {
+		t.Fatalf("render refs %+v", fake.renderRefs)
+	}
+	var stored struct {
+		Text string                     `json:"text"`
+		Tags []model.AssistantStoredTag `json:"tags"`
+	}
+	if err := json.Unmarshal(m.Content, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Text != "hello" || !reflect.DeepEqual(stored.Tags, fake.stored) {
+		t.Fatalf("stored %s", m.Content)
+	}
+}
+
+func TestAssistantSend_NoTagsNoRender(t *testing.T) {
+	e := newAsvEnv(t)
+	fake := &asvTags{block: "[TAG BLOCK]"}
+	e.svc.tags = fake
+	m, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hello", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.renders != 0 || e.runner.turnsCopy()[0].Text != "hello" || string(m.Content) != `{"text":"hello"}` {
+		t.Fatalf("renders %d, turn %q, stored %s", fake.renders, e.runner.turnsCopy()[0].Text, m.Content)
+	}
+}
+
+func TestAssistantSend_ItemChatTagContext(t *testing.T) {
+	e := newAsvEnv(t)
+	fake := &asvTags{block: "[TAG BLOCK]"}
+	e.svc.tags = fake
+	conv := e.itemConv(t, e.admin.UserID, 92)
+	pc := &model.AssistantPageContext{Namespace: "other", ProjectKey: "TF", Page: "board"}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "go", pc, asvTagRef()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.renderCtx != (model.AssistantTagContext{Namespace: "acme", ProjectKey: "ADEVT"}) {
+		t.Fatalf("render context %+v, want the chat's item", fake.renderCtx)
+	}
+}
+
+func TestAssistantSend_TagErrorBeforeTurn(t *testing.T) {
+	e := newAsvEnv(t)
+	fake := &asvTags{err: errTagUnavailable("@ADEVT-9")}
+	e.svc.tags = fake
+	ctx := context.Background()
+	_, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hello", nil, asvTagRef())
+	key, params := model.ErrorKey(err)
+	if !errors.Is(err, model.ErrValidation) || key != "assistant_tag_unavailable" || params["tag"] != "@ADEVT-9" {
+		t.Fatalf("got %v (%s %v)", err, key, params)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns sent", n)
+	}
+	if n := len(e.repo.messages()); n != 0 {
+		t.Fatalf("%d messages stored", n)
+	}
+	fake.err = nil
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hello", nil, asvTagRef()); err != nil {
+		t.Fatalf("the turn was left claimed: %v", err)
+	}
+}
+
+func TestAssistantSend_NilTagsRefusesTags(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	_, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hello", nil, asvTagRef())
+	key, params := model.ErrorKey(err)
+	if !errors.Is(err, model.ErrValidation) || key != "assistant_tag_unavailable" || params["tag"] != "@ADEVT-22" {
+		t.Fatalf("got %v (%s %v)", err, key, params)
+	}
+	if n := len(e.runner.turnsCopy()); n != 0 {
+		t.Fatalf("%d turns sent", n)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "hello", nil); err != nil {
+		t.Fatalf("a send without tags: %v", err)
+	}
+}
+
+func TestAssistantSearchTags_Gate(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	if _, err := e.svc.SearchTags(ctx, user, "AD", "", ""); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("non-admin: %v", err)
+	}
+	got, err := e.svc.SearchTags(ctx, e.admin, "AD", "", "")
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("nil Tags: %v %v", got, err)
+	}
+	e.svc.tags = &asvTags{}
+	got, err = e.svc.SearchTags(ctx, e.admin, "AD", "personal", "ADEVT")
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty results must be non-nil: %v %v", got, err)
 	}
 }
 

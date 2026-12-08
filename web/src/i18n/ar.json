@@ -2439,5 +2439,19 @@
   "memories.proposals.acceptConfirm": "قبول",
   "memories.proposals.accepted": "تم قبول الاقتراح",
   "memories.index.ranked": "مرتّب حسب الحقائق",
-  "memories.index.ordered": "مرتّب حسب المسار"
+  "memories.index.ordered": "مرتّب حسب المسار",
+  "assistant.tags.picker": "الوسوم",
+  "assistant.tags.kind.work_item": "عناصر العمل",
+  "assistant.tags.kind.project": "المشاريع",
+  "assistant.tags.kind.milestone": "المراحل",
+  "assistant.tags.kind.namespace": "مساحات الأسماء",
+  "assistant.tags.kind.repository": "المستودعات",
+  "assistant.tags.kind.memories": "ذاكرة المستودع",
+  "assistant.tags.loading": "جارٍ البحث…",
+  "assistant.tags.none": "لا توجد نتائج",
+  "assistant.tags.searchFailed": "فشل البحث",
+  "assistant.tags.chips": "موسوم",
+  "errors.assistant_tag_invalid": "وسم في هذه الرسالة غير صالح. احذفه ثم اخترْه مجددًا من بحث @.",
+  "errors.assistant_tag_unavailable": "تعذر العثور على {{tag}} أو لا يمكنك رؤيته. احذف الوسم وحاول مرة أخرى.",
+  "errors.assistant_tags_too_many": "يمكن لرسالة واحدة وسم {{max}} عناصر كحد أقصى."
 }

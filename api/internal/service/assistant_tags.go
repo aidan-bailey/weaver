@@ -144,9 +144,10 @@ func (s *AssistantTagService) visibleRepos(ctx context.Context, info *model.Auth
 	return all, nil
 }
 
-// validateTagRefs checks each ref's shape, collapses exact duplicates (keeping
-// first-seen order) and enforces the per-message limit. It does not check that
-// the entities exist or are visible; resolution does.
+// validateTagRefs checks each ref's shape, reduces it to the fields of its
+// kind (with UUIDs in canonical form), collapses duplicates (keeping first-seen
+// order) and enforces the per-message limit. It does not check that the
+// entities exist or are visible; resolution does.
 func validateTagRefs(refs []model.AssistantTagRef) ([]model.AssistantTagRef, error) {
 	seen := make(map[model.AssistantTagRef]bool, len(refs))
 	out := make([]model.AssistantTagRef, 0, len(refs))
@@ -155,6 +156,7 @@ func validateTagRefs(refs []model.AssistantTagRef) ([]model.AssistantTagRef, err
 			return nil, model.NewKeyedError(model.ErrValidation, "assistant_tag_invalid",
 				"a tag is malformed", nil)
 		}
+		ref = normalizeTagRef(ref)
 		if seen[ref] {
 			continue
 		}
@@ -166,6 +168,29 @@ func validateTagRefs(refs []model.AssistantTagRef) ([]model.AssistantTagRef, err
 			"too many tags in one message", map[string]string{"max": strconv.Itoa(assistantMaxTags)})
 	}
 	return out, nil
+}
+
+// normalizeTagRef keeps only the fields that belong to a valid ref's kind and
+// writes its UUIDs in canonical form, so equal refs compare equal.
+func normalizeTagRef(ref model.AssistantTagRef) model.AssistantTagRef {
+	canon := func(s string) string {
+		id, _ := uuid.Parse(s)
+		return id.String()
+	}
+	out := model.AssistantTagRef{Kind: ref.Kind}
+	switch ref.Kind {
+	case model.AssistantTagWorkItem:
+		out.Namespace, out.ProjectKey, out.Number = ref.Namespace, ref.ProjectKey, ref.Number
+	case model.AssistantTagProject:
+		out.Namespace, out.ProjectKey = ref.Namespace, ref.ProjectKey
+	case model.AssistantTagNamespace:
+		out.Namespace = ref.Namespace
+	case model.AssistantTagMilestone:
+		out.Namespace, out.ProjectKey, out.MilestoneID = ref.Namespace, ref.ProjectKey, canon(ref.MilestoneID)
+	case model.AssistantTagRepository, model.AssistantTagMemories:
+		out.RepositoryID = canon(ref.RepositoryID)
+	}
+	return out
 }
 
 func validTagRef(ref model.AssistantTagRef) bool {
@@ -264,7 +289,8 @@ func escapeLike(s string) string {
 }
 
 // cleanBlockText prepares multi-line user text for the tagged-context block.
-// It drops control characters other than newline and tab, cuts to max runes
+// It drops control characters other than newline and tab, turns the Unicode
+// line and paragraph separators into newlines, cuts to max runes
 // (reporting whether it cut), and defuses any line that starts like a block
 // marker ("[Weaver ..." or "[End ...") by turning its opening bracket into a
 // parenthesis, so the text can neither close nor forge the block. Other
@@ -274,6 +300,9 @@ func cleanBlockText(s string, max int) (string, bool) {
 	n := 0
 	cut := false
 	for _, r := range s {
+		if r == '\u2028' || r == '\u2029' {
+			r = '\n'
+		}
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			continue
 		}

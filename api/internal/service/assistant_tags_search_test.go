@@ -29,6 +29,11 @@ type fakeTagStore struct {
 	inProgress  []model.TagItemLine
 	activity    []model.TagActivity
 	activityErr error
+
+	gotSince       time.Time
+	gotActLimit    int
+	gotProgLimit   int
+	gotCatProjects []uuid.UUID
 }
 
 func (f *fakeTagStore) SearchWorkItems(_ context.Context, s model.TagItemSearch) ([]model.TagItemHit, error) {
@@ -47,15 +52,18 @@ func (f *fakeTagStore) WorkItemDetail(context.Context, uuid.UUID, int) (*model.T
 	return f.detail, f.detailErr
 }
 
-func (f *fakeTagStore) CategoryCounts(context.Context, []uuid.UUID) (map[uuid.UUID]map[string]int, error) {
+func (f *fakeTagStore) CategoryCounts(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]map[string]int, error) {
+	f.gotCatProjects = ids
 	return f.categories, nil
 }
 
-func (f *fakeTagStore) InProgressItems(context.Context, uuid.UUID, int) ([]model.TagItemLine, error) {
+func (f *fakeTagStore) InProgressItems(_ context.Context, _ uuid.UUID, limit int) ([]model.TagItemLine, error) {
+	f.gotProgLimit = limit
 	return f.inProgress, nil
 }
 
-func (f *fakeTagStore) ProjectActivity(context.Context, uuid.UUID, time.Time, int) ([]model.TagActivity, error) {
+func (f *fakeTagStore) ProjectActivity(_ context.Context, _ uuid.UUID, since time.Time, limit int) ([]model.TagActivity, error) {
+	f.gotSince, f.gotActLimit = since, limit
 	return f.activity, f.activityErr
 }
 

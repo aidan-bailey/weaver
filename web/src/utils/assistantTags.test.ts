@@ -162,6 +162,37 @@ describe('orderTagResults', () => {
     const m1 = r('memories', '@m1')
     expect(orderTagResults([n1, w1, r1, w2, m1])).toEqual([w1, w2, n1, r1, m1])
   })
+
+  const row = (kind: AssistantTagResult['kind'], label: string): AssistantTagResult => ({ kind, label, title: label, ref: { kind } })
+
+  it('puts a kind whose label is exactly what was typed first', () => {
+    const w1 = row('work_item', '@ADEVT-12')
+    const w2 = row('work_item', '@ADEVT-31')
+    const repo = row('repository', '@weaver')
+    const mem = row('memories', '@weaver:memories')
+    // Items whose titles mention "weaver" no longer push the weaver repository down.
+    expect(orderTagResults([w1, w2, repo, mem], 'weaver')).toEqual([repo, w1, w2, mem])
+    expect(orderTagResults([w1, w2, repo, mem], 'WEAVER')).toEqual([repo, w1, w2, mem])
+    // A prefix is not exact: the usual order holds.
+    expect(orderTagResults([w1, w2, repo, mem], 'weav')).toEqual([w1, w2, repo, mem])
+    expect(orderTagResults([w1, w2, repo, mem], '')).toEqual([w1, w2, repo, mem])
+  })
+
+  it('counts a namespace-qualified label or query as exact', () => {
+    const w1 = row('work_item', '@ADEVT-1')
+    const project = row('project', '@personal/ADEVT')
+    expect(orderTagResults([w1, project], 'ADEVT')).toEqual([project, w1])
+    expect(orderTagResults([w1, row('project', '@ADEVT')], 'personal/ADEVT')).toEqual([row('project', '@ADEVT'), w1])
+    expect(orderTagResults([w1, project], 'personal/ADEVT')).toEqual([project, w1])
+  })
+
+  it('keeps TAG_KIND_ORDER among several exact kinds, and the server order inside each', () => {
+    const ns = row('namespace', '@loom')
+    const repo = row('repository', '@loom')
+    const w1 = row('work_item', '@LOOM-3')
+    const w2 = row('work_item', '@LOOM-4')
+    expect(orderTagResults([w1, w2, ns, repo], 'loom')).toEqual([ns, repo, w1, w2])
+  })
 })
 
 describe('storedFromResult', () => {

@@ -124,7 +124,7 @@ The mechanism is the builder's choice: `to_tsquery('simple', '<word>:*')` on `se
 
 - **Trigger:** the popup opens when the text between an `@` and the caret contains no whitespace (at most 64 characters), and that `@` is at the start of the text or follows whitespace or `(`. So `name@example.com` never opens it. The `/` skill picker keeps its own rule (a `/` at the start of the text). The two can't both be open, because a `/` token has no `@`.
 - **Behaviour:** it mirrors `SkillPicker`:
-  - a listbox above the box, grouped by kind with headings
+  - a listbox above the box, grouped by kind with headings: work items, projects, milestones, namespaces, repositories, memories; a kind holding a row whose label is exactly what was typed (ignoring case and a namespace qualifier) comes first, so `@weaver` leads with the weaver repository rather than the items that mention it
   - arrow keys move, Enter or Tab picks, Escape dismisses until the text changes
   - a press outside closes it
   - the textarea keeps focus

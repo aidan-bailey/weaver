@@ -35,10 +35,12 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   function submit(e: FormEvent) {
     e.preventDefault()
     setError('')
-    start.mutate(
-      { source_repository_id: selected || undefined, instructions: instructions.trim() || undefined },
-      { onSuccess: onStarted, onError: (err) => setError(getLocalizedError(err, t, 'agent.startFailed')) },
-    )
+    // Not mutate's own callbacks: the start makes the item's header swap its Start button for the
+    // live badge, which unmounts this modal, and a mutate-level callback is dropped once its
+    // component is gone. The promise settles either way, so onStarted always runs.
+    start
+      .mutateAsync({ source_repository_id: selected || undefined, instructions: instructions.trim() || undefined })
+      .then(onStarted, (err) => setError(getLocalizedError(err, t, 'agent.startFailed')))
   }
 
   if (splitting) {

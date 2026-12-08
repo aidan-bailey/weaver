@@ -303,7 +303,7 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 ### Loom agent sessions
 
 Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
-session from a work item, and the item's Agent tab shows it. Loom runs on the same machine; the
+session from a work item, and the Agents dock (`web/src/components/agent/AgentDock.tsx`) shows it beside any page. Loom runs on the same machine; the
 API and worker reach its integration listener at `LOOM_URL` with a bearer token
 (`api/internal/loom`), through `host.docker.internal` in Compose.
 
@@ -353,6 +353,10 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   and `Answer` don't store state. While namespaces are disabled, sessions in non-default
   namespaces are still listed (as the Inbox lists them) but their per-item reads 404 until
   namespaces are re-enabled.
+- `GET /user/agent-sessions` (`AgentSessionService.ListMine`) returns the caller's active sessions
+  on items assigned to them, closing ones included, across namespaces, in the dock strip's order.
+  The order is waiting on you first, then oldest first. The dock polls it every 30 s while open,
+  and refreshes it and the needs-you list when the shown session's live read disagrees with its row.
 - Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
   `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
   through the `close_step` machine (`wrapping_up`, `pausing`, `waiting_jobs`, `copying`,
@@ -408,7 +412,8 @@ API and worker reach its integration listener at `LOOM_URL` with a bearer token
   `transition_action_failed` warning in the PATCH response, and each action leaves a
   `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
-- The frontend polls: 5 s while the Agent tab is open on a live session, 30 s otherwise. The
+- The frontend polls: 5 s for the session the Agents dock shows while it is open, 30 s otherwise
+  (the item header's badge, the dock's strip, the Feed). The
   conversation components in `web/src/components/agent/` are ported from loom's web app.
 
 ### AI assistant

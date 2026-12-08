@@ -136,9 +136,29 @@ export function tagSegments(text: string, tags: AssistantStoredTag[]): TagSegmen
   return segments
 }
 
-/** The popup's rows grouped by kind in TAG_KIND_ORDER, keeping the server's order inside a kind. */
-export function orderTagResults(results: AssistantTagResult[]): AssistantTagResult[] {
-  const rank = (r: AssistantTagResult) => TAG_KIND_ORDER.indexOf(r.kind)
+/** What follows a namespace qualifier (`personal/ADEVT` → `ADEVT`), or the whole text without one. */
+const unqualified = (s: string) => s.slice(s.indexOf('/') + 1)
+
+/**
+ * Whether a result's label is what the person typed, ignoring case and a
+ * namespace qualifier on either side: `@weaver` for `weaver`,
+ * `@personal/ADEVT` for `ADEVT` or `personal/ADEVT`.
+ */
+function exactTag(label: string, query: string): boolean {
+  const l = label.replace(/^@/, '').toLowerCase()
+  const q = query.toLowerCase()
+  return q !== '' && (l === q || unqualified(l) === q || l === unqualified(q))
+}
+
+/**
+ * The popup's rows grouped by kind, keeping the server's order inside a kind.
+ * A kind holding a row whose label is exactly `query` (what was searched)
+ * comes first, so `@weaver` leads with the weaver repository rather than the
+ * items that mention it; otherwise kinds follow TAG_KIND_ORDER.
+ */
+export function orderTagResults(results: AssistantTagResult[], query = ''): AssistantTagResult[] {
+  const exactKinds = new Set(results.filter((r) => exactTag(r.label, query)).map((r) => r.kind))
+  const rank = (r: AssistantTagResult) => (exactKinds.has(r.kind) ? 0 : TAG_KIND_ORDER.length) + TAG_KIND_ORDER.indexOf(r.kind)
   return results
     .map((r, i) => ({ r, i }))
     .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)

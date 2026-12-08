@@ -769,11 +769,15 @@ test.describe('AI assistant (admin)', () => {
     const listbox = panel.getByRole('listbox', { name: 'Tags', exact: true });
     await expect(input).toBeEnabled({ timeout: 15000 });
     await input.pressSequentially(`@${key}`);
-    const projectRow = panel.getByTestId('assistant-tag-option').filter({ hasText: `Assistant ${key}` });
-    await expect(projectRow).toHaveCount(1, { timeout: 10000 });
-    // A click picks whatever row it lands on, so wait until the rows are current for the typed text.
+    const options = panel.getByTestId('assistant-tag-option');
+    await expect(options.filter({ hasText: `Assistant ${key}` })).toHaveCount(1, { timeout: 10000 });
+    // Enter is held while the rows are for an earlier query, so wait until they are current for the typed text.
     await expect(listbox).toHaveAttribute('aria-busy', 'false');
-    await projectRow.click();
+    // The project's own items match `@KEY` by display ID, but the project's label is exactly what was
+    // typed, so its row leads the popup and Enter picks it.
+    await expect(options.filter({ hasText: 'Ship it' })).toHaveCount(1);
+    await expect(options.first()).toContainText(`Assistant ${key}`);
+    await input.press('Enter');
     await expect(input).toHaveValue(new RegExp(`^@(\\S+/)?${key} $`));
     await expect(panel.getByTestId('assistant-tag-chip')).toHaveCount(1);
     await input.pressSequentially('what is happening');

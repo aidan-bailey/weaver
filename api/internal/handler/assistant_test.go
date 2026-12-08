@@ -117,6 +117,10 @@ func (r *ahtRepo) DeleteTemp(_ context.Context, id uuid.UUID) error {
 	return nil
 }
 
+func (r *ahtRepo) DeleteStaleTemp(context.Context, time.Time, []uuid.UUID) ([]model.AssistantConversation, error) {
+	return nil, nil
+}
+
 func (r *ahtRepo) ListOpenItemConversations(_ context.Context, user uuid.UUID) ([]model.AssistantItemConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

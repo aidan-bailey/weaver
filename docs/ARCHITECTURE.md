@@ -430,7 +430,9 @@ Claude credentials.
   turn and error events, numbered per conversation within one runner epoch.
 - A process starts with `--model`/`--effort` from the `assistant_model`/`assistant_effort` system
   settings (the Features card), which the API sends with every turn, else from the runner's
-  `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. Only a turn that starts a
+  `ASSISTANT_MODEL`/`ASSISTANT_EFFORT`, default `opus` at `medium`. A temp chat reads its own pair,
+  `assistant_temp_model`/`assistant_temp_effort`, else `sonnet` at `high`, never the main pair or
+  the runner's defaults. Only a turn that starts a
   process applies them, so a running chat keeps what it started with. Both values become argv:
   the API checks them on save and the runner again on each turn, against the validators in
   `api/internal/assistant/models.go`.
@@ -450,6 +452,16 @@ Claude credentials.
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
   `/assistant/conversation` remain for older clients.
+- A temp chat (the panel's **Temp chat** modal) is an `assistant_conversations` row with
+  `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
+  from the one-General-and-one-per-item unique index, which is therefore partial, so an
+  `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
+  creates one; it is never listed as a tab, sends no page context (so only global and personal
+  skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
+  approvals use the per-conversation routes, and closing it stops the process, revokes the key and
+  deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
+  over an hour with no live process, which a browser closed with the modal open leaves behind.
+  Design: [assistant temp chat](superpowers/specs/2026-12-08-assistant-temp-chat-design.md).
 - A General chat's panel sends the current page as context; `BuildPreamble`
   (`api/internal/service/assistant_preamble.go`) turns it, with a saved search's filters, into a
   bracketed preamble ahead of the user's text. An item chat ignores the page context: its preamble

@@ -31,6 +31,10 @@ const (
 	// assistantMaxChatsPerUser is how many live claude processes one user may
 	// hold; errAssistantTooManyChats names it in its params.
 	assistantMaxChatsPerUser = 4
+	// assistantTempIdle is how long a temp chat with no live process may sit
+	// untouched before the sweep deletes it (its browser closed without
+	// closing the modal).
+	assistantTempIdle = time.Hour
 
 	assistantKindGeneral = "general"
 	assistantKindItem    = "item"
@@ -65,6 +69,9 @@ type AssistantRepo interface {
 	// DeleteTemp deletes a temp chat and its transcript; any other
 	// conversation is left alone.
 	DeleteTemp(ctx context.Context, id uuid.UUID) error
+	// DeleteStaleTemp deletes the temp chats last active before idleBefore
+	// whose ID is not in keep, and returns them (for their keys).
+	DeleteStaleTemp(ctx context.Context, idleBefore time.Time, keep []uuid.UUID) ([]model.AssistantConversation, error)
 	SetClosed(ctx context.Context, id uuid.UUID, closed bool) error
 	Touch(ctx context.Context, id uuid.UUID) error
 	SetAPIKey(ctx context.Context, id uuid.UUID, keyID *uuid.UUID) error
@@ -1276,7 +1283,12 @@ func (s *AssistantService) StopAll(ctx context.Context) error {
 
 // Sweep revokes keys whose process is gone (the worker runs it every 60 s).
 // It skips a conversation touched in the last 2 minutes, whose process may not
-// be listed yet, and revokes nothing when the runner cannot be asked.
+// be listed yet, and revokes nothing when the runner cannot be asked. It also
+// deletes temp chats idle over assistantTempIdle with no live process, which a
+// browser closed without closing the modal leaves behind. The sweep runs in the
+// worker, so it holds no in-memory state to drop and none of the API's locks: a
+// Send that resolved such a row just before the delete fails, and the key it
+// minted expires with its 24 h lifetime.
 func (s *AssistantService) Sweep(ctx context.Context) error {
 	if !s.Available(ctx) {
 		return s.StopAll(ctx)
@@ -1294,6 +1306,17 @@ func (s *AssistantService) Sweep(ctx context.Context) error {
 		if isLive(live, c.ID) || c.UpdatedAt.After(cutoff) {
 			continue
 		}
+		s.revoke(ctx, c.ID, c.APIKeyID)
+	}
+	keep := make([]uuid.UUID, 0, len(live.Conversations))
+	for _, lc := range live.Conversations {
+		keep = append(keep, lc.ConversationID)
+	}
+	gone, err := s.repo.DeleteStaleTemp(ctx, s.now().Add(-assistantTempIdle), keep)
+	if err != nil {
+		return fmt.Errorf("deleting abandoned temp assistant conversations: %w", err)
+	}
+	for _, c := range gone {
 		s.revoke(ctx, c.ID, c.APIKeyID)
 	}
 	return nil

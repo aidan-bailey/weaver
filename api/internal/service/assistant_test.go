@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -118,6 +119,29 @@ func (r *asvRepo) DeleteTemp(_ context.Context, id uuid.UUID) error {
 	}
 	r.msgs = keep
 	return nil
+}
+
+// DeleteStaleTemp deletes and returns the temp rows last active before
+// idleBefore whose ID is not in keep, with their messages.
+func (r *asvRepo) DeleteStaleTemp(_ context.Context, idleBefore time.Time, keep []uuid.UUID) ([]model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AssistantConversation
+	for id, c := range r.convs {
+		if !c.Temporary || !c.LastActiveAt.Before(idleBefore) || slices.Contains(keep, id) {
+			continue
+		}
+		out = append(out, *c)
+		delete(r.convs, id)
+	}
+	var msgs []model.AssistantMessage
+	for _, m := range r.msgs {
+		if _, ok := r.convs[m.ConversationID]; ok {
+			msgs = append(msgs, m)
+		}
+	}
+	r.msgs = msgs
+	return out, nil
 }
 
 func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
@@ -2601,5 +2625,57 @@ func TestAssistantTemp_OtherUserNotFound(t *testing.T) {
 	}
 	if c, err := e.repo.GetConversation(ctx, conv); err != nil || !c.Temporary {
 		t.Fatalf("owner's temp chat after the other user's calls: %+v %v", c, err)
+	}
+}
+
+// The sweep deletes a temp chat abandoned by a closed browser: idle over an
+// hour with no live process. It revokes the key itself, so one recorded less
+// than the grace ago (which the key loop skips) still goes.
+func TestAssistant_SweepDeletesStaleTemp(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	temp := func() uuid.UUID {
+		c, err := e.repo.CreateTemp(ctx, e.admin.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	stale, liveStale, recent := temp(), temp(), temp()
+	key := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, stale, &key)
+	_, _ = e.repo.EnsureGeneral(ctx, e.admin.UserID)
+	e.repo.mu.Lock()
+	e.repo.convs[stale].LastActiveAt = e.now.Add(-2 * time.Hour)
+	e.repo.convs[stale].UpdatedAt = e.now.Add(-30 * time.Second)
+	e.repo.convs[liveStale].LastActiveAt = e.now.Add(-2 * time.Hour)
+	e.repo.convs[recent].LastActiveAt = e.now.Add(-10 * time.Minute)
+	e.repo.convs[e.admin.UserID].LastActiveAt = e.now.Add(-2 * time.Hour)
+	e.repo.mu.Unlock()
+	e.runner.live[liveStale] = true
+
+	exists := func(id uuid.UUID) bool {
+		_, err := e.repo.GetConversation(ctx, id)
+		return err == nil
+	}
+	e.runner.liveErr = assistant.ErrRunnerUnreachable
+	if err := e.svc.Sweep(ctx); err == nil {
+		t.Fatal("sweep should return the Live error")
+	}
+	for _, id := range []uuid.UUID{stale, liveStale, recent, e.admin.UserID} {
+		if !exists(id) {
+			t.Fatalf("%v deleted on a Live error", id)
+		}
+	}
+
+	e.runner.liveErr = nil
+	if err := e.svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if exists(stale) || !e.keys.wasRevoked(key) {
+		t.Fatalf("stale temp chat: exists %v, key revoked %v", exists(stale), e.keys.wasRevoked(key))
+	}
+	if !exists(liveStale) || !exists(recent) || !exists(e.admin.UserID) {
+		t.Fatalf("kept: live %v recent %v general %v", exists(liveStale), exists(recent), exists(e.admin.UserID))
 	}
 }

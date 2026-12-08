@@ -87,7 +87,8 @@ export function AssistantInput({
   const tq = query === null ? tagQuery(text, caret) : null
   const tagOpen = !blocked && !dismissed && tq !== null
   const tagSearch = useAssistantTagSearch(tagOpen ? tq.query : null, tagContext)
-  const tagResults = useMemo(() => orderTagResults(tagSearch.data ?? []), [tagSearch.data])
+  // Ordered against the query the rows were searched for, not the text typed since.
+  const tagResults = useMemo(() => orderTagResults(tagSearch.data ?? [], tagSearch.searched ?? ''), [tagSearch.data, tagSearch.searched])
   // Rows and the "no matches" verdict are only trustworthy once the search has
   // caught up with the typed query; until then the popup says it is searching.
   const tagCurrent = tagResultsCurrent(tagOpen ? tq.query : null, tagSearch.searched, tagSearch)

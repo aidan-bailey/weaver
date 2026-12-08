@@ -111,6 +111,9 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
         void closeAssistantConversation(id).catch(() => {})
         return false
       }
+      // Known to the unmount cleanup from here on: a modal closed while the send
+      // is still in flight must delete the chat too.
+      idRef.current = id
       let sent = true
       try {
         await send.mutateAsync({ conversationId: id, text, context: null })
@@ -118,6 +121,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
         sent = false
         reportSendError(err)
       }
+      if (!mountedRef.current) return false // closed meanwhile: the cleanup deleted it
       setPendingText(null)
       setEnded(false)
       adopt(id)

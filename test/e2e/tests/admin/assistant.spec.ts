@@ -789,6 +789,46 @@ test.describe('AI assistant (admin)', () => {
     await expect(temp).toBeHidden();
   });
 
+  test('closing the temp chat while its first message is still sending deletes it', async ({ page, request }) => {
+    await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const temp = await openTempChat(page, panel);
+    // Hold the first message's send at the network, so the modal closes after the
+    // chat exists but before the send has answered.
+    const messages = '**/api/v1/assistant/conversations/*/messages';
+    let reached = () => {};
+    const atSend = new Promise<void>((resolve) => (reached = resolve));
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(messages, async (route) => {
+      reached();
+      await held;
+      await route.continue();
+    });
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/assistant/conversations/temp'));
+    const input = temp.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.fill('quick one');
+    await temp.getByRole('button', { name: 'Send', exact: true }).click();
+    const id = ((await (await created).json()).data as { id: string }).id;
+    await atSend;
+
+    await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+    await expect(temp).toBeHidden();
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    await expect
+      .poll(async () => (await request.get(`${BASE_URL}/api/v1/assistant/conversations/${id}`, { headers })).status())
+      .toBe(404);
+
+    // The held send then reaches a deleted chat and starts nothing.
+    const sent = page.waitForResponse((r) => r.url().endsWith(`/api/v1/assistant/conversations/${id}/messages`));
+    release();
+    expect((await sent).status()).toBe(404);
+    await page.unroute(messages);
+    expect((await stubTurns(request)).filter((t) => t.conversation_id === id)).toHaveLength(0);
+  });
+
   test('a temp chat deleted on the server says so, and the next message starts a new one', async ({ page, request }) => {
     const seen = await freshChat(request);
     await page.goto('/admin/integrations');

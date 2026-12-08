@@ -178,7 +178,15 @@ test.describe('Agents dock', () => {
         saved = dockSaved(page);
         await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();
         await saved;
+        // The dock is closed before the preferences arrive, too: wait for the read that holds the saved value.
+        const loaded = page.waitForResponse(
+          async (r) =>
+            r.request().method() === 'GET' &&
+            new URL(r.url()).pathname.endsWith('/user/preferences') &&
+            ((await r.json()).data as { key: string; value: unknown }[]).some((p) => p.key === 'agent_dock_open' && p.value === false),
+        );
         await page.reload();
+        await loaded;
         await expect(page.getByPlaceholder(/^Add a comment/)).toBeVisible();
         await expect(dock).toBeHidden();
 
@@ -220,6 +228,8 @@ test.describe('Agents dock', () => {
         await dock.getByRole('link', { name: idB, exact: true }).click();
         await expect(page).toHaveURL(new RegExp(`/items/${b.item_number}$`));
         await expect(dock).toBeVisible();
+        // Both agents' first turns read the same, so check the pane is B's before looking at it.
+        await expect(dock.getByRole('link', { name: idB, exact: true })).toHaveAttribute('aria-current', 'true');
         await expect(dock.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
 
         await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();

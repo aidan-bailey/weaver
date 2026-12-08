@@ -211,6 +211,9 @@ test.describe('Sticky work item header and attributes panel', () => {
   test('with the Agents dock open, the header, the attributes panel and the dock stay in view', async ({ page, request, testUser, testProject }) => {
     await api.setPreference(request, testUser.token, 'agent_dock_open', true);
     const { title } = await openLongWorkItem(page, request, testUser.token, testProject.key, 'Sticky dock item');
+    // The dock mounts after the preferences, settings and user load; check nothing before it is there.
+    const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+    await expect(dock).toBeVisible();
     await scrollDown(page);
 
     await expect(title).toBeInViewport();
@@ -218,7 +221,6 @@ test.describe('Sticky work item header and attributes panel', () => {
     await expect(page.getByRole('complementary', { name: 'Properties' })).toBeInViewport();
 
     const bar = (await page.locator('nav').first().boundingBox())!;
-    const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
     await expect(dock).toBeInViewport();
     const box = (await dock.boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(bar.y + bar.height);

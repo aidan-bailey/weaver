@@ -103,3 +103,17 @@ func (h *assistantHub) reset(c uuid.UUID) {
 		hc.ring = nil
 	}
 }
+
+// forget closes c's subscribers and drops its entry, for a deleted
+// conversation that will never publish again.
+func (h *assistantHub) forget(c uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if hc := h.convs[c]; hc != nil {
+		for id, ch := range hc.subs {
+			close(ch)
+			delete(hc.subs, id)
+		}
+		delete(h.convs, c)
+	}
+}

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
-import { Plus, Sparkles, X } from 'lucide-react'
-import type { AssistantTab } from '@/api/assistantTypes'
+import { MessageSquareDashed, Plus, Sparkles, X } from 'lucide-react'
+import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
@@ -22,13 +22,15 @@ import {
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import { itemKey, stripModel, type StripTab } from '@/utils/assistantTabs'
 import { skillContextFor } from '@/utils/assistantSkills'
-import { addOptimisticUser } from '@/utils/assistantTranscript'
+import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
+import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
 import { AssistantResizeHandle } from './AssistantResizeHandle'
 import { AssistantTabs } from './AssistantTabs'
 import { ContextChip } from './ContextChip'
+import { TempChatModal } from './TempChatModal'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 const WIDTH_PREF = 'assistant_width'
@@ -55,17 +57,17 @@ export function AssistantPanel(): ReactElement {
   const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
   // The draft's first message is on screen from the send until its real tab
   // takes over, and only on the draft of the item it was sent from.
-  const [draftPending, setDraftPending] = useState<{ item: string; text: string } | null>(null)
+  const [draftPending, setDraftPending] = useState<{ item: string; text: string; tags: AssistantStoredTag[] } | null>(null)
   // It dies with the draft: once the real tab took over (or the draft went
   // away), a later draft of the same item must not show it again.
   const hasPending = draftPending !== null
   useEffect(() => {
     if (!draft && hasPending) setDraftPending(null)
   }, [draft, hasPending])
-  const pendingText = draft && draftPending?.item === itemKey(draft) ? draftPending.text : null
+  const pending = draft && draftPending?.item === itemKey(draft) ? draftPending : null
   const state = useMemo(
-    () => (loadedState && pendingText !== null ? addOptimisticUser(loadedState, pendingText) : loadedState),
-    [loadedState, pendingText],
+    () => (loadedState && pending !== null ? addOptimisticUser(loadedState, pending.text, pending.tags) : loadedState),
+    [loadedState, pending],
   )
   const send = useSendAssistantMessage()
   const createItemChat = useCreateItemConversation()
@@ -75,6 +77,7 @@ export function AssistantPanel(): ReactElement {
   // An unknown /skill shows under the input, where the text it is about stays.
   const [skillError, setSkillError] = useState<string | null>(null)
   const [confirmNew, setConfirmNew] = useState(false)
+  const [tempOpen, setTempOpen] = useState(false)
   const [closing, setClosing] = useState<AssistantTab | null>(null)
   // The open transcript knows whether its chat is busy sooner than the polled
   // tab list does: a reply that just ended must not look busy.
@@ -120,15 +123,11 @@ export function AssistantPanel(): ReactElement {
   const skillContext = skillContextFor(shownTab, draft, pc, dropped)
   const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, true)
 
-  const lastUserText = useMemo(() => {
-    const items = state?.items ?? []
-    for (let i = items.length - 1; i >= 0; i--) if (items[i].role === 'user') return items[i].text ?? ''
-    return ''
-  }, [state])
+  const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
   const reportSendError = (err: unknown) => {
     const key = getErrorKey(err)
-    if (key === 'assistant_skill_unknown') {
+    if (key && SEND_ERRORS_UNDER_BOX.includes(key)) {
       setSkillError(getLocalizedError(err, t, 'assistant.sendFailed'))
     } else if (key !== 'assistant_turn_in_flight') {
       setActionError(getLocalizedError(err, t, 'assistant.sendFailed'))
@@ -136,7 +135,8 @@ export function AssistantPanel(): ReactElement {
   }
 
   /** Resolves true when the message was accepted, so the input can clear. */
-  const doSend = async (text: string): Promise<boolean> => {
+  const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
+    const tags = tagged.map((tag) => tag.ref)
     setActionError(null)
     setSkillError(null)
     if (draft) {
@@ -144,7 +144,7 @@ export function AssistantPanel(): ReactElement {
       // over once the message is stored, so its load shows it; after a failed
       // send the chat still exists, so it takes over then too.
       let tab: AssistantTab
-      setDraftPending({ item: itemKey(draft), text })
+      setDraftPending({ item: itemKey(draft), text, tags: tagged })
       try {
         tab = await createItemChat.mutateAsync(draft)
       } catch (err) {
@@ -154,7 +154,7 @@ export function AssistantPanel(): ReactElement {
       }
       let sent = true
       try {
-        await send.mutateAsync({ conversationId: tab.id, text, context: null })
+        await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
       } catch (err) {
         sent = false
         reportSendError(err)
@@ -166,9 +166,9 @@ export function AssistantPanel(): ReactElement {
     // An item's chat is about that item; only General sends the page.
     const context = shownTab?.kind === 'item' || dropped ? null : pc
     setDroppedFor(null)
-    setState((s) => addOptimisticUser(s, text))
+    setState((s) => addOptimisticUser(s, text, tagged))
     try {
-      await send.mutateAsync({ conversationId, text, context })
+      await send.mutateAsync({ conversationId, text, context, tags })
       return true
     } catch (err) {
       reportSendError(err)
@@ -258,6 +258,15 @@ export function AssistantPanel(): ReactElement {
         </button>
         <button
           type="button"
+          onClick={() => setTempOpen(true)}
+          disabled={signedOut || unreachable}
+          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800"
+        >
+          <MessageSquareDashed className="h-3.5 w-3.5" aria-hidden />
+          {t('assistant.tempChat')}
+        </button>
+        <button
+          type="button"
           onClick={() => setOpen(false)}
           aria-label={t('assistant.close')}
           className="rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
@@ -299,7 +308,7 @@ export function AssistantPanel(): ReactElement {
           turnInFlight={turnInFlight}
           answering={answer.isPending}
           onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
-          onRetry={lastUserText && !turnInFlight ? () => void doSend(lastUserText) : null}
+          onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
           onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
           olderStatus={olderStatus}
           webUrl={status.data?.web_url}
@@ -329,8 +338,12 @@ export function AssistantPanel(): ReactElement {
           skills={skills}
           prefill={prefill}
           onPrefillApplied={clearPrefill}
+          tagContext={skillContext}
         />
       </footer>
+
+      {/* Mounted only while open, so each open is a fresh chat and closing deletes it. */}
+      {tempOpen && <TempChatModal onClose={() => setTempOpen(false)} />}
 
       <Modal open={confirmNew} onClose={() => setConfirmNew(false)} title={t('assistant.newChat')}>
         <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.newChatConfirm')}</p>

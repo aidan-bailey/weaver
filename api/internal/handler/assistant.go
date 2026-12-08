@@ -43,6 +43,7 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Post("/conversation/messages", h.Send)
 	r.Get("/conversation/stream", h.Stream)
 	r.Get("/skills", h.Skills)
+	r.Get("/tags", h.Tags)
 	r.Post("/conversation/approvals/{approvalId}", h.Answer)
 
 	// The General routes above are the pre-tabs API; the routes below take any
@@ -51,6 +52,7 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Get("/conversations", h.ListConversations)
 	r.Post("/conversations/items/open", h.OpenItem)
 	r.Post("/conversations/items", h.CreateItem)
+	r.Post("/conversations/temp", h.CreateTemp)
 	r.Get("/conversations/{conversationId}", h.ConversationByID)
 	r.Delete("/conversations/{conversationId}", h.NewChatByID)
 	r.Post("/conversations/{conversationId}/messages", h.SendByID)
@@ -121,6 +123,18 @@ func (h *AssistantHandler) Skills(w http.ResponseWriter, r *http.Request) {
 	}{toAssistantSkillSummaries(eff.Shared), toAssistantSkillSummaries(eff.Personal)})
 }
 
+// Tags handles GET /api/v1/assistant/tags?q=&namespace=&project=: the @ popup's
+// matches for q in that page context.
+func (h *AssistantHandler) Tags(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	res, err := h.svc.SearchTags(r.Context(), model.AuthInfoFromContext(r.Context()), q.Get("q"), q.Get("namespace"), q.Get("project"))
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant tags")
+		return
+	}
+	writeData(w, http.StatusOK, res)
+}
+
 // conversationID parses the {conversationId} URL parameter, writing a 400 on
 // failure.
 func conversationID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
@@ -187,6 +201,7 @@ func (h *AssistantHandler) conversation(w http.ResponseWriter, r *http.Request, 
 type assistantSendRequest struct {
 	Text    string                      `json:"text"`
 	Context *model.AssistantPageContext `json:"context,omitempty"`
+	Tags    []model.AssistantTagRef     `json:"tags,omitempty"`
 }
 
 // Send handles POST /api/v1/assistant/conversation/messages.
@@ -206,7 +221,7 @@ func (h *AssistantHandler) send(w http.ResponseWriter, r *http.Request, conv uui
 		return
 	}
 	info := model.AuthInfoFromContext(r.Context())
-	m, err := h.svc.Send(r.Context(), info, conv, req.Text, req.Context)
+	m, err := h.svc.Send(r.Context(), info, conv, req.Text, req.Context, req.Tags...)
 	if err != nil {
 		handleAssistantError(w, r, err, "assistant send")
 		return
@@ -386,7 +401,19 @@ func (h *AssistantHandler) openItem(w http.ResponseWriter, r *http.Request, crea
 	writeData(w, http.StatusOK, v)
 }
 
-// Close handles POST /api/v1/assistant/conversations/{conversationId}/close.
+// CreateTemp handles POST /api/v1/assistant/conversations/temp: a new temp
+// chat for the caller, which closing deletes.
+func (h *AssistantHandler) CreateTemp(w http.ResponseWriter, r *http.Request) {
+	v, err := h.svc.CreateTempConversation(r.Context(), model.AuthInfoFromContext(r.Context()))
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant create temp conversation")
+		return
+	}
+	writeData(w, http.StatusCreated, v)
+}
+
+// Close handles POST /api/v1/assistant/conversations/{conversationId}/close
+// (for a temp chat it deletes the conversation).
 func (h *AssistantHandler) Close(w http.ResponseWriter, r *http.Request) {
 	conv, ok := conversationID(w, r)
 	if !ok {

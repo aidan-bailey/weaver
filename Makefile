@@ -381,10 +381,12 @@ LIGHT_BLUE := \033[94m
 
 test: test-api test-mcp test-graphiti test-web lint-docs lint-ci ## Run all tests (API + MCP + Graphiti service + frontend + docs lint + CI lint)
 
+# The tee pipeline runs under bash -o pipefail: under make's /bin/sh it exits
+# with tee's status, so a failing Go test passed the target (and CI's Go job).
 test-api: check-tools-api ## Run Go API tests
 	@echo ""
 	@printf "$(CYAN)## Running Go tests...$(RESET)\n"
-	cd api && go test ./... -v -race -cover 2>&1 | tee /tmp/weaver-test-output.txt
+	cd api && bash -o pipefail -c 'go test ./... -v -race -cover 2>&1 | tee /tmp/weaver-test-output.txt'
 	@echo ""
 	@printf "$(LIGHT_BLUE)## Coverage by package:$(RESET)\n"
 	@grep -E '^ok\s' /tmp/weaver-test-output.txt | sed 's|github.com/aidan-bailey/weaver/||' | awk '{pkg=$$2; for(i=1;i<=NF;i++) if($$i ~ /^coverage:/) {pct=$$(i+1); gsub(/%/,"",pct); printf "$(LIGHT_BLUE)   %-40s %s%%$(RESET)\n", pkg, pct}}' | sort

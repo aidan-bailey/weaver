@@ -19,7 +19,7 @@ interface ReplyBoxProps {
   onTextChange?: (text: string) => void
 }
 
-/** ReplyBox sends a reply to the session; Ctrl/Cmd+Enter sends too. */
+/** ReplyBox sends a reply to the session; Enter sends too, Shift+Enter starts a new line. */
 export function ReplyBox({ projectKey, itemNumber, namespace, session, initialText, onTextChange }: ReplyBoxProps): ReactElement | null {
   const { t } = useTranslation()
   const [text, setText] = useState(initialText ?? '')
@@ -64,7 +64,8 @@ export function ReplyBox({ projectKey, itemNumber, namespace, session, initialTe
           value={text}
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            // An Enter that confirms an IME candidate is not a send.
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               void submit()
             }

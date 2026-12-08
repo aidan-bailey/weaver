@@ -92,6 +92,35 @@ func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item uuid.UU
 	return r.GetConversation(ctx, id)
 }
 
+func (r *ahtRepo) CreateTemp(ctx context.Context, user uuid.UUID) (*model.AssistantConversation, error) {
+	r.mu.Lock()
+	id := uuid.New()
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, Temporary: true, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.mu.Unlock()
+	return r.GetConversation(ctx, id)
+}
+
+func (r *ahtRepo) DeleteTemp(_ context.Context, id uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.convs[id]; !ok || !c.Temporary {
+		return nil
+	}
+	delete(r.convs, id)
+	kept := r.msgs[:0]
+	for _, m := range r.msgs {
+		if m.ConversationID != id {
+			kept = append(kept, m)
+		}
+	}
+	r.msgs = kept
+	return nil
+}
+
+func (r *ahtRepo) DeleteStaleTemp(context.Context, time.Time, []uuid.UUID) ([]model.AssistantConversation, error) {
+	return nil, nil
+}
+
 func (r *ahtRepo) ListOpenItemConversations(_ context.Context, user uuid.UUID) ([]model.AssistantItemConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -325,10 +354,21 @@ func newAhtEnv(t *testing.T, enabled bool, heartbeat time.Duration) *ahtEnv {
 // command unknown.
 func newAhtEnvWithSkills(t *testing.T, enabled bool, heartbeat time.Duration, skills service.AssistantSkills) *ahtEnv {
 	t.Helper()
+	return newAhtEnvFull(t, enabled, heartbeat, skills, nil)
+}
+
+// newAhtEnvWithTags is newAhtEnv with a tag search and renderer.
+func newAhtEnvWithTags(t *testing.T, tags service.AssistantTags) *ahtEnv {
+	t.Helper()
+	return newAhtEnvFull(t, true, time.Second, nil, tags)
+}
+
+func newAhtEnvFull(t *testing.T, enabled bool, heartbeat time.Duration, skills service.AssistantSkills, tags service.AssistantTags) *ahtEnv {
+	t.Helper()
 	runner := &ahtRunner{stream: make(chan assistant.Event, 16)}
 	svc := service.NewAssistantService(service.AssistantDeps{
 		Repo: &ahtRepo{convs: map[uuid.UUID]*model.AssistantConversation{}}, Runner: runner,
-		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
+		Settings: ahtSettings{on: enabled}, Namespaces: ahtNamespaces{}, Projects: ahtProjects{}, WorkItems: ahtWorkItems{}, Skills: skills, Tags: tags, KeyMinter: ahtKeys{}, KeyRevoker: ahtKeys{}, BaseURL: "https://weaver.example",
 	})
 	t.Cleanup(svc.Close)
 	return &ahtEnv{
@@ -964,5 +1004,206 @@ func TestAssistantHandler_Send_UnknownSkill_400Keyed(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	if resp.Error.Params["name"] != "/nope" {
 		t.Errorf("params = %v", resp.Error.Params)
+	}
+}
+
+// ahtTags is a fake AssistantTags that records what it was asked.
+type ahtTags struct {
+	mu      sync.Mutex
+	results []model.AssistantTagResult
+	block   string
+	stored  []model.AssistantStoredTag
+	err     error
+
+	query string
+	ctx   model.AssistantTagContext
+	refs  []model.AssistantTagRef
+}
+
+func (f *ahtTags) Search(_ context.Context, _ *model.AuthInfo, q string, c model.AssistantTagContext) ([]model.AssistantTagResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.query, f.ctx = q, c
+	return f.results, f.err
+}
+
+func (f *ahtTags) Render(_ context.Context, _ *model.AuthInfo, refs []model.AssistantTagRef, c model.AssistantTagContext) (string, []model.AssistantStoredTag, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refs, f.ctx = refs, c
+	return f.block, f.stored, f.err
+}
+
+func TestAssistantHandler_Tags(t *testing.T) {
+	fake := &ahtTags{results: []model.AssistantTagResult{{Kind: model.AssistantTagWorkItem, Label: "@ADEVT-22", Title: "Tags",
+		Ref: model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "personal", ProjectKey: "ADEVT", Number: 22}}}}
+	e := newAhtEnvWithTags(t, fake)
+	w := e.serve("GET", ahtBase+"/tags?q=AD&namespace=personal&project=ADEVT", "", e.admin)
+	if w.Code != http.StatusOK {
+		t.Fatalf("tags %d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Data []model.AssistantTagResult `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if len(got.Data) != 1 || got.Data[0].Label != "@ADEVT-22" {
+		t.Fatalf("data %+v", got.Data)
+	}
+	if fake.query != "AD" || fake.ctx != (model.AssistantTagContext{Namespace: "personal", ProjectKey: "ADEVT"}) {
+		t.Fatalf("fake got %q %+v", fake.query, fake.ctx)
+	}
+
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	if w := e.serve("GET", ahtBase+"/tags?q=AD", "", user); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin %d", w.Code)
+	}
+
+	fake.results = nil
+	w = e.serve("GET", ahtBase+"/tags", "", e.admin)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"data":[]}` {
+		t.Fatalf("empty %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_SendWithTags(t *testing.T) {
+	ref := model.AssistantTagRef{Kind: model.AssistantTagWorkItem, Namespace: "personal", ProjectKey: "ADEVT", Number: 22}
+	fake := &ahtTags{block: "[tag block for ADEVT-22]",
+		stored: []model.AssistantStoredTag{{Kind: model.AssistantTagWorkItem, Label: "@ADEVT-22", Ref: ref}}}
+	e := newAhtEnvWithTags(t, fake)
+	body := `{"text":"look at this","tags":[{"kind":"work_item","namespace":"personal","project_key":"ADEVT","number":22}]}`
+	w := e.serve("POST", ahtBase+"/conversation/messages", body, e.admin)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("send %d %s", w.Code, w.Body)
+	}
+	if len(fake.refs) != 1 || fake.refs[0] != ref {
+		t.Fatalf("render got %+v", fake.refs)
+	}
+	e.runner.mu.Lock()
+	turns := e.runner.turns
+	e.runner.mu.Unlock()
+	if len(turns) != 1 || !strings.Contains(turns[0].Text, fake.block) || !strings.HasSuffix(turns[0].Text, "look at this") {
+		t.Fatalf("turns %+v", turns)
+	}
+	if !strings.Contains(w.Body.String(), `"@ADEVT-22"`) {
+		t.Fatalf("stored tags missing from %s", w.Body)
+	}
+}
+
+func TestAssistantHandler_SendTagErrors(t *testing.T) {
+	fake := &ahtTags{}
+	e := newAhtEnvWithTags(t, fake)
+	body := `{"text":"hi","tags":[{"kind":"project","namespace":"personal","project_key":"ADEVT"}]}`
+	for _, key := range []string{"assistant_tags_too_many", "assistant_tag_invalid", "assistant_tag_unavailable"} {
+		fake.err = model.NewKeyedError(model.ErrValidation, key, "refused", map[string]string{"tag": "@ADEVT"})
+		w := e.serve("POST", ahtBase+"/conversation/messages", body, e.admin)
+		if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != key {
+			t.Errorf("%s: %d %s", key, w.Code, w.Body)
+		}
+	}
+	e.runner.mu.Lock()
+	n := len(e.runner.turns)
+	e.runner.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a refused tag reached the runner: %d turns", n)
+	}
+}
+
+// The send endpoint's tag validation runs in the real AssistantTagService; it
+// refuses a bad list before the service reads anything, so none of its
+// dependencies are needed.
+func TestAssistantHandler_SendTagValidation(t *testing.T) {
+	e := newAhtEnvWithTags(t, service.NewAssistantTagService(service.AssistantTagDeps{}))
+	elevenRefs := make([]string, 11)
+	for i := range elevenRefs {
+		elevenRefs[i] = fmt.Sprintf(`{"kind":"work_item","namespace":"personal","project_key":"ADEVT","number":%d}`, i+1)
+	}
+	for name, c := range map[string]struct{ tags, key string }{
+		"eleven distinct tags":    {"[" + strings.Join(elevenRefs, ",") + "]", "assistant_tags_too_many"},
+		"a repository id no UUID": {`[{"kind":"repository","repository_id":"not-a-uuid"}]`, "assistant_tag_invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := e.serve("POST", ahtBase+"/conversation/messages", `{"text":"hi","tags":`+c.tags+`}`, e.admin)
+			if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != c.key {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if c.key == "assistant_tags_too_many" && !strings.Contains(w.Body.String(), `"max":"10"`) {
+				t.Errorf("max param missing from %s", w.Body)
+			}
+		})
+	}
+	e.runner.mu.Lock()
+	n := len(e.runner.turns)
+	e.runner.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a refused tag list reached the runner: %d turns", n)
+	}
+}
+
+// createTemp creates a temp chat for info and returns its tab.
+func (e *ahtEnv) createTemp(t *testing.T, info *model.AuthInfo) ahtTab {
+	t.Helper()
+	w := e.serve("POST", ahtBase+"/conversations/temp", "", info)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create temp: %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data ahtTab `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	return resp.Data
+}
+
+func TestAssistantHandler_CreateTemp(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	tab := e.createTemp(t, e.admin)
+	if tab.Kind != "temp" || tab.ID == uuid.Nil || tab.Item != nil {
+		t.Fatalf("%+v", tab)
+	}
+	if tabs := e.tabs(t, e.admin); len(tabs) != 1 || tabs[0].Kind != "general" {
+		t.Fatalf("temp chat listed as a tab: %+v", tabs)
+	}
+}
+
+func TestAssistantHandler_CloseTempDeletes(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	base := ahtBase + "/conversations/" + e.createTemp(t, e.admin).ID.String()
+	if w := e.serve("POST", base+"/messages", `{"text":"hi"}`, e.admin); w.Code != http.StatusCreated {
+		t.Fatalf("send: %d %s", w.Code, w.Body)
+	}
+	if w := e.serve("POST", base+"/close", "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("close: %d %s", w.Code, w.Body)
+	}
+	for _, rt := range [][3]string{{"GET", base, ""}, {"POST", base + "/messages", `{"text":"again"}`}} {
+		w := e.serve(rt[0], rt[1], rt[2], e.admin)
+		if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+			t.Errorf("%s %s after close: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+}
+
+func TestAssistantHandler_TempOtherUser404(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	base := ahtBase + "/conversations/" + e.createTemp(t, e.admin).ID.String()
+	other := &model.AuthInfo{UserID: uuid.New(), Email: "bob@example.test", GlobalRole: model.RoleAdmin}
+	for _, rt := range [][3]string{{"GET", base, ""}, {"POST", base + "/messages", `{"text":"hi"}`}, {"POST", base + "/close", ""}} {
+		w := e.serve(rt[0], rt[1], rt[2], other)
+		if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+			t.Errorf("%s %s: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+	if w := e.serve("GET", base, "", e.admin); w.Code != http.StatusOK {
+		t.Fatalf("owner after the other user's calls: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_CreateTempAdminOnly(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	if w := e.serve("POST", ahtBase+"/conversations/temp", "", user); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin: %d %s", w.Code, w.Body)
+	}
+	off := newAhtEnv(t, false, time.Second)
+	if w := off.serve("POST", ahtBase+"/conversations/temp", "", off.admin); w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_unavailable" {
+		t.Fatalf("assistant off: %d %s", w.Code, w.Body)
 	}
 }

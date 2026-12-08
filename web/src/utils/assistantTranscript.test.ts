@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AssistantConversationView, AssistantEvent } from '@/api/assistantTypes'
-import { addOptimisticUser, applyAssistantEvent, prependOlder, transcriptFromView } from './assistantTranscript'
+import type { AssistantConversationView, AssistantEvent, AssistantStoredTag } from '@/api/assistantTypes'
+import { addOptimisticUser, applyAssistantEvent, lastUserTurn, prependOlder, transcriptFromView } from './assistantTranscript'
 
 const view: AssistantConversationView = {
   messages: [
@@ -143,5 +143,50 @@ describe('older pages', () => {
       messages: [{ id: 'a', role: 'approval', content: { approval_id: 'x', tool: 't', summary: 's', outcome: '' }, created_at: '' }],
     }
     expect(prependOlder(transcriptFromView(page(['m2'])), older).items[0]).toMatchObject({ pending: false })
+  })
+})
+
+const tag: AssistantStoredTag = {
+  kind: 'work_item',
+  label: '@ADEVT-22',
+  path: '/p/projects/ADEVT/items/22',
+  ref: { kind: 'work_item', namespace: 'p', project_key: 'ADEVT', number: 22 },
+}
+
+describe('lastUserTurn', () => {
+  it('returns the last user message with its tags, or null', () => {
+    expect(lastUserTurn([])).toBeNull()
+    expect(
+      lastUserTurn([
+        { key: '1', role: 'user', text: 'old' },
+        { key: '2', role: 'user', text: '@ADEVT-22 go', tags: [tag] },
+        { key: '3', role: 'assistant', text: 'ok' },
+      ]),
+    ).toEqual({ text: '@ADEVT-22 go', tags: [tag] })
+  })
+
+  it('gives no tags for a message that had none', () => {
+    expect(lastUserTurn([{ key: '1', role: 'user', text: 'plain' }])).toEqual({ text: 'plain', tags: [] })
+  })
+})
+
+describe('transcript tags', () => {
+  it('reads stored tags from a user message and puts them on the optimistic item', () => {
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [
+        { id: 'u1', role: 'user', content: { text: '@ADEVT-22 go', tags: [tag] }, created_at: '2026-12-02T10:00:00Z' },
+        { id: 'u2', role: 'user', content: { text: 'plain' }, created_at: '2026-12-02T10:00:01Z' },
+        { id: 'u3', role: 'user', content: { text: 'empty', tags: [] }, created_at: '2026-12-02T10:00:02Z' },
+      ],
+    })
+    expect(s.items[0].tags).toEqual([tag])
+    expect(s.items[1].tags).toBeUndefined()
+    expect(s.items[2].tags).toBeUndefined()
+
+    const next = addOptimisticUser(s, '@ADEVT-22 again', [tag])
+    expect(next.items.at(-1)?.tags).toEqual([tag])
+    expect(addOptimisticUser(s, 'x').items.at(-1)?.tags).toBeUndefined()
   })
 })

@@ -66,6 +66,33 @@ test.describe('Agent sessions', () => {
     }
   });
 
+  test('Enter sends a reply, and Shift+Enter starts a new line', async ({ page, request, testUser, testProject }) => {
+    const { repo, item, displayId } = await setUp(request, testUser, testProject);
+    try {
+      const started = await request.post(
+        `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${item.item_number}/agent-session`,
+        { headers: { Authorization: `Bearer ${testUser.token}` }, data: {} },
+      );
+      expect(started.status()).toBe(201);
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+
+      const replyBox = page.getByLabel('Reply', { exact: true });
+      await replyBox.fill('Also update');
+      await replyBox.press('Shift+Enter');
+      await replyBox.pressSequentially('the docs.');
+      await expect(replyBox).toHaveValue('Also update\nthe docs.');
+      // The box empties once the reply is accepted.
+      await replyBox.press('Enter');
+      await expect(replyBox).toHaveValue('', { timeout: 15000 });
+
+      const session = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
+      expect(session?.replies).toEqual(['Also update\nthe docs.']);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('a multi-repo item is blocked, splits into one item per repo, and a part starts an agent', async ({ page, request, testUser, testProject }) => {
     const { repo, item: first } = await setUp(request, testUser, testProject);
     const adminToken = getAdminToken();

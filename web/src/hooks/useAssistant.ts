@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   answerAssistantApproval,
   createItemConversation,
+  createTempConversation,
   getAssistantConversation,
   getAssistantStatus,
   listAssistantTabs,
@@ -10,7 +11,7 @@ import {
   sendAssistantMessage,
   streamAssistantEvents,
 } from '@/api/assistant'
-import type { AssistantItemRef, AssistantPageContext } from '@/api/assistantTypes'
+import type { AssistantItemRef, AssistantPageContext, AssistantTagRef } from '@/api/assistantTypes'
 import { assistantEventChangesData } from '@/utils/assistantRefresh'
 import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
 
@@ -160,8 +161,17 @@ export function useAssistantConversation(open: boolean, conversationId: string |
 export function useSendAssistantMessage() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ conversationId, text, context }: { conversationId: string; text: string; context: AssistantPageContext | null }) =>
-      sendAssistantMessage(conversationId, text, context),
+    mutationFn: ({
+      conversationId,
+      text,
+      context,
+      tags,
+    }: {
+      conversationId: string
+      text: string
+      context: AssistantPageContext | null
+      tags: AssistantTagRef[]
+    }) => sendAssistantMessage(conversationId, text, context, tags),
     onSuccess: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
   })
 }
@@ -184,4 +194,9 @@ export function useNewAssistantChat() {
 /** Creates (or reopens) an item's chat; the draft tab's first send does this. */
 export function useCreateItemConversation() {
   return useMutation({ mutationFn: (item: AssistantItemRef) => createItemConversation(item) })
+}
+
+/** Creates a temp chat; the temp chat modal's first send does this. */
+export function useCreateTempConversation() {
+  return useMutation({ mutationFn: () => createTempConversation() })
 }

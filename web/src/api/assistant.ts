@@ -8,6 +8,8 @@ import type {
   AssistantPageContext,
   AssistantStatusView,
   AssistantTab,
+  AssistantTagRef,
+  AssistantTagResult,
 } from './assistantTypes'
 import { createSSEParser } from '@/utils/sseParser'
 
@@ -33,15 +35,30 @@ export async function getAssistantConversation(id: string, before?: string): Pro
   return res.data.data
 }
 
-/** POST /assistant/conversations/:id/messages: sends one message (with the page context, in General). */
+/** POST /assistant/conversations/:id/messages: sends one message (with the page context, in General, and its @ tags). */
 export async function sendAssistantMessage(
   id: string,
   text: string,
   context: AssistantPageContext | null,
+  tags: AssistantTagRef[] = [],
 ): Promise<AssistantMessage> {
   const res = await api.post<DataResponse<AssistantMessage>>(`${conversationPath(id)}/messages`, {
     text,
     context: context ?? undefined,
+    tags: tags.length > 0 ? tags : undefined,
+  })
+  return res.data.data
+}
+
+/** GET /assistant/tags: what the @ popup offers for `q`, scoped to the page's namespace and project. */
+export async function searchAssistantTags(
+  q: string,
+  ctx: { namespace?: string; projectKey?: string },
+  signal?: AbortSignal,
+): Promise<AssistantTagResult[]> {
+  const res = await api.get<DataResponse<AssistantTagResult[]>>('/assistant/tags', {
+    params: { q, namespace: ctx.namespace, project: ctx.projectKey },
+    signal,
   })
   return res.data.data
 }
@@ -88,7 +105,13 @@ export async function createItemConversation(ref: AssistantItemRef): Promise<Ass
   return res.data.data
 }
 
-/** POST /assistant/conversations/:id/close: closes an item chat's tab (the transcript is kept). */
+/** POST /assistant/conversations/temp: a new temp chat (never a tab; closing deletes it). */
+export async function createTempConversation(): Promise<AssistantTab> {
+  const res = await api.post<DataResponse<AssistantTab>>('/assistant/conversations/temp')
+  return res.data.data
+}
+
+/** POST /assistant/conversations/:id/close: closes an item chat's tab (the transcript is kept), or deletes a temp chat. */
 export async function closeAssistantConversation(id: string): Promise<void> {
   await api.post(`${conversationPath(id)}/close`)
 }

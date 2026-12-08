@@ -54,5 +54,6 @@ The Go module `github.com/aidan-bailey/weaver`: the HTTP API (`api/cmd/server`) 
 ### Tests
 
 - **Test with in-package mocks of the consumer's interfaces and `httptest` for handlers, alongside the source; wire a chi router when the handler reads URL params.** `chi.URLParam` returns `""` without the router's context, so an unwired test exercises a different path. **Convention** — a handler test that passes against a missing-param branch.
+- **Return a mock repository's list in the order of the real query's `ORDER BY`, never in map iteration order.** Go randomizes map order, so a test that indexes the list passes or fails run by run, and a run that passes can pin an order production never returns. **Convention** — a flaky test that asserts the wrong end of the list.
 - **Give every bug a client can trigger over HTTP a handler test that sends that request.** Handlers hold their own validation, auth checks and response shaping, which a service test skips. **Convention** — a regression test that passes while the endpoint stays broken.
 - **Hold each package to 80%+ coverage, skipping only paths that need disproportionate machinery (transactional boundaries, platform-specific code) and saying why in the test file.** `make test-api` prints coverage per package. **Convention** — untested paths with no recorded reason.

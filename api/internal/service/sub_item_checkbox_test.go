@@ -209,7 +209,8 @@ func TestWorkItemService_CreateSubItemFromCheckbox_AtomicAndReanchorsComments(t 
 	if len(revs) < 2 {
 		t.Fatalf("expected at least 2 revisions (initial + promoted), got %d", len(revs))
 	}
-	latestRev := revs[len(revs)-1]
+	// ListByWorkItem returns the newest revision first.
+	latestRev := revs[0]
 	if latestRev.ID == initialRevID {
 		t.Fatal("expected new revision after checkbox promotion")
 	}

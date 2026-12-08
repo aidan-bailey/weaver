@@ -69,6 +69,12 @@ async function clearModelSettings(request: APIRequestContext): Promise<void> {
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_effort');
 }
 
+/** Deletes the assistant_temp_model and assistant_temp_effort settings, so temp chats start on sonnet at high. */
+async function clearTempModelSettings(request: APIRequestContext): Promise<void> {
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_temp_model');
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_temp_effort');
+}
+
 function projectKey(): string {
   return 'A' + randomUUID().replace(/[^a-f0-9]/g, '').slice(0, 4).toUpperCase();
 }
@@ -91,6 +97,14 @@ async function openPanel(page: Page): Promise<Panel> {
   const panel = page.getByTestId('assistant-panel');
   await expect(panel).toBeVisible();
   return panel;
+}
+
+/** Opens the temp chat from the panel's header and returns its modal. */
+async function openTempChat(page: Page, panel: Panel): Promise<Panel> {
+  await panel.getByRole('button', { name: 'Temp chat', exact: true }).click();
+  const temp = page.getByTestId('assistant-temp-chat');
+  await expect(temp).toBeVisible();
+  return temp;
 }
 
 /** The tab for a work item's chat (its display ID is the label), or the item's draft (+ and the ID). */
@@ -156,6 +170,7 @@ test.describe('AI assistant (admin)', () => {
   test.afterAll(async ({ request }) => {
     await setAssistantEnabled(request, getAdminToken(), false);
     await clearModelSettings(request);
+    await clearTempModelSettings(request);
   });
 
   test('the admin turns the assistant on under Features and sees Claude Code signed in', async ({ page, request }) => {
@@ -668,5 +683,132 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByTestId('assistant-input-error')).toContainText(`/no-such-${suffix}`, { timeout: 10000 });
     await expect(input).toHaveValue(text);
     expect(await adminTurns(request, seen)).toHaveLength(0);
+  });
+
+  test('a temp chat runs on sonnet at high effort and leaves the main chat alone', async ({ page, request }) => {
+    await api.setSystemSetting(request, getAdminToken(), 'assistant_model', 'opus');
+    await api.setSystemSetting(request, getAdminToken(), 'assistant_effort', 'low');
+    await clearTempModelSettings(request);
+    const seen = await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    await say(panel, 'main question', 1);
+    let temp = await openTempChat(page, panel);
+    await say(temp, 'temp question', 1);
+
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(2);
+    expect([turns[0].model, turns[0].effort]).toEqual(['opus', 'low']);
+    expect([turns[1].model, turns[1].effort]).toEqual(['sonnet', 'high']);
+    // No page context: the runner gets the text as typed.
+    expect(turns[1].text).toBe('temp question');
+    expect(turns[1].conversation_id).not.toBe(specAdmin().id);
+    expect(turns[1].resume_session_id).toBe('');
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    const list = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
+    expect(((await list.json()).data as { kind: string }[]).map((t) => t.kind)).toEqual(['general']);
+
+    // Closing ends the temp chat: it is deleted, and the main chat is as it was.
+    await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+    await expect(temp).toBeHidden();
+    await expect(panel.getByTestId('assistant-user-message')).toHaveText(['main question']);
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1);
+    await expect
+      .poll(async () => (await request.get(`${BASE_URL}/api/v1/assistant/conversations/${turns[1].conversation_id}`, { headers })).status())
+      .toBe(404);
+
+    // Reopening starts a fresh one.
+    temp = await openTempChat(page, panel);
+    await expect(temp.getByTestId('assistant-user-message')).toHaveCount(0);
+    await say(temp, 'again', 1);
+    const more = await adminTurns(request, seen + 2);
+    expect(more).toHaveLength(1);
+    expect(more[0].conversation_id).not.toBe(turns[1].conversation_id);
+    await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+    await expect(temp).toBeHidden();
+    await clearModelSettings(request);
+  });
+
+  test('the Features card sets the temp chat model and effort', async ({ page, request }) => {
+    await clearModelSettings(request);
+    await clearTempModelSettings(request);
+    const seen = await freshChat(request);
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    const line = card.getByTestId('assistant-temp-model');
+    await expect(line).toHaveText('Temp chat: sonnet · effort high', { timeout: 10000 });
+    await expect(card.getByTestId('assistant-temp-effort').locator('option').first()).toHaveText('Default (high)');
+
+    await card.getByTestId('assistant-temp-effort').selectOption('max');
+    await expect(line).toHaveText('Temp chat: sonnet · effort max');
+    await card.getByTestId('assistant-temp-model-input').fill('haiku');
+    await card.getByRole('button', { name: 'Save temp chat model', exact: true }).click();
+    await expect(line).toHaveText('Temp chat: haiku · effort max');
+    // The main chats' pair is untouched.
+    await expect(card.getByTestId('assistant-model')).toHaveText('Model: opus · effort medium');
+
+    const panel = await openPanel(page);
+    const temp = await openTempChat(page, panel);
+    await say(temp, 'temp hello', 1);
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(1);
+    expect([turns[0].model, turns[0].effort]).toEqual(['haiku', 'max']);
+    await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+    await expect(temp).toBeHidden();
+    await page.getByTestId('assistant-toggle').click();
+    await expect(panel).toBeHidden();
+
+    // Back to sonnet at high: Default deletes the effort, an empty model deletes the model.
+    await card.getByTestId('assistant-temp-effort').selectOption('');
+    await expect(line).toHaveText('Temp chat: haiku · effort high');
+    await card.getByTestId('assistant-temp-model-input').fill('');
+    await card.getByRole('button', { name: 'Save temp chat model', exact: true }).click();
+    await expect(line).toHaveText('Temp chat: sonnet · effort high');
+    await page.reload();
+    await expect(line).toHaveText('Temp chat: sonnet · effort high', { timeout: 10000 });
+    await expect(card.getByTestId('assistant-temp-effort')).toHaveValue('');
+    await expect(card.getByTestId('assistant-temp-model-input')).toHaveValue('');
+  });
+
+  test('Escape closes the skill picker but not the temp chat; the backdrop never closes it', async ({ page, request }) => {
+    await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const temp = await openTempChat(page, panel);
+    const input = temp.getByTestId('assistant-input');
+    const listbox = page.getByRole('listbox', { name: 'Skills', exact: true });
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.pressSequentially('/');
+    await expect(listbox).toBeVisible();
+    await input.press('Escape');
+    await expect(listbox).toBeHidden();
+    await expect(temp).toBeVisible();
+    await page.mouse.click(5, 5);
+    await expect(temp).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(temp).toBeHidden();
+  });
+
+  test('a temp chat deleted on the server says so, and the next message starts a new one', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const temp = await openTempChat(page, panel);
+    await say(temp, 'one', 1);
+    const [first] = await adminTurns(request, seen);
+    // Closed from elsewhere (another tab), as the sweep would delete it.
+    const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${first.conversation_id}/close`, {
+      headers: { Authorization: `Bearer ${specAdmin().token}` },
+    });
+    expect(res.status()).toBe(204);
+    await expect(temp.getByTestId('assistant-temp-ended')).toBeVisible({ timeout: 15000 });
+
+    await say(temp, 'two', 1);
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(2);
+    expect(turns[1].conversation_id).not.toBe(first.conversation_id);
+    await expect(temp.getByTestId('assistant-temp-ended')).toBeHidden();
+    await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+    await expect(temp).toBeHidden();
   });
 });

@@ -470,7 +470,8 @@ Claude credentials.
   [assistant skills](superpowers/specs/2026-12-06-assistant-skills-design.md).
 - An `@` in the chat input tags work items, projects, milestones, repositories, memories and
   namespaces. The popup calls `GET /api/v1/assistant/tags` (`AssistantTagService.Search`,
-  `api/internal/service/assistant_tags_search.go`), which searches only what the caller may see.
+  `api/internal/service/assistant_tags_search.go`), which searches only what the caller may see. A query shaped like a label (`ns/…`, `KEY:name`,
+  `repo:mem`) finds what that label names.
   `Send` takes the picked tags with the text, and `AssistantTagService.Render`
   (`api/internal/service/assistant_tags_render.go`) turns them into a `[Weaver tagged context …]`
   block (10 tags and 32 KiB at most) that follows the page-context preamble and precedes the

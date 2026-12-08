@@ -194,8 +194,9 @@ function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel) {
 
 /**
  * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data
- * is merged in place without a new layout or a camera move. Filters hide nodes and links through
- * state, so positions never change on a toggle; a new `fitKey` animates the camera to what stays.
+ * is merged in place without a new layout, a camera move or a new normalisation frame. Filters hide
+ * nodes and links through state, so positions never change on a toggle; a new `fitKey` animates the
+ * camera to what stays.
  */
 export default function MemoryGraphCanvas({
   graph,
@@ -261,6 +262,10 @@ export default function MemoryGraphCanvas({
         modelRef.current = model
         applyVisibility(g, renderer, visibleRef.current)
         renderer.refresh()
+        // Freeze the normalisation frame at the laid-out graph's extent: otherwise a merged node
+        // outside it rescales the frame, and the whole picture shifts under a still camera.
+        const { x, y } = renderer.getBBox()
+        renderer.setCustomBBox({ x: [x[0], x[1]], y: [y[0], y[1]] })
         fitTo(renderer, [...visibleIds(visibleRef.current).entities], false)
         layoutCountRef.current += 1
         setLaidOut(true)

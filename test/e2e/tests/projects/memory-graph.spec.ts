@@ -270,6 +270,8 @@ test.describe('Memory graph', () => {
     await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories?graph=1`);
     await expect(summary(page)).toHaveText('4 entities · 2 facts');
     await waitReady(page);
+    const anchor = await viewportPoint(page, 'commits');
+    expect(anchor, 'commits has no viewport point').not.toBeNull();
     const extracting = page.getByRole('status').filter({ hasText: 'Extracting facts' });
     await expect(extracting).toBeVisible();
 
@@ -278,8 +280,12 @@ test.describe('Memory graph', () => {
     await page.unroute(graphUrl);
     // No reload: the next poll (FACTS_POLL_MS) brings the new fact, once the worker has extracted it.
     await expect(summary(page)).toHaveText('6 entities · 3 facts', { timeout: 40_000 });
-    // The new fact is merged into the drawn graph, not laid out again.
+    // The new fact is merged into the drawn graph, not laid out again, and what was drawn stays put on screen.
     expect(await layoutCount(page)).toBe(1);
+    const after = await viewportPoint(page, 'commits');
+    expect(after, 'commits has no viewport point').not.toBeNull();
+    expect(Math.abs(after!.x - anchor!.x), `commits moved from ${JSON.stringify(anchor)} to ${JSON.stringify(after)}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(after!.y - anchor!.y), `commits moved from ${JSON.stringify(anchor)} to ${JSON.stringify(after)}`).toBeLessThanOrEqual(1);
     // The real response says false once the new version is extracted.
     await expect(extracting).toHaveCount(0);
   });

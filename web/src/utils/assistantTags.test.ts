@@ -12,6 +12,7 @@ import {
   tagKeyAction,
   tagResultsCurrent,
   tagQuery,
+  tagRowKey,
   tagSegments,
 } from './assistantTags'
 
@@ -78,6 +79,19 @@ describe('labels', () => {
     expect(countedTags('@B then @A', [t('@A'), t('@C'), t('@B')])).toEqual([t('@B'), t('@A')])
   })
 
+  it('does not count a label that only stands inside a longer label with a space', () => {
+    const sprint = t('@ADEVT:Sprint')
+    const sprint2 = t('@ADEVT:Sprint 2')
+    expect(countedTags('@ADEVT:Sprint 2 ', [sprint, sprint2])).toEqual([sprint2])
+    expect(countedTags('@ADEVT:Sprint 2 and @ADEVT:Sprint ', [sprint, sprint2])).toEqual([sprint2, sprint])
+  })
+
+  it('does not count a label that only stands inside a longer non-ASCII label', () => {
+    const short = t('@ADEVT:リリ')
+    const long = t('@ADEVT:リリース')
+    expect(countedTags('@ADEVT:リリース ', [short, long])).toEqual([long])
+  })
+
   it('lets the last pick of a label win', () => {
     const a = { kind: 'namespace', label: '@weaver', title: 'ns', ref: { kind: 'namespace', namespace: 'weaver' } } as const
     const b = { kind: 'repository', label: '@weaver', title: 'repo', ref: { kind: 'repository', repository_id: 'r' } } as const
@@ -112,6 +126,19 @@ describe('tagSegments', () => {
       { text: ',' },
       { text: '@ADEVT', tag: project },
     ])
+  })
+
+  it('links only the longer label when a shorter one stands inside it, spaces and CJK included', () => {
+    const sprint = { kind: 'milestone', label: '@ADEVT:Sprint', path: '/m/1', ref: { kind: 'milestone' } } as const
+    const sprint2 = { kind: 'milestone', label: '@ADEVT:Sprint 2', path: '/m/2', ref: { kind: 'milestone' } } as const
+    expect(tagSegments('go @ADEVT:Sprint 2 now', [sprint, sprint2])).toEqual([
+      { text: 'go ' },
+      { text: '@ADEVT:Sprint 2', tag: sprint2 },
+      { text: ' now' },
+    ])
+    const short = { kind: 'milestone', label: '@ADEVT:リリ', path: '/m/3', ref: { kind: 'milestone' } } as const
+    const long = { kind: 'milestone', label: '@ADEVT:リリース', path: '/m/4', ref: { kind: 'milestone' } } as const
+    expect(tagSegments('@ADEVT:リリース', [short, long])).toEqual([{ text: '@ADEVT:リリース', tag: long }])
   })
 
   it('returns plain text when nothing links, and nothing for empty text', () => {
@@ -191,5 +218,24 @@ describe('tagKeyAction', () => {
   it('passes the key on after a failed search', () => {
     expect(tagKeyAction(false, 0, true)).toBe('pass')
     expect(tagKeyAction(true, 2, true)).toBe('pass')
+  })
+})
+
+describe('tagRowKey', () => {
+  it('differs for two rows that share a label but not an entity', () => {
+    const row = (id: string): AssistantTagResult => ({
+      kind: 'repository',
+      label: '@weaver/loom',
+      title: 'loom',
+      ref: { kind: 'repository', repository_id: id },
+    })
+    expect(tagRowKey(row('a'))).not.toBe(tagRowKey(row('b')))
+    expect(tagRowKey(row('a'))).toBe(tagRowKey(row('a')))
+  })
+
+  it('differs by kind for the same ids', () => {
+    const repo: AssistantTagResult = { kind: 'repository', label: '@x', title: 'x', ref: { kind: 'repository', repository_id: 'r' } }
+    const mem: AssistantTagResult = { kind: 'memories', label: '@x:memories', title: 'x', ref: { kind: 'memories', repository_id: 'r' } }
+    expect(tagRowKey(repo)).not.toBe(tagRowKey(mem))
   })
 })

@@ -75,13 +75,43 @@ export function labelIndex(text: string, label: string): number {
   return labelIndexFrom(text, label, 0)
 }
 
-/** The tags whose label still counts in the text, in order of first appearance. */
+type Claim<T> = { start: number; end: number; tag: T }
+
+/**
+ * Every place a tag's label stands as a whole tag in the text, sorted by
+ * position. Longer labels claim their place first, so a shorter label that
+ * lies inside a longer one (`@ADEVT:Sprint` in `@ADEVT:Sprint 2`, `@ADEVT:リリ`
+ * in `@ADEVT:リリース`) never claims a place of its own. One helper serves
+ * countedTags and tagSegments so the chips and the transcript cannot disagree.
+ */
+function claimLabels<T extends { label: string }>(text: string, tags: T[]): Claim<T>[] {
+  const claimed: Claim<T>[] = []
+  const overlaps = (start: number, end: number) => claimed.some((c) => start < c.end && c.start < end)
+
+  const byLength = tags.filter((t) => t.label !== '').sort((a, b) => b.label.length - a.label.length)
+  for (const tag of byLength) {
+    for (let at = labelIndexFrom(text, tag.label, 0); at >= 0; at = labelIndexFrom(text, tag.label, at + tag.label.length)) {
+      const end = at + tag.label.length
+      if (!overlaps(at, end)) claimed.push({ start: at, end, tag })
+    }
+  }
+  return claimed.sort((a, b) => a.start - b.start)
+}
+
+/**
+ * The tags whose label still counts in the text, in order of first appearance.
+ * A label that appears only inside a longer picked label does not count.
+ */
 export function countedTags<T extends { label: string }>(text: string, tags: T[]): T[] {
-  return tags
-    .map((tag) => ({ tag, at: labelIndex(text, tag.label) }))
-    .filter((x) => x.at >= 0)
-    .sort((a, b) => a.at - b.at)
-    .map((x) => x.tag)
+  const seen = new Set<T>()
+  const counted: T[] = []
+  for (const c of claimLabels(text, tags)) {
+    if (!seen.has(c.tag)) {
+      seen.add(c.tag)
+      counted.push(c.tag)
+    }
+  }
+  return counted
 }
 
 export type TagSegment = { text: string; tag?: AssistantStoredTag }
@@ -93,17 +123,7 @@ export type TagSegment = { text: string; tag?: AssistantStoredTag }
  * them. Labels without a path stay plain text.
  */
 export function tagSegments(text: string, tags: AssistantStoredTag[]): TagSegment[] {
-  const claimed: { start: number; end: number; tag: AssistantStoredTag }[] = []
-  const overlaps = (start: number, end: number) => claimed.some((c) => start < c.end && c.start < end)
-
-  const linkable = tags.filter((t) => t.path && t.label !== '').sort((a, b) => b.label.length - a.label.length)
-  for (const tag of linkable) {
-    for (let at = labelIndexFrom(text, tag.label, 0); at >= 0; at = labelIndexFrom(text, tag.label, at + tag.label.length)) {
-      const end = at + tag.label.length
-      if (!overlaps(at, end)) claimed.push({ start: at, end, tag })
-    }
-  }
-  claimed.sort((a, b) => a.start - b.start)
+  const claimed = claimLabels(text, tags.filter((t) => t.path))
 
   const segments: TagSegment[] = []
   let pos = 0
@@ -123,6 +143,15 @@ export function orderTagResults(results: AssistantTagResult[]): AssistantTagResu
     .map((r, i) => ({ r, i }))
     .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
     .map((x) => x.r)
+}
+
+/**
+ * A stable React key for a popup row, from the ref's identity (kind and id
+ * fields) rather than its label, which two entities can share.
+ */
+export function tagRowKey(r: AssistantTagResult): string {
+  const { kind, namespace, project_key, number, milestone_id, repository_id } = r.ref
+  return [r.kind, kind, namespace, project_key, number, milestone_id, repository_id].map((v) => v ?? '').join('|')
 }
 
 /** The transcript's form of a picked tag. */

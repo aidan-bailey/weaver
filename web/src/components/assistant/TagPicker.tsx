@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Brain, Building2, FileText, Flag, FolderKanban, GitBranch, type LucideIcon } from 'lucide-react'
 import type { AssistantTagKind, AssistantTagResult } from '@/api/assistantTypes'
+import { tagRowKey } from '@/utils/assistantTags'
 
 interface TagPickerProps {
   /** In popup order: grouped by kind, so the arrow keys walk the rows as drawn. */
@@ -63,7 +64,7 @@ export function TagPicker({ results, active, loading, error, onPick }: TagPicker
             {results.map((r, index) =>
               r.kind !== kind ? null : (
                 <div
-                  key={`${r.kind}:${r.label}`}
+                  key={tagRowKey(r)}
                   ref={index === active ? activeRef : undefined}
                   role="option"
                   aria-selected={index === active}

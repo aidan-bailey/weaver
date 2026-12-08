@@ -493,6 +493,8 @@
   "errors.assistant_general_not_closable": "El chat General no se puede cerrar.",
   "errors.assistant_effort_invalid": "El esfuerzo debe ser uno de estos valores: {{allowed}}.",
   "errors.assistant_model_invalid": "Introduzca un alias o ID de modelo, como opus o claude-opus-5-5.",
+  "errors.assistant_temp_effort_invalid": "El esfuerzo de los chats temporales debe ser uno de estos valores: {{allowed}}.",
+  "errors.assistant_temp_model_invalid": "Introduzca un alias o ID de modelo para los chats temporales, como sonnet o claude-sonnet-5-5.",
   "errors.assistant_skill_unknown": "Habilidad desconocida {{name}}",
   "errors.assistant_skill_name_invalid": "Usa de 1 a 64 letras minúsculas, dígitos o guiones, empezando por una letra o un dígito.",
   "errors.assistant_skill_name_reserved": "El nombre «me» está reservado.",

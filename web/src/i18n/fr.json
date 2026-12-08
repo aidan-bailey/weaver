@@ -493,6 +493,8 @@
   "errors.assistant_general_not_closable": "La conversation Général ne peut pas être fermée.",
   "errors.assistant_effort_invalid": "L'effort doit être l'une des valeurs suivantes : {{allowed}}.",
   "errors.assistant_model_invalid": "Saisissez un alias ou un identifiant de modèle, par exemple opus ou claude-opus-5-5.",
+  "errors.assistant_temp_effort_invalid": "L'effort des discussions temporaires doit être l'une des valeurs suivantes : {{allowed}}.",
+  "errors.assistant_temp_model_invalid": "Saisissez un alias ou un identifiant de modèle pour les discussions temporaires, par exemple sonnet ou claude-sonnet-5-5.",
   "errors.assistant_skill_unknown": "Compétence inconnue {{name}}",
   "errors.assistant_skill_name_invalid": "Utilisez de 1 à 64 lettres minuscules, chiffres ou tirets, en commençant par une lettre ou un chiffre.",
   "errors.assistant_skill_name_reserved": "Le nom « me » est réservé.",

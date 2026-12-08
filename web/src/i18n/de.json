@@ -493,6 +493,8 @@
   "errors.assistant_general_not_closable": "Der allgemeine Chat kann nicht geschlossen werden.",
   "errors.assistant_effort_invalid": "Der Aufwand muss einer der folgenden Werte sein: {{allowed}}.",
   "errors.assistant_model_invalid": "Geben Sie einen Modell-Alias oder eine Modell-ID ein, z. B. opus oder claude-opus-5-5.",
+  "errors.assistant_temp_effort_invalid": "Der Aufwand für temporäre Chats muss einer der folgenden Werte sein: {{allowed}}.",
+  "errors.assistant_temp_model_invalid": "Geben Sie einen Modell-Alias oder eine Modell-ID für temporäre Chats ein, z. B. sonnet oder claude-sonnet-5-5.",
   "errors.assistant_skill_unknown": "Unbekannter Skill {{name}}",
   "errors.assistant_skill_name_invalid": "Verwenden Sie 1 bis 64 Kleinbuchstaben, Ziffern oder Bindestriche, beginnend mit einem Buchstaben oder einer Ziffer.",
   "errors.assistant_skill_name_reserved": "Der Name „me“ ist reserviert.",

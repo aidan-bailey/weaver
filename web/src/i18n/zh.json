@@ -493,6 +493,8 @@
   "errors.assistant_general_not_closable": "无法关闭“通用”聊天。",
   "errors.assistant_effort_invalid": "推理强度必须是以下之一：{{allowed}}。",
   "errors.assistant_model_invalid": "请输入模型别名或 ID，例如 opus 或 claude-opus-5-5。",
+  "errors.assistant_temp_effort_invalid": "临时对话的推理强度必须是以下之一：{{allowed}}。",
+  "errors.assistant_temp_model_invalid": "请输入临时对话的模型别名或 ID，例如 sonnet 或 claude-sonnet-5-5。",
   "errors.assistant_skill_unknown": "未知技能 {{name}}",
   "errors.assistant_skill_name_invalid": "请使用 1 到 64 个小写字母、数字或连字符，并以字母或数字开头。",
   "errors.assistant_skill_name_reserved": "名称“me”为保留名称。",

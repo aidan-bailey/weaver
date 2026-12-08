@@ -782,6 +782,62 @@ func TestAssistant_StatusReportsModelSettings(t *testing.T) {
 	}
 }
 
+func TestAssistant_StatusReportsTempModelSettings(t *testing.T) {
+	e := newAsvEnv(t)
+	st, err := e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.TempModelSetting != "" || st.TempEffortSetting != "" {
+		t.Fatalf("unset: %+v %v", st, err)
+	}
+	e.settings.values[model.SettingAssistantTempModel] = json.RawMessage(`"haiku"`)
+	e.settings.values[model.SettingAssistantTempEffort] = json.RawMessage(`"max"`)
+	st, err = e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.TempModelSetting != "haiku" || st.TempEffortSetting != "max" {
+		t.Fatalf("set: %+v %v", st, err)
+	}
+}
+
+// A temp chat's model and effort come from their own settings, sonnet and high
+// when unset or unusable (each field alone), never from the main chat's
+// settings or the runner's defaults.
+func TestAssistant_TempModelSettings(t *testing.T) {
+	cases := map[string]struct {
+		values                map[string]json.RawMessage
+		errs                  map[string]error
+		wantModel, wantEffort string
+	}{
+		"unset": {wantModel: "sonnet", wantEffort: "high"},
+		"set": {values: map[string]json.RawMessage{
+			model.SettingAssistantTempModel: json.RawMessage(`"haiku"`), model.SettingAssistantTempEffort: json.RawMessage(`"max"`)},
+			wantModel: "haiku", wantEffort: "max"},
+		"bad effort": {values: map[string]json.RawMessage{
+			model.SettingAssistantTempModel: json.RawMessage(`"haiku"`), model.SettingAssistantTempEffort: json.RawMessage(`"turbo"`)},
+			wantModel: "haiku", wantEffort: "high"},
+		"bad model": {values: map[string]json.RawMessage{
+			model.SettingAssistantTempModel: json.RawMessage(`"-x"`), model.SettingAssistantTempEffort: json.RawMessage(`"low"`)},
+			wantModel: "sonnet", wantEffort: "low"},
+		"model read error": {values: map[string]json.RawMessage{model.SettingAssistantTempEffort: json.RawMessage(`"xhigh"`)},
+			errs:      map[string]error{model.SettingAssistantTempModel: errors.New("db down")},
+			wantModel: "sonnet", wantEffort: "xhigh"},
+		"main settings ignored": {values: map[string]json.RawMessage{
+			model.SettingAssistantModel: json.RawMessage(`"opus"`), model.SettingAssistantEffort: json.RawMessage(`"low"`)},
+			wantModel: "sonnet", wantEffort: "high"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			for k, v := range tc.values {
+				e.settings.values[k] = v
+			}
+			for k, err := range tc.errs {
+				e.settings.errs[k] = err
+			}
+			if m, eff := e.svc.tempModelSettings(context.Background()); m != tc.wantModel || eff != tc.wantEffort {
+				t.Fatalf("got %q %q, want %q %q", m, eff, tc.wantModel, tc.wantEffort)
+			}
+		})
+	}
+}
+
 func TestAssistant_SendCarriesModelSettings(t *testing.T) {
 	e := newAsvEnv(t)
 	e.settings.values[model.SettingAssistantModel] = json.RawMessage(`"sonnet"`)

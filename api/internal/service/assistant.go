@@ -234,11 +234,23 @@ var (
 		map[string]string{"allowed": strings.Join(assistant.Efforts, ", ")})
 	errAssistantModelInvalid = model.NewKeyedError(model.ErrValidation, "assistant_model_invalid",
 		"assistant_model must be a model alias or ID, such as opus or claude-opus-5-5", nil)
+	errAssistantTempEffortInvalid = model.NewKeyedError(model.ErrValidation, "assistant_temp_effort_invalid",
+		"assistant_temp_effort must be one of "+strings.Join(assistant.Efforts, ", "),
+		map[string]string{"allowed": strings.Join(assistant.Efforts, ", ")})
+	errAssistantTempModelInvalid = model.NewKeyedError(model.ErrValidation, "assistant_temp_model_invalid",
+		"assistant_temp_model must be a model alias or ID, such as sonnet or claude-sonnet-5-5", nil)
 )
 
-// assistantModelSetting decodes and checks a value of assistant_model or
-// assistant_effort against the runner's own validators. ok is false for any
-// other key; err is the keyed refusal for a value that is not a valid string.
+// A temp chat's model and effort when their settings are unset or unusable.
+const (
+	assistantTempDefaultModel  = "sonnet"
+	assistantTempDefaultEffort = "high"
+)
+
+// assistantModelSetting decodes and checks a value of assistant_model,
+// assistant_effort or their temp chat pair against the runner's own
+// validators. ok is false for any other key; err is the keyed refusal for a
+// value that is not a valid string.
 func assistantModelSetting(key string, raw json.RawMessage) (value string, ok bool, err error) {
 	var valid func(string) bool
 	var refusal error
@@ -247,6 +259,10 @@ func assistantModelSetting(key string, raw json.RawMessage) (value string, ok bo
 		valid, refusal = assistant.ValidModel, errAssistantModelInvalid
 	case model.SettingAssistantEffort:
 		valid, refusal = assistant.ValidEffort, errAssistantEffortInvalid
+	case model.SettingAssistantTempModel:
+		valid, refusal = assistant.ValidModel, errAssistantTempModelInvalid
+	case model.SettingAssistantTempEffort:
+		valid, refusal = assistant.ValidEffort, errAssistantTempEffortInvalid
 	default:
 		return "", false, nil
 	}
@@ -263,9 +279,23 @@ func (s *AssistantService) modelSettings(ctx context.Context) (modelName, effort
 	return s.modelSetting(ctx, model.SettingAssistantModel), s.modelSetting(ctx, model.SettingAssistantEffort)
 }
 
-// modelSetting reads one of the two settings. A read error or a stored value
-// that fails validation logs a warning and falls back, so a broken setting
-// never stops a chat from starting.
+// tempModelSettings is the model and effort a temp chat's process starts
+// with: the admin's temp settings, each falling back to sonnet or high, so the
+// runner's defaults and the main chat's settings never apply.
+func (s *AssistantService) tempModelSettings(ctx context.Context) (modelName, effort string) {
+	modelName, effort = s.modelSetting(ctx, model.SettingAssistantTempModel), s.modelSetting(ctx, model.SettingAssistantTempEffort)
+	if modelName == "" {
+		modelName = assistantTempDefaultModel
+	}
+	if effort == "" {
+		effort = assistantTempDefaultEffort
+	}
+	return modelName, effort
+}
+
+// modelSetting reads one of the model or effort settings. A read error or a
+// stored value that fails validation logs a warning and falls back, so a
+// broken setting never stops a chat from starting.
 func (s *AssistantService) modelSetting(ctx context.Context, key string) string {
 	if s.settings == nil {
 		return ""
@@ -345,6 +375,11 @@ type AssistantStatusView struct {
 	// processes; empty when unset.
 	ModelSetting  string `json:"model_setting,omitempty"`
 	EffortSetting string `json:"effort_setting,omitempty"`
+	// TempModelSetting and TempEffortSetting are the admin's
+	// assistant_temp_model and assistant_temp_effort settings, empty when
+	// unset (a temp chat then starts on sonnet at high).
+	TempModelSetting  string `json:"temp_model_setting,omitempty"`
+	TempEffortSetting string `json:"temp_effort_setting,omitempty"`
 	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
 	// the panel opens links on it in the app, on whatever origin it runs.
 	WebURL string `json:"web_url,omitempty"`
@@ -361,6 +396,8 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 		return v, nil
 	}
 	v.ModelSetting, v.EffortSetting = s.modelSettings(ctx)
+	v.TempModelSetting = s.modelSetting(ctx, model.SettingAssistantTempModel)
+	v.TempEffortSetting = s.modelSetting(ctx, model.SettingAssistantTempEffort)
 	st, err := s.runner.Status(ctx)
 	if err != nil {
 		v.Error = err.Error()

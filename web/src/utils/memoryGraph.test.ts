@@ -5,10 +5,13 @@ import {
   graphColors,
   graphFilterParams,
   graphRefetchInterval,
+  linkKind,
   linkPaint,
+  LINK_WIDTH,
   nodePaint,
   readGraphFilters,
   visibleGraph,
+  withAlpha,
   type GraphFilters,
 } from './memoryGraph'
 import { FACTS_POLL_MS } from './memoryFacts'
@@ -170,6 +173,11 @@ describe('graphColors', () => {
     expect(light.foreground).not.toBe(dark.foreground)
   })
 
+  it('has ten palette hues per theme, none amber, orange or yellow', () => {
+    expect(graphColors('dark').palette).toEqual(['#818cf8', '#34d399', '#f472b6', '#38bdf8', '#a3e635', '#a78bfa', '#fb7185', '#2dd4bf', '#e879f9', '#22d3ee'])
+    expect(graphColors('light').palette).toEqual(['#4f46e5', '#059669', '#db2777', '#0284c7', '#65a30d', '#7c3aed', '#e11d48', '#0d9488', '#c026d3', '#0891b2'])
+  })
+
   it('tells an invalid link from a normal one in each theme', () => {
     for (const theme of ['light', 'dark'] as const) {
       const c = graphColors(theme)
@@ -181,45 +189,76 @@ describe('graphColors', () => {
     for (const t of ['light', 'dark'] as const) {
       const c = graphColors(t)
       expect(c.faded).not.toBe(c.background)
-      expect(c.faded).not.toBe(c.node)
+      expect(c.faded).not.toBe(c.neutral)
     }
   })
 })
 
+describe('withAlpha', () => {
+  it('appends the alpha byte', () => {
+    expect(withAlpha('#9ca3af', 0.3)).toBe('#9ca3af4d')
+    expect(withAlpha('#111827', 1)).toBe('#111827ff')
+    expect(withAlpha('#111827', 0)).toBe('#11182700')
+  })
+})
+
+describe('linkKind', () => {
+  it('is invalid or older by status, cluster for two ends in one coloured cluster, else cross', () => {
+    expect(linkKind('invalid', 1, 1)).toBe('invalid')
+    expect(linkKind('older', 1, 1)).toBe('older')
+    expect(linkKind('current', 3, 3)).toBe('cluster')
+    expect(linkKind('current', 3, 4)).toBe('cross')
+    expect(linkKind('current', null, null)).toBe('cross')
+    expect(linkKind('current', 3, null)).toBe('cross')
+  })
+})
+
 describe('nodePaint', () => {
-  it('takes the node, faded and label colours from the theme', () => {
-    const c = graphColors('light')
-    expect(nodePaint(c)).toEqual({ color: c.node, fadedColor: c.faded, labelColor: c.foreground })
+  it('fills with the slot hue or the neutral, rings and backs with the background', () => {
+    const c = graphColors('dark')
+    expect(nodePaint(c, 2)).toEqual({ color: '#f472b6', fadedColor: '#374151', labelColor: '#f3f4f6', borderColor: '#111827', labelBackgroundColor: '#111827bf' })
+    expect(nodePaint(c, null).color).toBe('#64748b')
+    expect(nodePaint(graphColors('light'), null).color).toBe('#94a3b8')
   })
 })
 
 describe('linkPaint', () => {
-  const c = graphColors('dark')
+  const dark = graphColors('dark')
 
-  it('draws a current link solid in the link colour, fading to the faded colour', () => {
-    expect(linkPaint(c, 'current')).toEqual({
-      color: c.link,
-      fadedColor: c.faded,
-      solidColor: c.link,
-      fadedSolidColor: c.faded,
+  it('draws a cluster link in its hue at 49%, 85% focused, faded to the faded colour at 45%', () => {
+    expect(linkPaint(dark, 'cluster', '#34d399')).toEqual({
+      color: '#34d3997d',
+      focusColor: '#34d399d9',
+      fadedColor: '#37415173',
+      solidColor: '#34d3997d',
+      focusSolidColor: '#34d399d9',
+      fadedSolidColor: '#37415173',
       dashSize: 0,
-      labelColor: c.foreground,
-      labelBackgroundColor: c.background,
+      labelColor: '#9ca3af',
+      labelBackgroundColor: '#111827d9',
     })
   })
 
-  it('draws an older link solid in the lighter older colour', () => {
-    expect(linkPaint(c, 'older')).toMatchObject({ color: c.olderLink, solidColor: c.olderLink, dashSize: 0 })
+  it('draws a cross or older link at 30%, 57% focused', () => {
+    expect(linkPaint(dark, 'cross', null)).toMatchObject({ color: '#9ca3af4d', focusColor: '#9ca3af91', solidColor: '#9ca3af4d', focusSolidColor: '#9ca3af91', dashSize: 0 })
+    expect(linkPaint(dark, 'older', null)).toMatchObject({ color: '#4b55634d', focusColor: '#4b556391', solidColor: '#4b55634d', focusSolidColor: '#4b556391', dashSize: 0 })
   })
 
-  it('draws an invalid link dashed only, faded or not', () => {
-    expect(linkPaint(c, 'invalid')).toMatchObject({
-      color: c.invalidLink,
-      fadedColor: c.faded,
-      solidColor: 'transparent',
-      fadedSolidColor: 'transparent',
-      dashSize: 4,
-    })
+  it('draws an invalid link dashed amber at 60%, its solid layers transparent', () => {
+    const p = linkPaint(graphColors('light'), 'invalid', null)
+    expect(p).toMatchObject({ color: '#d9770699', focusColor: '#d97706e6', solidColor: 'transparent', focusSolidColor: 'transparent', fadedSolidColor: 'transparent', dashSize: 4 })
+  })
+
+  it('labels relations in the muted colour on the background at 85%', () => {
+    const p = linkPaint(graphColors('light'), 'cross', null)
+    expect(p.labelColor).toBe('#6b7280')
+    expect(p.labelBackgroundColor).toBe('#ffffffd9')
+  })
+})
+
+describe('LINK_WIDTH', () => {
+  it('is widest focused, thinnest faded', () => {
+    expect(LINK_WIDTH).toEqual({ rest: 1.08, focus: 1.8, faded: 0.6 })
   })
 })
 

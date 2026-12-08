@@ -75,83 +75,133 @@ export function entityFacts(v: VisibleGraph, entityId: string): MemoryGraphFact[
 export interface GraphColors {
   background: string
   foreground: string
-  node: string
+  /** The cluster hues, indexed by the slot `assignClusterSlots` gives a cluster. */
+  palette: readonly string[]
+  /** A node outside any coloured cluster. */
+  neutral: string
   link: string
+  /** A plain hex: `linkPaint` applies the alpha. */
   invalidLink: string
   olderLink: string
   /** What a node or link outside the focus fades to. */
   faded: string
+  /** The colour of a relation's label along its link. */
+  relationLabel: string
 }
 
-// Tailwind shades for both themes. Labels are drawn beside their node or along their link in the
-// foreground colour, on the background, so they stay readable. An invalid link is amber at reduced
-// opacity (and dashed); an older one fades towards the background.
+// Tailwind shades for both themes. The palette skips amber, orange and yellow, which an invalid link
+// uses, so no cluster hue reads as one. Labels sit on the background, so they stay readable.
 const LIGHT: GraphColors = {
   background: '#ffffff', // white
   foreground: '#111827', // gray-900
-  node: '#6366f1', // indigo-500
+  palette: ['#4f46e5', '#059669', '#db2777', '#0284c7', '#65a30d', '#7c3aed', '#e11d48', '#0d9488', '#c026d3', '#0891b2'],
+  neutral: '#94a3b8', // slate-400
   link: '#6b7280', // gray-500
-  invalidLink: '#d97706b3', // amber-600 at 70%
+  invalidLink: '#d97706', // amber-600
   olderLink: '#9ca3af', // gray-400
   faded: '#e5e7eb', // gray-200
+  relationLabel: '#6b7280', // gray-500
 }
 
 const DARK: GraphColors = {
   background: '#111827', // gray-900
   foreground: '#f3f4f6', // gray-100
-  node: '#818cf8', // indigo-400
+  palette: ['#818cf8', '#34d399', '#f472b6', '#38bdf8', '#a3e635', '#a78bfa', '#fb7185', '#2dd4bf', '#e879f9', '#22d3ee'],
+  neutral: '#64748b', // slate-500
   link: '#9ca3af', // gray-400
-  invalidLink: '#f59e0bb3', // amber-500 at 70%
+  invalidLink: '#f59e0b', // amber-500
   olderLink: '#4b5563', // gray-600
   faded: '#374151', // gray-700
+  relationLabel: '#9ca3af', // gray-400
 }
 
 export function graphColors(theme: 'light' | 'dark'): GraphColors {
   return theme === 'dark' ? DARK : LIGHT
 }
 
+/** A `#rrggbb` colour with the alpha as a last byte (`#rrggbbaa`), rounded to the nearest of 255 steps. */
+export function withAlpha(hex: string, alpha: number): string {
+  return hex + Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, '0')
+}
+
+/** How a link is drawn: in its cluster's hue, between clusters, for an older fact, or dashed for an invalid one. */
+export type LinkKind = 'cluster' | 'cross' | 'older' | 'invalid'
+
+/** A link's kind: by status first, else `cluster` when both ends sit in one coloured cluster. */
+export function linkKind(status: FactStatus, sourceSlot: number | null, targetSlot: number | null): LinkKind {
+  if (status === 'invalid' || status === 'older') return status
+  return sourceSlot !== null && sourceSlot === targetSlot ? 'cluster' : 'cross'
+}
+
 /**
  * A node's colours for the canvas, set on it as attributes so that its styles read them through
  * attribute bindings, never through function values (which make Sigma restyle every item on any
- * graph-state change).
+ * graph-state change). The ring is the background colour, which cuts a thin gap between nodes.
  */
 export interface NodePaint {
   color: string
   fadedColor: string
   labelColor: string
+  borderColor: string
+  labelBackgroundColor: string
 }
 
 /**
- * A link's colours for the canvas, as `NodePaint` is a node's. An invalid link draws only its dashed
- * layer, so its solid layer is transparent whether faded or not.
+ * A link's colours for the canvas, as `NodePaint` is a node's: at rest, focused and faded. An invalid
+ * link draws only its dashed layer, so its solid layers are transparent in every state.
  */
 export interface LinkPaint {
   color: string
+  focusColor: string
   fadedColor: string
   solidColor: string
+  focusSolidColor: string
   fadedSolidColor: string
   dashSize: number
   labelColor: string
   labelBackgroundColor: string
 }
 
-export function nodePaint(c: GraphColors): NodePaint {
-  return { color: c.node, fadedColor: c.faded, labelColor: c.foreground }
+/** A node in the cluster's slot hue, or the neutral with no slot. */
+export function nodePaint(c: GraphColors, slot: number | null): NodePaint {
+  return {
+    color: slot === null ? c.neutral : (c.palette[slot] ?? c.neutral),
+    fadedColor: c.faded,
+    labelColor: c.foreground,
+    borderColor: c.background,
+    labelBackgroundColor: withAlpha(c.background, 0.75),
+  }
 }
 
-const LINK_COLOR: Record<FactStatus, keyof GraphColors> = { current: 'link', invalid: 'invalidLink', older: 'olderLink' }
+/** Link widths in pixels: at rest, in the focus, and outside it. */
+export const LINK_WIDTH = { rest: 1.08, focus: 1.8, faded: 0.6 } as const
 
-export function linkPaint(c: GraphColors, status: FactStatus): LinkPaint {
-  const color = c[LINK_COLOR[status]]
-  const dashed = status === 'invalid'
+/** Alpha at rest and focused, by link kind. */
+const LINK_ALPHA: Record<LinkKind, { rest: number; focus: number }> = {
+  cluster: { rest: 0.49, focus: 0.85 },
+  cross: { rest: 0.3, focus: 0.57 },
+  older: { rest: 0.3, focus: 0.57 },
+  invalid: { rest: 0.6, focus: 0.9 },
+}
+
+/** A link's colours; `clusterColor` is the cluster's hue, used by a `cluster` link only. */
+export function linkPaint(c: GraphColors, kind: LinkKind, clusterColor: string | null): LinkPaint {
+  const base = { cluster: clusterColor ?? c.link, cross: c.link, older: c.olderLink, invalid: c.invalidLink }[kind]
+  const alpha = LINK_ALPHA[kind]
+  const dashed = kind === 'invalid'
+  const color = withAlpha(base, alpha.rest)
+  const focusColor = withAlpha(base, alpha.focus)
+  const fadedColor = withAlpha(c.faded, 0.45)
   return {
     color,
-    fadedColor: c.faded,
+    focusColor,
+    fadedColor,
     solidColor: dashed ? 'transparent' : color,
-    fadedSolidColor: dashed ? 'transparent' : c.faded,
+    focusSolidColor: dashed ? 'transparent' : focusColor,
+    fadedSolidColor: dashed ? 'transparent' : fadedColor,
     dashSize: dashed ? 4 : 0,
-    labelColor: c.foreground,
-    labelBackgroundColor: c.background,
+    labelColor: c.relationLabel,
+    labelBackgroundColor: withAlpha(c.background, 0.85),
   }
 }
 

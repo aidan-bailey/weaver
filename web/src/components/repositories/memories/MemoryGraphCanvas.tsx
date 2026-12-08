@@ -1,15 +1,28 @@
 // The memory graph drawn by Sigma.js (WebGL2) over a Graphology graph. This module is the only one
-// that imports `sigma`, `graphology` and `@sigma/utils`, and the Graph view loads it with
-// React.lazy, so none of them reach the main bundle. ForceAtlas2 runs in the layout worker; this
-// module imports only types from the layout module, so ForceAtlas2 stays out of this chunk too.
+// that imports `sigma`, `graphology`, `@sigma/node-border` and `@sigma/utils`, and the Graph view
+// loads it with React.lazy, so none of them reach the main bundle. The layout and the clustering run
+// in the layout worker; this module imports only types from the layout module, so ForceAtlas2,
+// Louvain and Noverlap stay out of this chunk too.
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MultiDirectedGraph } from 'graphology'
 import Sigma from 'sigma'
-import { extremityArrow, layerDashed, layerPlain, pathCurved, pathLine, pathLoop } from 'sigma/rendering'
+import { extremityArrow, layerDashed, layerFill, layerPlain, pathCurved, pathLine, pathLoop } from 'sigma/rendering'
+import { layerBorder } from '@sigma/node-border'
 import { fitViewportToNodes } from '@sigma/utils'
 import { Spinner } from '@/components/ui/Spinner'
-import { graphColors, linkPaint, nodePaint, type GraphColors, type LinkPaint, type NodePaint, type VisibleGraph } from '@/utils/memoryGraph'
+import {
+  graphColors,
+  LINK_WIDTH,
+  linkKind,
+  linkPaint,
+  nodePaint,
+  type GraphColors,
+  type LinkPaint,
+  type NodePaint,
+  type VisibleGraph,
+} from '@/utils/memoryGraph'
+import { adoptCluster, assignClusterSlots, clusterSizes } from '@/utils/memoryGraphClusters'
 import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import {
   activeFocus,
@@ -63,9 +76,10 @@ export interface MemoryGraphTestHandle {
 }
 
 // Graphology's attribute types need index-signature-compatible object types, which interfaces are not.
-// Every node and link also carries its colours for the theme (see `paint`).
+// Every node and link also carries its colours for the theme (see `paint`); a node also carries its
+// cluster and the palette slot that cluster was given (both null while it has none).
 type Flat<T> = { [K in keyof T]: T[K] }
-type NodeAttrs = Flat<EntityAttrs & Point & NodePaint>
+type NodeAttrs = Flat<EntityAttrs & Point & NodePaint & { cluster: number | null; slot: number | null }>
 type EdgeAttrs = Flat<FactAttrs & LinkPaint>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
 type Handlers = Pick<MemoryGraphCanvasProps, 'onFactClick' | 'onEntityClick' | 'onBackgroundClick'>
@@ -78,39 +92,47 @@ const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
 
 /** The attributes `paint` writes onto every node and link (the same in any theme). */
 const PAINT_KEYS = {
-  nodes: Object.keys(nodePaint(graphColors('light'))) as (keyof NodePaint)[],
-  edges: Object.keys(linkPaint(graphColors('light'), 'current')) as (keyof LinkPaint)[],
+  nodes: Object.keys(nodePaint(graphColors('light'), null)) as (keyof NodePaint)[],
+  edges: Object.keys(linkPaint(graphColors('light'), 'cross', null)) as (keyof LinkPaint)[],
 }
 
-/** Each fact status's link colours in the theme, shared by every link of that status. */
-const linkPaints = (colors: GraphColors): Record<FactStatus, LinkPaint> => ({
-  current: linkPaint(colors, 'current'),
-  invalid: linkPaint(colors, 'invalid'),
-  older: linkPaint(colors, 'older'),
-})
+/** A link's colours: its status and its two ends' slots give its kind, and a cluster link takes the cluster's hue. */
+function edgePaint(colors: GraphColors, status: FactStatus, sourceSlot: number | null, targetSlot: number | null): LinkPaint {
+  const kind = linkKind(status, sourceSlot, targetSlot)
+  return linkPaint(colors, kind, kind === 'cluster' && sourceSlot !== null ? (colors.palette[sourceSlot] ?? null) : null)
+}
+
+/** The colours of a link between two nodes already in the graph. */
+function edgePaintBetween(graph: Graph, colors: GraphColors, e: FactAttrs): LinkPaint {
+  return edgePaint(colors, e.status, graph.getNodeAttribute(e.source, 'slot'), graph.getNodeAttribute(e.target, 'slot'))
+}
 
 /**
- * Gives every node and link its colours for the theme as attributes (one pass over the graph). An
- * attribute binding is the only way a style reads a value chosen at runtime without being a
- * function, and a function value would make Sigma restyle everything on every graph-state change.
+ * Gives every node and link its colours for the theme as attributes (one pass over the graph). A
+ * node's hue follows its cluster's slot, and each link is painted by its own kind, so a link's colours
+ * depend on its two ends. An attribute binding is the only way a style reads a value chosen at
+ * runtime without being a function, and a function value would make Sigma restyle everything on
+ * every graph-state change.
  */
 function paint(graph: Graph, colors: GraphColors) {
-  const node = nodePaint(colors)
-  const links = linkPaints(colors)
-  graph.updateEachNodeAttributes((_, a) => ({ ...a, ...node }), { attributes: PAINT_KEYS.nodes })
-  graph.updateEachEdgeAttributes((_, a) => ({ ...a, ...links[a.status] }), { attributes: PAINT_KEYS.edges })
+  graph.updateEachNodeAttributes((_, a) => ({ ...a, ...nodePaint(colors, a.slot) }), { attributes: PAINT_KEYS.nodes })
+  graph.updateEachEdgeAttributes((_, a, __, ___, source, target) => ({ ...a, ...edgePaint(colors, a.status, source.slot, target.slot) }), {
+    attributes: PAINT_KEYS.edges,
+  })
 }
 
 /**
- * The renderer: straight directed links, curved when parallel and looped when a fact names one
- * entity twice, dashed when invalid. A node or link with the `faded` state takes the faded colour
- * and loses its label; a `focused` one draws on the top depth layer with its label shown.
+ * The renderer: nodes are discs in their cluster's hue with a 1 px ring in the background colour;
+ * links are straight and directed with an arrowhead, curved when parallel and looped when a fact
+ * names one entity twice, dashed when invalid. A node or link with the `faded` state takes the faded
+ * colour and loses its label; a `focused` one draws on the top depth layer with its label shown, and
+ * a focused link is drawn wider and more opaque than a resting one.
  *
  * No style value is a function: colours come from the attributes `paint` sets, and the rest from
  * item state (`whenState`). Sigma then classes the styles as depending on item state only, so a
  * state change restyles just the items whose state changed, and graph-state flips (its own
- * `hasHovered`, `isPanning`, `isZooming`) restyle nothing. The values test item state only: a
- * link's colours by status are worked out once, by `linkPaint`.
+ * `hasHovered`, `isPanning`, `isZooming`) restyle nothing. A link's colours by kind are worked out
+ * once per link, by `linkPaint`, so the styles only choose among its resting, focused and faded ones.
  */
 function createRenderer(graph: Graph, container: HTMLElement) {
   const fontFamily = getComputedStyle(document.body).fontFamily
@@ -122,11 +144,18 @@ function createRenderer(graph: Graph, container: HTMLElement) {
       // Sizes in pixels, as `size` means: v4's default measures them in graph units, where a hub drawn
       // at the layout's scale swallows its neighbours.
       itemSizesReference: 'screen',
+      // Lets the 0.6 px faded links draw (the default minimum is 1 px).
+      minEdgeThickness: 0.5,
     },
     primitives: {
+      nodes: {
+        // One ring over the fill: the fill still follows the `color` style, so a faded node greys out.
+        variables: { borderColor: { type: 'color', default: 'transparent' } },
+        layers: [layerFill(), layerBorder({ borders: [{ size: 1, mode: 'pixels', color: { attribute: 'borderColor' } }] })],
+      },
       edges: {
         paths: [pathLine(), pathCurved(), pathLoop()],
-        extremities: [extremityArrow()],
+        extremities: [extremityArrow({ lengthRatio: 6, widthRatio: 5 })],
         // Both layers blend over each other: a valid link draws the plain layer and no dashes (a
         // zero dash size draws nothing); an invalid one a transparent plain layer under the dashes.
         variables: {
@@ -147,6 +176,7 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         y: { attribute: 'y' },
         size: { attribute: 'size' },
         color: { whenState: 'faded', then: { attribute: 'fadedColor' }, else: { attribute: 'color' } },
+        borderColor: { attribute: 'borderColor' },
         depth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor' },
@@ -160,9 +190,17 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         parallelPath: 'curved',
         selfLoopPath: 'loop',
         head: 'arrow',
-        size: 1.5,
-        color: { whenState: 'faded', then: { attribute: 'fadedColor' }, else: { attribute: 'color' } },
-        solidColor: { whenState: 'faded', then: { attribute: 'fadedSolidColor' }, else: { attribute: 'solidColor' } },
+        size: { whenState: 'focused', then: LINK_WIDTH.focus, else: { whenState: 'faded', then: LINK_WIDTH.faded, else: LINK_WIDTH.rest } },
+        color: {
+          whenState: 'focused',
+          then: { attribute: 'focusColor' },
+          else: { whenState: 'faded', then: { attribute: 'fadedColor' }, else: { attribute: 'color' } },
+        },
+        solidColor: {
+          whenState: 'focused',
+          then: { attribute: 'focusSolidColor' },
+          else: { whenState: 'faded', then: { attribute: 'fadedSolidColor' }, else: { attribute: 'solidColor' } },
+        },
         dashSize: { attribute: 'dashSize' },
         depth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
         label: { attribute: 'label' },
@@ -244,15 +282,27 @@ function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, trac
   renderer.setEdgesState(edgesOnlyIn(next.facts, prev.facts), { focused: true, faded: false })
 }
 
+/** The first layout's clusters: each cluster's palette slot (a cluster with none is absent) and its entity count. */
+interface ClusterState {
+  slots: Map<number, number>
+  sizes: Map<number, number>
+}
+
 /**
  * Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours
- * (or, with none, inside the frozen `frame`), and new or changed nodes and links take their colours
- * for the theme.
+ * (or, with none, inside the frozen `frame`) and join the cluster most of those neighbours are in,
+ * and new or changed nodes and links take their colours for the theme. Existing nodes keep their
+ * cluster and slot.
  */
-function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel, colors: GraphColors, frame: { x: [number, number]; y: [number, number] }) {
+function mergeModel(
+  graph: Graph,
+  prev: GraphModel,
+  next: GraphModel,
+  colors: GraphColors,
+  frame: { x: [number, number]; y: [number, number] },
+  clusters: ClusterState,
+) {
   const d = diffModels(prev, next)
-  const node = nodePaint(colors)
-  const links = linkPaints(colors)
   for (const id of d.dropEdges) if (graph.hasEdge(id)) graph.dropEdge(id)
   for (const id of d.dropNodes) if (graph.hasNode(id)) graph.dropNode(id)
 
@@ -270,20 +320,28 @@ function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel, colors: Gr
     link(e.target, e.source)
   }
   for (const id of d.addNodes) {
-    const placed = (neighbours.get(id) ?? []).filter((n) => graph.hasNode(n)).map((n) => {
-      const a = graph.getNodeAttributes(n)
-      return { x: a.x, y: a.y }
+    const placedNeighbours = (neighbours.get(id) ?? []).filter((n) => graph.hasNode(n)).map((n) => graph.getNodeAttributes(n))
+    const cluster = adoptCluster(
+      placedNeighbours.flatMap((a) => (a.cluster === null ? [] : [a.cluster])),
+      clusters.sizes,
+    )
+    const slot = cluster === null ? null : (clusters.slots.get(cluster) ?? null)
+    graph.addNode(id, {
+      ...next.nodes.get(id)!,
+      ...placeNear(id, placedNeighbours.map((a) => ({ x: a.x, y: a.y })), jitter, fallbackScale),
+      ...nodePaint(colors, slot),
+      cluster,
+      slot,
     })
-    graph.addNode(id, { ...next.nodes.get(id)!, ...placeNear(id, placed, jitter, fallbackScale), ...node })
   }
   for (const id of d.updateNodes) graph.mergeNodeAttributes(id, next.nodes.get(id)!)
   for (const id of d.updateEdges) {
     const e = next.edges.get(id)!
-    graph.mergeEdgeAttributes(id, { ...e, ...links[e.status] })
+    graph.mergeEdgeAttributes(id, { ...e, ...edgePaintBetween(graph, colors, e) })
   }
   for (const id of d.addEdges) {
     const e = next.edges.get(id)!
-    graph.addEdgeWithKey(id, e.source, e.target, { ...e, ...links[e.status] })
+    graph.addEdgeWithKey(id, e.source, e.target, { ...e, ...edgePaintBetween(graph, colors, e) })
   }
 }
 
@@ -315,6 +373,8 @@ export default function MemoryGraphCanvas({
   // The model drawn, or null until the first layout lands; the latest layout request.
   const modelRef = useRef<GraphModel | null>(null)
   const pendingRef = useRef<{ id: number; model: GraphModel } | null>(null)
+  // The first layout's cluster slots and sizes, which a merge reads to place a new node in a cluster.
+  const clustersRef = useRef<ClusterState>({ slots: new Map(), sizes: new Map() })
   const nextRequestRef = useRef(1)
   const layoutCountRef = useRef(0)
   const fitKeyRef = useRef(fitKey)
@@ -361,10 +421,15 @@ export default function MemoryGraphCanvas({
         try {
           const { model } = pending
           const scale = seedScale(model.nodes.size)
-          const node = nodePaint(colorsRef.current)
-          const links = linkPaints(colorsRef.current)
-          for (const [id, attrs] of model.nodes) g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...node })
-          for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...links[attrs.status] })
+          const { clusters } = e.data
+          const slots = assignClusterSlots(clusters, (id) => model.nodes.get(id)?.facts ?? 0)
+          clustersRef.current = { slots, sizes: clusterSizes(clusters) }
+          for (const [id, attrs] of model.nodes) {
+            const cluster = clusters[id] ?? null
+            const slot = cluster === null ? null : (slots.get(cluster) ?? null)
+            g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...nodePaint(colorsRef.current, slot), cluster, slot })
+          }
+          for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...edgePaintBetween(g, colorsRef.current, attrs) })
           modelRef.current = model
           applyVisibility(g, renderer, visibleRef.current)
           syncFocus(g, renderer, visibleRef.current, focusRef.current, true)
@@ -468,6 +533,7 @@ export default function MemoryGraphCanvas({
     workerRef.current = worker
     modelRef.current = null
     pendingRef.current = null
+    clustersRef.current = { slots: new Map(), sizes: new Map() }
     layoutCountRef.current = 0
     focusRef.current.hovered = null
     focusRef.current.lit = null
@@ -513,7 +579,7 @@ export default function MemoryGraphCanvas({
       workerRef.current?.postMessage(request)
       return
     }
-    mergeModel(g, prev, next, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox())
+    mergeModel(g, prev, next, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox(), clustersRef.current)
     modelRef.current = next
     applyVisibility(g, renderer, visibleRef.current)
     syncFocus(g, renderer, visibleRef.current, focusRef.current, true)

@@ -51,9 +51,8 @@ import { InboxButton } from '@/components/workitems/InboxButton'
 import { WatchButton } from '@/components/workitems/WatchButton'
 import { WatcherList } from '@/components/workitems/WatcherList'
 import { AgentButton } from '@/components/agent/AgentButton'
-import { AgentTab } from '@/components/agent/AgentTab'
 import { agentStartableBy } from '@/utils/agentSession'
-import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useAgentDock } from '@/hooks/useAgentDock'
 import { useInboxItems } from '@/hooks/useInbox'
 import { formatRelativeTime } from '@/utils/duration'
 import { getLocalizedError } from '@/utils/apiError'
@@ -61,7 +60,7 @@ import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 
-type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers' | 'agent'
+type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers'
 
 export function WorkItemDetailPage() {
   const { t } = useTranslation()
@@ -175,7 +174,7 @@ export function WorkItemDetailPage() {
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
   const readOnly = !canEdit
-  const { enabled: loomEnabled } = useLoomSettings()
+  const agentDock = useAgentDock()
 
   // Prefer the API-provided absolute URL (built from the instance's configured
   // base URL); fall back to the current origin when the API omits it.
@@ -186,8 +185,10 @@ export function WorkItemDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const initialTab = searchParams.get('tab') as Tab | null
   const initialHighlight = searchParams.get('highlight')
+  // ?tab=agent predates the Agents dock: the Agents pages and the Feed link here with it, and it opens the dock.
+  const openDockFromLink = useRef(searchParams.get('tab') === 'agent')
   const [activeTab, setActiveTab] = useState<Tab>(
-    initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers', 'agent'].includes(initialTab)
+    initialTab && ['comments', 'activity', 'relations', 'repositories', 'attachments', 'time', 'watchers'].includes(initialTab)
       ? initialTab
       : 'comments'
   )
@@ -223,6 +224,13 @@ export function WorkItemDetailPage() {
   useEffect(() => {
     if (initialTab) setSearchParams({}, { replace: true })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Opens the dock once, the first time it is available (it is not while loom settings load, nor with loom off).
+  useEffect(() => {
+    if (!openDockFromLink.current || !agentDock.available) return
+    openDockFromLink.current = false
+    agentDock.setOpen(true)
+  }, [agentDock.available, agentDock.setOpen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const { confirmed: titleConfirmed, showConfirm: showTitleConfirm } = useConfirmFeedback()
   const { confirmed: descConfirmed, showConfirm: showDescConfirm } = useConfirmFeedback()
@@ -375,7 +383,6 @@ export function WorkItemDetailPage() {
     { key: 'time', label: t('tabs.time') },
     { key: 'relations', label: t('tabs.relations') },
     { key: 'repositories', label: t('tabs.repositories') },
-    ...(loomEnabled ? [{ key: 'agent' as Tab, label: t('tabs.agent') }] : []),
     { key: 'attachments', label: t('tabs.attachments') },
     { key: 'watchers', label: t('watchers.watchersTab') },
   ]
@@ -410,7 +417,7 @@ export function WorkItemDetailPage() {
                 &larr; {t(backLabelKey)}
               </button>
               <span className="lg:hidden ml-auto flex items-center gap-1">
-                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => setActiveTab('agent')} />}
+                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => agentDock.setOpen(true)} />}
                 {item && <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1.5" />}
                 {item && <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1.5" />}
                 <button
@@ -511,7 +518,7 @@ export function WorkItemDetailPage() {
                 className=""
               />
               <span className="hidden lg:inline-flex items-center gap-1">
-                <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => setActiveTab('agent')} />
+                <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => agentDock.setOpen(true)} />
                 <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1" />
                 <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1" />
               </span>
@@ -747,7 +754,6 @@ export function WorkItemDetailPage() {
               {activeTab === 'activity' && <ActivityTimeline projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} onAttachmentClick={(id) => { setActiveTab('attachments'); setHighlightedAttachmentId(id) }} onCommentClick={(id) => { setActiveTab('comments'); setHighlightedCommentId(id) }} />}
               {activeTab === 'relations' && <RelationList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
               {activeTab === 'repositories' && <RepositoryList projectKey={projectKey ?? ''} itemNumber={itemNumber} readOnly={readOnly} />}
-              {activeTab === 'agent' && loomEnabled && <AgentTab projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} />}
               {activeTab === 'attachments' && <AttachmentList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} highlightedAttachmentId={highlightedAttachmentId} onHighlightClear={() => setHighlightedAttachmentId(null)} onPreview={(a) => setPreviewTarget({ kind: 'attachment', attachment: a, projectKey: projectKey ?? '', itemNumber })} readOnly={readOnly} />}
               {activeTab === 'time' && <TimeEntryList projectKey={projectKey ?? ''} itemNumber={itemNumber} sortOrder={sortOrder} readOnly={readOnly} />}
               {activeTab === 'watchers' && <WatcherList projectKey={projectKey ?? ''} itemNumber={itemNumber} members={members ?? []} currentUserRole={currentUserRole} />}

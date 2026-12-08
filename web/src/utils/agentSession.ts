@@ -3,7 +3,7 @@ import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import { namespacedKey } from '@/utils/namespacedKey'
 
-/** What the header badge and the Agent tab show for a session. */
+/** What the header badge and the Agents dock show for a session. */
 export type AgentBadge = 'starting' | 'working' | 'needs_you' | 'your_turn' | 'done' | 'paused' | 'ended' | 'sync_error' | 'closing'
 
 /** A Badge colour (components/ui/Badge.tsx) per state. */
@@ -19,7 +19,7 @@ export const AGENT_BADGE_COLOR: Record<AgentBadge, 'gray' | 'blue' | 'green' | '
   closing: 'yellow',
 }
 
-/** Poll intervals: the Agent tab open on a live session, and otherwise (the header badge). */
+/** Poll intervals: the Agents dock open on a live session, and otherwise (the header badge). */
 export const AGENT_POLL_OPEN_MS = 5000
 export const AGENT_POLL_IDLE_MS = 30000
 

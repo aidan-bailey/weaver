@@ -1773,7 +1773,6 @@
   "tabs.relations": "관계",
   "tabs.repositories": "저장소",
   "tabs.time": "시간",
-  "tabs.agent": "에이전트",
   "teams.addMember": "멤버 추가",
   "teams.create": "팀 만들기",
   "teams.createError": "팀 생성에 실패했습니다.",

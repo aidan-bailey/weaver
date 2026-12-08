@@ -16,7 +16,7 @@ interface AgentButtonProps {
   canStart: boolean
   /** The user is the item's assignee, which starting a session also needs. */
   isAssignee: boolean
-  /** Opens the item's Agent tab. */
+  /** Opens the item's agent in the Agents dock. */
   onOpen: () => void
 }
 

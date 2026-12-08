@@ -1773,7 +1773,6 @@
   "tabs.relations": "关联",
   "tabs.repositories": "代码仓库",
   "tabs.time": "时间",
-  "tabs.agent": "代理",
   "teams.addMember": "添加成员",
   "teams.create": "创建团队",
   "teams.createError": "创建团队失败。",

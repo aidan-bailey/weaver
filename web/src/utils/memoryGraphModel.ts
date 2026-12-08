@@ -116,7 +116,7 @@ export function diffModels(prev: GraphModel, next: GraphModel): ModelDiff {
 }
 
 /** 32-bit FNV-1a of a string's UTF-16 code units. */
-function hash(s: string): number {
+export function fnv1a(s: string): number {
   let h = 0x811c9dc5
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i)
@@ -130,8 +130,8 @@ const UNIT = 2 ** 32
 /** A deterministic point in the square `[-scale, scale]` for an ID, so a first layout is repeatable. */
 export function seedPosition(id: string, scale: number): Point {
   return {
-    x: (hash(id) / UNIT) * 2 * scale - scale,
-    y: (hash(`${id}#y`) / UNIT) * 2 * scale - scale,
+    x: (fnv1a(id) / UNIT) * 2 * scale - scale,
+    y: (fnv1a(`${id}#y`) / UNIT) * 2 * scale - scale,
   }
 }
 
@@ -144,8 +144,8 @@ export function placeNear(id: string, neighbours: Point[], jitter: number, fallb
   if (neighbours.length === 0) return seedPosition(id, fallbackScale)
   const mx = neighbours.reduce((s, p) => s + p.x, 0) / neighbours.length
   const my = neighbours.reduce((s, p) => s + p.y, 0) / neighbours.length
-  const angle = (hash(id) / UNIT) * 2 * Math.PI
-  const length = jitter * (0.5 + 0.5 * (hash(`${id}#r`) / UNIT))
+  const angle = (fnv1a(id) / UNIT) * 2 * Math.PI
+  const length = jitter * (0.5 + 0.5 * (fnv1a(`${id}#r`) / UNIT))
   return { x: mx + Math.cos(angle) * length, y: my + Math.sin(angle) * length }
 }
 

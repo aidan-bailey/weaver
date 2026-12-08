@@ -34,6 +34,7 @@ const (
 
 	assistantKindGeneral = "general"
 	assistantKindItem    = "item"
+	assistantKindTemp    = "temp"
 )
 
 // AssistantRunner is the assistant runner's API (*assistant.Client).
@@ -59,6 +60,11 @@ type AssistantRepo interface {
 	// GetItemRef returns model.ErrNotFound for General or a deleted item.
 	GetItemRef(ctx context.Context, conversationID uuid.UUID) (*model.AssistantItemRef, error)
 	ListUserConversationIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	// CreateTemp creates a temp chat for the user: no item, never a tab.
+	CreateTemp(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
+	// DeleteTemp deletes a temp chat and its transcript; any other
+	// conversation is left alone.
+	DeleteTemp(ctx context.Context, id uuid.UUID) error
 	SetClosed(ctx context.Context, id uuid.UUID, closed bool) error
 	Touch(ctx context.Context, id uuid.UUID) error
 	SetAPIKey(ctx context.Context, id uuid.UUID, keyID *uuid.UUID) error
@@ -416,7 +422,8 @@ type assistantConv struct {
 	id   uuid.UUID
 	user uuid.UUID
 	row  *model.AssistantConversation // nil: a General conversation not created yet
-	item *model.AssistantItemRef      // nil: General
+	item *model.AssistantItemRef      // nil: General or a temp chat
+	temp bool                         // a temp chat: no page context, its own model settings
 }
 
 // resolve finds the caller's conversation conv. General (conv is the caller's
@@ -446,6 +453,10 @@ func (s *AssistantService) resolve(ctx context.Context, info *model.AuthInfo, co
 	}
 	if row.UserID != info.UserID {
 		return nil, errAssistantConversationNotFound
+	}
+	if row.Temporary {
+		c.row, c.temp = row, true
+		return c, nil
 	}
 	ref, err := s.repo.GetItemRef(ctx, conv)
 	if errors.Is(err, model.ErrNotFound) {
@@ -579,6 +590,9 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if err != nil {
 		return nil, err
 	}
+	if c.temp {
+		pc = nil // a temp chat never sees the page: no preamble, no skill context
+	}
 	id, user := c.id, c.user
 	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
 	if err != nil {
@@ -660,7 +674,11 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
 		return nil, err
 	}
-	req.Model, req.Effort = s.modelSettings(ctx)
+	if c.temp {
+		req.Model, req.Effort = s.tempModelSettings(ctx)
+	} else {
+		req.Model, req.Effort = s.modelSettings(ctx)
+	}
 
 	var minted *uuid.UUID
 	mint := func() error {
@@ -963,6 +981,18 @@ func (s *AssistantService) dropState(conv uuid.UUID) {
 	delete(s.states, conv)
 }
 
+// forget drops everything this process holds for a deleted conversation: its
+// streams (closing their subscribers), live state, locks and view lock. A
+// caller still holding the old conv lock unlocks its own pointer.
+func (s *AssistantService) forget(conv uuid.UUID) {
+	s.hub.forget(conv)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.states, conv)
+	delete(s.convLocks, conv)
+	delete(s.views, conv)
+}
+
 // Subscribe streams conv's events after `after`: the hub's backlog, then live.
 func (s *AssistantService) Subscribe(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func(), error) {
 	if err := s.gate(ctx, info); err != nil {
@@ -985,10 +1015,11 @@ type AssistantTabItem struct {
 	Title      string `json:"title"`
 }
 
-// AssistantTabView is one conversation in the panel's tab list.
+// AssistantTabView is one conversation in the panel's tab list (or, with
+// Kind "temp", the temp chat the create route returns, which is never listed).
 type AssistantTabView struct {
 	ID               uuid.UUID         `json:"id"`
-	Kind             string            `json:"kind"` // "general" | "item"
+	Kind             string            `json:"kind"` // "general" | "item" | "temp"
 	Item             *AssistantTabItem `json:"item,omitempty"`
 	TurnInFlight     bool              `json:"turn_in_flight"`
 	AwaitingApproval bool              `json:"awaiting_approval"`
@@ -1003,8 +1034,11 @@ func tabItem(ref model.AssistantItemRef) *AssistantTabItem {
 // tabView describes conv; row is nil for a General conversation not created yet.
 func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversation, item *AssistantTabItem) AssistantTabView {
 	v := AssistantTabView{ID: conv, Kind: assistantKindGeneral, Item: item}
-	if item != nil {
+	switch {
+	case item != nil:
 		v.Kind = assistantKindItem
+	case row != nil && row.Temporary:
+		v.Kind = assistantKindTemp
 	}
 	if row != nil {
 		v.LastActiveAt = row.LastActiveAt
@@ -1078,6 +1112,21 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 	return &v, nil
 }
 
+// CreateTempConversation creates a temp chat for the caller. It is never
+// listed, sends no page context, starts on the temp model settings, and
+// closing it deletes it.
+func (s *AssistantService) CreateTempConversation(ctx context.Context, info *model.AuthInfo) (*AssistantTabView, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	row, err := s.repo.CreateTemp(ctx, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("creating temp assistant conversation: %w", err)
+	}
+	v := s.tabView(row.ID, row, nil)
+	return &v, nil
+}
+
 // lookupItem resolves a client's item reference: the namespace by slug first,
 // since project lookups are scoped by the context's namespace.
 func (s *AssistantService) lookupItem(ctx context.Context, ref model.AssistantItemLookup) (*model.AssistantItemRef, error) {
@@ -1106,7 +1155,8 @@ func (s *AssistantService) lookupItem(ctx context.Context, ref model.AssistantIt
 
 // CloseConversation closes an item conversation's tab: it stops the process
 // (cancelling any pending approval), revokes the key and sets closed_at. The
-// transcript stays. General cannot be closed.
+// transcript stays. A temp chat is stopped and revoked the same way, then
+// deleted with its transcript and forgotten. General cannot be closed.
 func (s *AssistantService) CloseConversation(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) error {
 	if err := s.gate(ctx, info); err != nil {
 		return err
@@ -1139,6 +1189,14 @@ func (s *AssistantService) CloseConversation(ctx context.Context, info *model.Au
 
 	if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
 		return runnerError("stopping assistant", err)
+	}
+	if c.temp {
+		s.revokeStored(ctx, c.id)
+		if err := s.repo.DeleteTemp(ctx, c.id); err != nil {
+			return fmt.Errorf("deleting temp assistant conversation: %w", err)
+		}
+		s.forget(c.id)
+		return nil
 	}
 	// The stopped consumer will never record these, and the kept transcript
 	// must not offer them for approval.

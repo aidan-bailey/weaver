@@ -14,6 +14,7 @@ import {
   unlinkItemRepo,
 } from '@/api/repositories'
 import type { CreateRepoInput, UpdateRepoInput } from '@/api/repositories'
+import { namespacedKey } from '@/utils/namespacedKey'
 import { hasPendingSync } from '@/utils/sourceRepo'
 
 /** Poll the catalog this often while a repository waits for the worker. */
@@ -22,8 +23,8 @@ const PENDING_POLL_MS = 5000
 const namespaceReposKey = (slug: string) => ['namespaces', slug, 'repositories']
 const projectReposKey = (projectKey: string, namespaceSlug?: string) =>
   namespaceSlug ? ['projects', namespaceSlug, projectKey, 'repositories'] : ['projects', projectKey, 'repositories']
-const itemReposKey = (projectKey: string, itemNumber: number) =>
-  ['projects', projectKey, 'items', itemNumber, 'repositories']
+const itemReposKey = (projectKey: string, itemNumber: number, namespace?: string) =>
+  namespacedKey(['projects', projectKey, 'items', itemNumber, 'repositories'], namespace)
 
 // --- Namespace catalog (managers see archived repositories too) ---
 
@@ -106,10 +107,10 @@ export function useUnassignProjectRepo(projectKey: string) {
 
 // --- Work item links ---
 
-export function useItemRepos(projectKey: string, itemNumber: number) {
+export function useItemRepos(projectKey: string, itemNumber: number, namespace?: string) {
   return useQuery({
-    queryKey: itemReposKey(projectKey, itemNumber),
-    queryFn: () => listItemRepos(projectKey, itemNumber),
+    queryKey: itemReposKey(projectKey, itemNumber, namespace),
+    queryFn: () => listItemRepos(projectKey, itemNumber, namespace),
     enabled: !!projectKey && itemNumber > 0,
   })
 }

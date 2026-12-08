@@ -50,6 +50,7 @@ import {
   type SplitItemInput,
 } from '@/api/workitems'
 import type { WorkItemWarning } from '@/utils/dependencies'
+import { namespacedKey } from '@/utils/namespacedKey'
 import { transitionActionWarnings } from '@/utils/transitionWarnings'
 
 export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, refetchInterval?: number) {
@@ -61,10 +62,10 @@ export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, re
   })
 }
 
-export function useWorkItem(projectKey: string, itemNumber: number) {
+export function useWorkItem(projectKey: string, itemNumber: number, namespace?: string) {
   return useQuery({
-    queryKey: ['projects', projectKey, 'items', itemNumber],
-    queryFn: () => getWorkItem(projectKey, itemNumber),
+    queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber], namespace),
+    queryFn: () => getWorkItem(projectKey, itemNumber, namespace),
     enabled: !!projectKey && itemNumber > 0,
   })
 }
@@ -246,12 +247,12 @@ export function useCreateRelation(projectKey: string, itemNumber: number) {
 }
 
 /** useSplitWorkItem splits the item; it refreshes the project's items, which covers this item's relations, repositories and agent session. */
-export function useSplitWorkItem(projectKey: string, itemNumber: number) {
+export function useSplitWorkItem(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (items: SplitItemInput[]) => splitWorkItem(projectKey, itemNumber, items),
+    mutationFn: (items: SplitItemInput[]) => splitWorkItem(projectKey, itemNumber, items, namespace),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
+      qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) })
     },
   })
 }

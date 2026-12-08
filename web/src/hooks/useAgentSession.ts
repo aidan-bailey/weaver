@@ -12,6 +12,7 @@ import {
   listAgentArchives,
   listLoomWorkspaces,
   listNeedsYou,
+  listMyAgentSessions,
   listProjectAgentSessions,
   sendAgentReply,
   skipAgentWrapUp,
@@ -27,6 +28,7 @@ import {
   agentSessionQueryKey,
   sessionsByItem,
 } from '@/utils/agentSession'
+import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
 
@@ -39,7 +41,7 @@ export function useLoomSettings(): { enabled: boolean; webUrl: string } {
   }
 }
 
-/** The item's agent session; polled fast while the Agent tab is open, slowly otherwise, or every `refetchMs` when set. */
+/** The item's agent session; polled fast while the Agents dock shows it (`tabOpen`), slowly otherwise, or every `refetchMs` when set. */
 export function useAgentSession(
   projectKey: string,
   itemNumber: number,
@@ -102,6 +104,21 @@ export function useNeedsYou() {
   })
 }
 
+export const MY_AGENTS_KEY = ['user', 'agent-sessions', 'mine']
+
+/**
+ * The user's active agent sessions across their projects, for the Agents dock. The caller folds
+ * the loom check into `enabled`. Polled at the worker's sync interval.
+ */
+export function useMyAgentSessions(enabled: boolean) {
+  return useQuery({
+    queryKey: MY_AGENTS_KEY,
+    queryFn: listMyAgentSessions,
+    enabled,
+    refetchInterval: AGENT_POLL_IDLE_MS,
+  })
+}
+
 /** The number of waiting sessions for the sidebar badge (undefined when none); shares useNeedsYou's cache entry. */
 export function useNeedsYouCount(): number | undefined {
   const { enabled } = useLoomSettings()
@@ -115,50 +132,55 @@ export function useNeedsYouCount(): number | undefined {
   return data
 }
 
-export function useStartAgentSession(projectKey: string, itemNumber: number) {
+export function useStartAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
-  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
   return useMutation({
-    mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input),
+    mutationFn: (input: StartAgentInput) => startAgentSession(projectKey, itemNumber, input, namespace),
     // A start moves the item to in progress, so its views refresh too.
-    onSettled: () => Promise.all([invalidate(), qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })]),
+    onSettled: () =>
+      Promise.all([
+        invalidate(),
+        qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) }),
+      ]),
   })
 }
 
-/** Invalidates what a close request changes: the session view, the project's rows and the Feed. */
-function useInvalidateAgentSession(projectKey: string, itemNumber: number) {
+/** Invalidates what a close request changes: the session view, the project's rows, the Feed and the Agents dock. */
+function useInvalidateAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return () =>
     Promise.all([
-      qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber) }),
+      qc.invalidateQueries({ queryKey: agentSessionQueryKey(projectKey, itemNumber, namespace) }),
       qc.invalidateQueries({ queryKey: ['projects', projectKey, 'agent-sessions'] }),
       qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY }),
+      qc.invalidateQueries({ queryKey: MY_AGENTS_KEY }),
     ])
 }
 
 /** Closes the item's session; also the retry of a failed close. */
-export function useCloseAgentSession(projectKey: string, itemNumber: number) {
-  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+export function useCloseAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
   return useMutation({
-    mutationFn: () => closeAgentSession(projectKey, itemNumber),
+    mutationFn: () => closeAgentSession(projectKey, itemNumber, namespace),
     onSettled: invalidate,
   })
 }
 
 /** Skips the wait for loom jobs in a close. */
-export function useCopyAgentNow(projectKey: string, itemNumber: number) {
-  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+export function useCopyAgentNow(projectKey: string, itemNumber: number, namespace?: string) {
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
   return useMutation({
-    mutationFn: () => copyAgentNow(projectKey, itemNumber),
+    mutationFn: () => copyAgentNow(projectKey, itemNumber, namespace),
     onSettled: invalidate,
   })
 }
 
 /** Skips the wait for the agent's wrap-up in a close. */
-export function useSkipAgentWrapUp(projectKey: string, itemNumber: number) {
-  const invalidate = useInvalidateAgentSession(projectKey, itemNumber)
+export function useSkipAgentWrapUp(projectKey: string, itemNumber: number, namespace?: string) {
+  const invalidate = useInvalidateAgentSession(projectKey, itemNumber, namespace)
   return useMutation({
-    mutationFn: () => skipAgentWrapUp(projectKey, itemNumber),
+    mutationFn: () => skipAgentWrapUp(projectKey, itemNumber, namespace),
     onSettled: invalidate,
   })
 }
@@ -167,19 +189,31 @@ export function useSkipAgentWrapUp(projectKey: string, itemNumber: number) {
  * The item's archived sessions. `endedAt` (the view's session's ended_at) is part of the key, so a
  * close that finishes while the tab is open refetches the list: the new archive appears.
  */
-export function useAgentArchives(projectKey: string, itemNumber: number, enabled: boolean, endedAt?: string | null) {
+export function useAgentArchives(
+  projectKey: string,
+  itemNumber: number,
+  enabled: boolean,
+  endedAt?: string | null,
+  namespace?: string,
+) {
   return useQuery({
-    queryKey: [...agentSessionQueryKey(projectKey, itemNumber), 'archives', endedAt ?? null],
-    queryFn: () => listAgentArchives(projectKey, itemNumber),
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber, namespace), 'archives', endedAt ?? null],
+    queryFn: () => listAgentArchives(projectKey, itemNumber, namespace),
     enabled: enabled && !!projectKey && itemNumber > 0,
   })
 }
 
 /** One archived chat's turns; an archive never changes, so it is never refetched. */
-export function useArchivedChat(projectKey: string, itemNumber: number, sessionId: string, chatId: string) {
+export function useArchivedChat(
+  projectKey: string,
+  itemNumber: number,
+  sessionId: string,
+  chatId: string,
+  namespace?: string,
+) {
   return useQuery({
-    queryKey: [...agentSessionQueryKey(projectKey, itemNumber), 'archives', sessionId, 'chats', chatId],
-    queryFn: () => getArchivedChat(projectKey, itemNumber, sessionId, chatId),
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber, namespace), 'archives', sessionId, 'chats', chatId],
+    queryFn: () => getArchivedChat(projectKey, itemNumber, sessionId, chatId, namespace),
     enabled: !!sessionId && !!chatId,
     staleTime: Infinity,
   })
@@ -230,7 +264,7 @@ export interface AgentTurns {
  * request, and a refresh every 5 s while `live`. One read is in flight at a time. Mount it under a
  * `key` of the loom session ID, so a new session starts from nothing.
  */
-export function useAgentTurns(projectKey: string, itemNumber: number, live: boolean): AgentTurns {
+export function useAgentTurns(projectKey: string, itemNumber: number, live: boolean, namespace?: string): AgentTurns {
   const [state, setState] = useState<{ held?: HeldTurns; landed?: TurnsLoad; error: unknown }>({ error: null })
   const heldRef = useRef<HeldTurns | undefined>(undefined)
   const inFlight = useRef(false)
@@ -242,7 +276,7 @@ export function useAgentTurns(projectKey: string, itemNumber: number, live: bool
       if (kind === 'earlier' && (held === undefined || held.earlier === null)) return
       const { kind: k, query } = turnsQuery(held, kind)
       inFlight.current = true
-      getAgentTurns(projectKey, itemNumber, query)
+      getAgentTurns(projectKey, itemNumber, query, namespace)
         .then((page) => {
           const next = mergeTurns(heldRef.current, page, k)
           heldRef.current = next
@@ -253,7 +287,7 @@ export function useAgentTurns(projectKey: string, itemNumber: number, live: bool
           inFlight.current = false
         })
     },
-    [projectKey, itemNumber],
+    [projectKey, itemNumber, namespace],
   )
 
   useEffect(() => {

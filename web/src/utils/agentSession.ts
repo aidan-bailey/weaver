@@ -1,6 +1,7 @@
 import type { AgentChat, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
+import { namespacedKey } from '@/utils/namespacedKey'
 
 /** What the header badge and the Agent tab show for a session. */
 export type AgentBadge = 'starting' | 'working' | 'needs_you' | 'your_turn' | 'done' | 'paused' | 'ended' | 'sync_error' | 'closing'
@@ -27,8 +28,7 @@ export const AGENT_POLL_IDLE_MS = 30000
  * active namespace's pages; the Feed spans namespaces, so it passes the row's slug to keep keys apart.
  */
 export function agentSessionQueryKey(projectKey: string, itemNumber: number, namespace?: string): unknown[] {
-  const key = ['projects', projectKey, 'items', itemNumber, 'agent-session']
-  return namespace ? ['namespaces', namespace, ...key] : key
+  return namespacedKey(['projects', projectKey, 'items', itemNumber, 'agent-session'], namespace)
 }
 
 /** agentBadge maps Weaver's row to a badge: loom's group, with `done` from the verdict. */

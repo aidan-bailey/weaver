@@ -335,8 +335,8 @@ export async function listWorkItems(projectKey: string, filter: WorkItemFilter =
   return res.data
 }
 
-export async function getWorkItem(projectKey: string, itemNumber: number) {
-  const res = await api.get<DataResponse<WorkItem>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}`)
+export async function getWorkItem(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.get<DataResponse<WorkItem>>(`${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}`)
   return res.data.data
 }
 
@@ -430,8 +430,13 @@ export interface SplitItemInput {
 }
 
 /** splitWorkItem splits an item into one new item per linked repository, each blocking it. */
-export async function splitWorkItem(projectKey: string, itemNumber: number, items: SplitItemInput[]): Promise<WorkItem[]> {
-  const res = await api.post<DataResponse<{ items: WorkItem[] }>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/split`, { items })
+export async function splitWorkItem(
+  projectKey: string,
+  itemNumber: number,
+  items: SplitItemInput[],
+  namespace?: string,
+): Promise<WorkItem[]> {
+  const res = await api.post<DataResponse<{ items: WorkItem[] }>>(`${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}/split`, { items })
   return res.data.data.items
 }
 

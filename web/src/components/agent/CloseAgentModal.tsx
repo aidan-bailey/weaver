@@ -9,14 +9,15 @@ import { ERROR_TEXT } from './styles'
 interface CloseAgentModalProps {
   projectKey: string
   itemNumber: number
+  namespace?: string
   onClose: () => void
 }
 
 /** Confirms closing the item's agent session: pause, copy the chats, delete the loom session. */
-export function CloseAgentModal({ projectKey, itemNumber, onClose }: CloseAgentModalProps): ReactElement {
+export function CloseAgentModal({ projectKey, itemNumber, namespace, onClose }: CloseAgentModalProps): ReactElement {
   const { t } = useTranslation()
   const [error, setError] = useState('')
-  const close = useCloseAgentSession(projectKey, itemNumber)
+  const close = useCloseAgentSession(projectKey, itemNumber, namespace)
 
   function confirm() {
     setError('')

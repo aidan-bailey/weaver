@@ -2424,5 +2424,7 @@
   "memories.proposals.acceptConfirm": "수락",
   "memories.proposals.accepted": "제안을 수락했습니다",
   "memories.index.ranked": "팩트 기준 순위",
-  "memories.index.ordered": "경로 순"
+  "memories.index.ordered": "경로 순",
+  "agentDock.earlier": "이전 세션 ({{count}})",
+  "agentDock.backToChat": "채팅으로 돌아가기"
 }

@@ -2424,5 +2424,7 @@
   "memories.proposals.acceptConfirm": "Annehmen",
   "memories.proposals.accepted": "Vorschlag angenommen",
   "memories.index.ranked": "Nach Fakten gewichtet",
-  "memories.index.ordered": "Nach Pfad sortiert"
+  "memories.index.ordered": "Nach Pfad sortiert",
+  "agentDock.earlier": "Frühere Sitzungen ({{count}})",
+  "agentDock.backToChat": "Zurück zum Chat"
 }

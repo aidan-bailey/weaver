@@ -15,11 +15,12 @@ import { BORDER, ERROR_TEXT, MUTED } from './styles'
 interface AgentArchivesProps {
   projectKey: string
   itemNumber: number
+  namespace?: string
   archives: AgentArchive[]
 }
 
 /** The item's archived chats, read-only: pick a session and a chat to read, or download the zip. */
-export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchivesProps): ReactElement | null {
+export function AgentArchives({ projectKey, itemNumber, namespace, archives }: AgentArchivesProps): ReactElement | null {
   const { t, i18n } = useTranslation()
   const [sessionId, setSessionId] = useState('')
   // The chat the user picked, and the archive it belongs to: a pick in another archive no longer applies.
@@ -32,7 +33,7 @@ export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchive
   const conversations = groups.map((g) => g.conversation).filter((c) => c.id !== '')
   const defaultChatId = (conversations.find((c) => c.is_current) ?? conversations[0])?.id ?? ''
   const chatId = archive && picked.sessionId === archive.session.id ? picked.chatId : defaultChatId
-  const chat = useArchivedChat(projectKey, itemNumber, archive?.session.id ?? '', chatId)
+  const chat = useArchivedChat(projectKey, itemNumber, archive?.session.id ?? '', chatId, namespace)
   if (!archive) return null
 
   const sessionLabel = (a: AgentArchive) =>
@@ -42,7 +43,7 @@ export function AgentArchives({ projectKey, itemNumber, archives }: AgentArchive
     setDownloadFailed(false)
     try {
       const token = getToken()
-      const res = await fetch(archiveZipURL(projectKey, itemNumber, archive.session.id), {
+      const res = await fetch(archiveZipURL(projectKey, itemNumber, archive.session.id, namespace), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
       if (!res.ok) throw new Error(String(res.status))

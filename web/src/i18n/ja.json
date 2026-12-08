@@ -2424,5 +2424,7 @@
   "memories.proposals.acceptConfirm": "承認",
   "memories.proposals.accepted": "提案を承認しました",
   "memories.index.ranked": "ファクトで順位付け",
-  "memories.index.ordered": "パス順"
+  "memories.index.ordered": "パス順",
+  "agentDock.earlier": "以前のセッション ({{count}})",
+  "agentDock.backToChat": "チャットに戻る"
 }

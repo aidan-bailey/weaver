@@ -6,7 +6,7 @@ import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
 import { useAssistantTagSearch } from '@/hooks/useAssistantTags'
 import { getLocalizedError } from '@/utils/apiError'
-import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
+import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import type { AssistantPrefill } from '@/contexts/assistantPanelContext'
 import { SkillPicker } from './SkillPicker'
@@ -199,12 +199,17 @@ export function AssistantInput({
         setActive((activeRow + step + tagResults.length) % tagResults.length)
         return
       }
-      // With nothing to pick (or rows of an older query), Enter sends as usual
-      // and Tab keeps its normal job. A mouse pick of a visible row is always allowed.
-      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && tagCurrent && tagResults.length > 0) {
-        e.preventDefault()
-        pickTag(tagResults[activeRow])
-        return
+      // Rows still on their way: Enter and Tab wait (sending now would drop the
+      // tag being typed). With nothing to pick, or after a failed search, Enter
+      // sends as usual and Tab keeps its normal job. Escape and a mouse pick of
+      // a visible row stay available throughout.
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+        const action = tagKeyAction(tagCurrent, tagResults.length, tagSearch.isError)
+        if (action !== 'pass') {
+          e.preventDefault()
+          if (action === 'pick') pickTag(tagResults[activeRow])
+          return
+        }
       }
       if (e.key === 'Escape') {
         e.preventDefault()

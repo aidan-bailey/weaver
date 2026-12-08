@@ -9,7 +9,7 @@ interface TagPickerProps {
   results: AssistantTagResult[]
   /** Index into `results` of the highlighted row. */
   active: number
-  /** The first search for this popup is still running. */
+  /** The rows are not current for the typed query: its search is still on its way (stale rows may show meanwhile). */
   loading: boolean
   /** The localized reason the search failed, or null. */
   error: string | null
@@ -40,12 +40,13 @@ export function TagPicker({ results, active, loading, error, onPick }: TagPicker
     <div
       role="listbox"
       aria-label={t('assistant.tags.picker')}
+      aria-busy={loading}
       className="absolute bottom-full left-0 right-0 z-10 mb-1 max-h-56 overflow-y-auto rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
     >
       {error ? (
         <p className="px-3 py-2 text-sm text-red-600 dark:text-red-400">{error}</p>
       ) : (
-        results.length === 0 && (
+        (results.length === 0 || loading) && (
           <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">
             {loading ? t('assistant.tags.loading') : t('assistant.tags.none')}
           </p>
@@ -55,7 +56,7 @@ export function TagPicker({ results, active, loading, error, onPick }: TagPicker
         const label = t(`assistant.tags.kind.${kind}`)
         const Icon = KIND_ICON[kind]
         return (
-          <div key={kind} role="group" aria-label={label}>
+          <div key={kind} role="group" aria-label={label} className={loading ? 'opacity-60' : undefined}>
             <div className="px-3 pb-0.5 pt-1.5 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400" aria-hidden>
               {label}
             </div>

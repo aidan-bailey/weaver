@@ -145,3 +145,16 @@ export function tagResultsCurrent(
 ): boolean {
   return typed !== null && typed === searched && !search.isPending && !search.isPlaceholderData
 }
+
+/**
+ * What Enter and Tab do while the `@` popup is open: pick the active row once
+ * the rows answer the typed query, hold (no pick, no send) while they are still
+ * on their way, since sending then would drop the tag the person is typing,
+ * and pass to the key's normal job when there is nothing to pick or the search
+ * failed.
+ */
+export function tagKeyAction(current: boolean, rowCount: number, searchFailed: boolean): 'pick' | 'hold' | 'pass' {
+  if (searchFailed) return 'pass'
+  if (!current) return 'hold'
+  return rowCount > 0 ? 'pick' : 'pass'
+}

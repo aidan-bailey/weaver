@@ -9,6 +9,7 @@ import {
   labelIndex,
   orderTagResults,
   storedFromResult,
+  tagKeyAction,
   tagResultsCurrent,
   tagQuery,
   tagSegments,
@@ -170,5 +171,25 @@ describe('tagResultsCurrent', () => {
 
   it('is false with no popup open', () => {
     expect(tagResultsCurrent(null, null, landed)).toBe(false)
+  })
+})
+
+describe('tagKeyAction', () => {
+  it('picks the active row once the rows are current', () => {
+    expect(tagKeyAction(true, 3, false)).toBe('pick')
+  })
+
+  it('holds Enter and Tab while the rows are not current, with or without stale rows', () => {
+    expect(tagKeyAction(false, 0, false)).toBe('hold')
+    expect(tagKeyAction(false, 3, false)).toBe('hold')
+  })
+
+  it('passes the key on when the current search found nothing', () => {
+    expect(tagKeyAction(true, 0, false)).toBe('pass')
+  })
+
+  it('passes the key on after a failed search', () => {
+    expect(tagKeyAction(false, 0, true)).toBe('pass')
+    expect(tagKeyAction(true, 2, true)).toBe('pass')
   })
 })

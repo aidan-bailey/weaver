@@ -26,7 +26,11 @@ func NewAssistantTagRepository(db *sql.DB) *AssistantTagRepository {
 
 // tagSearchItemsQuery finds undeleted work items in the given projects by
 // prefix of the display ID ("KEY-12"), of the title or of a title word, or, in
-// the context project, of the bare number. $2 is the raw query (empty lists the
+// the context project, of the bare number. A word starts after any character
+// that is not a letter or digit (a space, "/", "(", ...), the rule the
+// project and namespace search applies: the title is read with each such
+// character as a space, and a word after a literal space still matches as
+// typed (a query like "fix-login"). $2 is the raw query (empty lists the
 // most recently updated), $3 its LIKE-escaped form and $4 the context project.
 // An exact display ID ranks first, then the context project, then recency.
 const tagSearchItemsQuery = `SELECT wi.project_id, wi.item_number, wi.title, wi.status
@@ -37,12 +41,14 @@ const tagSearchItemsQuery = `SELECT wi.project_id, wi.item_number, wi.title, wi.
 	    OR (p.key || '-' || wi.item_number::text) ILIKE $3 || '%' ESCAPE '\'
 	    OR wi.title ILIKE $3 || '%' ESCAPE '\'
 	    OR wi.title ILIKE '% ' || $3 || '%' ESCAPE '\'
+	    OR regexp_replace(wi.title, '[^[:alnum:]]', ' ', 'g') ILIKE '% ' || $3 || '%' ESCAPE '\'
 	    OR (wi.project_id = $4 AND wi.item_number::text LIKE $3 || '%'))
 	ORDER BY lower(p.key || '-' || wi.item_number::text) = lower($2) DESC, wi.project_id = $4 DESC, wi.updated_at DESC
 	LIMIT $5`
 
 // tagSearchMilestonesQuery finds milestones in the given projects by prefix of
-// the name or of a name word. Parameters mirror tagSearchItemsQuery. An exact
+// the name or of a name word, a word starting by the same rule as in
+// tagSearchItemsQuery. Parameters mirror tagSearchItemsQuery. An exact
 // name ranks first, then the context project, open before closed, then the
 // soonest due date.
 const tagSearchMilestonesQuery = `SELECT m.id, m.project_id, m.name, m.status, m.due_date
@@ -50,7 +56,8 @@ const tagSearchMilestonesQuery = `SELECT m.id, m.project_id, m.name, m.status, m
 	WHERE m.project_id = ANY($1)
 	  AND ($2 = ''
 	    OR m.name ILIKE $3 || '%' ESCAPE '\'
-	    OR m.name ILIKE '% ' || $3 || '%' ESCAPE '\')
+	    OR m.name ILIKE '% ' || $3 || '%' ESCAPE '\'
+	    OR regexp_replace(m.name, '[^[:alnum:]]', ' ', 'g') ILIKE '% ' || $3 || '%' ESCAPE '\')
 	ORDER BY lower(m.name) = lower($2) DESC, m.project_id = $4 DESC, m.status = 'open' DESC, m.due_date ASC NULLS LAST
 	LIMIT $5`
 

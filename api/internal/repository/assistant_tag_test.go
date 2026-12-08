@@ -24,6 +24,8 @@ func TestTagSearchItemsQuery_Shape(t *testing.T) {
 		"wi.deleted_at IS NULL", "wi.project_id = ANY($1)",
 		`(p.key || '-' || wi.item_number::text) ILIKE $3 || '%' ESCAPE '\'`,
 		`wi.title ILIKE $3 || '%' ESCAPE '\'`, `wi.title ILIKE '% ' || $3 || '%' ESCAPE '\'`,
+		// A word also starts after "/", "(" and any other non-alphanumeric character.
+		`regexp_replace(wi.title, '[^[:alnum:]]', ' ', 'g') ILIKE '% ' || $3 || '%' ESCAPE '\'`,
 		"wi.project_id = $4 AND wi.item_number::text LIKE $3 || '%'",
 		"($2 = ''",
 		"ORDER BY lower(p.key || '-' || wi.item_number::text) = lower($2) DESC, wi.project_id = $4 DESC, wi.updated_at DESC",
@@ -39,6 +41,7 @@ func TestTagSearchMilestonesQuery_Shape(t *testing.T) {
 		"m.project_id = ANY($1)",
 		`m.name ILIKE $3 || '%' ESCAPE '\'`,
 		`m.name ILIKE '% ' || $3 || '%' ESCAPE '\'`,
+		`regexp_replace(m.name, '[^[:alnum:]]', ' ', 'g') ILIKE '% ' || $3 || '%' ESCAPE '\'`,
 		"($2 = ''",
 		"ORDER BY lower(m.name) = lower($2) DESC, m.project_id = $4 DESC, m.status = 'open' DESC, m.due_date ASC NULLS LAST",
 		"LIMIT $5",

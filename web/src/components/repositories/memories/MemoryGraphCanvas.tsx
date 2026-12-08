@@ -519,6 +519,7 @@ export default function MemoryGraphCanvas({
 
     const camera = renderer.getCamera()
     camera.on('updated', () => {
+      if (!live) return
       const zoomed = camera.ratio < RELATION_LABEL_RATIO
       if (zoomed === zoomedRef.current) return
       zoomedRef.current = zoomed

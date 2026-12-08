@@ -223,3 +223,9 @@ func TestMemoryFactKeywordQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryGraphQueries_FactRowsCarryGraphColumns(t *testing.T) {
+	requireContains(t, "mgFactRowsQuery", mgFactRowsQuery,
+		"f.relation", "f.source_entity,", "f.target_entity,", "f.valid_at", "f.invalid_at", "f.updated_at",
+		"GROUP BY f.id")
+}

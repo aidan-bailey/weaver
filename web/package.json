@@ -13,6 +13,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@falkordb/canvas": "0.4.1",
     "@tailwindcss/typography": "0.5.19",
     "@tanstack/react-query": "5.90.21",
     "axios": "1.13.5",

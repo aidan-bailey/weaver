@@ -13,6 +13,7 @@ import { MemoryDeletedView } from '@/components/repositories/memories/MemoryDele
 import { DeleteMemoryModal } from '@/components/repositories/memories/DeleteMemoryModal'
 import { ChangedSinceModal } from '@/components/repositories/memories/ChangedSinceModal'
 import { MemoryFactsPanel, RebuildFactsButton } from '@/components/repositories/memories/MemoryFactsPanel'
+import { MemoryGraphView } from '@/components/repositories/memories/MemoryGraphView'
 import { MemoryEmptyState } from '@/components/repositories/memories/MemoryEmptyState'
 import { MemoryHistory, type HistoryNav } from '@/components/repositories/memories/MemoryHistory'
 import { MemoryFileEdit } from '@/components/repositories/memories/MemoryFileEdit'
@@ -30,7 +31,9 @@ import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { useProjectRepos } from '@/hooks/useRepositories'
 import { getLocalizedError } from '@/utils/apiError'
 import { toEditorText, toStoredText, usesCrlf } from '@/utils/memoryEol'
+import { memoryListRefetchInterval } from '@/utils/memoryFacts'
 import { NEW_MEMORY_TEMPLATE } from '@/utils/memoryFrontmatter'
+import { graphFilterParams, readGraphFilters } from '@/utils/memoryGraph'
 import { memoriesPath } from '@/utils/memoryUrls'
 import { isSystemAdmin } from '@/utils/sidebarNav'
 import type { MemoryDeletedFile, MemoryFactSource, MemoryFactsStatus, MemoryFile } from '@/utils/memoryTypes'
@@ -103,6 +106,8 @@ interface PaneProps {
   sourceHref: (src: MemoryFactSource) => string
   /** The address of the Proposals view. */
   proposalsHref: string
+  /** The address of the Graph view filtered to one file. */
+  graphHref: (path: string) => string
   historyActive: boolean
   contentHref: string
   historyHref: string
@@ -123,7 +128,7 @@ interface EditProps {
 }
 
 /** The pane for a file that exists: header, tab bar, then the Content view or History. */
-function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
+function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref, graphHref, historyActive, contentHref, historyHref, nav, onRestored, note, edit }: PaneProps & { file: MemoryFile; note: NoteKind | null; edit: EditProps }) {
   const { t } = useTranslation()
   const { checkThenDelete } = useMemoryWrite(repoId)
   const del = useGuardedWrite('memories.delete.failed')
@@ -196,7 +201,7 @@ function LiveFilePane({ file, repoId, canWrite, facts, sourceHref, proposalsHref
               <MemoryContentView key={file.version_id} content={file.content} path={file.path} />
             )}
           </div>
-          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} proposalsHref={proposalsHref} />}
+          {facts && <MemoryFactsPanel repoId={repoId} path={file.path} status={facts} canWrite={canWrite} sourceHref={sourceHref} proposalsHref={proposalsHref} graphHref={graphHref(file.path)} />}
         </div>
       )}
       <DeleteMemoryModal
@@ -274,6 +279,7 @@ export function RepositoryMemoriesPage() {
   const showDeleted = searchParams.get('deleted') === '1'
   const historyActive = searchParams.get('tab') === 'history'
   const proposalsActive = searchParams.get('proposals') === '1'
+  const graphActive = searchParams.get('graph') === '1'
 
   const { data: repos, isLoading: reposLoading, error: reposError } = useProjectRepos(projectKey)
   const repo = repos?.find((r) => r.id === repoId)
@@ -360,12 +366,15 @@ export function RepositoryMemoriesPage() {
   const sourceHref = (src: MemoryFactSource) =>
     memoriesPath(base, src.path, { ...keep, tab: 'history', v: src.version_id })
   const proposalsHref = memoriesPath(base, '', { ...keep, proposals: '1' })
+  const graphHref = (p: string) =>
+    memoriesPath(base, '', { ...keep, ...graphFilterParams({ file: p, showInvalid: true, showOlder: false }) })
   const pane = {
     repoId,
     canWrite,
     facts: list.data?.facts ?? null,
     sourceHref,
     proposalsHref,
+    graphHref,
     historyActive,
     contentHref,
     historyHref,
@@ -410,6 +419,17 @@ export function RepositoryMemoriesPage() {
           flashNote({ path: first.path, kind: 'accepted' })
           navigate(sourceHref(first))
         }}
+      />
+    )
+  } else if (path === '' && graphActive && list.data.facts) {
+    body = (
+      <MemoryGraphView
+        repoId={repoId}
+        files={list.data.files}
+        polling={memoryListRefetchInterval(list.data) !== false}
+        filters={readGraphFilters(searchParams, list.data.files.map((f) => f.path))}
+        onFiltersChange={(f) => setSearchParams(new URLSearchParams({ ...keep, ...graphFilterParams(f) }), { replace: true })}
+        sourceHref={sourceHref}
       />
     )
   } else if (path === '') {
@@ -482,6 +502,7 @@ export function RepositoryMemoriesPage() {
             list={list.data}
             currentPath={path}
             proposalsActive={proposalsActive && !!list.data?.facts}
+            graphActive={graphActive && !!list.data?.facts}
             showDeleted={showDeleted}
             onShowDeletedChange={setShowDeleted}
             newFileHref={newFileHref}

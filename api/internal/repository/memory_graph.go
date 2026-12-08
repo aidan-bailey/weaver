@@ -292,6 +292,7 @@ LIMIT $10`
 	ORDER BY f.path`
 
 	mgFactRowsQuery = `SELECT f.id, f.fact, f.source_entity_id, f.target_entity_id, f.invalidated_by_version_id,
+	f.relation, f.source_entity, f.target_entity, f.valid_at, f.invalid_at, f.updated_at,
 	COALESCE(array_agg(s.version_id::text) FILTER (WHERE s.version_id IS NOT NULL), '{}')
 	FROM memory_facts f
 	LEFT JOIN memory_fact_sources s ON s.fact_id = f.id
@@ -927,9 +928,20 @@ func readMemoryFactRows(ctx context.Context, tx *sql.Tx, repoID uuid.UUID) ([]mo
 	for rows.Next() {
 		var f model.MemoryFactRow
 		var inv uuid.NullUUID
+		var validAt, invalidAt sql.NullTime
 		var sources pq.StringArray
-		if err := rows.Scan(&f.ID, &f.Fact, &f.SourceEntityID, &f.TargetEntityID, &inv, &sources); err != nil {
+		if err := rows.Scan(&f.ID, &f.Fact, &f.SourceEntityID, &f.TargetEntityID, &inv,
+			&f.Relation, &f.SourceEntity, &f.TargetEntity, &validAt, &invalidAt, &f.UpdatedAt, &sources); err != nil {
 			return nil, fmt.Errorf("scanning memory fact: %w", err)
+		}
+		f.UpdatedAt = f.UpdatedAt.UTC()
+		if validAt.Valid {
+			t := validAt.Time.UTC()
+			f.ValidAt = &t
+		}
+		if invalidAt.Valid {
+			t := invalidAt.Time.UTC()
+			f.InvalidAt = &t
 		}
 		if inv.Valid {
 			id := inv.UUID

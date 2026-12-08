@@ -20,6 +20,7 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`e2e-dev-server.md`](e2e-dev-server.md) | Running Playwright specs against `make dev` instead of the containerized stack; 429s or SPA-shell failures in E2E; `make test-e2e` runs that kill each other across worktrees, or an admin failure that skips the main suite |
 | [`e2e-one-spec-docker.md`](e2e-one-spec-docker.md) | Proving a new SQL query or filter against the real API; running one spec in the Docker stack instead of the whole suite |
 | [`query-error-remount-loop.md`](query-error-remount-loop.md) | A page that spins or flickers forever on a 4xx; swapping a query's owner for a spinner while the query is in error |
+| [`lazy-chunk-load-failure.md`](lazy-chunk-load-failure.md) | Adding a `React.lazy` view; a white page when a chunk fails to load, or a Retry that never recovers |
 | [`adding-an-enforce-test.md`](adding-an-enforce-test.md) | A rule a `CLAUDE.md` states was broken a second time |
 | [`datatable-column-widths.md`](datatable-column-widths.md) | Adding a column to a `DataTable`; a Title column squeezed to a few characters at 1280px |
 | [`unsaved-changes-guard.md`](unsaved-changes-guard.md) | Adding an editor or form page that must ask before a link, reload or tab close discards a draft; `useBlocker` throwing about a data router |

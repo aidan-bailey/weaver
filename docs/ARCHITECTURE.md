@@ -254,6 +254,7 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   `api/internal/service/memory_facts.go` ignores an invalidation unless its version is live, meaning past its file's
   latest tombstone, so the facts it had invalidated read as valid again, as after a rebuild) and
   accepting a curation edit. A file is flagged when one of its current facts is invalid.
+- **The Graph view** (`GET .../memories/graph`, `MemoryService.Graph` in `api/internal/service/memory_graph_view.go`) returns every fact in the copy, with entities named by their newest fact, and status from the same `computeFactView` as the facts panel (`valid`, and `current_in`, where empty means older). The web filters it client-side and draws it with `@falkordb/canvas`, lazy-loaded.
 - **The ranked index** (`api/internal/service/memory_rank.go`). `GET .../memories` orders
   MEMORY.md by type (feedback, user, project, reference, other), then unflagged before
   flagged, then recency, then path, and leaves out a file whose current facts are all invalid.

@@ -144,7 +144,11 @@ type MemoryFactFile struct {
 type MemoryFactRow struct {
 	ID                             uuid.UUID
 	Fact                           string
+	Relation                       string // the edge's name in Graphiti, e.g. USES
 	SourceEntityID, TargetEntityID uuid.UUID
+	SourceEntity, TargetEntity     string     // the entities' names as this fact's extraction saw them
+	ValidAt, InvalidAt             *time.Time // when the fact became true and stopped being true, UTC; nil when unknown
+	UpdatedAt                      time.Time  // when the fact row last changed, UTC
 	InvalidatedBy                  *uuid.UUID
 	Sources                        []uuid.UUID
 }

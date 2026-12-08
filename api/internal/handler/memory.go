@@ -29,6 +29,7 @@ type MemoryServicer interface {
 	Versions(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string, cursor *uuid.UUID, limit int) (*service.MemoryVersionPage, error)
 	Version(ctx context.Context, info *model.AuthInfo, repoID, versionID uuid.UUID) (*model.MemoryVersion, error)
 	Facts(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, path string) (*service.MemoryFileFacts, error)
+	Graph(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (*service.MemoryGraph, error)
 	RetryFailedFacts(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) (int, error)
 	RequestFactsRebuild(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) error
 	Proposals(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID) ([]service.MemoryProposalView, error)

@@ -3,6 +3,7 @@ import { api } from './client'
 import { getErrorKey } from '@/utils/apiError'
 import type {
   MemoryFileFacts,
+  MemoryGraph,
   MemoryHistoryPage,
   MemoryList,
   MemoryProposal,
@@ -66,6 +67,12 @@ export const memoriesApi = {
 
   async getFacts(repoId: string, path: string): Promise<MemoryFileFacts> {
     const res = await api.get<DataResponse<MemoryFileFacts>>(`${base(repoId)}/facts`, { params: { path } })
+    return res.data.data
+  },
+
+  /** The repository's entities and facts, for the Graph view. */
+  async graph(repoId: string): Promise<MemoryGraph> {
+    const res = await api.get<DataResponse<MemoryGraph>>(`${base(repoId)}/graph`)
     return res.data.data
   },
 

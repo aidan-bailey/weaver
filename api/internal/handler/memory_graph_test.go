@@ -95,6 +95,131 @@ func TestMemoryHandler_FactsDisabledIsKeyed404(t *testing.T) {
 	}
 }
 
+func TestMemoryHandler_Graph(t *testing.T) {
+	entityID, otherID, factID, newID, versionID, invID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	est := time.FixedZone("EST", -5*3600)
+	validAt := time.Date(2026, 3, 1, 9, 0, 0, 0, est)
+	invalidAt := time.Date(2026, 4, 2, 7, 30, 0, 0, est)
+	f := &fakeMemory{graph: &service.MemoryGraph{
+		Entities: []service.MemoryGraphEntity{{ID: entityID, Name: "Postgres"}},
+		Facts: []service.MemoryGraphFact{{
+			MemoryFact: service.MemoryFact{
+				ID: factID, Fact: "tests use the dev DB",
+				Sources:       []service.MemoryFactSource{{Path: "a.md", Version: 4, VersionID: versionID}},
+				InvalidatedBy: &service.MemoryFactSource{Path: "b.md", Version: 2, VersionID: invID},
+				ReplacedBy:    []service.MemoryFactRef{{ID: newID, Fact: "tests use a worktree DB"}},
+			},
+			Relation: "USES", SourceEntityID: entityID, TargetEntityID: otherID,
+			ValidAt: &validAt, InvalidAt: &invalidAt, CurrentIn: []string{"a.md"},
+		}, {
+			MemoryFact: service.MemoryFact{ID: uuid.New(), Fact: "older", Valid: true},
+			Relation:   "HAS", SourceEntityID: otherID, TargetEntityID: entityID, CurrentIn: []string{},
+		}},
+	}}
+	repo := uuid.New()
+	rec := serveMemory(f, http.MethodGet, memBase(repo)+"/graph", "", false)
+	if rec.Code != http.StatusOK || f.repo != repo {
+		t.Fatalf("status %d, repo %v: %s", rec.Code, f.repo, rec.Body.String())
+	}
+	data := decodeData(t, rec)
+	ents := data["entities"].([]any)
+	if len(ents) != 1 {
+		t.Fatalf("entities = %v", ents)
+	}
+	if e := ents[0].(map[string]any); e["id"] != entityID.String() || e["name"] != "Postgres" {
+		t.Errorf("entity = %v", e)
+	}
+	facts := data["facts"].([]any)
+	if len(facts) != 2 {
+		t.Fatalf("facts = %v", facts)
+	}
+	first := facts[0].(map[string]any)
+	for k, want := range map[string]any{
+		"id": factID.String(), "fact": "tests use the dev DB", "relation": "USES",
+		"source_entity_id": entityID.String(), "target_entity_id": otherID.String(), "valid": false,
+		"valid_at": "2026-03-01T14:00:00Z", "invalid_at": "2026-04-02T12:30:00Z",
+	} {
+		if first[k] != want {
+			t.Errorf("first %s = %v, want %v", k, first[k], want)
+		}
+	}
+	if ci := first["current_in"].([]any); len(ci) != 1 || ci[0] != "a.md" {
+		t.Errorf("current_in = %v", ci)
+	}
+	src := first["sources"].([]any)[0].(map[string]any)
+	if src["path"] != "a.md" || src["version"] != float64(4) || src["version_id"] != versionID.String() {
+		t.Errorf("source = %v", src)
+	}
+	inv := first["invalidated_by"].(map[string]any)
+	if inv["path"] != "b.md" || inv["version"] != float64(2) || inv["version_id"] != invID.String() {
+		t.Errorf("invalidated_by = %v", inv)
+	}
+	rep := first["replaced_by"].([]any)[0].(map[string]any)
+	if rep["id"] != newID.String() || rep["fact"] != "tests use a worktree DB" {
+		t.Errorf("replaced_by = %v", rep)
+	}
+	second := facts[1].(map[string]any)
+	for _, k := range []string{"valid_at", "invalid_at", "invalidated_by"} {
+		if v, ok := second[k]; !ok || v != nil {
+			t.Errorf("second %s = %v (present %v), want null", k, v, ok)
+		}
+	}
+	for _, k := range []string{"current_in", "sources", "replaced_by"} {
+		if a, _ := second[k].([]any); a == nil || len(a) != 0 {
+			t.Errorf("second %s = %v, want []", k, second[k])
+		}
+	}
+	for i, ft := range facts {
+		if _, ok := ft.(map[string]any)["resolved"]; ok {
+			t.Errorf("fact %d has a resolved key", i)
+		}
+	}
+	if v, ok := data["extracting"]; !ok || v != false {
+		t.Errorf("extracting = %v (present %v), want false", v, ok)
+	}
+}
+
+func TestMemoryHandler_GraphExtracting(t *testing.T) {
+	f := &fakeMemory{graph: &service.MemoryGraph{Entities: []service.MemoryGraphEntity{}, Facts: []service.MemoryGraphFact{}, Extracting: true}}
+	data := decodeData(t, serveMemory(f, http.MethodGet, memBase(uuid.New())+"/graph", "", false))
+	if v, ok := data["extracting"].(bool); !ok || !v {
+		t.Errorf("extracting = %v, want true", data["extracting"])
+	}
+}
+
+func TestMemoryHandler_GraphMapsNotFoundAndForbidden(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+	}{
+		{model.ErrNotFound, http.StatusNotFound},
+		{model.ErrForbidden, http.StatusForbidden},
+	} {
+		f := &fakeMemory{err: c.err}
+		if rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+"/graph", "", false); rec.Code != c.status {
+			t.Errorf("%v: status %d, want %d: %s", c.err, rec.Code, c.status, rec.Body.String())
+		}
+	}
+}
+
+func TestMemoryHandler_GraphEmptyArrays(t *testing.T) {
+	f := &fakeMemory{graph: &service.MemoryGraph{Entities: []service.MemoryGraphEntity{}, Facts: []service.MemoryGraphFact{}}}
+	data := decodeData(t, serveMemory(f, http.MethodGet, memBase(uuid.New())+"/graph", "", false))
+	for _, k := range []string{"entities", "facts"} {
+		if a, _ := data[k].([]any); a == nil || len(a) != 0 {
+			t.Errorf("%s = %v, want []", k, data[k])
+		}
+	}
+}
+
+func TestMemoryHandler_GraphDisabledIsKeyed404(t *testing.T) {
+	f := &fakeMemory{err: model.NewKeyedError(model.ErrNotFound, "memory_facts_disabled", "memory facts are not enabled", nil)}
+	rec := serveMemory(f, http.MethodGet, memBase(uuid.New())+"/graph", "", false)
+	if rec.Code != http.StatusNotFound || !contains(rec.Body.String(), `"error_key":"memory_facts_disabled"`) {
+		t.Errorf("status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestMemoryHandler_ListNewFieldsKeepOldOnes(t *testing.T) {
 	c := "---\nname: A\n---\n"
 	f := &fakeMemory{set: &service.MemorySet{
@@ -193,6 +318,7 @@ func TestMemoryHandler_RetryFactsViewerForbidden(t *testing.T) {
 func TestMemoryHandler_FactsRoutesNeedAuth(t *testing.T) {
 	for _, c := range []struct{ method, target string }{
 		{http.MethodGet, memBase(uuid.New()) + "/facts?path=a.md"},
+		{http.MethodGet, memBase(uuid.New()) + "/graph"},
 		{http.MethodPost, memBase(uuid.New()) + "/facts/retry"},
 		{http.MethodPost, adminRebuildURL(uuid.New())},
 	} {

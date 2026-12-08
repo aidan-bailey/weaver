@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { LOOM_WORKSPACE, createLoggedInUser, setUpAgentItem as setUp, stubSessions } from '../../lib/loom';
+import { LOOM_LEGACY_WORKSPACE, LOOM_WORKSPACE, createLoggedInUser, setUpAgentItem as setUp, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -16,6 +16,11 @@ test.describe('Agent sessions', () => {
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('heading', { name: `Start an agent on ${displayId}`, exact: true })).toBeVisible();
       await expect(dialog.getByRole('combobox', { name: 'Repository', exact: true })).toHaveValue(repo.id);
+      // Loom's accounts for the workspace, the default preselected, each with its usage (the stub's `work` sample is stale).
+      const account = dialog.getByRole('combobox', { name: 'Account', exact: true });
+      await expect(account).toHaveValue('default');
+      await expect(account.locator('option')).toHaveText(['default (default) · 5h 42% · 7d 18%', 'work · 5h 91% · 7d 64% · stale']);
+      await account.selectOption('work');
       await dialog.getByLabel('Extra instructions (optional)', { exact: true }).fill('Start with the API side only.');
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
@@ -29,6 +34,7 @@ test.describe('Agent sessions', () => {
       const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
       expect(sent).toBeTruthy();
       expect(sent!.created.workspace).toBe(LOOM_WORKSPACE);
+      expect(sent!.created.account).toBe('work');
       expect(sent!.created.prompt).toContain(`Prefix every commit message with [${displayId}].`);
       expect(sent!.created.prompt).toContain('Start with the API side only.');
       const env = sent!.created.mcp_servers?.weaver?.env ?? {};
@@ -61,6 +67,28 @@ test.describe('Agent sessions', () => {
 
       // A second start is refused while this one is active: the header shows the badge instead.
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a loom that cannot list its accounts hides the picker, and the start leaves the account to loom', async ({ page, request, testUser, testProject }) => {
+    const { repo, item, displayId } = await setUp(request, testUser, testProject, 'default', LOOM_LEGACY_WORKSPACE);
+    try {
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+      // Wait for the dialog's read of loom's accounts, so the picker's absence is its answer, not a load in flight.
+      const options = page.waitForResponse((r) => r.url().includes('/agent-session/launch-options'));
+      await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
+      expect((await options).status()).toBe(503);
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByRole('combobox', { name: 'Repository', exact: true })).toHaveValue(repo.id);
+      await expect(dialog.getByRole('combobox', { name: 'Account', exact: true })).toHaveCount(0);
+      await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
+      await expect(dialog).not.toBeVisible({ timeout: 15000 });
+
+      const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
+      expect(sent?.created.workspace).toBe(LOOM_LEGACY_WORKSPACE);
+      expect(sent?.created).not.toHaveProperty('account');
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

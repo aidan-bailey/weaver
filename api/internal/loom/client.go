@@ -68,12 +68,42 @@ type MCPServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// CreateRequest is POST /sessions' body.
+// CreateRequest is POST /sessions' body. An empty Account is left out, so
+// loom runs the session on the workspace's default account.
 type CreateRequest struct {
 	Workspace  string               `json:"workspace"`
 	Title      string               `json:"title"`
 	Prompt     string               `json:"prompt"`
+	Account    string               `json:"account,omitempty"`
 	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
+}
+
+// UsageWindow is one plan window: the share used, 0 to 100, and when it
+// resets as an RFC 3339 time, "" when loom gave none.
+type UsageWindow struct {
+	Pct      float64 `json:"pct"`
+	ResetsAt string  `json:"resets_at"`
+}
+
+// AccountUsage is one account's plan usage. A window loom did not report is
+// nil; At is when the sample was taken, as an RFC 3339 time.
+type AccountUsage struct {
+	Account  string       `json:"account"`
+	Plan     string       `json:"plan"`
+	FiveHour *UsageWindow `json:"five_hour"`
+	SevenDay *UsageWindow `json:"seven_day"`
+	At       string       `json:"at"`
+}
+
+// LaunchDefaults is the part of GET /launch-defaults the Start dialog's
+// account picker reads: the workspace's default account, the accounts it
+// may run on (none for a program other than Claude), every account's plan
+// usage, and the age in seconds past which a usage sample is stale.
+type LaunchDefaults struct {
+	Account          string         `json:"account"`
+	Accounts         []string       `json:"accounts"`
+	Usage            []AccountUsage `json:"usage"`
+	UsageStaleAfterS int            `json:"usage_stale_after_s"`
 }
 
 // SessionState is what Weaver stores of loom's Session object.
@@ -153,6 +183,28 @@ func (c *Client) Workspaces(ctx context.Context) ([]Workspace, error) {
 		return nil, fmt.Errorf("decoding loom workspaces: %w", err)
 	}
 	return ws, nil
+}
+
+// LaunchDefaults returns the accounts, default account and plan usage loom
+// would launch a session of workspace (a registered name) with. A loom too
+// old to serve the route on the integration listener answers 404
+// (ErrNotFound).
+func (c *Client) LaunchDefaults(ctx context.Context, workspace string) (LaunchDefaults, error) {
+	data, err := c.do(ctx, c.http, http.MethodGet, "/launch-defaults", url.Values{"workspace": {workspace}}, nil)
+	if err != nil {
+		return LaunchDefaults{}, err
+	}
+	var out LaunchDefaults
+	if err := json.Unmarshal(data, &out); err != nil {
+		return LaunchDefaults{}, fmt.Errorf("decoding loom launch defaults: %w", err)
+	}
+	if out.Accounts == nil {
+		out.Accounts = []string{}
+	}
+	if out.Usage == nil {
+		out.Usage = []AccountUsage{}
+	}
+	return out, nil
 }
 
 // Create starts a session and returns its loom ID.

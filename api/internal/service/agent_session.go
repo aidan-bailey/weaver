@@ -93,6 +93,7 @@ type AgentArchiveStorage interface {
 // LoomClient calls loom's integration API (*loom.Client).
 type LoomClient interface {
 	Workspaces(ctx context.Context) ([]loom.Workspace, error)
+	LaunchDefaults(ctx context.Context, workspace string) (loom.LaunchDefaults, error)
 	Create(ctx context.Context, req loom.CreateRequest) (int64, error)
 	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
@@ -275,6 +276,12 @@ func errLoomUnauthorized() error {
 	return model.NewKeyedError(model.ErrUnavailable, "loom_unauthorized", "loom refused Weaver's integration token", nil)
 }
 
+// errLoomLaunchDefaultsUnsupported is a loom older than launch-defaults on
+// the integration listener, which answers that route 404.
+func errLoomLaunchDefaultsUnsupported() error {
+	return model.NewKeyedError(model.ErrUnavailable, "loom_launch_defaults_unsupported", "this loom does not serve launch defaults to Weaver; update loom", nil)
+}
+
 func errLoomRejected(status int, msg string) error {
 	sentinel := model.ErrValidation
 	if status == 409 {
@@ -413,12 +420,16 @@ func (s *AgentSessionService) projectFor(ctx context.Context, info *model.AuthIn
 
 // StartAgentInput is a start request: the repository (optional; the item must
 // have exactly one linked repository, with a loom workspace), the Start
-// dialog's extra instructions, and, for a start a workflow transition
-// triggers, the rendered prompt that is the agent's task and whether to leave
-// the item's status alone.
+// dialog's extra instructions and account, and, for a start a workflow
+// transition triggers, the rendered prompt that is the agent's task and
+// whether to leave the item's status alone.
 type StartAgentInput struct {
 	SourceRepositoryID *uuid.UUID
 	Instructions       string
+	// Account is loom's name for the account the session runs on, chosen in
+	// the Start dialog; "" leaves it to the workspace's default. Workflow
+	// starts never set it.
+	Account string
 	// TransitionPrompt is the agent's task, rendered by the caller. It is
 	// trimmed and capped at agentMaxTransitionPrompt bytes.
 	TransitionPrompt string
@@ -531,6 +542,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		Workspace: row.LoomWorkspace,
 		Title:     row.Title,
 		Prompt:    prompt,
+		Account:   strings.TrimSpace(in.Account),
 		MCPServers: map[string]loom.MCPServer{"weaver": {
 			Command: s.agentMCPCommand,
 			Env: map[string]string{
@@ -562,6 +574,33 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 // repository, which must have a loom workspace and, when id is set, be id. An
 // item linked to more than one repository is refused: a session works in one
 // repository, so such an item is split into one item per repository first.
+// LaunchOptions returns loom's accounts, default account and plan usage for
+// the loom workspace of the item's repository (repoID, optional, as for
+// Start), for the Start dialog's account picker. Requires project
+// owner/admin/member; unlike Start, the caller need not be the assignee,
+// since reading the options starts nothing.
+func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID *uuid.UUID) (loom.LaunchDefaults, error) {
+	if !s.Enabled() {
+		return loom.LaunchDefaults{}, errLoomNotConfigured()
+	}
+	project, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	if err != nil {
+		return loom.LaunchDefaults{}, err
+	}
+	repo, err := s.pickRepo(ctx, project, item, repoID)
+	if err != nil {
+		return loom.LaunchDefaults{}, err
+	}
+	opts, err := s.loom.LaunchDefaults(ctx, *repo.LoomWorkspace)
+	if err != nil {
+		if errors.Is(err, loom.ErrNotFound) {
+			return loom.LaunchDefaults{}, errLoomLaunchDefaultsUnsupported()
+		}
+		return loom.LaunchDefaults{}, loomError(err)
+	}
+	return opts, nil
+}
+
 func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
 	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
 	if err != nil {

@@ -6,6 +6,8 @@ import { randomUUID } from 'crypto';
 // The loom stub (test/e2e/stubs/loom/server.mjs) and the API's LOOM_* settings in docker-compose.e2e.yml.
 export const LOOM_AGENT_EMAIL = 'loom-agent@e2e.test';
 export const LOOM_WORKSPACE = 'weaver-e2e';
+/** A stub workspace whose launch-defaults answers 404, as a loom older than ADEVT-402 does: the Start dialog offers no account. */
+export const LOOM_LEGACY_WORKSPACE = 'weaver-e2e-legacy';
 export const LOOM_STUB_URL = process.env.LOOM_STUB_URL || 'http://localhost:7421';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -45,6 +47,7 @@ export interface StubSession {
     workspace: string;
     title: string;
     prompt: string;
+    account?: string;
     mcp_servers?: Record<string, { command: string; env?: Record<string, string> }>;
   };
   answers: { ask: string; body: Record<string, unknown> }[];
@@ -97,6 +100,7 @@ export async function setUpAgentItem(
   testUser: TestUser,
   project: { key: string },
   namespace = 'default',
+  workspace = LOOM_WORKSPACE,
 ) {
   const adminToken = getAdminToken();
   const botId = await ensureLoomAgent(request, adminToken);
@@ -106,7 +110,7 @@ export async function setUpAgentItem(
     url: `https://git.example.test/e2e/agent-${suffix}`,
     name: `agent-repo-${suffix}`,
   });
-  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: workspace });
   await api.assignProjectRepository(request, testUser.token, project.key, repo.id, namespace);
   const item = await api.createWorkItem(request, testUser.token, project.key, {
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,

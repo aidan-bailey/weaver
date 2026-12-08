@@ -1,4 +1,5 @@
-import type { AgentChat, AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { TFunction } from 'i18next'
+import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import { namespacedKey } from '@/utils/namespacedKey'
@@ -161,6 +162,64 @@ export function agentRepoChoices(repos: WorkItemRepo[]): AgentRepoChoices {
   const usable = repos.filter((r) => !!r.loom_workspace)
   const unusable = repos.filter((r) => !r.loom_workspace)
   return { usable, unusable, preselect: usable.length === 1 ? usable[0].id : '' }
+}
+
+/** One account the Start dialog offers: whether it is loom's default, its usage sample (if any) and whether that is stale. */
+export interface AgentAccountOption {
+  name: string
+  isDefault: boolean
+  usage: AgentAccountUsage | undefined
+  stale: boolean
+}
+
+/** The Start dialog's account picker: its options in loom's order and the one preselected. */
+export interface AgentAccountChoices {
+  options: AgentAccountOption[]
+  preselect: string
+}
+
+/**
+ * agentAccountChoices is the account picker, or null when it hides: no options (loading or failed) or fewer
+ * than two accounts, so the start leaves the account to loom's default. Loom's default is preselected, else
+ * the first account (a registry that failed to load keeps a default it no longer lists).
+ */
+export function agentAccountChoices(opts: AgentLaunchOptions | undefined, now: number): AgentAccountChoices | null {
+  if (!opts || opts.accounts.length < 2) return null
+  const options = opts.accounts.map((name) => {
+    const usage = opts.usage.find((u) => u.account === name)
+    return { name, isDefault: name === opts.account, usage, stale: !!usage && usageStale(usage.at, opts.usage_stale_after_s, now) }
+  })
+  return { options, preselect: opts.accounts.includes(opts.account) ? opts.account : opts.accounts[0] }
+}
+
+/** agentSelectedAccount is the account to send: the user's choice when the picker offers it, else its preselect; '' when it hides. */
+export function agentSelectedAccount(choices: AgentAccountChoices | null, chosen: string): string {
+  if (!choices) return ''
+  return choices.options.some((o) => o.name === chosen) ? chosen : choices.preselect
+}
+
+/** usageStale: the sample is at least loom's bound old (as loom's app decides it); no bound or an unparsable time is never stale. */
+export function usageStale(at: string, staleAfterS: number, now: number): boolean {
+  if (staleAfterS <= 0) return false
+  const t = Date.parse(at)
+  return !Number.isNaN(t) && now - t >= staleAfterS * 1000
+}
+
+/** A window's share as the picker shows it: its whole percent, or reset once its reset time has passed. */
+function windowShare(w: AgentUsageWindow, t: TFunction, now: number): string {
+  const resets = Date.parse(w.resets_at)
+  return !Number.isNaN(resets) && resets <= now ? t('agent.accountWindowReset') : `${Math.round(w.pct)}%`
+}
+
+/** agentAccountLabel is an account option's text: its name, the default marker, each reported window's share, and stale. */
+export function agentAccountLabel(option: AgentAccountOption, t: TFunction, now: number): string {
+  const parts = [option.isDefault ? t('agent.accountDefault', { name: option.name }) : option.name]
+  const u = option.usage
+  if (u?.five_hour) parts.push(t('agent.accountWindow5h', { share: windowShare(u.five_hour, t, now) }))
+  if (u?.seven_day) parts.push(t('agent.accountWindow7d', { share: windowShare(u.seven_day, t, now) }))
+  if (parts.length === 1) parts.push(t('agent.accountNoUsage'))
+  else if (option.stale) parts.push(t('agent.accountStale'))
+  return parts.join(' · ')
 }
 
 /** canReply is loom's sessionActions(session).send: not while loading, deleting or paused. */

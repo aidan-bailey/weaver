@@ -110,6 +110,32 @@ export interface LoomStatus {
 export interface StartAgentInput {
   source_repository_id?: string
   instructions?: string
+  /** Loom's name for the account to run on; left out, loom uses the workspace's default. */
+  account?: string
+}
+
+/** One plan window: the share used, 0 to 100, and when it resets (RFC 3339, '' when loom gave none). */
+export interface AgentUsageWindow {
+  pct: number
+  resets_at: string
+}
+
+/** One loom account's plan usage; a window loom did not report is null. `at` is when the sample was taken. */
+export interface AgentAccountUsage {
+  account: string
+  plan: string
+  five_hour: AgentUsageWindow | null
+  seven_day: AgentUsageWindow | null
+  at: string
+}
+
+/** What the Start dialog's account picker offers: loom's default account, its accounts and their usage. */
+export interface AgentLaunchOptions {
+  account: string
+  accounts: string[]
+  usage: AgentAccountUsage[]
+  /** The age in seconds past which a usage sample is stale. */
+  usage_stale_after_s: number
 }
 
 const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>
@@ -157,6 +183,14 @@ export type MyAgentSession = NeedsYouSession
 export async function listMyAgentSessions(): Promise<MyAgentSession[]> {
   const res = await api.get<DataResponse<MyAgentSession[]>>('/user/agent-sessions')
   return res.data.data ?? []
+}
+
+/** Loom's accounts and their usage for the workspace of the item's repository. */
+export async function getAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string) {
+  const res = await api.get<DataResponse<AgentLaunchOptions>>(`${sessionPath(projectKey, itemNumber, namespace)}/launch-options`, {
+    params: { source_repository_id: repoId },
+  })
+  return res.data.data
 }
 
 export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput, namespace?: string) {

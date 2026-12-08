@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -279,12 +280,21 @@ type ashLoom struct {
 	answerErr  error
 	sent       string
 	turnsQuery url.Values
+	launch     loom.LaunchDefaults
+	launchErr  error
+	created    []loom.CreateRequest
 }
 
 func (f *ashLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
 	return []loom.Workspace{{Name: "weaver", Label: "Weaver"}}, nil
 }
-func (f *ashLoom) Create(context.Context, loom.CreateRequest) (int64, error) { return 42, nil }
+func (f *ashLoom) LaunchDefaults(context.Context, string) (loom.LaunchDefaults, error) {
+	return f.launch, f.launchErr
+}
+func (f *ashLoom) Create(_ context.Context, req loom.CreateRequest) (int64, error) {
+	f.created = append(f.created, req)
+	return 42, nil
+}
 func (f *ashLoom) Session(context.Context, int64) (json.RawMessage, loom.SessionState, error) {
 	if f.sessionErr != nil {
 		return nil, loom.SessionState{}, f.sessionErr
@@ -391,6 +401,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/", e.h.Get)
 		r.Post("/", e.h.Start)
 		r.Get("/turns", e.h.Turns)
+		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
 		r.Post("/close", e.h.Close)
@@ -503,6 +514,67 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusOK || view.LoomError != "loom_unreachable" || string(view.Loom) != "null" {
 		t.Fatalf("get with loom down: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_LaunchOptions(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.user(model.ProjectRoleMember)
+	e.loom.launch = loom.LaunchDefaults{
+		Account: "work", Accounts: []string{"default", "work"},
+		Usage:            []loom.AccountUsage{{Account: "work", Plan: "max", FiveHour: &loom.UsageWindow{Pct: 42, ResetsAt: "2026-12-08T15:00:00Z"}, At: "2026-12-08T12:00:00Z"}},
+		UsageStaleAfterS: 240,
+	}
+
+	w := e.serve(http.MethodGet, ashBase+"/launch-options?source_repository_id="+e.repo.ID.String(), "", member)
+	var got struct {
+		Account  string   `json:"account"`
+		Accounts []string `json:"accounts"`
+		Usage    []struct {
+			Account  string          `json:"account"`
+			FiveHour *map[string]any `json:"five_hour"`
+			SevenDay *map[string]any `json:"seven_day"`
+			At       string          `json:"at"`
+		} `json:"usage"`
+		UsageStaleAfterS int `json:"usage_stale_after_s"`
+	}
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got.Account != "work" || strings.Join(got.Accounts, ",") != "default,work" ||
+		len(got.Usage) != 1 || got.Usage[0].FiveHour == nil || (*got.Usage[0].FiveHour)["pct"] != float64(42) ||
+		got.Usage[0].SevenDay != nil || got.Usage[0].At != "2026-12-08T12:00:00Z" || got.UsageStaleAfterS != 240 {
+		t.Fatalf("launch options: %d %s", w.Code, w.Body.String())
+	}
+
+	if w := e.serve(http.MethodGet, ashBase+"/launch-options", "", member); w.Code != http.StatusOK {
+		t.Fatalf("no repository given (the single link): %d %s", w.Code, w.Body.String())
+	}
+	if w := e.serve(http.MethodGet, ashBase+"/launch-options?source_repository_id=nope", "", member); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad repository id: %d", w.Code)
+	}
+	if w := e.serve(http.MethodGet, ashBase+"/launch-options", "", e.user(model.ProjectRoleViewer)); w.Code != http.StatusForbidden {
+		t.Fatalf("viewer: %d", w.Code)
+	}
+
+	for err, key := range map[error]string{loom.ErrNotFound: "loom_launch_defaults_unsupported", loom.ErrUnreachable: "loom_unreachable"} {
+		e.loom.launchErr = err
+		w := e.serve(http.MethodGet, ashBase+"/launch-options", "", member)
+		if w.Code != http.StatusServiceUnavailable || ashErrorKey(t, w) != key {
+			t.Fatalf("loom %v: %d %s", err, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestAgentSessionHandler_StartSendsAccount(t *testing.T) {
+	e := newASHEnv(t, true)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"account":"work"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated || len(e.loom.created) != 1 || e.loom.created[0].Account != "work" {
+		t.Fatalf("start with an account: %d %s creates %+v", w.Code, w.Body.String(), e.loom.created)
+	}
+
+	e = newASHEnv(t, true)
+	w = e.serve(http.MethodPost, ashBase+"/", `{}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated || len(e.loom.created) != 1 || e.loom.created[0].Account != "" {
+		t.Fatalf("start without an account: %d %s creates %+v", w.Code, w.Body.String(), e.loom.created)
 	}
 }
 

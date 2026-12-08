@@ -424,6 +424,9 @@ func (f *asFakeKeys) DeleteByID(ctx context.Context, id uuid.UUID) error {
 type asFakeLoom struct {
 	workspaces    []loom.Workspace
 	workspacesErr error
+	launch        loom.LaunchDefaults
+	launchErr     error
+	launchFor     []string // the workspace of each LaunchDefaults call
 	createID      int64
 	createErr     error
 	created       []loom.CreateRequest
@@ -471,6 +474,10 @@ func newASFakeLoom() *asFakeLoom {
 }
 func (f *asFakeLoom) Workspaces(context.Context) ([]loom.Workspace, error) {
 	return f.workspaces, f.workspacesErr
+}
+func (f *asFakeLoom) LaunchDefaults(_ context.Context, workspace string) (loom.LaunchDefaults, error) {
+	f.launchFor = append(f.launchFor, workspace)
+	return f.launch, f.launchErr
 }
 func (f *asFakeLoom) Create(_ context.Context, req loom.CreateRequest) (int64, error) {
 	f.created = append(f.created, req)
@@ -891,6 +898,113 @@ func TestAgentStart_MultipleRepos(t *testing.T) {
 		if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
 			t.Fatalf("a refused start must write nothing: rows %d keys %d creates %d", len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
 		}
+	}
+}
+
+func TestAgentStart_Account(t *testing.T) {
+	e := newASEnv(t)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Account: "  work  "}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.loom.created[0].Account; got != "work" {
+		t.Fatalf("account sent to loom %q, want work", got)
+	}
+
+	e = newASEnv(t)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.loom.created[0].Account; got != "" {
+		t.Fatalf("no choice must leave the account to loom's default, sent %q", got)
+	}
+}
+
+func TestAgentLaunchOptions_Success(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.launch = loom.LaunchDefaults{Account: "work", Accounts: []string{"default", "work"}, Usage: []loom.AccountUsage{{Account: "work"}}, UsageStaleAfterS: 240}
+	// A member who isn't the item's assignee may read the options.
+	member := e.user(model.ProjectRoleMember)
+	for _, repoID := range []*uuid.UUID{nil, &e.repo.ID} {
+		got, err := e.svc.LaunchOptions(context.Background(), member, "PROJ", 23, repoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Account != "work" || len(got.Accounts) != 2 || len(got.Usage) != 1 || got.UsageStaleAfterS != 240 {
+			t.Fatalf("got %+v", got)
+		}
+	}
+	if strings.Join(e.loom.launchFor, ",") != "weaver,weaver" {
+		t.Fatalf("asked loom for workspaces %v", e.loom.launchFor)
+	}
+}
+
+func TestAgentLaunchOptions_Access(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23, nil); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("viewer: %v", err)
+	}
+	if _, err := e.svc.LaunchOptions(ctx, e.user(""), "PROJ", 23, nil); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("non-member: %v", err)
+	}
+	if _, err := e.svc.LaunchOptions(ctx, &model.AuthInfo{KeyType: model.KeyTypeSystem}, "PROJ", 23, nil); !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("system key: %v", err)
+	}
+	if _, err := NewAgentSessionService(e.deps(nil)).LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, nil); asKey(err) != "loom_not_configured" {
+		t.Errorf("not configured: %v", err)
+	}
+	if len(e.loom.launchFor) != 0 {
+		t.Fatalf("a refused read must not call loom: %v", e.loom.launchFor)
+	}
+}
+
+func TestAgentLaunchOptions_Repository(t *testing.T) {
+	ctx := context.Background()
+	other := uuid.New()
+
+	e := newASEnv(t)
+	if _, err := e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, &other); asKey(err) != "agent_repo_not_linked" {
+		t.Errorf("unlinked id: %v", err)
+	}
+	second := e.repo
+	second.ID = uuid.New()
+	e.links.links = append(e.links.links, model.WorkItemSourceRepo{SourceRepo: second})
+	if _, err := e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, nil); asKey(err) != "agent_multiple_repos" {
+		t.Errorf("two links: %v", err)
+	}
+	if len(e.loom.launchFor) != 0 {
+		t.Fatalf("a refused read must not call loom: %v", e.loom.launchFor)
+	}
+
+	e = newASEnv(t)
+	e.links.links[0].LoomWorkspace = nil
+	if _, err := e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, nil); asKey(err) != "agent_repo_no_workspace" {
+		t.Errorf("no workspace: %v", err)
+	}
+	if len(e.loom.launchFor) != 0 {
+		t.Fatalf("a refused read must not call loom: %v", e.loom.launchFor)
+	}
+}
+
+func TestAgentLaunchOptions_LoomErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		loomErr  error
+		key      string
+		sentinel error
+	}{
+		{"unreachable", loom.ErrUnreachable, "loom_unreachable", model.ErrUnavailable},
+		{"older loom answers 404", loom.ErrNotFound, "loom_launch_defaults_unsupported", model.ErrUnavailable},
+		{"unknown workspace", &loom.RejectedError{Status: 400, Message: "workspace: no such workspace"}, "loom_rejected", model.ErrValidation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			e.loom.launchErr = tc.loomErr
+			_, err := e.svc.LaunchOptions(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, nil)
+			if asKey(err) != tc.key || !errors.Is(err, tc.sentinel) {
+				t.Fatalf("got %v, want key %s", err, tc.key)
+			}
+		})
 	}
 }
 

@@ -313,7 +313,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   30-day backstop expiry) and stores its ID, then asks loom to create the session with the
   prompt (`agent_prompt.tmpl`) and an `mcp_servers` entry carrying the key. Each step's failure
   undoes the ones before it. Only the item's assignee may start one, whatever their role
-  (`agent_not_assignee` otherwise). Once loom has the session, `WorkItemService.StartProgress`
+  (`agent_not_assignee` otherwise). The Start dialog reads loom's accounts, default account and
+  plan usage through `…/agent-session/launch-options` (loom's `launch-defaults` for the
+  repository's workspace), and a start may name an `account`; workflow starts never do, so they
+  run on the workspace default. Once loom has the session, `WorkItemService.StartProgress`
   (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
   in-progress status its workflow allows, through `Update` and as the starter. The move is
   best-effort: a failure is logged and the session stands.

@@ -2,7 +2,9 @@
 // docs/superpowers/specs/2026-11-30-loom-integration-design.md, section 1).
 // Dependency-free on purpose. It checks the bearer token the way loom does and
 // answers like loom:
-//   - one workspace, "weaver-e2e";
+//   - two workspaces, "weaver-e2e" and "weaver-e2e-legacy" (whose launch defaults
+//     answer 404, as a loom older than launch-defaults on the integration
+//     listener does);
 //   - a created session waits on one question (needs_you) until it is
 //     answered, then it is your_turn; every reply adds a turn and leaves the
 //     session Ready with a fresh `since` (as loom does when a turn ends); a
@@ -14,6 +16,10 @@
 //     one conversation and one subagent, GET /turns?of=<conversation> pages
 //     the transcript (two pages; ?agent=agent-1 is the subagent's one turn),
 //     GET /chats/archive is a small zip, and POST /kill deletes the session.
+//   - launch defaults: GET /launch-defaults?workspace=<name> offers the accounts
+//     `default` (the workspace default) and `work` with their plan usage, `work`'s
+//     sample an hour old and so stale; an unknown workspace is 400, and a create
+//     naming an account outside them is 400, as loom answers both;
 //   - memory sync: PUT /api/v1/weaver stores Weaver's origin and the Loom Agent
 //     key as loom does (204), refusing a key without the wvk_ prefix or a URL
 //     that is not an http(s) origin with a 400 quoting neither.
@@ -26,7 +32,9 @@ import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7421)
 const TOKEN = process.env.LOOM_TOKEN || 'e2e-loom-token'
-const WORKSPACES = [{ name: 'weaver-e2e', label: 'Weaver E2E' }]
+const LEGACY_WORKSPACE = 'weaver-e2e-legacy'
+const WORKSPACES = [{ name: 'weaver-e2e', label: 'Weaver E2E' }, { name: LEGACY_WORKSPACE, label: 'Weaver E2E (legacy loom)' }]
+const ACCOUNTS = ['default', 'work']
 const QUESTION = {
   question: 'Which approach should I take?',
   header: 'Approach',
@@ -131,6 +139,9 @@ function create(res, body) {
     return send(res, 400, { error: 'workspace, title and prompt are required' })
   }
   if (!WORKSPACES.some((w) => w.name === body.workspace)) return send(res, 400, { error: `no workspace named ${body.workspace}` })
+  if (typeof body.account === 'string' && body.account !== '' && !ACCOUNTS.includes(body.account)) {
+    return send(res, 400, { error: `account "${body.account}" is not registered` })
+  }
   if ([...body.title].length > 32) return send(res, 400, { error: 'title cannot be longer than 32 characters' })
   if ([...sessions.values()].some((s) => s.title === body.title)) {
     return send(res, 409, { error: `the workspace already holds a session titled ${body.title}` })
@@ -146,6 +157,25 @@ function create(res, body) {
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
   send(res, 201, { id, notices: null })
+}
+
+// launchDefaults answers GET /launch-defaults?workspace=<name> in loom's shape:
+// the default account, the accounts and every account's plan usage, with
+// windows that reset in the future and `work`'s sample past the stale bound.
+function launchDefaults(res, query) {
+  if (query.get('workspace') === LEGACY_WORKSPACE) return send(res, 404, { error: 'not found' })
+  if (!WORKSPACES.some((w) => w.name === query.get('workspace'))) return send(res, 400, { error: 'workspace: no such workspace' })
+  const H = 3_600_000
+  const at = (offset) => new Date(Date.now() + offset).toISOString()
+  send(res, 200, {
+    account: 'default', accounts: ACCOUNTS,
+    model: '', models: [], permission_mode: '', permission_modes: [], effort: '', efforts: [],
+    usage: [
+      { account: 'default', plan: 'max', five_hour: { pct: 42, resets_at: at(2 * H) }, seven_day: { pct: 18, resets_at: at(72 * H) }, at: at(0) },
+      { account: 'work', plan: 'max', five_hour: { pct: 91, resets_at: at(H) }, seven_day: { pct: 64, resets_at: at(48 * H) }, at: at(-H) },
+    ],
+    usage_stale_after_s: 240,
+  })
 }
 
 // chatTurns answers GET /turns?of=<conversation>: the main conversation in two
@@ -249,6 +279,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && path === '/api/v1/workspaces') return send(res, 200, WORKSPACES)
+  if (req.method === 'GET' && path === '/api/v1/launch-defaults') return launchDefaults(res, url.searchParams)
   if (req.method === 'POST' && path === '/api/v1/sessions') return create(res, body)
   if (req.method === 'PUT' && path === '/api/v1/weaver') return connectWeaver(res, body)
 

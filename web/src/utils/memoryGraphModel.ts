@@ -15,6 +15,7 @@ export type FactStatus = 'current' | 'invalid' | 'older'
 export interface EntityAttrs {
   label: string
   size: number
+  facts: number
 }
 
 export interface FactAttrs {
@@ -48,18 +49,15 @@ export interface IdSets {
 /** What the view highlights: an entity with its neighbours, a fact with its two entities, or nothing. */
 export type Focus = { kind: 'entity'; id: string } | { kind: 'fact'; id: string } | null
 
-export const MIN_NODE_SIZE = 4
-export const MAX_NODE_SIZE = 16
-
 /** Invalid wins over older: a fact the panel judged false is drawn as such whichever file states it. */
 export function factStatus(f: MemoryGraphFact): FactStatus {
   if (!f.valid) return 'invalid'
   return f.current_in.length === 0 ? 'older' : 'current'
 }
 
-/** A node's size grows with the log of its fact count, from `MIN_NODE_SIZE` to `MAX_NODE_SIZE`. */
-export function entitySize(factCount: number): number {
-  return Math.min(MAX_NODE_SIZE, MIN_NODE_SIZE + 2 * Math.log2(1 + factCount))
+/** A node's radius in pixels: it grows with the square root of its fact count, capped at 14. */
+export function nodeRadius(facts: number): number {
+  return Math.min(14, 2 + Math.sqrt(facts))
 }
 
 /**
@@ -85,7 +83,10 @@ export function graphModel(g: MemoryGraph): GraphModel {
     }
   }
   const nodes = new Map<string, EntityAttrs>()
-  for (const e of g.entities) nodes.set(e.id, { label: e.name, size: entitySize(counts.get(e.id) ?? 0) })
+  for (const e of g.entities) {
+    const facts = counts.get(e.id) ?? 0
+    nodes.set(e.id, { label: e.name, size: nodeRadius(facts), facts })
+  }
   return { nodes, edges }
 }
 

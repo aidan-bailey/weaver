@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_NODE_SIZE,
-  MIN_NODE_SIZE,
   activeFocus,
   diffModels,
-  entitySize,
   factStatus,
   focusSet,
   graphModel,
+  nodeRadius,
   placeNear,
   placementScales,
   searchEntities,
@@ -60,13 +58,13 @@ describe('factStatus', () => {
   })
 })
 
-describe('entitySize', () => {
-  it('grows with the log of the fact count and caps', () => {
-    expect(entitySize(0)).toBe(MIN_NODE_SIZE)
-    expect(entitySize(1)).toBe(6)
-    expect(entitySize(3)).toBe(8)
-    expect(entitySize(1000)).toBe(MAX_NODE_SIZE)
-    for (let n = 1; n < 40; n++) expect(entitySize(n + 1)).toBeGreaterThanOrEqual(entitySize(n))
+describe('nodeRadius', () => {
+  it('grows with the square root of the fact count and caps at 14', () => {
+    expect(nodeRadius(0)).toBe(2)
+    expect(nodeRadius(1)).toBe(3)
+    expect(nodeRadius(9)).toBe(5)
+    expect(nodeRadius(100)).toBe(12)
+    expect(nodeRadius(10_000)).toBe(14)
   })
 })
 
@@ -74,9 +72,9 @@ describe('graphModel', () => {
   it('makes a node per entity, sized by its facts, a self-loop counted once', () => {
     const m = graphModel(fixture)
     expect([...m.nodes.keys()]).toEqual(['E1', 'E2', 'E3', 'E4'])
-    expect(m.nodes.get('E1')).toEqual({ label: 'name E1', size: entitySize(2) })
-    expect(m.nodes.get('E3')!.size).toBe(entitySize(2))
-    expect(m.nodes.get('E4')!.size).toBe(entitySize(0))
+    expect(m.nodes.get('E1')).toEqual({ label: 'name E1', size: nodeRadius(2), facts: 2 })
+    expect(m.nodes.get('E3')).toMatchObject({ facts: 2, size: nodeRadius(2) })
+    expect(m.nodes.get('E4')).toMatchObject({ facts: 0, size: nodeRadius(0) })
   })
   it('makes an edge per fact, parallel facts kept, a fact with a missing entity dropped', () => {
     const m = graphModel(fixture)

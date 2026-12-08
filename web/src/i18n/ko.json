@@ -2380,6 +2380,7 @@
   "memories.facts.rebuildFailed": "다시 빌드를 요청하지 못했습니다",
   "memories.graph.title": "그래프",
   "memories.graph.canvasLabel": "메모리 그래프",
+  "memories.graph.layingOut": "그래프를 배치하는 중…",
   "memories.graph.file": "파일",
   "memories.graph.allFiles": "모든 파일",
   "memories.graph.showInvalid": "무효화된 팩트 표시",

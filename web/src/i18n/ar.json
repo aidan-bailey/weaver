@@ -2380,6 +2380,7 @@
   "memories.facts.rebuildFailed": "تعذّر طلب إعادة البناء",
   "memories.graph.title": "الرسم البياني",
   "memories.graph.canvasLabel": "الرسم البياني للذاكرة",
+  "memories.graph.layingOut": "جارٍ ترتيب الرسم البياني…",
   "memories.graph.file": "الملف",
   "memories.graph.allFiles": "كل الملفات",
   "memories.graph.showInvalid": "إظهار الحقائق المُبطلة",

@@ -2380,6 +2380,7 @@
   "memories.facts.rebuildFailed": "Não foi possível solicitar a reconstrução",
   "memories.graph.title": "Grafo",
   "memories.graph.canvasLabel": "Grafo de memória",
+  "memories.graph.layingOut": "Organizando o grafo…",
   "memories.graph.file": "Arquivo",
   "memories.graph.allFiles": "Todos os arquivos",
   "memories.graph.showInvalid": "Mostrar invalidados",

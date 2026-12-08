@@ -2485,6 +2485,7 @@
   "memories.facts.rebuildFailed": "Couldn't request the rebuild",
   "memories.graph.title": "Graph",
   "memories.graph.canvasLabel": "Memory graph",
+  "memories.graph.layingOut": "Laying out the graph…",
   "memories.graph.file": "File",
   "memories.graph.allFiles": "All files",
   "memories.graph.showInvalid": "Show invalidated",

@@ -12,11 +12,11 @@ import {
   entityFacts,
   factStatusLines,
   graphColors,
-  toCanvasData,
   visibleGraph,
   type FactStatusLine,
   type GraphFilters,
 } from '@/utils/memoryGraph'
+import type { Focus } from '@/utils/memoryGraphModel'
 import type { MemoryFactSource, MemoryFile, MemoryGraphFact } from '@/utils/memoryTypes'
 
 const MemoryGraphCanvas = lazy(() => import('./MemoryGraphCanvas'))
@@ -40,9 +40,6 @@ class CanvasBoundary extends Component<{ fallback: ReactNode; children: ReactNod
 
 const SOURCE_LINK = 'font-mono text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300'
 const CHECKBOX = 'rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800'
-
-/** What the detail panel shows. */
-type Selection = { kind: 'fact'; id: string } | { kind: 'entity'; id: string } | null
 
 /** A date the API sent in UTC, as a date (no time) in the user's timezone. */
 const day = (iso: string) => new Date(iso).toLocaleDateString()
@@ -134,16 +131,14 @@ export function MemoryGraphView({
   const { t } = useTranslation()
   const query = useMemoryGraph(repoId, true, polling)
   const colors = graphColors(useResolvedTheme())
-  const [selected, setSelected] = useState<Selection>(null)
+  const [selected, setSelected] = useState<Focus>(null)
   const graph = query.data
-  // Keyed on the filter values: the page builds a new `filters` object on every render, and a new
-  // canvas data set restarts the layout.
+  // Keyed on the filter values: the page builds a new `filters` object on every render.
   const { file, showInvalid, showOlder } = filters
   const visible = useMemo(
     () => (graph ? visibleGraph(graph, { file, showInvalid, showOlder }) : null),
     [graph, file, showInvalid, showOlder],
   )
-  const canvasData = useMemo(() => (graph && visible ? toCanvasData(graph, visible, colors) : null), [graph, visible, colors])
   const paths = useMemo(() => files.map((f) => f.path).sort(), [files])
 
   const selectedFact = selected?.kind === 'fact' ? visible?.facts.find((f) => f.id === selected.id) : undefined
@@ -161,7 +156,7 @@ export function MemoryGraphView({
         <Spinner />
       </div>
     )
-  } else if (!graph || !visible || !canvasData) {
+  } else if (!graph || !visible) {
     canvas = null
   } else if (graph.facts.length === 0) {
     canvas = <p className="py-8 text-center text-sm text-gray-500 dark:text-gray-400">{t('memories.graph.empty')}</p>
@@ -190,10 +185,11 @@ export function MemoryGraphView({
           }
         >
           <MemoryGraphCanvas
-            data={canvasData}
+            graph={graph}
+            visible={visible}
             colors={colors}
-            selectedFactId={selectedFact?.id ?? null}
-            selectedEntityId={selectedEntity?.id ?? null}
+            selected={selected}
+            fitKey={`${file}|${showInvalid}|${showOlder}`}
             label={t('memories.graph.canvasLabel')}
             onFactClick={(id) => setSelected({ kind: 'fact', id })}
             onEntityClick={(id) => setSelected({ kind: 'entity', id })}

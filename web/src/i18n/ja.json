@@ -2380,6 +2380,7 @@
   "memories.facts.rebuildFailed": "再構築をリクエストできませんでした",
   "memories.graph.title": "グラフ",
   "memories.graph.canvasLabel": "メモリグラフ",
+  "memories.graph.layingOut": "グラフを配置しています…",
   "memories.graph.file": "ファイル",
   "memories.graph.allFiles": "すべてのファイル",
   "memories.graph.showInvalid": "無効化されたファクトを表示",

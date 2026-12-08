@@ -6,7 +6,6 @@ import {
   graphFilterParams,
   graphRefetchInterval,
   readGraphFilters,
-  toCanvasData,
   visibleGraph,
   type GraphFilters,
 } from './memoryGraph'
@@ -158,53 +157,6 @@ describe('entityFacts', () => {
     expect(ids(entityFacts(v, 'E1'))).toEqual(['cur', 'bOnly', 'loop'])
     expect(ids(entityFacts(v, 'E4'))).toEqual(['inv'])
     expect(entityFacts(v, 'E5')).toEqual([])
-  })
-})
-
-describe('toCanvasData', () => {
-  const colors = graphColors('light')
-
-  it('numbers nodes and links by their place in the full graph, whatever the filter', () => {
-    const all = toCanvasData(graph, visibleGraph(graph, { ...defaults, showOlder: true }), colors)
-    const some = toCanvasData(graph, visibleGraph(graph, { ...defaults, showInvalid: false }), colors)
-    expect(all.links.find((l) => l.data.factId === 'loop')!.id).toBe(5)
-    expect(some.links.find((l) => l.data.factId === 'loop')!.id).toBe(5)
-    expect(all.nodes.find((n) => n.data.entityId === 'E5')!.id).toBe(5)
-    expect(some.nodes.find((n) => n.data.entityId === 'E3')!.id).toBe(3)
-    expect(some.links.map((l) => l.data.factId)).not.toContain('inv')
-  })
-
-  it('draws an invalid fact dashed in the invalid colour', () => {
-    const l = toCanvasData(graph, visibleGraph(graph, defaults), colors).links.find((x) => x.data.factId === 'inv')!
-    expect(l.data.dashed).toBe(true)
-    expect(l.color).toBe(colors.invalidLink)
-  })
-
-  it('draws an older fact solid in the older colour', () => {
-    const d = toCanvasData(graph, visibleGraph(graph, { ...defaults, showOlder: true }), colors)
-    const l = d.links.find((x) => x.data.factId === 'old')!
-    expect(l.color).toBe(colors.olderLink)
-    expect(l.data.dashed).toBe(false)
-    expect(d.links.find((x) => x.data.factId === 'cur')!.color).toBe(colors.link)
-  })
-
-  it('points a self-loop at its own node, and labels links by relation', () => {
-    const d = toCanvasData(graph, visibleGraph(graph, defaults), colors)
-    const l = d.links.find((x) => x.data.factId === 'loop')!
-    expect(l.source).toBe(l.target)
-    expect(l.relationship).toBe('REL_loop')
-    expect(l.visible).toBe(true)
-  })
-
-  it('gives every node a label, a name, a colour and visibility', () => {
-    const d = toCanvasData(graph, visibleGraph(graph, defaults), colors)
-    expect(d.nodes).toHaveLength(4)
-    for (const n of d.nodes) {
-      expect(n.labels.length).toBeGreaterThan(0)
-      expect(n.data.name).toBeTruthy()
-      expect(n.color).toBe(colors.node)
-      expect(n.visible).toBe(true)
-    }
   })
 })
 

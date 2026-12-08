@@ -1,16 +1,37 @@
-// The memory graph drawn by `@falkordb/canvas`. This module is the package's only importer, and the
-// Graph view loads it with React.lazy, so the canvas, force-graph and d3 stay out of the main
-// bundle; three.js loads only on a switch to 3D, which this component never makes.
-import { useEffect, useRef } from 'react'
-import '@falkordb/canvas'
-import type { Data, FalkorDBCanvas, GraphLink, GraphNode } from '@falkordb/canvas'
-import type { GraphColors } from '@/utils/memoryGraph'
+// The memory graph drawn by Sigma.js (WebGL2) over a Graphology graph. This module is the only one
+// that imports `sigma`, `graphology` and `@sigma/utils`, and the Graph view loads it with
+// React.lazy, so none of them reach the main bundle. ForceAtlas2 runs in the layout worker; this
+// module imports only types from the layout module, so ForceAtlas2 stays out of this chunk too.
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { MultiDirectedGraph } from 'graphology'
+import Sigma from 'sigma'
+import { extremityArrow, layerDashed, layerPlain, pathCurved, pathLine, pathLoop } from 'sigma/rendering'
+import { fitViewportToNodes } from '@sigma/utils'
+import { Spinner } from '@/components/ui/Spinner'
+import type { GraphColors, VisibleGraph } from '@/utils/memoryGraph'
+import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
+import {
+  diffModels,
+  graphModel,
+  placeNear,
+  seedPosition,
+  visibleIds,
+  type EntityAttrs,
+  type FactAttrs,
+  type Focus,
+  type GraphModel,
+  type Point,
+} from '@/utils/memoryGraphModel'
+import type { MemoryGraph } from '@/utils/memoryTypes'
 
-interface MemoryGraphCanvasProps {
-  data: Data
+export interface MemoryGraphCanvasProps {
+  graph: MemoryGraph
+  visible: VisibleGraph
   colors: GraphColors
-  selectedFactId: string | null
-  selectedEntityId: string | null
+  selected: Focus
+  /** Changes when the filters change; the camera refits to the visible nodes then. */
+  fitKey: string
   /** The canvas's accessible name; the detail panel is the text alternative. */
   label: string
   onFactClick: (factId: string) => void
@@ -18,90 +39,345 @@ interface MemoryGraphCanvasProps {
   onBackgroundClick: () => void
 }
 
+/** Read-only, on the canvas container element as `memoryGraph`; for the E2E spec. */
+export interface MemoryGraphTestHandle {
+  /** The first layout has been applied and the camera is not animating. */
+  ready(): boolean
+  /** Layouts applied since mount (a dropped, stale result doesn't count). */
+  layoutCount(): number
+  /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
+  viewportPoint(entityName: string): Point | null
+  /** The node's position in graph space, or null if unknown. */
+  graphPosition(entityName: string): Point | null
+  /** Names of the focused entities, sorted (Task 4; [] until then). */
+  focusedEntities(): string[]
+}
+
+// Graphology's attribute types need index-signature-compatible object types, which interfaces are not.
+type Flat<T> = { [K in keyof T]: T[K] }
+type NodeAttrs = Flat<EntityAttrs & Point>
+type EdgeAttrs = Flat<FactAttrs>
+type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
 type Handlers = Pick<MemoryGraphCanvasProps, 'onFactClick' | 'onEntityClick' | 'onBackgroundClick'>
 
+/** How far apart the seed positions spread: wider for bigger graphs, so the layout starts untangled. */
+const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
+
 /**
- * Mounts `<falkordb-canvas>` imperatively: the package types it in the global `JSX` namespace,
- * which @types/react 19 no longer reads. The canvas gets its data when `data` changes and its
- * colours and selection through `setConfig`; clicks are reported with the fact's or entity's ID.
+ * The renderer: straight directed links, curved when parallel and looped when a fact names one
+ * entity twice, dashed when invalid. The style functions read the colours from `colors`, so a theme
+ * change needs only a refresh.
+ */
+function createRenderer(graph: Graph, container: HTMLElement, colors: { current: GraphColors }) {
+  const fontFamily = getComputedStyle(document.body).fontFamily
+  const linkColor = (a: EdgeAttrs) =>
+    a.status === 'invalid' ? colors.current.invalidLink : a.status === 'older' ? colors.current.olderLink : colors.current.link
+  return new Sigma(graph, container, {
+    settings: {
+      allowInvalidContainer: true,
+      renderEdgeLabels: true,
+      enableEdgeEvents: true,
+      // Sizes in pixels, as `size` means: v4's default measures them in graph units, where a hub drawn
+      // at the layout's scale swallows its neighbours.
+      itemSizesReference: 'screen',
+    },
+    primitives: {
+      edges: {
+        paths: [pathLine(), pathCurved(), pathLoop()],
+        extremities: [extremityArrow()],
+        // Both layers blend over each other: a valid link draws the plain layer and no dashes (a
+        // zero dash size draws nothing); an invalid one a transparent plain layer under the dashes.
+        variables: {
+          solidColor: { type: 'color', default: 'transparent' },
+          dashSize: { type: 'number', default: 0 },
+        },
+        layers: [
+          layerPlain({ color: { attribute: 'solidColor' } }),
+          layerDashed({ dashSize: { attribute: 'dashSize', default: 0 }, gapSize: { value: 4 }, solidExtremities: 'head' }),
+        ],
+      },
+    },
+    customNodeState: { hidden: false },
+    customEdgeState: { hidden: false },
+    styles: {
+      nodes: {
+        x: { attribute: 'x' },
+        y: { attribute: 'y' },
+        size: { attribute: 'size' },
+        color: () => colors.current.node,
+        label: { attribute: 'label' },
+        labelColor: () => colors.current.foreground,
+        labelFont: fontFamily,
+        labelVisibility: 'auto',
+        visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
+      },
+      edges: {
+        path: 'straight',
+        parallelPath: 'curved',
+        selfLoopPath: 'loop',
+        head: 'arrow',
+        size: 1.5,
+        color: linkColor,
+        solidColor: (a: EdgeAttrs) => (a.status === 'invalid' ? 'transparent' : linkColor(a)),
+        dashSize: (a: EdgeAttrs) => (a.status === 'invalid' ? 4 : 0),
+        label: { attribute: 'label' },
+        labelColor: () => colors.current.foreground,
+        labelFont: fontFamily,
+        labelVisibility: 'hidden',
+        visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
+      },
+    },
+  })
+}
+
+type Renderer = ReturnType<typeof createRenderer>
+
+/**
+ * Frames the camera on the nodes (none: no move). `@sigma/utils` types its renderer parameter as a
+ * bare `Sigma`, which a renderer with typed attributes and states is not assignable to.
+ */
+function fitTo(renderer: Renderer, nodes: string[], animate: boolean) {
+  if (nodes.length > 0) void fitViewportToNodes(renderer as unknown as Sigma, nodes, { animate })
+}
+
+/** Hides what the filters leave out, through the `hidden` state; the graph itself is untouched. */
+function applyVisibility(graph: Graph, renderer: Renderer, visible: VisibleGraph) {
+  const ids = visibleIds(visible)
+  graph.forEachNode((id) => renderer.setNodeState(id, { hidden: !ids.entities.has(id) }))
+  graph.forEachEdge((id) => renderer.setEdgeState(id, { hidden: !ids.facts.has(id) }))
+  renderer.refresh({ skipIndexation: true })
+}
+
+/** Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours. */
+function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel) {
+  const d = diffModels(prev, next)
+  for (const id of d.dropEdges) if (graph.hasEdge(id)) graph.dropEdge(id)
+  for (const id of d.dropNodes) if (graph.hasNode(id)) graph.dropNode(id)
+
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  graph.forEachNode((_, a) => {
+    minX = Math.min(minX, a.x)
+    minY = Math.min(minY, a.y)
+    maxX = Math.max(maxX, a.x)
+    maxY = Math.max(maxY, a.y)
+  })
+  const jitter = graph.order > 0 ? 0.05 * Math.hypot(maxX - minX, maxY - minY) : 0
+  const added = new Set(d.addNodes)
+  const neighbours = new Map<string, string[]>()
+  const link = (from: string, to: string) => {
+    if (!added.has(from) || from === to) return
+    const list = neighbours.get(from)
+    if (list) list.push(to)
+    else neighbours.set(from, [to])
+  }
+  for (const e of next.edges.values()) {
+    link(e.source, e.target)
+    link(e.target, e.source)
+  }
+  for (const id of d.addNodes) {
+    const placed = (neighbours.get(id) ?? []).filter((n) => graph.hasNode(n)).map((n) => {
+      const a = graph.getNodeAttributes(n)
+      return { x: a.x, y: a.y }
+    })
+    graph.addNode(id, { ...next.nodes.get(id)!, ...placeNear(id, placed, jitter, seedScale(next.nodes.size)) })
+  }
+  for (const id of d.updateNodes) graph.mergeNodeAttributes(id, next.nodes.get(id)!)
+  for (const id of d.updateEdges) graph.mergeEdgeAttributes(id, next.edges.get(id)!)
+  for (const id of d.addEdges) {
+    const e = next.edges.get(id)!
+    graph.addEdgeWithKey(id, e.source, e.target, { ...e })
+  }
+}
+
+/**
+ * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data
+ * is merged in place without a new layout or a camera move. Filters hide nodes and links through
+ * state, so positions never change on a toggle; a new `fitKey` animates the camera to what stays.
  */
 export default function MemoryGraphCanvas({
-  data,
+  graph,
+  visible,
   colors,
-  selectedFactId,
-  selectedEntityId,
+  fitKey,
   label,
   onFactClick,
   onEntityClick,
   onBackgroundClick,
 }: MemoryGraphCanvasProps) {
+  const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<FalkorDBCanvas | null>(null)
-  // The latest click callbacks, so the handlers given to the canvas once never go stale.
+  const graphRef = useRef<Graph | null>(null)
+  const rendererRef = useRef<Renderer | null>(null)
+  const workerRef = useRef<Worker | null>(null)
+  // The model drawn, or null until the first layout lands; the latest layout request.
+  const modelRef = useRef<GraphModel | null>(null)
+  const pendingRef = useRef<{ id: number; model: GraphModel } | null>(null)
+  const nextRequestRef = useRef(1)
+  const layoutCountRef = useRef(0)
+  const fitKeyRef = useRef(fitKey)
+  // The latest props, for the handlers given to Sigma and the worker once.
   const handlers = useRef<Handlers>({ onFactClick, onEntityClick, onBackgroundClick })
+  const colorsRef = useRef(colors)
+  const visibleRef = useRef(visible)
+  const [laidOut, setLaidOut] = useState(false)
+  // A failed layout is rethrown during render, so the view's error boundary shows Retry.
+  const [layoutError, setLayoutError] = useState<Error | null>(null)
+  if (layoutError) throw layoutError
+
   useEffect(() => {
     handlers.current = { onFactClick, onEntityClick, onBackgroundClick }
+    visibleRef.current = visible
   })
 
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
-    const canvas = document.createElement('falkordb-canvas')
-    canvas.style.display = 'block'
-    canvas.style.width = '100%'
-    canvas.style.height = '100%'
-    container.appendChild(canvas)
-    canvasRef.current = canvas
-    const { width, height } = container.getBoundingClientRect()
-    if (width > 0) canvas.setWidth(Math.floor(width))
-    if (height > 0) canvas.setHeight(Math.floor(height))
-    canvas.setConfig({
-      captionsKeys: ['name'],
-      // A repository's graph is many small components, which the default forces push far apart; the
-      // fit then zooms out below the library's label threshold (zoom 1) and no caption is drawn.
-      // Pull the components together and pack nodes closer (the default collision padding and link
-      // distance dominate the spacing), and keep captions until the graph is far zoomed out. A
-      // ~200-fact graph then fits a 280px-wide canvas at zoom ~0.38, and a 920px one at ~0.96.
-      simulation: { centerStrength: 0.2, chargeStrength: -80 },
-      layoutOptions: { force: { collisionPadding: 8, linkDistance: 20 } },
-      largeGraph: { lowZoomThreshold: 0.25 },
-      linkLineDash: (l: GraphLink) => (l.data.dashed ? [4, 4] : []),
-      eventHandlers: {
-        onNodeClick: (node: GraphNode) => handlers.current.onEntityClick(String(node.data.entityId)),
-        onLinkClick: (link: GraphLink) => handlers.current.onFactClick(String(link.data.factId)),
-        onBackgroundClick: () => handlers.current.onBackgroundClick(),
-      },
-    })
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const { width: w, height: h } = entry.contentRect
-        if (w > 0) canvas.setWidth(Math.floor(w))
-        if (h > 0) canvas.setHeight(Math.floor(h))
+    let live = true
+    const g: Graph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>()
+    const renderer = createRenderer(g, container, colorsRef)
+    container.style.background = colorsRef.current.background
+    renderer.on('clickNode', ({ node }) => handlers.current.onEntityClick(node))
+    renderer.on('clickEdge', ({ edge }) => handlers.current.onFactClick(edge))
+    renderer.on('clickStage', () => handlers.current.onBackgroundClick())
+
+    const worker = new Worker(new URL('../../../workers/memoryGraphLayout.worker.ts', import.meta.url), { type: 'module' })
+    const fail = (err: Error) => {
+      if (live) setLayoutError(err)
+    }
+    worker.onerror = (e) => fail(new Error(`memory graph layout failed: ${e.message}`))
+    worker.onmessageerror = () => fail(new Error('memory graph layout sent an unreadable result'))
+    worker.onmessage = (e: MessageEvent<LayoutResponse>) => {
+      const pending = pendingRef.current
+      if (!live || !pending || e.data.id !== pending.id) return
+      pendingRef.current = null
+      try {
+        const { model } = pending
+        const scale = seedScale(model.nodes.size)
+        for (const [id, attrs] of model.nodes) g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)) })
+        for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs })
+        modelRef.current = model
+        applyVisibility(g, renderer, visibleRef.current)
+        renderer.refresh()
+        fitTo(renderer, [...visibleIds(visibleRef.current).entities], false)
+        layoutCountRef.current += 1
+        setLaidOut(true)
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error(String(err)))
       }
+    }
+
+    const observer = new ResizeObserver(() => {
+      renderer.resize()
+      renderer.refresh({ skipIndexation: true })
     })
     observer.observe(container)
+
+    const nodeByName = (name: string) => g.findNode((_, a) => a.label === name)
+    const handle: MemoryGraphTestHandle = {
+      ready: () => modelRef.current !== null && !renderer.getCamera().isAnimating(),
+      layoutCount: () => layoutCountRef.current,
+      viewportPoint: (name) => {
+        const id = nodeByName(name)
+        if (id === undefined || renderer.getNodeState(id).hidden) return null
+        const display = renderer.getNodeDisplayData(id)
+        if (!display) return null
+        // v4's display position is in the framed (normalised) space the camera works in.
+        const p = renderer.framedGraphToViewport({ x: display.x, y: display.y })
+        return { x: p.x, y: p.y }
+      },
+      graphPosition: (name) => {
+        const id = nodeByName(name)
+        if (id === undefined) return null
+        const a = g.getNodeAttributes(id)
+        return { x: a.x, y: a.y }
+      },
+      focusedEntities: () => [],
+    }
+    const host = container as HTMLDivElement & { memoryGraph?: MemoryGraphTestHandle }
+    host.memoryGraph = handle
+
+    graphRef.current = g
+    rendererRef.current = renderer
+    workerRef.current = worker
+    modelRef.current = null
+    pendingRef.current = null
+    layoutCountRef.current = 0
     return () => {
+      live = false
+      worker.terminate()
+      renderer.kill()
       observer.disconnect()
-      canvas.remove()
-      canvasRef.current = null
+      delete host.memoryGraph
+      graphRef.current = null
+      rendererRef.current = null
+      workerRef.current = null
+      modelRef.current = null
+      pendingRef.current = null
     }
   }, [])
 
+  // New data: the first is laid out (a newer graph replaces a request still running), later ones merged.
   useEffect(() => {
-    canvasRef.current?.setData(data)
-  }, [data])
+    const g = graphRef.current
+    const renderer = rendererRef.current
+    const worker = workerRef.current
+    if (!g || !renderer || !worker) return
+    const next = graphModel(graph)
+    const prev = modelRef.current
+    if (prev === null) {
+      const scale = seedScale(next.nodes.size)
+      const request: LayoutRequest = {
+        id: nextRequestRef.current++,
+        input: {
+          nodes: [...next.nodes.keys()].map((id) => ({ id, ...seedPosition(id, scale) })),
+          edges: [...next.edges.values()].map((e): [string, string] => [e.source, e.target]),
+        },
+      }
+      pendingRef.current = { id: request.id, model: next }
+      worker.postMessage(request)
+      return
+    }
+    mergeModel(g, prev, next)
+    modelRef.current = next
+    applyVisibility(g, renderer, visibleRef.current)
+  }, [graph])
 
   useEffect(() => {
-    const fontFamily = getComputedStyle(document.body).fontFamily
-    canvasRef.current?.setConfig({
-      backgroundColor: colors.background,
-      foregroundColor: colors.foreground,
-      isLinkSelected: (l: GraphLink) => selectedFactId !== null && l.data.factId === selectedFactId,
-      isNodeSelected: (n: GraphNode) => selectedEntityId !== null && n.data.entityId === selectedEntityId,
-      nodeStyle: { fontFamily },
-      linkStyle: { fontFamily },
-    })
-  }, [colors, selectedFactId, selectedEntityId])
+    const g = graphRef.current
+    const renderer = rendererRef.current
+    if (!g || !renderer || modelRef.current === null) return
+    applyVisibility(g, renderer, visible)
+  }, [visible])
 
-  return <div ref={containerRef} role="img" aria-label={label} className="h-[60vh] min-h-80 w-full overflow-hidden rounded-lg" />
+  useEffect(() => {
+    if (fitKeyRef.current === fitKey) return
+    fitKeyRef.current = fitKey
+    const renderer = rendererRef.current
+    if (!renderer || modelRef.current === null) return
+    // Only a filter change moves the camera; `visible` alone changes on every refetch, so it is read
+    // from the ref (the effect above has already updated it in this commit).
+    fitTo(renderer, [...visibleIds(visibleRef.current).entities], true)
+  }, [fitKey])
+
+  useEffect(() => {
+    colorsRef.current = colors
+    const container = containerRef.current
+    if (container) container.style.background = colors.background
+    rendererRef.current?.refresh()
+  }, [colors])
+
+  return (
+    <div className="relative">
+      <div ref={containerRef} role="img" aria-label={label} className="h-[60vh] min-h-80 w-full overflow-hidden rounded-lg" />
+      {!laidOut && (
+        <div role="status" className="absolute inset-0 flex items-center justify-center">
+          <Spinner />
+          <span className="sr-only">{t('memories.graph.layingOut')}</span>
+        </div>
+      )}
+    </div>
+  )
 }

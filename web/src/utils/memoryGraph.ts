@@ -1,7 +1,5 @@
-// Filters, canvas data and status lines for the memory Graph view. Client-free so a Vitest suite
-// can import it; the canvas package is imported as a type only, so neither the main bundle nor a
-// test loads it.
-import type { Data } from '@falkordb/canvas'
+// Filters, colours and status lines for the memory Graph view. Client-free, and it imports no
+// rendering library, so a Vitest suite can import it.
 import { FACTS_POLL_MS } from './memoryFacts'
 import type { MemoryFactSource, MemoryGraph, MemoryGraphEntity, MemoryGraphFact } from './memoryTypes'
 
@@ -82,10 +80,9 @@ export interface GraphColors {
   olderLink: string
 }
 
-// Tailwind shades, checked on screenshots in both themes. Node captions are drawn in black or white
-// by contrast with the node, and link captions on a box of the background colour, so both stay
-// readable. An invalid link is amber at reduced opacity (and dashed); an older one fades towards
-// the background.
+// Tailwind shades for both themes. Labels are drawn beside their node or along their link in the
+// foreground colour, on the background, so they stay readable. An invalid link is amber at reduced
+// opacity (and dashed); an older one fades towards the background.
 const LIGHT: GraphColors = {
   background: '#ffffff', // white
   foreground: '#111827', // gray-900
@@ -106,40 +103,6 @@ const DARK: GraphColors = {
 
 export function graphColors(theme: 'light' | 'dark'): GraphColors {
   return theme === 'dark' ? DARK : LIGHT
-}
-
-/**
- * The canvas data for the visible graph. A node's id is its entity's 1-based index in `g.entities`
- * and a link's id its fact's 1-based index in `g.facts`, so a number survives a filter change. A
- * fact whose entity is not in `g.entities` is left out rather than dangling.
- */
-export function toCanvasData(g: MemoryGraph, v: VisibleGraph, colors: GraphColors): Data {
-  const nodeId = new Map(g.entities.map((e, i) => [e.id, i + 1]))
-  const factId = new Map(g.facts.map((f, i) => [f.id, i + 1]))
-  const nodes = v.entities.map((e) => ({
-    id: nodeId.get(e.id)!,
-    labels: ['Entity'],
-    visible: true,
-    color: colors.node,
-    data: { name: e.name, entityId: e.id },
-  }))
-  const links = v.facts.flatMap((f) => {
-    const source = nodeId.get(f.source_entity_id)
-    const target = nodeId.get(f.target_entity_id)
-    if (source === undefined || target === undefined) return []
-    return [
-      {
-        id: factId.get(f.id)!,
-        relationship: f.relation,
-        source,
-        target,
-        visible: true,
-        color: !f.valid ? colors.invalidLink : isOlder(f) ? colors.olderLink : colors.link,
-        data: { factId: f.id, dashed: !f.valid },
-      },
-    ]
-  })
-  return { nodes, links }
 }
 
 /** One status line under a fact in the detail panel; `date` is the ISO string as the API sent it. */

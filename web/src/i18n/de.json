@@ -2380,6 +2380,7 @@
   "memories.facts.rebuildFailed": "Der Neuaufbau konnte nicht angefordert werden",
   "memories.graph.title": "Graph",
   "memories.graph.canvasLabel": "Erinnerungsgraph",
+  "memories.graph.layingOut": "Graph wird angeordnet…",
   "memories.graph.file": "Datei",
   "memories.graph.allFiles": "Alle Dateien",
   "memories.graph.showInvalid": "Ungültige anzeigen",

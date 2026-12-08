@@ -24,7 +24,7 @@ func NewLoomSessionRepository(db *sql.DB) *LoomSessionRepository {
 	return &LoomSessionRepository{db: db}
 }
 
-const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title,
+const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspace, loom_session_id, title, model, effort,
 	started_by, api_key_id, status, session_group, verdict, wait_reason, synced_at, sync_error, ended_at,
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
@@ -37,9 +37,9 @@ type loomSessionScanner interface {
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var srcRepo, startedBy, keyID, closeBy uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
-	var group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
+	var launchModel, launchEffort, group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
 	var synced, ended, closeAt, wrapSent, promptSent, archived sql.NullTime
-	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title,
+	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
@@ -58,6 +58,8 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	if loomID.Valid {
 		r.LoomSessionID = &loomID.Int64
 	}
+	r.Model = sourceRepoNullString(launchModel)
+	r.Effort = sourceRepoNullString(launchEffort)
 	r.SessionGroup = sourceRepoNullString(group)
 	r.Verdict = sourceRepoNullString(verdict)
 	r.WaitReason = sourceRepoNullString(wait)
@@ -103,14 +105,18 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	return nil
 }
 
+// createLoomSessionQuery inserts a session row as Start records it, with the
+// model and effort the start asked loom for.
+const createLoomSessionQuery = `INSERT INTO loom_sessions
+	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	RETURNING created_at, updated_at`
+
 // Create inserts s. It returns model.ErrConflict when the work item already
 // has an active session (the loom_sessions_active index).
 func (r *LoomSessionRepository) Create(ctx context.Context, s *model.LoomSession) error {
-	err := r.db.QueryRowContext(ctx,
-		`INSERT INTO loom_sessions (id, work_item_id, source_repository_id, loom_workspace, title, started_by, status)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
-		 RETURNING created_at, updated_at`,
-		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status,
+	err := r.db.QueryRowContext(ctx, createLoomSessionQuery,
+		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort,
 	).Scan(&s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
 		var pqErr *pq.Error

@@ -40,6 +40,8 @@ type agentSessionResponse struct {
 	LoomWorkspace      string     `json:"loom_workspace"`
 	LoomSessionID      *int64     `json:"loom_session_id"`
 	Title              string     `json:"title"`
+	Model              *string    `json:"model"`
+	Effort             *string    `json:"effort"`
 	StartedBy          *uuid.UUID `json:"started_by"`
 	Status             string     `json:"status"`
 	SessionGroup       *string    `json:"session_group"`
@@ -69,7 +71,7 @@ func toAgentSessionResponse(s *model.LoomSession) agentSessionResponse {
 	}
 	return agentSessionResponse{
 		ID: s.ID, WorkItemID: s.WorkItemID, SourceRepositoryID: s.SourceRepositoryID, LoomWorkspace: s.LoomWorkspace,
-		LoomSessionID: s.LoomSessionID, Title: s.Title, StartedBy: s.StartedBy, Status: s.Status,
+		LoomSessionID: s.LoomSessionID, Title: s.Title, Model: s.Model, Effort: s.Effort, StartedBy: s.StartedBy, Status: s.Status,
 		SessionGroup: s.SessionGroup, Verdict: s.Verdict, WaitReason: s.WaitReason, SyncedAt: utc(s.SyncedAt),
 		SyncError: s.SyncError, EndedAt: utc(s.EndedAt), CreatedAt: s.CreatedAt.UTC(), UpdatedAt: s.UpdatedAt.UTC(),
 		CloseRequestedAt: utc(s.CloseRequestedAt), CloseStep: s.CloseStep, CloseError: s.CloseError,
@@ -186,6 +188,10 @@ type startAgentSessionRequest struct {
 	// Account is loom's name for the account to run on; "" or absent leaves
 	// it to the workspace's default.
 	Account string `json:"account"`
+	// Model and Effort are loom's values for the session's model and effort;
+	// "" or absent leaves each to the workspace's setting.
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 }
 
 // Get handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session
@@ -287,7 +293,7 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	in := service.StartAgentInput{Instructions: req.Instructions, Account: req.Account}
+	in := service.StartAgentInput{Instructions: req.Instructions, Account: req.Account, Model: req.Model, Effort: req.Effort}
 	if req.SourceRepositoryID != nil {
 		id, ok := parseOptionalUUID(w, req.SourceRepositoryID, "invalid source_repository_id")
 		if !ok {
@@ -304,8 +310,8 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 }
 
 // LaunchOptions handles GET …/agent-session/launch-options?source_repository_id=<uuid>:
-// loom's accounts, default account and plan usage for the item's repository's
-// workspace, for the Start dialog's account picker.
+// loom's accounts, models and efforts with their defaults, and plan usage, for
+// the item's repository's workspace, for the Start dialog's pickers.
 func (h *AgentSessionHandler) LaunchOptions(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)
 	if !ok {

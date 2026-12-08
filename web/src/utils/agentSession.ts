@@ -222,6 +222,48 @@ export function agentAccountLabel(option: AgentAccountOption, t: TFunction, now:
   return parts.join(' · ')
 }
 
+/** One value of the Start dialog's model or effort picker, and whether it is the workspace's setting. */
+export interface AgentLaunchChoice {
+  value: string
+  isDefault: boolean
+}
+
+/** The model or effort picker: its values in loom's order and the one preselected. */
+export interface AgentLaunchChoices {
+  options: AgentLaunchChoice[]
+  preselect: string
+}
+
+/**
+ * agentLaunchChoices is the model or effort picker for loom's values and the workspace's setting, or null when
+ * it hides (no list: loading, failed, or loom offers none), so the start leaves the value to loom. The setting
+ * is preselected, else the first value (a setting loom no longer lists).
+ */
+export function agentLaunchChoices(values: string[] | undefined, def: string | undefined): AgentLaunchChoices | null {
+  if (!values || values.length === 0) return null
+  return {
+    options: values.map((value) => ({ value, isDefault: value === def })),
+    preselect: def !== undefined && values.includes(def) ? def : values[0],
+  }
+}
+
+/** agentSelectedLaunchValue is the value to send: the user's choice when the picker lists it, else its preselect; '' when it hides. */
+export function agentSelectedLaunchValue(choices: AgentLaunchChoices | null, chosen: string): string {
+  if (!choices) return ''
+  return choices.options.some((o) => o.value === chosen) ? chosen : choices.preselect
+}
+
+/** agentLaunchValueLabel is a model or effort as the UI shows it: loom's `default` (no flag) reads "Claude decides". */
+export function agentLaunchValueLabel(value: string, t: TFunction): string {
+  return value === 'default' ? t('agent.claudeDecides') : value
+}
+
+/** agentLaunchOptionLabel is a picker option's text: the value's label, marked when it is the workspace's setting. */
+export function agentLaunchOptionLabel(choice: AgentLaunchChoice, t: TFunction): string {
+  const label = agentLaunchValueLabel(choice.value, t)
+  return choice.isDefault ? t('agent.launchOptionDefault', { name: label }) : label
+}
+
 /** canReply is loom's sessionActions(session).send: not while loading, deleting or paused. */
 export function canReply(session: Session): boolean {
   const busy = session.status === 'Loading' || session.status === 'Deleting'

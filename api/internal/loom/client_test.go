@@ -109,10 +109,38 @@ func TestCreate_Account(t *testing.T) {
 	}
 }
 
+func TestCreate_ModelEffort(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions", 201, `{"id":1}`)
+	if _, err := c.Create(context.Background(), CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p", Model: "opus", Effort: "max"}); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(s.lastBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["model"] != "opus" || body["effort"] != "max" {
+		t.Fatalf("request body %s", s.lastBody)
+	}
+	if _, err := c.Create(context.Background(), CreateRequest{Workspace: "weaver", Title: "t", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	body = nil
+	if err := json.Unmarshal([]byte(s.lastBody), &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["model"]; ok {
+		t.Fatalf("an empty model must be left out: %s", s.lastBody)
+	}
+	if _, ok := body["effort"]; ok {
+		t.Fatalf("an empty effort must be left out: %s", s.lastBody)
+	}
+}
+
 func TestLaunchDefaults(t *testing.T) {
 	s, c := newStub(t)
 	s.on(http.MethodGet, "/api/v1/launch-defaults", 200, `{"account":"work","accounts":["default","work"],
-		"model":"opus","models":["opus"],"usage":[{"account":"work","plan":"max","five_hour":{"pct":42.4,"resets_at":"2026-12-08T15:00:00Z"},
+		"model":"opus","models":["default","opus"],"effort":"high","efforts":["default","high"],"usage":[{"account":"work","plan":"max","five_hour":{"pct":42.4,"resets_at":"2026-12-08T15:00:00Z"},
 		"seven_day":null,"at":"2026-12-08T12:00:00Z"}],"usage_stale_after_s":240}`)
 	got, err := c.LaunchDefaults(context.Background(), "my ws")
 	if err != nil {
@@ -127,14 +155,21 @@ func TestLaunchDefaults(t *testing.T) {
 		got.Usage[0].SevenDay != nil || got.Usage[0].At != "2026-12-08T12:00:00Z" {
 		t.Fatalf("got %+v", got)
 	}
+	if got.Model != "opus" || strings.Join(got.Models, ",") != "default,opus" ||
+		got.Effort != "high" || strings.Join(got.Efforts, ",") != "default,high" {
+		t.Fatalf("model and effort choices: got %+v", got)
+	}
 }
 
 func TestLaunchDefaults_NullSlicesAreEmpty(t *testing.T) {
 	s, c := newStub(t)
-	s.on(http.MethodGet, "/api/v1/launch-defaults", 200, `{"account":"","accounts":null,"usage":null,"usage_stale_after_s":240}`)
+	s.on(http.MethodGet, "/api/v1/launch-defaults", 200, `{"account":"","accounts":null,"models":null,"efforts":null,"usage":null,"usage_stale_after_s":240}`)
 	got, err := c.LaunchDefaults(context.Background(), "ws")
 	if err != nil || got.Accounts == nil || got.Usage == nil || len(got.Accounts)+len(got.Usage) != 0 {
 		t.Fatalf("got %+v err %v", got, err)
+	}
+	if got.Models == nil || got.Efforts == nil || len(got.Models)+len(got.Efforts) != 0 {
+		t.Fatalf("null model and effort lists must be empty: got %+v", got)
 	}
 }
 

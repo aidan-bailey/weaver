@@ -48,6 +48,8 @@ export interface StubSession {
     title: string;
     prompt: string;
     account?: string;
+    model?: string;
+    effort?: string;
     mcp_servers?: Record<string, { command: string; env?: Record<string, string> }>;
   };
   answers: { ask: string; body: Record<string, unknown> }[];

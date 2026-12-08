@@ -34,6 +34,10 @@ export interface AgentSession {
   close_wrap_up_sent_at: string | null
   close_skip_wrap_up: boolean
   archived_at: string | null
+  /** The model the start asked loom for; null when Weaver sent none (loom's session reports none). */
+  model: string | null
+  /** The effort the start asked loom for; null when Weaver sent none. */
+  effort: string | null
 }
 
 export type CloseStep = 'wrapping_up' | 'pausing' | 'waiting_jobs' | 'copying' | 'archiving' | 'killing' | 'closed' | 'failed'
@@ -112,6 +116,10 @@ export interface StartAgentInput {
   instructions?: string
   /** Loom's name for the account to run on; left out, loom uses the workspace's default. */
   account?: string
+  /** Loom's model alias; left out, loom uses the workspace's setting. */
+  model?: string
+  /** Loom's effort level; left out, loom uses the workspace's setting. */
+  effort?: string
 }
 
 /** One plan window: the share used, 0 to 100, and when it resets (RFC 3339, '' when loom gave none). */
@@ -129,10 +137,17 @@ export interface AgentAccountUsage {
   at: string
 }
 
-/** What the Start dialog's account picker offers: loom's default account, its accounts and their usage. */
+/**
+ * What the Start dialog's account, model and effort pickers offer: loom's default account, its accounts and
+ * their usage, and its default model and effort with the values it takes for each.
+ */
 export interface AgentLaunchOptions {
   account: string
   accounts: string[]
+  model: string
+  models: string[]
+  effort: string
+  efforts: string[]
   usage: AgentAccountUsage[]
   /** The age in seconds past which a usage sample is stale. */
   usage_stale_after_s: number

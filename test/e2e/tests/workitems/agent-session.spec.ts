@@ -21,6 +21,15 @@ test.describe('Agent sessions', () => {
       await expect(account).toHaveValue('default');
       await expect(account.locator('option')).toHaveText(['default (default) · 5h 42% · 7d 18%', 'work · 5h 91% · 7d 64% · stale']);
       await account.selectOption('work');
+      // Loom's models and efforts, the workspace's settings preselected and marked; loom's `default` reads "Claude decides".
+      const modelPicker = dialog.getByRole('combobox', { name: 'Model', exact: true });
+      const effortPicker = dialog.getByRole('combobox', { name: 'Effort', exact: true });
+      await expect(modelPicker).toHaveValue('sonnet');
+      await expect(modelPicker.locator('option')).toHaveText(['Claude decides', 'sonnet (default)', 'opus', 'fable', 'haiku']);
+      await expect(effortPicker).toHaveValue('high');
+      await expect(effortPicker.locator('option')).toHaveText(['Claude decides', 'low', 'medium', 'high (default)', 'xhigh', 'max']);
+      await modelPicker.selectOption('opus');
+      await effortPicker.selectOption('max');
       await dialog.getByLabel('Extra instructions (optional)', { exact: true }).fill('Start with the API side only.');
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
@@ -29,12 +38,17 @@ test.describe('Agent sessions', () => {
       await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
       const needsYou = page.getByRole('region', { name: 'Needs you', exact: true });
       await expect(needsYou.getByText('Which approach should I take?')).toBeVisible();
+      // The session's header shows the model and effort it was started with.
+      await expect(page.getByText('Model: opus', { exact: true })).toBeVisible();
+      await expect(page.getByText('Effort: max', { exact: true })).toBeVisible();
 
       // What Weaver sent loom.
       const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
       expect(sent).toBeTruthy();
       expect(sent!.created.workspace).toBe(LOOM_WORKSPACE);
       expect(sent!.created.account).toBe('work');
+      expect(sent!.created.model).toBe('opus');
+      expect(sent!.created.effort).toBe('max');
       expect(sent!.created.prompt).toContain(`Prefix every commit message with [${displayId}].`);
       expect(sent!.created.prompt).toContain('Start with the API side only.');
       const env = sent!.created.mcp_servers?.weaver?.env ?? {};
@@ -72,23 +86,27 @@ test.describe('Agent sessions', () => {
     }
   });
 
-  test('a loom that cannot list its accounts hides the picker, and the start leaves the account to loom', async ({ page, request, testUser, testProject }) => {
+  test('a loom that cannot list its launch options hides the pickers, and the start leaves them to loom', async ({ page, request, testUser, testProject }) => {
     const { repo, item, displayId } = await setUp(request, testUser, testProject, 'default', LOOM_LEGACY_WORKSPACE);
     try {
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
-      // Wait for the dialog's read of loom's accounts, so the picker's absence is its answer, not a load in flight.
+      // Wait for the dialog's read of loom's launch options, so the pickers' absence is its answer, not a load in flight.
       const options = page.waitForResponse((r) => r.url().includes('/agent-session/launch-options'));
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
       expect((await options).status()).toBe(503);
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('combobox', { name: 'Repository', exact: true })).toHaveValue(repo.id);
       await expect(dialog.getByRole('combobox', { name: 'Account', exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole('combobox', { name: 'Model', exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole('combobox', { name: 'Effort', exact: true })).toHaveCount(0);
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
 
       const sent = (await stubSessions(request)).find((s) => s.created.title.startsWith(`[${displayId}]`));
       expect(sent?.created.workspace).toBe(LOOM_LEGACY_WORKSPACE);
       expect(sent?.created).not.toHaveProperty('account');
+      expect(sent?.created).not.toHaveProperty('model');
+      expect(sent?.created).not.toHaveProperty('effort');
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

@@ -39,6 +39,8 @@ type LoomSession struct {
 	LoomWorkspace      string
 	LoomSessionID      *int64 // nil until loom created the session
 	Title              string
+	Model              *string // the model the Start dialog asked loom for; nil when none was sent (loom reports neither)
+	Effort             *string // the effort it asked for; nil likewise
 	StartedBy          *uuid.UUID
 	APIKeyID           *uuid.UUID // the minted agent key; nil once revoked
 	Status             string

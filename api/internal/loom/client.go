@@ -68,13 +68,15 @@ type MCPServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// CreateRequest is POST /sessions' body. An empty Account is left out, so
-// loom runs the session on the workspace's default account.
+// CreateRequest is POST /sessions' body. An empty Account, Model or Effort is
+// left out, so loom launches the session with the workspace's setting.
 type CreateRequest struct {
 	Workspace  string               `json:"workspace"`
 	Title      string               `json:"title"`
 	Prompt     string               `json:"prompt"`
 	Account    string               `json:"account,omitempty"`
+	Model      string               `json:"model,omitempty"`
+	Effort     string               `json:"effort,omitempty"`
 	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
 }
 
@@ -96,12 +98,17 @@ type AccountUsage struct {
 }
 
 // LaunchDefaults is the part of GET /launch-defaults the Start dialog's
-// account picker reads: the workspace's default account, the accounts it
-// may run on (none for a program other than Claude), every account's plan
-// usage, and the age in seconds past which a usage sample is stale.
+// pickers read: the workspace's default account and the accounts it may run
+// on (none for a program other than Claude), its default model and effort and
+// the values loom offers for each, every account's plan usage, and the age in
+// seconds past which a usage sample is stale.
 type LaunchDefaults struct {
 	Account          string         `json:"account"`
 	Accounts         []string       `json:"accounts"`
+	Model            string         `json:"model"`
+	Models           []string       `json:"models"`
+	Effort           string         `json:"effort"`
+	Efforts          []string       `json:"efforts"`
 	Usage            []AccountUsage `json:"usage"`
 	UsageStaleAfterS int            `json:"usage_stale_after_s"`
 }
@@ -185,8 +192,9 @@ func (c *Client) Workspaces(ctx context.Context) ([]Workspace, error) {
 	return ws, nil
 }
 
-// LaunchDefaults returns the accounts, default account and plan usage loom
-// would launch a session of workspace (a registered name) with. A loom too
+// LaunchDefaults returns the accounts, models and efforts, the defaults among
+// them, and the plan usage loom would launch a session of workspace (a
+// registered name) with. A loom too
 // old to serve the route on the integration listener answers 404
 // (ErrNotFound).
 func (c *Client) LaunchDefaults(ctx context.Context, workspace string) (LaunchDefaults, error) {
@@ -200,6 +208,12 @@ func (c *Client) LaunchDefaults(ctx context.Context, workspace string) (LaunchDe
 	}
 	if out.Accounts == nil {
 		out.Accounts = []string{}
+	}
+	if out.Models == nil {
+		out.Models = []string{}
+	}
+	if out.Efforts == nil {
+		out.Efforts = []string{}
 	}
 	if out.Usage == nil {
 		out.Usage = []AccountUsage{}

@@ -109,7 +109,7 @@
   - `TestAssistant_TempModelSettings` (table, like `TestAssistant_SendDropsInvalidModelSettings`): unset → `"sonnet","high"`; set `"haiku"`/`"max"` → those; bad effort `"turbo"` with model `"haiku"` → `"haiku","high"`; bad model `"-x"` with effort `"low"` → `"sonnet","low"`; read error on the model key → `"sonnet"` plus the stored effort; main settings `assistant_model = "opus"`, `assistant_effort = "low"` with temp unset → still `"sonnet","high"`.
 
 - [ ] **Step 2: Run them and see them fail**
-  Run: `loom job run -d "temp settings tests" -- nix develop -c sh -c 'cd api && go test ./internal/service/ ./internal/handler/ -run "TempModelSettings|TestSetSystemSetting|SystemSetting" -race'`
+  Run: `loom job run -d "temp settings tests" -- nix develop -c sh -c 'cd api && go test ./internal/service/ ./internal/handler/ -run "TempModelSettings|TestSystemSettingSetHandler_AssistantModelSettings" -race'`
   Expected: FAIL (undefined names; the temp keys saved unchecked).
 
 - [ ] **Step 3: Implement**

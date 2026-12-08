@@ -5,16 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 // AssistantRepository persists AI assistant conversations and transcripts
 // (assistant_conversations, assistant_messages). Every method is keyed by the
-// conversation id: a user has one General conversation (id = user id) and one
-// per work item.
+// conversation id: a user has one General conversation (id = user id), one
+// per work item, and any number of temp chats.
 type AssistantRepository struct {
 	db *sql.DB
 }
@@ -24,11 +26,11 @@ func NewAssistantRepository(db *sql.DB) *AssistantRepository {
 	return &AssistantRepository{db: db}
 }
 
-const assistantConversationColumns = `id, user_id, work_item_id, claude_session_id, api_key_id, runner_epoch, last_seq, closed_at, last_active_at, created_at, updated_at`
+const assistantConversationColumns = `id, user_id, work_item_id, claude_session_id, api_key_id, runner_epoch, last_seq, closed_at, last_active_at, created_at, updated_at, temporary`
 
 // qualifiedAssistantConversationColumns is assistantConversationColumns for
 // queries that join the conversation to other tables as c.
-const qualifiedAssistantConversationColumns = `c.id, c.user_id, c.work_item_id, c.claude_session_id, c.api_key_id, c.runner_epoch, c.last_seq, c.closed_at, c.last_active_at, c.created_at, c.updated_at`
+const qualifiedAssistantConversationColumns = `c.id, c.user_id, c.work_item_id, c.claude_session_id, c.api_key_id, c.runner_epoch, c.last_seq, c.closed_at, c.last_active_at, c.created_at, c.updated_at, c.temporary`
 
 // listOpenItemConversationsQuery lists a user's open item conversations (never
 // General, never closed) on undeleted items, oldest first, each with the item's
@@ -55,10 +57,28 @@ const getItemRefQuery = `SELECT wi.id, n.slug, p.key, wi.item_number, wi.title
 
 // ensureItemConversationQuery creates the user's conversation on an item, or
 // reopens the existing one. The no-op DO UPDATE makes RETURNING yield the
-// existing row on conflict.
+// existing row on conflict. The uniqueness rule is a partial index that exempts
+// temp rows, and Postgres infers a partial index only when the conflict target
+// repeats its predicate: without WHERE NOT temporary the insert fails.
 const ensureItemConversationQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id)
 	VALUES ($1, $2, $3)
-	ON CONFLICT (user_id, work_item_id) DO UPDATE SET closed_at = NULL, updated_at = now()
+	ON CONFLICT (user_id, work_item_id) WHERE NOT temporary DO UPDATE SET closed_at = NULL, updated_at = now()
+	RETURNING ` + assistantConversationColumns
+
+// createTempConversationQuery creates a temp chat: no item, never a tab.
+const createTempConversationQuery = `INSERT INTO assistant_conversations (id, user_id, work_item_id, temporary)
+	VALUES ($1, $2, NULL, true)
+	RETURNING ` + assistantConversationColumns
+
+// deleteTempQuery deletes a temp chat (its messages cascade); a General or
+// item conversation never matches.
+const deleteTempQuery = `DELETE FROM assistant_conversations WHERE id = $1 AND temporary`
+
+// deleteStaleTempQuery deletes the temp chats idle since before $1 whose
+// process is not live ($2), checking and deleting in one statement so a Send
+// that touches a row in between keeps it, and returns them for their keys.
+const deleteStaleTempQuery = `DELETE FROM assistant_conversations
+	WHERE temporary AND last_active_at < $1 AND id <> ALL($2::uuid[])
 	RETURNING ` + assistantConversationColumns
 
 // listMessagesQuery reads one conversation's transcript: the newest $3 older
@@ -74,7 +94,7 @@ func scanAssistantConversation(s interface{ Scan(dest ...any) error }, c *model.
 	var keyID, itemID uuid.NullUUID
 	var closedAt sql.NullTime
 	if err := s.Scan(&c.ID, &c.UserID, &itemID, &session, &keyID, &epoch, &c.LastSeq, &closedAt,
-		&c.LastActiveAt, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		&c.LastActiveAt, &c.CreatedAt, &c.UpdatedAt, &c.Temporary); err != nil {
 		return err
 	}
 	c.ClaudeSessionID = sourceRepoNullString(session)
@@ -267,10 +287,16 @@ func (r *AssistantRepository) SetProgress(ctx context.Context, id uuid.UUID, epo
 
 // ListWithKeys returns the conversations that hold a Weaver key.
 func (r *AssistantRepository) ListWithKeys(ctx context.Context) ([]model.AssistantConversation, error) {
-	rows, err := r.db.QueryContext(ctx,
+	return r.queryConversations(ctx, "listing assistant conversations with keys",
 		`SELECT `+assistantConversationColumns+` FROM assistant_conversations WHERE api_key_id IS NOT NULL`)
+}
+
+// queryConversations runs a statement that yields conversation rows; what
+// names it in errors.
+func (r *AssistantRepository) queryConversations(ctx context.Context, what, query string, args ...any) ([]model.AssistantConversation, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("listing assistant conversations with keys: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer rows.Close()
 	var out []model.AssistantConversation
@@ -282,9 +308,36 @@ func (r *AssistantRepository) ListWithKeys(ctx context.Context) ([]model.Assista
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing assistant conversations with keys: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	return out, nil
+}
+
+// CreateTemp creates a temp chat for the user (closing its modal deletes it).
+func (r *AssistantRepository) CreateTemp(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error) {
+	var c model.AssistantConversation
+	if err := scanAssistantConversation(r.db.QueryRowContext(ctx, createTempConversationQuery, uuid.New(), userID), &c); err != nil {
+		return nil, fmt.Errorf("creating temp assistant conversation: %w", err)
+	}
+	return &c, nil
+}
+
+// DeleteTemp deletes a temp chat and, through the foreign key, its transcript
+// (Close). A General or item conversation is left alone.
+func (r *AssistantRepository) DeleteTemp(ctx context.Context, id uuid.UUID) error {
+	return r.update(ctx, "deleting temp assistant conversation", deleteTempQuery, id)
+}
+
+// DeleteStaleTemp deletes the temp chats last active before idleBefore whose
+// ID is not in keep (the runner's live conversations), and returns them so the
+// caller can revoke their keys (the worker's sweep).
+func (r *AssistantRepository) DeleteStaleTemp(ctx context.Context, idleBefore time.Time, keep []uuid.UUID) ([]model.AssistantConversation, error) {
+	ids := make([]string, 0, len(keep))
+	for _, id := range keep {
+		ids = append(ids, id.String())
+	}
+	return r.queryConversations(ctx, "deleting stale temp assistant conversations",
+		deleteStaleTempQuery, idleBefore.UTC(), pq.Array(ids))
 }
 
 // ResetConversation clears the session and progress and deletes the

@@ -1,0 +1,215 @@
+package service
+
+import (
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/weburl"
+)
+
+const (
+	assistantMaxTags          = 10
+	tagBlockBudget            = 32 << 10
+	tagItemDescMax            = 2000 // runes
+	tagMilestoneDescMax       = 1000 // runes
+	tagMemoryIndexMax         = 8 << 10
+	tagActivityLimit          = 25
+	tagActivityWindow         = 14 * 24 * time.Hour
+	tagInProgressLimit        = 20
+	tagNamespaceProjectsLimit = 50
+	tagOpenMilestonesLimit    = 10
+	tagSearchItemLimit        = 8
+	tagSearchOtherLimit       = 5
+	tagQueryMaxRunes          = 64
+	tagBlockStart             = "[Weaver tagged context: entities the user tagged in this message]"
+	tagBlockEnd               = "[End tagged context]"
+)
+
+// validateTagRefs checks each ref's shape, collapses exact duplicates (keeping
+// first-seen order) and enforces the per-message limit. It does not check that
+// the entities exist or are visible; resolution does.
+func validateTagRefs(refs []model.AssistantTagRef) ([]model.AssistantTagRef, error) {
+	seen := make(map[model.AssistantTagRef]bool, len(refs))
+	out := make([]model.AssistantTagRef, 0, len(refs))
+	for _, ref := range refs {
+		if !validTagRef(ref) {
+			return nil, model.NewKeyedError(model.ErrValidation, "assistant_tag_invalid",
+				"a tag is malformed", nil)
+		}
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		out = append(out, ref)
+	}
+	if len(out) > assistantMaxTags {
+		return nil, model.NewKeyedError(model.ErrValidation, "assistant_tags_too_many",
+			"too many tags in one message", map[string]string{"max": strconv.Itoa(assistantMaxTags)})
+	}
+	return out, nil
+}
+
+func validTagRef(ref model.AssistantTagRef) bool {
+	slug := func(s string) bool { return preambleSlug.MatchString(s) }
+	id := func(s string) bool { _, err := uuid.Parse(s); return err == nil }
+	switch ref.Kind {
+	case model.AssistantTagWorkItem:
+		return slug(ref.Namespace) && slug(ref.ProjectKey) && ref.Number > 0
+	case model.AssistantTagProject:
+		return slug(ref.Namespace) && slug(ref.ProjectKey)
+	case model.AssistantTagNamespace:
+		return slug(ref.Namespace)
+	case model.AssistantTagMilestone:
+		return slug(ref.Namespace) && slug(ref.ProjectKey) && id(ref.MilestoneID)
+	case model.AssistantTagRepository, model.AssistantTagMemories:
+		return id(ref.RepositoryID)
+	}
+	return false
+}
+
+// tagFallbackLabel is the label for a tag whose entity can't be resolved. It is
+// built from the ref alone and is never namespace-qualified.
+func tagFallbackLabel(ref model.AssistantTagRef) string {
+	switch ref.Kind {
+	case model.AssistantTagWorkItem:
+		return "@" + ref.ProjectKey + "-" + strconv.Itoa(ref.Number)
+	case model.AssistantTagProject:
+		return "@" + ref.ProjectKey
+	case model.AssistantTagNamespace:
+		return "@" + ref.Namespace
+	case model.AssistantTagMilestone:
+		return "@" + ref.ProjectKey + ":milestone"
+	case model.AssistantTagMemories:
+		return "@repository:memories"
+	}
+	return "@repository"
+}
+
+func qualified(ns string, qualify bool) string {
+	if qualify {
+		return ns + "/"
+	}
+	return ""
+}
+
+func itemLabel(ns, key string, n int, qualify bool) string {
+	return "@" + qualified(ns, qualify) + key + "-" + strconv.Itoa(n)
+}
+
+func projectLabel(ns, key string, qualify bool) string {
+	return "@" + qualified(ns, qualify) + key
+}
+
+func namespaceLabel(slug string) string { return "@" + slug }
+
+func milestoneLabel(ns, key, name string, qualify bool) string {
+	return "@" + qualified(ns, qualify) + key + ":" + cleanText(name, preambleMaxValueLen)
+}
+
+func repoLabel(ns, name string, qualify bool) string {
+	return "@" + qualified(ns, qualify) + cleanText(name, preambleMaxValueLen)
+}
+
+func memoriesLabel(ns, name string, qualify bool) string {
+	return repoLabel(ns, name, qualify) + ":memories"
+}
+
+func itemPath(ns, key string, n int) string {
+	return projectPath(ns, key) + "/items/" + strconv.Itoa(n)
+}
+
+func projectPath(ns, key string) string {
+	return "/" + weburl.Segment(ns) + "/projects/" + key
+}
+
+func namespacePath(slug string) string {
+	return "/" + weburl.Segment(slug) + "/projects"
+}
+
+func milestonePath(ns, key string, id uuid.UUID) string {
+	return projectPath(ns, key) + "/milestones/" + id.String()
+}
+
+func repoPath(ns, key string, repoID uuid.UUID) string {
+	return projectPath(ns, key) + "/repositories/" + repoID.String()
+}
+
+func memoriesPath(ns, key string, repoID uuid.UUID) string {
+	return repoPath(ns, key, repoID) + "/memories"
+}
+
+// escapeLike makes s a literal inside a LIKE or ILIKE pattern (backslash is
+// the default escape character).
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// cleanBlockText prepares multi-line user text for the tagged-context block.
+// It drops control characters other than newline and tab, cuts to max runes
+// (reporting whether it cut), and defuses any line that starts like a block
+// marker ("[Weaver ..." or "[End ...") by turning its opening bracket into a
+// parenthesis, so the text can neither close nor forge the block. Other
+// brackets, links included, are kept.
+func cleanBlockText(s string, max int) (string, bool) {
+	var b strings.Builder
+	n := 0
+	cut := false
+	for _, r := range s {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			continue
+		}
+		if n == max {
+			cut = true
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	lines := strings.Split(b.String(), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "[weaver ") || strings.HasPrefix(lower, "[end ") {
+			lines[i] = line[:len(line)-len(trimmed)] + "(" + trimmed[1:]
+		}
+	}
+	return strings.Join(lines, "\n"), cut
+}
+
+// tagSection is one tag's rendered text: full, and a short stand-in used when
+// the full text would push the block over its budget.
+type tagSection struct{ full, short string }
+
+// assembleTagBlock joins the sections between the block markers, using a
+// section's short form once its full form no longer fits within tagBlockBudget.
+// It returns "" when there are no sections.
+func assembleTagBlock(sections []tagSection) string {
+	if len(sections) == 0 {
+		return ""
+	}
+	size := len(tagBlockStart) + len(tagBlockEnd) + 2
+	parts := make([]string, 0, len(sections))
+	for _, sec := range sections {
+		sep := 0
+		if len(parts) > 0 {
+			sep = 1
+		}
+		text := sec.full
+		if size+sep+len(text) > tagBlockBudget {
+			text = sec.short
+		}
+		size += sep + len(text)
+		parts = append(parts, text)
+	}
+	return tagBlockStart + "\n" + strings.Join(parts, "\n") + "\n" + tagBlockEnd
+}
+
+func errTagUnavailable(label string) error {
+	return model.NewKeyedError(model.ErrValidation, "assistant_tag_unavailable",
+		label+" can't be found, or you can't see it", map[string]string{"tag": label})
+}

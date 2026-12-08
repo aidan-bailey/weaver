@@ -53,6 +53,38 @@ export interface AssistantMessageContent {
   input?: unknown
   /** The skill a user message invoked, as it was when sent. */
   skill?: AssistantInvokedSkill
+  /** The @ tags a user message carried, as they were when sent. */
+  tags?: AssistantStoredTag[]
+}
+
+export type AssistantTagKind = 'work_item' | 'project' | 'namespace' | 'milestone' | 'repository' | 'memories'
+
+/** Identifies one tagged entity: the send body's tags[] (api/internal/model/assistant_tag.go). */
+export interface AssistantTagRef {
+  kind: AssistantTagKind
+  namespace?: string
+  project_key?: string
+  number?: number
+  milestone_id?: string
+  repository_id?: string
+}
+
+/** One row of the @ popup, from GET /assistant/tags. */
+export interface AssistantTagResult {
+  kind: AssistantTagKind
+  label: string
+  title: string
+  subtitle?: string
+  path?: string
+  ref: AssistantTagRef
+}
+
+/** A resolved tag as the transcript stores it. */
+export interface AssistantStoredTag {
+  kind: AssistantTagKind
+  label: string
+  path?: string
+  ref: AssistantTagRef
 }
 
 export interface AssistantInvokedSkill {

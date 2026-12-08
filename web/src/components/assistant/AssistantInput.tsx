@@ -6,7 +6,7 @@ import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
 import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
 import { useAssistantTagSearch } from '@/hooks/useAssistantTags'
 import { getLocalizedError } from '@/utils/apiError'
-import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagQuery } from '@/utils/assistantTags'
+import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import type { AssistantPrefill } from '@/contexts/assistantPanelContext'
 import { SkillPicker } from './SkillPicker'
@@ -88,6 +88,9 @@ export function AssistantInput({
   const tagOpen = !blocked && !dismissed && tq !== null
   const tagSearch = useAssistantTagSearch(tagOpen ? tq.query : null, tagContext)
   const tagResults = useMemo(() => orderTagResults(tagSearch.data ?? []), [tagSearch.data])
+  // Rows and the "no matches" verdict are only trustworthy once the search has
+  // caught up with the typed query; until then the popup says it is searching.
+  const tagCurrent = tagResultsCurrent(tagOpen ? tq.query : null, tagSearch.searched, tagSearch)
   const tagError = tagSearch.isError ? getLocalizedError(tagSearch.error, t, 'assistant.tags.searchFailed') : null
   const anyOpen = open || tagOpen
   // A press anywhere but the box and the picker closes the picker. A row's own
@@ -196,8 +199,9 @@ export function AssistantInput({
         setActive((activeRow + step + tagResults.length) % tagResults.length)
         return
       }
-      // With nothing to pick, Enter sends as usual and Tab keeps its normal job.
-      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && tagResults.length > 0) {
+      // With nothing to pick (or rows of an older query), Enter sends as usual
+      // and Tab keeps its normal job. A mouse pick of a visible row is always allowed.
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && tagCurrent && tagResults.length > 0) {
         e.preventDefault()
         pickTag(tagResults[activeRow])
         return
@@ -247,7 +251,7 @@ export function AssistantInput({
               <TagPicker
                 results={tagResults}
                 active={activeRow}
-                loading={tagSearch.isLoading}
+                loading={!tagCurrent}
                 error={tagError}
                 onPick={pickTag}
               />

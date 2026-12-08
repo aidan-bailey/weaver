@@ -9,6 +9,7 @@ import {
   labelIndex,
   orderTagResults,
   storedFromResult,
+  tagResultsCurrent,
   tagQuery,
   tagSegments,
 } from './assistantTags'
@@ -146,5 +147,28 @@ describe('storedFromResult', () => {
   it('omits an absent path', () => {
     const out = storedFromResult({ kind: 'memories', label: '@loom:memories', title: 'm', ref: { kind: 'memories' } })
     expect('path' in out).toBe(false)
+  })
+})
+
+describe('tagResultsCurrent', () => {
+  const landed = { isPending: false, isPlaceholderData: false }
+
+  it('is true once the search for the typed query has landed', () => {
+    expect(tagResultsCurrent('ADEVT-22', 'ADEVT-22', landed)).toBe(true)
+    expect(tagResultsCurrent('', '', landed)).toBe(true)
+  })
+
+  it('is false while the debounce has not caught up with the text', () => {
+    expect(tagResultsCurrent('ADEVT-22', 'ADEVT-2', landed)).toBe(false)
+    expect(tagResultsCurrent('', null, landed)).toBe(false)
+  })
+
+  it('is false while the fetch is pending or the rows are a previous query kept on screen', () => {
+    expect(tagResultsCurrent('a', 'a', { isPending: true, isPlaceholderData: false })).toBe(false)
+    expect(tagResultsCurrent('a', 'a', { isPending: false, isPlaceholderData: true })).toBe(false)
+  })
+
+  it('is false with no popup open', () => {
+    expect(tagResultsCurrent(null, null, landed)).toBe(false)
   })
 })

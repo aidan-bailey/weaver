@@ -131,3 +131,17 @@ export function storedFromResult(r: AssistantTagResult): AssistantStoredTag {
   if (r.path) stored.path = r.path
   return stored
 }
+
+/**
+ * Whether the popup's rows answer the query now typed: the search has caught
+ * up with the text (debounce over), the fetch for it has landed, and the rows
+ * are not a previous query's kept on screen meanwhile. Enter and Tab pick a
+ * row only then; before it a stale row could insert the wrong label.
+ */
+export function tagResultsCurrent(
+  typed: string | null,
+  searched: string | null,
+  search: { isPending: boolean; isPlaceholderData: boolean },
+): boolean {
+  return typed !== null && typed === searched && !search.isPending && !search.isPlaceholderData
+}

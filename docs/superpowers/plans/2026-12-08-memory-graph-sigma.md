@@ -635,3 +635,35 @@ git commit -m "[ADEVT-386] Docs: memory graph on Sigma.js and Graphology"
 ```
 
 Final gate (controller, after Task 6): the full `make test-web`, then the full `make test-e2e` with `loom job submit --lock weaver-e2e --mem 4`.
+
+---
+
+### Task 7: Pan and hover without full restyles (added during execution, ruling R4)
+
+Task 6's dense-graph check, run headless with software WebGL, found:
+- Wheel zoom is smooth at 1,800 entities / 5,038 facts (frame p95 16.7 ms), so drawing the scene fits in a frame.
+- Drag p95 is 130–170 ms and hover p95 170–200 ms at that size, rising to 430 ms and 650 ms at 5,000 / 20,000.
+
+Task 4's profile: each change of hovered node restyles every node and edge (~13–14 ms of script, plus native buffer work). That happens because every style value is a function, which makes Sigma 4.0.6 class all styles as graph-state dependent. Sigma's own `isHovered` then flips the graph state `hasHovered` on each node enter/leave, and with `hasFocus` flipping as well, `refreshState` restyles everything. A drag that crosses nodes pays that on every crossing. This works against the spec's "Pan and zoom stay smooth on a graph with tens of thousands of edges".
+
+**Files:**
+- Modify: `web/src/components/repositories/memories/MemoryGraphCanvas.tsx`
+- Modify, if the theme colours move into attributes or rules: `web/src/utils/memoryGraph.ts` and its test
+- Throwaway, never committed: a dense-graph spec, as in Task 6 Step 3
+
+**Interfaces:**
+- Consumes: the canvas, focus and test handle from Tasks 3–5.
+- Produces: no new exports. The canvas's behaviour, props and test handle are unchanged.
+
+- [ ] **Step 1: Confirm the cause.** In the throwaway dense spec (1,800 / 5,038), measure drag frame intervals over an empty region versus across nodes, and the script time per hover change. Record both.
+- [ ] **Step 2: Make the styles item-state dependent.**
+  - No style value is a function. Use attribute bindings and `whenState`/`whenData` rules.
+  - Fading becomes a per-item custom state (`faded`) that `syncFocus` sets by diff, beside `focused`. A hover move from one neighbourhood to another then touches only the items whose state changes. Entering or leaving focus from nothing may still touch every visible item once.
+  - Theme colours reach the styles without function values. Options: per-theme attributes set on a theme change (a one-time pass), or replacing the styles on a theme change if 4.0.6 allows it; check the installed sources. A theme change may cost one full pass.
+- [ ] **Step 3: No hover focus while the stage is dragged.** While the user drags the stage (pointer down on the stage until up), ignore `enterNode`/`leaveNode` for focus. Recompute focus on release. Sigma's own `isHovered` must then cost only the hovered item (it will, once no style is graph-state dependent).
+- [ ] **Step 4: Gates.** The web unit gates (vitest, lint, typecheck), and `tests/projects/memory-graph.spec.ts` in a fresh `weaver-e2e-adevt386` stack (Task 3 Step 4's procedure; Task 6 tore the old one down). The spec's focus, hover, search, theme-toggle and position assertions must all still pass.
+- [ ] **Step 5: Re-measure.** Rerun the Step 1 measurements on 1,800 / 5,038 and 5,000 / 20,000: drag, hover and zoom frame-interval median and p95, plus script time per hover change.
+  - Target at 1,800 / 5,038: drag p95 no more than twice zoom's p95, and at most 5 ms of script per hover move between neighbourhoods.
+  - If headless software WebGL can't reach the target, report the numbers and the remaining cost's cause.
+  - Tear the stack down, delete the throwaway spec, and remove the scratch files.
+- [ ] **Step 6: Commit.** `[ADEVT-386] Graph: restyle only changed items on hover and pan`. Stage `MemoryGraphCanvas.tsx`, plus `memoryGraph.ts` and its test if changed.

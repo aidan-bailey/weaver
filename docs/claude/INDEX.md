@@ -25,4 +25,5 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`datatable-column-widths.md`](datatable-column-widths.md) | Adding a column to a `DataTable`; a Title column squeezed to a few characters at 1280px |
 | [`unsaved-changes-guard.md`](unsaved-changes-guard.md) | Adding an editor or form page that must ask before a link, reload or tab close discards a draft; `useBlocker` throwing about a data router |
 | [`board-workflow-resolution.md`](board-workflow-resolution.md) | A board card with no "Move to" targets that the item page can move; an E2E spec that maps a type to a custom workflow and can't move its item on the board |
+| [`other-namespace-components.md`](other-namespace-components.md) | A component that can show an item from a namespace other than the active one (the Agents dock); a pane that reads or changes the wrong namespace's item, or goes stale after a page action |
 | [`auditing-claude-md-currency.md`](auditing-claude-md-currency.md) | After a refactor, a deletion, a long merge, or monthly: checking the docs still tell the truth; `make lint-docs` failing on `.claude/…` paths you never wrote |

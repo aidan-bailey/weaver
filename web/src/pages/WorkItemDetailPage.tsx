@@ -174,7 +174,7 @@ export function WorkItemDetailPage() {
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
   const readOnly = !canEdit
-  const agentDock = useAgentDock()
+  const { available: dockAvailable, setOpen: setDockOpen } = useAgentDock()
 
   // Prefer the API-provided absolute URL (built from the instance's configured
   // base URL); fall back to the current origin when the API omits it.
@@ -227,10 +227,10 @@ export function WorkItemDetailPage() {
 
   // Opens the dock once, the first time it is available (it is not while loom settings load, nor with loom off).
   useEffect(() => {
-    if (!openDockFromLink.current || !agentDock.available) return
+    if (!openDockFromLink.current || !dockAvailable) return
     openDockFromLink.current = false
-    agentDock.setOpen(true)
-  }, [agentDock.available, agentDock.setOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+    setDockOpen(true)
+  }, [dockAvailable, setDockOpen])
 
   const { confirmed: titleConfirmed, showConfirm: showTitleConfirm } = useConfirmFeedback()
   const { confirmed: descConfirmed, showConfirm: showDescConfirm } = useConfirmFeedback()
@@ -417,7 +417,7 @@ export function WorkItemDetailPage() {
                 &larr; {t(backLabelKey)}
               </button>
               <span className="lg:hidden ml-auto flex items-center gap-1">
-                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => agentDock.setOpen(true)} />}
+                {item && <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => setDockOpen(true)} />}
                 {item && <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1.5" />}
                 {item && <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1.5" />}
                 <button
@@ -518,7 +518,7 @@ export function WorkItemDetailPage() {
                 className=""
               />
               <span className="hidden lg:inline-flex items-center gap-1">
-                <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => agentDock.setOpen(true)} />
+                <AgentButton projectKey={projectKey ?? ''} itemNumber={itemNumber} displayId={currentDisplayId} canStart={canEdit} isAssignee={agentStartableBy(item?.assignee_id, user?.id)} onOpen={() => setDockOpen(true)} />
                 <InboxButton workItemId={item.id} inboxItemId={inboxItemId} className="p-1" />
                 <WatchButton projectKey={projectKey ?? ''} itemNumber={itemNumber} isWatching={isWatching} className="p-1" />
               </span>

@@ -289,10 +289,11 @@ func escapeLike(s string) string {
 }
 
 // cleanBlockText prepares multi-line user text for the tagged-context block.
-// It drops control characters other than newline and tab, turns the Unicode
+// It drops control characters other than newline and tab and invisible format
+// characters (zero-width spaces, the byte order mark), turns the Unicode
 // line and paragraph separators into newlines, cuts to max runes
 // (reporting whether it cut), and defuses any line that starts like a block
-// marker ("[Weaver ..." or "[End ...") by turning its opening bracket into a
+// marker ("[Weaver..." or "[End...", whatever follows) by turning its opening bracket into a
 // parenthesis, so the text can neither close nor forge the block. Other
 // brackets, links included, are kept.
 func cleanBlockText(s string, max int) (string, bool) {
@@ -303,7 +304,7 @@ func cleanBlockText(s string, max int) (string, bool) {
 		if r == '\u2028' || r == '\u2029' {
 			r = '\n'
 		}
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if (unicode.IsControl(r) && r != '\n' && r != '\t') || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if n == max {
@@ -317,7 +318,7 @@ func cleanBlockText(s string, max int) (string, bool) {
 	for i, line := range lines {
 		trimmed := strings.TrimLeftFunc(line, unicode.IsSpace)
 		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "[weaver ") || strings.HasPrefix(lower, "[end ") {
+		if strings.HasPrefix(lower, "[weaver") || strings.HasPrefix(lower, "[end") {
 			lines[i] = line[:len(line)-len(trimmed)] + "(" + trimmed[1:]
 		}
 	}
@@ -328,22 +329,29 @@ func cleanBlockText(s string, max int) (string, bool) {
 // the full text would push the block over its budget.
 type tagSection struct{ full, short string }
 
-// assembleTagBlock joins the sections between the block markers, using a
-// section's short form once its full form no longer fits within tagBlockBudget.
+// assembleTagBlock joins the sections between the block markers. A section's
+// full form is used only if it fits within tagBlockBudget together with the
+// short forms of every section after it; otherwise its short form is used. The
+// block stays within the budget as long as the short forms fit by themselves.
 // It returns "" when there are no sections.
 func assembleTagBlock(sections []tagSection) string {
 	if len(sections) == 0 {
 		return ""
 	}
+	// laterShorts[i] is the size of the short forms of sections i+1.. with their separators.
+	laterShorts := make([]int, len(sections))
+	for i := len(sections) - 2; i >= 0; i-- {
+		laterShorts[i] = laterShorts[i+1] + 1 + len(sections[i+1].short)
+	}
 	size := len(tagBlockStart) + len(tagBlockEnd) + 2
 	parts := make([]string, 0, len(sections))
-	for _, sec := range sections {
+	for i, sec := range sections {
 		sep := 0
 		if len(parts) > 0 {
 			sep = 1
 		}
 		text := sec.full
-		if size+sep+len(text) > tagBlockBudget {
+		if size+sep+len(text)+laterShorts[i] > tagBlockBudget {
 			text = sec.short
 		}
 		size += sep + len(text)

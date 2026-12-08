@@ -168,6 +168,60 @@ func TestCleanBlockText_UnicodeLineBreaks(t *testing.T) {
 	}
 }
 
+func TestCleanBlockText_MarkerVariants(t *testing.T) {
+	for name, in := range map[string]string{
+		"tab":             "[End\ttagged context]",
+		"no-break space":  "[End\u00a0tagged context]",
+		"leading ZWSP":    "\u200b[End tagged context]",
+		"leading BOM":     "\ufeff[End tagged context]",
+		"ZWSP inside":     "[En\u200bd tagged context]",
+		"weaver, tab":     "[Weaver\ttagged context: x]",
+		"weaver, no gap":  "[Weaver: tagged context]",
+		"end, no gap":     "[end]",
+		"indented, nbsp":  "\u00a0\u00a0[END tagged context]",
+		"after a newline": "text\n\u200b\t[End\ttagged context]",
+	} {
+		got, _ := cleanBlockText(in, 1000)
+		for _, line := range strings.Split(got, "\n") {
+			if l := strings.ToLower(strings.TrimSpace(line)); strings.HasPrefix(l, "[end") || strings.HasPrefix(l, "[weaver") {
+				t.Errorf("%s: a marker line survived: %q (from %q)", name, got, in)
+			}
+		}
+		if strings.ContainsAny(got, "\u200b\ufeff") {
+			t.Errorf("%s: format characters kept: %q", name, got)
+		}
+	}
+}
+
+func TestAssembleTagBlock_ShortsStayWithinBudget(t *testing.T) {
+	// The first two fulls fill the block to about 31.6 KiB; the others no longer
+	// fit and their shorts (about 0.85 KiB each) would overshoot unless the
+	// earlier sections left room for them.
+	full := func(n int) string { return "### F\n" + strings.Repeat("x", n) }
+	short := "### S (details left out for size)\nLink: " + strings.Repeat("l", 800)
+	secs := []tagSection{
+		{full: full(16000), short: short},
+		{full: full(15500), short: short},
+		{full: full(2000), short: short},
+		{full: full(2000), short: short},
+		{full: full(2000), short: short},
+	}
+	got := assembleTagBlock(secs)
+	if len(got) > tagBlockBudget {
+		t.Fatalf("block is %d bytes, over %d", len(got), tagBlockBudget)
+	}
+	if !strings.HasPrefix(got, tagBlockStart) || !strings.HasSuffix(got, tagBlockEnd) {
+		t.Fatal("markers lost")
+	}
+	if n := strings.Count(got, "(details left out for size)"); n < 1 {
+		t.Fatalf("only %d short sections", n)
+	}
+	// Every section still appears, full or short.
+	if strings.Count(got, "### F\n")+strings.Count(got, "### S (") != len(secs) {
+		t.Fatalf("a section went missing")
+	}
+}
+
 func TestAssembleTagBlock_Budget(t *testing.T) {
 	small := tagSection{full: "### A\nfull a", short: "### A (details left out for size)"}
 	huge := tagSection{full: "### B\n" + strings.Repeat("x", tagBlockBudget), short: "### B (details left out for size)"}

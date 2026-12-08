@@ -1,6 +1,6 @@
 # Sigma v4 styles and measuring the memory graph headless
 
-Two lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/memories/MemoryGraphCanvas.tsx`).
+Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/memories/MemoryGraphCanvas.tsx`).
 
 ## A hover that restyles every node
 
@@ -8,7 +8,9 @@ Two lessons from the memory graph on Sigma.js 4 (`web/src/components/repositorie
 
 **Cause:** in Sigma 4 a style value that is a function makes every style depend on graph state, so any flip of `hasHovered`, `isPanning` or `isZooming` restyles every node and link. A single function-valued style anywhere in `styles` is enough.
 
-**Rule:** no style value is a function. Read colours and sizes from item attributes (`{ attribute: 'color' }`, written once by `paint`) and branch on item state with `whenState` (`focused`, `faded`, `hidden`). Sigma then classes the styles as item-state-dependent, and a state change restyles only the items whose state changed. With a focus, put every item in `focused` or `faded` so the diff between two focuses is exact. Nothing enforces this: a function slips in as a one-line style change and every test still passes.
+**Rule:** no style value is a function. Read colours and sizes from item attributes (`{ attribute: 'color' }`, written once by `paint`) and branch on item state with `whenState` (nodes: `hidden`, `focused`, `faded`, `anchor`; links: `hidden`, `focused`, `faded`, `zoomed`). Sigma then classes the styles as item-state-dependent, and a state change restyles only the items whose state changed. With a focus, put every item in `focused` or `faded` so the diff between two focuses is exact. Nothing enforces this: a function slips in as a one-line style change and every test still passes.
+
+**Zoom-dependent visibility follows the same rule.** Never read the camera in a style, which is graph state. The canvas flips the `zoomed` state on every link once, when the camera ratio crosses `RELATION_LABEL_RATIO`, and the link's `labelVisibility` branches on that state.
 
 ## Frame times that can't show a script win
 
@@ -17,3 +19,39 @@ Two lessons from the memory graph on Sigma.js 4 (`web/src/components/repositorie
 **Cause:** headless Chromium draws with software WebGL, which is draw-bound: about 170 ms per frame at 1,800 nodes and 5,000 links, whatever the script does. The draw hides the script's share.
 
 **Rule:** measure script time with the profiler (a CPU profile, or `performance.measure` around the state writes and `refresh`), not frame percentiles, when judging a change to restyling or merging in a headless run. Use frame times only to catch a draw regression.
+
+## A relation label that never shows
+
+**Symptom:** a link between two entities has a relation label in its data, and no zoom or hover makes it appear.
+
+**Cause:** Sigma drops an edge label that is longer than about twice the link it sits on, so a long relation name on a short link is never drawn, whatever `labelVisibility` says.
+
+**Rule:** do not treat a missing relation label as a visibility bug until the label's length against the link's on-screen length has been checked. A link that carries a long label needs a longer link, or a shorter label; the styles cannot force it.
+
+## A node drawn in the ring colour
+
+**Symptom:** with `@sigma/node-border`, every node draws in the ring's colour (the background) and the cluster colour never shows.
+
+**Cause:** with one border and no `fill: true` entry, `layerBorder` paints the whole disc in that border's colour: the generated shader ends `else { color = borderColor_N }`, which hides `layerFill`.
+
+**Rule:** give the borders a second entry, `{ size: 0, fill: true, color: 'transparent' }` (in `web/src/components/repositories/memories/MemoryGraphCanvas.tsx`), so `layerFill` shows inside the ring. `layerFill` follows the `color` style, so a faded node still greys out. A `fill: true` border that reads the `color` attribute would show the hue but not fade, because it reads the raw attribute.
+
+## A paint defect that every test passes
+
+**Symptom:** the renderer's layers or programs change and Vitest, `make test-web` and the memory-graph E2E spec all pass, while the graph is drawn wrong (every node in one colour, say).
+
+**Cause:** the E2E test handle (`MemoryGraphTestHandle`) reads Sigma's display data (`getNodeDisplayData` colours, label visibility), never pixels. A defect in the shaders, layers or programs lives below that.
+
+**Rule:** before calling a change to the renderer's layers, programs or paint done, render it and look at it. What works:
+- A scratch directory outside the repo with an `index.html` and a module that renders `MemoryGraphCanvas` on a graph JSON, and a Vite config there that sets `root` to that directory, aliases `@` to `web/src` and symlinks `node_modules` to `web/node_modules`. Vite then bundles the `new Worker(new URL(...), import.meta.url)` layout worker as the app does.
+- `vite build`, serve `dist/`, and screenshot it with `playwright-core` driving the system Chromium (`--use-angle=swiftshader --enable-unsafe-swiftshader`).
+- Build from a `git archive <sha>` export, not the live worktree, so no half-made edit reaches the shot.
+- The handle's `ready()` turning true, timed from mount, is the first-layout time.
+
+## A layout that stays slow however few iterations
+
+**Symptom:** cutting the ForceAtlas2 iteration count on a dense graph does not bring the first layout down, and raising it does not separate the core.
+
+**Cause:** the two noverlap passes cost an amount that `layoutIterations` cannot reduce, and it grows with a dense graph (about 1.8 s at 3,300 entities with a high cap). Past about 300 iterations, more ForceAtlas2 iterations did not pull a densely interlinked core any further apart.
+
+**Rule:** tune `NOVERLAP_MAX_ITERATIONS` and the `layoutIterations` tiers (`web/src/utils/memoryGraphLayout.ts`) together, on real data in a browser, never on one alone and never on a small fixture. Nothing tests the timing.

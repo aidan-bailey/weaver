@@ -35,6 +35,7 @@ type ashSessions struct {
 	acrossCursor  *uuid.UUID
 	acrossLimit   int
 	needsYou      []model.NeedsYouLoomSession
+	mine          []model.NeedsYouLoomSession
 }
 
 func (f *ashSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -82,6 +83,9 @@ func (f *ashSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor *u
 }
 func (f *ashSessions) NeedsYouForUser(context.Context, uuid.UUID) ([]model.NeedsYouLoomSession, error) {
 	return f.needsYou, nil
+}
+func (f *ashSessions) ActiveForUser(context.Context, uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	return f.mine, nil
 }
 func (f *ashSessions) ListActive(context.Context) ([]model.LoomSession, error) { return nil, nil }
 func (f *ashSessions) ActiveForProject(context.Context, uuid.UUID) ([]model.ActiveLoomSession, error) {
@@ -398,6 +402,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 	})
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions, e.h.ListProject)
 	r.Get("/{namespace}/projects/{projectKey}/"+PathAgentSessions+"/active", e.h.ListActive)
+	r.Get("/user/agent-sessions", e.h.ListMine)
 	r.Get("/user/agent-sessions/needs-you", e.h.ListNeedsYou)
 	r.Get("/namespaces/{slug}/loom/workspaces", e.h.LoomWorkspaces)
 	r.Get("/admin/loom", e.h.AdminStatus)
@@ -717,6 +722,70 @@ func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
 
 	off := newASHEnv(t, false)
 	off.sessions.needsYou = e.sessions.needsYou
+	w = off.serve(http.MethodGet, path, "", off.user(""))
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("loom off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_ListMine(t *testing.T) {
+	const path = "/user/agent-sessions"
+	e := newASHEnv(t, true)
+	user := e.user("")
+
+	w := e.serve(http.MethodGet, path, "", user)
+	var rows []map[string]any
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || rows == nil || len(rows) != 0 {
+		t.Fatalf("empty list: %d %s", w.Code, w.Body.String())
+	}
+	if w := e.serve(http.MethodGet, path, "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous: %d", w.Code)
+	}
+	system := &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}
+	if w := e.serve(http.MethodGet, path, "", system); w.Code != http.StatusForbidden {
+		t.Fatalf("system key: %d", w.Code)
+	}
+
+	full := "acme/weaver"
+	group := "needs_you"
+	first := model.NeedsYouLoomSession{
+		ActiveLoomSession: model.ActiveLoomSession{
+			LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Running"},
+			ItemNumber:  23, ItemTitle: "Fix login redirect", RepoFullName: &full,
+		},
+		ProjectKey: "PROJ", ProjectName: "Project", NamespaceSlug: "acme", NamespaceName: "Acme", Role: "member",
+	}
+	second := model.NeedsYouLoomSession{
+		ActiveLoomSession: model.ActiveLoomSession{
+			LoomSession: model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), Status: "Waiting", SessionGroup: &group},
+			ItemNumber:  7, ItemTitle: "Tidy the docs",
+		},
+		ProjectKey: "OTHER", ProjectName: "Other", NamespaceSlug: "beta", NamespaceName: "Beta", Role: "viewer",
+	}
+	e.sessions.mine = []model.NeedsYouLoomSession{first, second}
+	w = e.serve(http.MethodGet, path, "", user)
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 2 {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	// The handler keeps the order the store gave.
+	r := rows[0]
+	if r["id"] != first.ID.String() || r["project_key"] != "PROJ" || r["project_name"] != "Project" ||
+		r["namespace_slug"] != "acme" || r["namespace_name"] != "Acme" || r["item_number"] != float64(23) ||
+		r["can_answer"] != true {
+		t.Fatalf("member row: %v", r)
+	}
+	r = rows[1]
+	if r["id"] != second.ID.String() || r["can_answer"] != false || r["session_group"] != "needs_you" {
+		t.Fatalf("viewer row: %v", r)
+	}
+
+	off := newASHEnv(t, false)
+	off.sessions.mine = e.sessions.mine
 	w = off.serve(http.MethodGet, path, "", off.user(""))
 	rows = nil
 	srData(t, w, &rows)

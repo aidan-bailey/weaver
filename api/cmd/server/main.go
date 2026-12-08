@@ -703,7 +703,8 @@ func main() {
 				})
 			})
 
-			// User's waiting agent sessions (Feed)
+			// User's agent sessions (the Agents dock) and the ones waiting on them (Feed)
+			r.Get("/user/agent-sessions", agentSessions.ListMine)
 			r.Get("/user/agent-sessions/needs-you", agentSessions.ListNeedsYou)
 
 			// User watchlist

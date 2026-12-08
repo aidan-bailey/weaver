@@ -535,14 +535,13 @@ func (r *LoomSessionRepository) ActiveAcross(ctx context.Context, projectIDs []u
 	return out, hasMore, nil
 }
 
-// needsYouForUserQuery lists the active sessions waiting on the user across
-// their projects: the session is needs-you, or done and awaiting review, and
-// its item is assigned to the user. Items and projects that are deleted are
-// left out, and so are projects the user is not a member of (a role that can
-// read is required, as the Agents page requires). The repository join keeps
-// the row when the repository was soft-deleted. Needs-you sessions come
-// first, then newest first. Sessions being closed are left out.
-var needsYouForUserQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name,
+// assignedActiveSessionsSelect is the SELECT, FROM and WHERE the user's session
+// lists share: the active sessions on the user's assigned items. Items and
+// projects that are deleted are left out, and so are projects the user is not a
+// member of (a role that can read is required, as the Agents page requires). The
+// repository join keeps the row when the repository was soft-deleted. It ends
+// inside the WHERE, so each list adds its own filters and ORDER BY.
+var assignedActiveSessionsSelect = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_number, w.title, sr.name, sr.full_name,
 	p.key, p.name, ns.slug, ns.display_name, pm.role
 	FROM loom_sessions ls
 	JOIN work_items w ON w.id = ls.work_item_id
@@ -550,11 +549,27 @@ var needsYouForUserQuery = `SELECT ` + qualifiedLoomSessionColumns + `, w.item_n
 	JOIN namespaces ns ON ns.id = p.namespace_id
 	JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1
 	LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL
-	WHERE ls.ended_at IS NULL AND ls.close_requested_at IS NULL AND w.assignee_id = $1
+	WHERE ls.ended_at IS NULL AND w.assignee_id = $1
 	  AND w.deleted_at IS NULL AND p.deleted_at IS NULL
-	  AND pm.role IN ('owner', 'admin', 'member', 'viewer')
+	  AND pm.role IN ('owner', 'admin', 'member', 'viewer')`
+
+// needsYouForUserQuery lists the active sessions waiting on the user across
+// their projects: the session is needs-you, or done and awaiting review, and
+// its item is assigned to the user (see assignedActiveSessionsSelect). Needs-you
+// sessions come first, then newest first. Sessions being closed are left out.
+var needsYouForUserQuery = assignedActiveSessionsSelect + `
+	  AND ls.close_requested_at IS NULL
 	  AND (ls.session_group = 'needs_you' OR (ls.session_group = 'your_turn' AND ls.verdict = 'done'))
 	ORDER BY (ls.session_group = 'needs_you') DESC, ls.created_at DESC`
+
+// activeForUserQuery lists every active session on the user's assigned items
+// (see assignedActiveSessionsSelect), the ones being closed kept, for the Agents
+// dock's strip. The sessions waiting on the user come first (needs-you, then
+// done and awaiting review), then the rest, oldest first, so a session keeps its
+// place in the strip. COALESCE is there because DESC sorts NULLs first in
+// Postgres, and a starting session has no group, so it would jump the queue.
+var activeForUserQuery = assignedActiveSessionsSelect + `
+	ORDER BY COALESCE(ls.session_group = 'needs_you', false) DESC, COALESCE(ls.session_group = 'your_turn' AND ls.verdict = 'done', false) DESC, ls.created_at ASC, ls.id ASC`
 
 // needsYouLoomSessionScanner feeds scanLoomSession the session's columns and
 // keeps the nine joined columns that follow them.
@@ -573,9 +588,22 @@ func (n needsYouLoomSessionScanner) Scan(dest ...any) error {
 // NeedsYouForUser returns the active sessions waiting on the user (see
 // needsYouForUserQuery), needs-you first, then newest first.
 func (r *LoomSessionRepository) NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
-	rows, err := r.db.QueryContext(ctx, needsYouForUserQuery, userID)
+	return r.queryUserSessions(ctx, needsYouForUserQuery, "the user's waiting loom sessions", userID)
+}
+
+// ActiveForUser returns every active session on the user's assigned items (see
+// activeForUserQuery), the ones waiting on the user first, then oldest first.
+func (r *LoomSessionRepository) ActiveForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	return r.queryUserSessions(ctx, activeForUserQuery, "the user's agent sessions", userID)
+}
+
+// queryUserSessions runs one of the user's session queries, which take the user
+// as $1 and select assignedActiveSessionsSelect's columns, and scans its rows.
+// what names the list in the errors it wraps.
+func (r *LoomSessionRepository) queryUserSessions(ctx context.Context, query, what string, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, query, userID)
 	if err != nil {
-		return nil, fmt.Errorf("listing the user's waiting loom sessions: %w", err)
+		return nil, fmt.Errorf("listing %s: %w", what, err)
 	}
 	defer rows.Close()
 	var out []model.NeedsYouLoomSession
@@ -590,7 +618,7 @@ func (r *LoomSessionRepository) NeedsYouForUser(ctx context.Context, userID uuid
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("listing the user's waiting loom sessions: %w", err)
+		return nil, fmt.Errorf("listing %s: %w", what, err)
 	}
 	return out, nil
 }

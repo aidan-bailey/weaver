@@ -59,6 +59,7 @@ type AgentSessionRepository interface {
 	ActiveForProject(ctx context.Context, projectID uuid.UUID) ([]model.ActiveLoomSession, error)
 	ActiveAcross(ctx context.Context, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ActiveLoomSession, bool, error)
 	NeedsYouForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
+	ActiveForUser(ctx context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error)
 	ListActive(ctx context.Context) ([]model.LoomSession, error)
 	RequestClose(ctx context.Context, id, by uuid.UUID, at time.Time, prompt *string) error
 	SetCloseStep(ctx context.Context, id uuid.UUID, step string, at time.Time) error
@@ -765,6 +766,24 @@ func (s *AgentSessionService) ListNeedsYou(ctx context.Context, info *model.Auth
 	rows, err := s.sessions.NeedsYouForUser(ctx, info.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("listing the user's waiting agent sessions: %w", err)
+	}
+	return rows, nil
+}
+
+// ListMine returns every active session on work items assigned to the user,
+// across their projects, from the rows the sync task keeps fresh, for the
+// Agents dock; it never calls loom. It returns an empty list while the
+// integration is off. Refuses a missing or system-key caller.
+func (s *AgentSessionService) ListMine(ctx context.Context, info *model.AuthInfo) ([]model.NeedsYouLoomSession, error) {
+	if info == nil || info.IsSystemKey() {
+		return nil, model.ErrForbidden
+	}
+	if !s.Enabled() {
+		return []model.NeedsYouLoomSession{}, nil
+	}
+	rows, err := s.sessions.ActiveForUser(ctx, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the user's agent sessions: %w", err)
 	}
 	return rows, nil
 }

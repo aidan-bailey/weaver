@@ -86,6 +86,34 @@ func TestNeedsYouForUserQuery_Shape(t *testing.T) {
 	}
 }
 
+// activeForUserQuery runs only against Postgres. This pins what the Agents
+// dock's strip relies on: the user's active sessions on items assigned to
+// them, closing ones kept, in projects they can read, waiting-on-you first,
+// then oldest first.
+func TestActiveForUserQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"ls.ended_at IS NULL",
+		"w.assignee_id = $1",
+		"JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = $1",
+		"pm.role IN ('owner', 'admin', 'member', 'viewer')",
+		"w.deleted_at IS NULL",
+		"p.deleted_at IS NULL",
+		"JOIN namespaces ns ON ns.id = p.namespace_id",
+		"LEFT JOIN source_repositories sr ON sr.id = ls.source_repository_id AND sr.deleted_at IS NULL",
+		"ORDER BY COALESCE(ls.session_group = 'needs_you', false) DESC, " +
+			"COALESCE(ls.session_group = 'your_turn' AND ls.verdict = 'done', false) DESC, ls.created_at ASC, ls.id ASC",
+	} {
+		if !strings.Contains(activeForUserQuery, want) {
+			t.Errorf("activeForUserQuery lacks %q", want)
+		}
+	}
+	for _, unwanted := range []string{"close_requested_at IS NULL", "ls.session_group = 'needs_you' OR"} {
+		if strings.Contains(activeForUserQuery, unwanted) {
+			t.Errorf("activeForUserQuery has %q", unwanted)
+		}
+	}
+}
+
 // listArchivedForItemQuery runs only against Postgres. This pins what the
 // archive list relies on: the item's ended sessions, only those that stored a
 // zip or at least one chat, newest first.

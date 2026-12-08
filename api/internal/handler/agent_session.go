@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -243,14 +244,26 @@ func (h *AgentSessionHandler) ListActive(w http.ResponseWriter, r *http.Request)
 // ListNeedsYou handles GET /api/v1/user/agent-sessions/needs-you: the agent
 // sessions waiting on the caller across their projects, for the Feed.
 func (h *AgentSessionHandler) ListNeedsYou(w http.ResponseWriter, r *http.Request) {
+	h.listUserSessions(w, r, h.svc.ListNeedsYou, "failed to list waiting agent sessions")
+}
+
+// ListMine handles GET /api/v1/user/agent-sessions: the caller's active agent sessions across their projects, for the Agents dock.
+func (h *AgentSessionHandler) ListMine(w http.ResponseWriter, r *http.Request) {
+	h.listUserSessions(w, r, h.svc.ListMine, "failed to list agent sessions")
+}
+
+// listUserSessions answers a request for one of the caller's cross-project
+// session lists with the needs-you row shape. failMsg is the 500 message.
+func (h *AgentSessionHandler) listUserSessions(w http.ResponseWriter, r *http.Request,
+	list func(context.Context, *model.AuthInfo) ([]model.NeedsYouLoomSession, error), failMsg string) {
 	info := model.AuthInfoFromContext(r.Context())
 	if info == nil {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
 		return
 	}
-	rows, err := h.svc.ListNeedsYou(r.Context(), info)
+	rows, err := list(r.Context(), info)
 	if err != nil {
-		handleAgentSessionError(w, r, err, "failed to list waiting agent sessions")
+		handleAgentSessionError(w, r, err, failMsg)
 		return
 	}
 	out := make([]needsYouAgentSessionResponse, 0, len(rows))

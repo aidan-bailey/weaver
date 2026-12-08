@@ -9,6 +9,7 @@ import {
   focusSet,
   graphModel,
   placeNear,
+  placementScales,
   searchEntities,
   seedPosition,
   visibleIds,
@@ -154,6 +155,17 @@ describe('placeNear', () => {
   })
   it('falls back to the seed position with no neighbours', () => {
     expect(placeNear('n', [], 1, 100)).toEqual(seedPosition('n', 100))
+  })
+})
+
+describe('placementScales', () => {
+  it('keeps both scales at 1 for a frame with no extent', () => {
+    expect(placementScales({ x: [3, 3], y: [-2, -2] })).toEqual({ jitter: 1, fallbackScale: 1 })
+  })
+  it('takes the jitter from the diagonal and the fallback from the longer side', () => {
+    const s = placementScales({ x: [-50, 50], y: [0, 40] })
+    expect(s.jitter).toBeCloseTo(0.05 * Math.hypot(100, 40))
+    expect(s.fallbackScale).toBe(50)
   })
 })
 

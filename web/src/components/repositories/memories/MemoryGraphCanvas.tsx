@@ -17,6 +17,7 @@ import {
   focusSet,
   graphModel,
   placeNear,
+  placementScales,
   seedPosition,
   visibleIds,
   type EntityAttrs,
@@ -49,6 +50,8 @@ export interface MemoryGraphCanvasProps {
 export interface MemoryGraphTestHandle {
   /** The first layout has been applied and the camera is not animating. */
   ready(): boolean
+  /** Canvases mounted in this page since it loaded: a filter or theme change must not remount the canvas. */
+  mountCount(): number
   /** Layouts applied since mount (a dropped, stale result doesn't count). */
   layoutCount(): number
   /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
@@ -66,6 +69,9 @@ type NodeAttrs = Flat<EntityAttrs & Point & NodePaint>
 type EdgeAttrs = Flat<FactAttrs & LinkPaint>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
 type Handlers = Pick<MemoryGraphCanvasProps, 'onFactClick' | 'onEntityClick' | 'onBackgroundClick'>
+
+/** Canvases mounted so far; `mountCount` on the test handle. */
+let mounts = 0
 
 /** How far apart the seed positions spread: wider for bigger graphs, so the layout starts untangled. */
 const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
@@ -175,10 +181,14 @@ type Renderer = ReturnType<typeof createRenderer>
 
 /**
  * Frames the camera on the nodes (none: no move). `@sigma/utils` types its renderer parameter as a
- * bare `Sigma`, which a renderer with typed attributes and states is not assignable to.
+ * bare `Sigma`, which a renderer with typed attributes and states is not assignable to. The fit is
+ * async: `onError` takes its failure, and without one a failure is ignored (the camera just stays).
  */
-function fitTo(renderer: Renderer, nodes: string[], animate: boolean) {
-  if (nodes.length > 0) void fitViewportToNodes(renderer as unknown as Sigma, nodes, { animate })
+function fitTo(renderer: Renderer, nodes: string[], animate: boolean, onError?: (err: Error) => void) {
+  if (nodes.length === 0) return
+  fitViewportToNodes(renderer as unknown as Sigma, nodes, { animate }).catch((err: unknown) => {
+    onError?.(err instanceof Error ? err : new Error(String(err)))
+  })
 }
 
 /** The closest the camera zooms for a found entity (a smaller ratio is closer); it never zooms back out. */
@@ -235,27 +245,18 @@ function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, trac
 }
 
 /**
- * Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours,
- * and new or changed nodes and links take their colours for the theme.
+ * Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours
+ * (or, with none, inside the frozen `frame`), and new or changed nodes and links take their colours
+ * for the theme.
  */
-function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel, colors: GraphColors) {
+function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel, colors: GraphColors, frame: { x: [number, number]; y: [number, number] }) {
   const d = diffModels(prev, next)
   const node = nodePaint(colors)
   const links = linkPaints(colors)
   for (const id of d.dropEdges) if (graph.hasEdge(id)) graph.dropEdge(id)
   for (const id of d.dropNodes) if (graph.hasNode(id)) graph.dropNode(id)
 
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  graph.forEachNode((_, a) => {
-    minX = Math.min(minX, a.x)
-    minY = Math.min(minY, a.y)
-    maxX = Math.max(maxX, a.x)
-    maxY = Math.max(maxY, a.y)
-  })
-  const jitter = graph.order > 0 ? 0.05 * Math.hypot(maxX - minX, maxY - minY) : 0
+  const { jitter, fallbackScale } = placementScales(frame)
   const added = new Set(d.addNodes)
   const neighbours = new Map<string, string[]>()
   const link = (from: string, to: string) => {
@@ -273,7 +274,7 @@ function mergeModel(graph: Graph, prev: GraphModel, next: GraphModel, colors: Gr
       const a = graph.getNodeAttributes(n)
       return { x: a.x, y: a.y }
     })
-    graph.addNode(id, { ...next.nodes.get(id)!, ...placeNear(id, placed, jitter, seedScale(next.nodes.size)), ...node })
+    graph.addNode(id, { ...next.nodes.get(id)!, ...placeNear(id, placed, jitter, fallbackScale), ...node })
   }
   for (const id of d.updateNodes) graph.mergeNodeAttributes(id, next.nodes.get(id)!)
   for (const id of d.updateEdges) {
@@ -309,6 +310,8 @@ export default function MemoryGraphCanvas({
   const graphRef = useRef<Graph | null>(null)
   const rendererRef = useRef<Renderer | null>(null)
   const workerRef = useRef<Worker | null>(null)
+  // Replaces the layout worker with a fresh one, dropping whatever it was computing.
+  const respawnRef = useRef<(() => void) | null>(null)
   // The model drawn, or null until the first layout lands; the latest layout request.
   const modelRef = useRef<GraphModel | null>(null)
   const pendingRef = useRef<{ id: number; model: GraphModel } | null>(null)
@@ -338,9 +341,60 @@ export default function MemoryGraphCanvas({
     const container = containerRef.current
     if (!container) return
     let live = true
+    mounts += 1
     const g: Graph = new MultiDirectedGraph<NodeAttrs, EdgeAttrs>()
     const renderer = createRenderer(g, container)
     container.style.background = colorsRef.current.background
+    const fail = (err: Error) => {
+      if (live) setLayoutError(err)
+    }
+    // A worker with its handlers. A superseded first-layout request is not worth its run, so the
+    // data effect has `respawn` replace the worker instead of letting it finish stale work.
+    const spawn = () => {
+      const w = new Worker(new URL('../../../workers/memoryGraphLayout.worker.ts', import.meta.url), { type: 'module' })
+      w.onerror = (e) => fail(new Error(`memory graph layout failed: ${e.message}`))
+      w.onmessageerror = () => fail(new Error('memory graph layout sent an unreadable result'))
+      w.onmessage = (e: MessageEvent<LayoutResponse>) => {
+        const pending = pendingRef.current
+        if (!live || !pending || e.data.id !== pending.id) return
+        pendingRef.current = null
+        try {
+          const { model } = pending
+          const scale = seedScale(model.nodes.size)
+          const node = nodePaint(colorsRef.current)
+          const links = linkPaints(colorsRef.current)
+          for (const [id, attrs] of model.nodes) g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...node })
+          for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...links[attrs.status] })
+          modelRef.current = model
+          applyVisibility(g, renderer, visibleRef.current)
+          syncFocus(g, renderer, visibleRef.current, focusRef.current, true)
+          renderer.refresh()
+          // Freeze the normalisation frame at the laid-out graph's extent: otherwise a merged node
+          // outside it rescales the frame, and the whole picture shifts under a still camera.
+          const { x, y } = renderer.getBBox()
+          renderer.setCustomBBox({ x: [x[0], x[1]], y: [y[0], y[1]] })
+          fitTo(renderer, [...visibleIds(visibleRef.current).entities], false, fail)
+          layoutCountRef.current += 1
+          setLaidOut(true)
+        } catch (err) {
+          fail(err instanceof Error ? err : new Error(String(err)))
+        }
+      }
+      return w
+    }
+    let worker: Worker
+    try {
+      worker = spawn()
+    } catch (err) {
+      renderer.kill()
+      throw err
+    }
+    respawnRef.current = () => {
+      worker.terminate()
+      worker = spawn()
+      workerRef.current = worker
+    }
+
     renderer.on('clickNode', ({ node }) => handlers.current.onEntityClick(node))
     renderer.on('clickEdge', ({ edge }) => handlers.current.onFactClick(edge))
     renderer.on('clickStage', () => handlers.current.onBackgroundClick())
@@ -348,7 +402,7 @@ export default function MemoryGraphCanvas({
     // focus follows once, after both, so the move restyles only what differs between the two
     // neighbourhoods instead of clearing the focus and lighting it again. While the pointer is
     // pressed (a drag pans the stage) the focus waits for the release, so a drag across nodes
-    // restyles nothing until then.
+    // changes no focus until then (Sigma's own hover still restyles the hovered item).
     let pressed = false
     let hoverQueued = false
     const followHover = () => {
@@ -374,39 +428,8 @@ export default function MemoryGraphCanvas({
     container.addEventListener('pointerdown', press)
     document.addEventListener('pointerup', release)
     document.addEventListener('pointercancel', release)
-
-    const worker = new Worker(new URL('../../../workers/memoryGraphLayout.worker.ts', import.meta.url), { type: 'module' })
-    const fail = (err: Error) => {
-      if (live) setLayoutError(err)
-    }
-    worker.onerror = (e) => fail(new Error(`memory graph layout failed: ${e.message}`))
-    worker.onmessageerror = () => fail(new Error('memory graph layout sent an unreadable result'))
-    worker.onmessage = (e: MessageEvent<LayoutResponse>) => {
-      const pending = pendingRef.current
-      if (!live || !pending || e.data.id !== pending.id) return
-      pendingRef.current = null
-      try {
-        const { model } = pending
-        const scale = seedScale(model.nodes.size)
-        const node = nodePaint(colorsRef.current)
-        const links = linkPaints(colorsRef.current)
-        for (const [id, attrs] of model.nodes) g.addNode(id, { ...attrs, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...node })
-        for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...links[attrs.status] })
-        modelRef.current = model
-        applyVisibility(g, renderer, visibleRef.current)
-        syncFocus(g, renderer, visibleRef.current, focusRef.current, true)
-        renderer.refresh()
-        // Freeze the normalisation frame at the laid-out graph's extent: otherwise a merged node
-        // outside it rescales the frame, and the whole picture shifts under a still camera.
-        const { x, y } = renderer.getBBox()
-        renderer.setCustomBBox({ x: [x[0], x[1]], y: [y[0], y[1]] })
-        fitTo(renderer, [...visibleIds(visibleRef.current).entities], false)
-        layoutCountRef.current += 1
-        setLaidOut(true)
-      } catch (err) {
-        fail(err instanceof Error ? err : new Error(String(err)))
-      }
-    }
+    // A release outside the window may never reach the document, which would leave the focus waiting.
+    window.addEventListener('blur', release)
 
     const observer = new ResizeObserver(() => {
       renderer.resize()
@@ -417,6 +440,7 @@ export default function MemoryGraphCanvas({
     const nodeByName = (name: string) => g.findNode((_, a) => a.label === name)
     const handle: MemoryGraphTestHandle = {
       ready: () => modelRef.current !== null && !renderer.getCamera().isAnimating(),
+      mountCount: () => mounts,
       layoutCount: () => layoutCountRef.current,
       viewportPoint: (name) => {
         const id = nodeByName(name)
@@ -452,6 +476,8 @@ export default function MemoryGraphCanvas({
       container.removeEventListener('pointerdown', press)
       document.removeEventListener('pointerup', release)
       document.removeEventListener('pointercancel', release)
+      window.removeEventListener('blur', release)
+      respawnRef.current = null
       worker.terminate()
       renderer.kill()
       observer.disconnect()
@@ -468,11 +494,12 @@ export default function MemoryGraphCanvas({
   useEffect(() => {
     const g = graphRef.current
     const renderer = rendererRef.current
-    const worker = workerRef.current
-    if (!g || !renderer || !worker) return
+    if (!g || !renderer || !workerRef.current) return
     const next = graphModel(graph)
     const prev = modelRef.current
     if (prev === null) {
+      // A request still running is stale now: restart the worker so only the latest request runs.
+      if (pendingRef.current !== null) respawnRef.current?.()
       const scale = seedScale(next.nodes.size)
       const request: LayoutRequest = {
         id: nextRequestRef.current++,
@@ -482,10 +509,10 @@ export default function MemoryGraphCanvas({
         },
       }
       pendingRef.current = { id: request.id, model: next }
-      worker.postMessage(request)
+      workerRef.current?.postMessage(request)
       return
     }
-    mergeModel(g, prev, next, colorsRef.current)
+    mergeModel(g, prev, next, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox())
     modelRef.current = next
     applyVisibility(g, renderer, visibleRef.current)
     syncFocus(g, renderer, visibleRef.current, focusRef.current, true)

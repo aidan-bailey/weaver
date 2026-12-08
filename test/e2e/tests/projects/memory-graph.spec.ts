@@ -79,6 +79,8 @@ async function reloadUntilSummary(page: Page, text: string) {
 interface GraphHandle {
   /** The first layout has been applied and the camera is not animating. */
   ready(): boolean;
+  /** Canvases mounted in the page since it loaded. */
+  mountCount(): number;
   /** Layouts applied since mount. */
   layoutCount(): number;
   /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
@@ -103,6 +105,10 @@ function viewportPoint(page: Page, name: string) {
 
 function layoutCount(page: Page) {
   return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.layoutCount());
+}
+
+function mountCount(page: Page) {
+  return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.mountCount());
 }
 
 function focusedEntities(page: Page) {
@@ -171,7 +177,8 @@ test.describe('Memory graph', () => {
     // (db-setup.md contradicts it) and drawn by default.
     await reloadUntilSummary(page, '5 entities · 3 facts');
     await waitReady(page);
-    // Filters and the theme hide and restyle in place: a node keeps its position, and nothing is laid out again.
+    // Filters and the theme hide and restyle in place: the canvas stays mounted, a node keeps its position, and nothing is laid out again.
+    const mounts = await mountCount(page);
     const before = await graphPosition(page, 'tests');
     expect(before, 'tests has no position').not.toBeNull();
 
@@ -186,9 +193,16 @@ test.describe('Memory graph', () => {
     await page.getByRole('combobox', { name: 'File' }).selectOption(DB_SETUP);
     await expect(summary(page)).toHaveText('2 entities · 1 fact');
     expect(await graphPosition(page, 'tests')).toEqual(before);
+    expect(await mountCount(page)).toBe(mounts);
+    const canvas = page.getByLabel('Memory graph');
+    const background = () => canvas.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const lightBackground = await background();
     await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+    // The theme reaches the canvas through its colours: wait for the repaint before asserting.
+    await expect.poll(background).not.toBe(lightBackground);
     expect(await graphPosition(page, 'tests')).toEqual(before);
     expect(await layoutCount(page)).toBe(1);
+    expect(await mountCount(page)).toBe(mounts);
     await expect(page.getByLabel('Memory graph')).toBeVisible();
     await expect(page.getByRole('complementary', { name: 'Graph details' })).toHaveText('Click a fact or an entity to see its details.');
 

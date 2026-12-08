@@ -87,7 +87,7 @@ export function MemoryGraphSearch({
         id={inputId}
         type="text"
         role="combobox"
-        aria-expanded={expanded}
+        aria-expanded={expanded && results.length > 0}
         aria-controls={expanded && results.length > 0 ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
@@ -130,7 +130,7 @@ export function MemoryGraphSearch({
               ))}
             </ul>
           ) : (
-            <p className="px-3 py-3 text-sm text-gray-400 dark:text-gray-500">{t('memories.graph.noEntityMatch')}</p>
+            <p role="status" className="px-3 py-3 text-sm text-gray-400 dark:text-gray-500">{t('memories.graph.noEntityMatch')}</p>
           )}
         </div>
       )}

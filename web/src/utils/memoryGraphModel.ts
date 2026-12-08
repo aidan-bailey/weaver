@@ -149,6 +149,21 @@ export function placeNear(id: string, neighbours: Point[], jitter: number, fallb
 }
 
 /**
+ * How a merged node is placed within a frozen frame (the extent of the first layout): the jitter
+ * around its placed neighbours is 5% of the frame's diagonal, and a node with none takes a seed
+ * position at half the frame's longer side, so it lands inside or near the frame. Both are at least
+ * 1, so a frame with no extent (a one-node layout) still keeps nodes apart.
+ */
+export function placementScales(frame: { x: [number, number]; y: [number, number] }): { jitter: number; fallbackScale: number } {
+  const spanX = frame.x[1] - frame.x[0]
+  const spanY = frame.y[1] - frame.y[0]
+  return {
+    jitter: Math.max(1, 0.05 * Math.hypot(spanX, spanY)),
+    fallbackScale: Math.max(1, 0.5 * Math.max(spanX, spanY)),
+  }
+}
+
+/**
  * The visible entity and fact IDs. A fact naming an entity that is not in the view is left out: the
  * canvas never draws it.
  */

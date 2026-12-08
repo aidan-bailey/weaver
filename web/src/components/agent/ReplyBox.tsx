@@ -1,5 +1,5 @@
 // Ported from loom internal/web/ui/src/conversation/ReplyBox.tsx @ e68262ec.
-import { useState, type ReactElement } from 'react'
+import { useRef, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Session } from '@/api/loomTypes'
 import { Button } from '@/components/ui/Button'
@@ -23,6 +23,8 @@ interface ReplyBoxProps {
 export function ReplyBox({ projectKey, itemNumber, namespace, session, initialText, onTextChange }: ReplyBoxProps): ReactElement | null {
   const { t } = useTranslation()
   const [text, setText] = useState(initialText ?? '')
+  // The latest text, for a send that settles after the box has changed or unmounted: its closure's `text` is stale by then.
+  const latest = useRef(initialText ?? '')
   const [error, setError] = useState('')
   const send = useSendAgentReply(projectKey, itemNumber, namespace)
   if (!canReply(session)) {
@@ -32,6 +34,7 @@ export function ReplyBox({ projectKey, itemNumber, namespace, session, initialTe
   const over = utf8Length(reply) > MAX_MESSAGE_BYTES
   const disabled = reply === '' || over || send.isPending
   function change(next: string) {
+    latest.current = next
     setText(next)
     onTextChange?.(next)
   }
@@ -44,7 +47,10 @@ export function ReplyBox({ projectKey, itemNumber, namespace, session, initialTe
       setError(getLocalizedError(err, t, 'agent.reply.failed'))
       return
     }
-    // The box may have unmounted mid-send: the stored draft still clears.
+    // Clear only what was sent: a follow-up typed while it was in flight stays, in the box and in the stored
+    // draft. The box may have unmounted mid-send (a hop to another agent), and the stored draft still clears.
+    if (latest.current.trim() !== reply) return
+    latest.current = ''
     setText('')
     onTextChange?.('')
   }

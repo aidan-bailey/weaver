@@ -74,7 +74,7 @@ export function AgentDock(): ReactElement {
         />
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col px-4 py-3">
         {item ? (
           <AgentSessionPane
             key={`${item.namespace}/${item.projectKey}-${item.itemNumber}`}
@@ -83,9 +83,9 @@ export function AgentDock(): ReactElement {
             itemNumber={item.itemNumber}
           />
         ) : mine && mine.length === 0 ? (
-          <p className="px-4 py-6 text-sm text-gray-500 dark:text-gray-400">{t('agentDock.empty')}</p>
+          <p className="py-3 text-sm text-gray-500 dark:text-gray-400">{t('agentDock.empty')}</p>
         ) : mineError ? (
-          <p className="px-4 py-6 text-sm text-red-600 dark:text-red-400" role="alert">
+          <p className="py-3 text-sm text-red-600 dark:text-red-400" role="alert">
             {getLocalizedError(mineError, t, 'agentDock.loadFailed')}
           </p>
         ) : (

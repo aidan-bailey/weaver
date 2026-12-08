@@ -45,7 +45,9 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
   const { data: members } = useMembers(projectKey, ns)
   const [starting, setStarting] = useState(false)
   const [closing, setClosing] = useState(false)
-  const [showEarlier, setShowEarlier] = useState(false)
+  // The session the earlier sessions were opened for, so a new session (after an end and a Start) opens on its chat.
+  const [earlierFor, setEarlierFor] = useState<string | null>(null)
+  const showEarlier = view != null && earlierFor === view.session.id
 
   const globalAdmin = user?.global_role === 'admin'
   const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
@@ -72,8 +74,20 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
       <p className={`text-xs ${MUTED}`}>{t('agent.assignToStart')}</p>
     ))
 
-  if (isLoading) return <Spinner />
-  if (error) return <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.loadFailed')}</p>
+  if (isLoading) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center">
+        <Spinner />
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.loadFailed')}</p>
+      </div>
+    )
+  }
 
   if (!view) {
     return (
@@ -106,7 +120,7 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}
         {live && archiveCount > 0 && (
-          <Button variant="ghost" size="sm" aria-expanded={earlierOpen} onClick={() => setShowEarlier((v) => !v)}>
+          <Button variant="ghost" size="sm" aria-expanded={earlierOpen} onClick={() => setEarlierFor(showEarlier ? null : session.id)}>
             {earlierOpen ? t('agentDock.backToChat') : t('agentDock.earlier', { count: archiveCount })}
           </Button>
         )}

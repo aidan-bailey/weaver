@@ -72,6 +72,12 @@ describe('sameDockItem', () => {
   it('is false when only the namespace differs', () => {
     expect(sameDockItem(item, { ...item, namespace: 'acme' })).toBe(false)
   })
+  it('is false when only the project key differs', () => {
+    expect(sameDockItem(item, { ...item, projectKey: `${item.projectKey}X` })).toBe(false)
+  })
+  it('is false when only the item number differs', () => {
+    expect(sameDockItem(item, { ...item, itemNumber: item.itemNumber + 1 })).toBe(false)
+  })
   it('is false when either side is null or undefined', () => {
     expect(sameDockItem(item, null)).toBe(false)
     expect(sameDockItem(undefined, item)).toBe(false)
@@ -137,6 +143,9 @@ describe('resolveDocks', () => {
   })
   it('closes Agents when the assistant just opened', () => {
     expect(resolveDocks({ agents: true, assistant: false }, both)).toBe('agents')
+  })
+  it('closes the assistant when both were already open', () => {
+    expect(resolveDocks(both, both)).toBe('assistant')
   })
   it('closes the assistant when both are open on load', () => {
     expect(resolveDocks(null, both)).toBe('assistant')

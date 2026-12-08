@@ -329,8 +329,8 @@ function AppShellContent() {
         </div>
       </nav>
       <AppSidebar mobileOnly />
-      {/* The footer ends the page's own column, so the docked assistant panel
-          beside it can fill the screen below the nav without pushing it off. */}
+      {/* The footer ends the page's own column, so the dock beside it (the
+          assistant panel or the Agents dock) can fill the screen below the nav without pushing it off. */}
       <div className="flex flex-1 min-w-0">
         <div className="flex flex-1 min-w-0 flex-col">
           <main className="flex-1 min-w-0">

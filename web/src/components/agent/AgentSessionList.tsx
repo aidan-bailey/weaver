@@ -42,9 +42,12 @@ export function AgentSessionList({ rows, current, onPick }: AgentSessionListProp
           const tipId = `${idBase}-${row.id}`
           return (
             // The tooltip is fixed, not absolute: the strip scrolls, and a
-            // scroll container would clip an absolutely positioned one. With no
-            // offsets it sits at its static position, the chip's top-left corner
-            // (self-start), pushed below the chip by its margin.
+            // scroll container would clip an absolutely positioned one. With
+            // no top it keeps its static position, just below the strip (mt-8
+            // pushes it under the chip). The dock sits at the window's right
+            // edge, so right-2 pins it inside the window for every chip; a
+            // left offset from the chip would run off the edge from the third
+            // chip on.
             <li key={row.id} className="group/chip relative flex shrink-0">
               <a
                 href={itemPath(row.namespace_slug, row.project_key, row.item_number)}
@@ -68,7 +71,7 @@ export function AgentSessionList({ rows, current, onPick }: AgentSessionListProp
               <span
                 id={tipId}
                 role="tooltip"
-                className="pointer-events-none fixed z-50 mt-8 flex max-w-64 flex-col self-start rounded bg-gray-900 px-2 py-1 text-xs text-white opacity-0 transition-opacity group-focus-within/chip:opacity-100 group-hover/chip:opacity-100 dark:bg-gray-700"
+                className="pointer-events-none fixed right-2 z-50 mt-8 flex max-w-64 flex-col self-start rounded bg-gray-900 px-2 py-1 text-xs text-white opacity-0 transition-opacity group-focus-within/chip:opacity-100 group-hover/chip:opacity-100 dark:bg-gray-700"
               >
                 <span className="truncate">{row.item_title}</span>
                 <span className="truncate text-gray-300">{t(`agent.status.${badge}`)}</span>

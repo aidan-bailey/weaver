@@ -187,3 +187,6 @@ export function tagKeyAction(current: boolean, rowCount: number, searchFailed: b
   if (!current) return 'hold'
   return rowCount > 0 ? 'pick' : 'pass'
 }
+
+/** Send errors about what the message says (its skill or its tags): the chat shows them under the box, where they can be fixed. */
+export const SEND_ERRORS_UNDER_BOX: readonly string[] = ['assistant_skill_unknown', 'assistant_tag_invalid', 'assistant_tag_unavailable', 'assistant_tags_too_many']

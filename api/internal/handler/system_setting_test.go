@@ -224,6 +224,10 @@ func TestSystemSettingSetHandler_AssistantModelSettings(t *testing.T) {
 		{"assistant_model", `{"value":"claude-opus-5-5"}`, http.StatusOK, ""},
 		{"assistant_model", `{"value":"-rm"}`, http.StatusBadRequest, "assistant_model_invalid"},
 		{"assistant_model", `{"value":""}`, http.StatusBadRequest, "assistant_model_invalid"},
+		{"assistant_temp_effort", `{"value":"high"}`, http.StatusOK, ""},
+		{"assistant_temp_effort", `{"value":"turbo"}`, http.StatusBadRequest, "assistant_temp_effort_invalid"},
+		{"assistant_temp_model", `{"value":"haiku"}`, http.StatusOK, ""},
+		{"assistant_temp_model", `{"value":"-rm"}`, http.StatusBadRequest, "assistant_temp_model_invalid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key+" "+tc.body, func(t *testing.T) {

@@ -105,7 +105,13 @@ export async function createItemConversation(ref: AssistantItemRef): Promise<Ass
   return res.data.data
 }
 
-/** POST /assistant/conversations/:id/close: closes an item chat's tab (the transcript is kept). */
+/** POST /assistant/conversations/temp: a new temp chat (never a tab; closing deletes it). */
+export async function createTempConversation(): Promise<AssistantTab> {
+  const res = await api.post<DataResponse<AssistantTab>>('/assistant/conversations/temp')
+  return res.data.data
+}
+
+/** POST /assistant/conversations/:id/close: closes an item chat's tab (the transcript is kept), or deletes a temp chat. */
 export async function closeAssistantConversation(id: string): Promise<void> {
   await api.post(`${conversationPath(id)}/close`)
 }

@@ -42,6 +42,7 @@ Weaver is a self-hosted task and ticket management system, forked from Taskwondo
 
 - **Test at the entry point the real client hits.** A service test skips the handler's validation, auth checks and response shaping, and a hook test skips the page: a bug a request can trigger needs a handler test that sends that request, and a bug visible in the UI needs an E2E test of the UI flow. **Convention** — a regression test that passes while the bug ships.
 - **Hold each package to 80%+ coverage**, skipping only paths that need disproportionate machinery (transactional boundaries, platform-specific code), with the reason in the test file. **Convention** — untested paths with no recorded reason.
+- **Run a `Makefile` recipe line that pipes a test command into `tee` under `bash -o pipefail -c '…'`, as `test-api` does.** Make runs recipe lines with `/bin/sh`, where a pipeline exits with its last command's status, so the target, and the CI job that calls it, pass over failing tests. **Convention** — a green CI over a red suite.
 - Per-tree test patterns are in `api/CLAUDE.md` (in-package mocks, `httptest`, chi wiring), `mcp/CLAUDE.md` (tool handlers against an `httptest` API), `web/CLAUDE.md` (Vitest without a DOM) and `test/e2e/CLAUDE.md` (fixtures and project order).
 
 ## Commits

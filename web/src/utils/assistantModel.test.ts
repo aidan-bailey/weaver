@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { ASSISTANT_EFFORTS, effectiveModelSettings, effortDefaultLabel, modelSave } from './assistantModel'
+import {
+  ASSISTANT_EFFORTS,
+  TEMP_CHAT_DEFAULT_EFFORT,
+  TEMP_CHAT_DEFAULT_MODEL,
+  effectiveModelSettings,
+  effectiveTempModelSettings,
+  effortDefaultLabel,
+  modelSave,
+} from './assistantModel'
 
 describe('effectiveModelSettings', () => {
   it('prefers the admin settings over the runner defaults', () => {
@@ -52,5 +60,20 @@ describe('effortDefaultLabel', () => {
   it('reads plain Default when the runner reported no effort (unreachable)', () => {
     expect(effortDefaultLabel(undefined)).toEqual({ key: 'assistant.effortDefaultUnknown' })
     expect(effortDefaultLabel('')).toEqual({ key: 'assistant.effortDefaultUnknown' })
+  })
+})
+
+describe('effectiveTempModelSettings', () => {
+  it('is sonnet at high when neither temp setting is set', () => {
+    expect(effectiveTempModelSettings({})).toEqual({ model: 'sonnet', effort: 'high' })
+    expect([TEMP_CHAT_DEFAULT_MODEL, TEMP_CHAT_DEFAULT_EFFORT]).toEqual(['sonnet', 'high'])
+  })
+
+  it('uses the temp settings when set', () => {
+    expect(effectiveTempModelSettings({ temp_model_setting: 'haiku', temp_effort_setting: 'max' })).toEqual({ model: 'haiku', effort: 'max' })
+  })
+
+  it('falls back per field', () => {
+    expect(effectiveTempModelSettings({ temp_effort_setting: 'low' })).toEqual({ model: 'sonnet', effort: 'low' })
   })
 })

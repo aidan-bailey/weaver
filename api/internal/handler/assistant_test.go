@@ -92,6 +92,35 @@ func (r *ahtRepo) EnsureItemConversation(ctx context.Context, user, item uuid.UU
 	return r.GetConversation(ctx, id)
 }
 
+func (r *ahtRepo) CreateTemp(ctx context.Context, user uuid.UUID) (*model.AssistantConversation, error) {
+	r.mu.Lock()
+	id := uuid.New()
+	r.convs[id] = &model.AssistantConversation{ID: id, UserID: user, Temporary: true, LastActiveAt: time.Now(), UpdatedAt: time.Now()}
+	r.mu.Unlock()
+	return r.GetConversation(ctx, id)
+}
+
+func (r *ahtRepo) DeleteTemp(_ context.Context, id uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.convs[id]; !ok || !c.Temporary {
+		return nil
+	}
+	delete(r.convs, id)
+	kept := r.msgs[:0]
+	for _, m := range r.msgs {
+		if m.ConversationID != id {
+			kept = append(kept, m)
+		}
+	}
+	r.msgs = kept
+	return nil
+}
+
+func (r *ahtRepo) DeleteStaleTemp(context.Context, time.Time, []uuid.UUID) ([]model.AssistantConversation, error) {
+	return nil, nil
+}
+
 func (r *ahtRepo) ListOpenItemConversations(_ context.Context, user uuid.UUID) ([]model.AssistantItemConversation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1107,5 +1136,74 @@ func TestAssistantHandler_SendTagValidation(t *testing.T) {
 	e.runner.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("a refused tag list reached the runner: %d turns", n)
+	}
+}
+
+// createTemp creates a temp chat for info and returns its tab.
+func (e *ahtEnv) createTemp(t *testing.T, info *model.AuthInfo) ahtTab {
+	t.Helper()
+	w := e.serve("POST", ahtBase+"/conversations/temp", "", info)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create temp: %d %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data ahtTab `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	return resp.Data
+}
+
+func TestAssistantHandler_CreateTemp(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	tab := e.createTemp(t, e.admin)
+	if tab.Kind != "temp" || tab.ID == uuid.Nil || tab.Item != nil {
+		t.Fatalf("%+v", tab)
+	}
+	if tabs := e.tabs(t, e.admin); len(tabs) != 1 || tabs[0].Kind != "general" {
+		t.Fatalf("temp chat listed as a tab: %+v", tabs)
+	}
+}
+
+func TestAssistantHandler_CloseTempDeletes(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	base := ahtBase + "/conversations/" + e.createTemp(t, e.admin).ID.String()
+	if w := e.serve("POST", base+"/messages", `{"text":"hi"}`, e.admin); w.Code != http.StatusCreated {
+		t.Fatalf("send: %d %s", w.Code, w.Body)
+	}
+	if w := e.serve("POST", base+"/close", "", e.admin); w.Code != http.StatusNoContent {
+		t.Fatalf("close: %d %s", w.Code, w.Body)
+	}
+	for _, rt := range [][3]string{{"GET", base, ""}, {"POST", base + "/messages", `{"text":"again"}`}} {
+		w := e.serve(rt[0], rt[1], rt[2], e.admin)
+		if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+			t.Errorf("%s %s after close: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+}
+
+func TestAssistantHandler_TempOtherUser404(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	base := ahtBase + "/conversations/" + e.createTemp(t, e.admin).ID.String()
+	other := &model.AuthInfo{UserID: uuid.New(), Email: "bob@example.test", GlobalRole: model.RoleAdmin}
+	for _, rt := range [][3]string{{"GET", base, ""}, {"POST", base + "/messages", `{"text":"hi"}`}, {"POST", base + "/close", ""}} {
+		w := e.serve(rt[0], rt[1], rt[2], other)
+		if w.Code != http.StatusNotFound || errorKeyOf(t, w) != "assistant_conversation_not_found" {
+			t.Errorf("%s %s: %d %s", rt[0], rt[1], w.Code, w.Body)
+		}
+	}
+	if w := e.serve("GET", base, "", e.admin); w.Code != http.StatusOK {
+		t.Fatalf("owner after the other user's calls: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAssistantHandler_CreateTempAdminOnly(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
+	if w := e.serve("POST", ahtBase+"/conversations/temp", "", user); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin: %d %s", w.Code, w.Body)
+	}
+	off := newAhtEnv(t, false, time.Second)
+	if w := off.serve("POST", ahtBase+"/conversations/temp", "", off.admin); w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_unavailable" {
+		t.Fatalf("assistant off: %d %s", w.Code, w.Body)
 	}
 }

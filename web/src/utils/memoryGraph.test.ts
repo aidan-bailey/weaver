@@ -5,8 +5,9 @@ import {
   graphColors,
   graphFilterParams,
   graphRefetchInterval,
+  linkPaint,
+  nodePaint,
   readGraphFilters,
-  toCanvasData,
   visibleGraph,
   type GraphFilters,
 } from './memoryGraph'
@@ -161,53 +162,6 @@ describe('entityFacts', () => {
   })
 })
 
-describe('toCanvasData', () => {
-  const colors = graphColors('light')
-
-  it('numbers nodes and links by their place in the full graph, whatever the filter', () => {
-    const all = toCanvasData(graph, visibleGraph(graph, { ...defaults, showOlder: true }), colors)
-    const some = toCanvasData(graph, visibleGraph(graph, { ...defaults, showInvalid: false }), colors)
-    expect(all.links.find((l) => l.data.factId === 'loop')!.id).toBe(5)
-    expect(some.links.find((l) => l.data.factId === 'loop')!.id).toBe(5)
-    expect(all.nodes.find((n) => n.data.entityId === 'E5')!.id).toBe(5)
-    expect(some.nodes.find((n) => n.data.entityId === 'E3')!.id).toBe(3)
-    expect(some.links.map((l) => l.data.factId)).not.toContain('inv')
-  })
-
-  it('draws an invalid fact dashed in the invalid colour', () => {
-    const l = toCanvasData(graph, visibleGraph(graph, defaults), colors).links.find((x) => x.data.factId === 'inv')!
-    expect(l.data.dashed).toBe(true)
-    expect(l.color).toBe(colors.invalidLink)
-  })
-
-  it('draws an older fact solid in the older colour', () => {
-    const d = toCanvasData(graph, visibleGraph(graph, { ...defaults, showOlder: true }), colors)
-    const l = d.links.find((x) => x.data.factId === 'old')!
-    expect(l.color).toBe(colors.olderLink)
-    expect(l.data.dashed).toBe(false)
-    expect(d.links.find((x) => x.data.factId === 'cur')!.color).toBe(colors.link)
-  })
-
-  it('points a self-loop at its own node, and labels links by relation', () => {
-    const d = toCanvasData(graph, visibleGraph(graph, defaults), colors)
-    const l = d.links.find((x) => x.data.factId === 'loop')!
-    expect(l.source).toBe(l.target)
-    expect(l.relationship).toBe('REL_loop')
-    expect(l.visible).toBe(true)
-  })
-
-  it('gives every node a label, a name, a colour and visibility', () => {
-    const d = toCanvasData(graph, visibleGraph(graph, defaults), colors)
-    expect(d.nodes).toHaveLength(4)
-    for (const n of d.nodes) {
-      expect(n.labels.length).toBeGreaterThan(0)
-      expect(n.data.name).toBeTruthy()
-      expect(n.color).toBe(colors.node)
-      expect(n.visible).toBe(true)
-    }
-  })
-})
-
 describe('graphColors', () => {
   it('differs between themes in background and foreground', () => {
     const light = graphColors('light')
@@ -221,6 +175,51 @@ describe('graphColors', () => {
       const c = graphColors(theme)
       expect(c.invalidLink).not.toBe(c.link)
     }
+  })
+
+  it('fades towards the background in each theme', () => {
+    for (const t of ['light', 'dark'] as const) {
+      const c = graphColors(t)
+      expect(c.faded).not.toBe(c.background)
+      expect(c.faded).not.toBe(c.node)
+    }
+  })
+})
+
+describe('nodePaint', () => {
+  it('takes the node, faded and label colours from the theme', () => {
+    const c = graphColors('light')
+    expect(nodePaint(c)).toEqual({ color: c.node, fadedColor: c.faded, labelColor: c.foreground })
+  })
+})
+
+describe('linkPaint', () => {
+  const c = graphColors('dark')
+
+  it('draws a current link solid in the link colour, fading to the faded colour', () => {
+    expect(linkPaint(c, 'current')).toEqual({
+      color: c.link,
+      fadedColor: c.faded,
+      solidColor: c.link,
+      fadedSolidColor: c.faded,
+      dashSize: 0,
+      labelColor: c.foreground,
+      labelBackgroundColor: c.background,
+    })
+  })
+
+  it('draws an older link solid in the lighter older colour', () => {
+    expect(linkPaint(c, 'older')).toMatchObject({ color: c.olderLink, solidColor: c.olderLink, dashSize: 0 })
+  })
+
+  it('draws an invalid link dashed only, faded or not', () => {
+    expect(linkPaint(c, 'invalid')).toMatchObject({
+      color: c.invalidLink,
+      fadedColor: c.faded,
+      solidColor: 'transparent',
+      fadedSolidColor: 'transparent',
+      dashSize: 4,
+    })
   })
 })
 

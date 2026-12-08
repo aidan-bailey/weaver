@@ -44,7 +44,9 @@ func TestGetItemRefQuery_Shape(t *testing.T) {
 // the same user and item reopens the existing row instead of adding another.
 func TestEnsureItemConversationQuery_Shape(t *testing.T) {
 	for _, want := range []string{
-		"ON CONFLICT (user_id, work_item_id)",
+		// The uniqueness rule is a partial index (temp rows are exempt), which
+		// Postgres infers for ON CONFLICT only when the predicate is repeated.
+		"ON CONFLICT (user_id, work_item_id) WHERE NOT temporary",
 		"closed_at = NULL",
 	} {
 		if !strings.Contains(ensureItemConversationQuery, want) {
@@ -61,5 +63,59 @@ func TestListMessagesQuery_Shape(t *testing.T) {
 	}
 	if strings.Contains(listMessagesQuery, "user_id = $1") {
 		t.Error("listMessagesQuery filters by user_id = $1")
+	}
+}
+
+// TestCreateTempConversationQuery_Shape pins a temp chat's row: no item, the
+// temporary flag set, and the row returned for the caller.
+func TestCreateTempConversationQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"temporary",
+		"VALUES ($1, $2, NULL, true)",
+		"RETURNING ",
+	} {
+		if !strings.Contains(createTempConversationQuery, want) {
+			t.Errorf("createTempConversationQuery lacks %q", want)
+		}
+	}
+}
+
+// TestDeleteTempQuery_Shape pins that closing deletes only a temp row: a
+// General or item conversation can never be deleted through it.
+func TestDeleteTempQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"id = $1",
+		"AND temporary",
+	} {
+		if !strings.Contains(deleteTempQuery, want) {
+			t.Errorf("deleteTempQuery lacks %q", want)
+		}
+	}
+}
+
+// TestDeleteStaleTempQuery_Shape pins the sweep's delete: temp rows idle past
+// the cutoff whose process is not live, checked and deleted in one statement,
+// returning the rows so their keys can be revoked.
+func TestDeleteStaleTempQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"temporary",
+		"last_active_at < $1",
+		"id <> ALL($2::uuid[])",
+		"RETURNING ",
+	} {
+		if !strings.Contains(deleteStaleTempQuery, want) {
+			t.Errorf("deleteStaleTempQuery lacks %q", want)
+		}
+	}
+}
+
+// TestAssistantConversationColumns_Temporary pins that every conversation read
+// carries the temporary flag, which resolve relies on to tell a temp chat apart.
+func TestAssistantConversationColumns_Temporary(t *testing.T) {
+	if !strings.HasSuffix(assistantConversationColumns, ", temporary") {
+		t.Errorf("assistantConversationColumns does not end with temporary: %s", assistantConversationColumns)
+	}
+	if !strings.HasSuffix(qualifiedAssistantConversationColumns, ", c.temporary") {
+		t.Errorf("qualifiedAssistantConversationColumns does not end with c.temporary: %s", qualifiedAssistantConversationColumns)
 	}
 }

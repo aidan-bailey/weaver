@@ -52,6 +52,7 @@ func (h *AssistantHandler) Routes(r chi.Router) {
 	r.Get("/conversations", h.ListConversations)
 	r.Post("/conversations/items/open", h.OpenItem)
 	r.Post("/conversations/items", h.CreateItem)
+	r.Post("/conversations/temp", h.CreateTemp)
 	r.Get("/conversations/{conversationId}", h.ConversationByID)
 	r.Delete("/conversations/{conversationId}", h.NewChatByID)
 	r.Post("/conversations/{conversationId}/messages", h.SendByID)
@@ -400,7 +401,19 @@ func (h *AssistantHandler) openItem(w http.ResponseWriter, r *http.Request, crea
 	writeData(w, http.StatusOK, v)
 }
 
-// Close handles POST /api/v1/assistant/conversations/{conversationId}/close.
+// CreateTemp handles POST /api/v1/assistant/conversations/temp: a new temp
+// chat for the caller, which closing deletes.
+func (h *AssistantHandler) CreateTemp(w http.ResponseWriter, r *http.Request) {
+	v, err := h.svc.CreateTempConversation(r.Context(), model.AuthInfoFromContext(r.Context()))
+	if err != nil {
+		handleAssistantError(w, r, err, "assistant create temp conversation")
+		return
+	}
+	writeData(w, http.StatusCreated, v)
+}
+
+// Close handles POST /api/v1/assistant/conversations/{conversationId}/close
+// (for a temp chat it deletes the conversation).
 func (h *AssistantHandler) Close(w http.ResponseWriter, r *http.Request) {
 	conv, ok := conversationID(w, r)
 	if !ok {

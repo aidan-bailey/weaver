@@ -123,6 +123,9 @@ export interface AssistantStatusView {
   /** The admin's assistant_model and assistant_effort settings, which override model and effort for new chats; absent when unset. */
   model_setting?: string
   effort_setting?: string
+  /** The admin's assistant_temp_model and assistant_temp_effort settings for temp chats; absent when unset (sonnet at high). */
+  temp_model_setting?: string
+  temp_effort_setting?: string
   /** Weaver's configured BASE_URL, which the assistant's links are built from. */
   web_url?: string
 }
@@ -160,10 +163,13 @@ export interface AssistantItemRef {
   number: number
 }
 
-/** One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView). */
+/**
+ * One open chat tab (GET /assistant/conversations; api/internal/service/assistant.go AssistantTabView),
+ * or the temp chat POST /assistant/conversations/temp returns (kind 'temp', never listed).
+ */
 export interface AssistantTab {
   id: string
-  kind: 'general' | 'item'
+  kind: 'general' | 'item' | 'temp'
   item?: AssistantItemRef & { display_id: string; title: string }
   turn_in_flight: boolean
   awaiting_approval: boolean

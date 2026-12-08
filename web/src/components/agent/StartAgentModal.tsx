@@ -31,13 +31,19 @@ export function StartAgentModal({ projectKey, itemNumber, displayId, onClose, on
   const [splitting, setSplitting] = useState(false)
   const blocked = agentStartBlocked(repos ?? [])
 
-  function submit(e: FormEvent) {
+  // Awaited, not a per-call onSuccess: the start's refetch turns the header's
+  // Start button into the session badge, which unmounts this modal before the
+  // mutation settles, and TanStack Query skips per-call callbacks after unmount.
+  async function submit(e: FormEvent) {
     e.preventDefault()
     setError('')
-    start.mutate(
-      { source_repository_id: selected || undefined, instructions: instructions.trim() || undefined },
-      { onSuccess: onStarted, onError: (err) => setError(getLocalizedError(err, t, 'agent.startFailed')) },
-    )
+    try {
+      await start.mutateAsync({ source_repository_id: selected || undefined, instructions: instructions.trim() || undefined })
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'agent.startFailed'))
+      return
+    }
+    onStarted()
   }
 
   if (splitting) {
@@ -68,7 +74,7 @@ export function StartAgentModal({ projectKey, itemNumber, displayId, onClose, on
 
   return (
     <Modal open onClose={onClose} title={t('agent.startTitle', { displayId })}>
-      <form onSubmit={submit} className="space-y-4">
+      <form onSubmit={(e) => void submit(e)} className="space-y-4">
         {isLoading ? (
           <Spinner />
         ) : choices.usable.length === 0 ? (

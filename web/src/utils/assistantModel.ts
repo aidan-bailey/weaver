@@ -13,6 +13,20 @@ export function effectiveModelSettings(st: ModelFields): { model: string; effort
   }
 }
 
+/** What a temp chat starts with when its settings are unset (api/internal/service/assistant.go). */
+export const TEMP_CHAT_DEFAULT_MODEL = 'sonnet'
+export const TEMP_CHAT_DEFAULT_EFFORT = 'high'
+
+type TempModelFields = Pick<AssistantStatusView, 'temp_model_setting' | 'temp_effort_setting'>
+
+/** What a temp chat starts with: the admin's temp setting, else sonnet at high, per field. */
+export function effectiveTempModelSettings(st: TempModelFields): { model: string; effort: string } {
+  return {
+    model: st.temp_model_setting || TEMP_CHAT_DEFAULT_MODEL,
+    effort: st.temp_effort_setting || TEMP_CHAT_DEFAULT_EFFORT,
+  }
+}
+
 export type ModelSave = { kind: 'none' } | { kind: 'delete' } | { kind: 'set'; value: string }
 
 /** What saving the model field does: the trimmed text against the stored setting ('' when unset). */

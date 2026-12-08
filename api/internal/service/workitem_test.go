@@ -1016,6 +1016,8 @@ func (m *mockRevisionRepo) GetLatest(_ context.Context, workItemID uuid.UUID) (*
 	return latest, nil
 }
 
+// ListByWorkItem returns the newest revision first, as the real repository's
+// ORDER BY revision_number DESC does; map iteration alone has no order.
 func (m *mockRevisionRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUID) ([]model.DescriptionRevision, error) {
 	var out []model.DescriptionRevision
 	for _, r := range m.revisions {
@@ -1023,6 +1025,7 @@ func (m *mockRevisionRepo) ListByWorkItem(_ context.Context, workItemID uuid.UUI
 			out = append(out, *r)
 		}
 	}
+	slices.SortFunc(out, func(a, b model.DescriptionRevision) int { return b.RevisionNumber - a.RevisionNumber })
 	return out, nil
 }
 

@@ -527,6 +527,7 @@
   "errors.work_item_split_incomplete": "Die Aufteilung ist fehlgeschlagen und konnte nicht vollständig rückgängig gemacht werden. Prüfe die Beziehungen und Repositorys dieses Elements.",
   "errors.agent_repo_no_workspace": "Dieses Repository hat keinen Loom-Arbeitsbereich.",
   "errors.agent_instructions_too_long": "Die zusätzlichen Anweisungen sind zu lang (höchstens {{max}} Bytes).",
+  "errors.agent_launch_option_too_long": "Das Modell oder der Aufwand ist zu lang (höchstens {{max}} Bytes).",
   "errors.agent_user_missing": "Der Agentenbenutzer existiert nicht oder ist inaktiv.",
   "errors.agent_user_not_member": "Der Agentenbenutzer ist kein Mitglied dieses Projekts.",
   "errors.github_app_installation_inactive": "Nur eine aktive Installation kann einem Namensraum freigegeben werden.",

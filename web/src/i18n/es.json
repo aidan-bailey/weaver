@@ -527,6 +527,7 @@
   "errors.work_item_split_incomplete": "La división falló y no se pudo deshacer por completo. Revisa las relaciones y los repositorios de este elemento.",
   "errors.agent_repo_no_workspace": "Ese repositorio no tiene un espacio de trabajo de loom.",
   "errors.agent_instructions_too_long": "Las instrucciones adicionales son demasiado largas (como máximo {{max}} bytes).",
+  "errors.agent_launch_option_too_long": "El modelo o el esfuerzo es demasiado largo (como máximo {{max}} bytes).",
   "errors.agent_user_missing": "El usuario agente no existe o está inactivo.",
   "errors.agent_user_not_member": "El usuario agente no es miembro de este proyecto.",
   "errors.github_app_installation_inactive": "Solo se puede conceder una instalación activa a un espacio de nombres.",

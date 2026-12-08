@@ -527,6 +527,7 @@
   "errors.work_item_split_incomplete": "La division a échoué et n'a pas pu être entièrement annulée. Vérifiez les relations et les dépôts de cet élément.",
   "errors.agent_repo_no_workspace": "Ce dépôt n'a pas d'espace de travail loom.",
   "errors.agent_instructions_too_long": "Les instructions supplémentaires sont trop longues ({{max}} octets au maximum).",
+  "errors.agent_launch_option_too_long": "Le modèle ou le niveau d'effort est trop long ({{max}} octets au maximum).",
   "errors.agent_user_missing": "L'utilisateur agent n'existe pas ou est inactif.",
   "errors.agent_user_not_member": "L'utilisateur agent n'est pas membre de ce projet.",
   "errors.github_app_installation_inactive": "Seule une installation active peut être accordée à un espace de noms.",

@@ -115,6 +115,7 @@
   "errors.work_item_split_incomplete": "The split failed and couldn't be fully undone. Check this item's relations and repositories.",
   "errors.agent_repo_no_workspace": "That repository has no loom workspace.",
   "errors.agent_instructions_too_long": "The extra instructions are too long (at most {{max}} bytes).",
+  "errors.agent_launch_option_too_long": "The model or effort is too long (at most {{max}} bytes).",
   "errors.agent_user_missing": "The agent user doesn't exist or is inactive.",
   "errors.agent_user_not_member": "The agent user isn't a member of this project.",
   "errors.github_app_installation_inactive": "Only an active installation can be granted to a namespace.",

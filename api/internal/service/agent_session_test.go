@@ -919,6 +919,52 @@ func TestAgentStart_Account(t *testing.T) {
 	}
 }
 
+func TestAgentStart_ModelEffort(t *testing.T) {
+	e := newASEnv(t)
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Model: " opus ", Effort: " max "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.loom.created[0]; got.Model != "opus" || got.Effort != "max" {
+		t.Fatalf("sent loom model %q effort %q", got.Model, got.Effort)
+	}
+	stored := e.sessions.rows[row.ID]
+	if stored.Model == nil || *stored.Model != "opus" || stored.Effort == nil || *stored.Effort != "max" {
+		t.Fatalf("stored %+v", stored)
+	}
+
+	e = newASEnv(t)
+	row, err = e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.loom.created[0]; got.Model != "" || got.Effort != "" {
+		t.Fatalf("no choice must leave both to loom, sent %q %q", got.Model, got.Effort)
+	}
+	if stored := e.sessions.rows[row.ID]; stored.Model != nil || stored.Effort != nil {
+		t.Fatalf("no choice must store null, stored %+v", stored)
+	}
+}
+
+func TestAgentStart_LaunchOptionTooLong(t *testing.T) {
+	long := strings.Repeat("x", 65)
+	for _, in := range []StartAgentInput{{Model: long}, {Effort: long}} {
+		e := newASEnv(t)
+		_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, in)
+		_, params := model.ErrorKey(err)
+		if asKey(err) != "agent_launch_option_too_long" || !errors.Is(err, model.ErrValidation) || params["max"] != "64" {
+			t.Fatalf("%+v: %v", in, err)
+		}
+		if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+			t.Fatal("a refused start must write nothing")
+		}
+	}
+	e := newASEnv(t)
+	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Model: strings.Repeat("x", 64)}); err != nil {
+		t.Fatalf("64 bytes must pass: %v", err)
+	}
+}
+
 func TestAgentLaunchOptions_Success(t *testing.T) {
 	e := newASEnv(t)
 	e.loom.launch = loom.LaunchDefaults{Account: "work", Accounts: []string{"default", "work"}, Usage: []loom.AccountUsage{{Account: "work"}}, UsageStaleAfterS: 240}

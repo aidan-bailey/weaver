@@ -527,6 +527,7 @@
   "errors.work_item_split_incomplete": "拆分失败且无法完全撤销。请检查此事项的关系和仓库。",
   "errors.agent_repo_no_workspace": "该仓库没有 loom 工作区。",
   "errors.agent_instructions_too_long": "附加说明过长（最多 {{max}} 字节）。",
+  "errors.agent_launch_option_too_long": "模型或努力程度过长（最多 {{max}} 字节）。",
   "errors.agent_user_missing": "代理用户不存在或已停用。",
   "errors.agent_user_not_member": "代理用户不是此项目的成员。",
   "errors.github_app_installation_inactive": "只有有效的安装才能授权给命名空间。",

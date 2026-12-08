@@ -527,6 +527,7 @@
   "errors.work_item_split_incomplete": "분할에 실패했고 완전히 되돌리지 못했습니다. 이 항목의 관계와 저장소를 확인하세요.",
   "errors.agent_repo_no_workspace": "해당 저장소에는 loom 작업 공간이 없습니다.",
   "errors.agent_instructions_too_long": "추가 지침이 너무 깁니다(최대 {{max}}바이트).",
+  "errors.agent_launch_option_too_long": "모델 또는 노력 수준이 너무 깁니다(최대 {{max}}바이트).",
   "errors.agent_user_missing": "에이전트 사용자가 없거나 비활성 상태입니다.",
   "errors.agent_user_not_member": "에이전트 사용자가 이 프로젝트의 구성원이 아닙니다.",
   "errors.github_app_installation_inactive": "활성 설치만 네임스페이스에 허용할 수 있습니다.",

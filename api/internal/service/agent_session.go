@@ -31,6 +31,10 @@ const (
 	// bytes. The prompt is the agent's task, and loom's limit on the whole
 	// prompt leaves the room.
 	agentMaxTransitionPrompt = 48 << 10
+	// agentMaxLaunchOption caps the Start dialog's model and effort, in bytes
+	// after trimming. Loom checks the value against its own lists; the cap
+	// only keeps a script's oversized value out of the row.
+	agentMaxLaunchOption = 64
 	// agentCleanupTimeout bounds the cleanup of a start that failed, which runs
 	// on a context its caller can no longer cancel.
 	agentCleanupTimeout = 5 * time.Second
@@ -328,6 +332,11 @@ func errAgentRepoNoWorkspace() error {
 	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_no_workspace", "the repository has no loom workspace", nil)
 }
 
+func errAgentLaunchOptionTooLong() error {
+	return model.NewKeyedError(model.ErrValidation, "agent_launch_option_too_long", "the model or effort is too long",
+		map[string]string{"max": fmt.Sprint(agentMaxLaunchOption)})
+}
+
 func errAgentInstructionsTooLong() error {
 	return model.NewKeyedError(model.ErrValidation, "agent_instructions_too_long", "the extra instructions are too long",
 		map[string]string{"max": fmt.Sprint(agentMaxInstructions)})
@@ -420,9 +429,9 @@ func (s *AgentSessionService) projectFor(ctx context.Context, info *model.AuthIn
 
 // StartAgentInput is a start request: the repository (optional; the item must
 // have exactly one linked repository, with a loom workspace), the Start
-// dialog's extra instructions and account, and, for a start a workflow
-// transition triggers, the rendered prompt that is the agent's task and
-// whether to leave the item's status alone.
+// dialog's extra instructions, account, model and effort, and, for a start a
+// workflow transition triggers, the rendered prompt that is the agent's task
+// and whether to leave the item's status alone.
 type StartAgentInput struct {
 	SourceRepositoryID *uuid.UUID
 	Instructions       string
@@ -430,6 +439,11 @@ type StartAgentInput struct {
 	// the Start dialog; "" leaves it to the workspace's default. Workflow
 	// starts never set it.
 	Account string
+	// Model and Effort are loom's values for the session's --model and
+	// --effort, chosen in the Start dialog and stored on the row; "" leaves
+	// each to the workspace's setting. Workflow starts never set them.
+	Model  string
+	Effort string
 	// TransitionPrompt is the agent's task, rendered by the caller. It is
 	// trimmed and capped at agentMaxTransitionPrompt bytes.
 	TransitionPrompt string
@@ -469,6 +483,10 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	transitionPrompt := strings.TrimSpace(in.TransitionPrompt)
 	if len(transitionPrompt) > agentMaxTransitionPrompt {
 		return nil, errAgentTransitionPromptTooLong()
+	}
+	launchModel, launchEffort := strings.TrimSpace(in.Model), strings.TrimSpace(in.Effort)
+	if len(launchModel) > agentMaxLaunchOption || len(launchEffort) > agentMaxLaunchOption {
+		return nil, errAgentLaunchOptionTooLong()
 	}
 	repo, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID)
 	if err != nil {
@@ -515,6 +533,8 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		SourceRepositoryID: &repo.ID,
 		LoomWorkspace:      *repo.LoomWorkspace,
 		Title:              agentSessionTitle(displayID, item.Title),
+		Model:              optionalString(launchModel),
+		Effort:             optionalString(launchEffort),
 		StartedBy:          &info.UserID,
 		Status:             model.LoomSessionStarting,
 	}
@@ -543,6 +563,8 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		Title:     row.Title,
 		Prompt:    prompt,
 		Account:   strings.TrimSpace(in.Account),
+		Model:     launchModel,
+		Effort:    launchEffort,
 		MCPServers: map[string]loom.MCPServer{"weaver": {
 			Command: s.agentMCPCommand,
 			Env: map[string]string{
@@ -599,6 +621,14 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 		return loom.LaunchDefaults{}, loomError(err)
 	}
 	return opts, nil
+}
+
+// optionalString is s as a pointer, nil when s is empty.
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {

@@ -522,6 +522,7 @@ func TestAgentSessionHandler_LaunchOptions(t *testing.T) {
 	member := e.user(model.ProjectRoleMember)
 	e.loom.launch = loom.LaunchDefaults{
 		Account: "work", Accounts: []string{"default", "work"},
+		Model: "sonnet", Models: []string{"default", "sonnet", "opus"}, Effort: "high", Efforts: []string{"default", "high"},
 		Usage:            []loom.AccountUsage{{Account: "work", Plan: "max", FiveHour: &loom.UsageWindow{Pct: 42, ResetsAt: "2026-12-08T15:00:00Z"}, At: "2026-12-08T12:00:00Z"}},
 		UsageStaleAfterS: 240,
 	}
@@ -530,6 +531,10 @@ func TestAgentSessionHandler_LaunchOptions(t *testing.T) {
 	var got struct {
 		Account  string   `json:"account"`
 		Accounts []string `json:"accounts"`
+		Model    string   `json:"model"`
+		Models   []string `json:"models"`
+		Effort   string   `json:"effort"`
+		Efforts  []string `json:"efforts"`
 		Usage    []struct {
 			Account  string          `json:"account"`
 			FiveHour *map[string]any `json:"five_hour"`
@@ -543,6 +548,10 @@ func TestAgentSessionHandler_LaunchOptions(t *testing.T) {
 		len(got.Usage) != 1 || got.Usage[0].FiveHour == nil || (*got.Usage[0].FiveHour)["pct"] != float64(42) ||
 		got.Usage[0].SevenDay != nil || got.Usage[0].At != "2026-12-08T12:00:00Z" || got.UsageStaleAfterS != 240 {
 		t.Fatalf("launch options: %d %s", w.Code, w.Body.String())
+	}
+	if got.Model != "sonnet" || strings.Join(got.Models, ",") != "default,sonnet,opus" ||
+		got.Effort != "high" || strings.Join(got.Efforts, ",") != "default,high" {
+		t.Fatalf("launch options' model and effort: %s", w.Body.String())
 	}
 
 	if w := e.serve(http.MethodGet, ashBase+"/launch-options", "", member); w.Code != http.StatusOK {
@@ -561,6 +570,34 @@ func TestAgentSessionHandler_LaunchOptions(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable || ashErrorKey(t, w) != key {
 			t.Fatalf("loom %v: %d %s", err, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestAgentSessionHandler_StartSendsModelEffort(t *testing.T) {
+	e := newASHEnv(t, true)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"model":"opus","effort":"max"}`, e.starter(model.ProjectRoleMember))
+	var got struct {
+		Session struct {
+			Model  *string `json:"model"`
+			Effort *string `json:"effort"`
+		} `json:"session"`
+	}
+	srData(t, w, &got)
+	if w.Code != http.StatusCreated || e.loom.created[0].Model != "opus" || e.loom.created[0].Effort != "max" ||
+		got.Session.Model == nil || *got.Session.Model != "opus" || got.Session.Effort == nil || *got.Session.Effort != "max" {
+		t.Fatalf("start with model and effort: %d %s", w.Code, w.Body.String())
+	}
+
+	e = newASHEnv(t, true)
+	w = e.serve(http.MethodPost, ashBase+"/", `{}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"model":null`) || !strings.Contains(w.Body.String(), `"effort":null`) {
+		t.Fatalf("start without them: %d %s", w.Code, w.Body.String())
+	}
+
+	e = newASHEnv(t, true)
+	w = e.serve(http.MethodPost, ashBase+"/", `{"model":"`+strings.Repeat("x", 65)+`"}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusBadRequest || ashErrorKey(t, w) != "agent_launch_option_too_long" || len(e.loom.created) != 0 {
+		t.Fatalf("too long: %d %s", w.Code, w.Body.String())
 	}
 }
 

@@ -175,18 +175,18 @@ test.describe('Agents dock', () => {
         await saved;
 
         // Closed, it stays closed across a reload.
+        const prefsRead = (p: Page) =>
+          p.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/user/preferences'));
         saved = dockSaved(page);
+        // The save refetches the preferences; let that read finish, so the one awaited after the reload is the reload's.
+        const refetched = prefsRead(page);
         await dock.getByRole('button', { name: 'Close the Agents panel', exact: true }).click();
         await saved;
-        // The dock is closed before the preferences arrive, too: wait for the read that holds the saved value.
-        const loaded = page.waitForResponse(
-          async (r) =>
-            r.request().method() === 'GET' &&
-            new URL(r.url()).pathname.endsWith('/user/preferences') &&
-            ((await r.json()).data as { key: string; value: unknown }[]).some((p) => p.key === 'agent_dock_open' && p.value === false),
-        );
-        await page.reload();
-        await loaded;
+        await refetched;
+        // The dock is closed before the preferences arrive, too: wait for the read, and check it holds the saved value.
+        const [loaded] = await Promise.all([prefsRead(page), page.reload()]);
+        const prefs = (await loaded.json()).data as { key: string; value: unknown }[];
+        expect(prefs.find((p) => p.key === 'agent_dock_open')?.value).toBe(false);
         await expect(page.getByPlaceholder(/^Add a comment/)).toBeVisible();
         await expect(dock).toBeHidden();
 

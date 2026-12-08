@@ -137,6 +137,24 @@ func TestNeedsYouQuery_SkipsClosing(t *testing.T) {
 	}
 }
 
+func TestLoomSessionColumns_IncludeModelEffort(t *testing.T) {
+	for _, want := range []string{"model", "effort"} {
+		if !strings.Contains(loomSessionColumns, ", "+want+",") {
+			t.Errorf("loomSessionColumns lacks %q", want)
+		}
+	}
+}
+
+// Create runs only against Postgres; this pins that the insert writes the
+// start's model and effort beside the row's other fields.
+func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
+	for _, want := range []string{"model, effort)", "$8, $9)"} {
+		if !strings.Contains(createLoomSessionQuery, want) {
+			t.Errorf("createLoomSessionQuery lacks %q", want)
+		}
+	}
+}
+
 func TestLoomSessionColumns_IncludeClose(t *testing.T) {
 	for _, want := range []string{
 		"close_requested_at", "close_requested_by", "close_step", "close_error",

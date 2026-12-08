@@ -25,7 +25,7 @@ async function setUp(request: APIRequestContext, testUser: TestUser, testProject
 }
 
 test.describe('Agents page', () => {
-  test('lists running sessions, links to the Agent tab, and drops ended ones', async ({ page, request, testUser, testProject }) => {
+  test('lists running sessions, opens the Agents dock from a row, and drops ended ones', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(150000);
     const { repo, item } = await setUp(request, testUser, testProject);
     const displayId = `${testProject.key}-${item.item_number}`;
@@ -57,10 +57,14 @@ test.describe('Agents page', () => {
       await expect(row).toContainText(repo.name);
       await expect(row).toContainText('Needs you', { timeout: 45000 });
 
-      // The item links to its Agent tab, the session view.
-      await row.getByRole('link').click();
-      await expect(page).toHaveURL(new RegExp(`/items/${item.item_number}\\?tab=agent$`));
-      await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+      // The row's link opens the item with ?tab=agent, which the item page turns into the Agents dock and clears from the URL.
+      const link = row.getByRole('link');
+      await expect(link).toHaveAttribute('href', new RegExp(`/items/${item.item_number}\\?tab=agent$`));
+      await link.click();
+      await expect(page).toHaveURL(new RegExp(`/items/${item.item_number}$`));
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await expect(dock).toBeVisible({ timeout: 15000 });
+      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
 
       // A deleted repository (soft-deleted) shows as a dash, and the session stays listed.
       await page.goBack();

@@ -88,20 +88,52 @@ export async function sendAgentReply(
   if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
-/** A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it and assigned to testUser (only the assignee may start an agent). */
-export async function setUpAgentItem(request: APIRequestContext, testUser: TestUser, testProject: TestProject) {
+/**
+ * A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it
+ * and assigned to testUser (only the assignee may start an agent). `namespace` is the project's namespace.
+ */
+export async function setUpAgentItem(
+  request: APIRequestContext,
+  testUser: TestUser,
+  project: { key: string },
+  namespace = 'default',
+) {
   const adminToken = getAdminToken();
   const botId = await ensureLoomAgent(request, adminToken);
-  await api.addMember(request, testUser.token, testProject.key, botId, 'member');
+  await api.addMemberInNamespace(request, testUser.token, project.key, botId, 'member', namespace);
   const suffix = randomUUID().slice(0, 8);
-  const repo = await api.createNamespaceRepository(request, adminToken, 'default', {
+  const repo = await api.createNamespaceRepository(request, adminToken, namespace, {
     url: `https://git.example.test/e2e/agent-${suffix}`,
     name: `agent-repo-${suffix}`,
   });
-  await api.updateNamespaceRepository(request, adminToken, 'default', repo.id, { loom_workspace: LOOM_WORKSPACE });
-  await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
-  const item = await api.createWorkItem(request, testUser.token, testProject.key, {
+  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: LOOM_WORKSPACE });
+  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, namespace);
+  const item = await api.createWorkItem(request, testUser.token, project.key, {
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
-  });
-  return { repo, item, displayId: `${testProject.key}-${item.item_number}` };
+  }, namespace);
+  return { repo, item, displayId: `${project.key}-${item.item_number}`, namespace };
+}
+
+/**
+ * Starts the item's agent as testUser (POST .../agent-session) and waits until loom shows it waiting on its question.
+ * The poll's GET stores loom's state on the row, as the worker's sync would, so the user's agent lists are fresh.
+ */
+export async function startAgentAndWait(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+  namespace = 'default',
+): Promise<void> {
+  const url = `${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  const headers = { Authorization: `Bearer ${testUser.token}` };
+  const started = await request.post(url, { headers, data: {} });
+  if (started.status() !== 201) throw new Error(`Start agent failed (${started.status()}): ${await started.text()}`);
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    const res = await request.get(url, { headers });
+    if (res.ok() && (await res.json()).data.session.session_group === 'needs_you') return;
+    if (Date.now() > deadline) throw new Error(`Agent on ${projectKey}-${itemNumber} never reached needs_you`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
 }

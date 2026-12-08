@@ -20,7 +20,7 @@ test.describe('Agent sessions', () => {
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
 
-      // The Agent tab opens on the waiting session: the first turn and the question.
+      // Start opens the Agents dock on the waiting session: the first turn and the question.
       await expect(page.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
       const needsYou = page.getByRole('region', { name: 'Needs you', exact: true });
       await expect(needsYou.getByText('Which approach should I take?')).toBeVisible();
@@ -182,8 +182,11 @@ test.describe('Agent sessions', () => {
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
       const dialog = page.getByRole('dialog');
+      // The start opens the dock and saves that; wait for the save before leaving the page.
+      const dockSaved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/user/preferences/agent_dock_open'));
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
+      await dockSaved;
 
       // The start moved the item, and the page shows it without a reload.
       expect((await api.getWorkItem(request, testUser.token, testProject.key, item.item_number)).status).toBe('in_progress');
@@ -198,12 +201,11 @@ test.describe('Agent sessions', () => {
       await page.goto(`/d/projects/${testProject.key}/items/${other.item_number}`);
       // getByText also matches the hidden mobile header, so keep only what is shown.
       const hint = page.getByText('Assign this item to yourself to start an agent.').filter({ visible: true });
-      await expect(hint).toHaveCount(1, { timeout: 10000 });
+      // The Start above left the Agents dock open, and it shows this item too: the header's hint plus the pane's.
+      await expect(hint).toHaveCount(2, { timeout: 10000 });
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
-      // The Agent tab shows the hint in place of its Start button too.
-      await page.getByRole('button', { name: 'Agent', exact: true }).click();
-      await expect(page.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
-      await expect(hint).toHaveCount(2);
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await expect(dock.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
@@ -220,8 +222,9 @@ test.describe('Agent sessions', () => {
     try {
       const page = await context.newPage();
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
-      await page.getByRole('button', { name: 'Agent', exact: true }).click();
-      await expect(page.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await expect(dock.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
     } finally {
       await context.close();

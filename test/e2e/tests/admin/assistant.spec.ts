@@ -707,6 +707,38 @@ test.describe('AI assistant (admin)', () => {
     await expect(link).toHaveAttribute('href', `/d/projects/${key}/items/${beta.item_number}`);
   });
 
+  test('@ tags: a word after a slash is found, and a typed label finds what it names', async ({ page, request }) => {
+    await freshChat(request);
+    const key = projectKey();
+    const word = 'tagz' + randomUUID().replace(/[^a-f]/g, '').slice(0, 6);
+    await api.createProject(request, specAdmin().token, key, `Assistant ${key}`);
+    itemProjects.push(key);
+    const item = await api.createWorkItem(request, specAdmin().token, key, { title: `Fix login/${word} (urgent)`, type: 'task' });
+    await api.createMilestone(request, specAdmin().token, key, { name: `Sprint ${word}` });
+    await page.goto(`/d/projects/${key}/items`);
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    const listbox = panel.getByRole('listbox', { name: 'Tags', exact: true });
+    const options = panel.getByTestId('assistant-tag-option');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+
+    // A title word starts after "/" as it does after a space.
+    await input.pressSequentially(`@${word}`);
+    await expect(options.filter({ hasText: `${key}-${item.item_number}` })).toHaveCount(1, { timeout: 10000 });
+    await expect(listbox).toHaveAttribute('aria-busy', 'false');
+
+    // A milestone's label, as the chip and the transcript show it, finds the milestone from its prefix.
+    await input.fill('');
+    await input.pressSequentially(`@${key}:Spr`);
+    await expect(options.filter({ hasText: `Sprint ${word}` })).toHaveCount(1, { timeout: 10000 });
+    await expect(listbox).toHaveAttribute('aria-busy', 'false');
+
+    // A namespace slug before "/" narrows the search to that namespace.
+    await input.fill('');
+    await input.pressSequentially(`@default/${key}`);
+    await expect(options.filter({ hasText: `Assistant ${key}` })).toHaveCount(1, { timeout: 10000 });
+  });
+
   test('@ tags: a project tag sends its in-progress items and recent activity', async ({ page, request }) => {
     const seen = await freshChat(request);
     const key = projectKey();

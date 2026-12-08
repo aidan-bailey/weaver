@@ -154,6 +154,9 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
       }
       if (e.key === 'Escape') {
         e.preventDefault()
+        // A <Modal> around the input (the temp chat) closes on a document-level
+        // Escape; this one is the picker's alone.
+        e.stopPropagation()
         setDismissed(true)
         return
       }

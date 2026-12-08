@@ -1,5 +1,5 @@
 // Web Worker: answers each LayoutRequest with a LayoutResponse carrying the
-// same id, so the memory graph's ForceAtlas2 run stays off the main thread.
+// same id, so the memory graph's layout stays off the main thread.
 import {
   computeLayout,
   layoutIterations,
@@ -15,6 +15,6 @@ const scope = self as unknown as {
 
 scope.onmessage = (event) => {
   const { id, input, iterations } = event.data
-  const positions = computeLayout(input, iterations ?? layoutIterations(input.nodes.length))
-  scope.postMessage({ id, positions })
+  const result = computeLayout(input, iterations ?? layoutIterations(input.nodes.length))
+  scope.postMessage({ id, ...result })
 }

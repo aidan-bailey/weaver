@@ -89,7 +89,17 @@ interface GraphHandle {
   graphPosition(entityName: string): { x: number; y: number } | null;
   /** Names of the focused entities, sorted. */
   focusedEntities(): string[];
+  /** The camera's ratio: 1 at the first layout's extent, smaller zoomed in. */
+  cameraRatio(): number;
+  /** The colour the node is drawn in, or null if unknown or hidden. */
+  nodeColor(entityName: string): string | null;
+  /** Whether the node's name is forced on, left to the density rule or off, or null if unknown. */
+  nodeLabelVisibility(entityName: string): LabelVisibility | null;
+  /** The same for the relation label of the first drawn link from the source to the target. */
+  relationLabelVisibility(sourceName: string, targetName: string): LabelVisibility | null;
 }
+
+type LabelVisibility = 'auto' | 'visible' | 'hidden';
 
 function graphPosition(page: Page, name: string) {
   return page
@@ -114,6 +124,34 @@ function mountCount(page: Page) {
 function focusedEntities(page: Page) {
   return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.focusedEntities());
 }
+
+function cameraRatio(page: Page) {
+  return page.getByLabel('Memory graph').evaluate((el) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.cameraRatio());
+}
+
+function nodeColor(page: Page, name: string) {
+  return page
+    .getByLabel('Memory graph')
+    .evaluate((el, entity) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.nodeColor(entity), name);
+}
+
+function nodeLabelVisibility(page: Page, name: string) {
+  return page
+    .getByLabel('Memory graph')
+    .evaluate((el, entity) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.nodeLabelVisibility(entity), name);
+}
+
+function relationLabelVisibility(page: Page, source: string, target: string) {
+  return page
+    .getByLabel('Memory graph')
+    .evaluate(
+      (el, [from, to]) => (el as unknown as { memoryGraph: GraphHandle }).memoryGraph.relationLabelVisibility(from, to),
+      [source, target],
+    );
+}
+
+/** The faded colour of each theme, from graphColors in web/src/utils/memoryGraph.ts. */
+const FADED = { light: '#e5e7eb', dark: '#374151' };
 
 /** Waits until the first layout is drawn and the camera is still; a canvas still loading has no handle yet. */
 async function waitReady(page: Page) {
@@ -237,6 +275,67 @@ test.describe('Memory graph', () => {
     await expect(failed).toHaveCount(0);
   });
 
+  test('names are backed and forced on only for the focus, relation labels show when focused or zoomed in', async ({ page, request, testUser, testProject, repo }) => {
+    test.setTimeout(120_000);
+    expect(GRAPHITI_STUB_URL, 'GRAPHITI_STUB_URL is unset in the Docker stack: check the playwright service in docker-compose.e2e.yml').toBeTruthy();
+    // Edges: tests -> use the dev DB (invalid), commits -> small, tests -> run on a worktree DB.
+    await putMemory(request, testUser.token, repo.id, FEEDBACK, `---\nname: Tests\n---\n- ${DEV_DB}\n- commits: small\n`);
+    await putMemory(request, testUser.token, repo.id, DB_SETUP, `---\nname: DB\n---\n- ${WORKTREE_DB}\n`);
+    await page.goto(`/d/projects/${testProject.key}/repositories/${repo.id}/memories?graph=1`);
+    await reloadUntilSummary(page, '5 entities · 3 facts');
+    await waitReady(page);
+    await page.mouse.move(0, 0); // off the canvas
+    const layouts = await layoutCount(page);
+
+    // The overview: no relation label shows.
+    expect(await cameraRatio(page)).toBeGreaterThanOrEqual(0.5);
+    expect(await relationLabelVisibility(page, 'commits', 'small')).toBe('hidden');
+    expect(await nodeLabelVisibility(page, 'tests')).toBe('auto');
+
+    // Hovering tests: its name is forced on, a neighbour's follows the density rule, a node outside
+    // the focus is faded with its name hidden, and the focused links name their relations.
+    await hoverNode(page, 'tests');
+    await expect.poll(() => nodeLabelVisibility(page, 'tests')).toBe('visible');
+    expect(await nodeLabelVisibility(page, 'run on a worktree DB')).toBe('auto');
+    expect(await nodeLabelVisibility(page, 'commits')).toBe('hidden');
+    expect(await nodeColor(page, 'commits')).toBe(FADED.light);
+    expect(await relationLabelVisibility(page, 'tests', 'run on a worktree DB')).toBe('visible');
+    expect(await relationLabelVisibility(page, 'commits', 'small')).toBe('hidden');
+    await page.mouse.move(0, 0);
+    await expect.poll(() => relationLabelVisibility(page, 'tests', 'run on a worktree DB')).toBe('hidden');
+    expect(await nodeLabelVisibility(page, 'tests')).toBe('auto');
+
+    // Zoomed in past 2x, with no focus, the relation labels follow the density rule.
+    // Over tests, which the wheel zooms about, so it stays in view for the hover below.
+    const { x, y } = await nodePagePoint(page, 'tests');
+    await page.mouse.move(x, y);
+    await expect
+      .poll(
+        async () => {
+          await page.mouse.wheel(0, -100);
+          return cameraRatio(page);
+        },
+        { timeout: 15_000, intervals: [200] },
+      )
+      .toBeLessThan(0.5);
+    await page.mouse.move(0, 0);
+    await expect.poll(() => focusedEntities(page)).toEqual([]);
+    await waitReady(page);
+    await expect.poll(() => relationLabelVisibility(page, 'commits', 'small')).toBe('auto');
+    await hoverNode(page, 'tests');
+    await expect.poll(() => relationLabelVisibility(page, 'tests', 'run on a worktree DB')).toBe('visible');
+    await page.mouse.move(0, 0);
+    await expect.poll(() => relationLabelVisibility(page, 'tests', 'run on a worktree DB')).toBe('auto');
+
+    // The dark theme recolours the nodes, faded ones in its own faded colour, without a new layout.
+    const light = await nodeColor(page, 'commits');
+    await page.evaluate(() => document.documentElement.classList.toggle('dark'));
+    await expect.poll(() => nodeColor(page, 'commits')).not.toBe(light);
+    await hoverNode(page, 'tests');
+    await expect.poll(() => nodeColor(page, 'commits')).toBe(FADED.dark);
+    expect(await layoutCount(page)).toBe(layouts);
+  });
+
   test('older facts and the entity detail panel', async ({ page, request, testUser, testProject, repo }) => {
     test.setTimeout(120_000);
     expect(GRAPHITI_STUB_URL, 'GRAPHITI_STUB_URL is unset in the Docker stack: check the playwright service in docker-compose.e2e.yml').toBeTruthy();
@@ -322,6 +421,8 @@ test.describe('Memory graph', () => {
     await waitReady(page);
     const anchor = await viewportPoint(page, 'commits');
     expect(anchor, 'commits has no viewport point').not.toBeNull();
+    const colour = await nodeColor(page, 'commits');
+    expect(colour, 'commits has no colour').not.toBeNull();
     const extracting = page.getByRole('status').filter({ hasText: 'Extracting facts' });
     await expect(extracting).toBeVisible();
 
@@ -336,6 +437,8 @@ test.describe('Memory graph', () => {
     expect(after, 'commits has no viewport point').not.toBeNull();
     expect(Math.abs(after!.x - anchor!.x), `commits moved from ${JSON.stringify(anchor)} to ${JSON.stringify(after)}`).toBeLessThanOrEqual(1);
     expect(Math.abs(after!.y - anchor!.y), `commits moved from ${JSON.stringify(anchor)} to ${JSON.stringify(after)}`).toBeLessThanOrEqual(1);
+    // A merged node doesn't recolour the nodes already drawn (the clusters are the first layout's).
+    expect(await nodeColor(page, 'commits')).toBe(colour);
     // The real response says false once the new version is extracted.
     await expect(extracting).toHaveCount(0);
   });

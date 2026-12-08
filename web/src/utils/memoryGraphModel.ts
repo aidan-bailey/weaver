@@ -15,6 +15,9 @@ export type FactStatus = 'current' | 'invalid' | 'older'
 export interface EntityAttrs {
   label: string
   size: number
+  /** The name's font size in pixels. */
+  labelSize: number
+  facts: number
 }
 
 export interface FactAttrs {
@@ -48,18 +51,25 @@ export interface IdSets {
 /** What the view highlights: an entity with its neighbours, a fact with its two entities, or nothing. */
 export type Focus = { kind: 'entity'; id: string } | { kind: 'fact'; id: string } | null
 
-export const MIN_NODE_SIZE = 4
-export const MAX_NODE_SIZE = 16
-
 /** Invalid wins over older: a fact the panel judged false is drawn as such whichever file states it. */
 export function factStatus(f: MemoryGraphFact): FactStatus {
   if (!f.valid) return 'invalid'
   return f.current_in.length === 0 ? 'older' : 'current'
 }
 
-/** A node's size grows with the log of its fact count, from `MIN_NODE_SIZE` to `MAX_NODE_SIZE`. */
-export function entitySize(factCount: number): number {
-  return Math.min(MAX_NODE_SIZE, MIN_NODE_SIZE + 2 * Math.log2(1 + factCount))
+/** A node's radius in pixels: it grows with the square root of its fact count, capped at 14. */
+export function nodeRadius(facts: number): number {
+  return Math.min(14, 2 + Math.sqrt(facts))
+}
+
+/** A node's name size in pixels: 11 growing with the square root of its fact count, capped at 18. */
+export function nodeLabelSize(facts: number): number {
+  return Math.round(Math.min(18, 11 + 0.35 * Math.sqrt(facts)))
+}
+
+/** A relation as a link's label: lower-cased, with spaces for underscores (`DEPENDS_ON` is `depends on`). */
+export function relationText(relation: string): string {
+  return relation.toLowerCase().replaceAll('_', ' ')
 }
 
 /**
@@ -76,7 +86,7 @@ export function graphModel(g: MemoryGraph): GraphModel {
     edges.set(f.id, {
       source: f.source_entity_id,
       target: f.target_entity_id,
-      label: f.relation,
+      label: relationText(f.relation),
       status: factStatus(f),
     })
     counts.set(f.source_entity_id, (counts.get(f.source_entity_id) ?? 0) + 1)
@@ -85,7 +95,10 @@ export function graphModel(g: MemoryGraph): GraphModel {
     }
   }
   const nodes = new Map<string, EntityAttrs>()
-  for (const e of g.entities) nodes.set(e.id, { label: e.name, size: entitySize(counts.get(e.id) ?? 0) })
+  for (const e of g.entities) {
+    const facts = counts.get(e.id) ?? 0
+    nodes.set(e.id, { label: e.name, size: nodeRadius(facts), labelSize: nodeLabelSize(facts), facts })
+  }
   return { nodes, edges }
 }
 
@@ -98,7 +111,7 @@ export function diffModels(prev: GraphModel, next: GraphModel): ModelDiff {
   for (const [id, n] of next.nodes) {
     const p = prev.nodes.get(id)
     if (!p) d.addNodes.push(id)
-    else if (p.label !== n.label || p.size !== n.size) d.updateNodes.push(id)
+    else if ((Object.keys(n) as (keyof EntityAttrs)[]).some((k) => p[k] !== n[k])) d.updateNodes.push(id)
   }
   for (const id of prev.nodes.keys()) if (!next.nodes.has(id)) d.dropNodes.push(id)
   const rewired = new Set<string>()
@@ -115,7 +128,7 @@ export function diffModels(prev: GraphModel, next: GraphModel): ModelDiff {
 }
 
 /** 32-bit FNV-1a of a string's UTF-16 code units. */
-function hash(s: string): number {
+export function fnv1a(s: string): number {
   let h = 0x811c9dc5
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i)
@@ -129,8 +142,8 @@ const UNIT = 2 ** 32
 /** A deterministic point in the square `[-scale, scale]` for an ID, so a first layout is repeatable. */
 export function seedPosition(id: string, scale: number): Point {
   return {
-    x: (hash(id) / UNIT) * 2 * scale - scale,
-    y: (hash(`${id}#y`) / UNIT) * 2 * scale - scale,
+    x: (fnv1a(id) / UNIT) * 2 * scale - scale,
+    y: (fnv1a(`${id}#y`) / UNIT) * 2 * scale - scale,
   }
 }
 
@@ -143,8 +156,8 @@ export function placeNear(id: string, neighbours: Point[], jitter: number, fallb
   if (neighbours.length === 0) return seedPosition(id, fallbackScale)
   const mx = neighbours.reduce((s, p) => s + p.x, 0) / neighbours.length
   const my = neighbours.reduce((s, p) => s + p.y, 0) / neighbours.length
-  const angle = (hash(id) / UNIT) * 2 * Math.PI
-  const length = jitter * (0.5 + 0.5 * (hash(`${id}#r`) / UNIT))
+  const angle = (fnv1a(id) / UNIT) * 2 * Math.PI
+  const length = jitter * (0.5 + 0.5 * (fnv1a(`${id}#r`) / UNIT))
   return { x: mx + Math.cos(angle) * length, y: my + Math.sin(angle) * length }
 }
 
@@ -201,6 +214,17 @@ export function focusSet(v: VisibleGraph, focus: Focus): IdSets | null {
   const f = v.facts.find((x) => x.id === focus.id)
   if (!f || !inView.facts.has(f.id)) return null
   return { entities: new Set([f.source_entity_id, f.target_entity_id]), facts: new Set([f.id]) }
+}
+
+/**
+ * The entities whose names a focus always shows: the focused entity, or a focused fact's two
+ * entities. Null whenever `focusSet` is.
+ */
+export function focusAnchors(v: VisibleGraph, focus: Focus): Set<string> | null {
+  const lit = focusSet(v, focus)
+  if (lit === null || focus === null) return null
+  if (focus.kind === 'entity') return new Set([focus.id])
+  return lit.entities
 }
 
 /**

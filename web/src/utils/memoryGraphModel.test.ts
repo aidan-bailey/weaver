@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_NODE_SIZE,
-  MIN_NODE_SIZE,
   activeFocus,
   diffModels,
-  entitySize,
+  type GraphModel,
   factStatus,
+  focusAnchors,
   focusSet,
   graphModel,
+  nodeLabelSize,
+  nodeRadius,
   placeNear,
   placementScales,
+  relationText,
   searchEntities,
   seedPosition,
   visibleIds,
@@ -60,13 +62,28 @@ describe('factStatus', () => {
   })
 })
 
-describe('entitySize', () => {
-  it('grows with the log of the fact count and caps', () => {
-    expect(entitySize(0)).toBe(MIN_NODE_SIZE)
-    expect(entitySize(1)).toBe(6)
-    expect(entitySize(3)).toBe(8)
-    expect(entitySize(1000)).toBe(MAX_NODE_SIZE)
-    for (let n = 1; n < 40; n++) expect(entitySize(n + 1)).toBeGreaterThanOrEqual(entitySize(n))
+describe('nodeRadius', () => {
+  it('grows with the square root of the fact count and caps at 14', () => {
+    expect(nodeRadius(0)).toBe(2)
+    expect(nodeRadius(1)).toBe(3)
+    expect(nodeRadius(9)).toBe(5)
+    expect(nodeRadius(100)).toBe(12)
+    expect(nodeRadius(10_000)).toBe(14)
+  })
+})
+
+describe('nodeLabelSize', () => {
+  it('grows from 11 px with the square root of the facts and caps at 18', () => {
+    expect(nodeLabelSize(0)).toBe(11)
+    expect(nodeLabelSize(100)).toBe(15)
+    expect(nodeLabelSize(10_000)).toBe(18)
+  })
+})
+
+describe('relationText', () => {
+  it('lower-cases and spaces a relation', () => {
+    expect(relationText('DEPENDS_ON')).toBe('depends on')
+    expect(relationText('uses')).toBe('uses')
   })
 })
 
@@ -74,14 +91,14 @@ describe('graphModel', () => {
   it('makes a node per entity, sized by its facts, a self-loop counted once', () => {
     const m = graphModel(fixture)
     expect([...m.nodes.keys()]).toEqual(['E1', 'E2', 'E3', 'E4'])
-    expect(m.nodes.get('E1')).toEqual({ label: 'name E1', size: entitySize(2) })
-    expect(m.nodes.get('E3')!.size).toBe(entitySize(2))
-    expect(m.nodes.get('E4')!.size).toBe(entitySize(0))
+    expect(m.nodes.get('E1')).toEqual({ label: 'name E1', size: nodeRadius(2), labelSize: nodeLabelSize(2), facts: 2 })
+    expect(m.nodes.get('E3')).toMatchObject({ facts: 2, size: nodeRadius(2) })
+    expect(m.nodes.get('E4')).toMatchObject({ facts: 0, size: nodeRadius(0), labelSize: 11 })
   })
   it('makes an edge per fact, parallel facts kept, a fact with a missing entity dropped', () => {
     const m = graphModel(fixture)
     expect([...m.edges.keys()]).toEqual(['f1', 'f2', 'f3', 'f4'])
-    expect(m.edges.get('f2')).toEqual({ source: 'E1', target: 'E2', label: 'REL_f2', status: 'invalid' })
+    expect(m.edges.get('f2')).toEqual({ source: 'E1', target: 'E2', label: 'rel f2', status: 'invalid' })
     expect(m.edges.get('f4')).toMatchObject({ source: 'E3', target: 'E3', status: 'current' })
   })
 })
@@ -115,6 +132,16 @@ describe('diffModels', () => {
     expect(d.addNodes).toEqual([])
     expect(d.dropNodes).toEqual([])
     expect(d.updateNodes.sort()).toEqual(['E1', 'E2', 'E3', 'E4']) // E2 renamed; E1, E3, E4 sizes changed
+  })
+  it('updates a node whose only change is its fact count, even at the size cap', () => {
+    const base = graphModel(fixture)
+    const capped = (facts: number): GraphModel => ({
+      nodes: new Map([['E1', { label: 'name E1', size: nodeRadius(facts), labelSize: nodeLabelSize(facts), facts }]]),
+      edges: base.edges,
+    })
+    expect(nodeRadius(400)).toBe(nodeRadius(500))
+    expect(diffModels(capped(400), capped(500)).updateNodes).toEqual(['E1'])
+    expect(diffModels(capped(500), capped(500)).updateNodes).toEqual([])
   })
   it('adds and drops nodes', () => {
     const fewer: MemoryGraph = { ...fixture, entities: entities.slice(0, 3) }
@@ -203,6 +230,20 @@ describe('focus', () => {
     expect(focusSet(current, { kind: 'fact', id: 'f3' })).toBeNull()
     expect(focusSet(current, { kind: 'fact', id: 'f5' })).toBeNull() // names the missing entity EX
     expect(focusSet(current, { kind: 'entity', id: 'E4' })).toBeNull()
+  })
+})
+
+describe('focusAnchors', () => {
+  const all = visibleGraph(fixture, { file: '', showInvalid: true, showOlder: true })
+  it("is the entity for an entity focus and a fact's two entities for a fact focus", () => {
+    expect(focusAnchors(all, { kind: 'entity', id: 'E1' })).toEqual(new Set(['E1']))
+    expect(focusAnchors(all, { kind: 'fact', id: 'f2' })).toEqual(new Set(['E1', 'E2']))
+  })
+  it('is null for no focus or a target that is not in the view', () => {
+    expect(focusAnchors(all, null)).toBeNull()
+    const current = visibleGraph(fixture, { file: '', showInvalid: true, showOlder: false })
+    expect(focusAnchors(current, { kind: 'fact', id: 'f3' })).toBeNull()
+    expect(focusAnchors(current, { kind: 'entity', id: 'E4' })).toBeNull()
   })
 })
 

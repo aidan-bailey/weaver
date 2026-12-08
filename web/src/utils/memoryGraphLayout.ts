@@ -52,19 +52,23 @@ export interface LayoutResponse {
   clusters: LayoutClusters
 }
 
+/** The most iterations of each overlap-removal pass; more only adds time, the packing is settled by then. */
+const NOVERLAP_MAX_ITERATIONS = 40
+
 /** The pull of a link between two clusters, relative to 1 for a link inside one. */
 export const INTER_CLUSTER_WEIGHT = 0.02
 
 /**
- * Fewer ForceAtlas2 iterations for bigger graphs, so a layout stays within a few seconds. Measured in
- * Node on planted-partition graphs: about 2 s at 1,200 entities, 2.7 s at 2,500, 2.8 s at 3,300; the
- * overlap pass costs about 2 s of the largest and does not shrink with the count.
+ * Fewer ForceAtlas2 iterations for bigger graphs, so a first layout stays within a few seconds.
+ * Measured in a browser: 1,321 entities at 1000 iterations took 2.6 s; 3,303 at 300 took 3.4 s.
+ * Fewer than that leaves a big graph unsettled, and the overlap pass then presses it into a
+ * uniform disc with the clusters mixed.
  */
 export function layoutIterations(nodeCount: number): number {
-  if (nodeCount <= 1200) return 1000
-  if (nodeCount <= 2000) return 500
-  if (nodeCount <= 2500) return 300
-  return 100
+  if (nodeCount <= 1500) return 1000
+  if (nodeCount <= 2500) return 500
+  if (nodeCount <= 4000) return 300
+  return 150
 }
 
 /** A small seeded generator, so Louvain's random walk gives one answer for one graph. */
@@ -130,7 +134,7 @@ function removeOverlaps(ids: string[], positions: LayoutPositions, facts: (id: s
     graph.addNode(id, { x: positions[id].x, y: positions[id].y, size: (nodeRadius(facts(id)) + 1.2) * unit })
   }
   noverlap.assign(graph, {
-    maxIterations: 150,
+    maxIterations: NOVERLAP_MAX_ITERATIONS,
     settings: { margin: 0.6 * unit, ratio: 1, speed: 3, gridSize: 40 },
   })
   for (const id of ids) positions[id] = { x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') }

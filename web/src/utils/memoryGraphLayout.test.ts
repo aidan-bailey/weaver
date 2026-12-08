@@ -107,11 +107,14 @@ describe('computeLayout', () => {
 })
 
 describe('layoutIterations', () => {
-  it('uses fewer iterations for bigger graphs, never none', () => {
-    expect(layoutIterations(10)).toBe(1000)
-    expect(layoutIterations(3300)).toBe(100)
+  it('steps down at each tier boundary', () => {
+    const tiers: [number, number][] = [[10, 1000], [1500, 1000], [1501, 500], [2500, 500], [2501, 300], [4000, 300], [4001, 150], [100000, 150]]
+    for (const [count, iterations] of tiers) expect(layoutIterations(count)).toBe(iterations)
+  })
+
+  it('never gives a bigger graph more iterations, nor fewer than one', () => {
     let previous = Infinity
-    for (const n of [0, 1, 500, 1200, 1201, 2000, 2001, 2500, 2501, 3300, 5000, 100000]) {
+    for (const n of [0, 1, 500, 1500, 1501, 2500, 2501, 4000, 4001, 100000]) {
       const iterations = layoutIterations(n)
       expect(iterations).toBeLessThanOrEqual(previous)
       expect(iterations).toBeGreaterThanOrEqual(1)

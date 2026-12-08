@@ -2529,5 +2529,19 @@
   "memories.proposals.acceptConfirm": "Accept",
   "memories.proposals.accepted": "Proposal accepted",
   "memories.index.ranked": "Ranked by facts",
-  "memories.index.ordered": "Ordered by path"
+  "memories.index.ordered": "Ordered by path",
+  "assistant.tags.picker": "Tags",
+  "assistant.tags.kind.work_item": "Work items",
+  "assistant.tags.kind.project": "Projects",
+  "assistant.tags.kind.milestone": "Milestones",
+  "assistant.tags.kind.namespace": "Namespaces",
+  "assistant.tags.kind.repository": "Repositories",
+  "assistant.tags.kind.memories": "Repository memories",
+  "assistant.tags.loading": "Searching…",
+  "assistant.tags.none": "No matches",
+  "assistant.tags.searchFailed": "Search failed",
+  "assistant.tags.chips": "Tagged",
+  "errors.assistant_tag_invalid": "A tag in this message isn't valid. Delete it and pick it again from the @ search.",
+  "errors.assistant_tag_unavailable": "{{tag}} can't be found, or you can't see it. Delete the tag and try again.",
+  "errors.assistant_tags_too_many": "A message can tag at most {{max}} things."
 }

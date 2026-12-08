@@ -3,7 +3,7 @@ import type { CSSProperties, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { Plus, Sparkles, X } from 'lucide-react'
-import type { AssistantTab } from '@/api/assistantTypes'
+import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
@@ -32,6 +32,9 @@ import { ContextChip } from './ContextChip'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 const WIDTH_PREF = 'assistant_width'
+
+/** Send errors about what the message says: they show under the box, where it can be fixed. */
+const SEND_ERRORS_UNDER_BOX = ['assistant_skill_unknown', 'assistant_tag_invalid', 'assistant_tag_unavailable', 'assistant_tags_too_many']
 
 /** The docked assistant chat: a column at lg and up, an overlay below. */
 export function AssistantPanel(): ReactElement {
@@ -137,7 +140,7 @@ export function AssistantPanel(): ReactElement {
 
   const reportSendError = (err: unknown) => {
     const key = getErrorKey(err)
-    if (key === 'assistant_skill_unknown') {
+    if (key && SEND_ERRORS_UNDER_BOX.includes(key)) {
       setSkillError(getLocalizedError(err, t, 'assistant.sendFailed'))
     } else if (key !== 'assistant_turn_in_flight') {
       setActionError(getLocalizedError(err, t, 'assistant.sendFailed'))
@@ -145,7 +148,8 @@ export function AssistantPanel(): ReactElement {
   }
 
   /** Resolves true when the message was accepted, so the input can clear. */
-  const doSend = async (text: string): Promise<boolean> => {
+  const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
+    const tags = tagged.map((tag) => tag.ref)
     setActionError(null)
     setSkillError(null)
     if (draft) {
@@ -163,7 +167,7 @@ export function AssistantPanel(): ReactElement {
       }
       let sent = true
       try {
-        await send.mutateAsync({ conversationId: tab.id, text, context: null })
+        await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
       } catch (err) {
         sent = false
         reportSendError(err)
@@ -177,7 +181,7 @@ export function AssistantPanel(): ReactElement {
     setDroppedFor(null)
     setState((s) => addOptimisticUser(s, text))
     try {
-      await send.mutateAsync({ conversationId, text, context })
+      await send.mutateAsync({ conversationId, text, context, tags })
       return true
     } catch (err) {
       reportSendError(err)
@@ -338,6 +342,7 @@ export function AssistantPanel(): ReactElement {
           skills={skills}
           prefill={prefill}
           onPrefillApplied={clearPrefill}
+          tagContext={skillContext}
         />
       </footer>
 

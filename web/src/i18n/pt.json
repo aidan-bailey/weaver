@@ -2424,5 +2424,19 @@
   "memories.proposals.acceptConfirm": "Aceitar",
   "memories.proposals.accepted": "Proposta aceita",
   "memories.index.ranked": "Classificado por fatos",
-  "memories.index.ordered": "Ordenado por caminho"
+  "memories.index.ordered": "Ordenado por caminho",
+  "assistant.tags.picker": "Etiquetas",
+  "assistant.tags.kind.work_item": "Itens de trabalho",
+  "assistant.tags.kind.project": "Projetos",
+  "assistant.tags.kind.milestone": "Marcos",
+  "assistant.tags.kind.namespace": "Espaços de nomes",
+  "assistant.tags.kind.repository": "Repositórios",
+  "assistant.tags.kind.memories": "Memórias do repositório",
+  "assistant.tags.loading": "Pesquisando…",
+  "assistant.tags.none": "Nenhuma correspondência",
+  "assistant.tags.searchFailed": "A pesquisa falhou",
+  "assistant.tags.chips": "Etiquetado",
+  "errors.assistant_tag_invalid": "Uma etiqueta desta mensagem não é válida. Exclua-a e escolha-a novamente na pesquisa com @.",
+  "errors.assistant_tag_unavailable": "Não foi possível encontrar {{tag}}, ou você não pode vê-lo. Exclua a etiqueta e tente novamente.",
+  "errors.assistant_tags_too_many": "Uma mensagem pode etiquetar no máximo {{max}} itens."
 }

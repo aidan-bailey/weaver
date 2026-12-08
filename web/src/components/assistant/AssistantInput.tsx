@@ -3,9 +3,15 @@ import type { KeyboardEvent, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SendHorizontal } from 'lucide-react'
 import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
+import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
+import { useAssistantTagSearch } from '@/hooks/useAssistantTags'
+import { getLocalizedError } from '@/utils/apiError'
+import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagQuery } from '@/utils/assistantTags'
 import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
 import type { AssistantPrefill } from '@/contexts/assistantPanelContext'
 import { SkillPicker } from './SkillPicker'
+import { TagChips } from './TagChips'
+import { TagPicker } from './TagPicker'
 
 interface AssistantInputProps {
   /** A turn is running: the input waits for it. */
@@ -13,7 +19,7 @@ interface AssistantInputProps {
   /** The assistant cannot take messages (not signed in, unreachable). */
   disabled: boolean
   /** Resolves true once the message was accepted; the box keeps its text on false. */
-  onSend: (text: string) => Promise<boolean>
+  onSend: (text: string, tags: AssistantStoredTag[]) => Promise<boolean>
   /** Why the last send failed, shown under the box. */
   error: string | null
   /** The text changed: the panel drops the error. */
@@ -24,20 +30,42 @@ interface AssistantInputProps {
   prefill?: AssistantPrefill | null
   /** The prefill is in the box: the panel drops it. */
   onPrefillApplied?: (seq: number) => void
+  /** The namespace and project the `@` search is scoped to (the chat's or the page's). */
+  tagContext: { namespace?: string; projectKey?: string }
 }
 
-/** The message box: Enter sends, Shift+Enter starts a new line, `/` at the start opens the skill picker. */
-export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, prefill, onPrefillApplied }: AssistantInputProps): ReactElement {
+/**
+ * The message box: Enter sends, Shift+Enter starts a new line, `/` at the start
+ * opens the skill picker, and `@` opens the tag picker.
+ */
+export function AssistantInput({
+  busy,
+  disabled,
+  onSend,
+  error,
+  onEdit,
+  skills,
+  prefill,
+  onPrefillApplied,
+  tagContext,
+}: AssistantInputProps): ReactElement {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const [caret, setCaret] = useState(0)
   const [active, setActive] = useState(0)
-  // Escape closes the picker until the text changes again.
+  // Escape closes the open picker (only one can be open) until the text changes again.
   const [dismissed, setDismissed] = useState(false)
+  // What the person picked from the `@` popup; only those still written in the text count.
+  const [picks, setPicks] = useState<AssistantTagResult[]>([])
   const field = useRef<HTMLTextAreaElement | null>(null)
   const pickerBox = useRef<HTMLDivElement | null>(null)
   const pendingCaret = useRef<number | null>(null)
   const sending = useRef(false)
+  // The text now in the box, for a send that finishes after more typing.
+  const latestText = useRef(text)
+  useEffect(() => {
+    latestText.current = text
+  }, [text])
   const blocked = busy || disabled
   const appliedSeq = useRef<number | null>(null)
   // Bumped by each prefill so the focus effect runs even when the text did not change.
@@ -55,10 +83,17 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
     const all = pickerEntries(skills ?? { shared: [], personal: [] }, query)
     return [...all.filter((e) => e.group === 'shared'), ...all.filter((e) => e.group === 'personal')]
   }, [skills, query])
+  // The tag query is null whenever the skill query is not, so at most one popup is open.
+  const tq = query === null ? tagQuery(text, caret) : null
+  const tagOpen = !blocked && !dismissed && tq !== null
+  const tagSearch = useAssistantTagSearch(tagOpen ? tq.query : null, tagContext)
+  const tagResults = useMemo(() => orderTagResults(tagSearch.data ?? []), [tagSearch.data])
+  const tagError = tagSearch.isError ? getLocalizedError(tagSearch.error, t, 'assistant.tags.searchFailed') : null
+  const anyOpen = open || tagOpen
   // A press anywhere but the box and the picker closes the picker. A row's own
   // press is inside the picker, so a pick still lands.
   useEffect(() => {
-    if (!open) return
+    if (!anyOpen) return
     const close = (e: MouseEvent) => {
       const target = e.target as Node | null
       if (target && (field.current?.contains(target) || pickerBox.current?.contains(target))) return
@@ -66,8 +101,8 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
     }
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
-  }, [open])
-  const activeRow = Math.min(active, Math.max(entries.length - 1, 0))
+  }, [anyOpen])
+  const activeRow = Math.min(active, Math.max(open ? entries.length - 1 : tagResults.length - 1, 0))
 
   // A pick moves the caret after the inserted command once the new text is in the box.
   useLayoutEffect(() => {
@@ -83,6 +118,7 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
     if (!prefill || appliedSeq.current === prefill.seq) return
     appliedSeq.current = prefill.seq
     setText(prefill.text)
+    setPicks([])
     setCaret(prefill.text.length)
     setActive(0)
     setDismissed(false)
@@ -115,10 +151,14 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
     const trimmed = raw.trim()
     if (!trimmed || blocked || sending.current) return
     sending.current = true
+    const tags = countedTags(raw, picks).map(storedFromResult)
     try {
-      if (await onSend(trimmed)) {
-        // Text typed while the send was running stays.
-        setText((cur) => (cur === raw ? '' : cur))
+      if (await onSend(trimmed, tags)) {
+        // Text typed while the send was running stays, and so do the picks it holds.
+        if (latestText.current === raw) {
+          setText('')
+          setPicks([])
+        }
         setCaret(0)
       }
     } finally {
@@ -135,8 +175,39 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
     onEdit()
   }
 
+  const pickTag = (r: AssistantTagResult) => {
+    if (!tq) return
+    const next = applyTagPick(text, tq.start, caret, r.label)
+    setPicks((p) => addTagPick(p, r))
+    pendingCaret.current = next.caret
+    setText(next.text)
+    setCaret(next.caret)
+    setActive(0)
+    onEdit()
+  }
+
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return
+    if (tagOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (tagResults.length === 0) return
+        e.preventDefault()
+        const step = e.key === 'ArrowDown' ? 1 : -1
+        setActive((activeRow + step + tagResults.length) % tagResults.length)
+        return
+      }
+      // With nothing to pick, Enter sends as usual and Tab keeps its normal job.
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && tagResults.length > 0) {
+        e.preventDefault()
+        pickTag(tagResults[activeRow])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setDismissed(true)
+        return
+      }
+    }
     if (open) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (entries.length === 0) return
@@ -166,10 +237,21 @@ export function AssistantInput({ busy, disabled, onSend, error, onEdit, skills, 
 
   return (
     <div className="space-y-1">
+      <TagChips tags={countedTags(text, picks)} />
       <div className="relative flex items-end gap-2">
-        {open && (
+        {anyOpen && (
           <div ref={pickerBox} className="contents">
-            <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+            {open ? (
+              <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+            ) : (
+              <TagPicker
+                results={tagResults}
+                active={activeRow}
+                loading={tagSearch.isLoading}
+                error={tagError}
+                onPick={pickTag}
+              />
+            )}
           </div>
         )}
         <textarea

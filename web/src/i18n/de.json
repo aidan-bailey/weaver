@@ -2424,5 +2424,19 @@
   "memories.proposals.acceptConfirm": "Annehmen",
   "memories.proposals.accepted": "Vorschlag angenommen",
   "memories.index.ranked": "Nach Fakten gewichtet",
-  "memories.index.ordered": "Nach Pfad sortiert"
+  "memories.index.ordered": "Nach Pfad sortiert",
+  "assistant.tags.picker": "Verweise",
+  "assistant.tags.kind.work_item": "Arbeitselemente",
+  "assistant.tags.kind.project": "Projekte",
+  "assistant.tags.kind.milestone": "Meilensteine",
+  "assistant.tags.kind.namespace": "Namensräume",
+  "assistant.tags.kind.repository": "Code-Repositories",
+  "assistant.tags.kind.memories": "Repository-Erinnerungen",
+  "assistant.tags.loading": "Suche läuft…",
+  "assistant.tags.none": "Keine Treffer",
+  "assistant.tags.searchFailed": "Suche fehlgeschlagen",
+  "assistant.tags.chips": "Verwiesen auf",
+  "errors.assistant_tag_invalid": "Ein Verweis in dieser Nachricht ist ungültig. Lösche ihn und wähle ihn erneut über die @-Suche aus.",
+  "errors.assistant_tag_unavailable": "{{tag}} wurde nicht gefunden, oder du kannst es nicht sehen. Lösche den Verweis und versuche es erneut.",
+  "errors.assistant_tags_too_many": "Eine Nachricht kann höchstens {{max}} Dinge verlinken."
 }

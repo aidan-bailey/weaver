@@ -397,7 +397,11 @@ func (r *tagRenderer) repository(ref model.AssistantTagRef) (tagSection, model.A
 	sort.Strings(keys)
 
 	heading := "### Repository " + cleanText(rp.Repo.Name, preambleMaxValueLen)
-	linkLine := "Link: " + cleanText(rp.Repo.URL, tagTitleMax)
+	var linkLines []string // the Weaver page first, when a linked project in scope gives one
+	if path != "" {
+		linkLines = append(linkLines, "Link: "+r.link(path))
+	}
+	urlLine := "URL: " + cleanText(rp.Repo.URL, tagTitleMax)
 	idLine := "repository_id: " + rp.Repo.ID.String() + " (for search_repository_code and read_repository_file)"
 	branch := "unknown"
 	if b := cleanText(deref(rp.Repo.DefaultBranch), preambleMaxValueLen); b != "" {
@@ -407,15 +411,16 @@ func (r *tagRenderer) repository(ref model.AssistantTagRef) (tagSection, model.A
 	if desc == "" {
 		desc = "(none)"
 	}
-	lines := []string{
-		heading,
-		linkLine,
+	lines := append([]string{heading}, linkLines...)
+	lines = append(lines,
+		urlLine,
 		idLine,
-		"Namespace: " + rp.NamespaceSlug + " · Full name: " + nameOr(rp.Repo.FullName, "none") + " · Default branch: " + branch,
-		"Description: " + desc,
-		"Linked projects: " + joinOr(keys, "none"),
-	}
-	return tagSection{full: strings.Join(lines, "\n"), short: short(heading, linkLine, idLine)},
+		"Namespace: "+rp.NamespaceSlug+" · Full name: "+nameOr(rp.Repo.FullName, "none")+" · Default branch: "+branch,
+		"Description: "+desc,
+		"Linked projects: "+joinOr(keys, "none"),
+	)
+	shortLines := append([]string{"Tag: " + label}, linkLines...)
+	return tagSection{full: strings.Join(lines, "\n"), short: short(heading, append(shortLines, idLine)...)},
 		model.AssistantStoredTag{Kind: ref.Kind, Label: label, Path: path, Ref: ref}, nil
 }
 
@@ -439,17 +444,27 @@ func (r *tagRenderer) memories(ref model.AssistantTagRef) (tagSection, model.Ass
 	_, path := r.s.repoPaths(rp, r.ctxID, r.byID)
 
 	heading := "### Memories of " + cleanText(rp.Repo.Name, preambleMaxValueLen)
+	var linkLines []string // the memories page, when a linked project in scope gives one
+	if path != "" {
+		linkLines = append(linkLines, "Link: "+r.link(path))
+	}
 	idLine := "repository_id: " + rp.Repo.ID.String() + " (for search_memories and read_memory)"
 	index, cut := cutMemoryIndex(set.Index)
 	index, _ = cleanBlockText(index, len(index))
-	lines := []string{heading, idLine, "Files: " + strconv.Itoa(len(set.Files))}
+	lines := append([]string{heading}, linkLines...)
+	lines = append(lines, idLine,
+		"Namespace: "+rp.NamespaceSlug+" · Repository: "+cleanText(rp.Repo.Name, preambleMaxValueLen),
+		"Files: "+strconv.Itoa(len(set.Files)))
 	if index = strings.TrimSpace(index); index != "" {
 		lines = append(lines, index)
 	}
-	if cut {
+	// set.IndexTruncated: the memory service already stopped the index at its
+	// own line limit, which can leave a short index with files missing.
+	if cut || set.IndexTruncated {
 		lines = append(lines, tagIndexCutNote)
 	}
-	return tagSection{full: strings.Join(lines, "\n"), short: short(heading, idLine)},
+	shortLines := append([]string{"Tag: " + label}, linkLines...)
+	return tagSection{full: strings.Join(lines, "\n"), short: short(heading, append(shortLines, idLine)...)},
 		model.AssistantStoredTag{Kind: ref.Kind, Label: label, Path: path, Ref: ref}, nil
 }
 

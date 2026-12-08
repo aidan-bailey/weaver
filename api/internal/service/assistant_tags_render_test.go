@@ -325,19 +325,23 @@ func TestAssistantTagRender_RepositoryAndMemories(t *testing.T) {
 		model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: f.loom.Repo.ID.String()},
 		model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: f.weaver.Repo.ID.String()})
 	for _, want := range []string{
-		"### Repository loom\nLink: https://github.com/aidan/loom\n",
+		"### Repository loom\nLink: https://weaver.example/personal/projects/ADEVT/repositories/" + f.loom.Repo.ID.String() + "\nURL: https://github.com/aidan/loom\n",
 		"repository_id: " + f.loom.Repo.ID.String() + " (for search_repository_code and read_repository_file)\n",
 		"Namespace: personal · Full name: aidan/loom · Default branch: main\n",
 		"Description: The loom.\n",
 		"Linked projects: ADEVT\n",
-		"### Memories of loom\nrepository_id: " + f.loom.Repo.ID.String() + " (for search_memories and read_memory)\nFiles: 3\n- [a](a.md) — first\n- [b](b.md) — second",
-		"### Memories of weaver\n",
+		"### Memories of loom\nLink: https://weaver.example/personal/projects/ADEVT/repositories/" + f.loom.Repo.ID.String() + "/memories\nrepository_id: " + f.loom.Repo.ID.String() + " (for search_memories and read_memory)\nNamespace: personal · Repository: loom\nFiles: 3\n- [a](a.md) — first\n- [b](b.md) — second",
+		"### Memories of weaver\nrepository_id: " + f.weaver.Repo.ID.String() + " (for search_memories and read_memory)\nNamespace: personal · Repository: weaver\nFiles: 40\n",
 		"Files: 40\n",
 		"(index cut: find the rest with search_memories and open files with read_memory)",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
 		}
+	}
+	// A repository with no linked project in scope has no Weaver link, only its URL.
+	if strings.Contains(block, "### Memories of weaver\nLink:") {
+		t.Errorf("a memories section with no page path has a Link line:\n%s", block)
 	}
 	// The third section's index is cut on a line boundary within 8 KiB.
 	idx := block[strings.Index(block, "Files: 40\n")+len("Files: 40\n"):]
@@ -350,6 +354,31 @@ func TestAssistantTagRender_RepositoryAndMemories(t *testing.T) {
 		tags[1].Label != "@loom:memories" || tags[1].Path != wantPath+"/memories" ||
 		tags[2].Label != "@weaver:memories" || tags[2].Path != "" {
 		t.Fatalf("tags = %+v", tags)
+	}
+}
+
+func TestAssistantTagRender_RepositoryWithoutPathHasNoLinkLine(t *testing.T) {
+	f := newRenderFixture()
+	f.weaver.Repo.URL = "https://github.com/aidan/weaver"
+	f.repos.rows = []model.ScopedSourceRepo{f.weaver}
+	block, _ := f.render(t, model.AssistantTagRef{Kind: model.AssistantTagRepository, RepositoryID: f.weaver.Repo.ID.String()})
+	if !strings.HasPrefix(block[strings.Index(block, "### Repository"):], "### Repository weaver\nURL: https://github.com/aidan/weaver\n") {
+		t.Fatalf("block:\n%s", block)
+	}
+}
+
+func TestAssistantTagRender_MemoriesNoteWhenUpstreamTruncatedIndex(t *testing.T) {
+	f := newRenderFixture()
+	f.memories[f.loom.Repo.ID] = &MemorySet{
+		Files: make([]model.MemoryVersion, 250), Index: "- [a](a.md) — first\n", IndexTruncated: true}
+	block, _ := f.render(t, model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: f.loom.Repo.ID.String()})
+	if !strings.Contains(block, "- [a](a.md) — first\n(index cut: find the rest with search_memories and open files with read_memory)") {
+		t.Fatalf("no cut note after a short, truncated index:\n%s", block)
+	}
+	f.memories[f.loom.Repo.ID] = &MemorySet{Files: make([]model.MemoryVersion, 1), Index: "- [a](a.md) — first\n"}
+	block, _ = f.render(t, model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: f.loom.Repo.ID.String()})
+	if strings.Contains(block, "index cut") {
+		t.Fatalf("cut note on an untruncated index:\n%s", block)
 	}
 }
 
@@ -427,11 +456,36 @@ func TestAssistantTagRender_BudgetShortForm(t *testing.T) {
 		t.Fatalf("tags = %d", len(tags))
 	}
 	if !strings.Contains(block, "### Memories of repo0\n") ||
-		!strings.Contains(block, "### Memories of repo9 (details left out for size)\nrepository_id: "+ids[9]+" (for search_memories and read_memory)") {
+		!strings.Contains(block, "### Memories of repo9 (details left out for size)\nTag: @repo9:memories\nrepository_id: "+ids[9]+" (for search_memories and read_memory)") {
 		t.Fatalf("short form missing:\n%.300s", block)
 	}
 	if strings.Count(block, "(details left out for size)") < 5 {
 		t.Fatalf("only %d short sections", strings.Count(block, "(details left out for size)"))
+	}
+}
+
+// A repository section is small enough to fit any budget the memories leave,
+// so its short form is read off the section itself.
+func TestAssistantTagRender_RepositoryShortFormNamesLabelLinkAndID(t *testing.T) {
+	f := newRenderFixture()
+	f.repos.rows = []model.ScopedSourceRepo{f.loom}
+	ctx, info := context.Background(), &model.AuthInfo{}
+	scope, err := f.scope.ResolveScope(ctx, info, model.ScopeQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &tagRenderer{s: f.svc, ctx: ctx, info: info, scope: scope, byID: scope.ByID(),
+		keyCount: map[string]int{}, base: "https://weaver.example"}
+	sec, _, err := r.repository(model.AssistantTagRef{Kind: model.AssistantTagRepository, RepositoryID: f.loom.Repo.ID.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := f.loom.Repo.ID.String()
+	want := "### Repository loom (details left out for size)\nTag: @loom\n" +
+		"Link: https://weaver.example/personal/projects/ADEVT/repositories/" + id + "\n" +
+		"repository_id: " + id + " (for search_repository_code and read_repository_file)"
+	if sec.short != want {
+		t.Fatalf("short = %q\nwant %q", sec.short, want)
 	}
 }
 

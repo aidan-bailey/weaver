@@ -18,8 +18,10 @@
 //     GET /chats/archive is a small zip, and POST /kill deletes the session.
 //   - launch defaults: GET /launch-defaults?workspace=<name> offers the accounts
 //     `default` (the workspace default) and `work` with their plan usage, `work`'s
-//     sample an hour old and so stale; an unknown workspace is 400, and a create
-//     naming an account outside them is 400, as loom answers both;
+//     sample an hour old and so stale, and loom's own model and effort lists with
+//     `sonnet` and `high` as the workspace's settings; an unknown workspace is 400,
+//     and a create naming an account, model or effort outside them is 400, as loom
+//     answers both;
 //   - memory sync: PUT /api/v1/weaver stores Weaver's origin and the Loom Agent
 //     key as loom does (204), refusing a key without the wvk_ prefix or a URL
 //     that is not an http(s) origin with a 400 quoting neither.
@@ -35,6 +37,9 @@ const TOKEN = process.env.LOOM_TOKEN || 'e2e-loom-token'
 const LEGACY_WORKSPACE = 'weaver-e2e-legacy'
 const WORKSPACES = [{ name: 'weaver-e2e', label: 'Weaver E2E' }, { name: LEGACY_WORKSPACE, label: 'Weaver E2E (legacy loom)' }]
 const ACCOUNTS = ['default', 'work']
+// Loom's lists (config.ClaudeModelAliases() and config.ClaudeEfforts).
+const MODELS = ['default', 'sonnet', 'opus', 'fable', 'haiku']
+const EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max']
 const QUESTION = {
   question: 'Which approach should I take?',
   header: 'Approach',
@@ -142,6 +147,12 @@ function create(res, body) {
   if (typeof body.account === 'string' && body.account !== '' && !ACCOUNTS.includes(body.account)) {
     return send(res, 400, { error: `account "${body.account}" is not registered` })
   }
+  for (const [name, allowed] of [['model', MODELS], ['effort', EFFORTS]]) {
+    const v = body[name]
+    if (typeof v === 'string' && v !== '' && !allowed.includes(v)) {
+      return send(res, 400, { error: `${name} "${v}": want one of ${allowed.join(', ')}` })
+    }
+  }
   if ([...body.title].length > 32) return send(res, 400, { error: 'title cannot be longer than 32 characters' })
   if ([...sessions.values()].some((s) => s.title === body.title)) {
     return send(res, 409, { error: `the workspace already holds a session titled ${body.title}` })
@@ -160,8 +171,9 @@ function create(res, body) {
 }
 
 // launchDefaults answers GET /launch-defaults?workspace=<name> in loom's shape:
-// the default account, the accounts and every account's plan usage, with
-// windows that reset in the future and `work`'s sample past the stale bound.
+// the default account, the accounts, the model and effort settings with loom's
+// lists, and every account's plan usage, with windows that reset in the future
+// and `work`'s sample past the stale bound.
 function launchDefaults(res, query) {
   if (query.get('workspace') === LEGACY_WORKSPACE) return send(res, 404, { error: 'not found' })
   if (!WORKSPACES.some((w) => w.name === query.get('workspace'))) return send(res, 400, { error: 'workspace: no such workspace' })
@@ -169,7 +181,7 @@ function launchDefaults(res, query) {
   const at = (offset) => new Date(Date.now() + offset).toISOString()
   send(res, 200, {
     account: 'default', accounts: ACCOUNTS,
-    model: '', models: [], permission_mode: '', permission_modes: [], effort: '', efforts: [],
+    model: 'sonnet', models: MODELS, permission_mode: '', permission_modes: [], effort: 'high', efforts: EFFORTS,
     usage: [
       { account: 'default', plan: 'max', five_hour: { pct: 42, resets_at: at(2 * H) }, seven_day: { pct: 18, resets_at: at(72 * H) }, at: at(0) },
       { account: 'work', plan: 'max', five_hour: { pct: 91, resets_at: at(H) }, seven_day: { pct: 64, resets_at: at(48 * H) }, at: at(-H) },

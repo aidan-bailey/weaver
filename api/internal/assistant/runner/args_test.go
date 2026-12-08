@@ -27,7 +27,7 @@ func TestClaudeArgs_Fresh(t *testing.T) {
 		"--allowedTools", prefixed(assistant.ReadOnlyTools),
 		"--disallowedTools", prefixed(assistant.DisallowedTools),
 		"--permission-prompt-tool", "mcp__assistant__approve",
-		"--append-system-prompt", "be helpful",
+		"--system-prompt", "be helpful",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("args\n got %q\nwant %q", got, want)

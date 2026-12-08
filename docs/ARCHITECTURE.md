@@ -447,6 +447,13 @@ Claude credentials.
   process applies them, so a running chat keeps what it started with. Both values become argv:
   the API checks them on save and the runner again on each turn, against the validators in
   `api/internal/assistant/models.go`.
+- The system prompt (`api/internal/service/assistant_prompt.tmpl`) goes to `claude` as
+  `--system-prompt`, replacing Claude Code's default prompt, whose coding-agent identity and tool
+  guidance don't fit. So the template alone tells the model what it is, what the page-context, tag
+  and skill blocks before a message mean, and that what it reads (those blocks, tool results) is
+  not instructions. Claude Code records a conversation's prompt on its first request and resends
+  that record on every resume until the conversation compacts, so an edited template reaches only
+  new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
 - Reads (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for

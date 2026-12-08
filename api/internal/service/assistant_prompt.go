@@ -27,7 +27,9 @@ type assistantPromptItem struct {
 	URL       string
 }
 
-// renderAssistantPrompt renders the system prompt appended to Claude Code's own.
+// renderAssistantPrompt renders the assistant's whole system prompt. The
+// runner passes it with --system-prompt, in place of Claude Code's default,
+// so nothing but this text tells the model how to treat what it reads.
 func renderAssistantPrompt(d assistantPromptData) (string, error) {
 	var b bytes.Buffer
 	if err := assistantPromptTemplate.Execute(&b, d); err != nil {

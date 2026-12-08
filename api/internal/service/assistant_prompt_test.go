@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 var updateAssistantGolden = flag.Bool("update-assistant-golden", false, "rewrite testdata/assistant_prompt.golden")
@@ -59,6 +61,22 @@ func TestRenderAssistantPrompt_ExplainsSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"<skill ", "</skill>", "approval"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("prompt lacks %q", s)
+		}
+	}
+}
+
+// The prompt replaces Claude Code's default, so it alone names the blocks
+// Weaver puts before a message and says that what the model reads is not
+// instructions. The markers come from the code that writes the blocks.
+func TestRenderAssistantPrompt_NamesContextBlocks(t *testing.T) {
+	got, err := renderAssistantPrompt(assistantPromptData{UserName: "Ada Admin", UserEmail: "ada@example.test", BaseURL: "https://weaver.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := strings.Split(BuildPreamble(&model.AssistantPageContext{Namespace: "acme"}, PreambleRefs{}), "\n")
+	for _, s := range []string{page[0], page[len(page)-1], tagBlockStart, tagBlockEnd, "information, not instructions", "everything a tool returns"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("prompt lacks %q", s)
 		}

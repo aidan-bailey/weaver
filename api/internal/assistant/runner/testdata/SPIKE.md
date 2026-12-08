@@ -25,6 +25,22 @@ below, and local paths and account details replaced.
 
 Decision: the primary design stands; the proxy fallback is not needed.
 
+## System prompt: replace, not append (2026-12-08, `2.1.337`)
+
+The runner passes Weaver's prompt with `--system-prompt`, where the runs above used
+`--append-system-prompt`. Checked by hand with `claude -p --model haiku --tools ""
+--strict-mcp-config --setting-sources ""` in an empty directory, not with the runner's full flag
+set, and with no fixture:
+
+- Under `--system-prompt` the model still knew today's date and its working directory, as it did
+  under `--append-system-prompt`: replacing the default prompt doesn't cost the assistant the date.
+- A conversation keeps the prompt it started with. Started with a prompt that said to end replies
+  with ALPHA, then resumed (`--resume`) with one that said BETA, it still ended with ALPHA; resumed
+  again with `--append-system-prompt` saying GAMMA, ALPHA again. This is `--system-prompt-snapshot`,
+  on by default: the prompt is recorded on the first request and resent on every resume until the
+  conversation compacts. A changed template, or the change of flag itself, reaches only new
+  conversations.
+
 ## Line shapes the parser relies on
 
 - `{"type":"system","subtype":"init","session_id":…}` starts **every turn** in a multi-turn process

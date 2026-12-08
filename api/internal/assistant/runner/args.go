@@ -23,8 +23,10 @@ const (
 
 // ProcessSpec is what one claude process is started with.
 type ProcessSpec struct {
-	ClaudePath      string
-	MCPConfigPath   string
+	ClaudePath    string
+	MCPConfigPath string
+	// SystemPrompt replaces Claude Code's default prompt (--system-prompt):
+	// the assistant is no coding agent, so this text carries every rule it needs.
 	SystemPrompt    string
 	ResumeSessionID string
 	// Model and Effort become --model and --effort; empty leaves Claude Code's default.
@@ -80,7 +82,7 @@ func ClaudeArgs(s ProcessSpec) []string {
 		"--allowedTools", weaverTools(assistant.ReadOnlyTools),
 		"--disallowedTools", weaverTools(assistant.DisallowedTools),
 		"--permission-prompt-tool", approvalTool,
-		"--append-system-prompt", s.SystemPrompt,
+		"--system-prompt", s.SystemPrompt,
 	}
 	if s.Model != "" {
 		args = append(args, "--model", s.Model)

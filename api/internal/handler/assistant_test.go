@@ -1078,3 +1078,34 @@ func TestAssistantHandler_SendTagErrors(t *testing.T) {
 		t.Fatalf("a refused tag reached the runner: %d turns", n)
 	}
 }
+
+// The send endpoint's tag validation runs in the real AssistantTagService; it
+// refuses a bad list before the service reads anything, so none of its
+// dependencies are needed.
+func TestAssistantHandler_SendTagValidation(t *testing.T) {
+	e := newAhtEnvWithTags(t, service.NewAssistantTagService(service.AssistantTagDeps{}))
+	elevenRefs := make([]string, 11)
+	for i := range elevenRefs {
+		elevenRefs[i] = fmt.Sprintf(`{"kind":"work_item","namespace":"personal","project_key":"ADEVT","number":%d}`, i+1)
+	}
+	for name, c := range map[string]struct{ tags, key string }{
+		"eleven distinct tags":    {"[" + strings.Join(elevenRefs, ",") + "]", "assistant_tags_too_many"},
+		"a repository id no UUID": {`[{"kind":"repository","repository_id":"not-a-uuid"}]`, "assistant_tag_invalid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := e.serve("POST", ahtBase+"/conversation/messages", `{"text":"hi","tags":`+c.tags+`}`, e.admin)
+			if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != c.key {
+				t.Fatalf("%d %s", w.Code, w.Body)
+			}
+			if c.key == "assistant_tags_too_many" && !strings.Contains(w.Body.String(), `"max":"10"`) {
+				t.Errorf("max param missing from %s", w.Body)
+			}
+		})
+	}
+	e.runner.mu.Lock()
+	n := len(e.runner.turns)
+	e.runner.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a refused tag list reached the runner: %d turns", n)
+	}
+}

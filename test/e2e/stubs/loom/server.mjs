@@ -2,7 +2,9 @@
 // docs/superpowers/specs/2026-11-30-loom-integration-design.md, section 1).
 // Dependency-free on purpose. It checks the bearer token the way loom does and
 // answers like loom:
-//   - one workspace, "weaver-e2e";
+//   - two workspaces, "weaver-e2e" and "weaver-e2e-legacy" (whose launch defaults
+//     answer 404, as a loom older than launch-defaults on the integration
+//     listener does);
 //   - a created session waits on one question (needs_you) until it is
 //     answered, then it is your_turn; every reply adds a turn and leaves the
 //     session Ready with a fresh `since` (as loom does when a turn ends); a
@@ -30,7 +32,8 @@ import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7421)
 const TOKEN = process.env.LOOM_TOKEN || 'e2e-loom-token'
-const WORKSPACES = [{ name: 'weaver-e2e', label: 'Weaver E2E' }]
+const LEGACY_WORKSPACE = 'weaver-e2e-legacy'
+const WORKSPACES = [{ name: 'weaver-e2e', label: 'Weaver E2E' }, { name: LEGACY_WORKSPACE, label: 'Weaver E2E (legacy loom)' }]
 const ACCOUNTS = ['default', 'work']
 const QUESTION = {
   question: 'Which approach should I take?',
@@ -160,6 +163,7 @@ function create(res, body) {
 // the default account, the accounts and every account's plan usage, with
 // windows that reset in the future and `work`'s sample past the stale bound.
 function launchDefaults(res, query) {
+  if (query.get('workspace') === LEGACY_WORKSPACE) return send(res, 404, { error: 'not found' })
   if (!WORKSPACES.some((w) => w.name === query.get('workspace'))) return send(res, 400, { error: 'workspace: no such workspace' })
   const H = 3_600_000
   const at = (offset) => new Date(Date.now() + offset).toISOString()

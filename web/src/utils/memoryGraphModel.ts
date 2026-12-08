@@ -99,7 +99,7 @@ export function diffModels(prev: GraphModel, next: GraphModel): ModelDiff {
   for (const [id, n] of next.nodes) {
     const p = prev.nodes.get(id)
     if (!p) d.addNodes.push(id)
-    else if (p.label !== n.label || p.size !== n.size) d.updateNodes.push(id)
+    else if ((Object.keys(n) as (keyof EntityAttrs)[]).some((k) => p[k] !== n[k])) d.updateNodes.push(id)
   }
   for (const id of prev.nodes.keys()) if (!next.nodes.has(id)) d.dropNodes.push(id)
   const rewired = new Set<string>()

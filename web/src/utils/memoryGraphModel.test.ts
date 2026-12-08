@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   activeFocus,
   diffModels,
+  type GraphModel,
   factStatus,
   focusSet,
   graphModel,
@@ -113,6 +114,16 @@ describe('diffModels', () => {
     expect(d.addNodes).toEqual([])
     expect(d.dropNodes).toEqual([])
     expect(d.updateNodes.sort()).toEqual(['E1', 'E2', 'E3', 'E4']) // E2 renamed; E1, E3, E4 sizes changed
+  })
+  it('updates a node whose only change is its fact count, even at the size cap', () => {
+    const base = graphModel(fixture)
+    const capped = (facts: number): GraphModel => ({
+      nodes: new Map([['E1', { label: 'name E1', size: nodeRadius(facts), facts }]]),
+      edges: base.edges,
+    })
+    expect(nodeRadius(400)).toBe(nodeRadius(500))
+    expect(diffModels(capped(400), capped(500)).updateNodes).toEqual(['E1'])
+    expect(diffModels(capped(500), capped(500)).updateNodes).toEqual([])
   })
   it('adds and drops nodes', () => {
     const fewer: MemoryGraph = { ...fixture, entities: entities.slice(0, 3) }

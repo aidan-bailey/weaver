@@ -479,6 +479,7 @@
   "errors.loom_unreachable": "Loom ist gerade nicht erreichbar.",
   "errors.loom_unauthorized": "Loom hat das Integrationstoken von Weaver abgelehnt.",
   "errors.loom_rejected": "Loom hat die Anfrage abgelehnt: {{message}}",
+  "errors.loom_launch_defaults_unsupported": "Dieser Loom kann Weaver seine Konten nicht auflisten. Aktualisiere Loom.",
   "errors.close_wrap_up_failed": "Der Abschluss des Agenten konnte nicht vorbereitet werden; neuer Versuch folgt.",
   "errors.loom_chats_unreadable": "Loom kann den Chat-Ordner dieser Sitzung nicht lesen, daher wurde sie nicht geschlossen.",
   "errors.loom_archive_busy": "Loom erstellt das Chat-Archiv noch; neuer Versuch folgt.",

@@ -1019,6 +1019,7 @@ func main() {
 									r.Get("/", agentSessions.Get)
 									r.Post("/", agentSessions.Start)
 									r.Get("/turns", agentSessions.Turns)
+									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)
 									r.Post("/close", agentSessions.Close)

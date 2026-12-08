@@ -67,6 +67,7 @@
   "errors.loom_unreachable": "Loom can't be reached right now.",
   "errors.loom_unauthorized": "Loom refused Weaver's integration token.",
   "errors.loom_rejected": "Loom refused the request: {{message}}",
+  "errors.loom_launch_defaults_unsupported": "This loom can't list its accounts for Weaver. Update loom.",
   "errors.close_wrap_up_failed": "Couldn't prepare the agent's wrap-up; retrying.",
   "errors.loom_chats_unreadable": "Loom can't read this session's chat folder, so it wasn't closed.",
   "errors.loom_archive_busy": "Loom is still building the chat archive; retrying.",

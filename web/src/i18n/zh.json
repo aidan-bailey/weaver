@@ -479,6 +479,7 @@
   "errors.loom_unreachable": "目前无法连接到 loom。",
   "errors.loom_unauthorized": "loom 拒绝了 Weaver 的集成令牌。",
   "errors.loom_rejected": "loom 拒绝了该请求：{{message}}",
+  "errors.loom_launch_defaults_unsupported": "此 loom 无法向 Weaver 列出其账户。请更新 loom。",
   "errors.close_wrap_up_failed": "无法准备代理的收尾；正在重试。",
   "errors.loom_chats_unreadable": "Loom 无法读取此会话的聊天文件夹，因此未关闭会话。",
   "errors.loom_archive_busy": "Loom 仍在生成聊天归档；正在重试。",

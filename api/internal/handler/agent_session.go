@@ -183,6 +183,9 @@ func toAgentArchiveResponse(a *service.AgentArchive) agentArchiveResponse {
 type startAgentSessionRequest struct {
 	SourceRepositoryID *string `json:"source_repository_id"`
 	Instructions       string  `json:"instructions"`
+	// Account is loom's name for the account to run on; "" or absent leaves
+	// it to the workspace's default.
+	Account string `json:"account"`
 }
 
 // Get handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session
@@ -284,7 +287,7 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	in := service.StartAgentInput{Instructions: req.Instructions}
+	in := service.StartAgentInput{Instructions: req.Instructions, Account: req.Account}
 	if req.SourceRepositoryID != nil {
 		id, ok := parseOptionalUUID(w, req.SourceRepositoryID, "invalid source_repository_id")
 		if !ok {
@@ -298,6 +301,30 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeData(w, http.StatusCreated, map[string]any{"session": toAgentSessionResponse(row)})
+}
+
+// LaunchOptions handles GET …/agent-session/launch-options?source_repository_id=<uuid>:
+// loom's accounts, default account and plan usage for the item's repository's
+// workspace, for the Start dialog's account picker.
+func (h *AgentSessionHandler) LaunchOptions(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	var repoID *uuid.UUID
+	if v := r.URL.Query().Get("source_repository_id"); v != "" {
+		id, ok := parseOptionalUUID(w, &v, "invalid source_repository_id")
+		if !ok {
+			return
+		}
+		repoID = &id
+	}
+	opts, err := h.svc.LaunchOptions(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, repoID)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read loom launch defaults")
+		return
+	}
+	writeData(w, http.StatusOK, opts)
 }
 
 // Turns handles GET …/agent-session/turns

@@ -479,6 +479,7 @@
   "errors.loom_unreachable": "現在 loom に接続できません。",
   "errors.loom_unauthorized": "loom が Weaver の連携トークンを拒否しました。",
   "errors.loom_rejected": "loom がリクエストを拒否しました: {{message}}",
+  "errors.loom_launch_defaults_unsupported": "この loom は Weaver にアカウントを一覧表示できません。loom を更新してください。",
   "errors.close_wrap_up_failed": "エージェントのまとめを準備できませんでした。再試行しています。",
   "errors.loom_chats_unreadable": "loom がこのセッションのチャットフォルダーを読み取れないため、閉じられませんでした。",
   "errors.loom_archive_busy": "loom がチャットのアーカイブをまだ作成中です。再試行します。",

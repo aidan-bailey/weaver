@@ -183,6 +183,9 @@ func TestApplyTransitionAction_PolicyTable(t *testing.T) {
 					if p := e.loom.created[len(e.loom.created)-1].Prompt; !strings.Contains(p, "## Task\n\n"+startPrompt) {
 						t.Errorf("created prompt lacks the task:\n%s", p)
 					}
+					if a := e.loom.created[len(e.loom.created)-1].Account; a != "" {
+						t.Errorf("a workflow start must leave the account to the workspace default, sent %q", a)
+					}
 				case DispatchPrompted:
 					if d.RowID != seeded.ID {
 						t.Error("prompted reports another row")

@@ -479,6 +479,7 @@
   "errors.loom_unreachable": "تعذّر الوصول إلى loom حاليًا.",
   "errors.loom_unauthorized": "رفض loom رمز التكامل الخاص بـ Weaver.",
   "errors.loom_rejected": "رفض loom الطلب: {{message}}",
+  "errors.loom_launch_defaults_unsupported": "لا يستطيع loom هذا عرض حساباته لـ Weaver. حدّث loom.",
   "errors.close_wrap_up_failed": "تعذّر إعداد ختام الوكيل؛ جارٍ إعادة المحاولة.",
   "errors.loom_chats_unreadable": "لا يستطيع loom قراءة مجلد محادثات هذه الجلسة، لذلك لم يتم إغلاقها.",
   "errors.loom_archive_busy": "لا يزال loom يُنشئ أرشيف المحادثات؛ تتم إعادة المحاولة.",

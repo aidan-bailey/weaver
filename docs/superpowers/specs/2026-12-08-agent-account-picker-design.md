@@ -64,7 +64,9 @@ The owner picked A.
 - Service: `AgentSessionService.LaunchOptions(ctx, info, projectKey,
   itemNumber, repoID)`: requires owner/admin/member (not the assignee),
   resolves the workspace with `pickRepo` as Start does, calls loom, and
-  maps loom errors through `loomError`. `StartAgentInput.Account`
+  maps loom errors through `loomError`, except a 404 (a loom older than
+  ADEVT-402), which is a 503 `loom_launch_defaults_unsupported` rather than
+  a 500 (builder's call). `StartAgentInput.Account`
   (trimmed) goes into the create request.
 - Route: `GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session/launch-options?source_repository_id=<uuid>`,
   answering `{account, accounts, usage, usage_stale_after_s}`; the start

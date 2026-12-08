@@ -4,6 +4,7 @@ import {
   answerAgentAsk,
   closeAgentSession,
   copyAgentNow,
+  getAgentLaunchOptions,
   getAgentSession,
   getArchivedChat,
   getAgentTurns,
@@ -130,6 +131,19 @@ export function useNeedsYouCount(): number | undefined {
     select: needsYouBadge,
   })
   return data
+}
+
+/**
+ * useAgentLaunchOptions reads loom's accounts and their usage for the Start dialog, per repository.
+ * A failure is final (no retry): the dialog then hides the picker and loom uses its default account.
+ */
+export function useAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string) {
+  return useQuery({
+    queryKey: [...agentSessionQueryKey(projectKey, itemNumber, namespace), 'launch-options', repoId],
+    queryFn: () => getAgentLaunchOptions(projectKey, itemNumber, repoId, namespace),
+    enabled: repoId !== '',
+    retry: false,
+  })
 }
 
 export function useStartAgentSession(projectKey: string, itemNumber: number, namespace?: string) {

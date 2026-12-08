@@ -5,8 +5,15 @@ import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { useItemRepos } from '@/hooks/useRepositories'
-import { useStartAgentSession } from '@/hooks/useAgentSession'
-import { agentRepoChoices, agentStartBlocked, repoDisplayName } from '@/utils/agentSession'
+import { useAgentLaunchOptions, useStartAgentSession } from '@/hooks/useAgentSession'
+import {
+  agentAccountChoices,
+  agentAccountLabel,
+  agentRepoChoices,
+  agentSelectedAccount,
+  agentStartBlocked,
+  repoDisplayName,
+} from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { SplitWorkItemModal } from './SplitWorkItemModal'
 import { ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
@@ -26,6 +33,13 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   const choices = agentRepoChoices(repos ?? [])
   const [repoId, setRepoId] = useState('')
   const selected = repoId || choices.preselect
+  // The picker shows only with two or more accounts from loom; loading or a failure hides it, and the
+  // start then leaves the account to loom's default. The fetch time stands in for "now" when judging
+  // a stale sample (Date.now() in render is impure).
+  const launch = useAgentLaunchOptions(projectKey, itemNumber, selected, namespace)
+  const accounts = agentAccountChoices(launch.data, launch.dataUpdatedAt)
+  const [account, setAccount] = useState('')
+  const selectedAccount = agentSelectedAccount(accounts, account)
   const [instructions, setInstructions] = useState('')
   const [error, setError] = useState('')
   const start = useStartAgentSession(projectKey, itemNumber, namespace)
@@ -39,7 +53,11 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
     e.preventDefault()
     setError('')
     try {
-      await start.mutateAsync({ source_repository_id: selected || undefined, instructions: instructions.trim() || undefined })
+      await start.mutateAsync({
+        source_repository_id: selected || undefined,
+        instructions: instructions.trim() || undefined,
+        account: selectedAccount || undefined,
+      })
     } catch (err) {
       setError(getLocalizedError(err, t, 'agent.startFailed'))
       return
@@ -88,6 +106,13 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
             ))}
             {choices.unusable.map((r) => (
               <option key={r.id} value={r.id} disabled>{t('agent.repositoryNoWorkspace', { name: r.full_name ?? r.name })}</option>
+            ))}
+          </Select>
+        )}
+        {accounts && (
+          <Select label={t('agent.account')} value={selectedAccount} onChange={(e) => setAccount(e.target.value)}>
+            {accounts.options.map((o) => (
+              <option key={o.name} value={o.name}>{agentAccountLabel(o, t, launch.dataUpdatedAt)}</option>
             ))}
           </Select>
         )}

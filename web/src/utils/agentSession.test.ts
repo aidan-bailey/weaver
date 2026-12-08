@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { AgentChat, AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { TFunction } from 'i18next'
+import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import {
@@ -23,6 +24,11 @@ import {
   isLive,
   loomSessionUrl,
   sessionsByItem,
+  agentAccountChoices,
+  agentAccountLabel,
+  agentSelectedAccount,
+  usageStale,
+  type AgentAccountOption,
 } from './agentSession'
 
 const row = (over: Partial<AgentSession> = {}): AgentSession => ({
@@ -327,5 +333,83 @@ describe('agentStartableBy', () => {
     expect(agentStartableBy(null, 'u1')).toBe(false)
     expect(agentStartableBy(undefined, undefined)).toBe(false)
     expect(agentStartableBy('u1', null)).toBe(false)
+  })
+})
+
+describe('the Start dialog account picker', () => {
+  const NOW = Date.parse('2026-12-08T12:00:00Z')
+  const ago = (s: number) => new Date(NOW - s * 1000).toISOString()
+  const inFuture = (s: number) => new Date(NOW + s * 1000).toISOString()
+  const EN: Record<string, string> = {
+    'agent.accountDefault': '{{name}} (default)',
+    'agent.accountWindow5h': '5h {{share}}',
+    'agent.accountWindow7d': '7d {{share}}',
+    'agent.accountWindowReset': 'reset',
+    'agent.accountStale': 'stale',
+    'agent.accountNoUsage': 'no usage yet',
+  }
+  const t = ((key: string, vars?: Record<string, string>) =>
+    (EN[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, v: string) => vars?.[v] ?? '')) as unknown as TFunction
+  const entry = (account: string, over: Partial<AgentAccountUsage> = {}): AgentAccountUsage => ({
+    account, plan: 'max', five_hour: { pct: 42.4, resets_at: inFuture(3600) }, seven_day: { pct: 18, resets_at: inFuture(86400) },
+    at: ago(10), ...over,
+  })
+  const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
+    account: 'work', accounts: ['default', 'work', 'spare'],
+    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, ...over,
+  })
+  const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
+    name: 'work', isDefault: false, usage: entry('work'), stale: false, ...over,
+  })
+
+  it('hides without options or with fewer than two accounts', () => {
+    expect(agentAccountChoices(undefined, NOW)).toBeNull()
+    expect(agentAccountChoices(opts({ accounts: [] }), NOW)).toBeNull()
+    expect(agentAccountChoices(opts({ accounts: ['work'] }), NOW)).toBeNull()
+  })
+
+  it('lists the accounts in order, marks the default, and preselects it', () => {
+    const c = agentAccountChoices(opts(), NOW)!
+    expect(c.options.map((o) => o.name)).toEqual(['default', 'work', 'spare'])
+    expect(c.options.filter((o) => o.isDefault).map((o) => o.name)).toEqual(['work'])
+    expect(c.preselect).toBe('work')
+    const [def, work, spare] = c.options
+    expect(def.stale).toBe(true)
+    expect(work.stale).toBe(false)
+    expect(work.usage?.account).toBe('work')
+    expect(spare.usage).toBeUndefined()
+    expect(spare.stale).toBe(false)
+  })
+
+  it('preselects the first account when the default is not listed', () => {
+    const c = agentAccountChoices(opts({ account: 'gone' }), NOW)!
+    expect(c.preselect).toBe('default')
+    expect(c.options.some((o) => o.isDefault)).toBe(false)
+  })
+
+  it('keeps a choice the workspace offers, else falls back to the preselect', () => {
+    const c = agentAccountChoices(opts(), NOW)
+    expect(agentSelectedAccount(null, 'work')).toBe('')
+    expect(agentSelectedAccount(c, 'spare')).toBe('spare')
+    expect(agentSelectedAccount(c, 'other')).toBe('work')
+    expect(agentSelectedAccount(c, '')).toBe('work')
+  })
+
+  it('calls a sample stale once it is the bound old', () => {
+    expect(usageStale(ago(240), 240, NOW)).toBe(true)
+    expect(usageStale(ago(239), 240, NOW)).toBe(false)
+    expect(usageStale(ago(900), 0, NOW)).toBe(false)
+    expect(usageStale('nope', 240, NOW)).toBe(false)
+  })
+
+  it('labels an account with its usage', () => {
+    expect(agentAccountLabel(option({ isDefault: true }), t, NOW)).toBe('work (default) · 5h 42% · 7d 18%')
+    expect(agentAccountLabel(option({ name: 'default', usage: entry('default', { five_hour: null, seven_day: { pct: 64, resets_at: '' } }), stale: true }), t, NOW))
+      .toBe('default · 7d 64% · stale')
+    expect(agentAccountLabel(option({ usage: entry('work', { five_hour: { pct: 90, resets_at: ago(60) } }) }), t, NOW))
+      .toBe('work · 5h reset · 7d 18%')
+    expect(agentAccountLabel(option({ name: 'spare', usage: undefined }), t, NOW)).toBe('spare · no usage yet')
+    expect(agentAccountLabel(option({ name: 'spare', usage: entry('spare', { five_hour: null, seven_day: null }), stale: true }), t, NOW))
+      .toBe('spare · no usage yet')
   })
 })

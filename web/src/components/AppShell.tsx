@@ -25,13 +25,16 @@ import { useInboxCount } from '@/hooks/useInbox'
 import { PoweredByFooter } from '@/components/PoweredByFooter'
 import { AppSidebar } from '@/components/AppSidebar'
 import { AssistantProvider } from '@/contexts/AssistantContext'
+import { AgentDockProvider } from '@/contexts/AgentDockContext'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
 import { AssistantPanel } from '@/components/assistant/AssistantPanel'
 
 export function AppShell() {
   return (
     <AssistantProvider>
-      <AppShellContent />
+      <AgentDockProvider>
+        <AppShellContent />
+      </AgentDockProvider>
     </AssistantProvider>
   )
 }

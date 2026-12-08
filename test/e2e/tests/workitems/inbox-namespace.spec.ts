@@ -1,26 +1,39 @@
 import { test as base, expect } from '../../lib/fixtures';
 import { getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
+import { createAssistantAdmin } from '../../lib/assistant';
 import { randomUUID } from 'crypto';
 
 // These tests toggle namespaces_enabled — run serially.
 base.describe.configure({ mode: 'serial' });
 
-// Use admin context since namespace creation requires admin role.
+// Namespace creation needs the admin role. These tests save an inbox project filter and
+// clear the remembered project, both preferences of the user they drive, so they run as an
+// admin of their own: on the setup admin, which other specs drive in parallel, the saved
+// filter hid the items inbox-namespace-navigation.spec.ts had just added to its inbox.
+let admin: { id: string; email: string; token: string } | undefined;
+
 const test = base.extend({
   storageState: async ({}, use) => {
-    const adminToken = getAdminToken();
     const state = {
       cookies: [],
-      origins: [
-        {
-          origin: process.env.BASE_URL || 'http://localhost:5173',
-          localStorage: [{ name: 'weaver_token', value: adminToken }],
-        },
-      ],
+      // Playwright's request fixture reads storageState too, before beforeAll has made the admin.
+      origins: admin
+        ? [{ origin: process.env.BASE_URL || 'http://localhost:5173', localStorage: [{ name: 'weaver_token', value: admin.token }] }]
+        : [],
     };
     await use(state as any);
   },
+});
+
+function specAdminToken(): string {
+  if (!admin) throw new Error('the spec admin is created in beforeAll');
+  return admin.token;
+}
+
+test.beforeAll(async ({ request }) => {
+  const suffix = randomUUID().slice(0, 8);
+  admin = await createAssistantAdmin(request, getAdminToken(), `e2e-inbox-ns-${suffix}@test.local`, `Inbox NS Admin ${suffix}`);
 });
 
 function uniqueSlug() {
@@ -37,7 +50,7 @@ test.describe('Inbox — cross-namespace project filter', () => {
   let nsProjectKey: string;
 
   test.beforeAll(async ({ request }) => {
-    const adminToken = getAdminToken();
+    const adminToken = specAdminToken();
 
     await api.enableNamespaces(request, adminToken);
 
@@ -68,8 +81,7 @@ test.describe('Inbox — cross-namespace project filter', () => {
   });
 
   test.afterAll(async ({ request }) => {
-    const adminToken = getAdminToken();
-    await api.deleteNamespace(request, adminToken, nsSlug).catch(() => {});
+    if (admin) await api.deleteNamespace(request, admin.token, nsSlug).catch(() => {});
   });
 
   test('desktop project filter shows projects from all namespaces with key badge and namespace info', async ({ page }) => {
@@ -109,7 +121,7 @@ test.describe('Inbox — cross-namespace project filter', () => {
     await page.setViewportSize({ width: 375, height: 667 });
 
     // Clear filter from previous test
-    const adminToken = getAdminToken();
+    const adminToken = specAdminToken();
     await api.setPreference(page.request, adminToken, 'inbox_project_filter', []);
 
     await page.goto('/user/inbox');
@@ -142,7 +154,7 @@ test.describe('CreateWorkItemModal — cross-namespace project picker', () => {
   let nsProjectKey: string;
 
   test.beforeAll(async ({ request }) => {
-    const adminToken = getAdminToken();
+    const adminToken = specAdminToken();
 
     await api.enableNamespaces(request, adminToken);
 
@@ -161,8 +173,7 @@ test.describe('CreateWorkItemModal — cross-namespace project picker', () => {
   });
 
   test.afterAll(async ({ request }) => {
-    const adminToken = getAdminToken();
-    await api.deleteNamespace(request, adminToken, nsSlug).catch(() => {});
+    if (admin) await api.deleteNamespace(request, admin.token, nsSlug).catch(() => {});
   });
 
   test('new item modal project picker shows projects from all namespaces with decorated display', async ({ page }) => {

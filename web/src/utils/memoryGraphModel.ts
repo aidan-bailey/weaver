@@ -15,6 +15,8 @@ export type FactStatus = 'current' | 'invalid' | 'older'
 export interface EntityAttrs {
   label: string
   size: number
+  /** The name's font size in pixels. */
+  labelSize: number
   facts: number
 }
 
@@ -60,6 +62,16 @@ export function nodeRadius(facts: number): number {
   return Math.min(14, 2 + Math.sqrt(facts))
 }
 
+/** A node's name size in pixels: 11 growing with the square root of its fact count, capped at 18. */
+export function nodeLabelSize(facts: number): number {
+  return Math.round(Math.min(18, 11 + 0.35 * Math.sqrt(facts)))
+}
+
+/** A relation as a link's label: lower-cased, with spaces for underscores (`DEPENDS_ON` is `depends on`). */
+export function relationText(relation: string): string {
+  return relation.toLowerCase().replaceAll('_', ' ')
+}
+
 /**
  * The model for a graph. A fact counts towards its source and, if different, its target, and only
  * when both entities exist; a fact naming a missing entity makes no edge. Parallel facts each keep
@@ -74,7 +86,7 @@ export function graphModel(g: MemoryGraph): GraphModel {
     edges.set(f.id, {
       source: f.source_entity_id,
       target: f.target_entity_id,
-      label: f.relation,
+      label: relationText(f.relation),
       status: factStatus(f),
     })
     counts.set(f.source_entity_id, (counts.get(f.source_entity_id) ?? 0) + 1)
@@ -85,7 +97,7 @@ export function graphModel(g: MemoryGraph): GraphModel {
   const nodes = new Map<string, EntityAttrs>()
   for (const e of g.entities) {
     const facts = counts.get(e.id) ?? 0
-    nodes.set(e.id, { label: e.name, size: nodeRadius(facts), facts })
+    nodes.set(e.id, { label: e.name, size: nodeRadius(facts), labelSize: nodeLabelSize(facts), facts })
   }
   return { nodes, edges }
 }
@@ -202,6 +214,17 @@ export function focusSet(v: VisibleGraph, focus: Focus): IdSets | null {
   const f = v.facts.find((x) => x.id === focus.id)
   if (!f || !inView.facts.has(f.id)) return null
   return { entities: new Set([f.source_entity_id, f.target_entity_id]), facts: new Set([f.id]) }
+}
+
+/**
+ * The entities whose names a focus always shows: the focused entity, or a focused fact's two
+ * entities. Null whenever `focusSet` is.
+ */
+export function focusAnchors(v: VisibleGraph, focus: Focus): Set<string> | null {
+  const lit = focusSet(v, focus)
+  if (lit === null || focus === null) return null
+  if (focus.kind === 'entity') return new Set([focus.id])
+  return lit.entities
 }
 
 /**

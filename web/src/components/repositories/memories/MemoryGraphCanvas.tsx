@@ -27,6 +27,7 @@ import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import {
   activeFocus,
   diffModels,
+  focusAnchors,
   focusSet,
   graphModel,
   placeNear,
@@ -71,6 +72,14 @@ export interface MemoryGraphTestHandle {
   viewportPoint(entityName: string): Point | null
   /** The node's position in graph space, or null if unknown. */
   graphPosition(entityName: string): Point | null
+  /** The camera's ratio: 1 at the first layout's extent, smaller zoomed in. */
+  cameraRatio(): number
+  /** The colour the node is drawn in (a faded node's differs), or null if unknown or hidden. */
+  nodeColor(entityName: string): string | null
+  /** Whether the node's name is forced on (`visible`), left to Sigma's density rule (`auto`) or off, or null if unknown. */
+  nodeLabelVisibility(entityName: string): 'auto' | 'visible' | 'hidden' | null
+  /** The same for the relation label of the first drawn link from the source to the target, or null if none. */
+  relationLabelVisibility(sourceName: string, targetName: string): 'auto' | 'visible' | 'hidden' | null
   /** Names of the focused entities (the hovered or selected one and its neighbours), sorted; [] with no focus. */
   focusedEntities(): string[]
 }
@@ -89,6 +98,9 @@ let mounts = 0
 
 /** How far apart the seed positions spread: wider for bigger graphs, so the layout starts untangled. */
 const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
+
+/** The camera ratio below which relation labels may show: zoomed in past 2x of the first layout's frame. */
+const RELATION_LABEL_RATIO = 0.5
 
 /** The attributes `paint` writes onto every node and link (the same in any theme). */
 const PAINT_KEYS = {
@@ -125,8 +137,9 @@ function paint(graph: Graph, colors: GraphColors) {
  * The renderer: nodes are discs in their cluster's hue with a 1 px ring in the background colour;
  * links are straight and directed with an arrowhead, curved when parallel and looped when a fact
  * names one entity twice, dashed when invalid. A node or link with the `faded` state takes the faded
- * colour and loses its label; a `focused` one draws on the top depth layer with its label shown, and
- * a focused link is drawn wider and more opaque than a resting one.
+ * colour and loses its label; a `focused` one draws on the top depth layer, and a focused link is
+ * drawn wider and more opaque than a resting one with its label shown. A name is forced on only for
+ * an `anchor`; a link's label shows when `focused`, or `zoomed` in (the camera past `RELATION_LABEL_RATIO`).
  *
  * No style value is a function: colours come from the attributes `paint` sets, and the rest from
  * item state (`whenState`). Sigma then classes the styles as depending on item state only, so a
@@ -146,6 +159,10 @@ function createRenderer(graph: Graph, container: HTMLElement) {
       itemSizesReference: 'screen',
       // Lets the 0.6 px faded links draw (the default minimum is 1 px).
       minEdgeThickness: 0.5,
+      // At the overview the hubs are named; zooming in names more.
+      labelRenderedSizeThreshold: 7,
+      labelDensity: 0.6,
+      labelGridCellSize: 120,
     },
     primitives: {
       nodes: {
@@ -168,8 +185,8 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         ],
       },
     },
-    customNodeState: { hidden: false, focused: false, faded: false },
-    customEdgeState: { hidden: false, focused: false, faded: false },
+    customNodeState: { hidden: false, focused: false, faded: false, anchor: false },
+    customEdgeState: { hidden: false, focused: false, faded: false, zoomed: false },
     styles: {
       nodes: {
         x: { attribute: 'x' },
@@ -180,9 +197,14 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         depth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor' },
+        labelSize: { attribute: 'labelSize' },
+        labelBackgroundColor: { attribute: 'labelBackgroundColor' },
+        labelBackgroundPadding: 3,
         labelFont: fontFamily,
         labelDepth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
-        labelVisibility: { whenState: 'focused', then: 'visible', else: { whenState: 'faded', then: 'hidden', else: 'auto' } },
+        // A focus names its anchors (the hovered entity, or a focused fact's two) for certain; its
+        // other entities follow the density rule, so a hovered hub doesn't name every neighbour.
+        labelVisibility: { whenState: 'anchor', then: 'visible', else: { whenState: 'faded', then: 'hidden', else: 'auto' } },
         visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
       },
       edges: {
@@ -205,10 +227,18 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         depth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor' },
+        labelSize: 11,
         labelBackgroundColor: { attribute: 'labelBackgroundColor' },
+        labelBackgroundPadding: 2,
         labelFont: fontFamily,
         labelDepth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
-        labelVisibility: { whenState: 'focused', then: 'visible', else: 'hidden' },
+        // Always on for a focused link, never for a faded one; otherwise only zoomed in, and then by
+        // the density rule: shown when both ends' names are.
+        labelVisibility: {
+          whenState: 'focused',
+          then: 'visible',
+          else: { whenState: 'faded', then: 'hidden', else: { whenState: 'zoomed', then: 'auto', else: 'hidden' } },
+        },
         visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
       },
     },
@@ -246,6 +276,17 @@ interface FocusTracker {
   hovered: string | null
   selected: Focus
   lit: IdSets | null
+  /** The entities lit with the `anchor` state: the focus's own entities, whose names always show. */
+  anchors: Set<string> | null
+}
+
+/** Moves the `anchor` state to `next`, touching only the nodes that change (all of `next` when `all`). */
+function syncAnchors(graph: Graph, renderer: Renderer, tracker: FocusTracker, next: Set<string> | null, all: boolean) {
+  const prev = tracker.anchors
+  tracker.anchors = next
+  const drawn = (ids: Iterable<string>, keep: (id: string) => boolean) => [...ids].filter((id) => graph.hasNode(id) && keep(id))
+  if (prev) renderer.setNodesState(drawn(prev, (id) => !next?.has(id)), { anchor: false })
+  if (next) renderer.setNodesState(drawn(next, (id) => all || !prev?.has(id)), { anchor: true })
 }
 
 /**
@@ -257,9 +298,11 @@ interface FocusTracker {
  * graph needs, since the diff can't know about new items.
  */
 function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, tracker: FocusTracker, all = false) {
-  const next = focusSet(visible, activeFocus(tracker.hovered, tracker.selected))
+  const focus = activeFocus(tracker.hovered, tracker.selected)
+  const next = focusSet(visible, focus)
   const prev = tracker.lit
   tracker.lit = next
+  syncAnchors(graph, renderer, tracker, focusAnchors(visible, focus), all)
   if (all || prev === null || next === null) {
     if (prev === null && next === null && !all) return
     const lit = { nodes: [] as string[], edges: [] as string[] }
@@ -292,7 +335,7 @@ interface ClusterState {
  * Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours
  * (or, with none, inside the frozen `frame`) and join the cluster most of those neighbours are in,
  * and new or changed nodes and links take their colours for the theme. Existing nodes keep their
- * cluster and slot.
+ * cluster and slot. Returns the IDs of the links it added.
  */
 function mergeModel(
   graph: Graph,
@@ -301,7 +344,7 @@ function mergeModel(
   colors: GraphColors,
   frame: { x: [number, number]; y: [number, number] },
   clusters: ClusterState,
-) {
+): string[] {
   const d = diffModels(prev, next)
   for (const id of d.dropEdges) if (graph.hasEdge(id)) graph.dropEdge(id)
   for (const id of d.dropNodes) if (graph.hasNode(id)) graph.dropNode(id)
@@ -343,6 +386,7 @@ function mergeModel(
     const e = next.edges.get(id)!
     graph.addEdgeWithKey(id, e.source, e.target, { ...e, ...edgePaintBetween(graph, colors, e) })
   }
+  return d.addEdges
 }
 
 /**
@@ -385,7 +429,9 @@ export default function MemoryGraphCanvas({
   const colorsRef = useRef(colors)
   const visibleRef = useRef(visible)
   // The hovered entity, the selection and what they light, for the hover handlers and the effects.
-  const focusRef = useRef<FocusTracker>({ hovered: null, selected, lit: null })
+  const focusRef = useRef<FocusTracker>({ hovered: null, selected, lit: null, anchors: null })
+  // Whether the camera is zoomed in past `RELATION_LABEL_RATIO`, which every link's `zoomed` state follows.
+  const zoomedRef = useRef(false)
   const [laidOut, setLaidOut] = useState(false)
   // A failed layout is rethrown during render, so the view's error boundary shows Retry.
   const [layoutError, setLayoutError] = useState<Error | null>(null)
@@ -431,6 +477,7 @@ export default function MemoryGraphCanvas({
           }
           for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs, ...edgePaintBetween(g, colorsRef.current, attrs) })
           modelRef.current = model
+          if (zoomedRef.current) renderer.setEdgesState(g.edges(), { zoomed: true })
           applyVisibility(g, renderer, visibleRef.current)
           syncFocus(g, renderer, visibleRef.current, focusRef.current, true)
           renderer.refresh()
@@ -460,6 +507,13 @@ export default function MemoryGraphCanvas({
       workerRef.current = worker
     }
 
+    const camera = renderer.getCamera()
+    camera.on('updated', () => {
+      const zoomed = camera.ratio < RELATION_LABEL_RATIO
+      if (zoomed === zoomedRef.current) return
+      zoomedRef.current = zoomed
+      renderer.setEdgesState(g.edges(), { zoomed })
+    })
     renderer.on('clickNode', ({ node }) => handlers.current.onEntityClick(node))
     renderer.on('clickEdge', ({ edge }) => handlers.current.onFactClick(edge))
     renderer.on('clickStage', () => handlers.current.onBackgroundClick())
@@ -503,6 +557,10 @@ export default function MemoryGraphCanvas({
     observer.observe(container)
 
     const nodeByName = (name: string) => g.findNode((_, a) => a.label === name)
+    const shownNode = (name: string) => {
+      const id = nodeByName(name)
+      return id === undefined || renderer.getNodeState(id).hidden ? undefined : id
+    }
     const handle: MemoryGraphTestHandle = {
       ready: () => modelRef.current !== null && !renderer.getCamera().isAnimating(),
       mountCount: () => mounts,
@@ -522,6 +580,22 @@ export default function MemoryGraphCanvas({
         const a = g.getNodeAttributes(id)
         return { x: a.x, y: a.y }
       },
+      cameraRatio: () => camera.ratio,
+      nodeColor: (name) => {
+        const id = shownNode(name)
+        return id === undefined ? null : (renderer.getNodeDisplayData(id)?.color ?? null)
+      },
+      nodeLabelVisibility: (name) => {
+        const id = nodeByName(name)
+        return id === undefined ? null : (renderer.getNodeDisplayData(id)?.labelVisibility ?? null)
+      },
+      relationLabelVisibility: (sourceName, targetName) => {
+        const source = nodeByName(sourceName)
+        const target = nodeByName(targetName)
+        if (source === undefined || target === undefined) return null
+        const edge = g.findEdge(source, target, (e) => !renderer.getEdgeState(e).hidden)
+        return edge === undefined ? null : (renderer.getEdgeDisplayData(edge)?.labelVisibility ?? null)
+      },
       focusedEntities: () =>
         [...(focusRef.current.lit?.entities ?? [])].flatMap((id) => (g.hasNode(id) ? [g.getNodeAttribute(id, 'label')] : [])).sort(),
     }
@@ -537,6 +611,8 @@ export default function MemoryGraphCanvas({
     layoutCountRef.current = 0
     focusRef.current.hovered = null
     focusRef.current.lit = null
+    focusRef.current.anchors = null
+    zoomedRef.current = false
     return () => {
       live = false
       container.removeEventListener('pointerdown', press)
@@ -579,7 +655,8 @@ export default function MemoryGraphCanvas({
       workerRef.current?.postMessage(request)
       return
     }
-    mergeModel(g, prev, next, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox(), clustersRef.current)
+    const added = mergeModel(g, prev, next, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox(), clustersRef.current)
+    if (zoomedRef.current) renderer.setEdgesState(added, { zoomed: true })
     modelRef.current = next
     applyVisibility(g, renderer, visibleRef.current)
     syncFocus(g, renderer, visibleRef.current, focusRef.current, true)

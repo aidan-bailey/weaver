@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -26,9 +28,121 @@ const (
 	tagSearchItemLimit        = 8
 	tagSearchOtherLimit       = 5
 	tagQueryMaxRunes          = 64
+	tagRepoPageSize           = 100
+	tagRepoMaxPages           = 10
 	tagBlockStart             = "[Weaver tagged context: entities the user tagged in this message]"
 	tagBlockEnd               = "[End tagged context]"
 )
+
+// AssistantTagStore is the read-only query set behind tag search and rendering.
+type AssistantTagStore interface {
+	SearchWorkItems(ctx context.Context, s model.TagItemSearch) ([]model.TagItemHit, error)
+	SearchMilestones(ctx context.Context, projectIDs []uuid.UUID, query, pattern string, contextProject uuid.UUID, limit int) ([]model.TagMilestoneHit, error)
+	WorkItemDetail(ctx context.Context, projectID uuid.UUID, number int) (*model.TagWorkItemDetail, error)
+	CategoryCounts(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]map[string]int, error)
+	InProgressItems(ctx context.Context, projectID uuid.UUID, limit int) ([]model.TagItemLine, error)
+	ProjectActivity(ctx context.Context, projectID uuid.UUID, since time.Time, limit int) ([]model.TagActivity, error)
+	MemoryFileCounts(ctx context.Context, repoIDs []uuid.UUID) (map[uuid.UUID]int, error)
+}
+
+// AssistantTagScope resolves what the caller may see across namespaces.
+type AssistantTagScope interface {
+	ResolveScope(ctx context.Context, info *model.AuthInfo, q model.ScopeQuery) (*model.ProjectScope, error)
+}
+
+// AssistantTagNamespaces lists the caller's namespaces.
+type AssistantTagNamespaces interface {
+	ListUserNamespaces(ctx context.Context, info *model.AuthInfo) ([]model.Namespace, error)
+}
+
+// AssistantTagRepos lists the repositories the global Repositories page shows.
+type AssistantTagRepos interface {
+	ListAcross(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope, namespaceFilter []string, includeCatalog bool, cursor *uuid.UUID, limit int) ([]model.ScopedSourceRepo, bool, error)
+}
+
+// AssistantTagMemories reads a repository's memory set.
+type AssistantTagMemories interface {
+	List(ctx context.Context, info *model.AuthInfo, repoID uuid.UUID, includeDeleted bool) (*MemorySet, error)
+}
+
+// AssistantTagProjects reads one project by ID.
+type AssistantTagProjects interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
+}
+
+// AssistantTagProjectRepos lists the repositories linked to a project.
+type AssistantTagProjectRepos interface {
+	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error)
+}
+
+// AssistantTagMilestones reads milestones with their progress counts.
+type AssistantTagMilestones interface {
+	GetByIDWithProgress(ctx context.Context, id uuid.UUID) (*model.MilestoneWithProgress, error)
+	ListWithProgress(ctx context.Context, projectID uuid.UUID) ([]model.MilestoneWithProgress, error)
+}
+
+// AssistantTagDeps are the collaborators of AssistantTagService.
+type AssistantTagDeps struct {
+	Store        AssistantTagStore
+	Scope        AssistantTagScope
+	Namespaces   AssistantTagNamespaces
+	Repos        AssistantTagRepos
+	Memories     AssistantTagMemories
+	Projects     AssistantTagProjects
+	ProjectRepos AssistantTagProjectRepos
+	Milestones   AssistantTagMilestones
+	BaseURL      string
+	Now          func() time.Time
+}
+
+// AssistantTagService searches and renders the entities the assistant chat's
+// @ tags point to.
+type AssistantTagService struct {
+	store        AssistantTagStore
+	scope        AssistantTagScope
+	namespaces   AssistantTagNamespaces
+	repos        AssistantTagRepos
+	memories     AssistantTagMemories
+	projects     AssistantTagProjects
+	projectRepos AssistantTagProjectRepos
+	milestones   AssistantTagMilestones
+	baseURL      string
+	now          func() time.Time
+}
+
+// NewAssistantTagService creates an AssistantTagService. A nil Now means the
+// wall clock.
+func NewAssistantTagService(d AssistantTagDeps) *AssistantTagService {
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &AssistantTagService{
+		store: d.Store, scope: d.Scope, namespaces: d.Namespaces, repos: d.Repos,
+		memories: d.Memories, projects: d.Projects, projectRepos: d.ProjectRepos,
+		milestones: d.Milestones, baseURL: d.BaseURL, now: now,
+	}
+}
+
+// visibleRepos pages through the repositories the global Repositories page
+// lists over the scope, up to tagRepoMaxPages pages of tagRepoPageSize.
+func (s *AssistantTagService) visibleRepos(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope) ([]model.ScopedSourceRepo, error) {
+	var all []model.ScopedSourceRepo
+	var cursor *uuid.UUID
+	for page := 0; page < tagRepoMaxPages; page++ {
+		rows, hasMore, err := s.repos.ListAcross(ctx, info, scope, nil, true, cursor, tagRepoPageSize)
+		if err != nil {
+			return nil, fmt.Errorf("listing visible repositories: %w", err)
+		}
+		all = append(all, rows...)
+		if !hasMore || len(rows) == 0 {
+			break
+		}
+		last := rows[len(rows)-1].Repo.ID
+		cursor = &last
+	}
+	return all, nil
+}
 
 // validateTagRefs checks each ref's shape, collapses exact duplicates (keeping
 // first-seen order) and enforces the per-message limit. It does not check that

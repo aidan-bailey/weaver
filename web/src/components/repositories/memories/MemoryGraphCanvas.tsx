@@ -12,7 +12,9 @@ import { Spinner } from '@/components/ui/Spinner'
 import type { GraphColors, VisibleGraph } from '@/utils/memoryGraph'
 import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import {
+  activeFocus,
   diffModels,
+  focusSet,
   graphModel,
   placeNear,
   seedPosition,
@@ -21,6 +23,7 @@ import {
   type FactAttrs,
   type Focus,
   type GraphModel,
+  type IdSets,
   type Point,
 } from '@/utils/memoryGraphModel'
 import type { MemoryGraph } from '@/utils/memoryTypes'
@@ -49,7 +52,7 @@ export interface MemoryGraphTestHandle {
   viewportPoint(entityName: string): Point | null
   /** The node's position in graph space, or null if unknown. */
   graphPosition(entityName: string): Point | null
-  /** Names of the focused entities, sorted (Task 4; [] until then). */
+  /** Names of the focused entities (the hovered or selected one and its neighbours), sorted; [] with no focus. */
   focusedEntities(): string[]
 }
 
@@ -66,12 +69,14 @@ const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
 /**
  * The renderer: straight directed links, curved when parallel and looped when a fact names one
  * entity twice, dashed when invalid. The style functions read the colours from `colors`, so a theme
- * change needs only a refresh.
+ * change needs only a refresh. While the graph state `hasFocus` is set, a node or link without the
+ * `focused` state fades and loses its label, and a focused one draws on the top depth layer.
  */
 function createRenderer(graph: Graph, container: HTMLElement, colors: { current: GraphColors }) {
   const fontFamily = getComputedStyle(document.body).fontFamily
   const linkColor = (a: EdgeAttrs) =>
     a.status === 'invalid' ? colors.current.invalidLink : a.status === 'older' ? colors.current.olderLink : colors.current.link
+  const fadedOut = (s: { focused: boolean }, gs: { hasFocus: boolean }) => gs.hasFocus && !s.focused
   return new Sigma(graph, container, {
     settings: {
       allowInvalidContainer: true,
@@ -97,18 +102,21 @@ function createRenderer(graph: Graph, container: HTMLElement, colors: { current:
         ],
       },
     },
-    customNodeState: { hidden: false },
-    customEdgeState: { hidden: false },
+    customNodeState: { hidden: false, focused: false },
+    customEdgeState: { hidden: false, focused: false },
+    customGraphState: { hasFocus: false },
     styles: {
       nodes: {
         x: { attribute: 'x' },
         y: { attribute: 'y' },
         size: { attribute: 'size' },
-        color: () => colors.current.node,
+        color: (_a, s, gs) => (fadedOut(s, gs) ? colors.current.faded : colors.current.node),
+        depth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
         label: { attribute: 'label' },
         labelColor: () => colors.current.foreground,
         labelFont: fontFamily,
-        labelVisibility: 'auto',
+        labelDepth: { whenState: 'focused', then: 'topNodes', else: 'nodes' },
+        labelVisibility: (_a, s, gs) => (s.focused ? 'visible' : gs.hasFocus ? 'hidden' : 'auto'),
         visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
       },
       edges: {
@@ -117,13 +125,17 @@ function createRenderer(graph: Graph, container: HTMLElement, colors: { current:
         selfLoopPath: 'loop',
         head: 'arrow',
         size: 1.5,
-        color: linkColor,
-        solidColor: (a: EdgeAttrs) => (a.status === 'invalid' ? 'transparent' : linkColor(a)),
+        color: (a: EdgeAttrs, s, gs) => (fadedOut(s, gs) ? colors.current.faded : linkColor(a)),
+        solidColor: (a: EdgeAttrs, s, gs) =>
+          a.status === 'invalid' ? 'transparent' : fadedOut(s, gs) ? colors.current.faded : linkColor(a),
         dashSize: (a: EdgeAttrs) => (a.status === 'invalid' ? 4 : 0),
+        depth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
         label: { attribute: 'label' },
         labelColor: () => colors.current.foreground,
+        labelBackgroundColor: () => colors.current.background,
         labelFont: fontFamily,
-        labelVisibility: 'hidden',
+        labelDepth: { whenState: 'focused', then: 'topEdges', else: 'edges' },
+        labelVisibility: { whenState: 'focused', then: 'visible', else: 'hidden' },
         visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
       },
     },
@@ -146,6 +158,34 @@ function applyVisibility(graph: Graph, renderer: Renderer, visible: VisibleGraph
   graph.forEachNode((id) => renderer.setNodeState(id, { hidden: !ids.entities.has(id) }))
   graph.forEachEdge((id) => renderer.setEdgeState(id, { hidden: !ids.facts.has(id) }))
   renderer.refresh({ skipIndexation: true })
+}
+
+/** What the focus has lit so far, with the hovered entity and the selection that drive it. */
+interface FocusTracker {
+  hovered: string | null
+  selected: Focus
+  lit: IdSets | null
+}
+
+/**
+ * Lights the neighbourhood of the hovered entity, else of the selection, and fades the rest. Only
+ * the nodes and links whose `focused` state changed are touched: Sigma's state setters re-style
+ * just those items in place (no re-index, which the position-independent styles don't need), so a
+ * mouse move over a large graph stays cheap. Entering or leaving focus flips the graph state
+ * `hasFocus`, which restyles every item once.
+ */
+function syncFocus(graph: Graph, renderer: Renderer, visible: VisibleGraph, tracker: FocusTracker) {
+  const next = focusSet(visible, activeFocus(tracker.hovered, tracker.selected))
+  const prev = tracker.lit
+  tracker.lit = next
+  const nothing: IdSets = { entities: new Set(), facts: new Set() }
+  const before = prev ?? nothing
+  const after = next ?? nothing
+  for (const id of before.entities) if (!after.entities.has(id) && graph.hasNode(id)) renderer.setNodeState(id, { focused: false })
+  for (const id of before.facts) if (!after.facts.has(id) && graph.hasEdge(id)) renderer.setEdgeState(id, { focused: false })
+  for (const id of after.entities) if (!before.entities.has(id) && graph.hasNode(id)) renderer.setNodeState(id, { focused: true })
+  for (const id of after.facts) if (!before.facts.has(id) && graph.hasEdge(id)) renderer.setEdgeState(id, { focused: true })
+  renderer.setGraphState({ hasFocus: next !== null })
 }
 
 /** Turns the graph into `next` in place: positions stay, new nodes start near their placed neighbours. */
@@ -202,6 +242,7 @@ export default function MemoryGraphCanvas({
   graph,
   visible,
   colors,
+  selected,
   fitKey,
   label,
   onFactClick,
@@ -223,6 +264,8 @@ export default function MemoryGraphCanvas({
   const handlers = useRef<Handlers>({ onFactClick, onEntityClick, onBackgroundClick })
   const colorsRef = useRef(colors)
   const visibleRef = useRef(visible)
+  // The hovered entity, the selection and what they light, for the hover handlers and the effects.
+  const focusRef = useRef<FocusTracker>({ hovered: null, selected, lit: null })
   const [laidOut, setLaidOut] = useState(false)
   // A failed layout is rethrown during render, so the view's error boundary shows Retry.
   const [layoutError, setLayoutError] = useState<Error | null>(null)
@@ -231,6 +274,7 @@ export default function MemoryGraphCanvas({
   useEffect(() => {
     handlers.current = { onFactClick, onEntityClick, onBackgroundClick }
     visibleRef.current = visible
+    focusRef.current.selected = selected
   })
 
   useEffect(() => {
@@ -243,6 +287,12 @@ export default function MemoryGraphCanvas({
     renderer.on('clickNode', ({ node }) => handlers.current.onEntityClick(node))
     renderer.on('clickEdge', ({ edge }) => handlers.current.onFactClick(edge))
     renderer.on('clickStage', () => handlers.current.onBackgroundClick())
+    const hover = (node: string | null) => {
+      focusRef.current.hovered = node
+      syncFocus(g, renderer, visibleRef.current, focusRef.current)
+    }
+    renderer.on('enterNode', ({ node }) => hover(node))
+    renderer.on('leaveNode', () => hover(null))
 
     const worker = new Worker(new URL('../../../workers/memoryGraphLayout.worker.ts', import.meta.url), { type: 'module' })
     const fail = (err: Error) => {
@@ -261,6 +311,7 @@ export default function MemoryGraphCanvas({
         for (const [id, attrs] of model.edges) g.addEdgeWithKey(id, attrs.source, attrs.target, { ...attrs })
         modelRef.current = model
         applyVisibility(g, renderer, visibleRef.current)
+        syncFocus(g, renderer, visibleRef.current, focusRef.current)
         renderer.refresh()
         // Freeze the normalisation frame at the laid-out graph's extent: otherwise a merged node
         // outside it rescales the frame, and the whole picture shifts under a still camera.
@@ -299,7 +350,8 @@ export default function MemoryGraphCanvas({
         const a = g.getNodeAttributes(id)
         return { x: a.x, y: a.y }
       },
-      focusedEntities: () => [],
+      focusedEntities: () =>
+        [...(focusRef.current.lit?.entities ?? [])].flatMap((id) => (g.hasNode(id) ? [g.getNodeAttribute(id, 'label')] : [])).sort(),
     }
     const host = container as HTMLDivElement & { memoryGraph?: MemoryGraphTestHandle }
     host.memoryGraph = handle
@@ -310,6 +362,8 @@ export default function MemoryGraphCanvas({
     modelRef.current = null
     pendingRef.current = null
     layoutCountRef.current = 0
+    focusRef.current.hovered = null
+    focusRef.current.lit = null
     return () => {
       live = false
       worker.terminate()
@@ -348,6 +402,7 @@ export default function MemoryGraphCanvas({
     mergeModel(g, prev, next)
     modelRef.current = next
     applyVisibility(g, renderer, visibleRef.current)
+    syncFocus(g, renderer, visibleRef.current, focusRef.current)
   }, [graph])
 
   useEffect(() => {
@@ -355,7 +410,15 @@ export default function MemoryGraphCanvas({
     const renderer = rendererRef.current
     if (!g || !renderer || modelRef.current === null) return
     applyVisibility(g, renderer, visible)
+    syncFocus(g, renderer, visible, focusRef.current)
   }, [visible])
+
+  useEffect(() => {
+    const g = graphRef.current
+    const renderer = rendererRef.current
+    if (!g || !renderer || modelRef.current === null) return
+    syncFocus(g, renderer, visibleRef.current, focusRef.current)
+  }, [selected])
 
   useEffect(() => {
     if (fitKeyRef.current === fitKey) return

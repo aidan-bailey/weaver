@@ -174,6 +174,14 @@ describe('graphColors', () => {
       expect(c.invalidLink).not.toBe(c.link)
     }
   })
+
+  it('fades towards the background in each theme', () => {
+    for (const t of ['light', 'dark'] as const) {
+      const c = graphColors(t)
+      expect(c.faded).not.toBe(c.background)
+      expect(c.faded).not.toBe(c.node)
+    }
+  })
 })
 
 describe('factStatusLines', () => {

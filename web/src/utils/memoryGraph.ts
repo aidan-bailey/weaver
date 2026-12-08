@@ -78,6 +78,8 @@ export interface GraphColors {
   link: string
   invalidLink: string
   olderLink: string
+  /** What a node or link outside the focus fades to. */
+  faded: string
 }
 
 // Tailwind shades for both themes. Labels are drawn beside their node or along their link in the
@@ -90,6 +92,7 @@ const LIGHT: GraphColors = {
   link: '#6b7280', // gray-500
   invalidLink: '#d97706b3', // amber-600 at 70%
   olderLink: '#9ca3af', // gray-400
+  faded: '#e5e7eb', // gray-200
 }
 
 const DARK: GraphColors = {
@@ -99,6 +102,7 @@ const DARK: GraphColors = {
   link: '#9ca3af', // gray-400
   invalidLink: '#f59e0bb3', // amber-500 at 70%
   olderLink: '#4b5563', // gray-600
+  faded: '#374151', // gray-700
 }
 
 export function graphColors(theme: 'light' | 'dark'): GraphColors {

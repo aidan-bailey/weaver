@@ -122,8 +122,8 @@ async function waitReady(page: Page) {
     .toBe(true);
 }
 
-/** Clicks the node of the entity `name`, at the viewport point the canvas's handle reports. */
-async function clickNode(page: Page, name: string) {
+/** The page point of the node of the entity `name`, from the viewport point the canvas's handle reports. */
+async function nodePagePoint(page: Page, name: string) {
   const canvas = page.getByLabel('Memory graph');
   await canvas.scrollIntoViewIfNeeded();
   await waitReady(page);
@@ -131,7 +131,19 @@ async function clickNode(page: Page, name: string) {
   expect(point, `node ${name} has no position`).not.toBeNull();
   const box = await canvas.boundingBox();
   expect(box, 'the graph has no box').not.toBeNull();
-  await page.mouse.click(box!.x + point!.x, box!.y + point!.y);
+  return { x: box!.x + point!.x, y: box!.y + point!.y };
+}
+
+/** Clicks the node of the entity `name`. */
+async function clickNode(page: Page, name: string) {
+  const { x, y } = await nodePagePoint(page, name);
+  await page.mouse.click(x, y);
+}
+
+/** Moves the mouse over the node of the entity `name`; the selection is unchanged. */
+async function hoverNode(page: Page, name: string) {
+  const { x, y } = await nodePagePoint(page, name);
+  await page.mouse.move(x, y);
 }
 
 const FEEDBACK = 'feedback-tests.md';
@@ -235,6 +247,13 @@ test.describe('Memory graph', () => {
       await clickNode(page, 'tests');
       await expect(details.getByRole('heading', { name: 'tests', exact: true })).toBeVisible({ timeout: 1000 });
     }).toPass({ timeout: 20_000, intervals: [500, 1000] });
+
+    await expect.poll(() => focusedEntities(page)).toEqual(['run on a worktree DB', 'tests', 'use the dev DB']);
+    await hoverNode(page, 'quotes');
+    await expect.poll(() => focusedEntities(page)).toEqual(['double', 'quotes']);
+    await page.mouse.move(0, 0); // off the canvas
+    await expect.poll(() => focusedEntities(page)).toEqual(['run on a worktree DB', 'tests', 'use the dev DB']);
+    expect(await layoutCount(page)).toBe(1);
 
     const items = details.getByRole('listitem');
     await expect(items).toHaveCount(2);

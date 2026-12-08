@@ -421,7 +421,8 @@ func main() {
 			memoryDeps.EmbeddingModel = cfg.OllamaModel
 		}
 	}
-	memories := handler.NewMemoryHandler(service.NewMemoryService(memoryDeps))
+	memoryService := service.NewMemoryService(memoryDeps)
+	memories := handler.NewMemoryHandler(memoryService)
 
 	// AI assistant (optional): the admins' chat panel, backed by the assistant runner.
 	assistantCfg, err := config.LoadAssistant(os.Getenv, os.ReadFile)
@@ -456,6 +457,17 @@ func main() {
 	})
 	assistantSkills := handler.NewAssistantSkillHandler(assistantSkillService)
 	assistantDeps.Skills = assistantSkillService
+	assistantDeps.Tags = service.NewAssistantTagService(service.AssistantTagDeps{
+		Store:        repository.NewAssistantTagRepository(db),
+		Scope:        projectService,
+		Namespaces:   namespaceService,
+		Repos:        sourceRepoService,
+		Memories:     memoryService,
+		Projects:     projectRepo,
+		ProjectRepos: projectSourceRepoRepo,
+		Milestones:   milestoneRepo,
+		BaseURL:      assistantDeps.BaseURL,
+	})
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {

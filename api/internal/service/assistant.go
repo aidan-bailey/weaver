@@ -108,6 +108,12 @@ type AssistantUsers interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.User, error)
 }
 
+// AssistantTags searches and renders @ tags (*AssistantTagService).
+type AssistantTags interface {
+	Search(ctx context.Context, info *model.AuthInfo, q string, c model.AssistantTagContext) ([]model.AssistantTagResult, error)
+	Render(ctx context.Context, info *model.AuthInfo, refs []model.AssistantTagRef, c model.AssistantTagContext) (string, []model.AssistantStoredTag, error)
+}
+
 // AssistantDeps groups AssistantService's dependencies. Leave Runner unset
 // when the assistant is not configured: a nil *assistant.Client stored in the
 // interface would not compare equal to nil.
@@ -124,6 +130,7 @@ type AssistantDeps struct {
 	WorkItems     AssistantWorkItems
 	Users         AssistantUsers
 	Skills        AssistantSkills // nil: every slash command is unknown
+	Tags          AssistantTags   // nil: search returns no results, and a message with tags fails assistant_tag_unavailable
 	BaseURL       string
 	Now           func() time.Time
 }
@@ -145,6 +152,7 @@ type AssistantService struct {
 	workItems     AssistantWorkItems
 	users         AssistantUsers
 	skills        AssistantSkills
+	tags          AssistantTags
 	baseURL       string
 	now           func() time.Time
 	retryBase     time.Duration
@@ -194,7 +202,7 @@ func NewAssistantService(d AssistantDeps) *AssistantService {
 	return &AssistantService{
 		repo: d.Repo, runner: d.Runner, settings: d.Settings, keys: d.KeyMinter, revoker: d.KeyRevoker,
 		savedSearches: d.SavedSearches, projects: d.Projects, workflows: d.Workflows, namespaces: d.Namespaces, workItems: d.WorkItems,
-		users: d.Users, skills: d.Skills, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
+		users: d.Users, skills: d.Skills, tags: d.Tags, baseURL: strings.TrimRight(d.BaseURL, "/"), now: now, retryBase: time.Second,
 		hub: newAssistantHub(), bg: bg, stopBg: stop, states: map[uuid.UUID]*assistantState{},
 		convLocks: map[uuid.UUID]*sync.Mutex{}, capLocks: map[uuid.UUID]*sync.Mutex{},
 		views: map[uuid.UUID]*sync.RWMutex{},
@@ -525,8 +533,11 @@ func (s *AssistantService) state(conv uuid.UUID) *assistantState {
 // Send sends one user turn to conv. It mints the chat's Weaver key when no
 // live process holds one, making room under the live-chat cap first, and
 // stores the user's text without the preamble. An item conversation's
-// preamble always describes its item; pc is used only for General.
-func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, text string, pc *model.AssistantPageContext) (*model.AssistantMessage, error) {
+// preamble always describes its item; pc is used only for General. tags are
+// the entities the user @-tagged: they are rendered into a context block
+// before the turn is claimed, so a tag that cannot be resolved fails the send
+// with nothing stored or sent, and the resolved tags are stored with the message.
+func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, text string, pc *model.AssistantPageContext, tags ...model.AssistantTagRef) (*model.AssistantMessage, error) {
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
 	}
@@ -544,6 +555,10 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	}
 	id, user := c.id, c.user
 	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
+	if err != nil {
+		return nil, err
+	}
+	tagBlock, storedTags, err := s.renderTags(ctx, info, c, pc, tags)
 	if err != nil {
 		return nil, err
 	}
@@ -619,7 +634,7 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if skill != nil {
 		block = skillBlock(skill)
 	}
-	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), request)
+	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, request)
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
 		return nil, err
 	}
@@ -679,9 +694,10 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	s.startConsumer(id, newEpoch, minted != nil)
 
 	stored := struct {
-		Text  string                   `json:"text"`
-		Skill *model.AssistantSkillRef `json:"skill,omitempty"`
-	}{Text: text}
+		Text  string                     `json:"text"`
+		Skill *model.AssistantSkillRef   `json:"skill,omitempty"`
+		Tags  []model.AssistantStoredTag `json:"tags,omitempty"`
+	}{Text: text, Tags: storedTags}
 	if skill != nil {
 		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
 	}
@@ -691,6 +707,50 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 		return nil, fmt.Errorf("storing assistant message: %w", err)
 	}
 	return m, nil
+}
+
+// renderTags resolves the tags a message carries, by the chat's context: an
+// item chat's own namespace and project, or General's page context. It runs
+// before the turn is claimed, so an unresolvable tag touches neither the
+// runner nor the transcript. Without tags it returns nothing.
+func (s *AssistantService) renderTags(ctx context.Context, info *model.AuthInfo, c *assistantConv, pc *model.AssistantPageContext, tags []model.AssistantTagRef) (string, []model.AssistantStoredTag, error) {
+	if len(tags) == 0 {
+		return "", nil, nil
+	}
+	if s.tags == nil {
+		return "", nil, errTagUnavailable(tagFallbackLabel(tags[0]))
+	}
+	return s.tags.Render(ctx, info, tags, tagContext(c, pc))
+}
+
+// tagContext is the namespace and project a chat's tags resolve against.
+func tagContext(c *assistantConv, pc *model.AssistantPageContext) model.AssistantTagContext {
+	if c != nil && c.item != nil {
+		return model.AssistantTagContext{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey}
+	}
+	if v := validatePageContext(pc); v != nil {
+		return model.AssistantTagContext{Namespace: v.Namespace, ProjectKey: v.ProjectKey}
+	}
+	return model.AssistantTagContext{}
+}
+
+// SearchTags lists what the @ popup offers for q, in the page's context.
+func (s *AssistantService) SearchTags(ctx context.Context, info *model.AuthInfo, q, namespace, project string) ([]model.AssistantTagResult, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	if s.tags == nil {
+		return []model.AssistantTagResult{}, nil
+	}
+	pc := &model.AssistantPageContext{Namespace: namespace, ProjectKey: project}
+	res, err := s.tags.Search(ctx, info, q, tagContext(nil, pc))
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		res = []model.AssistantTagResult{}
+	}
+	return res, nil
 }
 
 // invokedSkill resolves the slash command text starts with, by the chat's

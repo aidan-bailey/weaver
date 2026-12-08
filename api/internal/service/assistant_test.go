@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -89,6 +90,58 @@ func (r *asvRepo) EnsureItemConversation(_ context.Context, u, wi uuid.UUID) (*m
 	c.ClosedAt = nil
 	cp := *c
 	return &cp, nil
+}
+
+func (r *asvRepo) CreateTemp(_ context.Context, u uuid.UUID) (*model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	c := &model.AssistantConversation{ID: uuid.New(), UserID: u, Temporary: true, CreatedAt: now, UpdatedAt: now, LastActiveAt: now}
+	r.convs[c.ID] = c
+	cp := *c
+	return &cp, nil
+}
+
+// DeleteTemp deletes a temp row and its messages, as the foreign key's cascade
+// does; any other row stays.
+func (r *asvRepo) DeleteTemp(_ context.Context, id uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c, ok := r.convs[id]; !ok || !c.Temporary {
+		return nil
+	}
+	delete(r.convs, id)
+	var keep []model.AssistantMessage
+	for _, m := range r.msgs {
+		if m.ConversationID != id {
+			keep = append(keep, m)
+		}
+	}
+	r.msgs = keep
+	return nil
+}
+
+// DeleteStaleTemp deletes and returns the temp rows last active before
+// idleBefore whose ID is not in keep, with their messages.
+func (r *asvRepo) DeleteStaleTemp(_ context.Context, idleBefore time.Time, keep []uuid.UUID) ([]model.AssistantConversation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []model.AssistantConversation
+	for id, c := range r.convs {
+		if !c.Temporary || !c.LastActiveAt.Before(idleBefore) || slices.Contains(keep, id) {
+			continue
+		}
+		out = append(out, *c)
+		delete(r.convs, id)
+	}
+	var msgs []model.AssistantMessage
+	for _, m := range r.msgs {
+		if _, ok := r.convs[m.ConversationID]; ok {
+			msgs = append(msgs, m)
+		}
+	}
+	r.msgs = msgs
+	return out, nil
 }
 
 func (r *asvRepo) ListOpenItemConversations(_ context.Context, u uuid.UUID) ([]model.AssistantItemConversation, error) {
@@ -779,6 +832,62 @@ func TestAssistant_StatusReportsModelSettings(t *testing.T) {
 	e.runner.mu.Unlock()
 	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.Reachable || st.ModelSetting != "sonnet" || st.EffortSetting != "high" {
 		t.Fatalf("unreachable: %+v %v", st, err)
+	}
+}
+
+func TestAssistant_StatusReportsTempModelSettings(t *testing.T) {
+	e := newAsvEnv(t)
+	st, err := e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.TempModelSetting != "" || st.TempEffortSetting != "" {
+		t.Fatalf("unset: %+v %v", st, err)
+	}
+	e.settings.values[model.SettingAssistantTempModel] = json.RawMessage(`"haiku"`)
+	e.settings.values[model.SettingAssistantTempEffort] = json.RawMessage(`"max"`)
+	st, err = e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.TempModelSetting != "haiku" || st.TempEffortSetting != "max" {
+		t.Fatalf("set: %+v %v", st, err)
+	}
+}
+
+// A temp chat's model and effort come from their own settings, sonnet and high
+// when unset or unusable (each field alone), never from the main chat's
+// settings or the runner's defaults.
+func TestAssistant_TempModelSettings(t *testing.T) {
+	cases := map[string]struct {
+		values                map[string]json.RawMessage
+		errs                  map[string]error
+		wantModel, wantEffort string
+	}{
+		"unset": {wantModel: "sonnet", wantEffort: "high"},
+		"set": {values: map[string]json.RawMessage{
+			model.SettingAssistantTempModel: json.RawMessage(`"haiku"`), model.SettingAssistantTempEffort: json.RawMessage(`"max"`)},
+			wantModel: "haiku", wantEffort: "max"},
+		"bad effort": {values: map[string]json.RawMessage{
+			model.SettingAssistantTempModel: json.RawMessage(`"haiku"`), model.SettingAssistantTempEffort: json.RawMessage(`"turbo"`)},
+			wantModel: "haiku", wantEffort: "high"},
+		"bad model": {values: map[string]json.RawMessage{
+			model.SettingAssistantTempModel: json.RawMessage(`"-x"`), model.SettingAssistantTempEffort: json.RawMessage(`"low"`)},
+			wantModel: "sonnet", wantEffort: "low"},
+		"model read error": {values: map[string]json.RawMessage{model.SettingAssistantTempEffort: json.RawMessage(`"xhigh"`)},
+			errs:      map[string]error{model.SettingAssistantTempModel: errors.New("db down")},
+			wantModel: "sonnet", wantEffort: "xhigh"},
+		"main settings ignored": {values: map[string]json.RawMessage{
+			model.SettingAssistantModel: json.RawMessage(`"opus"`), model.SettingAssistantEffort: json.RawMessage(`"low"`)},
+			wantModel: "sonnet", wantEffort: "high"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			for k, v := range tc.values {
+				e.settings.values[k] = v
+			}
+			for k, err := range tc.errs {
+				e.settings.errs[k] = err
+			}
+			if m, eff := e.svc.tempModelSettings(context.Background()); m != tc.wantModel || eff != tc.wantEffort {
+				t.Fatalf("got %q %q, want %q %q", m, eff, tc.wantModel, tc.wantEffort)
+			}
+		})
 	}
 }
 
@@ -2312,5 +2421,261 @@ func TestSkillsInEffect_Gated(t *testing.T) {
 	*e.settings.enabled = false
 	if _, err := e.svc.SkillsInEffect(ctx, e.admin, "", ""); !errors.Is(err, errAssistantUnavailable) {
 		t.Fatalf("disabled: %v", err)
+	}
+}
+
+// --- temp chats ---
+
+// tempConv creates a temp chat for info through the service, with its own
+// runner stream.
+func (e *asvEnv) tempConv(t *testing.T, info *model.AuthInfo) uuid.UUID {
+	t.Helper()
+	tab, err := e.svc.CreateTempConversation(context.Background(), info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.runner.mu.Lock()
+	e.runner.streams[tab.ID] = make(chan assistant.Event, 64)
+	e.runner.mu.Unlock()
+	return tab.ID
+}
+
+// messagesOf is conv's stored transcript.
+func (e *asvEnv) messagesOf(conv uuid.UUID) []model.AssistantMessage {
+	var out []model.AssistantMessage
+	for _, m := range e.repo.messages() {
+		if m.ConversationID == conv {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestAssistantTemp_CreateIsNotATab(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	tab, err := e.svc.CreateTempConversation(ctx, e.admin)
+	if err != nil || tab.Kind != "temp" || tab.Item != nil {
+		t.Fatalf("%+v %v", tab, err)
+	}
+	if c := e.repo.conv(tab.ID); !c.Temporary || c.WorkItemID != nil || c.UserID != e.admin.UserID {
+		t.Fatalf("row %+v", c)
+	}
+	tabs, err := e.svc.ListConversations(ctx, e.admin)
+	if err != nil || len(tabs) != 1 || tabs[0].Kind != "general" {
+		t.Fatalf("tabs %+v %v", tabs, err)
+	}
+}
+
+// A temp chat starts on its own settings (sonnet at high when unset) whatever
+// the main chat uses, and never sends the page: no preamble, no namespace.
+func TestAssistantTemp_SendUsesTempSettingsAndNoContext(t *testing.T) {
+	e := newAsvEnv(t)
+	e.settings.values[model.SettingAssistantModel] = json.RawMessage(`"opus"`)
+	e.settings.values[model.SettingAssistantEffort] = json.RawMessage(`"low"`)
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "general", nil); err != nil {
+		t.Fatal(err)
+	}
+	conv := e.tempConv(t, e.admin)
+	pc := &model.AssistantPageContext{Namespace: "acme", ProjectKey: "ADEVT", Page: "item", ItemNumber: 3}
+	if _, err := e.svc.Send(ctx, e.admin, conv, "q", pc); err != nil {
+		t.Fatal(err)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 2 {
+		t.Fatalf("turns %+v", turns)
+	}
+	general, temp := turns[0], turns[1]
+	if general.Model != "opus" || general.Effort != "low" {
+		t.Fatalf("general sent %q %q", general.Model, general.Effort)
+	}
+	if temp.Model != "sonnet" || temp.Effort != "high" {
+		t.Fatalf("temp sent %q %q", temp.Model, temp.Effort)
+	}
+	if temp.Text != "q" || temp.Namespace != "" {
+		t.Fatalf("temp text %q namespace %q", temp.Text, temp.Namespace)
+	}
+	if temp.SystemPrompt != general.SystemPrompt {
+		t.Fatalf("temp system prompt differs from General's:\n%s\n---\n%s", temp.SystemPrompt, general.SystemPrompt)
+	}
+}
+
+func TestAssistantTemp_SkillHasNoPageContext(t *testing.T) {
+	e := newAsvEnv(t)
+	e.skills.add("global", "x", "BODY")
+	conv := e.tempConv(t, e.admin)
+	pc := &model.AssistantPageContext{Namespace: "acme", ProjectKey: "ADEVT", Page: "items"}
+	if _, err := e.svc.Send(context.Background(), e.admin, conv, "/x hi", pc); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.skills.findsCopy(); len(got) != 1 || got[0] != (asvFind{"", "", false, "x"}) {
+		t.Fatalf("finds %+v", got)
+	}
+}
+
+// Closing a temp chat stops it, revokes its key, deletes it with its
+// transcript, ends its streams, and leaves nothing of it in memory.
+func TestAssistantTemp_CloseDeletesAndForgets(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.tempConv(t, e.admin)
+	if _, err := e.svc.Send(ctx, e.admin, conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.streams[conv] <- assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "reply"}
+	eventually(t, "reply stored", func() bool { return len(e.messagesOf(conv)) == 2 })
+	_, sub, cancel, err := e.svc.Subscribe(ctx, e.admin, conv, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+
+	if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != conv {
+		t.Fatalf("stopped %v", got)
+	}
+	if !e.keys.wasRevoked(e.keys.minted[0]) {
+		t.Fatal("key not revoked")
+	}
+	if _, err := e.repo.GetConversation(ctx, conv); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("row after close: %v", err)
+	}
+	if msgs := e.messagesOf(conv); len(msgs) != 0 {
+		t.Fatalf("transcript after close: %+v", msgs)
+	}
+	if _, ok := <-sub; ok {
+		t.Fatal("close left the stream open")
+	}
+	e.svc.mu.Lock()
+	_, inStates := e.svc.states[conv]
+	_, inLocks := e.svc.convLocks[conv]
+	_, inViews := e.svc.views[conv]
+	e.svc.mu.Unlock()
+	e.svc.hub.mu.Lock()
+	_, inHub := e.svc.hub.convs[conv]
+	e.svc.hub.mu.Unlock()
+	if inStates || inLocks || inViews || inHub {
+		t.Fatalf("left in memory: states %v locks %v views %v hub %v", inStates, inLocks, inViews, inHub)
+	}
+	if _, err := e.svc.Conversation(ctx, e.admin, conv, nil, 50); !errors.Is(err, errAssistantConversationNotFound) {
+		t.Fatalf("conversation after close: %v", err)
+	}
+}
+
+func TestAssistantTemp_MainChatUntouched(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	general := e.admin.UserID
+	if _, err := e.svc.Send(ctx, e.admin, general, "main", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventSession, SessionID: "sess-main"},
+		assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "main reply"})
+	e.finishTurn(t, 3)
+	before, beforeMsgs := e.repo.conv(general), e.messagesOf(general)
+
+	conv := e.tempConv(t, e.admin)
+	if _, err := e.svc.Send(ctx, e.admin, conv, "temp", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.runner.streams[conv] <- assistant.Event{Seq: 1, Type: assistant.EventSession, SessionID: "sess-temp"}
+	e.runner.streams[conv] <- assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "temp reply"}
+	e.runner.streams[conv] <- assistant.Event{Seq: 3, Type: assistant.EventTurnDone}
+	eventually(t, "temp turn done", func() bool {
+		v, err := e.svc.Conversation(ctx, e.admin, conv, nil, 50)
+		return err == nil && !v.TurnInFlight && len(v.Messages) == 2
+	})
+	if err := e.svc.CloseConversation(ctx, e.admin, conv); err != nil {
+		t.Fatal(err)
+	}
+
+	after, afterMsgs := e.repo.conv(general), e.messagesOf(general)
+	if deref(after.ClaudeSessionID) != "sess-main" || deref(before.ClaudeSessionID) != "sess-main" ||
+		after.LastSeq != before.LastSeq || after.ClosedAt != nil {
+		t.Fatalf("General row changed: before %+v after %+v", before, after)
+	}
+	if len(afterMsgs) != len(beforeMsgs) || len(afterMsgs) != 2 {
+		t.Fatalf("General transcript changed: before %d after %d", len(beforeMsgs), len(afterMsgs))
+	}
+	for i := range afterMsgs {
+		if afterMsgs[i].ID != beforeMsgs[i].ID {
+			t.Fatalf("General message %d changed", i)
+		}
+	}
+}
+
+func TestAssistantTemp_OtherUserNotFound(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.tempConv(t, e.admin)
+	other := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	checks := map[string]error{}
+	_, checks["send"] = e.svc.Send(ctx, other, conv, "hi", nil)
+	_, checks["conversation"] = e.svc.Conversation(ctx, other, conv, nil, 50)
+	_, _, _, checks["subscribe"] = e.svc.Subscribe(ctx, other, conv, 0)
+	checks["answer"] = e.svc.Answer(ctx, other, conv, "ap-1", assistant.ApprovalAnswer{})
+	checks["close"] = e.svc.CloseConversation(ctx, other, conv)
+	for name, err := range checks {
+		if !errors.Is(err, errAssistantConversationNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if c, err := e.repo.GetConversation(ctx, conv); err != nil || !c.Temporary {
+		t.Fatalf("owner's temp chat after the other user's calls: %+v %v", c, err)
+	}
+}
+
+// The sweep deletes a temp chat abandoned by a closed browser: idle over an
+// hour with no live process. It revokes the key itself, so one recorded less
+// than the grace ago (which the key loop skips) still goes.
+func TestAssistant_SweepDeletesStaleTemp(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	temp := func() uuid.UUID {
+		c, err := e.repo.CreateTemp(ctx, e.admin.UserID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	stale, liveStale, recent := temp(), temp(), temp()
+	key := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, stale, &key)
+	_, _ = e.repo.EnsureGeneral(ctx, e.admin.UserID)
+	e.repo.mu.Lock()
+	e.repo.convs[stale].LastActiveAt = e.now.Add(-2 * time.Hour)
+	e.repo.convs[stale].UpdatedAt = e.now.Add(-30 * time.Second)
+	e.repo.convs[liveStale].LastActiveAt = e.now.Add(-2 * time.Hour)
+	e.repo.convs[recent].LastActiveAt = e.now.Add(-10 * time.Minute)
+	e.repo.convs[e.admin.UserID].LastActiveAt = e.now.Add(-2 * time.Hour)
+	e.repo.mu.Unlock()
+	e.runner.live[liveStale] = true
+
+	exists := func(id uuid.UUID) bool {
+		_, err := e.repo.GetConversation(ctx, id)
+		return err == nil
+	}
+	e.runner.liveErr = assistant.ErrRunnerUnreachable
+	if err := e.svc.Sweep(ctx); err == nil {
+		t.Fatal("sweep should return the Live error")
+	}
+	for _, id := range []uuid.UUID{stale, liveStale, recent, e.admin.UserID} {
+		if !exists(id) {
+			t.Fatalf("%v deleted on a Live error", id)
+		}
+	}
+
+	e.runner.liveErr = nil
+	if err := e.svc.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if exists(stale) || !e.keys.wasRevoked(key) {
+		t.Fatalf("stale temp chat: exists %v, key revoked %v", exists(stale), e.keys.wasRevoked(key))
+	}
+	if !exists(liveStale) || !exists(recent) || !exists(e.admin.UserID) {
+		t.Fatalf("kept: live %v recent %v general %v", exists(liveStale), exists(recent), exists(e.admin.UserID))
 	}
 }

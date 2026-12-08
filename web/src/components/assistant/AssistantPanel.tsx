@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties, ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
-import { Plus, Sparkles, X } from 'lucide-react'
+import { MessageSquareDashed, Plus, Sparkles, X } from 'lucide-react'
 import type { AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
@@ -29,6 +29,7 @@ import { AssistantMessageList } from './AssistantMessageList'
 import { AssistantResizeHandle } from './AssistantResizeHandle'
 import { AssistantTabs } from './AssistantTabs'
 import { ContextChip } from './ContextChip'
+import { TempChatModal } from './TempChatModal'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 const WIDTH_PREF = 'assistant_width'
@@ -75,6 +76,7 @@ export function AssistantPanel(): ReactElement {
   // An unknown /skill shows under the input, where the text it is about stays.
   const [skillError, setSkillError] = useState<string | null>(null)
   const [confirmNew, setConfirmNew] = useState(false)
+  const [tempOpen, setTempOpen] = useState(false)
   const [closing, setClosing] = useState<AssistantTab | null>(null)
   // The open transcript knows whether its chat is busy sooner than the polled
   // tab list does: a reply that just ended must not look busy.
@@ -267,6 +269,15 @@ export function AssistantPanel(): ReactElement {
         </button>
         <button
           type="button"
+          onClick={() => setTempOpen(true)}
+          disabled={signedOut || unreachable}
+          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800"
+        >
+          <MessageSquareDashed className="h-3.5 w-3.5" aria-hidden />
+          {t('assistant.tempChat')}
+        </button>
+        <button
+          type="button"
           onClick={() => setOpen(false)}
           aria-label={t('assistant.close')}
           className="rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
@@ -340,6 +351,9 @@ export function AssistantPanel(): ReactElement {
           onPrefillApplied={clearPrefill}
         />
       </footer>
+
+      {/* Mounted only while open, so each open is a fresh chat and closing deletes it. */}
+      {tempOpen && <TempChatModal onClose={() => setTempOpen(false)} />}
 
       <Modal open={confirmNew} onClose={() => setConfirmNew(false)} title={t('assistant.newChat')}>
         <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.newChatConfirm')}</p>

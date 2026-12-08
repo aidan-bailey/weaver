@@ -31,9 +31,14 @@ const (
 	// assistantMaxChatsPerUser is how many live claude processes one user may
 	// hold; errAssistantTooManyChats names it in its params.
 	assistantMaxChatsPerUser = 4
+	// assistantTempIdle is how long a temp chat with no live process may sit
+	// untouched before the sweep deletes it (its browser closed without
+	// closing the modal).
+	assistantTempIdle = time.Hour
 
 	assistantKindGeneral = "general"
 	assistantKindItem    = "item"
+	assistantKindTemp    = "temp"
 )
 
 // AssistantRunner is the assistant runner's API (*assistant.Client).
@@ -59,6 +64,14 @@ type AssistantRepo interface {
 	// GetItemRef returns model.ErrNotFound for General or a deleted item.
 	GetItemRef(ctx context.Context, conversationID uuid.UUID) (*model.AssistantItemRef, error)
 	ListUserConversationIDs(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
+	// CreateTemp creates a temp chat for the user: no item, never a tab.
+	CreateTemp(ctx context.Context, userID uuid.UUID) (*model.AssistantConversation, error)
+	// DeleteTemp deletes a temp chat and its transcript; any other
+	// conversation is left alone.
+	DeleteTemp(ctx context.Context, id uuid.UUID) error
+	// DeleteStaleTemp deletes the temp chats last active before idleBefore
+	// whose ID is not in keep, and returns them (for their keys).
+	DeleteStaleTemp(ctx context.Context, idleBefore time.Time, keep []uuid.UUID) ([]model.AssistantConversation, error)
 	SetClosed(ctx context.Context, id uuid.UUID, closed bool) error
 	Touch(ctx context.Context, id uuid.UUID) error
 	SetAPIKey(ctx context.Context, id uuid.UUID, keyID *uuid.UUID) error
@@ -234,11 +247,23 @@ var (
 		map[string]string{"allowed": strings.Join(assistant.Efforts, ", ")})
 	errAssistantModelInvalid = model.NewKeyedError(model.ErrValidation, "assistant_model_invalid",
 		"assistant_model must be a model alias or ID, such as opus or claude-opus-5-5", nil)
+	errAssistantTempEffortInvalid = model.NewKeyedError(model.ErrValidation, "assistant_temp_effort_invalid",
+		"assistant_temp_effort must be one of "+strings.Join(assistant.Efforts, ", "),
+		map[string]string{"allowed": strings.Join(assistant.Efforts, ", ")})
+	errAssistantTempModelInvalid = model.NewKeyedError(model.ErrValidation, "assistant_temp_model_invalid",
+		"assistant_temp_model must be a model alias or ID, such as sonnet or claude-sonnet-5-5", nil)
 )
 
-// assistantModelSetting decodes and checks a value of assistant_model or
-// assistant_effort against the runner's own validators. ok is false for any
-// other key; err is the keyed refusal for a value that is not a valid string.
+// A temp chat's model and effort when their settings are unset or unusable.
+const (
+	assistantTempDefaultModel  = "sonnet"
+	assistantTempDefaultEffort = "high"
+)
+
+// assistantModelSetting decodes and checks a value of assistant_model,
+// assistant_effort or their temp chat pair against the runner's own
+// validators. ok is false for any other key; err is the keyed refusal for a
+// value that is not a valid string.
 func assistantModelSetting(key string, raw json.RawMessage) (value string, ok bool, err error) {
 	var valid func(string) bool
 	var refusal error
@@ -247,6 +272,10 @@ func assistantModelSetting(key string, raw json.RawMessage) (value string, ok bo
 		valid, refusal = assistant.ValidModel, errAssistantModelInvalid
 	case model.SettingAssistantEffort:
 		valid, refusal = assistant.ValidEffort, errAssistantEffortInvalid
+	case model.SettingAssistantTempModel:
+		valid, refusal = assistant.ValidModel, errAssistantTempModelInvalid
+	case model.SettingAssistantTempEffort:
+		valid, refusal = assistant.ValidEffort, errAssistantTempEffortInvalid
 	default:
 		return "", false, nil
 	}
@@ -263,9 +292,23 @@ func (s *AssistantService) modelSettings(ctx context.Context) (modelName, effort
 	return s.modelSetting(ctx, model.SettingAssistantModel), s.modelSetting(ctx, model.SettingAssistantEffort)
 }
 
-// modelSetting reads one of the two settings. A read error or a stored value
-// that fails validation logs a warning and falls back, so a broken setting
-// never stops a chat from starting.
+// tempModelSettings is the model and effort a temp chat's process starts
+// with: the admin's temp settings, each falling back to sonnet or high, so the
+// runner's defaults and the main chat's settings never apply.
+func (s *AssistantService) tempModelSettings(ctx context.Context) (modelName, effort string) {
+	modelName, effort = s.modelSetting(ctx, model.SettingAssistantTempModel), s.modelSetting(ctx, model.SettingAssistantTempEffort)
+	if modelName == "" {
+		modelName = assistantTempDefaultModel
+	}
+	if effort == "" {
+		effort = assistantTempDefaultEffort
+	}
+	return modelName, effort
+}
+
+// modelSetting reads one of the model or effort settings. A read error or a
+// stored value that fails validation logs a warning and falls back, so a
+// broken setting never stops a chat from starting.
 func (s *AssistantService) modelSetting(ctx context.Context, key string) string {
 	if s.settings == nil {
 		return ""
@@ -345,6 +388,11 @@ type AssistantStatusView struct {
 	// processes; empty when unset.
 	ModelSetting  string `json:"model_setting,omitempty"`
 	EffortSetting string `json:"effort_setting,omitempty"`
+	// TempModelSetting and TempEffortSetting are the admin's
+	// assistant_temp_model and assistant_temp_effort settings, empty when
+	// unset (a temp chat then starts on sonnet at high).
+	TempModelSetting  string `json:"temp_model_setting,omitempty"`
+	TempEffortSetting string `json:"temp_effort_setting,omitempty"`
 	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
 	// the panel opens links on it in the app, on whatever origin it runs.
 	WebURL string `json:"web_url,omitempty"`
@@ -361,6 +409,8 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 		return v, nil
 	}
 	v.ModelSetting, v.EffortSetting = s.modelSettings(ctx)
+	v.TempModelSetting = s.modelSetting(ctx, model.SettingAssistantTempModel)
+	v.TempEffortSetting = s.modelSetting(ctx, model.SettingAssistantTempEffort)
 	st, err := s.runner.Status(ctx)
 	if err != nil {
 		v.Error = err.Error()
@@ -379,7 +429,8 @@ type assistantConv struct {
 	id   uuid.UUID
 	user uuid.UUID
 	row  *model.AssistantConversation // nil: a General conversation not created yet
-	item *model.AssistantItemRef      // nil: General
+	item *model.AssistantItemRef      // nil: General or a temp chat
+	temp bool                         // a temp chat: no page context, its own model settings
 }
 
 // resolve finds the caller's conversation conv. General (conv is the caller's
@@ -409,6 +460,10 @@ func (s *AssistantService) resolve(ctx context.Context, info *model.AuthInfo, co
 	}
 	if row.UserID != info.UserID {
 		return nil, errAssistantConversationNotFound
+	}
+	if row.Temporary {
+		c.row, c.temp = row, true
+		return c, nil
 	}
 	ref, err := s.repo.GetItemRef(ctx, conv)
 	if errors.Is(err, model.ErrNotFound) {
@@ -542,6 +597,9 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if err != nil {
 		return nil, err
 	}
+	if c.temp {
+		pc = nil // a temp chat never sees the page: no preamble, no skill context
+	}
 	id, user := c.id, c.user
 	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
 	if err != nil {
@@ -623,7 +681,11 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
 		return nil, err
 	}
-	req.Model, req.Effort = s.modelSettings(ctx)
+	if c.temp {
+		req.Model, req.Effort = s.tempModelSettings(ctx)
+	} else {
+		req.Model, req.Effort = s.modelSettings(ctx)
+	}
 
 	var minted *uuid.UUID
 	mint := func() error {
@@ -926,6 +988,18 @@ func (s *AssistantService) dropState(conv uuid.UUID) {
 	delete(s.states, conv)
 }
 
+// forget drops everything this process holds for a deleted conversation: its
+// streams (closing their subscribers), live state, locks and view lock. A
+// caller still holding the old conv lock unlocks its own pointer.
+func (s *AssistantService) forget(conv uuid.UUID) {
+	s.hub.forget(conv)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.states, conv)
+	delete(s.convLocks, conv)
+	delete(s.views, conv)
+}
+
 // Subscribe streams conv's events after `after`: the hub's backlog, then live.
 func (s *AssistantService) Subscribe(ctx context.Context, info *model.AuthInfo, conv uuid.UUID, after int64) ([]assistant.Event, <-chan assistant.Event, func(), error) {
 	if err := s.gate(ctx, info); err != nil {
@@ -948,10 +1022,11 @@ type AssistantTabItem struct {
 	Title      string `json:"title"`
 }
 
-// AssistantTabView is one conversation in the panel's tab list.
+// AssistantTabView is one conversation in the panel's tab list (or, with
+// Kind "temp", the temp chat the create route returns, which is never listed).
 type AssistantTabView struct {
 	ID               uuid.UUID         `json:"id"`
-	Kind             string            `json:"kind"` // "general" | "item"
+	Kind             string            `json:"kind"` // "general" | "item" | "temp"
 	Item             *AssistantTabItem `json:"item,omitempty"`
 	TurnInFlight     bool              `json:"turn_in_flight"`
 	AwaitingApproval bool              `json:"awaiting_approval"`
@@ -966,8 +1041,11 @@ func tabItem(ref model.AssistantItemRef) *AssistantTabItem {
 // tabView describes conv; row is nil for a General conversation not created yet.
 func (s *AssistantService) tabView(conv uuid.UUID, row *model.AssistantConversation, item *AssistantTabItem) AssistantTabView {
 	v := AssistantTabView{ID: conv, Kind: assistantKindGeneral, Item: item}
-	if item != nil {
+	switch {
+	case item != nil:
 		v.Kind = assistantKindItem
+	case row != nil && row.Temporary:
+		v.Kind = assistantKindTemp
 	}
 	if row != nil {
 		v.LastActiveAt = row.LastActiveAt
@@ -1041,6 +1119,21 @@ func (s *AssistantService) OpenItemConversation(ctx context.Context, info *model
 	return &v, nil
 }
 
+// CreateTempConversation creates a temp chat for the caller. It is never
+// listed, sends no page context, starts on the temp model settings, and
+// closing it deletes it.
+func (s *AssistantService) CreateTempConversation(ctx context.Context, info *model.AuthInfo) (*AssistantTabView, error) {
+	if err := s.gate(ctx, info); err != nil {
+		return nil, err
+	}
+	row, err := s.repo.CreateTemp(ctx, info.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("creating temp assistant conversation: %w", err)
+	}
+	v := s.tabView(row.ID, row, nil)
+	return &v, nil
+}
+
 // lookupItem resolves a client's item reference: the namespace by slug first,
 // since project lookups are scoped by the context's namespace.
 func (s *AssistantService) lookupItem(ctx context.Context, ref model.AssistantItemLookup) (*model.AssistantItemRef, error) {
@@ -1069,7 +1162,8 @@ func (s *AssistantService) lookupItem(ctx context.Context, ref model.AssistantIt
 
 // CloseConversation closes an item conversation's tab: it stops the process
 // (cancelling any pending approval), revokes the key and sets closed_at. The
-// transcript stays. General cannot be closed.
+// transcript stays. A temp chat is stopped and revoked the same way, then
+// deleted with its transcript and forgotten. General cannot be closed.
 func (s *AssistantService) CloseConversation(ctx context.Context, info *model.AuthInfo, conv uuid.UUID) error {
 	if err := s.gate(ctx, info); err != nil {
 		return err
@@ -1102,6 +1196,14 @@ func (s *AssistantService) CloseConversation(ctx context.Context, info *model.Au
 
 	if err := s.runner.Stop(ctx, c.id); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
 		return runnerError("stopping assistant", err)
+	}
+	if c.temp {
+		s.revokeStored(ctx, c.id)
+		if err := s.repo.DeleteTemp(ctx, c.id); err != nil {
+			return fmt.Errorf("deleting temp assistant conversation: %w", err)
+		}
+		s.forget(c.id)
+		return nil
 	}
 	// The stopped consumer will never record these, and the kept transcript
 	// must not offer them for approval.
@@ -1181,7 +1283,12 @@ func (s *AssistantService) StopAll(ctx context.Context) error {
 
 // Sweep revokes keys whose process is gone (the worker runs it every 60 s).
 // It skips a conversation touched in the last 2 minutes, whose process may not
-// be listed yet, and revokes nothing when the runner cannot be asked.
+// be listed yet, and revokes nothing when the runner cannot be asked. It also
+// deletes temp chats idle over assistantTempIdle with no live process, which a
+// browser closed without closing the modal leaves behind. The sweep runs in the
+// worker, so it holds no in-memory state to drop and none of the API's locks: a
+// Send that resolved such a row just before the delete fails, and the key it
+// minted expires with its 24 h lifetime.
 func (s *AssistantService) Sweep(ctx context.Context) error {
 	if !s.Available(ctx) {
 		return s.StopAll(ctx)
@@ -1199,6 +1306,17 @@ func (s *AssistantService) Sweep(ctx context.Context) error {
 		if isLive(live, c.ID) || c.UpdatedAt.After(cutoff) {
 			continue
 		}
+		s.revoke(ctx, c.ID, c.APIKeyID)
+	}
+	keep := make([]uuid.UUID, 0, len(live.Conversations))
+	for _, lc := range live.Conversations {
+		keep = append(keep, lc.ConversationID)
+	}
+	gone, err := s.repo.DeleteStaleTemp(ctx, s.now().Add(-assistantTempIdle), keep)
+	if err != nil {
+		return fmt.Errorf("deleting abandoned temp assistant conversations: %w", err)
+	}
+	for _, c := range gone {
 		s.revoke(ctx, c.ID, c.APIKeyID)
 	}
 	return nil

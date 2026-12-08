@@ -18,11 +18,12 @@ const (
 )
 
 // AssistantConversation is one assistant conversation: a user's General one
-// (WorkItemID nil) or one bound to a work item.
+// (WorkItemID nil), one bound to a work item, or a temp chat (Temporary,
+// WorkItemID nil), which is never listed and is deleted when closed.
 type AssistantConversation struct {
 	ID              uuid.UUID
 	UserID          uuid.UUID
-	WorkItemID      *uuid.UUID // nil = General
+	WorkItemID      *uuid.UUID // nil = General or a temp chat
 	ClaudeSessionID *string
 	APIKeyID        *uuid.UUID
 	RunnerEpoch     *string
@@ -31,6 +32,7 @@ type AssistantConversation struct {
 	LastActiveAt    time.Time
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	Temporary       bool
 }
 
 // AssistantItemRef is the work item a conversation is bound to.

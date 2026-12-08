@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   answerAssistantApproval,
   createItemConversation,
+  createTempConversation,
   getAssistantConversation,
   getAssistantStatus,
   listAssistantTabs,
@@ -184,4 +185,9 @@ export function useNewAssistantChat() {
 /** Creates (or reopens) an item's chat; the draft tab's first send does this. */
 export function useCreateItemConversation() {
   return useMutation({ mutationFn: (item: AssistantItemRef) => createItemConversation(item) })
+}
+
+/** Creates a temp chat; the temp chat modal's first send does this. */
+export function useCreateTempConversation() {
+  return useMutation({ mutationFn: () => createTempConversation() })
 }

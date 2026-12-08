@@ -54,6 +54,11 @@ const (
 	// runner's ASSISTANT_MODEL and ASSISTANT_EFFORT.
 	SettingAssistantModel  = "assistant_model"
 	SettingAssistantEffort = "assistant_effort"
+	// SettingAssistantTempModel and SettingAssistantTempEffort (JSON strings)
+	// are what a temp chat's process starts with; unset means sonnet at high,
+	// whatever the main settings and the runner's defaults say.
+	SettingAssistantTempModel  = "assistant_temp_model"
+	SettingAssistantTempEffort = "assistant_temp_effort"
 )
 
 // SMTPEncryption constants for the Encryption field of SMTPConfig.

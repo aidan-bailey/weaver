@@ -13,53 +13,75 @@ import { Toggle } from '@/components/ui/Toggle'
 import { useAssistantStatus } from '@/hooks/useAssistant'
 import { useDeleteSystemSetting, useSetSystemSetting } from '@/hooks/useSystemSettings'
 import { getLocalizedError, isNotFound } from '@/utils/apiError'
-import { ASSISTANT_EFFORTS, effectiveModelSettings, effortDefaultLabel, modelSave } from '@/utils/assistantModel'
+import {
+  ASSISTANT_EFFORTS,
+  TEMP_CHAT_DEFAULT_EFFORT,
+  TEMP_CHAT_DEFAULT_MODEL,
+  effectiveModelSettings,
+  effectiveTempModelSettings,
+  effortDefaultLabel,
+  modelSave,
+  type EffortDefaultLabel,
+} from '@/utils/assistantModel'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 
 const STATUS_KEY = ['assistant', 'status']
 
-type ModelField = 'model_setting' | 'effort_setting'
-
-const SETTING_KEYS: Record<ModelField, string> = {
-  model_setting: 'assistant_model',
-  effort_setting: 'assistant_effort',
+/** One model/effort pair on the card: the main chats' or the temp chat's. */
+interface ModelSettingsConfig {
+  modelField: 'model_setting' | 'temp_model_setting'
+  effortField: 'effort_setting' | 'temp_effort_setting'
+  modelKey: 'assistant_model' | 'assistant_temp_model'
+  effortKey: 'assistant_effort' | 'assistant_temp_effort'
+  /** Prefix of the controls' ids and test ids. */
+  idPrefix: 'assistant' | 'assistant-temp'
+  heading?: string
+  effortLabel: string
+  modelLabel: string
+  /** The effort select's Default option. */
+  effortDefault: string
+  modelPlaceholder?: string
+  /** The Save button's accessible name, when its visible "Save" is not enough to tell it apart. */
+  saveLabel?: string
+  hint: string
 }
 
 /**
- * The effort and model new assistant chats start with. Each saves on its own:
+ * The effort and model one kind of chat starts with. Each saves on its own:
  * the effort on change, the model with Save; Default or an empty model deletes
- * the setting, which leaves the runner's ASSISTANT_* value.
+ * the setting, which leaves the default (the runner's ASSISTANT_* value, or
+ * sonnet at high for a temp chat).
  */
-function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactElement {
+function AssistantModelSettings({ st, cfg }: { st: AssistantStatusView; cfg: ModelSettingsConfig }): ReactElement {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const setSetting = useSetSystemSetting()
   const deleteSetting = useDeleteSystemSetting()
   const [draft, setDraft] = useState<string | null>(null)
-  const [savedId, setSavedId] = useState<ModelField | null>(null)
+  const [savedField, setSavedField] = useState<'model' | 'effort' | null>(null)
   const [saveError, setSaveError] = useState<unknown>(null)
   const pending = setSetting.isPending || deleteSetting.isPending
-  const storedModel = st.model_setting ?? ''
+  const storedModel = st[cfg.modelField] ?? ''
   const modelText = draft ?? storedModel
   const pendingModelSave = modelSave(modelText, storedModel)
-  const defaultLabel = effortDefaultLabel(st.effort)
 
   // value null deletes the setting. The status cache is updated up front so
   // the controls don't flash back to the old value while it refetches.
-  const save = (field: ModelField, value: string | null) => {
+  const save = (which: 'model' | 'effort', value: string | null) => {
+    const field = which === 'model' ? cfg.modelField : cfg.effortField
     qc.setQueryData<AssistantStatusView>(STATUS_KEY, (old) => old && { ...old, [field]: value ?? undefined })
     const callbacks = {
       onSuccess: () => {
         setSaveError(null)
-        if (field === 'model_setting') setDraft(null)
-        setSavedId(field)
-        setTimeout(() => setSavedId(null), 2000)
+        if (which === 'model') setDraft(null)
+        setSavedField(which)
+        setTimeout(() => setSavedField(null), 2000)
       },
       onError: (err: unknown) => setSaveError(err),
       onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }),
     }
-    const key = SETTING_KEYS[field]
+    const key = which === 'model' ? cfg.modelKey : cfg.effortKey
     if (value === null) {
       // A 404 means the setting is already unset (another admin or tab reset
       // it), which is what Default asked for.
@@ -71,24 +93,25 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
 
   const submitModel = (e: FormEvent) => {
     e.preventDefault()
-    if (pendingModelSave.kind === 'set') save('model_setting', pendingModelSave.value)
-    else if (pendingModelSave.kind === 'delete') save('model_setting', null)
+    if (pendingModelSave.kind === 'set') save('model', pendingModelSave.value)
+    else if (pendingModelSave.kind === 'delete') save('model', null)
   }
 
   return (
     <div className="space-y-2 pt-2">
+      {cfg.heading && <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300">{cfg.heading}</h4>}
       <div className="flex flex-wrap items-end gap-4">
         <div className="flex items-end gap-2">
           <div className="w-48">
             <Select
-              id="assistant-effort"
-              data-testid="assistant-effort"
-              label={t('assistant.effortLabel')}
-              value={st.effort_setting ?? ''}
+              id={`${cfg.idPrefix}-effort`}
+              data-testid={`${cfg.idPrefix}-effort`}
+              label={cfg.effortLabel}
+              value={st[cfg.effortField] ?? ''}
               disabled={pending}
-              onChange={(e) => save('effort_setting', e.target.value || null)}
+              onChange={(e) => save('effort', e.target.value || null)}
             >
-              <option value="">{'params' in defaultLabel ? t(defaultLabel.key, defaultLabel.params) : t(defaultLabel.key)}</option>
+              <option value="">{cfg.effortDefault}</option>
               {ASSISTANT_EFFORTS.map((level) => (
                 <option key={level} value={level}>
                   {level}
@@ -96,29 +119,29 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
               ))}
             </Select>
           </div>
-          {savedId === 'effort_setting' && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
+          {savedField === 'effort' && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
         </div>
         <form className="flex items-end gap-2" onSubmit={submitModel}>
           <div className="w-56">
             <Input
-              id="assistant-model-input"
-              data-testid="assistant-model-input"
-              label={t('assistant.modelLabel')}
-              placeholder={st.model}
+              id={`${cfg.idPrefix}-model-input`}
+              data-testid={`${cfg.idPrefix}-model-input`}
+              label={cfg.modelLabel}
+              placeholder={cfg.modelPlaceholder}
               value={modelText}
               disabled={pending}
               onChange={(e) => setDraft(e.target.value)}
             />
           </div>
-          <Button type="submit" variant="secondary" disabled={pending || pendingModelSave.kind === 'none'}>
+          <Button type="submit" variant="secondary" aria-label={cfg.saveLabel} disabled={pending || pendingModelSave.kind === 'none'}>
             {t('common.save')}
           </Button>
-          {savedId === 'model_setting' && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
+          {savedField === 'model' && <Check className="mb-2.5 h-4 w-4 text-green-500" />}
         </form>
       </div>
-      <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.modelSettingsHint')}</p>
+      <p className="text-xs text-gray-500 dark:text-gray-400">{cfg.hint}</p>
       {saveError != null && (
-        <p className="text-xs text-red-600 dark:text-red-400" data-testid="assistant-setting-error">
+        <p className="text-xs text-red-600 dark:text-red-400" data-testid={`${cfg.idPrefix}-setting-error`}>
           {getLocalizedError(saveError, t, 'assistant.settingSaveFailed')}
         </p>
       )}
@@ -128,7 +151,7 @@ function AssistantModelSettings({ st }: { st: AssistantStatusView }): ReactEleme
 
 /**
  * System Settings → Features: switch the AI assistant on, see its runner and
- * Claude Code login, and set the effort and model new chats start with. The
+ * Claude Code login, and set the effort and model new chats and temp chats start with. The
  * toggle stays disabled until ASSISTANT_URL is set, like Semantic Search
  * without Ollama.
  */
@@ -141,6 +164,33 @@ export function AssistantCard(): ReactElement {
   const setEnabled = (on: boolean) =>
     setSetting.mutate({ key: 'assistant_enabled', value: on }, { onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }) })
   const effective = st ? effectiveModelSettings(st) : null
+  const effortDefault = (l: EffortDefaultLabel) => ('params' in l ? t(l.key, l.params) : t(l.key))
+  const mainSettings: ModelSettingsConfig = {
+    modelField: 'model_setting',
+    effortField: 'effort_setting',
+    modelKey: 'assistant_model',
+    effortKey: 'assistant_effort',
+    idPrefix: 'assistant',
+    effortLabel: t('assistant.effortLabel'),
+    modelLabel: t('assistant.modelLabel'),
+    effortDefault: effortDefault(effortDefaultLabel(st?.effort)),
+    modelPlaceholder: st?.model,
+    hint: t('assistant.modelSettingsHint'),
+  }
+  const tempSettings: ModelSettingsConfig = {
+    modelField: 'temp_model_setting',
+    effortField: 'temp_effort_setting',
+    modelKey: 'assistant_temp_model',
+    effortKey: 'assistant_temp_effort',
+    idPrefix: 'assistant-temp',
+    heading: t('assistant.tempChat'),
+    effortLabel: t('assistant.tempEffortLabel'),
+    modelLabel: t('assistant.tempModelLabel'),
+    effortDefault: effortDefault(effortDefaultLabel(TEMP_CHAT_DEFAULT_EFFORT)),
+    modelPlaceholder: TEMP_CHAT_DEFAULT_MODEL,
+    saveLabel: t('assistant.tempModelSave'),
+    hint: t('assistant.tempModelSettingsHint'),
+  }
 
   return (
     <section className="rounded-lg border border-gray-200 dark:border-gray-700 p-6" aria-labelledby="assistant-card-title" data-testid="assistant-card">
@@ -168,11 +218,15 @@ export function AssistantCard(): ReactElement {
                     {t('assistant.model', { model: effective.model, effort: effective.effort })}
                   </span>
                 )}
+                <span className="text-xs text-gray-500 dark:text-gray-400" data-testid="assistant-temp-model">
+                  {t('assistant.tempModelLine', effectiveTempModelSettings(st))}
+                </span>
               </div>
               {st.reachable && !st.signed_in && (
                 <code className="block select-all rounded bg-gray-100 px-2 py-1 font-mono text-xs text-gray-800 dark:bg-gray-800 dark:text-gray-200">{SIGN_IN_COMMAND}</code>
               )}
-              <AssistantModelSettings st={st} />
+              <AssistantModelSettings st={st} cfg={mainSettings} />
+              <AssistantModelSettings st={st} cfg={tempSettings} />
             </>
           )}
         </div>

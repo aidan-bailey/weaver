@@ -91,6 +91,9 @@ export interface AssistantStatusView {
   /** The admin's assistant_model and assistant_effort settings, which override model and effort for new chats; absent when unset. */
   model_setting?: string
   effort_setting?: string
+  /** The admin's assistant_temp_model and assistant_temp_effort settings for temp chats; absent when unset (sonnet at high). */
+  temp_model_setting?: string
+  temp_effort_setting?: string
   /** Weaver's configured BASE_URL, which the assistant's links are built from. */
   web_url?: string
 }

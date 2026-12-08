@@ -145,7 +145,7 @@ func TestReplyOutput(t *testing.T) {
 
 func TestOutputCommentBody(t *testing.T) {
 	const header = "**Agent output: In Progress → In Review**\n\n"
-	const note = "_(Cut to fit. The full reply is on the item's Agent tab.)_"
+	const note = "_(Cut to fit. The full reply is in the item's agent chat.)_"
 	t.Run("a short reply", func(t *testing.T) {
 		if got := outputCommentBody("In Progress", "In Review", "Hi", false); got != header+"Hi" {
 			t.Errorf("body = %q", got)

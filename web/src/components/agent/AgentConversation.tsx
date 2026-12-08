@@ -30,10 +30,20 @@ function measure(el: HTMLElement): Metrics {
  * The conversation of a live session: its turns, the needs-you box and the reply box. Key it by the
  * loom session ID. `readOnly` (a close is under way) disables the asks and the reply box.
  */
-export function AgentConversation({ projectKey, itemNumber, session, readOnly = false }: { projectKey: string; itemNumber: number; session: Session; readOnly?: boolean }): ReactElement {
+interface AgentConversationProps {
+  projectKey: string
+  itemNumber: number
+  namespace?: string
+  session: Session
+  readOnly?: boolean
+  /** The reply box's kept draft, when the host stores one. */
+  replyDraft?: { initialText: string; onTextChange: (text: string) => void }
+}
+
+export function AgentConversation({ projectKey, itemNumber, namespace, session, readOnly = false, replyDraft }: AgentConversationProps): ReactElement {
   const { t } = useTranslation()
   const working = session.status === 'Running'
-  const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working)
+  const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
 
   // A change of status or last message reads the newest turn again (never on mount).
   const signature = `${session.status}\n${session.last_message}`
@@ -60,13 +70,13 @@ export function AgentConversation({ projectKey, itemNumber, session, readOnly = 
   }, [held, landed])
 
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex min-h-0 flex-1 flex-col gap-3">
       <div
         ref={pane}
         onScroll={() => {
           if (pane.current !== null) metrics.current = measure(pane.current)
         }}
-        className="max-h-[60vh] overflow-y-auto pr-1"
+        className="min-h-0 flex-1 overflow-y-auto pr-1"
       >
         {held !== undefined && held.skipped > 0 && <p className={`text-xs ${MUTED}`}>{t('agent.turns.skipped')}</p>}
         {held !== undefined && held.earlier !== null && (
@@ -92,8 +102,15 @@ export function AgentConversation({ projectKey, itemNumber, session, readOnly = 
       </div>
       {/* A disabled fieldset disables every button and field inside it. */}
       <fieldset disabled={readOnly} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
-        {session.group === 'needs_you' && <NeedsYou projectKey={projectKey} itemNumber={itemNumber} session={session} />}
-        <ReplyBox projectKey={projectKey} itemNumber={itemNumber} session={session} />
+        {session.group === 'needs_you' && <NeedsYou projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} session={session} />}
+        <ReplyBox
+          projectKey={projectKey}
+          itemNumber={itemNumber}
+          namespace={namespace}
+          session={session}
+          initialText={replyDraft?.initialText}
+          onTextChange={replyDraft?.onTextChange}
+        />
       </fieldset>
     </section>
   )

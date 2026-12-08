@@ -1,0 +1,179 @@
+import { useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ExternalLink } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
+import { useAuth } from '@/contexts/AuthContext'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useAgentArchives, useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
+import { useAgentDock } from '@/hooks/useAgentDock'
+import { useMembers } from '@/hooks/useProjects'
+import { useWorkItem } from '@/hooks/useWorkItems'
+import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
+import { agentStartableBy, isCloseFailed, isClosing, isLive, loomSessionUrl } from '@/utils/agentSession'
+import { getLocalizedError } from '@/utils/apiError'
+import { AgentArchives } from './AgentArchives'
+import { AgentClosing } from './AgentClosing'
+import { AgentConversation } from './AgentConversation'
+import { AgentStatusBadge } from './AgentStatusBadge'
+import { CloseAgentModal } from './CloseAgentModal'
+import { StartAgentModal } from './StartAgentModal'
+import { ATTENTION, ERROR_TEXT, MUTED } from './styles'
+
+interface AgentSessionPaneProps {
+  /** The item's real namespace slug, never the URL segment. */
+  namespace: string
+  projectKey: string
+  itemNumber: number
+}
+
+/**
+ * One item's agent chat, filling the column the Agents dock gives it: the session's state, its
+ * conversation, asks and reply box. Key it by item, so its local state resets on a switch of item.
+ */
+export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSessionPaneProps): ReactElement {
+  const { t } = useTranslation()
+  const { user } = useAuth()
+  const { activeNamespace } = useNamespaceContext()
+  const { getDraft, saveDraft } = useAgentDock()
+  // The active namespace's requests share the item page's cache entries, so they pass no namespace.
+  const ns = paneNamespace(namespace, activeNamespace?.slug)
+  const { enabled: loomEnabled, webUrl } = useLoomSettings()
+  const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled: loomEnabled, tabOpen: true, namespace: ns })
+  const { data: archives } = useAgentArchives(projectKey, itemNumber, loomEnabled, view?.session.ended_at, ns)
+  const { data: item } = useWorkItem(projectKey, itemNumber, ns)
+  const { data: members } = useMembers(projectKey, ns)
+  const [starting, setStarting] = useState(false)
+  const [closing, setClosing] = useState(false)
+  // The session the earlier sessions were opened for, so a new session (after an end and a Start) opens on its chat.
+  const [earlierFor, setEarlierFor] = useState<string | null>(null)
+  const showEarlier = view != null && earlierFor === view.session.id
+
+  const globalAdmin = user?.global_role === 'admin'
+  const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
+  const canManage = agentRoleCanManage(myRole, globalAdmin)
+  const isAssignee = agentStartableBy(item?.assignee_id, user?.id)
+  const displayId = item?.display_id ?? `${projectKey}-${itemNumber}`
+
+  const startModal = starting && (
+    <StartAgentModal
+      projectKey={projectKey}
+      itemNumber={itemNumber}
+      namespace={ns}
+      displayId={displayId}
+      onClose={() => setStarting(false)}
+      onStarted={() => setStarting(false)}
+    />
+  )
+
+  const startControl = (label: string) =>
+    canManage &&
+    (isAssignee ? (
+      <Button onClick={() => setStarting(true)}>{label}</Button>
+    ) : (
+      <p className={`text-xs ${MUTED}`}>{t('agent.assignToStart')}</p>
+    ))
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center">
+        <Spinner />
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agent.loadFailed')}</p>
+      </div>
+    )
+  }
+
+  if (!view) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto py-6 text-center">
+          <p className={`text-sm ${MUTED}`}>{t('agent.empty')}</p>
+          {startControl(t('agent.start'))}
+        </div>
+        {startModal}
+      </div>
+    )
+  }
+
+  const { session, loom } = view
+  const live = isLive(session)
+  const closingNow = isClosing(session)
+  const archiveCount = archives?.length ?? 0
+  const archiveList = archiveCount > 0 && (
+    <AgentArchives projectKey={projectKey} itemNumber={itemNumber} namespace={ns} archives={archives ?? []} />
+  )
+  const earlierOpen = live && showEarlier && archiveCount > 0
+  const link = loomSessionUrl(webUrl, session.loom_session_id)
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <AgentStatusBadge session={session} />
+        <span className="text-sm font-medium text-gray-900 dark:text-gray-100">{session.title}</span>
+        {loom?.branch && <span className={`font-mono text-xs ${MUTED}`}>{t('agent.branch', { branch: loom.branch })}</span>}
+        {live && !closingNow && !isCloseFailed(session) && canManage && (
+          <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
+        )}
+        {live && archiveCount > 0 && (
+          <Button variant="ghost" size="sm" aria-expanded={earlierOpen} onClick={() => setEarlierFor(showEarlier ? null : session.id)}>
+            {earlierOpen ? t('agentDock.backToChat') : t('agentDock.earlier', { count: archiveCount })}
+          </Button>
+        )}
+        {link && (
+          <a href={link} target="_blank" rel="noopener noreferrer" className="ml-auto inline-flex items-center gap-1 text-sm text-indigo-600 dark:text-indigo-400 hover:underline">
+            {t('agent.openInLoom')}
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        )}
+      </div>
+      {live && view.loom_error && (
+        <p className={`rounded-md border p-2 text-sm ${ATTENTION}`}>
+          {t('agent.loomError', { reason: t(`errors.${view.loom_error}`) })}
+        </p>
+      )}
+      {live && (
+        <AgentClosing projectKey={projectKey} itemNumber={itemNumber} namespace={ns} session={session} loom={loom} canManage={canManage} />
+      )}
+      {!live ? (
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+          {session.close_step === 'failed' && session.close_error && (
+            // A close_error's key may carry a {{message}} placeholder (loom_rejected) it has no value for.
+            <p className={`text-sm ${ERROR_TEXT}`}>
+              {t('agent.close.failed', { reason: t(`errors.${session.close_error}`, { message: '' }) })}
+            </p>
+          )}
+          <p className={`text-sm ${MUTED}`}>{t('agent.ended')}</p>
+          {startControl(t('agent.startAgain'))}
+          {archiveList}
+        </div>
+      ) : (
+        <>
+          {/* Hidden, not unmounted, while the earlier sessions show: the chat keeps its scroll and its reply draft. */}
+          <div className={earlierOpen ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+            {loom ? (
+              <AgentConversation
+                key={loom.id}
+                projectKey={projectKey}
+                itemNumber={itemNumber}
+                namespace={ns}
+                session={loom}
+                readOnly={closingNow}
+                replyDraft={{ initialText: getDraft(session.id), onTextChange: (text) => saveDraft(session.id, text) }}
+              />
+            ) : (
+              !view.loom_error && <p className={`text-sm ${MUTED}`}>{t('agent.waitingForLoom')}</p>
+            )}
+          </div>
+          {earlierOpen && <div className="min-h-0 flex-1 overflow-y-auto">{archiveList}</div>}
+        </>
+      )}
+      {startModal}
+      {closing && <CloseAgentModal projectKey={projectKey} itemNumber={itemNumber} namespace={ns} onClose={() => setClosing(false)} />}
+    </div>
+  )
+}

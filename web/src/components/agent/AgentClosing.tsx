@@ -14,6 +14,7 @@ const STEP_TEXT = new Set(['wrapping_up', 'pausing', 'waiting_jobs', 'copying', 
 interface AgentClosingProps {
   projectKey: string
   itemNumber: number
+  namespace?: string
   session: AgentSession
   loom: Session | null
   canManage: boolean
@@ -23,14 +24,14 @@ interface AgentClosingProps {
  * The close's state under the badge: the step in progress (with Copy now while waiting on jobs),
  * or, for a live session whose close failed, the error and Retry close. Nothing otherwise.
  */
-export function AgentClosing({ projectKey, itemNumber, session, loom, canManage }: AgentClosingProps): ReactElement | null {
+export function AgentClosing({ projectKey, itemNumber, namespace, session, loom, canManage }: AgentClosingProps): ReactElement | null {
   const { t } = useTranslation()
   const [confirmingCopy, setConfirmingCopy] = useState(false)
   const [confirmingSkip, setConfirmingSkip] = useState(false)
   const [actionError, setActionError] = useState('')
-  const copyNow = useCopyAgentNow(projectKey, itemNumber)
-  const skipWrapUp = useSkipAgentWrapUp(projectKey, itemNumber)
-  const retry = useCloseAgentSession(projectKey, itemNumber)
+  const copyNow = useCopyAgentNow(projectKey, itemNumber, namespace)
+  const skipWrapUp = useSkipAgentWrapUp(projectKey, itemNumber, namespace)
+  const retry = useCloseAgentSession(projectKey, itemNumber, namespace)
   // A close_error's key may carry a {{message}} placeholder (loom_rejected) that it has no value for.
   const closeError = session.close_error ? t(`errors.${session.close_error}`, { message: '' }) : ''
 

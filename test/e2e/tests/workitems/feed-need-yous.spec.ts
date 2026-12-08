@@ -98,9 +98,14 @@ test.describe('Feed Need yous', () => {
       }, { timeout: 15000 }).toBe(true);
       await expect(entries).toHaveCount(1);
 
-      // The item link opens the Agent tab.
-      await entry.getByRole('link', { name: new RegExp(displayId) }).click();
-      await expect(page).toHaveURL(new RegExp(`/items/${assigned.item_number}\\?tab=agent$`));
+      // The item link opens the Agents dock: ?tab=agent opens it, and the page clears the parameter.
+      const itemLink = entry.getByRole('link', { name: new RegExp(displayId) });
+      await expect(itemLink).toHaveAttribute('href', new RegExp(`/items/${assigned.item_number}\\?tab=agent$`));
+      await itemLink.click();
+      await expect(page).toHaveURL(new RegExp(`/items/${assigned.item_number}$`));
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await expect(dock).toBeVisible({ timeout: 15000 });
+      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
     }

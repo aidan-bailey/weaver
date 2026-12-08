@@ -16,7 +16,7 @@ test.describe('Closing an agent session', () => {
       );
       expect(started.status()).toBe(201);
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
-      await page.getByRole('button', { name: 'Agent', exact: true }).click();
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
 
       // Answer the question first, so the main conversation has two turns and the copy pages through both.
       const needsYou = page.getByRole('region', { name: 'Needs you', exact: true });
@@ -82,7 +82,7 @@ test.describe('Closing an agent session', () => {
       );
       expect(started.status()).toBe(201);
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
-      await page.getByRole('button', { name: 'Agent', exact: true }).click();
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
 
       const needsYou = page.getByRole('region', { name: 'Needs you', exact: true });
       await expect(needsYou.getByText('Which approach should I take?')).toBeVisible({ timeout: 15000 });

@@ -14,20 +14,21 @@ import { ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
 interface StartAgentModalProps {
   projectKey: string
   itemNumber: number
+  namespace?: string
   displayId: string
   onClose: () => void
   onStarted: () => void
 }
 
-export function StartAgentModal({ projectKey, itemNumber, displayId, onClose, onStarted }: StartAgentModalProps): ReactElement {
+export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, onClose, onStarted }: StartAgentModalProps): ReactElement {
   const { t } = useTranslation()
-  const { data: repos, isLoading } = useItemRepos(projectKey, itemNumber)
+  const { data: repos, isLoading } = useItemRepos(projectKey, itemNumber, namespace)
   const choices = agentRepoChoices(repos ?? [])
   const [repoId, setRepoId] = useState('')
   const selected = repoId || choices.preselect
   const [instructions, setInstructions] = useState('')
   const [error, setError] = useState('')
-  const start = useStartAgentSession(projectKey, itemNumber)
+  const start = useStartAgentSession(projectKey, itemNumber, namespace)
   const [splitting, setSplitting] = useState(false)
   const blocked = agentStartBlocked(repos ?? [])
 
@@ -47,7 +48,7 @@ export function StartAgentModal({ projectKey, itemNumber, displayId, onClose, on
   }
 
   if (splitting) {
-    return <SplitWorkItemModal projectKey={projectKey} itemNumber={itemNumber} displayId={displayId} onClose={onClose} />
+    return <SplitWorkItemModal projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} displayId={displayId} onClose={onClose} />
   }
 
   if (blocked) {

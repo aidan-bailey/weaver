@@ -42,6 +42,7 @@ async function freshChat(request: APIRequestContext): Promise<number> {
   if (!res.ok()) throw new Error(`New chat failed (${res.status()}): ${await res.text()}`);
   await closeItemChats(request);
   await api.setPreference(request, specAdmin().token, 'assistant_open', false);
+  await api.setPreference(request, specAdmin().token, 'agent_dock_open', false);
   await api.setPreference(request, specAdmin().token, 'assistant_width', 420);
   return (await adminTurns(request)).length;
 }
@@ -524,6 +525,45 @@ test.describe('AI assistant (admin)', () => {
     await handle.dblclick();
     await expect.poll(panelWidth).toBeCloseTo(420, 0);
     await expect.poll(async () => api.getPreference(request, specAdmin().token, 'assistant_width')).toBe(420);
+  });
+
+  test('the Agents dock and the assistant never show together; on load, Agents wins', async ({ page, request }) => {
+    await freshChat(request);
+    const token = specAdmin().token;
+    const panel = page.getByTestId('assistant-panel');
+    const dock = page.getByTestId('agent-dock');
+    const assistantToggle = page.getByTestId('assistant-toggle');
+    // A click saves its preference in the background; wait for it, so it cannot land after a later write.
+    const saved = (key: string, value: boolean) =>
+      expect.poll(() => api.getPreference(request, token, key), { timeout: 10000 }).toBe(value);
+
+    await page.goto('/user/inbox');
+    await assistantToggle.click();
+    await expect(panel).toBeVisible();
+
+    // Opening the dock closes the assistant.
+    await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+    await expect(dock).toBeVisible();
+    await expect(panel).toBeHidden();
+    await expect(assistantToggle).toHaveAttribute('aria-pressed', 'false');
+
+    // And the assistant closes the dock.
+    await assistantToggle.click();
+    await expect(panel).toBeVisible();
+    await expect(dock).toBeHidden();
+    await saved('assistant_open', true);
+    await saved('agent_dock_open', false);
+
+    // Both saved open (another tab, a stale save): on load the dock wins, and the assistant is saved closed.
+    await api.setPreference(request, token, 'assistant_open', true);
+    await api.setPreference(request, token, 'agent_dock_open', true);
+    await page.reload();
+    await expect(dock).toBeVisible({ timeout: 15000 });
+    await expect(panel).toBeHidden();
+    await saved('assistant_open', false);
+    await page.reload();
+    await expect(dock).toBeVisible({ timeout: 15000 });
+    await expect(panel).toBeHidden();
   });
 
   test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {

@@ -14,7 +14,7 @@ const (
 	agentOutputMaxBytes = 32 << 10
 
 	// outputCutNote ends a comment whose reply was cut, by the cap or by loom.
-	outputCutNote = "_(Cut to fit. The full reply is on the item's Agent tab.)_"
+	outputCutNote = "_(Cut to fit. The full reply is in the item's agent chat.)_"
 )
 
 // loomTurnsPage is the part of loom's turns page the collector reads.

@@ -168,7 +168,7 @@ func TestRenderAgentPrompt_PostOutput(t *testing.T) {
 		t.Errorf("prompt still tells the agent to comment:\n%s", got)
 	}
 	const question = "- Ask your questions with the AskUserQuestion tool, never in a plain reply: " +
-		"they appear on the item's Agent tab in Weaver, and a plain reply ends your turn and is posted on PROJ-23 as your output.\n"
+		"they appear in the item's agent chat in Weaver, and a plain reply ends your turn and is posted on PROJ-23 as your output.\n"
 	if !strings.Contains(got, question) {
 		t.Errorf("prompt lacks the question-tool line:\n%s", got)
 	}

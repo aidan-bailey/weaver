@@ -150,49 +150,58 @@ export async function listNeedsYou(): Promise<NeedsYouSession[]> {
   return res.data.data ?? []
 }
 
-export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput) {
-  const res = await api.post<DataResponse<{ session: AgentSession }>>(sessionPath(projectKey, itemNumber), input)
+/** A row of the Agents dock: the user's active session, in the order the dock's strip shows them. */
+export type MyAgentSession = NeedsYouSession
+
+/** The user's active agent sessions across their projects, sorted for the Agents dock. Not namespaced. */
+export async function listMyAgentSessions(): Promise<MyAgentSession[]> {
+  const res = await api.get<DataResponse<MyAgentSession[]>>('/user/agent-sessions')
+  return res.data.data ?? []
+}
+
+export async function startAgentSession(projectKey: string, itemNumber: number, input: StartAgentInput, namespace?: string) {
+  const res = await api.post<DataResponse<{ session: AgentSession }>>(sessionPath(projectKey, itemNumber, namespace), input)
   return res.data.data.session
 }
 
 /** Starts closing the item's session (202); the view then shows the close's progress. */
-export async function closeAgentSession(projectKey: string, itemNumber: number) {
-  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close`)
+export async function closeAgentSession(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber, namespace)}/close`)
   return res.data.data
 }
 
 /** Stops a close waiting on loom jobs from waiting any longer (202). */
-export async function copyAgentNow(projectKey: string, itemNumber: number) {
-  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close/copy-now`)
+export async function copyAgentNow(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber, namespace)}/close/copy-now`)
   return res.data.data
 }
 
 /** Stops a close waiting on the agent's wrap-up from waiting any longer (202). */
-export async function skipAgentWrapUp(projectKey: string, itemNumber: number) {
-  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber)}/close/skip-wrap-up`)
+export async function skipAgentWrapUp(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.post<DataResponse<AgentSessionView>>(`${sessionPath(projectKey, itemNumber, namespace)}/close/skip-wrap-up`)
   return res.data.data
 }
 
 /** The item's closed sessions with their archived chats, newest first. */
-export async function listAgentArchives(projectKey: string, itemNumber: number) {
-  const res = await api.get<DataResponse<AgentArchive[]>>(`${sessionPath(projectKey, itemNumber)}/archives`)
+export async function listAgentArchives(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.get<DataResponse<AgentArchive[]>>(`${sessionPath(projectKey, itemNumber, namespace)}/archives`)
   return res.data.data ?? []
 }
 
-export async function getArchivedChat(projectKey: string, itemNumber: number, sessionId: string, chatId: string) {
+export async function getArchivedChat(projectKey: string, itemNumber: number, sessionId: string, chatId: string, namespace?: string) {
   const res = await api.get<ArchivedChatFile>(
-    `${sessionPath(projectKey, itemNumber)}/archives/${encodeURIComponent(sessionId)}/chats/${encodeURIComponent(chatId)}`,
+    `${sessionPath(projectKey, itemNumber, namespace)}/archives/${encodeURIComponent(sessionId)}/chats/${encodeURIComponent(chatId)}`,
   )
   return res.data
 }
 
 /** The archive zip's download URL; fetch it with the bearer token, as an attachment download does. */
-export function archiveZipURL(projectKey: string, itemNumber: number, sessionId: string) {
-  return `/api/v1${sessionPath(projectKey, itemNumber)}/archives/${encodeURIComponent(sessionId)}/zip`
+export function archiveZipURL(projectKey: string, itemNumber: number, sessionId: string, namespace?: string) {
+  return `/api/v1${sessionPath(projectKey, itemNumber, namespace)}/archives/${encodeURIComponent(sessionId)}/zip`
 }
 
-export async function getAgentTurns(projectKey: string, itemNumber: number, params: TurnsParams) {
-  const res = await api.get<DataResponse<Turns>>(`${sessionPath(projectKey, itemNumber)}/turns`, { params })
+export async function getAgentTurns(projectKey: string, itemNumber: number, params: TurnsParams, namespace?: string) {
+  const res = await api.get<DataResponse<Turns>>(`${sessionPath(projectKey, itemNumber, namespace)}/turns`, { params })
   return res.data.data
 }
 

@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { CSSProperties, ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { MessageSquareDashed, Plus, Sparkles, X } from 'lucide-react'
 import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
+import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
 import { useWorkflow } from '@/hooks/useWorkflows'
-import { usePreference, useSetPreference } from '@/hooks/usePreferences'
+import { useDockWidth } from '@/hooks/useDockWidth'
 import {
   useAnswerAssistantApproval,
   useAssistantConversation,
@@ -23,7 +24,6 @@ import { itemKey, stripModel, type StripTab } from '@/utils/assistantTabs'
 import { skillContextFor } from '@/utils/assistantSkills'
 import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
 import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
-import { ASSISTANT_DEFAULT_WIDTH, clampAssistantWidth } from '@/utils/assistantWidth'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
@@ -96,16 +96,7 @@ export function AssistantPanel(): ReactElement {
     [tabs, tabState, unread, t, liveBusy],
   )
 
-  // The width follows the user like the open state; while dragging, the local
-  // value leads so the panel tracks the pointer without waiting on the API.
-  const { data: widthPref } = usePreference<number>(WIDTH_PREF)
-  const { mutate: savePref } = useSetPreference()
-  const [localWidth, setLocalWidth] = useState<number | null>(null)
-  const width = clampAssistantWidth(localWidth ?? widthPref ?? ASSISTANT_DEFAULT_WIDTH, window.innerWidth)
-  const saveWidth = (w: number) => {
-    setLocalWidth(w)
-    savePref({ key: WIDTH_PREF, value: w })
-  }
+  const { width, onResize, onCommit, onReset } = useDockWidth(WIDTH_PREF)
 
   const pc = useMemo(
     () => pageContextFromLocation(location.pathname, location.search, extras),
@@ -248,11 +239,11 @@ export function AssistantPanel(): ReactElement {
   return (
     <aside
       aria-label={t('assistant.title')}
-      className="fixed bottom-0 right-0 top-14 z-40 flex w-full flex-col border-l border-gray-200 bg-white shadow-xl sm:w-(--assistant-w) sm:max-w-[max(60vw,420px)] dark:border-gray-700 dark:bg-gray-900 lg:sticky lg:top-(--app-header-h) lg:z-auto lg:h-[calc(100dvh-var(--app-header-h))] lg:shrink-0 lg:self-start lg:shadow-none"
-      style={{ '--assistant-w': `${width}px` } as CSSProperties}
+      className={DOCK_ASIDE_CLASS}
+      style={dockWidthStyle(width)}
       data-testid="assistant-panel"
     >
-      <AssistantResizeHandle width={width} onResize={setLocalWidth} onCommit={saveWidth} onReset={() => saveWidth(ASSISTANT_DEFAULT_WIDTH)} />
+      <AssistantResizeHandle width={width} onResize={onResize} onCommit={onCommit} onReset={onReset} />
       <header className="flex items-center gap-2 border-b border-gray-200 px-4 py-2.5 dark:border-gray-700">
         <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden />
         <h2 className="flex-1 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('assistant.title')}</h2>

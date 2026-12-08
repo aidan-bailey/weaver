@@ -12,22 +12,24 @@ import type { WorkItem } from '@/api/workitems'
 import type { WorkItemRepo } from '@/api/repositories'
 import { defaultSplitTitle, repoDisplayName } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
+import { itemPath } from '@/utils/globalView'
 import { ERROR_TEXT, MUTED } from './styles'
 
 interface SplitWorkItemModalProps {
   projectKey: string
   itemNumber: number
+  namespace?: string
   displayId: string
   onClose: () => void
 }
 
 /** Splits a multi-repo item into one item per linked repository, each blocking it, then links to them. */
-export function SplitWorkItemModal({ projectKey, itemNumber, displayId, onClose }: SplitWorkItemModalProps): ReactElement {
+export function SplitWorkItemModal({ projectKey, itemNumber, namespace, displayId, onClose }: SplitWorkItemModalProps): ReactElement {
   const { t } = useTranslation()
   const { p } = useNamespacePath()
-  const { data: item } = useWorkItem(projectKey, itemNumber)
-  const { data: repos, isLoading } = useItemRepos(projectKey, itemNumber)
-  const split = useSplitWorkItem(projectKey, itemNumber)
+  const { data: item } = useWorkItem(projectKey, itemNumber, namespace)
+  const { data: repos, isLoading } = useItemRepos(projectKey, itemNumber, namespace)
+  const split = useSplitWorkItem(projectKey, itemNumber, namespace)
   const [titles, setTitles] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [created, setCreated] = useState<WorkItem[] | null>(null)
@@ -52,7 +54,7 @@ export function SplitWorkItemModal({ projectKey, itemNumber, displayId, onClose 
             {created.map((it) => (
               <li key={it.id} className="text-sm">
                 <Link
-                  to={p(`/projects/${projectKey}/items/${it.item_number}`)}
+                  to={namespace ? itemPath(namespace, projectKey, it.item_number) : p(`/projects/${projectKey}/items/${it.item_number}`)}
                   onClick={onClose}
                   className="font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
                 >

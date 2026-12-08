@@ -34,6 +34,8 @@ type asFakeSessions struct {
 	acrossLimit                      int
 	needsYou                         []model.NeedsYouLoomSession
 	needsYouUser                     uuid.UUID // the user NeedsYouForUser was last asked about
+	mine                             []model.NeedsYouLoomSession
+	mineUser                         uuid.UUID // the user ActiveForUser was last asked about
 	requestCloseCalls                int
 	setCloseStepErr                  error
 	requestCloseErr                  error
@@ -159,6 +161,10 @@ func (f *asFakeSessions) ActiveAcross(_ context.Context, ids []uuid.UUID, cursor
 func (f *asFakeSessions) NeedsYouForUser(_ context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
 	f.needsYouUser = userID
 	return f.needsYou, nil
+}
+func (f *asFakeSessions) ActiveForUser(_ context.Context, userID uuid.UUID) ([]model.NeedsYouLoomSession, error) {
+	f.mineUser = userID
+	return f.mine, nil
 }
 func (f *asFakeSessions) ListActive(_ context.Context) ([]model.LoomSession, error) {
 	var out []model.LoomSession
@@ -1433,6 +1439,43 @@ func TestAgentSessionService_ListNeedsYou(t *testing.T) {
 		t.Fatalf("loom off: %#v %v", rows, err)
 	}
 	if e.sessions.needsYouUser != uuid.Nil {
+		t.Fatal("a disabled integration must not read the store")
+	}
+}
+
+func TestAgentSessionService_ListMine(t *testing.T) {
+	e := newASEnv(t)
+	ctx := context.Background()
+	want := []model.NeedsYouLoomSession{
+		{ActiveLoomSession: model.ActiveLoomSession{ItemNumber: 23, ItemTitle: "Fix login redirect"}, ProjectKey: "PROJ", NamespaceSlug: "acme", Role: model.ProjectRoleMember},
+		{ActiveLoomSession: model.ActiveLoomSession{ItemNumber: 7, ItemTitle: "Ship it"}, ProjectKey: "OTHER", NamespaceSlug: "acme", Role: model.ProjectRoleViewer},
+	}
+	e.sessions.mine = want
+	info := e.user(model.ProjectRoleMember)
+
+	rows, err := e.svc.ListMine(ctx, info)
+	if err != nil || !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows: %+v %v", rows, err)
+	}
+	if e.sessions.mineUser != info.UserID {
+		t.Fatalf("asked about %v, want %v", e.sessions.mineUser, info.UserID)
+	}
+
+	if _, err := e.svc.ListMine(ctx, nil); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("no auth: %v", err)
+	}
+	system := &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem}
+	if _, err := e.svc.ListMine(ctx, system); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("system key: %v", err)
+	}
+
+	e.sessions.mineUser = uuid.Nil
+	off := NewAgentSessionService(e.deps(nil))
+	rows, err = off.ListMine(ctx, info)
+	if err != nil || rows == nil || len(rows) != 0 {
+		t.Fatalf("loom off: %#v %v", rows, err)
+	}
+	if e.sessions.mineUser != uuid.Nil {
 		t.Fatal("a disabled integration must not read the store")
 	}
 }

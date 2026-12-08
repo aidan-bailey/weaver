@@ -1,0 +1,50 @@
+import { test, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// This spec turns the global namespaces_enabled setting on, so it runs in the namespace project
+// (serial), ahead of namespace-toggle, to avoid racing with other namespace tests.
+test.describe('Agents dock across namespaces', () => {
+  test('an agent in another namespace, shown from a page in the default namespace, reads and writes in its own namespace', async ({ page, request, testUser }) => {
+    const adminToken = getAdminToken();
+    const slug = `ns-dock-${Date.now().toString(36)}`;
+    const key = `XG${Date.now().toString(36).slice(-3).toUpperCase()}`;
+
+    await api.enableNamespaces(request, adminToken);
+    await api.createNamespace(request, adminToken, slug, 'Agents Dock NS');
+    await api.addNamespaceMember(request, adminToken, slug, testUser.id, 'member');
+    await api.createProject(request, testUser.token, key, 'Agents Dock Project', slug);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, { key }, slug);
+    try {
+      await startAgentAndWait(request, testUser, key, item.item_number, slug);
+
+      // A page in the default namespace, with no item in the route and none shown before: the first chip wins.
+      await page.goto('/d/projects');
+      await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+      await expect(dock.getByRole('link', { name: displayId, exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+
+      // The reply goes to the agent's own namespace, not the page's.
+      const agentSession = `/api/v1/${slug}/projects/${key}/items/${item.item_number}/agent-session`;
+      const sent = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes(`${agentSession}/send`));
+      await dock.getByRole('textbox', { name: 'Reply', exact: true }).fill('Reply across namespaces.');
+      await dock.getByRole('button', { name: 'Send', exact: true }).click();
+      await sent;
+
+      // So does closing it.
+      const closed = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes(`${agentSession}/close`));
+      await dock.getByRole('button', { name: 'Close session', exact: true }).click();
+      const confirm = page.getByRole('dialog');
+      await expect(confirm.getByRole('heading', { name: 'Close this agent session?', exact: true })).toBeVisible();
+      await confirm.getByRole('button', { name: 'Close session', exact: true }).click();
+      await closed;
+    } finally {
+      await api.deleteProject(request, adminToken, key, slug).catch(() => {});
+      await api.deleteNamespaceRepository(request, adminToken, slug, repo.id).catch(() => {});
+      await api.deleteNamespace(request, adminToken, slug).catch(() => {});
+    }
+  });
+});

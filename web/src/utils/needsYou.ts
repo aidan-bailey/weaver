@@ -46,7 +46,7 @@ export function entryReason(row: NeedsYouSession, loom: Session | null): string 
   return loom?.wait?.reason || loom?.gist || loom?.last_message || row.wait_reason || ''
 }
 
-/** itemAgentTabPath is the work item page, opened on its Agent tab. */
+/** itemAgentTabPath is the work item page with `?tab=agent`, which opens the Agents dock on it. */
 export function itemAgentTabPath(namespaceSlug: string, projectKey: string, itemNumber: number): string {
   return `/${toUrlSegment(namespaceSlug)}/projects/${projectKey}/items/${itemNumber}?tab=agent`
 }

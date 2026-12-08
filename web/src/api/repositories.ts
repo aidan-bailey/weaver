@@ -130,8 +130,8 @@ export async function unassignProjectRepo(projectKey: string, repoId: string) {
 
 // --- Work item links ---
 
-export async function listItemRepos(projectKey: string, itemNumber: number) {
-  const res = await api.get<DataResponse<WorkItemRepo[]>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/repositories`)
+export async function listItemRepos(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.get<DataResponse<WorkItemRepo[]>>(`${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}/repositories`)
   return res.data.data ?? []
 }
 

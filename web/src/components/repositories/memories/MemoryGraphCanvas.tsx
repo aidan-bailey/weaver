@@ -35,6 +35,8 @@ export interface MemoryGraphCanvasProps {
   selected: Focus
   /** Changes when the filters change; the camera refits to the visible nodes then. */
   fitKey: string
+  /** A new `seq` moves the camera to the entity, if it is drawn (`null`: no request yet). */
+  focusRequest: { entityId: string; seq: number } | null
   /** The canvas's accessible name; the detail panel is the text alternative. */
   label: string
   onFactClick: (factId: string) => void
@@ -152,6 +154,10 @@ function fitTo(renderer: Renderer, nodes: string[], animate: boolean) {
   if (nodes.length > 0) void fitViewportToNodes(renderer as unknown as Sigma, nodes, { animate })
 }
 
+/** The closest the camera zooms for a found entity (a smaller ratio is closer); it never zooms back out. */
+const FOCUS_RATIO = 0.3
+const FOCUS_DURATION_MS = 500
+
 /** Hides what the filters leave out, through the `hidden` state; the graph itself is untouched. */
 function applyVisibility(graph: Graph, renderer: Renderer, visible: VisibleGraph) {
   const ids = visibleIds(visible)
@@ -248,6 +254,7 @@ export default function MemoryGraphCanvas({
   colors,
   selected,
   fitKey,
+  focusRequest,
   label,
   onFactClick,
   onEntityClick,
@@ -264,6 +271,8 @@ export default function MemoryGraphCanvas({
   const nextRequestRef = useRef(1)
   const layoutCountRef = useRef(0)
   const fitKeyRef = useRef(fitKey)
+  // The request already served (or present at mount, which is stale), so a re-render doesn't repeat it.
+  const focusSeqRef = useRef(focusRequest?.seq ?? 0)
   // The latest props, for the handlers given to Sigma and the worker once.
   const handlers = useRef<Handlers>({ onFactClick, onEntityClick, onBackgroundClick })
   const colorsRef = useRef(colors)
@@ -433,6 +442,25 @@ export default function MemoryGraphCanvas({
     // from the ref (the effect above has already updated it in this commit).
     fitTo(renderer, [...visibleIds(visibleRef.current).entities], true)
   }, [fitKey])
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.seq === focusSeqRef.current) return
+    const g = graphRef.current
+    const renderer = rendererRef.current
+    // Not served while the first layout is pending: `laidOut` (a dependency) runs this again after it.
+    if (!g || !renderer || modelRef.current === null) return
+    focusSeqRef.current = focusRequest.seq
+    const id = focusRequest.entityId
+    if (!g.hasNode(id) || !visibleIds(visibleRef.current).entities.has(id)) return
+    const display = renderer.getNodeDisplayData(id)
+    if (!display) return
+    const camera = renderer.getCamera()
+    // The camera works in the framed (normalised) space, which is where a node's display data is.
+    void camera.animate(
+      { x: display.x, y: display.y, ratio: Math.min(camera.ratio, FOCUS_RATIO) },
+      { duration: FOCUS_DURATION_MS },
+    )
+  }, [focusRequest, laidOut])
 
   useEffect(() => {
     colorsRef.current = colors

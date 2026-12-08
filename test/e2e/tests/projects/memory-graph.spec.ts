@@ -192,6 +192,23 @@ test.describe('Memory graph', () => {
     await expect(page.getByLabel('Memory graph')).toBeVisible();
     await expect(page.getByRole('complementary', { name: 'Graph details' })).toHaveText('Click a fact or an entity to see its details.');
 
+    // Find entity: choosing a match selects it, fills the detail panel and centres the camera on it.
+    const details = page.getByRole('complementary', { name: 'Graph details' });
+    const find = page.getByRole('combobox', { name: 'Find entity' });
+    await find.fill('zzz');
+    await expect(page.getByText('No matching entities')).toBeVisible();
+    await find.fill('work');
+    await page.getByRole('option', { name: 'run on a worktree DB', exact: true }).click();
+    await expect(details.getByRole('heading', { name: 'run on a worktree DB', exact: true })).toBeVisible();
+    await expect.poll(() => focusedEntities(page)).toEqual(['run on a worktree DB', 'tests']);
+    await waitReady(page);
+    const canvasBox = await page.getByLabel('Memory graph').boundingBox();
+    const centred = await viewportPoint(page, 'run on a worktree DB');
+    expect(canvasBox, 'the graph has no box').not.toBeNull();
+    expect(centred, 'the found entity has no position').not.toBeNull();
+    expect(Math.abs(centred!.x - canvasBox!.width / 2)).toBeLessThan(3);
+    expect(Math.abs(centred!.y - canvasBox!.height / 2)).toBeLessThan(3);
+
     // A canvas chunk that fails to load (a network blip, or an upgrade that removed the old hashed
     // chunk) shows the error and Retry in place of the canvas, not a blank app; Retry loads it again.
     const chunk = '**/assets/MemoryGraphCanvas-*.js';

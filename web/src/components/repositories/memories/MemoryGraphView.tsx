@@ -4,6 +4,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
+import { MemoryGraphSearch } from './MemoryGraphSearch'
 import { useMemoryGraph } from '@/hooks/useMemories'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { getLocalizedError } from '@/utils/apiError'
@@ -132,6 +133,8 @@ export function MemoryGraphView({
   const query = useMemoryGraph(repoId, true, polling)
   const colors = graphColors(useResolvedTheme())
   const [selected, setSelected] = useState<Focus>(null)
+  // A new `seq` asks the canvas to move the camera to the entity just found.
+  const [focusRequest, setFocusRequest] = useState<{ entityId: string; seq: number } | null>(null)
   const graph = query.data
   // Keyed on the filter values: the page builds a new `filters` object on every render.
   const { file, showInvalid, showOlder } = filters
@@ -190,6 +193,7 @@ export function MemoryGraphView({
             colors={colors}
             selected={selected}
             fitKey={`${file}|${showInvalid}|${showOlder}`}
+            focusRequest={focusRequest}
             label={t('memories.graph.canvasLabel')}
             onFactClick={(id) => setSelected({ kind: 'fact', id })}
             onEntityClick={(id) => setSelected({ kind: 'entity', id })}
@@ -218,6 +222,14 @@ export function MemoryGraphView({
             ))}
           </Select>
         </div>
+        <MemoryGraphSearch
+          entities={visible?.entities ?? []}
+          disabled={!drawn}
+          onSelect={(id) => {
+            setSelected({ kind: 'entity', id })
+            setFocusRequest((prev) => ({ entityId: id, seq: (prev?.seq ?? 0) + 1 }))
+          }}
+        />
         <label className="flex items-center gap-2 py-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
           <input
             type="checkbox"

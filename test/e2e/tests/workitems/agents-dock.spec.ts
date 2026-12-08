@@ -82,6 +82,8 @@ test.describe('Agents dock', () => {
         await expect(page).toHaveURL(new RegExp(`/items/${b.item_number}$`));
         await chipA.click();
         await expect(page).toHaveURL(new RegExp(`/items/${a.item_number}$`));
+        // The URL changes before the pane re-renders: wait for A's chip, so the box read below is A's, not B's still-empty one.
+        await expect(chipA).toHaveAttribute('aria-current', 'true');
         await expect(reply).toHaveValue('');
 
         // An unsaved comment on the item page stops the hop and asks.

@@ -1,0 +1,421 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { test, expect } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+/**
+ * The canvas's read-only test handle, `workItemGraph` on the element labelled "Work item graph"
+ * (`WorkItemGraphTestHandle` in web/src/components/workitems/graph/WorkItemGraphCanvas.tsx;
+ * declared here because the spec doesn't import the web app). Points are `{ x, y }`.
+ */
+interface NodeState {
+  canStart: boolean;
+  blocked: boolean;
+  readyToClose: boolean;
+  standIn: boolean;
+  fill: string;
+  visible: boolean;
+}
+
+interface GraphHandle {
+  /** The first layout has been applied and the camera is not animating. */
+  ready(): boolean;
+  /** Layouts applied since mount. */
+  layoutCount(): number;
+  /** Nodes that are not hidden. */
+  visibleNodeCount(): number;
+  /** What a node is drawn with, by display ID, or null if unknown. */
+  node(displayId: string): NodeState | null;
+  /** The node's position in pixels from the canvas's top-left, or null if unknown or hidden. */
+  viewportPoint(displayId: string): { x: number; y: number } | null;
+  /** Display IDs of the highlighted nodes, sorted. */
+  highlightedNodes(): string[];
+}
+
+type Handle = { workItemGraph?: GraphHandle };
+
+function canvas(page: Page) {
+  return page.getByLabel('Work item graph');
+}
+
+/** Waits until the first layout is drawn and the camera is still; a canvas still loading has no handle yet. */
+async function waitReady(page: Page) {
+  await expect
+    .poll(() => canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph?.ready() ?? false), {
+      timeout: 20_000,
+    })
+    .toBe(true);
+}
+
+function nodeState(page: Page, displayId: string) {
+  return canvas(page).evaluate((el, id) => (el as unknown as Handle).workItemGraph!.node(id), displayId);
+}
+
+function viewportPoint(page: Page, displayId: string) {
+  return canvas(page).evaluate((el, id) => (el as unknown as Handle).workItemGraph!.viewportPoint(id), displayId);
+}
+
+function layoutCount(page: Page) {
+  return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.layoutCount());
+}
+
+function visibleNodeCount(page: Page) {
+  return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.visibleNodeCount());
+}
+
+function highlightedNodes(page: Page) {
+  return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.highlightedNodes());
+}
+
+/** The page point of a node, from the viewport point the handle reports and the canvas's box. */
+async function nodePagePoint(page: Page, displayId: string) {
+  await canvas(page).scrollIntoViewIfNeeded();
+  await waitReady(page);
+  const point = await viewportPoint(page, displayId);
+  expect(point, `node ${displayId} has no position`).not.toBeNull();
+  const box = await canvas(page).boundingBox();
+  expect(box, 'the graph has no box').not.toBeNull();
+  return { x: box!.x + point!.x, y: box!.y + point!.y };
+}
+
+async function hoverNode(page: Page, displayId: string) {
+  const { x, y } = await nodePagePoint(page, displayId);
+  await page.mouse.move(x, y);
+}
+
+/** Transition a work item to done through valid workflow steps. */
+async function completeWorkItem(request: APIRequestContext, token: string, projectKey: string, itemNumber: number) {
+  await api.updateWorkItem(request, token, projectKey, itemNumber, { status: 'open' });
+  await api.updateWorkItem(request, token, projectKey, itemNumber, { status: 'in_progress' });
+  await api.updateWorkItem(request, token, projectKey, itemNumber, { status: 'in_review' });
+  await api.updateWorkItem(request, token, projectKey, itemNumber, { status: 'done' });
+}
+
+type Item = { id: string; item_number: number; display_id: string };
+
+/** Two linked items: `blocker` blocks `blocked`. */
+async function createBlockedPair(request: APIRequestContext, token: string, projectKey: string) {
+  const blocker = await api.createWorkItem(request, token, projectKey, { title: 'Blocker item', type: 'task' });
+  const blocked = await api.createWorkItem(request, token, projectKey, { title: 'Blocked item', type: 'task' });
+  await api.createRelation(request, token, projectKey, blocked.item_number, {
+    target_display_id: blocker.display_id,
+    relation_type: 'blocked_by',
+  });
+  return { blocker, blocked };
+}
+
+function graphButton(page: Page) {
+  return page.getByRole('button', { name: 'Graph', exact: true });
+}
+
+async function listItems(request: APIRequestContext, token: string, projectKey: string, query: string) {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return { status: res.status(), body: await res.json() };
+}
+
+test.describe('include=relations', () => {
+  // Proves the new SQL against Postgres (Go tests stop at the repository interface).
+  test('returns a relation with its off-page end, and drops it once that end is deleted', async ({
+    request,
+    testUser,
+    testProject,
+  }) => {
+    const task = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'A task', type: 'task' });
+    const bug = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'A bug', type: 'bug' });
+    await api.createRelation(request, testUser.token, testProject.key, task.item_number, {
+      target_display_id: bug.display_id,
+      relation_type: 'relates_to',
+    });
+
+    // The page holds only the task, so the bug is the relation's off-page end.
+    const before = await listItems(request, testUser.token, testProject.key, '?include=relations&type=task');
+    expect(before.status).toBe(200);
+    expect(before.body.data).toHaveLength(1);
+    expect(before.body.data[0].status_category).toBe('todo');
+    expect(before.body.relations).toHaveLength(1);
+    expect(before.body.relations[0]).toMatchObject({ relation_type: 'relates_to' });
+    expect([before.body.relations[0].source_id, before.body.relations[0].target_id].sort()).toEqual([task.id, bug.id].sort());
+    expect(before.body.related_items).toHaveLength(1);
+    expect(before.body.related_items[0]).toMatchObject({
+      display_id: bug.display_id,
+      project_key: testProject.key,
+      item_number: bug.item_number,
+      namespace_slug: 'default',
+      type: 'bug',
+      status_category: 'todo',
+    });
+
+    // From the bug's page the same relation comes back with the task as its off-page end: the
+    // relation is stored on the task (its source), so this exercises the query's target_id half.
+    const fromBug = await listItems(request, testUser.token, testProject.key, '?include=relations&type=bug');
+    expect(fromBug.status).toBe(200);
+    expect(fromBug.body.data).toHaveLength(1);
+    expect(fromBug.body.relations).toHaveLength(1);
+    expect([fromBug.body.relations[0].source_id, fromBug.body.relations[0].target_id].sort()).toEqual([task.id, bug.id].sort());
+    expect(fromBug.body.related_items).toHaveLength(1);
+    expect(fromBug.body.related_items[0]).toMatchObject({ display_id: task.display_id, type: 'task' });
+
+    await api.deleteWorkItem(request, testUser.token, testProject.key, bug.item_number);
+    const after = await listItems(request, testUser.token, testProject.key, '?include=relations&type=task');
+    expect(after.status).toBe(200);
+    expect(after.body.relations).toEqual([]);
+    expect(after.body.related_items).toEqual([]);
+  });
+
+  test('leaves the response unchanged without include, and refuses another include', async ({
+    request,
+    testUser,
+    testProject,
+  }) => {
+    const a = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item a', type: 'task' });
+    const b = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item b', type: 'task' });
+    await api.createRelation(request, testUser.token, testProject.key, a.item_number, {
+      target_display_id: b.display_id,
+      relation_type: 'relates_to',
+    });
+
+    const plain = await listItems(request, testUser.token, testProject.key, '');
+    expect(plain.status).toBe(200);
+    expect(plain.body).not.toHaveProperty('relations');
+    expect(plain.body).not.toHaveProperty('related_items');
+
+    const refused = await listItems(request, testUser.token, testProject.key, '?include=children');
+    expect(refused.status).toBe(400);
+  });
+});
+
+test.describe('Graph view', () => {
+  test('Graph draws linked items with their states and hides unlinked ones', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const { blocker, blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    const epic = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'An epic', type: 'epic' });
+    for (const title of ['Sub one', 'Sub two']) {
+      const sub = await api.createSubItem(request, testUser.token, testProject.key, epic.item_number, { title, type: 'task' });
+      await completeWorkItem(request, testUser.token, testProject.key, sub.item_number);
+    }
+    const loner = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'A loner', type: 'task' });
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+
+    expect(await nodeState(page, blocker.display_id)).toMatchObject({ canStart: true, blocked: false, visible: true });
+    expect(await nodeState(page, blocked.display_id)).toMatchObject({ blocked: true, canStart: false, visible: true });
+    expect(await nodeState(page, epic.display_id)).toMatchObject({ readyToClose: true, visible: true });
+    expect(await nodeState(page, loner.display_id)).toMatchObject({ visible: false });
+    expect(await visibleNodeCount(page)).toBe(5);
+
+    await page.getByLabel('Unlinked items (1)').check();
+    await expect.poll(() => visibleNodeCount(page)).toBe(6);
+    expect(await nodeState(page, loner.display_id)).toMatchObject({ visible: true });
+    expect(await layoutCount(page)).toBe(1);
+  });
+
+  test('hovering shows the tooltip, and clicking opens the item', async ({ request, testUser, testProject, page, context }) => {
+    const { blocker, blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+
+    await hoverNode(page, blocked.display_id);
+    const tooltip = page.getByRole('tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText(blocked.display_id);
+    await expect(tooltip.getByText('Blocked', { exact: true })).toBeVisible();
+    await expect(tooltip).toContainText('Blocked by');
+    await expect(tooltip).toContainText(blocker.display_id);
+    await expect.poll(() => highlightedNodes(page)).toEqual(expect.arrayContaining([blocked.display_id, blocker.display_id]));
+
+    // A middle click opens the item in a new page and leaves this one on the graph.
+    const point = await nodePagePoint(page, blocked.display_id);
+    const popup = context.waitForEvent('page');
+    await page.mouse.click(point.x, point.y, { button: 'middle' });
+    const opened = await popup;
+    await opened.waitForURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+    await opened.close();
+    await expect(page).toHaveURL(/view=graph/);
+
+    // A plain click opens it here.
+    await page.mouse.click(point.x, point.y);
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+  });
+
+  test('a selection made in List does not follow the user into Graph', async ({ request, testUser, testProject, page }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    const row = page.getByRole('row').filter({ hasText: blocked.display_id });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await row.getByRole('checkbox').check();
+    await expect(page.getByText('1 selected')).toBeVisible();
+
+    await graphButton(page).click();
+    await waitReady(page);
+    await expect(page.getByText('1 selected')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Clear', exact: true })).toHaveCount(0);
+  });
+
+  test('Find moves to a match and shows a hidden unlinked item', async ({ request, testUser, testProject, page }) => {
+    await createBlockedPair(request, testUser.token, testProject.key);
+    const loner = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'A loner', type: 'task' });
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    expect(await nodeState(page, loner.display_id)).toMatchObject({ visible: false });
+
+    await page.getByRole('combobox', { name: 'Find an item' }).fill(loner.display_id);
+    await page.getByRole('option', { name: new RegExp(loner.display_id) }).click();
+
+    await expect.poll(async () => (await nodeState(page, loner.display_id))?.visible).toBe(true);
+    await expect.poll(() => highlightedNodes(page)).toContain(loner.display_id);
+
+    // Find moves the camera to the match: once it is still, the match lies inside the canvas.
+    await waitReady(page);
+    const point = await viewportPoint(page, loner.display_id);
+    const box = await canvas(page).boundingBox();
+    expect(point, 'the match has no position').not.toBeNull();
+    expect(box, 'the graph has no box').not.toBeNull();
+    expect(point!.x).toBeGreaterThanOrEqual(0);
+    expect(point!.x).toBeLessThanOrEqual(box!.width);
+    expect(point!.y).toBeGreaterThanOrEqual(0);
+    expect(point!.y).toBeLessThanOrEqual(box!.height);
+  });
+
+  test('view=graph survives a reload, and a saved search made in Graph restores Graph', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    await expect(graphButton(page)).toHaveAttribute('aria-pressed', 'true');
+
+    await page.reload();
+    await expect(graphButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await waitReady(page);
+
+    // Save the search in Graph, as saved-searches.spec.ts's 'save current filters via UI' does.
+    await page.locator('button[aria-label="Save current filters"]').first().click();
+    await expect(page.getByRole('heading', { name: 'Save Search' })).toBeVisible({ timeout: 5000 });
+    await page.getByPlaceholder('e.g. My open bugs').fill('Graph View');
+    await page.getByRole('button', { name: 'Save Search' }).click();
+    await expect(page.getByRole('heading', { name: 'Save Search' })).not.toBeVisible({ timeout: 5000 });
+
+    // Leave Graph, then apply the search from the selector.
+    await page.getByRole('button', { name: 'List', exact: true }).click();
+    await expect(page).not.toHaveURL(/view=graph/);
+    await expect(page.getByRole('table')).toBeVisible();
+
+    const selector = page.locator('[class*="relative"]').filter({ has: page.locator('svg.lucide-chevron-down') }).first();
+    await selector.click();
+    await expect(page.getByPlaceholder('Search...')).toBeVisible({ timeout: 5000 });
+    // The selector's own button shows the active search's name too; its list entry comes after it.
+    await page.getByRole('button', { name: 'Graph View' }).last().click();
+
+    await expect(page).toHaveURL(/view=graph/);
+    await expect(graphButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await waitReady(page);
+  });
+
+  test('a filter that hides the parent draws it as a stand-in', async ({ request, testUser, testProject, page }) => {
+    const epic = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'An epic', type: 'epic' });
+    await api.createSubItem(request, testUser.token, testProject.key, epic.item_number, { title: 'A sub-item', type: 'task' });
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph&type=task`);
+    await waitReady(page);
+
+    expect(await nodeState(page, epic.display_id)).toMatchObject({ standIn: true, visible: true });
+  });
+
+  test('a refresh merges changes without a new layout', async ({ request, testUser, testProject, page }) => {
+    const a = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item a', type: 'task' });
+    const b = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item b', type: 'task' });
+    const c = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item c', type: 'task' });
+    const d = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item d', type: 'task' });
+    const relate = (from: Item, to: Item) =>
+      api.createRelation(request, testUser.token, testProject.key, from.item_number, {
+        target_display_id: to.display_id,
+        relation_type: 'relates_to',
+      });
+    await relate(a, b);
+    await relate(c, d);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    expect(await visibleNodeCount(page)).toBe(4);
+
+    const fresh = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Fresh item', type: 'task' });
+    await relate(a, fresh);
+    await api.deleteWorkItem(request, testUser.token, testProject.key, d.item_number);
+
+    await page.getByRole('button', { name: 'Refresh', exact: true }).first().click();
+
+    await expect.poll(async () => (await nodeState(page, fresh.display_id))?.visible).toBe(true);
+    await expect.poll(() => nodeState(page, d.display_id)).toBeNull();
+    expect(await layoutCount(page)).toBe(1);
+  });
+
+  test('the global page draws items from two projects joined by a cross-project relation', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const otherKey = `E${randomUUID().slice(0, 4).toUpperCase()}`;
+    const other = await api.createProject(request, testUser.token, otherKey, `E2E Project ${otherKey}`);
+    try {
+      const x = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Item X', type: 'task' });
+      const y = await api.createWorkItem(request, testUser.token, other.key, { title: 'Item Y', type: 'task' });
+      await api.createRelation(request, testUser.token, testProject.key, x.item_number, {
+        target_display_id: y.display_id,
+        relation_type: 'blocks',
+      });
+
+      await page.goto('/d/items?view=graph');
+      await waitReady(page);
+
+      expect(await nodeState(page, x.display_id)).toMatchObject({ canStart: true, visible: true });
+      expect(await nodeState(page, y.display_id)).toMatchObject({ blocked: true, visible: true });
+    } finally {
+      await api.deleteProject(request, testUser.token, other.key).catch(() => {});
+    }
+  });
+
+  test('a canvas chunk that fails to load shows the error with Retry', async ({ request, testUser, testProject, page }) => {
+    await createBlockedPair(request, testUser.token, testProject.key);
+
+    const chunk = '**/assets/WorkItemGraphCanvas-*.js';
+    await page.route(chunk, (route) => route.abort());
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+
+    const alert = page.getByRole('alert').filter({ hasText: "Couldn't load the graph view" });
+    await expect(alert).toBeVisible();
+    const retry = alert.getByRole('button', { name: 'Retry' });
+    await expect(retry).toBeVisible();
+
+    await page.unroute(chunk);
+    await retry.click();
+    await waitReady(page);
+  });
+
+  test('the header fits at phone width with three views', async ({ testProject, page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.goto(`/d/projects/${testProject.key}/items`);
+
+    for (const name of ['List', 'Board', 'Graph']) {
+      await expect(page.getByRole('button', { name, exact: true })).toBeVisible();
+    }
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  });
+});

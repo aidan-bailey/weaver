@@ -1,0 +1,420 @@
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import type { UseQueryResult } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
+import { Ban } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '@/components/ui/Button'
+import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
+import { Spinner } from '@/components/ui/Spinner'
+import { useResolvedTheme } from '@/hooks/useResolvedTheme'
+import { getLocalizedError } from '@/utils/apiError'
+import type { Point } from '@/utils/memoryGraphModel'
+import {
+  buildWorkItemGraph,
+  findGraphNodes,
+  graphViewState,
+  nodeLinks,
+  type GraphNode,
+  type NodeLinks,
+  type WorkItemGraph,
+} from '@/utils/workItemGraph'
+import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
+import { fadeColor, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
+
+const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
+
+const CHECKBOX = 'rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800'
+const NOTE = 'py-8 text-center text-sm text-gray-500 dark:text-gray-400'
+
+/** The most matches the Find list shows. */
+const FIND_LIMIT = 8
+/** The most display IDs a tooltip section lists before it says how many more there are. */
+const TOOLTIP_IDS = 5
+
+export interface WorkItemGraphViewProps {
+  query: UseQueryResult<GraphData<GraphItem>>
+  /** Identifies one load: a new value mounts the canvas afresh, which lays out once; the same value merges a refetch in place. */
+  layoutKey: string
+  /** The namespace of items that carry none of their own (the project page's). */
+  namespaceSlug: string
+  onOpen: (node: GraphNode, newTab: boolean) => void
+}
+
+/** The hovered node, where to put its tooltip and which side of that point the tooltip hangs on. */
+interface Hover {
+  layoutKey: string
+  node: GraphNode
+  point: Point
+  left: boolean
+  above: boolean
+}
+
+/**
+ * A combobox that finds one of the graph's nodes (hidden unlinked ones included) by display ID or
+ * title. Arrow keys move the highlight, Enter chooses the highlighted match (the first when none is
+ * highlighted) and Escape or a click outside closes. Choosing a match clears the field.
+ */
+function GraphFind({ graph, onChoose }: { graph: WorkItemGraph; onChoose: (node: GraphNode) => void }) {
+  const { t } = useTranslation()
+  const inputId = useId()
+  const listId = useId()
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState(false)
+  const [highlight, setHighlight] = useState(-1)
+  const ref = useRef<HTMLDivElement>(null)
+
+  const results = useMemo(() => findGraphNodes(graph, query, FIND_LIMIT), [graph, query])
+  const expanded = open && query.trim() !== ''
+  // A highlight left over from a longer result list points past its end.
+  const active = highlight < results.length ? highlight : -1
+
+  useEffect(() => {
+    if (!open) return
+    const onMouseDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    return () => document.removeEventListener('mousedown', onMouseDown)
+  }, [open])
+
+  const choose = (node: GraphNode) => {
+    setQuery('')
+    setOpen(false)
+    setHighlight(-1)
+    onChoose(node)
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setOpen(false)
+      return
+    }
+    if (!expanded || results.length === 0) return
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault()
+        setHighlight(active < results.length - 1 ? active + 1 : 0)
+        break
+      case 'ArrowUp':
+        e.preventDefault()
+        setHighlight(active > 0 ? active - 1 : results.length - 1)
+        break
+      case 'Enter':
+        e.preventDefault()
+        choose(results[active >= 0 ? active : 0])
+        break
+    }
+  }
+
+  return (
+    <div ref={ref} className="relative w-full sm:w-64">
+      <label htmlFor={inputId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+        {t('workitems.graph.find')}
+      </label>
+      <input
+        id={inputId}
+        type="text"
+        role="combobox"
+        aria-expanded={expanded && results.length > 0}
+        aria-controls={expanded && results.length > 0 ? listId : undefined}
+        aria-autocomplete="list"
+        aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+        autoComplete="off"
+        value={query}
+        onChange={(e) => {
+          setQuery(e.target.value)
+          setHighlight(-1)
+          setOpen(true)
+        }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={onKeyDown}
+        className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-100"
+      />
+      {expanded && (
+        <div className="absolute z-20 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
+          {results.length > 0 ? (
+            <ul id={listId} role="listbox" aria-label={t('workitems.graph.find')} className="max-h-60 overflow-auto py-1">
+              {results.map((node, i) => (
+                <li key={node.id} role="none">
+                  <button
+                    type="button"
+                    role="option"
+                    id={`${listId}-${i}`}
+                    aria-selected={i === active}
+                    tabIndex={-1}
+                    // Keeps the focus in the input, so choosing doesn't blur and reopen it.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onMouseEnter={() => setHighlight(i)}
+                    onClick={() => choose(node)}
+                    className={`block w-full break-words px-3 py-2 text-left text-sm text-gray-700 dark:text-gray-300 ${
+                      i === active ? 'bg-gray-100 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    <span className="font-mono text-xs text-gray-500 dark:text-gray-400">{node.displayId}</span> {node.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p role="status" className="px-3 py-3 text-sm text-gray-400 dark:text-gray-500">
+              {t('workitems.graph.findNoMatch')}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** One legend entry: a swatch and its name. */
+function LegendItem({ swatch, children }: { swatch: ReactNode; children: ReactNode }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {swatch}
+      <span>{children}</span>
+    </span>
+  )
+}
+
+const DOT = 'inline-block h-3 w-3 shrink-0 rounded-full'
+
+/** A short line in a legend: solid or dashed, with an arrowhead or without. */
+function LineSwatch({ color, dashed, arrow }: { color: string; dashed?: boolean; arrow?: boolean }) {
+  return (
+    <svg width="24" height="8" viewBox="0 0 24 8" aria-hidden="true" className="shrink-0">
+      <line x1="0" y1="4" x2={arrow ? 18 : 24} y2="4" stroke={color} strokeWidth="2" strokeDasharray={dashed ? '4 3' : undefined} />
+      {arrow && <path d="M24 4 L16 0.5 L16 7.5 Z" fill={color} />}
+    </svg>
+  )
+}
+
+/** What a node's fill, ring and halo, and a line's style, mean. Sits over a corner of the canvas. */
+function Legend({ colors }: { colors: WorkItemGraphColors }) {
+  const { t } = useTranslation()
+  const fills: { key: string; color: string }[] = [
+    { key: 'todo', color: colors.todo },
+    { key: 'in_progress', color: colors.inProgress },
+    { key: 'done', color: colors.done },
+    { key: 'cancelled', color: colors.cancelled },
+  ]
+  const ring = (color: string) => ({ boxShadow: `inset 0 0 0 2px ${color}` })
+  return (
+    <div
+      data-testid="work-item-graph-legend"
+      className="pointer-events-none absolute bottom-2 left-2 right-2 flex flex-wrap gap-x-3 gap-y-1 rounded-md bg-white/85 px-2 py-1 text-xs text-gray-700 dark:bg-gray-900/85 dark:text-gray-300 sm:right-auto sm:max-w-md"
+    >
+      {fills.map((f) => (
+        <LegendItem key={f.key} swatch={<span className={DOT} style={{ background: f.color }} />}>
+          {t(`global.categories.${f.key}`)}
+        </LegendItem>
+      ))}
+      <LegendItem swatch={<span className={DOT} style={ring(colors.canStart)} />}>{t('workitems.graph.legend.canStart')}</LegendItem>
+      <LegendItem swatch={<span className={DOT} style={ring(colors.blocked)} />}>{t('workitems.graph.legend.blocked')}</LegendItem>
+      <LegendItem
+        swatch={<span className={DOT} style={{ background: colors.todo, boxShadow: `0 0 0 1px ${colors.background}, 0 0 0 3px ${colors.halo}` }} />}
+      >
+        {t('workitems.graph.legend.readyToClose')}
+      </LegendItem>
+      <LegendItem swatch={<span className={DOT} style={{ background: fadeColor(colors, colors.todo) }} />}>
+        {t('workitems.graph.legend.standIn')}
+      </LegendItem>
+      <LegendItem swatch={<LineSwatch color={colors.subItemEdge} />}>{t('workitems.graph.legend.subItem')}</LegendItem>
+      <LegendItem swatch={<LineSwatch color={colors.blocksEdge} arrow />}>{t('workitems.graph.legend.blocks')}</LegendItem>
+      <LegendItem swatch={<LineSwatch color={colors.relatedEdge} dashed />}>{t('workitems.graph.legend.related')}</LegendItem>
+    </div>
+  )
+}
+
+const LINK_SECTIONS = ['parent', 'subItems', 'blockedBy', 'blocks', 'relatesTo', 'duplicates', 'duplicatedBy', 'causedBy', 'causes'] as const
+
+/** The nodes a tooltip lists under a heading: the parent alone, or a list. */
+function sectionNodes(links: NodeLinks, key: (typeof LINK_SECTIONS)[number]): GraphNode[] {
+  if (key === 'parent') return links.parent ? [links.parent] : []
+  return links[key]
+}
+
+/** The `{{completed}} of {{total}} done` line for a rollup, or null when it is unset or empty. */
+function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | null {
+  if (!rollup || rollup.total <= 0) return null
+  return t('workitems.graph.progress', { completed: rollup.completed, total: rollup.total })
+}
+
+/** The hovered node's tooltip: its identity, state and neighbours by kind. It never takes the pointer. */
+function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
+  const { t } = useTranslation()
+  const { node, point } = hover
+  const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
+  const status = t(`workitems.statuses.${node.status}`, { defaultValue: node.status })
+  return (
+    <div
+      role="tooltip"
+      className="pointer-events-none absolute z-10 max-w-xs space-y-1 rounded bg-gray-900 px-2.5 py-2 text-xs text-white shadow-lg dark:bg-gray-700"
+      style={{
+        left: point.x,
+        top: point.y,
+        transform: `translate(${hover.left ? 'calc(-100% - 14px)' : '14px'}, ${hover.above ? 'calc(-100% - 14px)' : '14px'})`,
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="font-mono font-semibold">{node.displayId}</span>
+        <span className="text-gray-300">{status}</span>
+        {node.blocked && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-900/60 dark:text-red-300">
+            <Ban className="h-3 w-3" aria-hidden="true" />
+            {t('workitems.blocked.badge')}
+          </span>
+        )}
+      </div>
+      <div className="break-words">{node.title}</div>
+      {LINK_SECTIONS.map((key) => {
+        const nodes = sectionNodes(links, key)
+        if (nodes.length === 0) return null
+        const progress = key === 'parent' ? progressLine(t, links.parent?.subItems ?? null) : key === 'subItems' ? progressLine(t, node.subItems) : null
+        const rest = nodes.length - TOOLTIP_IDS
+        return (
+          <div key={key}>
+            <span className="font-medium text-gray-300">{t(`workitems.graph.links.${key}`)}</span>{' '}
+            <span className="font-mono">{nodes.slice(0, TOOLTIP_IDS).map((n) => n.displayId).join(', ')}</span>
+            {rest > 0 && <span className="text-gray-300"> {t('workitems.graph.more', { count: rest })}</span>}
+            {progress && <div className="text-gray-300">{progress}</div>}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit), the canvas with its
+ * legend and hover tooltip, and a note instead of the canvas while there is nothing to draw. The
+ * component stays mounted while its query is in error, and says so in place: an error over a drawn
+ * graph shows above it, and the graph stays.
+ */
+export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: WorkItemGraphViewProps) {
+  const { t, i18n } = useTranslation()
+  const theme = useResolvedTheme()
+  const colors = useMemo(() => workItemGraphColors(theme), [theme])
+  const data = query.data
+  const graph = useMemo(() => (data ? buildWorkItemGraph(data, { namespaceSlug }) : null), [data, namespaceSlug])
+  // Off on every mount: the unlinked items are laid out with the rest and shown on request.
+  const [showUnlinked, setShowUnlinked] = useState(false)
+  // A Find request, with the load it was made for: a canvas mounted by a later load never serves it.
+  const [focusRequest, setFocusRequest] = useState<{ nodeId: string; seq: number; layoutKey: string } | null>(null)
+  const focusSeq = useRef(0)
+  const [fitSeq, setFitSeq] = useState(0)
+  const [hover, setHover] = useState<Hover | null>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
+
+  const state = graphViewState({ graph, isError: query.isError, showUnlinked })
+  const toolbar = graph !== null && (state === 'graph' || state === 'nothingLinked')
+
+  let body: ReactNode = null
+  if (state === 'loading') {
+    body = (
+      <div className="flex items-center justify-center py-12">
+        <Spinner />
+      </div>
+    )
+  } else if (state === 'error') {
+    body = (
+      <div role="alert" className="py-8 text-center text-sm text-red-700 dark:text-red-400">
+        {getLocalizedError(query.error, t, 'workitems.graph.loadError')}
+      </div>
+    )
+  } else if (state === 'empty') {
+    body = <p className={NOTE}>{t('workitems.empty')}</p>
+  } else if (state === 'nothingLinked') {
+    body = (
+      <div className={`${NOTE} space-y-3`}>
+        <p>{t('workitems.graph.nothingLinked')}</p>
+        <Button size="sm" variant="secondary" onClick={() => setShowUnlinked(true)}>
+          {t('workitems.graph.showUnlinkedButton')}
+        </Button>
+      </div>
+    )
+  } else if (graph) {
+    const shown = hover && hover.layoutKey === layoutKey ? hover : null
+    body = (
+      <div ref={stageRef} className="relative">
+        <ChunkErrorBoundary message={t('workitems.graph.loadFailed')} retryLabel={t('workitems.graph.retry')}>
+          <Suspense
+            fallback={
+              <div className="flex items-center justify-center py-12">
+                <Spinner />
+              </div>
+            }
+          >
+            <WorkItemGraphCanvas
+              key={layoutKey}
+              graph={graph}
+              colors={colors}
+              showUnlinked={showUnlinked}
+              focusRequest={focusRequest?.layoutKey === layoutKey ? focusRequest : null}
+              fitSeq={fitSeq}
+              label={t('workitems.graph.canvasLabel')}
+              onHover={(h) => {
+                if (!h) {
+                  setHover(null)
+                  return
+                }
+                // Hang the tooltip toward the middle of the canvas, so it stays inside it.
+                const stage = stageRef.current
+                setHover({
+                  layoutKey,
+                  ...h,
+                  left: !!stage && h.point.x > stage.clientWidth / 2,
+                  above: !!stage && h.point.y > stage.clientHeight / 2,
+                })
+              }}
+              onOpen={onOpen}
+            />
+          </Suspense>
+        </ChunkErrorBoundary>
+        <Legend colors={colors} />
+        {shown && <NodeTooltip hover={shown} graph={graph} />}
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3 min-w-0">
+      {data?.truncated && (
+        <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+          {t('workitems.graph.capped', {
+            shown: data.items.length.toLocaleString(i18n.language),
+            total: data.total.toLocaleString(i18n.language),
+          })}
+        </p>
+      )}
+      {query.isError && graph && (
+        <div role="alert" className="text-sm text-red-700 dark:text-red-400">
+          {getLocalizedError(query.error, t, 'workitems.graph.loadError')}
+        </div>
+      )}
+      {toolbar && (
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+          <GraphFind
+            graph={graph}
+            onChoose={(node) => {
+              if (graph.unlinked.has(node.id)) setShowUnlinked(true)
+              focusSeq.current += 1
+              setFocusRequest({ nodeId: node.id, seq: focusSeq.current, layoutKey })
+            }}
+          />
+          <label className="flex cursor-pointer items-center gap-2 py-2 text-sm text-gray-700 dark:text-gray-300">
+            <input type="checkbox" checked={showUnlinked} onChange={(e) => {
+                setShowUnlinked(e.target.checked)
+                // A canvas mounted again by the toggle must not serve an old Find request.
+                if (!e.target.checked) setFocusRequest(null)
+              }} className={CHECKBOX} />
+            {t('workitems.graph.showUnlinked', { count: graph.unlinked.size })}
+          </label>
+          <Button size="sm" variant="secondary" onClick={() => setFitSeq((n) => n + 1)} className="mb-1.5">
+            {t('workitems.graph.fit')}
+          </Button>
+        </div>
+      )}
+      <div className="min-w-0 rounded-lg border border-gray-200 dark:border-gray-700">{body}</div>
+    </div>
+  )
+}

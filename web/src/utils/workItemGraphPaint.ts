@@ -74,10 +74,13 @@ function parseHex(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
-/** The widths, in pixels, of the rings around a node's disc: the halo, the gap inside it and the state ring. */
+/**
+ * The widths, in pixels, of the rings around a node's disc: the halo, the gap inside it and the state
+ * ring. Each is wider than 2 px because the canvas's `layerBorder` doesn't draw a band of 2 px or less.
+ */
 export const HALO_PX = 3
-export const GAP_PX = 2
-export const RING_PX = 2
+export const GAP_PX = 3
+export const RING_PX = 3
 
 const BASE_RADIUS_PX = 6
 const MAX_RADIUS_PX = 18

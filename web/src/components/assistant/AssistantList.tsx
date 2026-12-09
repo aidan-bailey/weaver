@@ -1,0 +1,213 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Sparkles, X } from 'lucide-react'
+import { AGENT_DOT } from '@/components/agent/styles'
+import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
+import { filterList, type ChatMarker, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
+
+interface AssistantListProps {
+  id: string
+  /** The whole list; the filter box narrows it here. */
+  model: ListModel
+  /** A namespace's name from its slug, for rows with no agent row to name it. */
+  namespaceName: (slug: string) => string
+  onPickGeneral: () => void
+  onPick: (row: ListRow) => void
+  onCloseChat: (row: ListRow) => void
+  /** Escape: close the list without picking. */
+  onDismiss: () => void
+}
+
+const MARKER_CLASS: Record<ChatMarker, string> = {
+  approval: 'bg-amber-500',
+  busy: 'animate-pulse bg-indigo-500',
+  unread: 'bg-indigo-500',
+}
+
+const MARKER_LABEL = {
+  approval: 'assistant.list.awaitingApproval',
+  busy: 'assistant.list.working',
+  unread: 'assistant.list.unread',
+} as const
+
+const GROUP_LABEL: Record<ListGroup, string> = {
+  waiting: 'assistant.list.waiting',
+  agents: 'assistant.list.agents',
+  chats: 'assistant.list.chats',
+}
+
+/** Every row's pick button carries this, so the arrow keys can walk them in order. */
+const PICK_ATTR = 'data-list-pick'
+
+function rowClass(active: boolean): string {
+  return active
+    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+    : 'text-gray-700 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800'
+}
+
+/** ✦ and the chat's marker: the item has an open chat. */
+function ChatMark({ marker }: { marker: ChatMarker | null }): ReactElement {
+  const { t } = useTranslation()
+  return (
+    <span className="flex shrink-0 items-center gap-0.5">
+      <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" aria-hidden />
+      {marker && (
+        <>
+          <span className={`h-2 w-2 rounded-full ${MARKER_CLASS[marker]}`} aria-hidden />
+          <span className="sr-only">{t(MARKER_LABEL[marker])}</span>
+        </>
+      )}
+    </span>
+  )
+}
+
+/**
+ * The panel's list of chats and agents, over the chat: a filter box, General, then the rows
+ * grouped by what their agent is doing. Rows are buttons that switch the panel and never
+ * navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first, Escape closes.
+ */
+export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick, onCloseChat, onDismiss }: AssistantListProps): ReactElement {
+  const { t } = useTranslation()
+  const [query, setQuery] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const shown = useMemo(() => filterList(model, query, t('assistant.list.general')), [model, query, t])
+
+  useEffect(() => inputRef.current?.focus(), [])
+
+  const picks = () => Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>(`[${PICK_ATTR}]`) ?? [])
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onDismiss()
+      return
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const all = picks()
+    if (all.length === 0) return
+    e.preventDefault()
+    // From a row's close control, move as from its row; General has no close control and no li.
+    const active = document.activeElement as HTMLElement | null
+    const from = active?.hasAttribute(PICK_ATTR)
+      ? active
+      : active?.closest('li')?.querySelector<HTMLButtonElement>(`[${PICK_ATTR}]`)
+    const at = from ? all.indexOf(from as HTMLButtonElement) : -1
+    const next = e.key === 'ArrowDown' ? Math.min(at + 1, all.length - 1) : at - 1
+    if (next < 0) inputRef.current?.focus()
+    else all[next].focus()
+  }
+
+  const empty = shown.general === null && shown.groups.length === 0
+
+  return (
+    <div
+      id={id}
+      onKeyDown={onKeyDown}
+      data-testid="assistant-list"
+      className="absolute inset-0 z-20 flex flex-col bg-white dark:bg-gray-900"
+    >
+      <div className="border-b border-gray-200 px-3 py-2 dark:border-gray-700">
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              picks()[0]?.click()
+            }
+          }}
+          aria-label={t('assistant.list.filter')}
+          placeholder={t('assistant.list.filterPlaceholder')}
+          className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+        />
+      </div>
+      <nav ref={listRef} aria-label={t('assistant.list.label')} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-2">
+        {shown.general && (
+          <button
+            type="button"
+            {...{ [PICK_ATTR]: '' }}
+            onClick={onPickGeneral}
+            aria-current={shown.general.active ? 'true' : undefined}
+            data-testid="assistant-row"
+            data-row-key="general"
+            className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm ${rowClass(shown.general.active)}`}
+          >
+            <Sparkles className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" aria-hidden />
+            <span className="shrink-0 font-medium">{t('assistant.list.general')}</span>{' '}
+            <span className="min-w-0 flex-1 truncate text-xs text-gray-500 dark:text-gray-400">{t('assistant.list.generalHint')}</span>
+            {shown.general.marker && (
+              <>
+                <span className={`h-2 w-2 shrink-0 rounded-full ${MARKER_CLASS[shown.general.marker]}`} aria-hidden />
+                <span className="sr-only">{t(MARKER_LABEL[shown.general.marker])}</span>
+              </>
+            )}
+          </button>
+        )}
+        {shown.groups.map((g) => {
+          const labelId = `${id}-${g.group}`
+          return (
+            <div key={g.group} role="group" aria-labelledby={labelId} className="mt-2">
+              <div className="flex items-center gap-1 px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                <span id={labelId}>{t(GROUP_LABEL[g.group])}</span>
+                <span aria-hidden>·</span>
+                <span data-testid="assistant-group-count">{g.rows.length}</span>
+              </div>
+              <ul>
+                {g.rows.map((row) => (
+                  <li key={row.key} className="group/row relative flex min-w-0 items-center">
+                    <button
+                      type="button"
+                      {...{ [PICK_ATTR]: '' }}
+                      onClick={() => onPick(row)}
+                      aria-current={row.active ? 'true' : undefined}
+                      data-testid="assistant-row"
+                      data-row-key={row.key}
+                      className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 text-left text-sm ${row.chatId ? 'pr-8' : 'pr-2'} ${rowClass(row.active)}`}
+                    >
+                      {/* The ID and title lead the row's name; the dot's status follows them for screen readers. */}
+                      <span
+                        aria-hidden
+                        className={`h-2 w-2 shrink-0 rounded-full ${row.badge ? AGENT_DOT[AGENT_BADGE_COLOR[row.badge]] : ''}`}
+                      />
+                      <span className="shrink-0 font-medium">{row.displayId}</span>{' '}
+                      <span className="min-w-0 flex-1 truncate">{row.title}</span>{' '}
+                      {model.labelled && (
+                        <>
+                          <span className="max-w-24 shrink-0 truncate text-xs text-gray-500 dark:text-gray-400">
+                            {row.namespaceName ?? namespaceName(row.item.namespace)}
+                          </span>{' '}
+                        </>
+                      )}
+                      {row.badge && (
+                        <>
+                          <span className="sr-only">{t('agent.indicator.label', { status: t(`agent.status.${row.badge}`) })}</span>{' '}
+                        </>
+                      )}
+                      {row.chatId && <ChatMark marker={row.marker} />}
+                    </button>
+                    {row.chatId && (
+                      <button
+                        type="button"
+                        onClick={() => onCloseChat(row)}
+                        aria-label={t('assistant.list.closeChat', { item: row.displayId })}
+                        className={`absolute right-1 rounded p-1 text-gray-500 hover:bg-gray-200 focus:opacity-100 group-hover/row:opacity-100 dark:text-gray-400 dark:hover:bg-gray-700 ${row.active ? 'opacity-100' : 'opacity-0'}`}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        })}
+        {empty && <p className="px-2 py-3 text-sm text-gray-500 dark:text-gray-400">{t('assistant.list.noMatches')}</p>}
+      </nav>
+    </div>
+  )
+}

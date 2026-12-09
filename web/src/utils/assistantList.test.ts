@@ -1,0 +1,261 @@
+import { describe, expect, it } from 'vitest'
+import type { MyAgentSession } from '@/api/agentSessions'
+import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import { filterList, listModel, shownItem, type ListModel } from './assistantList'
+import { initialTabState, type TabState } from './assistantTabs'
+
+function ref(number: number, namespace = 'acme', project_key = 'PROJ'): AssistantItemRef {
+  return { namespace, project_key, number }
+}
+
+function general(extra: Partial<AssistantTab> = {}): AssistantTab {
+  return { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z', ...extra }
+}
+
+function chat(id: string, r: AssistantItemRef, extra: Partial<AssistantTab> = {}): AssistantTab {
+  return {
+    id,
+    kind: 'item',
+    item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat title ${r.number}` },
+    turn_in_flight: false,
+    awaiting_approval: false,
+    last_active_at: '2026-01-01T00:00:00Z',
+    ...extra,
+  }
+}
+
+type Group = MyAgentSession['session_group']
+type Verdict = MyAgentSession['verdict']
+
+function agent(id: string, r: AssistantItemRef, group: Group, verdict: Verdict = null, extra: Partial<MyAgentSession> = {}): MyAgentSession {
+  return {
+    id,
+    namespace_slug: r.namespace,
+    namespace_name: `NS ${r.namespace}`,
+    project_key: r.project_key,
+    item_number: r.number,
+    item_title: `Agent title ${r.number}`,
+    status: group === null ? 'starting' : 'running',
+    session_group: group,
+    verdict,
+    ended_at: null,
+    close_requested_at: null,
+    sync_error: null,
+    ...extra,
+  } as unknown as MyAgentSession
+}
+
+function st(over: Partial<TabState> = {}): TabState {
+  return { ...initialTabState, ...over }
+}
+
+const NONE: ReadonlySet<string> = new Set()
+
+/** Each group's name and its rows' display IDs, in order. */
+function shape(m: ListModel): [string, string[]][] {
+  return m.groups.map((g) => [g.group, g.rows.map((r) => r.displayId)])
+}
+
+describe('listModel: the merge', () => {
+  it('lists open item chats, with no agent, under Chats in the list order', () => {
+    const m = listModel([general(), chat('c9', ref(9)), chat('c2', ref(2))], [], st(), NONE)
+    expect(shape(m)).toEqual([['chats', ['PROJ-9', 'PROJ-2']]])
+    expect(m.groups[0].rows[0]).toMatchObject({
+      key: 'acme/PROJ-9',
+      item: ref(9),
+      title: 'Chat title 9',
+      chatId: 'c9',
+      badge: null,
+      namespaceName: null,
+    })
+  })
+
+  it('lists agents with no chat, titled from the agent row', () => {
+    const m = listModel([general()], [agent('s1', ref(1), 'working')], st(), NONE)
+    expect(shape(m)).toEqual([['agents', ['PROJ-1']]])
+    expect(m.groups[0].rows[0]).toMatchObject({
+      key: 'acme/PROJ-1',
+      item: ref(1),
+      title: 'Agent title 1',
+      chatId: null,
+      marker: null,
+      badge: 'working',
+      namespaceName: 'NS acme',
+    })
+  })
+
+  it('makes one row of an item with both a chat and an agent, in the agent group', () => {
+    const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE)
+    expect(shape(m)).toEqual([['waiting', ['PROJ-1']]])
+    expect(m.groups[0].rows[0]).toMatchObject({ chatId: 'c1', marker: 'busy', badge: 'needs_you' })
+  })
+
+  it('keeps the same project key and number in two namespaces apart, and labels the rows', () => {
+    const m = listModel([general(), chat('c1', ref(1, 'acme'))], [agent('s1', ref(1, 'other'), 'working')], st(), NONE)
+    expect(m.groups.map((g) => g.rows.map((r) => r.key))).toEqual([['other/PROJ-1'], ['acme/PROJ-1']])
+    expect(m.labelled).toBe(true)
+  })
+
+  it('labels no row while every row is in one namespace', () => {
+    const m = listModel([general(), chat('c1', ref(1))], [agent('s2', ref(2), 'working')], st(), NONE)
+    expect(m.labelled).toBe(false)
+  })
+
+  it('works before the agents list has loaded', () => {
+    const m = listModel([general(), chat('c1', ref(1))], undefined, st(), NONE)
+    expect(shape(m)).toEqual([['chats', ['PROJ-1']]])
+  })
+})
+
+describe('listModel: groups and order', () => {
+  it('puts each agent state in its group', () => {
+    const agents = [
+      agent('s1', ref(1), 'needs_you', 'needs_you'),
+      agent('s2', ref(2), 'your_turn', 'done'),
+      agent('s3', ref(3), 'your_turn', 'waiting'),
+      agent('s4', ref(4), 'working'),
+      agent('s5', ref(5), 'paused'),
+      agent('s6', ref(6), null),
+      agent('s7', ref(7), 'working', null, { close_requested_at: '2026-12-09T10:00:00Z' }),
+      agent('s8', ref(8), 'working', null, { sync_error: 'loom_unreachable' }),
+    ]
+    const m = listModel([general()], agents, st(), NONE)
+    expect(shape(m)).toEqual([
+      ['waiting', ['PROJ-1', 'PROJ-2']],
+      ['agents', ['PROJ-3', 'PROJ-4', 'PROJ-5', 'PROJ-6', 'PROJ-7', 'PROJ-8']],
+    ])
+    expect(m.groups[1].rows.map((r) => r.badge)).toEqual(['your_turn', 'working', 'paused', 'starting', 'closing', 'sync_error'])
+  })
+
+  it("keeps the server's order inside each group and never sorts by anything else", () => {
+    const agents = [
+      agent('s9', ref(9), 'working'),
+      agent('s3', ref(3), 'needs_you', 'needs_you'),
+      agent('s1', ref(1), 'working'),
+      agent('s7', ref(7), 'your_turn', 'done'),
+    ]
+    const tabs = [general(), chat('c8', ref(8)), chat('c4', ref(4)), chat('c6', ref(6))]
+    expect(shape(listModel(tabs, agents, st(), NONE))).toEqual([
+      ['waiting', ['PROJ-3', 'PROJ-7']],
+      ['agents', ['PROJ-9', 'PROJ-1']],
+      ['chats', ['PROJ-8', 'PROJ-4', 'PROJ-6']],
+    ])
+  })
+
+  it("moves an ended agent's item to Chats when it has a chat, and drops it when it has none", () => {
+    const ended = { ended_at: '2026-12-09T10:00:00Z' }
+    const agents = [agent('s1', ref(1), 'needs_you', 'needs_you', ended), agent('s2', ref(2), 'working', null, ended)]
+    const m = listModel([general(), chat('c1', ref(1))], agents, st(), NONE)
+    expect(shape(m)).toEqual([['chats', ['PROJ-1']]])
+    expect(m.groups[0].rows[0].badge).toBeNull()
+  })
+
+  it('shows General first and leaves out empty groups', () => {
+    const m = listModel([general()], [], st(), NONE)
+    expect(m.general).toEqual({ id: 'g', active: true, marker: null })
+    expect(m.groups).toEqual([])
+  })
+
+  it('shows General before the chat list has loaded', () => {
+    expect(listModel([], [], st(), NONE).general).toEqual({ id: null, active: true, marker: null })
+  })
+
+  it('never lists a draft item that has no agent', () => {
+    const m = listModel([general()], [], st({ draft: ref(5) }), NONE)
+    expect(m.groups).toEqual([])
+    expect(m.general?.active).toBe(false)
+  })
+})
+
+describe('listModel: the shown row', () => {
+  const tabs = [general(), chat('c1', ref(1))]
+  const agents = [agent('s2', ref(2), 'working'), agent('s3', ref(3), 'working')]
+  const active = (m: ListModel) => m.groups.flatMap((g) => g.rows).filter((r) => r.active).map((r) => r.displayId)
+
+  it("marks the active chat's row", () => {
+    const m = listModel(tabs, agents, st({ activeId: 'c1' }), NONE)
+    expect(active(m)).toEqual(['PROJ-1'])
+    expect(m.general?.active).toBe(false)
+  })
+
+  it("marks a draft's agent row and an asked-for item's row", () => {
+    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: ref(2) }), NONE))).toEqual(['PROJ-2'])
+    expect(active(listModel(tabs, agents, st({ activeId: 'c1', want: ref(3), wantFrom: 'pick' }), NONE))).toEqual(['PROJ-3'])
+  })
+
+  it('marks General when nothing else shows, by null or by its own id', () => {
+    expect(listModel(tabs, agents, st(), NONE).general?.active).toBe(true)
+    expect(listModel(tabs, agents, st({ activeId: 'g' }), NONE).general?.active).toBe(true)
+    expect(listModel(tabs, agents, st({ want: ref(9) }), NONE).general?.active).toBe(false)
+  })
+})
+
+describe('listModel: markers', () => {
+  it('marks approval over busy over unread, General included', () => {
+    const tabs = [
+      general({ turn_in_flight: true }),
+      chat('a', ref(1), { awaiting_approval: true, turn_in_flight: true }),
+      chat('b', ref(2), { turn_in_flight: true }),
+      chat('c', ref(3)),
+      chat('d', ref(4)),
+    ]
+    const m = listModel(tabs, [], st(), new Set(['a', 'b', 'c']))
+    expect(m.general?.marker).toBe('busy')
+    expect(m.groups[0].rows.map((r) => r.marker)).toEqual(['approval', 'busy', 'unread', null])
+  })
+
+  it('lets the open transcript override the list for its own chat only', () => {
+    const tabs = [general(), chat('a', ref(1), { turn_in_flight: true }), chat('b', ref(2), { turn_in_flight: true })]
+    const live = { id: 'a', turnInFlight: false, awaitingApproval: false }
+    expect(listModel(tabs, [], st(), NONE, live).groups[0].rows.map((r) => r.marker)).toEqual([null, 'busy'])
+    const asking = listModel(tabs, [], st(), NONE, { ...live, awaitingApproval: true })
+    expect(asking.groups[0].rows[0].marker).toBe('approval')
+  })
+})
+
+describe('filterList', () => {
+  const tabs = [general(), chat('c1', ref(1)), chat('c2', ref(2))]
+  const agents = [agent('s3', ref(3, 'acme', 'WEB'), 'needs_you', 'needs_you')]
+  const model = listModel(tabs, agents, st(), NONE)
+
+  it('returns the model as it is for an empty or blank filter', () => {
+    expect(filterList(model, '', 'General')).toBe(model)
+    expect(filterList(model, '   ', 'General')).toBe(model)
+  })
+
+  it('matches the display ID and the title, ignoring case, and drops groups left empty', () => {
+    expect(shape(filterList(model, 'web-3', 'General'))).toEqual([['waiting', ['WEB-3']]])
+    expect(shape(filterList(model, ' chat TITLE 2 ', 'General'))).toEqual([['chats', ['PROJ-2']]])
+    expect(shape(filterList(model, 'proj', 'General'))).toEqual([['chats', ['PROJ-1', 'PROJ-2']]])
+  })
+
+  it('keeps General only when its label matches', () => {
+    expect(filterList(model, 'proj', 'General').general).toBeNull()
+    expect(filterList(model, 'gen', 'General').general).toEqual(model.general)
+    expect(filterList(model, 'nothing like it', 'General')).toMatchObject({ general: null, groups: [] })
+  })
+})
+
+describe('shownItem', () => {
+  const tabs = [general(), chat('c1', ref(1))]
+  const agents = [agent('s2', ref(2), 'working')]
+
+  it('is null on General', () => {
+    expect(shownItem(st(), tabs, agents)).toBeNull()
+    expect(shownItem(st({ activeId: 'g' }), tabs, agents)).toBeNull()
+  })
+
+  it("names an item chat by its chat's item", () => {
+    expect(shownItem(st({ activeId: 'c1' }), tabs, agents)).toEqual({ item: ref(1), displayId: 'PROJ-1', title: 'Chat title 1' })
+  })
+
+  it("names a draft or an asked-for item by its agent row, or leaves the title to the caller when it has none", () => {
+    expect(shownItem(st({ draft: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
+    expect(shownItem(st({ want: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
+    expect(shownItem(st({ draft: ref(7) }), tabs, undefined)).toEqual({ item: ref(7), displayId: 'PROJ-7', title: null })
+  })
+
+  it('is null while the active chat is not in the list yet', () => {
+    expect(shownItem(st({ activeId: 'gone' }), tabs, agents)).toBeNull()
+  })
+})

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { closeAssistantConversation, openItemConversation } from '@/api/assistant'
-import type { AssistantTab } from '@/api/assistantTypes'
+import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import { useAuth } from '@/contexts/AuthContext'
 import { ASSISTANT_TABS_KEY, useAssistantTabs } from '@/hooks/useAssistant'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
@@ -16,6 +16,8 @@ import {
   onClose,
   onDraftCreated,
   onLookup,
+  onLookupFailed,
+  onPick,
   onRouteChange,
   onSelect,
   routeItem,
@@ -43,14 +45,23 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [openLocal, setOpenLocal] = useState<boolean | null>(null)
   const open = available && (openLocal ?? openPref === true)
 
+  // The list over the chat; a closed panel reopens on its chat.
+  const [listOpenLocal, setListOpen] = useState(false)
+  const listOpen = open && listOpenLocal
+
   const setOpen = useCallback(
     (v: boolean) => {
       setOpenLocal(v)
+      if (!v) setListOpen(false)
       savePref({ key: OPEN_PREF, value: v })
     },
     [savePref],
   )
   const toggle = useCallback(() => setOpen(!open), [open, setOpen])
+  const toggleList = useCallback(() => {
+    if (!open) setOpen(true)
+    setListOpen(!listOpen)
+  }, [open, listOpen, setOpen])
   const [extras, setExtras] = useState<AssistantPageExtras>({})
 
   const tabsQuery = useAssistantTabs(available, open)
@@ -92,33 +103,40 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [qc],
   )
 
+  /**
+   * Asks for the item's chat, which reopens a closed one; none yet means a
+   * draft. An answer for an item the panel no longer wants is dropped
+   * (onLookup), and so is a failure. Rejects when the request for the item
+   * still wanted fails, after showing what was shown before.
+   */
+  const lookUp = useCallback(
+    async (requested: AssistantItemRef) => {
+      let found: AssistantTab | null
+      try {
+        found = await openItemConversation(requested)
+      } catch (err) {
+        const want = stateRef.current.want
+        if (!want || itemKey(want) !== itemKey(requested)) return
+        commit(onLookupFailed(stateRef.current, requested))
+        throw err
+      }
+      if (found) await seedTab(found)
+      commit(onLookup(stateRef.current, requested, found))
+      void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+    },
+    [commit, qc, seedTab],
+  )
+
   // The route's item picks the tab: an open chat activates, otherwise the
   // server is asked, and no chat yet means a draft. Keyed on the item alone,
   // not on the tab list, so a refetch never re-triggers it.
   useEffect(() => {
     if (!available) return
     const step = onRouteChange(stateRef.current, routeItemRef.current, tabsRef.current)
-    let next = step.state
-    if (step.lookup && next.draft) {
-      // The draft belongs to the item the route just left; don't show it
-      // while (or if) the new item's lookup fails.
-      next = { activeId: next.beforeDraft, draft: null, beforeDraft: null }
-    }
-    commit(next)
-    const requested = step.lookup
-    if (!requested) return
-    void (async () => {
-      let found: AssistantTab | null
-      try {
-        found = await openItemConversation(requested)
-      } catch {
-        return // no tab for this item; the active tab stays as it is
-      }
-      if (found) await seedTab(found)
-      commit(onLookup(stateRef.current, requested, routeItemRef.current, found))
-      void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
-    })()
-  }, [available, routeKey, commit, qc, seedTab])
+    commit(step.state)
+    // A failed visit's lookup leaves the active tab showing, as it was.
+    if (step.lookup) lookUp(step.lookup).catch(() => {})
+  }, [available, routeKey, commit, lookUp])
 
   // An active tab missing from the list (closed elsewhere, its item deleted)
   // falls back to General.
@@ -129,8 +147,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     if (!tabs.some((t) => t.id === activeId)) commit({ ...stateRef.current, activeId: null })
   }, [listSettled, activeId, tabs, commit])
 
-  // The tab on screen: a draft shows no conversation yet.
-  const shownId = tabState.draft ? null : (activeId ?? generalId)
+  // The tab on screen: a draft, or an item whose chat is being asked for, shows no conversation yet.
+  const shownId = tabState.draft || tabState.want ? null : (activeId ?? generalId)
 
   // Replies that finish in a tab nobody is looking at are flagged; as with the
   // stream's tool events, a finished turn may have changed what pages show.
@@ -143,7 +161,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     const finished = finishedTurns(prev, tabsQuery.data)
     if (finished.length === 0) return
     const st = stateRef.current
-    const shown = st.draft ? null : (st.activeId ?? generalIdRef.current)
+    const shown = st.draft || st.want ? null : (st.activeId ?? generalIdRef.current)
     const hidden = finished.filter((id) => id !== shown)
     if (hidden.length > 0) setUnread((u) => new Set([...u, ...hidden]))
     void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'assistant' })
@@ -165,6 +183,17 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
     },
     [commit, qc],
+  )
+
+  const pickItem = useCallback(
+    async (item: AssistantItemRef, chatId: string | null) => {
+      const step = onPick(stateRef.current, item, chatId)
+      commit(step.state)
+      if (step.lookup) await lookUp(step.lookup)
+      // Another client may have changed the chats since the last poll.
+      else void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+    },
+    [commit, lookUp, qc],
   )
 
   const closeTab = useCallback(
@@ -204,8 +233,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const clearPrefill = useCallback((seq: number) => setPrefill((p) => (p?.seq === seq ? null : p)), [])
 
   const value = useMemo(
-    () => ({ open, setOpen, toggle, available, extras, setExtras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill }),
-    [open, setOpen, toggle, available, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill],
+    () => ({ open, setOpen, toggle, available, extras, setExtras, tabs, tabState, selectTab, pickItem, listOpen, setListOpen, toggleList, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill }),
+    [open, setOpen, toggle, available, extras, tabs, tabState, selectTab, pickItem, listOpen, toggleList, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill],
   )
   return <AssistantContext.Provider value={value}>{children}</AssistantContext.Provider>
 }

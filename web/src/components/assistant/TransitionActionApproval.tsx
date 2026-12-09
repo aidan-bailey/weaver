@@ -1,21 +1,14 @@
 import { useState, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQuery } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { listTransitionActions } from '@/api/transitionActions'
-import type { TransitionAction } from '@/api/transitionActionTypes'
-import { transitionActionsKey } from '@/hooks/useTransitionActions'
-import { useWorkflow } from '@/hooks/useWorkflows'
-import { MemoryDiffView } from '@/components/repositories/memories/MemoryDiffView'
 import {
   isLongPrompt,
+  patchSettings,
   promptChange,
-  promptStart,
-  settingChanges,
-  type SettingChange,
-  type TransitionActionChange,
+  type ActionEdit,
+  type SettingField,
+  type TransitionActionsSave,
 } from '@/utils/transitionActionApproval'
-import { transitionLabel } from '@/utils/workflowStatus'
 
 const COLLAPSED_LINES = 12
 
@@ -25,7 +18,7 @@ const typeLabel = (t: TFunction, v: string) => t(`admin.workflowActions.types.${
 const policyLabel = (t: TFunction, v: string) => t(`admin.workflowActions.policies.${v}`, { defaultValue: v })
 const fieldLabel = (t: TFunction, v: string) => t(`admin.workflowActions.fields.${v}`, { defaultValue: v })
 
-const FIELD_LABEL_KEY: Record<SettingChange['field'], string> = {
+const FIELD_LABEL_KEY: Record<SettingField, string> = {
   action_type: 'admin.workflowActions.actionType',
   session_policy: 'admin.workflowActions.sessionPolicy',
   context_fields: 'admin.workflowActions.contextFields',
@@ -33,7 +26,7 @@ const FIELD_LABEL_KEY: Record<SettingChange['field'], string> = {
   post_output_as_comment: 'admin.workflowActions.postOutputAsComment',
 }
 
-function settingValue(t: TFunction, field: SettingChange['field'], value: unknown): string {
+function settingValue(t: TFunction, field: SettingField, value: unknown): string {
   switch (field) {
     case 'action_type':
       return typeLabel(t, String(value))
@@ -81,51 +74,31 @@ function Row({ label, children }: { label: string; children: ReactNode }): React
   )
 }
 
-function Headline({ children }: { children: ReactNode }): ReactElement {
-  return <p className="text-sm font-medium text-gray-900 dark:text-gray-100 break-words">{children}</p>
+function Prompt({ children }: { children: ReactNode }): ReactElement {
+  const { t } = useTranslation()
+  return (
+    <div className="space-y-1">
+      <div className="text-xs font-medium text-gray-500 dark:text-gray-400">{t('admin.workflowActions.prompt')}</div>
+      {children}
+    </div>
+  )
 }
 
-/**
- * The body of a pending approval card for a transition action write: what the
- * change does, with the full prompt as plain text. It renders from the tool
- * input alone while the workflow or the transition's actions load, or if they
- * fail to load, so it never holds the approval buttons back.
- */
-export function TransitionActionApproval({ change }: { change: TransitionActionChange }): ReactElement {
+// The head of one action's block; an action ID shows in full, in mono, so two
+// changes in one call stay apart.
+function ActionHead({ children }: { children: ReactNode }): ReactElement {
+  return <p className="text-xs font-semibold text-gray-900 dark:text-gray-100 break-words">{children}</p>
+}
+
+function ActionId({ id }: { id: string }): ReactElement {
+  return <span className="font-mono font-normal break-words">{id}</span>
+}
+
+function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
   const { t } = useTranslation()
-  const { workflowId, transitionId } = change
-
-  const workflow = useWorkflow(workflowId)
-  const needsList = change.kind !== 'create'
-  const list = useQuery({
-    queryKey: transitionActionsKey(workflowId, transitionId),
-    queryFn: () => listTransitionActions(workflowId, transitionId),
-    enabled: needsList,
-  })
-
-  // A response of the wrong shape counts as not loaded, so the card falls back
-  // to the tool input instead of throwing during render.
-  const transitions = Array.isArray(workflow.data?.transitions) ? workflow.data.transitions : undefined
-  const transition = transitions?.find((tr) => tr.id === transitionId)
-  const transitionText = transition
-    ? transitionLabel(t, transition.from_status, transition.to_status, workflow.data?.statuses ?? [])
-    : t('assistant.actionCard.transitionId', { id: transitionId })
-
-  const actions: TransitionAction[] | undefined = Array.isArray(list.data) ? list.data : undefined
-  const current =
-    change.kind === 'create' || change.kind === 'reorder' ? undefined : actions?.find((a) => a.id === change.actionId)
-  const gone =
-    change.kind !== 'create' && change.kind !== 'reorder' && actions !== undefined && current === undefined
-
-  const patchType = change.kind === 'update' ? change.patch.action_type : undefined
-  const typeKey =
-    change.kind === 'create' ? change.fields.action_type : (current?.action_type ?? patchType)
-  const type = typeKey ? typeLabel(t, typeKey) : t('assistant.actionCard.agenticType')
-
-  let body: ReactNode
-  switch (change.kind) {
+  switch (edit.kind) {
     case 'create': {
-      const f = change.fields
+      const f = edit.fields
       const defaultPolicy = f.action_type === 'end_session' ? 'end' : 'reuse_or_new'
       const policy = f.session_policy
         ? policyLabel(t, f.session_policy)
@@ -134,15 +107,10 @@ export function TransitionActionApproval({ change }: { change: TransitionActionC
         f.context_fields && f.context_fields.length > 0
           ? f.context_fields.map((c) => fieldLabel(t, c)).join(', ')
           : t('assistant.actionCard.none')
-      body = (
+      return (
         <>
-          <Headline>{t('assistant.actionCard.create', { transition: transitionText })}</Headline>
-          {workflow.data && (
-            <div className="text-xs text-gray-700 dark:text-gray-300 break-words">
-              {t('assistant.actionCard.workflow', { name: workflow.data.name })}
-            </div>
-          )}
-          <Row label={t('admin.workflowActions.actionType')}>{type}</Row>
+          <ActionHead>{t('assistant.actionCard.newAction')}</ActionHead>
+          <Row label={t('admin.workflowActions.actionType')}>{typeLabel(t, f.action_type)}</Row>
           <Row label={t('admin.workflowActions.sessionPolicy')}>{policy}</Row>
           <Row label={t('admin.workflowActions.contextFields')}>{contextFields}</Row>
           <Row label={t('admin.workflowActions.enabled')}>
@@ -152,110 +120,91 @@ export function TransitionActionApproval({ change }: { change: TransitionActionC
             {f.post_output_as_comment ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
           </Row>
           {f.prompt ? (
-            <div className="space-y-1">
-              <div className="text-xs font-medium text-gray-500 dark:text-gray-400">{t('admin.workflowActions.prompt')}</div>
+            <Prompt>
               <PromptText text={f.prompt} />
-            </div>
+            </Prompt>
           ) : null}
         </>
       )
-      break
     }
     case 'update': {
-      const rows = settingChanges(current, change.patch)
-      const prompt = promptChange(current, change.patch)
-      body = (
+      const prompt = promptChange(edit.patch)
+      return (
         <>
-          <Headline>{t('assistant.actionCard.update', { type, transition: transitionText })}</Headline>
-          {gone && <GoneNote />}
-          {rows.map((row) => (
+          <ActionHead>
+            {t('assistant.actionCard.changeAction')} <ActionId id={edit.id} />
+          </ActionHead>
+          {patchSettings(edit.patch).map((row) => (
             <Row key={row.field} label={t(FIELD_LABEL_KEY[row.field])}>
-              {row.before === undefined
-                ? settingValue(t, row.field, row.after)
-                : `${settingValue(t, row.field, row.before)} → ${settingValue(t, row.field, row.after)}`}
+              {settingValue(t, row.field, row.value)}
             </Row>
           ))}
-          {prompt.kind !== 'none' && (
-            <div className="space-y-1">
-              <div className="text-xs font-medium text-gray-500 dark:text-gray-400">{t('admin.workflowActions.prompt')}</div>
-              {prompt.kind === 'diff' && (
-                <MemoryDiffView key={change.actionId} oldText={prompt.before} newText={prompt.after} />
-              )}
-              {prompt.kind === 'cleared' && (
-                <div className="text-xs text-gray-700 dark:text-gray-300">{t('assistant.actionCard.promptCleared')}</div>
-              )}
-              {prompt.kind === 'set' && <PromptText text={prompt.text} />}
-            </div>
+          {prompt.kind === 'cleared' && (
+            <Prompt>
+              <div className="text-xs text-gray-700 dark:text-gray-300">{t('assistant.actionCard.promptCleared')}</div>
+            </Prompt>
+          )}
+          {prompt.kind === 'set' && (
+            <Prompt>
+              <PromptText text={prompt.text} />
+            </Prompt>
           )}
         </>
       )
-      break
     }
     case 'disable':
-      body = (
+      return (
         <>
-          <Headline>{t('assistant.actionCard.disable', { type, transition: transitionText })}</Headline>
-          {gone ? (
-            <GoneNote />
-          ) : (
-            <p className="text-xs text-gray-700 dark:text-gray-300">{t('assistant.actionCard.disableNote')}</p>
-          )}
+          <ActionHead>
+            {t('assistant.actionCard.switchOff')} <ActionId id={edit.id} />
+          </ActionHead>
+          <p className="text-xs text-gray-700 dark:text-gray-300">{t('assistant.actionCard.disableNote')}</p>
         </>
       )
-      break
     case 'enable':
-      body = (
-        <>
-          <Headline>{t('assistant.actionCard.enable', { type, transition: transitionText })}</Headline>
-          {gone && <GoneNote />}
-        </>
+      return (
+        <ActionHead>
+          {t('assistant.actionCard.switchOn')} <ActionId id={edit.id} />
+        </ActionHead>
       )
-      break
-    case 'delete':
-      body = (
-        <>
-          <Headline>{t('assistant.actionCard.delete', { type, transition: transitionText })}</Headline>
-          {gone && <GoneNote />}
-          {current?.prompt ? <pre className={PRE_CLASS}>{promptStart(current.prompt)}</pre> : null}
-        </>
-      )
-      break
-    case 'reorder':
-      body = (
-        <>
-          <Headline>{t('assistant.actionCard.reorder', { transition: transitionText })}</Headline>
-          <ol className="list-decimal space-y-1 pl-5 text-xs text-gray-700 dark:text-gray-300">
-            {change.actionIds.map((id, i) => {
-              const action = actions?.find((a) => a.id === id)
-              return (
-                <li key={`${id}-${i}`} className="break-words">
-                  {!actions ? (
-                    <span className="font-mono">{id}</span>
-                  ) : action ? (
-                    <>
-                      <span className="font-medium">{typeLabel(t, action.action_type)}</span>
-                      {action.prompt ? ` · ${promptStart(action.prompt, 80)}` : ''}
-                    </>
-                  ) : (
-                    t('assistant.actionCard.actionGone')
-                  )}
-                </li>
-              )
-            })}
-          </ol>
-        </>
-      )
-      break
   }
-
-  return (
-    <div className="space-y-1.5" data-testid="assistant-action-card">
-      {body}
-    </div>
-  )
 }
 
-function GoneNote(): ReactElement {
+const BLOCK_CLASS = 'space-y-1 border-t border-amber-200 pt-1.5 dark:border-amber-700/50'
+
+/**
+ * The body of a pending approval card for save_transition_actions: each action
+ * the call creates or changes, with its settings and full prompt as plain
+ * text, then the new order when it reorders. It renders from the tool input
+ * alone, showing the workflow and transition as the model named them.
+ */
+export function TransitionActionApproval({ save }: { save: TransitionActionsSave }): ReactElement {
   const { t } = useTranslation()
-  return <p className="text-xs font-medium text-red-700 dark:text-red-400">{t('assistant.actionCard.actionGone')}</p>
+  return (
+    <div className="space-y-1.5" data-testid="assistant-action-card">
+      <p className="text-sm font-medium text-gray-900 dark:text-gray-100 break-words">
+        {t('assistant.actionCard.title', { transition: save.transition })}
+      </p>
+      <div className="text-xs text-gray-700 dark:text-gray-300 break-words">
+        {t('assistant.actionCard.workflow', { name: save.workflow })}
+      </div>
+      {save.actions.map((edit, i) => (
+        <div key={i} className={BLOCK_CLASS} data-testid="assistant-action-edit">
+          <ActionBlock edit={edit} />
+        </div>
+      ))}
+      {save.order && (
+        <div className={BLOCK_CLASS}>
+          <ActionHead>{t('assistant.actionCard.newOrder')}</ActionHead>
+          <ol className="list-decimal space-y-0.5 pl-5 text-xs text-gray-700 dark:text-gray-300">
+            {save.order.map((id, i) => (
+              <li key={`${id}-${i}`} className="font-mono break-words">
+                {id}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  )
 }

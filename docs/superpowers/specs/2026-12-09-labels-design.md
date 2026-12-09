@@ -35,8 +35,8 @@ item is told them. In this epic that is guidance only. Holding an agent to those
   global items page reads it from a hand-typed URL. Saved searches have no label field.
 - A change writes one `labels_updated` event with the old and new lists joined by commas.
 - Other readers of the array: the semantic-search indexer (`indexer.go`), transition-action prompts
-  (`{{labels}}` in `transition_prompt.go`), work-item split and sub-item creation (labels are copied
-  to the children), milestone stats (`by_label`), the dev seed, and the MCP tools
+  (`{{labels}}` in `transition_prompt.go`), work-item split (labels are copied to the children),
+  the assistant's item tags, milestone stats (`by_label`), the dev seed, and the MCP tools
   `create_work_item`, `update_work_item`, `get_work_item` and `list_work_items`.
 - The agent session prompt (`agent_prompt.tmpl`) does not mention labels.
 
@@ -406,7 +406,7 @@ endpoint through the existing bulk loop and its success and failure summary.
 
 - **Split** gives each new item the parent's non-repository labels, and the labels of the one
   repository that item is for.
-- **Sub-item creation** copies the parent's labels that reach the child.
+- **Sub-item creation** is unchanged: a sub-item starts with no labels, as today.
 - **Dev seed** creates project labels from its pool, then attaches them.
 - **Milestone dashboard** draws its breakdown with real chips.
 

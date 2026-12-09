@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { MessageSquareDashed, Plus } from 'lucide-react'
@@ -36,10 +36,12 @@ interface AssistantChatPaneProps {
   active: boolean
   /** What the open transcript knows about its chat being busy, for the list's markers and the close confirm; null while hidden. */
   onLiveBusy: (live: LiveTabState | null) => void
+  /** The item's agent's waiting question, pinned at the top of the view; null when none shows. */
+  pin?: ReactNode
 }
 
 /** The dock's assistant view: the chat for the item it shows, or General, with its input. */
-export function AssistantChatPane({ active, onLiveBusy }: AssistantChatPaneProps): ReactElement {
+export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPaneProps): ReactElement {
   const { t } = useTranslation()
   const { extras, tabs, tabState, adoptDraft, generalId, tabsError, retryTabs, prefill, clearPrefill } = useDock()
   const location = useLocation()
@@ -228,6 +230,7 @@ export function AssistantChatPane({ active, onLiveBusy }: AssistantChatPaneProps
 
   return (
     <div className={active ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} data-testid="assistant-view">
+        {pin}
         {signedOut && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200" role="status">
             <p>{t('assistant.notSignedIn')}</p>

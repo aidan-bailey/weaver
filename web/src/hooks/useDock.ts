@@ -37,6 +37,8 @@ const closed: DockContextValue = {
   agentsError: null,
   getDraft: () => '',
   saveDraft: () => {},
+  pinFolded: false,
+  setPinFolded: () => {},
 }
 
 /** The dock's state; closed and unavailable outside a DockProvider. */

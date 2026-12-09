@@ -158,7 +158,9 @@ type GitHubLabel struct {
     Name  string `json:"name"`
     Color string `json:"color"`
 }
-type GitHubUser struct {
+// GitHubIssueUser is an issue author, comment author or assignee. (model.GitHubUser
+// is the OAuth login profile, a different type.)
+type GitHubIssueUser struct {
     Login     string `json:"login"`
     AvatarURL string `json:"avatar_url"`
 }
@@ -173,9 +175,9 @@ type GitHubIssue struct {
     Title, Body        string
     State              string
     StateReason        *string
-    Author             GitHubUser
+    Author             GitHubIssueUser
     Labels             []GitHubLabel
-    Assignees          []GitHubUser
+    Assignees          []GitHubIssueUser
     MilestoneTitle     *string
     CommentCount       int
     HTMLURL            string
@@ -191,7 +193,7 @@ type GitHubIssueComment struct {
     IssueID         uuid.UUID
     IssueNumber     int
     GitHubID        int64
-    Author          GitHubUser
+    Author          GitHubIssueUser
     Body, HTMLURL   string
     GitHubCreatedAt time.Time
     GitHubUpdatedAt time.Time

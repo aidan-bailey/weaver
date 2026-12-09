@@ -100,17 +100,22 @@ function serveGit(res, owner, rest) {
 // Issue fixtures, served for any repository of OWNER whose name starts with
 // "issues-", with or without a token, so specs can use unique names. #3 is a
 // pull request, which the API lists with the issues and the sync must skip.
+// #2's one comment is in THREAD_ONLY: the repository-wide comments endpoint
+// never lists it, so only the sync's thread reconcile can copy it.
 const ISSUE_REPO = /^issues-/
 const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
 const ISSUES = [
   { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }] },
-  { number: 2, title: 'Dark mode toggle', state: 'closed', comments: 0, updated_at: '2026-12-02T10:00:00Z', labels: [] },
+  { number: 2, title: 'Dark mode toggle', state: 'closed', comments: 1, updated_at: '2026-12-02T10:00:00Z', labels: [] },
   { number: 3, title: 'Fix login', state: 'open', comments: 1, updated_at: '2026-12-03T10:00:00Z', labels: [], pull_request: { url: 'https://api.github.com/pulls/3' } },
 ]
 const COMMENTS = [
   { id: 9001, issue: 1, body: 'First', updated_at: '2026-12-01T10:05:00Z' },
   { id: 9002, issue: 1, body: 'Second', updated_at: '2026-12-01T10:06:00Z' },
   { id: 9003, issue: 3, body: 'Looks good', updated_at: '2026-12-03T10:05:00Z' },
+]
+const THREAD_ONLY = [
+  { id: 9004, issue: 2, body: 'Late', updated_at: '2026-12-02T10:05:00Z' },
 ]
 const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 
@@ -161,7 +166,7 @@ function serveIssues(req, res, url, repo, kind, number) {
     rows = COMMENTS.filter(fresh).map((c) => commentJSON(repo, c))
     etag = '"comments-v1"'
   } else {
-    rows = COMMENTS.filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
+    rows = COMMENTS.concat(THREAD_ONLY).filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
   }
   const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
   if (etag) headers.ETag = etag

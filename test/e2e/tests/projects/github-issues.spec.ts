@@ -6,10 +6,11 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
 // The GitHub stub serves three issues for any weaver-e2e repository named
 // issues-*: #1 open with label bug and two comments (First, Second), #2
-// closed, and #3 a pull request, which the sync must not copy. The worker
-// syncs a new repository within a couple of seconds (ISSUE_SYNC_POLL_INTERVAL
-// in docker-compose.e2e.yml). Nothing else runs the sync's SQL against
-// Postgres, so this spec is its proof.
+// closed with one comment (Late) that only its own thread lists, so only the
+// thread reconcile copies it, and #3 a pull request, which the sync must not
+// copy. The worker syncs a new repository within a couple of seconds
+// (ISSUE_SYNC_POLL_INTERVAL in docker-compose.e2e.yml). Nothing else runs the
+// sync's and the read API's SQL against Postgres, so this spec is its proof.
 test.describe('GitHub issues', () => {
   test('a project member reads the synced issues through the API', async ({ request, testUser, testProject }) => {
     const name = `issues-${randomUUID().slice(0, 8)}`;
@@ -47,6 +48,37 @@ test.describe('GitHub issues', () => {
 
       const one = await (await get(`/${repo.id}/1`)).json();
       expect(one.data.comments.map((c: { body: string }) => c.body)).toEqual(['First', 'Second']);
+
+      // The repository-wide comment poll never lists #2's comment; the thread
+      // reconcile fetches #2's thread because its count (1) differs from the copy (0).
+      await expect
+        .poll(
+          async () => {
+            const two = await (await get(`/${repo.id}/2`)).json();
+            return two.data.comments.map((c: { body: string }) => c.body);
+          },
+          { timeout: 30000 },
+        )
+        .toEqual(['Late']);
+
+      const numbers = async (route: string) => {
+        const body = await (await get(route)).json();
+        return { numbers: body.data.map((i: { number: number }) => i.number), meta: body.meta };
+      };
+      expect((await numbers('?label=bug')).numbers).toEqual([1]);
+      expect((await numbers('?state=all&q=%231')).numbers).toEqual([1]);
+
+      const first = await numbers('?state=all&limit=1');
+      expect(first.numbers).toEqual([2]);
+      expect(first.meta.has_more).toBe(true);
+      const second = await numbers(`?state=all&limit=1&cursor=${first.meta.cursor}`);
+      expect(second.numbers).toEqual([1]);
+      expect(second.meta.has_more).toBe(false);
+      expect(second.meta.cursor).toBe('');
+
+      const sync = await request.post(`${path}/sync`, { headers: { Authorization: `Bearer ${testUser.token}` } });
+      expect(sync.status()).toBe(202);
+      expect(typeof (await sync.json()).data.requested).toBe('number');
 
       expect((await get(`/${repo.id}/3`)).status()).toBe(404); // the pull request was not copied
       expect((await get('?q=%23' + '9'.repeat(20))).status()).toBe(200); // an issue number past int32 is a search, not an error

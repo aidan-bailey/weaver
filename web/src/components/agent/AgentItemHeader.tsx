@@ -1,0 +1,76 @@
+import { useId, type ReactElement } from 'react'
+import { Link } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { ArrowUpRight, ChevronRight } from 'lucide-react'
+import { Spinner } from '@/components/ui/Spinner'
+import { markdownComponents } from '@/components/ui/markdownComponents'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useWorkItem } from '@/hooks/useWorkItems'
+import { paneNamespace, type DockItem } from '@/utils/agentDock'
+import { getLocalizedError } from '@/utils/apiError'
+import { itemPath } from '@/utils/globalView'
+import { BORDER, ERROR_TEXT, MUTED } from './styles'
+
+interface AgentItemHeaderProps {
+  item: DockItem
+  /** The title from the agent's row, shown until the item itself loads. */
+  rowTitle?: string
+  descriptionOpen: boolean
+  onToggleDescription: () => void
+}
+
+/** The shown agent's item: its display ID and title, a link to the item, and its description behind a disclosure. */
+export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescription }: AgentItemHeaderProps): ReactElement {
+  const { t } = useTranslation()
+  const regionId = useId()
+  const { activeNamespace } = useNamespaceContext()
+  // The pane's own call, so the two share one cache entry.
+  const ns = paneNamespace(item.namespace, activeNamespace?.slug)
+  const { data, error, isLoading } = useWorkItem(item.projectKey, item.itemNumber, ns)
+  const title = data?.title ?? rowTitle
+
+  return (
+    <header className={`border-b pb-2 ${BORDER}`}>
+      <div className="flex items-center gap-2">
+        <span className={`shrink-0 font-mono text-sm ${MUTED}`}>{data?.display_id ?? `${item.projectKey}-${item.itemNumber}`}</span>
+        {title !== undefined && <h2 className="min-w-0 truncate text-base font-semibold text-gray-900 dark:text-gray-100">{title}</h2>}
+        <Link
+          to={itemPath(item.namespace, item.projectKey, item.itemNumber)}
+          className="ml-auto flex shrink-0 items-center gap-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400"
+        >
+          {t('agentWorkspace.openItem')}
+          <ArrowUpRight className="h-4 w-4" aria-hidden />
+        </Link>
+      </div>
+      <button
+        type="button"
+        onClick={onToggleDescription}
+        aria-expanded={descriptionOpen}
+        aria-controls={regionId}
+        className={`mt-1 flex items-center gap-1 text-xs font-medium ${MUTED} hover:text-gray-700 dark:hover:text-gray-200`}
+      >
+        <ChevronRight className={`h-3.5 w-3.5 transition-transform ${descriptionOpen ? 'rotate-90' : ''}`} aria-hidden />
+        {t('workitems.detail.description')}
+      </button>
+      <div id={regionId} hidden={!descriptionOpen} className="mt-2 max-h-[33dvh] overflow-y-auto">
+        {isLoading ? (
+          <Spinner />
+        ) : error ? (
+          <p className={`text-sm ${ERROR_TEXT}`}>
+            {getLocalizedError(error, t, 'agentWorkspace.itemLoadFailed')}
+          </p>
+        ) : !data?.description ? (
+          <p className={`text-sm ${MUTED}`}>{t('agentWorkspace.noDescription')}</p>
+        ) : (
+          <div className="prose prose-sm dark:prose-invert max-w-none text-gray-700 dark:text-gray-300 break-words">
+            <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {data.description}
+            </Markdown>
+          </div>
+        )}
+      </div>
+    </header>
+  )
+}

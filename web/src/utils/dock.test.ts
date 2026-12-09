@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { MyAgentSession } from '@/api/agentSessions'
+import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { Session } from '@/api/loomTypes'
 import { initialTabState, type TabState } from './assistantTabs'
 import {
   activeAgentRow,
@@ -12,8 +13,12 @@ import {
   dockLabelKeys,
   dockPrefs,
   dockRendered,
+  pinFoldedLabelKey,
+  pinQuestion,
+  pinShown,
   refOfAgentRow,
   refOfDockItem,
+  type DockDisplay,
   type DockHalves,
   type SavedDockPrefs,
 } from './dock'
@@ -291,5 +296,95 @@ describe('dockLabelKeys', () => {
       list: 'agentDock.yourAgents',
       filter: 'dock.list.filterAgents',
     })
+  })
+})
+
+/** A live session view: loom's state for the session, and the stored row's ended_at. */
+function liveView(loom: Record<string, unknown> | null, ended_at: string | null = null): AgentSessionView {
+  return {
+    session: { id: 's1', ended_at },
+    loom: loom === null ? null : { wait: { reason: '', detail: '' }, gist: '', last_message: '', asks: null, ...loom },
+  } as unknown as AgentSessionView
+}
+
+function loomOf(over: Record<string, unknown>): Session {
+  return { wait: { reason: '', detail: '' }, gist: '', last_message: '', asks: null, ...over } as unknown as Session
+}
+
+describe('pinShown: the pin shows while the Inbox would list the agent', () => {
+  const ITEM: DockDisplay = { view: 'assistant', shown: { kind: 'item', item: ref(1) }, switchShown: true }
+  const waiting = agent(ref(1), 'needs_you')
+  const done = agent(ref(1), 'your_turn', { verdict: 'done' })
+
+  it('shows when the row and the live view both wait on the user', () => {
+    expect(pinShown(ITEM, waiting, liveView({ group: 'needs_you', verdict: 'needs_you' }))).toBe(true)
+    expect(pinShown(ITEM, done, liveView({ group: 'your_turn', verdict: 'done' }))).toBe(true)
+  })
+
+  it('hides when the live view has stopped waiting, though the row still waits', () => {
+    expect(pinShown(ITEM, waiting, liveView({ group: 'working', verdict: null }))).toBe(false)
+  })
+
+  it('hides when only the live view waits: the row decides until the list refetches', () => {
+    expect(pinShown(ITEM, agent(ref(1), 'working'), liveView({ group: 'needs_you', verdict: 'needs_you' }))).toBe(false)
+  })
+
+  it('hides once the live view shows the session ended', () => {
+    expect(pinShown(ITEM, waiting, liveView({ group: 'needs_you' }, '2026-12-09T10:00:00Z'))).toBe(false)
+  })
+
+  it('shows while the live view loads, and while loom cannot be reached', () => {
+    expect(pinShown(ITEM, waiting, undefined)).toBe(true)
+    expect(pinShown(ITEM, waiting, liveView(null))).toBe(true)
+  })
+
+  it('never shows for an item with no agent, though a missing view counts as waiting', () => {
+    expect(pinShown(ITEM, undefined, undefined)).toBe(false)
+  })
+
+  it('hides for an ended row', () => {
+    expect(pinShown(ITEM, agent(ref(1), 'needs_you', { ended_at: '2026-12-09T10:00:00Z' }), undefined)).toBe(false)
+  })
+
+  it('never shows in the agent view, on General, or where the switch is hidden (the Agents workspace)', () => {
+    const view = liveView({ group: 'needs_you', verdict: 'needs_you' })
+    expect(pinShown({ ...ITEM, view: 'agent' }, waiting, view)).toBe(false)
+    expect(pinShown({ view: 'assistant', shown: { kind: 'general' }, switchShown: false }, waiting, view)).toBe(false)
+    expect(pinShown({ ...ITEM, switchShown: false }, waiting, view)).toBe(false)
+  })
+})
+
+describe('pinQuestion: the folded pin\'s text', () => {
+  const row = agent(ref(1), 'needs_you')
+
+  it("is the first line of the first ask's first question", () => {
+    const loom = loomOf({
+      wait: { reason: 'Claude asked a question', detail: '' },
+      asks: [{ id: 'a1', kind: 'question', questions: [{ question: 'Which approach?\nDetails', header: '', multi: false, options: null }] }],
+    })
+    expect(pinQuestion(row, loom)).toBe('Which approach?')
+  })
+
+  it("is a permission ask's summary when it has no questions", () => {
+    expect(pinQuestion(row, loomOf({ asks: [{ id: 'a1', kind: 'permission', summary: 'Run make test' }] }))).toBe('Run make test')
+  })
+
+  it("falls back to the entry's reason with no asks", () => {
+    expect(pinQuestion(row, loomOf({ wait: { reason: 'Claude asked a question', detail: '' } }))).toBe('Claude asked a question')
+  })
+
+  it("skips blank lines of the stored reason when loom is out of reach", () => {
+    expect(pinQuestion({ ...row, wait_reason: '  \nStored reason\nmore' }, null)).toBe('Stored reason')
+  })
+
+  it('is empty with nothing to say', () => {
+    expect(pinQuestion(row, null)).toBe('')
+  })
+})
+
+describe('pinFoldedLabelKey', () => {
+  it('names a finished agent apart from one that needs you', () => {
+    expect(pinFoldedLabelKey(agent(ref(1), 'your_turn', { verdict: 'done' }))).toBe('dock.pin.foldedDone')
+    expect(pinFoldedLabelKey(agent(ref(1), 'needs_you'))).toBe('dock.pin.foldedNeedsYou')
   })
 })

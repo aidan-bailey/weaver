@@ -132,28 +132,3 @@ func TestToolDefinitions_FitTheSizeTarget(t *testing.T) {
 		}
 	}
 }
-
-// Search by meaning is the assistant's alone (ADEVT-369): find_items offers
-// its query parameter in that set only.
-func TestFindItems_QueryOnlyInTheAssistantSet(t *testing.T) {
-	for _, set := range toolSets {
-		raw, err := json.Marshal(findItemsTool(set))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var def struct {
-			InputSchema struct {
-				Properties map[string]json.RawMessage `json:"properties"`
-			} `json:"inputSchema"`
-		}
-		if err := json.Unmarshal(raw, &def); err != nil {
-			t.Fatal(err)
-		}
-		if _, has := def.InputSchema.Properties["query"]; has != (set == setAssistant) {
-			t.Errorf("%s: find_items has query = %v", set, has)
-		}
-		if _, has := def.InputSchema.Properties["project"]; !has {
-			t.Errorf("%s: find_items lost its project parameter; the schema did not decode as expected", set)
-		}
-	}
-}

@@ -404,23 +404,6 @@ func (c *Client) GetProject(key string) (*Project, error) {
 	return &project, nil
 }
 
-type ListWorkItemsParams struct {
-	Project          string // empty lists across every project the user can reach
-	Statuses         []string
-	StatusCategories []string // no-project lists only; Statuses are per-workflow
-	Priorities       []string
-	Types            []string
-	Assignee         string
-	Milestones       []string
-	Repositories     []string
-	Parent           string
-	HasParent        *bool
-	HasSubItems      *bool
-	Dependency       string // "blocked" or "ready"
-	Search           string
-	Limit            int
-}
-
 func (c *Client) GetWorkItem(projectKey string, itemNumber int) (*WorkItem, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d", url.PathEscape(projectKey), itemNumber)
 	data, err := c.doRequest("GET", path, nil)
@@ -436,18 +419,6 @@ func (c *Client) GetWorkItem(projectKey string, itemNumber int) (*WorkItem, erro
 		return nil, fmt.Errorf("decode work item: %w", err)
 	}
 	return &item, nil
-}
-
-type CreateWorkItemParams struct {
-	Project       string   `json:"-"`
-	Title         string   `json:"title"`
-	Type          string   `json:"type,omitempty"`
-	Priority      string   `json:"priority,omitempty"`
-	Description   *string  `json:"description,omitempty"`
-	AssigneeID    *string  `json:"assignee_id,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	DueDate       *string  `json:"due_date,omitempty"`
-	RepositoryIDs []string `json:"repository_ids,omitempty"`
 }
 
 func (c *Client) UpdateWorkItem(projectKey string, itemNumber int, updates map[string]interface{}) (*WorkItem, error) {
@@ -1368,15 +1339,6 @@ func (c *Client) ListProjectStatuses(projectKey string) ([]WorkflowStatus, error
 }
 
 // --- Sub-item methods ---
-
-type CreateSubItemParams struct {
-	Title       string  `json:"title"`
-	Type        string  `json:"type,omitempty"`
-	ProjectKey  string  `json:"project_key,omitempty"`
-	Priority    string  `json:"priority,omitempty"`
-	Description *string `json:"description,omitempty"`
-	AssigneeID  *string `json:"assignee_id,omitempty"`
-}
 
 func (c *Client) ListSubItems(projectKey string, itemNumber int) (*SubItemList, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items", url.PathEscape(projectKey), itemNumber)

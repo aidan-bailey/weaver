@@ -218,8 +218,12 @@ func TestFindMemories_SearchFactsAndErrors(t *testing.T) {
 func TestFindMemories_ReadPathsAndVersions(t *testing.T) {
 	api := newFakeAPI(t)
 	serveMemoryRepos(api, false)
+	// The reply of GET memories/file as the API writes it
+	// (memoryVersionContentJSON, api/internal/handler/memory.go): a version,
+	// so its ID is "id" and its date "created_at".
 	api.data("GET /api/v1/repositories/"+fmRepoWeaver+"/memories/file", map[string]any{
-		"path": "a.md", "version": 3, "version_id": fmVerA, "content": "# A\nbody\n", "author": "claude", "updated_at": "2026-12-03T17:00:00Z",
+		"id": fmVerA, "path": "a.md", "version": 3, "deleted": false, "content_hash": "abc", "author": "claude", "user": nil,
+		"created_at": "2026-12-03T17:00:00Z", "content": "# A\nbody\n",
 	})
 	serveMemoryVersion(api, fmRepoWeaver, fmVerB, "b.md", 2, "old body")
 	api.data("GET /api/v1/repositories/"+fmRepoWeaver+"/memories/versions/"+fmVerTomb, map[string]any{

@@ -170,15 +170,11 @@ func findMemoriesRead(c *Client, repoID string, args findMemoriesArgs) *mcp.Call
 }
 
 func memoryReadPath(c *Client, repoID, path string) memoryRead {
-	f, err := c.MemoryFile(repoID, path)
+	v, err := c.MemoryFile(repoID, path)
 	if err != nil {
 		return memoryRead{label: path, err: err}
 	}
-	return memoryRead{
-		label:   path,
-		head:    fmt.Sprintf("## %s · v%d · %s · %s\nversion_id: %s", f.Path, f.Version, f.Author, dayOf(f.UpdatedAt), f.VersionID),
-		content: f.Content,
-	}
+	return memoryReadOf(path, v)
 }
 
 func memoryReadVersion(c *Client, repoID, versionID string) memoryRead {
@@ -186,9 +182,15 @@ func memoryReadVersion(c *Client, repoID, versionID string) memoryRead {
 	if err != nil {
 		return memoryRead{label: versionID, err: err}
 	}
+	return memoryReadOf(versionID, v)
+}
+
+// memoryReadOf renders one version, read by path or by ID: the API replies
+// to both with the same shape.
+func memoryReadOf(label string, v *MemoryVersion) memoryRead {
 	if v.Deleted || v.Content == nil {
 		return memoryRead{
-			label:   versionID,
+			label:   label,
 			head:    fmt.Sprintf("## %s · v%d\nversion_id: %s", v.Path, v.Version, v.ID),
 			content: fmt.Sprintf("%s was deleted at v%d (%s).", v.Path, v.Version, dayOf(v.CreatedAt)),
 		}
@@ -198,7 +200,7 @@ func memoryReadVersion(c *Client, repoID, versionID string) memoryRead {
 		author += " (" + v.User.DisplayName + ")"
 	}
 	return memoryRead{
-		label:   versionID,
+		label:   label,
 		head:    fmt.Sprintf("## %s · v%d · %s · %s\nversion_id: %s", v.Path, v.Version, author, dayOf(v.CreatedAt), v.ID),
 		content: *v.Content,
 	}

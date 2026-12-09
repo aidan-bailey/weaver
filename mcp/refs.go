@@ -286,6 +286,11 @@ func resolveUser(c *Client, ref string) (string, error) {
 	if len(byName) == 1 {
 		return byName[0].ID, nil
 	}
+	// The API's search leaves out the caller, so their own email or name
+	// matches nobody there.
+	if me, err := currentUser(c); err == nil && (strings.EqualFold(me.Email, ref) || strings.EqualFold(me.DisplayName, ref)) {
+		return me.ID, nil
+	}
 	if len(users) == 0 {
 		return "", fmt.Errorf("no user matches %q; find_users searches by name or email", ref)
 	}
@@ -294,6 +299,11 @@ func resolveUser(c *Client, ref string) (string, error) {
 		names = append(names, fmt.Sprintf("%s <%s>", u.DisplayName, u.Email))
 	}
 	return "", fmt.Errorf("user %q is not an exact email or name. Candidates: %s", ref, strings.Join(names, "; "))
+}
+
+// currentUser is the user the API key belongs to, cached like other lookups.
+func currentUser(c *Client) (*User, error) {
+	return lookup("me", false, c.GetMe)
 }
 
 // userNames resolves user IDs to display names for printing, through the

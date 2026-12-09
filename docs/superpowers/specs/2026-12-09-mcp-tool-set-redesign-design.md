@@ -621,6 +621,9 @@ stage. Where the code differs from the text above, the code is right; the differ
   any write. A `delete` still asks.
 - **Client code nothing calls any more was removed** with the old tools (inbox count and clear,
   the single-item create and sub-item calls, the old list and search parameters).
+- **`find_users` and a user reference match the caller too.** The API's user search leaves out
+  whoever asks, so the server checks the caller's own name and email itself (`resolveUser`,
+  `mcp/refs.go`); found by driving the built server against a real API.
 - **Measured definitions:** full set 23,624 bytes, assistant 22,345, agent 17,170, against
   48,446 for the 76 tools.
 
@@ -628,6 +631,10 @@ Found on the way, not fixed here:
 
 - `PATCH /{namespace}/projects/{key}` ignores `"description": null`, so the old tool's "clear
   the description" never worked. `update_project` sends `""`, which does clear it.
+- `DELETE` of a milestone or a queue that work items still use, deleted items included, answers
+  500 (the foreign keys of `work_items` have no `ON DELETE`), so `delete` reports "internal
+  server error" for it. The web app's confirmation says a milestone's items are unassigned; for
+  a queue the wanted behaviour is not written down.
 - The gaps under "Gaps" above remain: watchers, saved searches, teams, SLA and the rest have
   no tool.
 

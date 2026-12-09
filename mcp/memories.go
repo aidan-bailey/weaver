@@ -68,15 +68,6 @@ type MemorySearch struct {
 	Truncated bool              `json:"truncated"`
 }
 
-type MemoryFile struct {
-	Path      string `json:"path"`
-	Version   int    `json:"version"`
-	VersionID string `json:"version_id"`
-	Content   string `json:"content"`
-	Author    string `json:"author"`
-	UpdatedAt string `json:"updated_at"`
-}
-
 type MemoryVersion struct {
 	ID      string `json:"id"`
 	Path    string `json:"path"`
@@ -113,10 +104,12 @@ func (c *Client) SearchMemories(query, repoID string, limit int) (*MemorySearch,
 	return &out, nil
 }
 
-func (c *Client) MemoryFile(repoID, path string) (*MemoryFile, error) {
+// MemoryFile reads a file's current version. The API replies with the same
+// shape as MemoryVersion.
+func (c *Client) MemoryFile(repoID, path string) (*MemoryVersion, error) {
 	q := url.Values{}
 	q.Set("path", path)
-	var out MemoryFile
+	var out MemoryVersion
 	if err := c.repoGet(repoID, "memories/file", q, &out); err != nil {
 		return nil, err
 	}

@@ -77,7 +77,8 @@ func TestResolveItem_Errors(t *testing.T) {
 
 func TestResolveUser(t *testing.T) {
 	api := newFakeAPI(t)
-	api.data("GET /api/v1/auth/me", map[string]any{"id": "me-id", "email": "me@x.io", "display_name": "Me"})
+	api.data("GET /api/v1/auth/me", map[string]any{"id": "me-id", "email": "me@x.io", "display_name": "Mel Ho"})
+	// The API's search never returns the caller.
 	api.data("GET /api/v1/users", []map[string]any{
 		{"id": "u1", "email": "ann@x.io", "display_name": "Ann Lee"},
 		{"id": "u2", "email": "annette@x.io", "display_name": "Annette"},
@@ -85,6 +86,8 @@ func TestResolveUser(t *testing.T) {
 	c, _ := apiClient()
 	cases := map[string]string{
 		"me":                                   "me-id",
+		"ME@x.io":                              "me-id",
+		"mel ho":                               "me-id",
 		"ann@x.io":                             "u1",
 		"ANNETTE":                              "u2",
 		"11111111-2222-3333-4444-555555555555": "11111111-2222-3333-4444-555555555555",

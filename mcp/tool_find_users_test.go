@@ -24,6 +24,7 @@ func TestFindUsers_WithoutQueryTellsWhoYouAre(t *testing.T) {
 
 func TestFindUsers_QueryPrintsEmailsNotIDs(t *testing.T) {
 	api := newFakeAPI(t)
+	api.data("GET /api/v1/auth/me", map[string]any{"id": "me1", "email": "zed@x.io", "display_name": "Zed"})
 	api.data("GET /api/v1/users", []map[string]any{
 		{"id": "u1", "email": "ann@x.io", "display_name": "Ann Lee"},
 		{"id": "0198f1a0-eeee-7000-8000-000000000001", "email": "", "display_name": "Ghost"},
@@ -45,8 +46,32 @@ func TestFindUsers_QueryPrintsEmailsNotIDs(t *testing.T) {
 	}
 }
 
+// The API's search leaves out the caller (repository.UserRepository.Search),
+// so "who is Ann" asked by Ann would find nobody.
+func TestFindUsers_QueryFindsYouToo(t *testing.T) {
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/auth/me", map[string]any{"id": "me1", "email": "ann@x.io", "display_name": "Ann Lee"})
+	api.data("GET /api/v1/users", []map[string]any{{"id": "u2", "email": "annette@x.io", "display_name": "Annette"}})
+	text, isErr := runTool(t, handleFindUsers, map[string]any{"query": "ANN"})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{`Users matching "ANN" (2):`, "- Ann Lee <ann@x.io> (you)\n", "- Annette <annette@x.io>\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if text, isErr := runTool(t, handleFindUsers, map[string]any{"query": "a"}); !isErr || !strings.Contains(text, "at least 2 characters") {
+		t.Errorf("a one-character query: want an error result, got %v: %s", isErr, text)
+	}
+	if n := len(api.sent("GET /api/v1/users")); n != 1 {
+		t.Errorf("a one-character query was sent to the API: %d searches", n)
+	}
+}
+
 func TestFindUsers_NoMatchAndErrors(t *testing.T) {
 	api := newFakeAPI(t)
+	api.data("GET /api/v1/auth/me", map[string]any{"id": "me1", "email": "ann@x.io", "display_name": "Ann Lee"})
 	api.data("GET /api/v1/users", []map[string]any{})
 	if text, isErr := runTool(t, handleFindUsers, map[string]any{"query": "zed"}); isErr || !strings.Contains(text, `No user matches "zed"`) {
 		t.Errorf("want a no-match message, got %v: %s", isErr, text)

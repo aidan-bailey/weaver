@@ -1256,6 +1256,23 @@ func TestIssueSync_TokenReserve(t *testing.T) {
 		assertOK(t, store.singleResult(t))
 	})
 
+	t.Run("a low 304 lets the next poll go, and its low 200 stops the sync", func(t *testing.T) {
+		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1, IssuesETag: "ie"}))
+		client := &fakeIssueClient{
+			issues: []issueScripted[github.IssuePage]{withIssueRate(isIssueNotModified(), tokenRate(10))},
+			comments: []issueScripted[github.CommentPage]{
+				withCommentRate(isCommentPage(100, isT2), tokenRate(9)), isCommentPage(1, isT3),
+			},
+		}
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if n, m := len(client.issueQueries()), len(client.commentQueries()); n != 1 || m != 1 {
+			t.Errorf("requests = %d issue, %d comment; want exactly one each", n, m)
+		}
+		assertProgress(t, store.lastProgress(t), model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT2, IssuesETag: "ie"})
+		assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
+	})
+
 	t.Run("a low final comment page with nothing to reconcile finishes ok", func(t *testing.T) {
 		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
 		client := &fakeIssueClient{

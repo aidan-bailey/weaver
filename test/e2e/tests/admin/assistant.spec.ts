@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
@@ -151,6 +151,16 @@ function switchOf(panel: Panel) {
 /** The agent view's Needs you region showing the stub agent's question. */
 function agentQuestion(panel: Panel) {
   return panel.getByRole('region', { name: 'Needs you', exact: true }).getByText(AGENT_QUESTION);
+}
+
+/** The pin at the top of the assistant view: the item's agent's waiting question. */
+function pinOf(panel: Panel) {
+  return panel.getByTestId('dock-pin');
+}
+
+/** A reply box to the agent: the pin's, or the agent view's. */
+function replyBox(scope: Panel) {
+  return scope.getByRole('textbox', { name: 'Reply', exact: true });
 }
 
 /**
@@ -840,6 +850,89 @@ test.describe('AI assistant (admin)', () => {
       await reloadReadingPreferences(page);
       await expect(sides.agent).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
       await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("the agent's waiting question is pinned above the item's chat: answered there, folded across a reload, one draft with the agent view", async ({ page, request }) => {
+    test.setTimeout(180000);
+    await freshChat(request);
+    const token = specAdmin().token;
+    const { key, repo, displayId: agentId, url } = await adminAgentItem(request);
+    const agentNumber = Number(agentId.split('-').pop());
+    // The session Weaver started for the item is titled "[<display ID>] <item title>".
+    const stubSession = async () => (await stubSessions(request)).find((s) => s.title.startsWith(`[${agentId}]`));
+    try {
+      const other = await api.createWorkItem(request, token, key, { title: 'Another chat', type: 'task' });
+      const otherId = `${key}-${other.item_number}`;
+      await openItemChat(request, key, other.item_number);
+
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      const pin = pinOf(panel);
+      const agentView = panel.getByTestId('agent-view');
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+
+      // The agent's question is pinned at the top of the assistant view, with the chat still usable under it.
+      await expect(pin.getByText(AGENT_QUESTION)).toBeVisible({ timeout: 15000 });
+      await expect(pin).toContainText('Needs you');
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+
+      // Answering the ask from the pin reaches the agent, and the pin goes once the agent stops waiting on you.
+      await pin.getByText('Small fix').click();
+      await pin.getByRole('button', { name: 'Answer', exact: true }).click();
+      await expect(pin).toHaveCount(0, { timeout: 20000 });
+      expect((await stubSession())?.answers.length).toBe(1);
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+
+      // A finished agent waits for review: the pin comes back with the reason, Approve and a reply box.
+      await sendAgentReply(request, token, key, agentNumber, '[e2e] finish');
+      await expect(pin.getByText('Finished: PR is up')).toBeVisible({ timeout: 30000 });
+      await expect(pin).toContainText('Done');
+
+      // Approve sends "Approve"; the stub stays done, so the pin stays.
+      await pin.getByRole('button', { name: 'Approve', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.replies.includes('Approve') ?? false, { timeout: 15000 }).toBe(true);
+      await expect(pin).toBeVisible();
+
+      // One draft: half a reply typed in the pin is in the agent view's box, and what is added there is back in the pin.
+      await replyBox(pin).fill('half a reply');
+      await sides.agent.click();
+      await expect(replyBox(agentView)).toHaveValue('half a reply', { timeout: 15000 });
+      await replyBox(agentView).fill('half a reply and more');
+      await sides.assistant.click();
+      await expect(replyBox(pin)).toHaveValue('half a reply and more');
+      // Another item has no agent, so no pin; coming back finds the draft.
+      await pick(panel, otherId);
+      await expect(topLine(panel)).toHaveText(`${otherId} Another chat`);
+      await expect(pin).toHaveCount(0);
+      await pick(panel, agentId);
+      await expect(replyBox(pin)).toHaveValue('half a reply and more', { timeout: 15000 });
+
+      // Sending from the pin clears the draft for the agent view as well.
+      await pin.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.replies.includes('half a reply and more') ?? false, { timeout: 15000 }).toBe(true);
+      await expect(replyBox(pin)).toHaveValue('');
+      await sides.agent.click();
+      await expect(replyBox(agentView)).toHaveValue('', { timeout: 15000 });
+
+      // The fold: one line naming the state and the question, kept after a reload.
+      await sides.assistant.click();
+      const foldSaved = page.waitForResponse(
+        (r) => r.url().endsWith('/user/preferences/dock_pin_folded') && r.request().method() === 'PUT',
+      );
+      await pin.getByRole('button', { name: 'Fold', exact: true }).click();
+      await foldSaved;
+      await expect(pin).toContainText('Agent finished:');
+      await expect(replyBox(pin)).toHaveCount(0);
+      await reloadReadingPreferences(page);
+      await expect(pin.getByRole('button', { name: 'Show', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(pin).toContainText('Agent finished:');
+      await expect(replyBox(pin)).toHaveCount(0);
+      await pin.getByRole('button', { name: 'Show', exact: true }).click();
+      await expect(replyBox(pin)).toBeVisible();
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

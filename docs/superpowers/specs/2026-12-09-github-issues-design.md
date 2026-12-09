@@ -162,9 +162,11 @@ written only while the token still holds. It runs whether or not `MIRROR_DIR` is
 need NATS.
 
 **Due.** A wanted GitHub repository is due when it has no row, has never been attempted,
-`sync_requested_at > last_attempt_at`, `caught_up` is false, or its last attempt is older than its
+`sync_requested_at > last_attempt_at`, `caught_up` is false and its last sync did not fail, or its last attempt is older than its
 interval: `ISSUE_SYNC_INTERVAL` (default 5 min) with a credential, `ISSUE_SYNC_ANON_INTERVAL`
-(default 30 min) without. Requested syncs are claimed first.
+(default 30 min) without. Requested syncs are claimed first. (Changed while building: a
+repository that failed waits out its interval even if it has not caught up, so a repository whose
+credential can't read issues is retried every few minutes, not on every poll.)
 
 **One sync** resolves the credential with `workers.RepoCredentials` (the repository's token, else
 an App installation token, else none), then:

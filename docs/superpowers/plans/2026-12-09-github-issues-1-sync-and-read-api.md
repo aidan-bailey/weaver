@@ -427,7 +427,7 @@ func (r *GitHubIssueSyncRepository) RequestSync(ctx context.Context, repoIDs []u
 ```
 
 Query rules (each is pinned by a test below):
-- **`issueClaimDueQuery`** follows `claimDueQuery` in `repo_mirror.go`, with these differences. Candidates also need `sr.provider = 'github'`. A candidate is due when it has no row, `last_attempt_at IS NULL`, `sync_requested_at > last_attempt_at`, `NOT caught_up`, or `last_attempt_at < CASE WHEN s.anonymous THEN $2 ELSE $1 END`. A row with `s.anonymous` is a candidate only when `$3` (allowAnonymous) is true. The `RETURNING` and final `SELECT` also return `issues_cursor`, `comments_cursor`, `issues_etag`, `comments_etag`, `caught_up`, `anonymous`. The order is requested syncs first, then `last_attempt_at NULLS FIRST`. The `ON CONFLICT … DO UPDATE … WHERE` re-checks the lease.
+- **`issueClaimDueQuery`** follows `claimDueQuery` in `repo_mirror.go`, with these differences. Candidates also need `sr.provider = 'github'`. A candidate is due when it has no row, `last_attempt_at IS NULL`, `sync_requested_at > last_attempt_at`, `NOT s.caught_up AND s.status <> 'error'` (an unfinished first pass continues on the next run, but a failing repository waits out its interval instead of being retried every poll), or `last_attempt_at < CASE WHEN s.anonymous THEN $2 ELSE $1 END`. A row with `s.anonymous` is a candidate only when `$3` (allowAnonymous) is true. The `RETURNING` and final `SELECT` also return `issues_cursor`, `comments_cursor`, `issues_etag`, `comments_etag`, `caught_up`, `anonymous`. The order is requested syncs first, then `last_attempt_at NULLS FIRST`. The `ON CONFLICT … DO UPDATE … WHERE` re-checks the lease.
 - **`issueSaveProgressQuery`** updates the four cursor and ETag columns, `caught_up` and `anonymous`, `WHERE source_repository_id = $1 AND lease_token = $2`. An empty ETag is stored as NULL.
 - **`issueRecordOKQuery`** sets `status = 'ok'`, clears `error_key` and the lease, sets `last_synced_at = now()`; **`issueRecordErrorQuery`** sets `status = 'error'` and `error_key`, clears the lease, and leaves the cursors and `last_synced_at`. Both check `lease_token = $2`.
 - **`upsertIssueQuery`**: `INSERT … ON CONFLICT (source_repository_id, number) DO UPDATE` of every GitHub column and `updated_at = now()`; it never touches `id` or `thread_synced_at`. Labels and assignees are written as JSON (`[]` when nil).
@@ -446,7 +446,7 @@ func TestIssueQueries_UseWantedPredicate(t *testing.T)
 
 func TestIssueClaimDueQuery_Shape(t *testing.T)
 // contains: "github_issue_syncs.lease_until IS NULL OR github_issue_syncs.lease_until < now()",
-// "s.sync_requested_at > s.last_attempt_at", "NOT s.caught_up",
+// "s.sync_requested_at > s.last_attempt_at", "NOT s.caught_up AND s.status <> 'error'",
 // "CASE WHEN s.anonymous THEN $2 ELSE $1 END", "NULLS FIRST", "LIMIT 1", "last_attempt_at = now()".
 
 func TestIssueClaimDueQuery_AnonymousGate(t *testing.T)

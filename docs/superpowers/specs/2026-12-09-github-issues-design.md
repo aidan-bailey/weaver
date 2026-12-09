@@ -130,7 +130,8 @@ Four tables, in migrations made with `make migrate-new`:
 - **`github_issue_syncs`**, one row per synced repository, in the shape of `repository_mirrors`:
   `source_repository_id` (primary key); `status` (`pending`, `ok`, `error`); `error_key`;
   the issue cursor and the comment cursor (timestamps, below); the saved `ETag` of each of the two
-  polls; `caught_up` (false until the first full pass ends); `last_synced_at`; `last_attempt_at`;
+  polls; `caught_up` (false until the first full pass ends); `anonymous` (whether the last sync
+  ran without a credential, which picks the interval); `last_synced_at`; `last_attempt_at`;
   `lease_until`; `lease_token`; `sync_requested_at`; `created_at`; `updated_at`.
 - **`work_item_github_issues`**: `(work_item_id, github_issue_id)` primary key, `created_by`,
   `created_at`, an index on `github_issue_id`. Both sides cascade. Every read joins `work_items`
@@ -177,15 +178,18 @@ an App installation token, else none), then:
    request so either reading of `since` (after, or at-or-after) is safe; upserts make the overlap
    harmless. If a full page does not advance the cursor (100 rows sharing one second), page
    numbers are used for that timestamp only.
-2. **Comments**, only once step 1 has caught up in this run, and only up to the issue cursor:
-   the same loop over the repository comments endpoint at the comment cursor. A comment whose
-   issue number is not in `github_issues` belongs to a pull request and is dropped. Holding
-   comments back to the issue cursor is what keeps a comment from being dropped because its issue
-   had not been copied yet.
+2. **Comments**, only once step 1 has caught up in this run: the same loop over the repository
+   comments endpoint at the comment cursor. A comment whose issue number is not in
+   `github_issues` is dropped: it belongs to a pull request, or, rarely, to an issue created since
+   step 1 ended, which step 3 repairs on a later run. (Changed while planning: the design first
+   held comments back to the issue cursor. That could strand an edited comment, and step 3
+   already covers the case it protected.)
 3. **Reconcile threads.** For up to about 20 issues per run (within the request budget) whose
    stored comments differ
    in count from `comment_count`, fetch that issue's whole thread and replace the stored one. This
-   repairs deleted comments and any drift.
+   repairs deleted comments and any drift. An issue's thread is fetched again only after the
+   issue itself has changed, so a count GitHub reports inconsistently can't cause a refetch on
+   every run.
 4. **Record** `status = 'ok'`, `last_synced_at`, the cursors and ETags, and `caught_up = true` once
    steps 1 and 2 have both reached a short page. The cursors are saved as the sync goes, so an
    interrupted or budget-stopped sync resumes where it stopped.
@@ -385,6 +389,7 @@ Extending `docs/superpowers/specs/2026-12-08-assistant-at-tags-design.md`:
 | `ISSUE_SYNC_ANON_INTERVAL` | `30m` | the same for a repository read without a credential |
 | `ISSUE_SYNC_CONCURRENCY` | `2` | concurrent repository syncs per worker |
 | `ISSUE_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
+| `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories (added while planning; the E2E stack shortens it, as it does `MIRROR_POLL_INTERVAL`) |
 
 ### 12. Tests
 
@@ -431,6 +436,11 @@ Extending `docs/superpowers/specs/2026-12-08-assistant-at-tags-design.md`:
 7. **Assistant tags.**
 
 Each story ships on its own. Stories 4 to 7 depend only on 1 to 3.
+
+Plans (one per step, written in order): the first covers story 1 and the endpoints of story 2
+without `work` and `items`, so the sync is proven end to end through the API
+(`docs/superpowers/plans/2026-12-09-github-issues-1-sync-and-read-api.md`); the second covers
+story 2's pages.
 
 ## Known limits
 

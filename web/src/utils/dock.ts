@@ -1,0 +1,152 @@
+import type { MyAgentSession } from '@/api/agentSessions'
+import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import { dockAvailable, type DockItem } from '@/utils/agentDock'
+import { itemKey, shownRef, type DockView, type TabState } from '@/utils/assistantTabs'
+import { isWaitingOnUser } from '@/utils/needsYou'
+import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
+
+// The one dock's rules (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
+// "The dock", "The item view" and "Which item the dock shows"), pure so Vitest can run them without
+// a DOM. Keep this module free of `@/api/client`: type imports only from `@/api/*`.
+
+/** The preference keys holding the dock's open state, its view and its width ("The dock"). */
+export const DOCK_OPEN_PREF = 'dock_open'
+export const DOCK_VIEW_PREF = 'dock_view'
+export const DOCK_WIDTH_PREF = 'dock_width'
+/** The two old docks' keys, read until the dock saves its own ("Carry-over from today's keys"). */
+export const ASSISTANT_OPEN_PREF = 'assistant_open'
+export const ASSISTANT_WIDTH_PREF = 'assistant_width'
+export const AGENT_DOCK_OPEN_PREF = 'agent_dock_open'
+export const AGENT_DOCK_WIDTH_PREF = 'agent_dock_width'
+
+/** What the user has of the dock: the assistant (system admins, while it is available) and their agents (loom on, not customer-only). */
+export interface DockHalves {
+  assistant: boolean
+  agents: boolean
+}
+
+/** dockHalves: the table of what each user gets ("The dock"). */
+export function dockHalves(user: NavUser | null | undefined, assistantAvailable: boolean, loomEnabled: boolean): DockHalves {
+  return { assistant: isSystemAdmin(user) && assistantAvailable, agents: dockAvailable(loomEnabled, user) }
+}
+
+/** What the dock shows: General, an item, or the agent view with no item (its fallback, or the empty text). */
+export type DockShown = { kind: 'general' } | { kind: 'item'; item: AssistantItemRef } | { kind: 'agents' }
+
+export interface DockDisplay {
+  view: DockView
+  shown: DockShown
+  /** The Assistant/Agent switch shows: the user has both halves, the dock shows an item, and the page isn't the Agents workspace. */
+  switchShown: boolean
+}
+
+/**
+ * dockDisplay: which view shows and what it shows ("Which view shows"). A user with one half sees
+ * that half. With both, an item shows on the state's override, else the kept view; with no item,
+ * the assistant view shows General and the agent view its fallback.
+ */
+export function dockDisplay(halves: DockHalves, kept: DockView, s: TabState, tabs: AssistantTab[], onWorkspace: boolean): DockDisplay {
+  const item = shownRef(s, tabs)
+  if (!halves.assistant) return { view: 'agent', shown: item ? { kind: 'item', item } : { kind: 'agents' }, switchShown: false }
+  if (!halves.agents) return { view: 'assistant', shown: item ? { kind: 'item', item } : { kind: 'general' }, switchShown: false }
+  const view = s.override ?? kept
+  if (item) return { view, shown: { kind: 'item', item }, switchShown: !onWorkspace }
+  return view === 'assistant'
+    ? { view, shown: { kind: 'general' }, switchShown: false }
+    : { view, shown: { kind: 'agents' }, switchShown: false }
+}
+
+/** dockRendered: the dock shows when open, with a half, and never its agent view on the Agents workspace, which shows the agent itself. */
+export function dockRendered(halves: DockHalves, open: boolean, view: DockView, onWorkspace: boolean): boolean {
+  return open && (halves.assistant || halves.agents) && !(onWorkspace && view === 'agent')
+}
+
+/** refOfAgentRow: the item an agent row belongs to. */
+export function refOfAgentRow(row: Pick<MyAgentSession, 'namespace_slug' | 'project_key' | 'item_number'>): AssistantItemRef {
+  return { namespace: row.namespace_slug, project_key: row.project_key, number: row.item_number }
+}
+
+/** dockItemOf: the agent pane's shape of an item. */
+export function dockItemOf(ref: AssistantItemRef): DockItem {
+  return { namespace: ref.namespace, projectKey: ref.project_key, itemNumber: ref.number }
+}
+
+/** refOfDockItem: the dock state's shape of an item. */
+export function refOfDockItem(item: DockItem): AssistantItemRef {
+  return { namespace: item.namespace, project_key: item.projectKey, number: item.itemNumber }
+}
+
+/** activeAgentRow: the item's row in the agents list while its agent is active. */
+export function activeAgentRow(rows: MyAgentSession[] | undefined, ref: AssistantItemRef | null): MyAgentSession | undefined {
+  if (!ref) return undefined
+  const key = itemKey(ref)
+  return rows?.find((r) => !r.ended_at && itemKey(refOfAgentRow(r)) === key)
+}
+
+/**
+ * agentFallback: the item the agent view shows with none chosen ("The agent button where there's no
+ * agent view to show"): the last item shown while it still has an active agent, else the first agent
+ * waiting on the user, else the first agent; null with none, or before the list loads.
+ */
+export function agentFallback(last: AssistantItemRef | null, rows: MyAgentSession[] | undefined): AssistantItemRef | null {
+  if (!rows) return null
+  if (activeAgentRow(rows, last)) return last
+  const active = rows.filter((r) => !r.ended_at)
+  const pick = active.find((r) => isWaitingOnUser(r)) ?? active[0]
+  return pick ? refOfAgentRow(pick) : null
+}
+
+/** The saved values the dock reads, as the preference store holds them (any JSON). */
+export interface SavedDockPrefs {
+  open: unknown
+  view: unknown
+  width: unknown
+  assistantOpen: unknown
+  agentsOpen: unknown
+  assistantWidth: unknown
+  agentsWidth: unknown
+}
+
+export interface DockPrefs {
+  open: boolean
+  view: DockView
+  /** Null: the default width. */
+  width: number | null
+}
+
+function widthOf(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+
+/**
+ * dockPrefs: the dock's open state, view and width, each read from the dock's own key, else carried
+ * over from the two old docks' keys: open if either was, on the view of the one that was open (the
+ * agent view when both were, as the old load rule picked the Agents dock), at that one's width.
+ */
+export function dockPrefs(saved: SavedDockPrefs): DockPrefs {
+  const agentsOpen = saved.agentsOpen === true
+  const view: DockView =
+    saved.view === 'assistant' || saved.view === 'agent' ? saved.view : agentsOpen ? 'agent' : 'assistant'
+  const open = typeof saved.open === 'boolean' ? saved.open : agentsOpen || saved.assistantOpen === true
+  const [mine, other] = view === 'agent' ? [saved.agentsWidth, saved.assistantWidth] : [saved.assistantWidth, saved.agentsWidth]
+  return { open, view, width: widthOf(saved.width) ?? widthOf(mine) ?? widthOf(other) }
+}
+
+/** The i18n keys naming the dock and its list, for what the user has. */
+export interface DockLabelKeys {
+  title: string
+  close: string
+  resize: string
+  list: string
+  filter: string
+}
+
+/** dockLabelKeys: a user with one half keeps that dock's names; one with both gets the one dock's. */
+export function dockLabelKeys(halves: DockHalves): DockLabelKeys {
+  if (!halves.assistant) {
+    return { title: 'agentDock.title', close: 'agentDock.close', resize: 'agentDock.resize', list: 'agentDock.yourAgents', filter: 'dock.list.filterAgents' }
+  }
+  const list = { list: 'assistant.list.label', filter: 'assistant.list.filter' }
+  if (!halves.agents) return { title: 'assistant.title', close: 'assistant.close', resize: 'assistant.resize', ...list }
+  return { title: 'dock.title', close: 'dock.close', resize: 'dock.resize', ...list }
+}

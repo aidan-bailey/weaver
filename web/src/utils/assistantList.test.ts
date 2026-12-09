@@ -50,6 +50,8 @@ function st(over: Partial<TabState> = {}): TabState {
 }
 
 const NONE: ReadonlySet<string> = new Set()
+/** General listed but not shown, as when the dock shows an item. */
+const LISTED = { general: 'listed' } as const
 
 /** Each group's name and its rows' display IDs, in order. */
 function shape(m: ListModel): [string, string[]][] {
@@ -58,7 +60,7 @@ function shape(m: ListModel): [string, string[]][] {
 
 describe('listModel: the merge', () => {
   it('lists open item chats, with no agent, under Chats in the list order', () => {
-    const m = listModel([general(), chat('c9', ref(9)), chat('c2', ref(2))], [], st(), NONE)
+    const m = listModel([general(), chat('c9', ref(9)), chat('c2', ref(2))], [], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['chats', ['PROJ-9', 'PROJ-2']]])
     expect(m.groups[0].rows[0]).toMatchObject({
       key: 'acme/PROJ-9',
@@ -71,7 +73,7 @@ describe('listModel: the merge', () => {
   })
 
   it('lists agents with no chat, titled from the agent row', () => {
-    const m = listModel([general()], [agent('s1', ref(1), 'working')], st(), NONE)
+    const m = listModel([general()], [agent('s1', ref(1), 'working')], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['agents', ['PROJ-1']]])
     expect(m.groups[0].rows[0]).toMatchObject({
       key: 'acme/PROJ-1',
@@ -85,24 +87,24 @@ describe('listModel: the merge', () => {
   })
 
   it('makes one row of an item with both a chat and an agent, in the agent group', () => {
-    const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE)
+    const m = listModel([general(), chat('c1', ref(1), { turn_in_flight: true })], [agent('s1', ref(1), 'needs_you', 'needs_you')], st(), NONE, LISTED)
     expect(shape(m)).toEqual([['waiting', ['PROJ-1']]])
     expect(m.groups[0].rows[0]).toMatchObject({ chatId: 'c1', marker: 'busy', badge: 'needs_you' })
   })
 
   it('keeps the same project key and number in two namespaces apart, and labels the rows', () => {
-    const m = listModel([general(), chat('c1', ref(1, 'acme'))], [agent('s1', ref(1, 'other'), 'working')], st(), NONE)
+    const m = listModel([general(), chat('c1', ref(1, 'acme'))], [agent('s1', ref(1, 'other'), 'working')], st(), NONE, LISTED)
     expect(m.groups.map((g) => g.rows.map((r) => r.key))).toEqual([['other/PROJ-1'], ['acme/PROJ-1']])
     expect(m.labelled).toBe(true)
   })
 
   it('labels no row while every row is in one namespace', () => {
-    const m = listModel([general(), chat('c1', ref(1))], [agent('s2', ref(2), 'working')], st(), NONE)
+    const m = listModel([general(), chat('c1', ref(1))], [agent('s2', ref(2), 'working')], st(), NONE, LISTED)
     expect(m.labelled).toBe(false)
   })
 
   it('works before the agents list has loaded', () => {
-    const m = listModel([general(), chat('c1', ref(1))], undefined, st(), NONE)
+    const m = listModel([general(), chat('c1', ref(1))], undefined, st(), NONE, LISTED)
     expect(shape(m)).toEqual([['chats', ['PROJ-1']]])
   })
 })
@@ -119,7 +121,7 @@ describe('listModel: groups and order', () => {
       agent('s7', ref(7), 'working', null, { close_requested_at: '2026-12-09T10:00:00Z' }),
       agent('s8', ref(8), 'working', null, { sync_error: 'loom_unreachable' }),
     ]
-    const m = listModel([general()], agents, st(), NONE)
+    const m = listModel([general()], agents, st(), NONE, LISTED)
     expect(shape(m)).toEqual([
       ['waiting', ['PROJ-1', 'PROJ-2']],
       ['agents', ['PROJ-3', 'PROJ-4', 'PROJ-5', 'PROJ-6', 'PROJ-7', 'PROJ-8']],
@@ -135,7 +137,7 @@ describe('listModel: groups and order', () => {
       agent('s7', ref(7), 'your_turn', 'done'),
     ]
     const tabs = [general(), chat('c8', ref(8)), chat('c4', ref(4)), chat('c6', ref(6))]
-    expect(shape(listModel(tabs, agents, st(), NONE))).toEqual([
+    expect(shape(listModel(tabs, agents, st(), NONE, LISTED))).toEqual([
       ['waiting', ['PROJ-3', 'PROJ-7']],
       ['agents', ['PROJ-9', 'PROJ-1']],
       ['chats', ['PROJ-8', 'PROJ-4', 'PROJ-6']],
@@ -145,23 +147,29 @@ describe('listModel: groups and order', () => {
   it("moves an ended agent's item to Chats when it has a chat, and drops it when it has none", () => {
     const ended = { ended_at: '2026-12-09T10:00:00Z' }
     const agents = [agent('s1', ref(1), 'needs_you', 'needs_you', ended), agent('s2', ref(2), 'working', null, ended)]
-    const m = listModel([general(), chat('c1', ref(1))], agents, st(), NONE)
+    const m = listModel([general(), chat('c1', ref(1))], agents, st(), NONE, LISTED)
     expect(shape(m)).toEqual([['chats', ['PROJ-1']]])
     expect(m.groups[0].rows[0].badge).toBeNull()
   })
 
   it('shows General first and leaves out empty groups', () => {
-    const m = listModel([general()], [], st(), NONE)
+    const m = listModel([general()], [], st(), NONE, { general: 'shown' })
     expect(m.general).toEqual({ id: 'g', active: true, marker: null })
     expect(m.groups).toEqual([])
   })
 
   it('shows General before the chat list has loaded', () => {
-    expect(listModel([], [], st(), NONE).general).toEqual({ id: null, active: true, marker: null })
+    expect(listModel([], [], st(), NONE, { general: 'shown' }).general).toEqual({ id: null, active: true, marker: null })
+  })
+
+  it('has no General row for a user without the assistant: their agents alone', () => {
+    const m = listModel([], [agent('s1', ref(1), 'working')], st(), NONE, { general: 'none' })
+    expect(m.general).toBeNull()
+    expect(shape(m)).toEqual([['agents', ['PROJ-1']]])
   })
 
   it('never lists a draft item that has no agent', () => {
-    const m = listModel([general()], [], st({ draft: ref(5) }), NONE)
+    const m = listModel([general()], [], st({ draft: ref(5) }), NONE, LISTED)
     expect(m.groups).toEqual([])
     expect(m.general?.active).toBe(false)
   })
@@ -173,20 +181,25 @@ describe('listModel: the shown row', () => {
   const active = (m: ListModel) => m.groups.flatMap((g) => g.rows).filter((r) => r.active).map((r) => r.displayId)
 
   it("marks the active chat's row", () => {
-    const m = listModel(tabs, agents, st({ activeId: 'c1' }), NONE)
+    const m = listModel(tabs, agents, st({ activeId: 'c1' }), NONE, LISTED)
     expect(active(m)).toEqual(['PROJ-1'])
     expect(m.general?.active).toBe(false)
   })
 
   it("marks a draft's agent row and an asked-for item's row", () => {
-    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: ref(2) }), NONE))).toEqual(['PROJ-2'])
-    expect(active(listModel(tabs, agents, st({ activeId: 'c1', want: ref(3), wantFrom: 'pick' }), NONE))).toEqual(['PROJ-3'])
+    expect(active(listModel(tabs, agents, st({ activeId: 'c1', draft: ref(2) }), NONE, LISTED))).toEqual(['PROJ-2'])
+    expect(active(listModel(tabs, agents, st({ activeId: 'c1', want: ref(3), wantFrom: 'pick' }), NONE, LISTED))).toEqual(['PROJ-3'])
   })
 
-  it('marks General when nothing else shows, by null or by its own id', () => {
-    expect(listModel(tabs, agents, st(), NONE).general?.active).toBe(true)
-    expect(listModel(tabs, agents, st({ activeId: 'g' }), NONE).general?.active).toBe(true)
-    expect(listModel(tabs, agents, st({ want: ref(9) }), NONE).general?.active).toBe(false)
+  it("marks a bare item's row: the agent view shows it without its chat", () => {
+    expect(active(listModel(tabs, agents, st({ bare: ref(3) }), NONE, LISTED))).toEqual(['PROJ-3'])
+  })
+
+  it('marks General when the dock shows it, and only then', () => {
+    expect(listModel(tabs, agents, st(), NONE, { general: 'shown' }).general?.active).toBe(true)
+    // The agent view with no item yet shows no General, though the state names no item.
+    expect(listModel(tabs, agents, st(), NONE, LISTED).general?.active).toBe(false)
+    expect(active(listModel(tabs, agents, st(), NONE, LISTED))).toEqual([])
   })
 })
 
@@ -199,7 +212,7 @@ describe('listModel: markers', () => {
       chat('c', ref(3)),
       chat('d', ref(4)),
     ]
-    const m = listModel(tabs, [], st(), new Set(['a', 'b', 'c']))
+    const m = listModel(tabs, [], st(), new Set(['a', 'b', 'c']), LISTED)
     expect(m.general?.marker).toBe('busy')
     expect(m.groups[0].rows.map((r) => r.marker)).toEqual(['approval', 'busy', 'unread', null])
   })
@@ -207,8 +220,8 @@ describe('listModel: markers', () => {
   it('lets the open transcript override the list for its own chat only', () => {
     const tabs = [general(), chat('a', ref(1), { turn_in_flight: true }), chat('b', ref(2), { turn_in_flight: true })]
     const live = { id: 'a', turnInFlight: false, awaitingApproval: false }
-    expect(listModel(tabs, [], st(), NONE, live).groups[0].rows.map((r) => r.marker)).toEqual([null, 'busy'])
-    const asking = listModel(tabs, [], st(), NONE, { ...live, awaitingApproval: true })
+    expect(listModel(tabs, [], st(), NONE, { live, general: 'listed' }).groups[0].rows.map((r) => r.marker)).toEqual([null, 'busy'])
+    const asking = listModel(tabs, [], st(), NONE, { live: { ...live, awaitingApproval: true }, general: 'listed' })
     expect(asking.groups[0].rows[0].marker).toBe('approval')
   })
 })
@@ -216,7 +229,7 @@ describe('listModel: markers', () => {
 describe('filterList', () => {
   const tabs = [general(), chat('c1', ref(1)), chat('c2', ref(2))]
   const agents = [agent('s3', ref(3, 'acme', 'WEB'), 'needs_you', 'needs_you')]
-  const model = listModel(tabs, agents, st(), NONE)
+  const model = listModel(tabs, agents, st(), NONE, LISTED)
 
   it('returns the model as it is for an empty or blank filter', () => {
     expect(filterList(model, '', 'General')).toBe(model)
@@ -253,6 +266,12 @@ describe('shownItem', () => {
     expect(shownItem(st({ draft: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
     expect(shownItem(st({ want: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
     expect(shownItem(st({ draft: ref(7) }), tabs, undefined)).toEqual({ item: ref(7), displayId: 'PROJ-7', title: null })
+  })
+
+  it('names a bare item by its agent row, or leaves the title to the caller once its agent has ended', () => {
+    expect(shownItem(st({ bare: ref(2) }), tabs, agents)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: 'Agent title 2' })
+    const ended = [agent('s2', ref(2), 'working', null, { ended_at: '2026-12-09T10:00:00Z' })]
+    expect(shownItem(st({ bare: ref(2) }), tabs, ended)).toEqual({ item: ref(2), displayId: 'PROJ-2', title: null })
   })
 
   it('is null while the active chat is not in the list yet', () => {

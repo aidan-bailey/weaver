@@ -7,7 +7,6 @@ import {
   dockItemOfRow,
   paneNamespace,
   resolveDockItem,
-  resolveDocks,
   rowOutOfDate,
   sameDockItem,
   spansNamespaces,
@@ -125,31 +124,6 @@ describe('paneNamespace', () => {
   })
   it('is explicit while namespaces are not loaded', () => {
     expect(paneNamespace('default', undefined)).toBe('default')
-  })
-})
-
-describe('resolveDocks', () => {
-  it('is null unless both are open', () => {
-    const prevs = [null, { agents: false, assistant: false }, { agents: true, assistant: false }, { agents: false, assistant: true }]
-    for (const prev of prevs) {
-      expect(resolveDocks(prev, { agents: true, assistant: false })).toBeNull()
-      expect(resolveDocks(prev, { agents: false, assistant: true })).toBeNull()
-      expect(resolveDocks(prev, { agents: false, assistant: false })).toBeNull()
-    }
-  })
-  const both = { agents: true, assistant: true }
-  it('closes the assistant when Agents just opened', () => {
-    expect(resolveDocks({ agents: false, assistant: true }, both)).toBe('assistant')
-  })
-  it('closes Agents when the assistant just opened', () => {
-    expect(resolveDocks({ agents: true, assistant: false }, both)).toBe('agents')
-  })
-  it('closes the assistant when both were already open', () => {
-    expect(resolveDocks(both, both)).toBe('assistant')
-  })
-  it('closes the assistant when both are open on load', () => {
-    expect(resolveDocks(null, both)).toBe('assistant')
-    expect(resolveDocks({ agents: false, assistant: false }, both)).toBe('assistant')
   })
 })
 

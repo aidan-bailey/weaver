@@ -3,7 +3,8 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
-import { createAssistantAdmin, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
+import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -30,7 +31,7 @@ function specAdmin() {
 }
 
 /**
- * Starts the spec's admin on an empty conversation with the panel closed, and
+ * Starts the spec's admin on an empty conversation with the dock closed, and
  * returns how many turns the stub has from them so far (a retry or repeat
  * reuses the admin).
  */
@@ -41,9 +42,7 @@ async function freshChat(request: APIRequestContext): Promise<number> {
   });
   if (!res.ok()) throw new Error(`New chat failed (${res.status()}): ${await res.text()}`);
   await closeItemChats(request);
-  await api.setPreference(request, specAdmin().token, 'assistant_open', false);
-  await api.setPreference(request, specAdmin().token, 'agent_dock_open', false);
-  await api.setPreference(request, specAdmin().token, 'assistant_width', 420);
+  await resetDock(request, specAdmin().token);
   return (await adminTurns(request)).length;
 }
 
@@ -95,7 +94,7 @@ async function say(panel: Panel, text: string, nth: number): Promise<void> {
 /** Opens the panel on the page the test is on. */
 async function openPanel(page: Page): Promise<Panel> {
   await page.getByTestId('assistant-toggle').click();
-  const panel = page.getByTestId('assistant-panel');
+  const panel = page.getByTestId('dock');
   await expect(panel).toBeVisible();
   return panel;
 }
@@ -110,12 +109,12 @@ async function openTempChat(page: Page, panel: Panel): Promise<Panel> {
 
 /** The panel's top line: what it shows (an item's ID and title, or General), and the button that opens its list. */
 function topLine(panel: Panel) {
-  return panel.getByTestId('assistant-top-line');
+  return panel.getByTestId('dock-top-line');
 }
 
 /** Opens the panel's list of chats and agents from its top line, unless it is open, and returns it. */
 async function openList(panel: Panel): Promise<Panel> {
-  const list = panel.getByTestId('assistant-list');
+  const list = panel.getByTestId('dock-list');
   if (!(await list.isVisible())) await topLine(panel).click();
   await expect(list).toBeVisible();
   return list;
@@ -129,7 +128,7 @@ function row(list: Panel, displayId: string) {
 /** Picks a row of the list (opening it first), which switches the panel without navigating. */
 async function pick(panel: Panel, displayId: string): Promise<void> {
   await row(await openList(panel), displayId).click();
-  await expect(panel.getByTestId('assistant-list')).toBeHidden();
+  await expect(panel.getByTestId('dock-list')).toBeHidden();
 }
 
 /** A row's close control, which closes its item's chat. */
@@ -300,7 +299,7 @@ test.describe('AI assistant (admin)', () => {
     
     await page.goto(`/d/projects/${key}/items/${item.item_number}`);
     await page.getByTestId('assistant-toggle').click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await expect(panel).toBeVisible();
     await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${key}-${item.item_number}`);
 
@@ -324,7 +323,7 @@ test.describe('AI assistant (admin)', () => {
     expect(turns[0].system_prompt).toContain(`This conversation is about work item ${key}-${item.item_number}`);
 
     await page.reload();
-    const reloaded = page.getByTestId('assistant-panel');
+    const reloaded = page.getByTestId('dock');
     await expect(reloaded).toBeVisible({ timeout: 10000 });
     await expect(reloaded.getByText('Done, closed it.', { exact: true })).toBeVisible({ timeout: 10000 });
     await expect(reloaded.getByTestId('assistant-user-message')).toHaveText('close this');
@@ -349,7 +348,7 @@ test.describe('AI assistant (admin)', () => {
     await toBoard(page);
     await expect(topLine(panel)).toHaveText('General');
     await openList(panel);
-    await expect(list.getByTestId('assistant-row')).toHaveCount(1);
+    await expect(list.getByTestId('dock-row')).toHaveCount(1);
     await expect(row(list, 'general')).toHaveAttribute('aria-current', 'true');
   });
 
@@ -420,7 +419,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(topLine(panel)).toHaveText(`${b.displayId} Second item`);
     await say(panel, 'about b', 1);
     const list = await openList(panel);
-    await expect(list.getByTestId('assistant-row')).toHaveCount(3);
+    await expect(list.getByTestId('dock-row')).toHaveCount(3);
     await expect(row(list, b.displayId)).toHaveAttribute('aria-current', 'true');
     await pick(panel, 'general');
     await say(panel, 'general', 1);
@@ -506,22 +505,22 @@ test.describe('AI assistant (admin)', () => {
       const group = (name: string) => list.getByRole('group', { name, exact: true });
 
       // General first, then Waiting on you (needs you, then done and awaiting review), Other agents and Chats, each with its count.
-      await expect(list.getByTestId('assistant-row').first()).toHaveAttribute('data-row-key', 'general');
+      await expect(list.getByTestId('dock-row').first()).toHaveAttribute('data-row-key', 'general');
       await expect(list.getByRole('group')).toHaveCount(3, { timeout: 15000 });
       for (const [i, name] of ['Waiting on you', 'Other agents', 'Chats'].entries()) {
         await expect(list.getByRole('group').nth(i)).toHaveAccessibleName(name);
       }
-      await expect(group('Waiting on you').getByTestId('assistant-row')).toHaveText([
+      await expect(group('Waiting on you').getByTestId('dock-row')).toHaveText([
         new RegExp(`^${needs.displayId} Fix login redirect`),
         new RegExp(`^${done.displayId} Ship the export`),
       ]);
-      await expect(group('Waiting on you').getByTestId('assistant-group-count')).toHaveText('2');
-      await expect(group('Other agents').getByTestId('assistant-row')).toHaveText([new RegExp(`^${busy.displayId} Working through`)]);
-      await expect(group('Chats').getByTestId('assistant-row')).toHaveText([
+      await expect(group('Waiting on you').getByTestId('dock-group-count')).toHaveText('2');
+      await expect(group('Other agents').getByTestId('dock-row')).toHaveText([new RegExp(`^${busy.displayId} Working through`)]);
+      await expect(group('Chats').getByTestId('dock-row')).toHaveText([
         new RegExp(`^${chatOne.displayId} First chat`),
         new RegExp(`^${chatTwo.displayId} Second chat`),
       ]);
-      await expect(group('Chats').getByTestId('assistant-group-count')).toHaveText('2');
+      await expect(group('Chats').getByTestId('dock-group-count')).toHaveText('2');
       // Every title shows without a hover, and the shown chat is marked.
       await expect(row(list, needs.displayId).getByText('Fix login redirect', { exact: true })).toBeVisible();
       await expect(row(list, chatOne.displayId)).toHaveAttribute('aria-current', 'true');
@@ -552,7 +551,7 @@ test.describe('AI assistant (admin)', () => {
       await filter.fill('nothing like it');
       await expect(list.getByText('Nothing matches the filter.', { exact: true })).toBeVisible();
       await filter.fill('ship THE');
-      await expect(list.getByTestId('assistant-row')).toHaveCount(1);
+      await expect(list.getByTestId('dock-row')).toHaveCount(1);
       await filter.press('Enter');
       await expect(list).toBeHidden();
       await expect(topLine(panel)).toHaveText(`${done.displayId} Ship the export`);
@@ -608,7 +607,7 @@ test.describe('AI assistant (admin)', () => {
     const seen = await freshChat(request);
     await page.goto('/admin/integrations');
     await page.getByTestId('assistant-toggle').click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await panel.getByTestId('assistant-input').fill('hello there');
     await panel.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
@@ -641,7 +640,7 @@ test.describe('AI assistant (admin)', () => {
 
     await page.goto('/admin/integrations');
     await page.getByTestId('assistant-toggle').click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await expect(panel.getByTestId('assistant-user-message').last()).toHaveText('message 18', { timeout: 10000 });
     await expect(panel.getByTestId('assistant-user-message').filter({ hasText: /^message 1$/ })).toHaveCount(0);
 
@@ -662,7 +661,7 @@ test.describe('AI assistant (admin)', () => {
     const extraHeight = () => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
     const closedExtra = await extraHeight();
     await page.getByTestId('assistant-toggle').click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await expect(panel).toBeVisible();
 
     // A short page with the panel open is no taller than the screen: the footer and the input are in view.
@@ -685,8 +684,8 @@ test.describe('AI assistant (admin)', () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/admin/integrations');
     await page.getByTestId('assistant-toggle').click();
-    const panel = page.getByTestId('assistant-panel');
-    const handle = page.getByRole('separator', { name: 'Resize the assistant panel', exact: true });
+    const panel = page.getByTestId('dock');
+    const handle = page.getByRole('separator', { name: 'Resize the assistant and agents panel', exact: true });
     const panelWidth = async () => (await panel.boundingBox())!.width;
     await expect(handle).toBeVisible();
     expect(await panelWidth()).toBeCloseTo(420, 0);
@@ -711,7 +710,7 @@ test.describe('AI assistant (admin)', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 
     // The width is the admin's preference, so it survives a reload.
-    await expect.poll(async () => api.getPreference(request, specAdmin().token, 'assistant_width')).toBe(768);
+    await expect.poll(async () => api.getPreference(request, specAdmin().token, 'dock_width')).toBe(768);
     await page.reload();
     await expect(panel).toBeVisible();
     await expect.poll(panelWidth).toBeCloseTo(768, 0);
@@ -722,46 +721,51 @@ test.describe('AI assistant (admin)', () => {
     await expect.poll(panelWidth).toBeCloseTo(752, 0);
     await handle.dblclick();
     await expect.poll(panelWidth).toBeCloseTo(420, 0);
-    await expect.poll(async () => api.getPreference(request, specAdmin().token, 'assistant_width')).toBe(420);
+    await expect.poll(async () => api.getPreference(request, specAdmin().token, 'dock_width')).toBe(420);
   });
 
-  test('the Agents dock and the assistant never show together; on load, Agents wins', async ({ page, request }) => {
+  test('the dock keeps its view and open state across a reload', async ({ page, request }) => {
     await freshChat(request);
     const token = specAdmin().token;
-    const panel = page.getByTestId('assistant-panel');
-    const dock = page.getByTestId('agent-dock');
+    const dock = page.getByTestId('dock');
     const assistantToggle = page.getByTestId('assistant-toggle');
-    // A click saves its preference in the background; wait for it, so it cannot land after a later write.
-    const saved = (key: string, value: boolean) =>
+    const agentToggle = page.getByTestId('agent-dock-toggle');
+    // A click saves its preference in the background; wait for it, so a reload cannot outrun it.
+    const saved = (key: string, value: unknown) =>
       expect.poll(() => api.getPreference(request, token, key), { timeout: 10000 }).toBe(value);
 
     await page.goto('/user/inbox');
     await assistantToggle.click();
-    await expect(panel).toBeVisible();
-
-    // Opening the dock closes the assistant.
-    await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
     await expect(dock).toBeVisible();
-    await expect(panel).toBeHidden();
+    await expect(dock.getByTestId('assistant-view')).toBeVisible();
+    await expect(assistantToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(agentToggle).toHaveAttribute('aria-pressed', 'false');
+
+    // The agent button switches the open dock to its agent view; it never opens a second dock.
+    await agentToggle.click();
+    await expect(dock.getByTestId('agent-view')).toBeVisible();
+    await expect(dock.getByTestId('assistant-view')).toBeHidden();
+    // With both halves the one dock is named for both.
+    await expect(page.getByRole('complementary', { name: 'Assistant and agents', exact: true })).toBeVisible();
+    await expect(agentToggle).toHaveAttribute('aria-pressed', 'true');
     await expect(assistantToggle).toHaveAttribute('aria-pressed', 'false');
+    await saved('dock_open', true);
+    await saved('dock_view', 'agent');
 
-    // And the assistant closes the dock.
-    await assistantToggle.click();
-    await expect(panel).toBeVisible();
+    // A reload comes back open, on the agent view.
+    await reloadReadingPreferences(page);
+    await expect(dock.getByTestId('agent-view')).toBeVisible({ timeout: 15000 });
+    await expect(agentToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // The agent button again closes it, and closed it stays.
+    await agentToggle.click();
     await expect(dock).toBeHidden();
-    await saved('assistant_open', true);
-    await saved('agent_dock_open', false);
-
-    // Both saved open (another tab, a stale save): on load the dock wins, and the assistant is saved closed.
-    await api.setPreference(request, token, 'assistant_open', true);
-    await api.setPreference(request, token, 'agent_dock_open', true);
-    await page.reload();
-    await expect(dock).toBeVisible({ timeout: 15000 });
-    await expect(panel).toBeHidden();
-    await saved('assistant_open', false);
-    await page.reload();
-    await expect(dock).toBeVisible({ timeout: 15000 });
-    await expect(panel).toBeHidden();
+    await saved('dock_open', false);
+    const prefs = await reloadReadingPreferences(page);
+    expect(prefs.find((p) => p.key === 'dock_open')?.value).toBe(false);
+    await expect(assistantToggle).toBeVisible();
+    await expect(dock).toBeHidden();
+    await expect(agentToggle).toHaveAttribute('aria-pressed', 'false');
   });
 
   test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {
@@ -780,7 +784,7 @@ test.describe('AI assistant (admin)', () => {
       const page = await context.newPage();
       await page.goto(`${alt}/admin/integrations`);
       await page.getByTestId('assistant-toggle').click();
-      const panel = page.getByTestId('assistant-panel');
+      const panel = page.getByTestId('dock');
       const path = `/d/projects/${key}/items/${item.item_number}`;
       await panel.getByTestId('assistant-input').fill(`link ${path}`);
       await panel.getByRole('button', { name: 'Send', exact: true }).click();

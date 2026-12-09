@@ -1,0 +1,32 @@
+# Checking a new SQL query against Postgres
+
+**Symptom:** a new or changed repository query passes `go test` and fails on the first real call with `operator does not exist`, `could not determine data type of parameter $N` or `column ... does not exist`; or you need to know that a query parses before the E2E stack's build (minutes) is worth starting.
+
+**Cause:** repository tests mock the database or pin the query's text with substring checks, so no Go test sends the SQL to Postgres. Only the E2E stack does, and that takes a build. Postgres also types a bare parameter from its context: two bare parameters in one `CASE` branch pair (`CASE WHEN $1 THEN $2 ELSE $3 END`) are typed `text`, so comparing the result with a `timestamptz` column fails, and the same text passes every substring check.
+
+**Rule:** run a new query through a throwaway Postgres that has every migration applied, with `PREPARE`, before committing it; finish with the E2E spec ([`e2e-one-spec-docker.md`](e2e-one-spec-docker.md)).
+
+## Procedure
+
+`scripts/pg-scratch.sh` starts `pgvector/pgvector:pg16` on tmpfs, applies every `*.up.sql` in `api/internal/database/migrations/` in order, runs each SQL file you give it with `ON_ERROR_STOP`, and removes the container. Exit 0 means all of it applied.
+
+```bash
+cat > /tmp/check.sql <<'SQL'
+PREPARE q AS
+  SELECT count(*) FROM github_issue_syncs
+  WHERE last_synced_at = CASE WHEN $1::bool THEN $2::timestamptz ELSE $3::timestamptz END;
+SQL
+loom job run -d "check SQL" -- scripts/pg-scratch.sh /tmp/check.sql
+```
+
+Copy the query out of its Go constant, write each parameter as `$N` with an explicit cast wherever Postgres cannot infer its type (a bare `CASE` result, an `IS NULL` test, a function argument), and `PREPARE` it. `PREPARE` plans the statement without running it, so it catches syntax errors, unknown columns and type mismatches with no data. To check what a query returns, insert rows and `EXECUTE` it instead.
+
+## Traps
+
+- **Put the cast in the Go query too.** A cast that makes `PREPARE` pass but is missing from the constant fixes nothing; keep the two identical.
+- **The script uses the worktree's migrations.** A migration you are still writing is applied as it stands, so a mistake in it fails here as `MIGRATION FAILED: <file>`.
+- **Docker must be able to pull `pgvector/pgvector:pg16`.** The E2E stack and the dev services use the same image, so it is normally cached.
+
+## What the gates won't tell you
+
+`PREPARE` proves a statement is valid, not that it returns the right rows: a join that drops a row, or a `deleted_at` filter in the wrong clause, still prepares. Only an E2E spec with data does that.

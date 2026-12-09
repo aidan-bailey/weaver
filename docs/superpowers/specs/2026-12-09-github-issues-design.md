@@ -179,7 +179,11 @@ an App installation token, else none), then:
    being skipped when issues change during the sync. The cursor steps back a second on each
    request so either reading of `since` (after, or at-or-after) is safe; upserts make the overlap
    harmless. If a full page does not advance the cursor (100 rows sharing one second), page
-   numbers are used for that timestamp only.
+   numbers are used for that timestamp only. (Changed while building: page numbers are
+   used only within one run, never saved across syncs, because resuming by page number can skip
+   rows when the listing changes in between. If a run spends its whole request budget paging by
+   number at a cursor that never moved, the sync fails with `repo_fetch_failed` and a warning in
+   the worker log, rather than stalling with no sign of it; the progress already saved stays.)
 2. **Comments**, only once step 1 has caught up in this run: the same loop over the repository
    comments endpoint at the comment cursor. A comment whose issue number is not in
    `github_issues` is dropped: it belongs to a pull request, or, rarely, to an issue created since
@@ -191,7 +195,9 @@ an App installation token, else none), then:
    in count from `comment_count`, fetch that issue's whole thread and replace the stored one. This
    repairs deleted comments and any drift. An issue's thread is fetched again only after the
    issue itself has changed, so a count GitHub reports inconsistently can't cause a refetch on
-   every run.
+   every run. (Changed while building: a 404 or 410 for one issue's comments means the issue is
+   gone on GitHub, so its thread is marked checked, its stored comments are kept, and the sync
+   goes on with the next issue.)
 4. **Record** `status = 'ok'`, `last_synced_at`, the cursors and ETags, and `caught_up = true` once
    steps 1 and 2 have both reached a short page. The cursors are saved as the sync goes, so an
    interrupted or budget-stopped sync resumes where it stopped.
@@ -448,6 +454,11 @@ story 2's pages.
 
 - An issue deleted or transferred on GitHub stays in Weaver as last seen. GitHub's list endpoints
   don't report either.
+- If more rows share one `updated_at` second than one sync's request budget can read (30 requests of 100 rows
+  with a credential, 10 without), the sync fails with `repo_fetch_failed`
+  on every attempt until an issue in that block changes. (Changed while building.)
+- An issue number above 2147483647 in the URL of `GET /issues/{repoId}/{number}` is a 400, since
+  the column is an `integer`. (Changed while building.)
 - Images GitHub hosts for a private repository's issues don't load in Weaver; the "Open on GitHub"
   link is the way to see them.
 - Without a credential, a public repository's first sync is slow (GitHub allows 60 requests an

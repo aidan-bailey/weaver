@@ -35,7 +35,7 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
     <header className={`border-b pb-2 ${BORDER}`}>
       <div className="flex items-center gap-2">
         <span className={`shrink-0 font-mono text-sm ${MUTED}`}>{data?.display_id ?? `${item.projectKey}-${item.itemNumber}`}</span>
-        {title !== undefined && <h2 className="min-w-0 truncate text-base font-semibold text-gray-900 dark:text-gray-100">{title}</h2>}
+        {title !== undefined && <h2 className="min-w-0 line-clamp-2 break-words text-base font-semibold text-gray-900 dark:text-gray-100">{title}</h2>}
         <Link
           to={itemPath(item.namespace, item.projectKey, item.itemNumber)}
           className="ml-auto flex shrink-0 items-center gap-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400"
@@ -54,8 +54,9 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
         <ChevronRight className={`h-3.5 w-3.5 transition-transform ${descriptionOpen ? 'rotate-90' : ''}`} aria-hidden />
         {t('workitems.detail.description')}
       </button>
+      {/* The region stays for aria-controls; its body renders only while open, so a closed one fetches no images. */}
       <div id={regionId} hidden={!descriptionOpen} className="mt-2 max-h-[33dvh] overflow-y-auto">
-        {isLoading ? (
+        {!descriptionOpen ? null : isLoading ? (
           <Spinner />
         ) : error ? (
           <p className={`text-sm ${ERROR_TEXT}`}>

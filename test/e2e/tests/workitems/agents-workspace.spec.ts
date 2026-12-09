@@ -174,12 +174,14 @@ test.describe('Agents workspace', () => {
         await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { description });
         await startAgentAndWait(request, testUser, testProject.key, item.item_number);
 
+        const itemPath = `/api/v1/default/projects/${testProject.key}/items/${item.item_number}`;
+        const itemRead = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === itemPath);
         await page.goto('/user/agents');
         const toggle = page.getByRole('button', { name: 'Description', exact: true });
         const text = page.getByText(description);
         await expect(toggle).toHaveAttribute('aria-expanded', 'false', { timeout: 15000 });
-        // The item has loaded and its description is on the page, behind the closed disclosure.
-        await expect(text).toBeAttached({ timeout: 15000 });
+        // The item has loaded, and its description stays out of sight behind the closed disclosure.
+        await itemRead;
         await expect(text).not.toBeVisible();
 
         await toggle.click();
@@ -225,10 +227,11 @@ test.describe('Agents workspace', () => {
         });
         try {
           const customerPage = await context.newPage();
-          // The page is off for this user, so it reads no agent session, not even before it knows it is off.
-          const sessionReads: string[] = [];
+          // The page is off for this user, so it reads neither its agents nor an agent session, not even before it knows it is off.
+          const agentReads: string[] = [];
           customerPage.on('request', (r) => {
-            if (new URL(r.url()).pathname.endsWith('/agent-session')) sessionReads.push(r.url());
+            const { pathname } = new URL(r.url());
+            if (pathname === LIST_PATH || pathname.endsWith('/agent-session')) agentReads.push(r.url());
           });
           const loomOff = customerPage.getByText('Agents aren\'t enabled on this Weaver instance.', { exact: true });
 
@@ -240,7 +243,7 @@ test.describe('Agents workspace', () => {
           await expect(loomOff).toBeVisible({ timeout: 15000 });
           // The page mounts after /me, so a regressed query would start just after the text shows: give it time to.
           await customerPage.waitForTimeout(2_000);
-          expect(sessionReads).toEqual([]);
+          expect(agentReads).toEqual([]);
         } finally {
           await context.close();
         }

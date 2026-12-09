@@ -42,7 +42,8 @@ export interface GraphData<T> {
 
 /**
  * Follows the cursor page by page, joining the items, relations and related
- * items, until the API has no more pages or `cap` items are loaded. The first
+ * items, until the API has no more pages, `cap` items are loaded, or a page
+ * brings no cursor, the cursor it was fetched with, or no new item. The first
  * copy of anything seen twice wins, and a related item that is also a loaded
  * item is dropped, wherever the item came in.
  */
@@ -59,6 +60,7 @@ export async function collectGraphPages<T extends { id: string }>(
 
   for (;;) {
     const page = await fetchPage(cursor)
+    const before = items.size
     total = page.meta.total
     for (const row of page.data) {
       if (items.has(row.id)) continue
@@ -73,6 +75,9 @@ export async function collectGraphPages<T extends { id: string }>(
 
     if (items.size >= cap && page.meta.has_more) truncated = true
     if (!page.meta.has_more || items.size >= cap) break
+    // Stop on a page that cannot lead anywhere new: with no cursor, the same cursor, or no new item
+    // the API would answer the same page again (a NULL sort value at the page's end does this).
+    if (!page.meta.cursor || page.meta.cursor === cursor || items.size === before) break
     cursor = page.meta.cursor
   }
 

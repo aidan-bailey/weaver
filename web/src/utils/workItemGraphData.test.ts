@@ -29,6 +29,15 @@ const related = (id: string, title = id): RelatedItem => ({
   status_category: 'todo',
 })
 
+/** Serves `make()` on every call, but throws past 20 calls so a loop that never ends fails the test instead of hanging it. */
+function endlessFetch(make: () => GraphPage<Row>) {
+  let calls = 0
+  return vi.fn(async () => {
+    if (++calls > 20) throw new Error('fetched more than 20 pages')
+    return make()
+  })
+}
+
 /** Serves the given pages in order, recording the cursor each call received. */
 function fakeFetch(pages: GraphPage<Row>[]) {
   const cursors: (string | undefined)[] = []
@@ -120,6 +129,28 @@ describe('collectGraphPages', () => {
     const result = await collectGraphPages(fetchPage)
     expect(result.items.map((i) => i.id)).toEqual(['a', 'b'])
     expect(result.relatedItems.map((r) => r.id)).toEqual(['z'])
+  })
+
+  it('stops when the API repeats a page with has_more still true', async () => {
+    const fetchPage = endlessFetch(() => page(['a', 'b'], 'c1', true))
+    const result = await collectGraphPages(fetchPage)
+    expect(fetchPage).toHaveBeenCalledTimes(2)
+    expect(result.items.map((i) => i.id)).toEqual(['a', 'b'])
+    expect(result.truncated).toBe(false)
+  })
+
+  it('stops when has_more is true but the cursor is empty', async () => {
+    const fetchPage = endlessFetch(() => page(['a'], '', true))
+    const result = await collectGraphPages(fetchPage)
+    expect(fetchPage).toHaveBeenCalledTimes(1)
+    expect(result.items.map((i) => i.id)).toEqual(['a'])
+  })
+
+  it('stops when a page adds no new item, even with a new cursor', async () => {
+    const { fetchPage, cursors } = fakeFetch([page(['a', 'b'], 'c1', true), page(['a', 'b'], 'c2', true), page(['c'], '', false)])
+    const result = await collectGraphPages(fetchPage)
+    expect(cursors).toEqual([undefined, 'c1'])
+    expect(result.items.map((i) => i.id)).toEqual(['a', 'b'])
   })
 
   it('rejects when a page fails', async () => {

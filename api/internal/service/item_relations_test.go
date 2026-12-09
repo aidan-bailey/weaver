@@ -184,6 +184,35 @@ func TestRelationsForItems_ReadableByRole(t *testing.T) {
 	}
 }
 
+// One call with an unreadable end before a readable one: the unreadable relation is
+// left out and the readable one still comes back (a break instead of a continue would drop it).
+func TestRelationsForItems_MixedReadableAndUnreadableEnds(t *testing.T) {
+	e := newRelationsEnv(t)
+	secret := &model.Project{ID: uuid.New(), Name: "SECRET", Key: "SECRET"}
+	if err := e.s.projectRepo.Create(context.Background(), secret); err != nil {
+		t.Fatalf("creating project: %v", err)
+	}
+	e.s.itemRepo.projectKeys[secret.ID] = secret.Key
+	e.join(secret, model.ProjectRoleCustomer)
+	e.join(e.other, model.ProjectRoleViewer)
+
+	a := e.item(e.home, 1)
+	hidden, shown := e.item(secret, 1), e.item(e.other, 1)
+	e.relate(a, hidden, model.RelationBlocks) // the earlier relation is the unreadable one
+	e.relate(a, shown, model.RelationRelatesTo)
+
+	got, err := e.s.svc.RelationsForItems(context.Background(), e.info, []model.WorkItem{a})
+	if err != nil {
+		t.Fatalf("RelationsForItems: %v", err)
+	}
+	if len(got.Relations) != 1 || got.Relations[0].TargetID != shown.ID {
+		t.Fatalf("Relations = %+v, want only the relation to the readable item", got.Relations)
+	}
+	if len(got.RelatedItems) != 1 || got.RelatedItems[0] != relationItemOf(e.other, shown) {
+		t.Errorf("RelatedItems = %+v, want only [%+v]", got.RelatedItems, relationItemOf(e.other, shown))
+	}
+}
+
 func TestRelationsForItems_PrivilegedReadsEveryEnd(t *testing.T) {
 	tests := []struct {
 		name string

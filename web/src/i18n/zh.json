@@ -2460,6 +2460,7 @@
   "agentDock.title": "代理",
   "agentDock.toggle": "代理面板",
   "agentDock.close": "关闭代理面板",
+  "agentDock.expand": "在代理工作区中打开",
   "agentDock.resize": "调整代理面板大小",
   "agentDock.yourAgents": "你的代理",
   "agentDock.empty": "当前没有为你运行的代理。请从分配给你的工作项启动一个。",

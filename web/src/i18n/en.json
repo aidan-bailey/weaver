@@ -2565,6 +2565,7 @@
   "agentDock.title": "Agents",
   "agentDock.toggle": "Agents panel",
   "agentDock.close": "Close the Agents panel",
+  "agentDock.expand": "Open in the agent workspace",
   "agentDock.resize": "Resize the Agents panel",
   "agentDock.yourAgents": "Your agents",
   "agentDock.empty": "No agents are running for you. Start one from an item assigned to you.",

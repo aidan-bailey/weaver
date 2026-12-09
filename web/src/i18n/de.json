@@ -2460,6 +2460,7 @@
   "agentDock.title": "Agenten",
   "agentDock.toggle": "Agenten-Bereich",
   "agentDock.close": "Agenten-Bereich schließen",
+  "agentDock.expand": "Im Agenten-Arbeitsbereich öffnen",
   "agentDock.resize": "Größe des Agenten-Bereichs ändern",
   "agentDock.yourAgents": "Ihre Agenten",
   "agentDock.empty": "Für Sie läuft kein Agent. Starten Sie einen über ein Element, das Ihnen zugewiesen ist.",

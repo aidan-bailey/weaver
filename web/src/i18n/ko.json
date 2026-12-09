@@ -2460,6 +2460,7 @@
   "agentDock.title": "에이전트",
   "agentDock.toggle": "에이전트 패널",
   "agentDock.close": "에이전트 패널 닫기",
+  "agentDock.expand": "에이전트 작업 공간에서 열기",
   "agentDock.resize": "에이전트 패널 크기 조절",
   "agentDock.yourAgents": "내 에이전트",
   "agentDock.empty": "실행 중인 에이전트가 없습니다. 나에게 할당된 항목에서 에이전트를 시작하세요.",

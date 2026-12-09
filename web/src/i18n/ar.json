@@ -2460,6 +2460,7 @@
   "agentDock.title": "الوكلاء",
   "agentDock.toggle": "لوحة الوكلاء",
   "agentDock.close": "إغلاق لوحة الوكلاء",
+  "agentDock.expand": "فتح في مساحة عمل الوكلاء",
   "agentDock.resize": "تغيير حجم لوحة الوكلاء",
   "agentDock.yourAgents": "وكلاؤك",
   "agentDock.empty": "لا يوجد وكلاء يعملون لأجلك. ابدأ وكيلًا من عنصر مُسند إليك.",

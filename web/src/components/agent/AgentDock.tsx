@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bot, X } from 'lucide-react'
+import { Bot, Maximize2, X } from 'lucide-react'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Spinner } from '@/components/ui/Spinner'
@@ -10,6 +10,7 @@ import { useDockWidth } from '@/hooks/useDockWidth'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { AGENT_DOCK_WIDTH_PREF } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
+import { workspacePath } from '@/utils/agentWorkspace'
 import { itemPath } from '@/utils/globalView'
 import { AgentSessionList } from './AgentSessionList'
 import { AgentSessionPane } from './AgentSessionPane'
@@ -39,6 +40,15 @@ export function AgentDock(): ReactElement {
       <header className="flex items-center gap-2 border-b border-gray-200 px-4 py-2.5 dark:border-gray-700">
         <Bot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden />
         <h2 className="flex-1 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('agentDock.title')}</h2>
+        <button
+          type="button"
+          onClick={() => guardedNavigate(workspacePath(item))}
+          aria-label={t('agentDock.expand')}
+          data-testid="agent-dock-expand"
+          className="rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
+        >
+          <Maximize2 className="h-4 w-4" />
+        </button>
         <button
           type="button"
           onClick={() => setOpen(false)}

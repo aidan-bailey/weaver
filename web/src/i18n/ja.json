@@ -2460,6 +2460,7 @@
   "agentDock.title": "エージェント",
   "agentDock.toggle": "エージェントパネル",
   "agentDock.close": "エージェントパネルを閉じる",
+  "agentDock.expand": "エージェントワークスペースで開く",
   "agentDock.resize": "エージェントパネルのサイズを変更",
   "agentDock.yourAgents": "あなたのエージェント",
   "agentDock.empty": "実行中のエージェントはありません。自分に割り当てられたアイテムから開始してください。",

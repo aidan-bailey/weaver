@@ -2460,6 +2460,7 @@
   "agentDock.title": "Agents",
   "agentDock.toggle": "Panneau des agents",
   "agentDock.close": "Fermer le panneau des agents",
+  "agentDock.expand": "Ouvrir dans l'espace des agents",
   "agentDock.resize": "Redimensionner le panneau des agents",
   "agentDock.yourAgents": "Vos agents",
   "agentDock.empty": "Aucun agent n'est en cours pour vous. Lancez-en un depuis un élément qui vous est assigné.",

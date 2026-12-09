@@ -24,6 +24,7 @@ Copy the query out of its Go constant, write each parameter as `$N` with an expl
 ## Traps
 
 - **Put the cast in the Go query too.** A cast that makes `PREPARE` pass but is missing from the constant fixes nothing; keep the two identical.
+- **Each SQL file runs in its own `psql` session.** A statement `PREPARE`d in one file is gone in the next (`prepared statement "q" does not exist`), so keep the `PREPARE`s and the `EXECUTE`s that use them in one file.
 - **The script uses the worktree's migrations.** A migration you are still writing is applied as it stands, so a mistake in it fails here as `MIGRATION FAILED: <file>`.
 - **Docker must be able to pull `pgvector/pgvector:pg16`.** The E2E stack and the dev services use the same image, so it is normally cached.
 

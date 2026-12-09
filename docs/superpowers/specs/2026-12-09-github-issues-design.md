@@ -197,7 +197,9 @@ an App installation token, else none), then:
    issue itself has changed, so a count GitHub reports inconsistently can't cause a refetch on
    every run. (Changed while building: a 404 or 410 for one issue's comments means the issue is
    gone on GitHub, so its thread is marked checked, its stored comments are kept, and the sync
-   goes on with the next issue.)
+   goes on with the next issue. Each thread is sized from `comment_count` first: one longer than
+   a whole sync can read is marked checked and kept as stored, with a warning, and one longer
+   than the budget left waits for the next sync while smaller ones behind it are fetched.)
 4. **Record** `status = 'ok'`, `last_synced_at`, the cursors and ETags, and `caught_up = true` once
    steps 1 and 2 have both reached a short page. The cursors are saved as the sync goes, so an
    interrupted or budget-stopped sync resumes where it stopped.
@@ -212,7 +214,11 @@ finds nothing new costs no rate limit.
 `X-RateLimit-Remaining` and `X-RateLimit-Reset` from every credential-less response. While fewer
 than a reserve (on the order of 20) remain, it makes no further credential-less request and claims
 no credential-less repository until the reset time. The state is held in memory per worker
-process. Requests made with a credential draw on that credential's own quota and need no reserve.
+process. (Changed while building: requests made with a credential keep a reserve too, since an App
+installation's quota also serves metadata sync and every repository under it. Once a response
+to such a request reports fewer than 500 requests left, the sync sends nothing more; a 304 does
+not count. If work was left it records `repo_rate_limited`, else `ok`. Nothing is remembered
+across syncs.)
 The first full pass reads history through the repository-wide comments endpoint, never one
 request per issue.
 
@@ -459,6 +465,14 @@ story 2's pages.
   on every attempt until an issue in that block changes. (Changed while building.)
 - An issue number above 2147483647 in the URL of `GET /issues/{repoId}/{number}` is a 400, since
   the column is an `integer`. (Changed while building.)
+- A thread longer than one sync can read (more than 2,800 comments with a credential, 800
+  without) is never fetched whole: it is marked checked each time the issue changes, and its
+  stored comments stay as they are. (Changed while building.)
+- Paging by number inside a same-second block can miss a row that is edited between two page
+  requests. It is very rare, and the row is picked up when that issue next changes. (Changed
+  while building.)
+- "Sync now" (`POST /sync`) answers 202 but does nothing while issue sync is off
+  (`ISSUE_SYNC_INTERVAL=0`). (Changed while building.)
 - Images GitHub hosts for a private repository's issues don't load in Weaver; the "Open on GitHub"
   link is the way to see them.
 - Without a credential, a public repository's first sync is slow (GitHub allows 60 requests an

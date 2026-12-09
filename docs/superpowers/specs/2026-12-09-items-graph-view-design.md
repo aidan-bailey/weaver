@@ -45,7 +45,7 @@ items under ~350 loose dots, so the design treats unlinked items separately.
     blocker (`blocker_summary.open == 0`). This is the Ready filter's rule (`dependency=ready`).
   - **Blocked:** a red ring on an item with an open blocker (`blocker_summary.open > 0`), the
     Blocked badge's rule.
-  - **Ready to close:** a dashed amber halo on an open item (category `todo` or `in_progress`)
+  - **Ready to close:** an amber halo on an open item (category `todo` or `in_progress`)
     whose sub-items are all done or cancelled (`sub_item_summary.total > 0` and
     `completed == total`; the rollup already counts cancelled as completed). On ADEVT today that
     flags ADEVT-116 (7 of 7), ADEVT-370 (2 of 2) and ADEVT-83 (1 of 1).
@@ -224,6 +224,10 @@ error. With it, the response gains two top-level arrays beside `data` and `meta`
   the response never shows that the unreadable item exists.
 - **No graph states from the API.** Every item already carries `blocker_summary`,
   `sub_item_summary` and `parent`, which hold everything the states need.
+- **Status categories** (found while planning). Every graph state reads an item's status
+  category, but the project list leaves `status_category` empty; only the global list fills it
+  (`ListAcross`, through `CategoriesFor`). With `include=relations`, the project list fills it the
+  same way, from the item type's own workflow. Without `include` it stays as it is today.
 - Without `include` nothing extra runs.
 
 ### The web: loading
@@ -303,6 +307,9 @@ load it.
   states through `whenState`. Rings and the halo use `@sigma/node-border`'s `layerBorder`, arrows
   `extremityArrow`, and dashed lines `layerDashed`; the memory graph's canvas imports all three
   today.
+- **The halo is solid** (found while planning). `layerBorder` draws concentric solid borders and
+  cannot dash them. So "ready to close" is an amber outer border, set apart from the node's own
+  ring by a gap in the canvas colour; the mockup's dashes aren't possible.
 - **Tooltip.** An HTML overlay at the node's viewport point, hidden while the camera moves.
 - **Links.** On the project page an item's link is the page's own item link. On the global page and
   for stand-ins it is `itemPath(namespaceSlug, projectKey, itemNumber)`. Middle-click and
@@ -397,6 +404,10 @@ tooltip labels and states, in `en.json` and the eight other locales.
 - Unlinked items are laid out with the rest and hidden through node state, so the toggle never
   lays the graph out again; shown, they appear in a block beside the linked picture.
 - The readability rule reuses the one the list already applies to parent summaries.
+- Under `include=relations` the project list fills `status_category`, which every state needs
+  (found while planning).
+- The ready-to-close halo is a solid amber outer border, because `layerBorder` can't dash (found
+  while planning).
 
 ## Left to the builder
 

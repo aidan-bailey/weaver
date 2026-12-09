@@ -255,8 +255,8 @@ test.describe('Agent sessions', () => {
       await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
       await page.getByRole('button', { name: 'Start agent', exact: true }).first().click();
       const dialog = page.getByRole('dialog');
-      // The start opens the dock and saves that; wait for the save before leaving the page.
-      const dockSaved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/user/preferences/agent_dock_open'));
+      // The start opens the dock's agent view and saves that; wait for the save before leaving the page.
+      const dockSaved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().includes('/user/preferences/dock_open'));
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
       await expect(dialog).not.toBeVisible({ timeout: 15000 });
       await dockSaved;
@@ -274,7 +274,7 @@ test.describe('Agent sessions', () => {
       await page.goto(`/d/projects/${testProject.key}/items/${other.item_number}`);
       // getByText also matches the hidden mobile header, so keep only what is shown.
       const hint = page.getByText('Assign this item to yourself to start an agent.').filter({ visible: true });
-      // The Start above left the Agents dock open, and it shows this item too: the header's hint plus the pane's.
+      // The Start above left the dock open on its agent view, and it shows this item too: the header's hint plus the pane's.
       await expect(hint).toHaveCount(2, { timeout: 10000 });
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
       const dock = page.getByRole('complementary', { name: 'Agents', exact: true });

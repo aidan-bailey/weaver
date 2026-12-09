@@ -1,20 +1,14 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
 import { MessageSquareDashed, Plus } from 'lucide-react'
 import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
-import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
-import { useAuth } from '@/contexts/AuthContext'
-import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useLoomSettings, useMyAgentSessions } from '@/hooks/useAgentSession'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
-import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { useDock } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
-import { useWorkItem } from '@/hooks/useWorkItems'
-import { useDockWidth } from '@/hooks/useDockWidth'
 import {
   useAnswerAssistantApproval,
   useAssistantConversation,
@@ -23,57 +17,52 @@ import {
   useNewAssistantChat,
   useSendAssistantMessage,
 } from '@/hooks/useAssistant'
-import { dockAvailable, paneNamespace } from '@/utils/agentDock'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
-import { listModel, shownItem, type ListRow } from '@/utils/assistantList'
+import type { LiveTabState } from '@/utils/assistantList'
 import { itemKey } from '@/utils/assistantTabs'
 import { skillContextFor } from '@/utils/assistantSkills'
 import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
 import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
-import { itemPath } from '@/utils/globalView'
 import { AssistantInput } from './AssistantInput'
-import { AssistantList } from './AssistantList'
 import { AssistantMessageList } from './AssistantMessageList'
-import { AssistantResizeHandle } from './AssistantResizeHandle'
-import { AssistantTopLine } from './AssistantTopLine'
 import { ContextChip } from './ContextChip'
 import { TempChatModal } from './TempChatModal'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
-const WIDTH_PREF = 'assistant_width'
 
-/** The docked assistant chat: a column at lg and up, an overlay below. Mount it only while open. */
-export function AssistantPanel(): ReactElement {
+interface AssistantChatPaneProps {
+  /** The dock shows the assistant view. Hidden, the pane stays mounted, so a half-typed message survives a switch, but streams nothing. */
+  active: boolean
+  /** What the open transcript knows about its chat being busy, for the list's markers and the close confirm; null while hidden. */
+  onLiveBusy: (live: LiveTabState | null) => void
+}
+
+/** The dock's assistant view: the chat for the item it shows, or General, with its input. */
+export function AssistantChatPane({ active, onLiveBusy }: AssistantChatPaneProps): ReactElement {
   const { t } = useTranslation()
-  const {
-    setOpen, extras, tabs, tabState, selectTab, pickItem, listOpen, setListOpen, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, clearPrefill,
-  } = useAssistantPanel()
+  const { extras, tabs, tabState, adoptDraft, generalId, tabsError, retryTabs, prefill, clearPrefill } = useDock()
   const location = useLocation()
-  const status = useAssistantStatus(true)
-  const { user } = useAuth()
-  const { enabled: loomEnabled } = useLoomSettings()
-  const { activeNamespace, namespaces } = useNamespaceContext()
-  // The user's agents, for the list; read while the panel is open (it mounts only then). The
-  // Agents dock reads the same cache entry.
-  const { data: agents } = useMyAgentSessions(dockAvailable(loomEnabled, user))
+  const status = useAssistantStatus(active)
 
   // The conversation on screen: the active tab's, or none for a draft (the
-  // item's page is open but nothing was said about it yet) or for an item
-  // whose chat is being asked for. General's id is the user's, so only a
+  // item's page is open but nothing was said about it yet), for an item
+  // whose chat is being asked for, or for a bare item (the agent view's,
+  // until this view asks for it). General's id is the user's, so only a
   // missing user leaves nothing to load.
   const want = tabState.want
   const draft = want ? null : tabState.draft
-  const conversationId = draft || want ? null : (tabState.activeId ?? generalId)
+  const bare = tabState.bare
+  const conversationId = draft || want || bare ? null : (tabState.activeId ?? generalId)
   const waitingForTabs = !draft && conversationId === null
   const shownTab = tabs.find((tab) => tab.id === conversationId)
-  const shownRef = want ?? draft
+  const shownRef = want ?? draft ?? bare
   const pinnedItem = shownRef
     ? `${shownRef.project_key}-${shownRef.number}`
     : shownTab?.kind === 'item'
       ? shownTab.item?.display_id
       : undefined
-  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
+  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(active, conversationId)
   // The draft's first message is on screen from the send until its real tab
   // takes over, and only on the draft of the item it was sent from.
   const [draftPending, setDraftPending] = useState<{ item: string; text: string; tags: AssistantStoredTag[] } | null>(null)
@@ -95,11 +84,24 @@ export function AssistantPanel(): ReactElement {
   const [actionError, setActionError] = useState<string | null>(null)
   // An unknown /skill shows under the input, where the text it is about stays.
   const [skillError, setSkillError] = useState<string | null>(null)
+  // Both errors belong to the chat they came from: the pane stays mounted across picks, so showing
+  // another chat drops them. A chat is its item (a draft and the chat its first send creates are one),
+  // or General; null while the shown chat is not listed yet, which keeps them as they are.
+  const errorsFor = shownRef
+    ? itemKey(shownRef)
+    : shownTab
+      ? shownTab.kind === 'item' && shownTab.item
+        ? itemKey(shownTab.item)
+        : shownTab.id
+      : null
+  const [errorsShownFor, setErrorsShownFor] = useState(errorsFor)
+  if (errorsFor !== null && errorsShownFor !== errorsFor) {
+    setErrorsShownFor(errorsFor)
+    setActionError(null)
+    setSkillError(null)
+  }
   const [confirmNew, setConfirmNew] = useState(false)
   const [tempOpen, setTempOpen] = useState(false)
-  const [closing, setClosing] = useState<AssistantTab | null>(null)
-  const listId = useId()
-  const topLineRef = useRef<HTMLButtonElement>(null)
   // The open transcript knows whether its chat is busy sooner than the polled
   // tab list does: a reply that just ended must not look busy.
   const transcriptLoaded = state !== null
@@ -112,31 +114,7 @@ export function AssistantPanel(): ReactElement {
         : null,
     [conversationId, transcriptLoaded, liveInFlight, pendingApproval],
   )
-  const list = useMemo(() => listModel(tabs, agents, tabState, unread, liveBusy), [tabs, agents, tabState, unread, liveBusy])
-
-  // The top line names what shows: an item by its chat or agent row, else (a
-  // draft made on an item page) by the item itself, read through
-  // paneNamespace so the active namespace's page shares its cached query.
-  const shown = useMemo(() => shownItem(tabState, tabs, agents), [tabState, tabs, agents])
-  const titleItem = shown && shown.title === null ? shown.item : null
-  const { data: titleWorkItem } = useWorkItem(
-    titleItem?.project_key ?? '',
-    titleItem?.number ?? 0,
-    titleItem ? paneNamespace(titleItem.namespace, activeNamespace?.slug) : undefined,
-  )
-  const topLine = shown
-    ? {
-        displayId: shown.displayId,
-        title: shown.title ?? titleWorkItem?.title ?? null,
-        path: itemPath(shown.item.namespace, shown.item.project_key, shown.item.number),
-      }
-    : null
-  const namespaceName = useCallback(
-    (slug: string) => namespaces.find((ns) => ns.slug === slug)?.display_name ?? slug,
-    [namespaces],
-  )
-
-  const { width, onResize, onCommit, onReset } = useDockWidth(WIDTH_PREF)
+  useEffect(() => onLiveBusy(active ? liveBusy : null), [active, liveBusy, onLiveBusy])
 
   const pc = useMemo(
     () => pageContextFromLocation(location.pathname, location.search, extras),
@@ -161,7 +139,7 @@ export function AssistantPanel(): ReactElement {
   const turnInFlight = state?.turnInFlight ?? false
 
   const skillContext = skillContextFor(shownTab, draft, pc, dropped)
-  const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, true)
+  const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, active)
 
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
@@ -243,88 +221,13 @@ export function AssistantPanel(): ReactElement {
     reload()
   }
 
-  /** Closes the list and hands focus back to the top line. */
-  const closeList = () => {
-    setListOpen(false)
-    topLineRef.current?.focus()
-  }
-
-  const onPickGeneral = () => {
-    closeList()
-    setActionError(null)
-    setSkillError(null)
-    selectTab(null)
-  }
-
-  // A pick switches the panel and leaves the page alone.
-  const onPickRow = async (row: ListRow) => {
-    closeList()
-    setActionError(null)
-    setSkillError(null)
-    try {
-      await pickItem(row.item, row.chatId)
-    } catch (err) {
-      setActionError(getLocalizedError(err, t, 'assistant.loadFailed'))
-    }
-  }
-
-  const closeNow = async (id: string) => {
-    setClosing(null)
-    setActionError(null)
-    try {
-      await closeTab(id)
-    } catch (err) {
-      setActionError(getLocalizedError(err, t, 'assistant.loadFailed'))
-    }
-  }
-
-  // An idle chat closes at once; one still replying (or waiting for an
-  // approval) asks first, since closing stops it.
-  const onCloseChat = (row: ListRow) => {
-    const open = tabs.find((x) => x.id === row.chatId)
-    if (!open) return
-    const busy =
-      liveBusy?.id === open.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : open.turn_in_flight || open.awaiting_approval
-    if (busy) setClosing(open)
-    else void closeNow(open.id)
-  }
-
   const onNewChat = () => {
     if (state && state.items.length > 0 && state.turnInFlight) setConfirmNew(true)
     else void startNewChat()
   }
 
   return (
-    <aside
-      aria-label={t('assistant.title')}
-      className={DOCK_ASIDE_CLASS}
-      style={dockWidthStyle(width)}
-      data-testid="assistant-panel"
-    >
-      <AssistantResizeHandle width={width} onResize={onResize} onCommit={onCommit} onReset={onReset} />
-      <AssistantTopLine
-        shown={topLine}
-        listId={listId}
-        listOpen={listOpen}
-        onToggleList={() => setListOpen(!listOpen)}
-        onClose={() => setOpen(false)}
-        buttonRef={topLineRef}
-      />
-
-      {/* The list lies over the chat, which stays mounted under it, so a half-typed message survives. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        {listOpen && (
-          <AssistantList
-            id={listId}
-            model={list}
-            namespaceName={namespaceName}
-            onPickGeneral={onPickGeneral}
-            onPick={(row) => void onPickRow(row)}
-            onCloseChat={onCloseChat}
-            onDismiss={closeList}
-          />
-        )}
-
+    <div className={active ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} data-testid="assistant-view">
         {signedOut && (
           <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200" role="status">
             <p>{t('assistant.notSignedIn')}</p>
@@ -411,7 +314,6 @@ export function AssistantPanel(): ReactElement {
             tagContext={skillContext}
           />
         </footer>
-      </div>
 
       {/* Mounted only while open, so each open is a fresh chat and closing deletes it. */}
       {tempOpen && <TempChatModal onClose={() => setTempOpen(false)} />}
@@ -436,25 +338,6 @@ export function AssistantPanel(): ReactElement {
         </div>
       </Modal>
 
-      <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
-        <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setClosing(null)}
-            className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
-          >
-            {t('common.cancel')}
-          </button>
-          <button
-            type="button"
-            onClick={() => closing && void closeNow(closing.id)}
-            className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
-          >
-            {t('assistant.closeAndStop')}
-          </button>
-        </div>
-      </Modal>
-    </aside>
+    </div>
   )
 }

@@ -20,11 +20,11 @@ test.describe('Agents dock across namespaces', () => {
     try {
       await startAgentAndWait(request, testUser, key, item.item_number, slug);
 
-      // A page in the default namespace, with no item in the route and none shown before: the first chip wins.
+      // A page in the default namespace, with no item in the route and none shown before: the first agent shows.
       await page.goto('/d/projects');
       await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
       const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
-      await expect(dock.getByRole('link', { name: displayId, exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(dock.getByTestId('dock-top-line')).toHaveText(new RegExp(`^${displayId}( |$)`), { timeout: 15000 });
       await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
 
       // The reply goes to the agent's own namespace, not the page's.

@@ -204,6 +204,9 @@ const SAME_VALUE_ALLOWED = new Set([
 
   // Directory column headers: "Status" is a cognate in German and Portuguese
   'admin.directory.col.status',
+
+  // The dock's switch: "Agent" is the word in German and French too
+  'dock.switch.agent',
 ])
 
 describe('i18n completeness', () => {

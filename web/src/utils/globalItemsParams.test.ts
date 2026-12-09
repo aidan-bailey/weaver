@@ -3,6 +3,7 @@ import {
   buildGlobalItemsParams,
   categoryStatus,
   parseGlobalItemsParams,
+  parseItemsView,
   toGlobalItemFilter,
 } from './globalItemsParams'
 
@@ -27,9 +28,27 @@ describe('parseGlobalItemsParams', () => {
     expect(p.view).toBe('list')
     expect(p.order).toBe('desc')
   })
+
+  it('reads view=graph', () => {
+    expect(parseGlobalItemsParams(new URLSearchParams('view=graph')).view).toBe('graph')
+  })
+})
+
+describe('parseItemsView', () => {
+  it('parses a view value', () => {
+    expect(parseItemsView('board')).toBe('board')
+    expect(parseItemsView('graph')).toBe('graph')
+    expect(parseItemsView('grid')).toBe('list')
+    expect(parseItemsView(null)).toBe('list')
+  })
 })
 
 describe('buildGlobalItemsParams', () => {
+  it('writes view=graph', () => {
+    const p = { ...parseGlobalItemsParams(new URLSearchParams()), view: 'graph' as const }
+    expect(buildGlobalItemsParams(p).toString()).toBe('view=graph')
+  })
+
   it('writes nothing for the defaults', () => {
     expect(buildGlobalItemsParams(parseGlobalItemsParams(new URLSearchParams())).toString()).toBe('')
   })

@@ -21,7 +21,7 @@ export interface SavedSearch {
   scope: 'user' | 'shared'
   name: string
   filters: SavedSearchFilters
-  view_mode: 'list' | 'board'
+  view_mode: 'list' | 'board' | 'graph'
   position: number
   created_at: string
   updated_at: string

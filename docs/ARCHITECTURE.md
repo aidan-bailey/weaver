@@ -633,6 +633,16 @@ lookup when a related end lies outside the page; without `include` nothing extra
 response is unchanged. Saved searches accept `view_mode` `graph` beside `list` and `board`;
 `include` is not a filter and is never stored in one.
 
+On the web, both items pages (`web/src/pages/WorkItemListPage.tsx` and `web/src/pages/GlobalItemsPage.tsx`) offer a Graph view
+beside List and Board (`?view=graph`). `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
+loads the filtered items page by page with `include=relations`, `limit=100`, up to 1,000 items,
+and says so when it stops short. The pure model, which turns the items and relations into nodes,
+edges, states (can start, blocked, ready to close) and stand-ins for parents a filter hides, is
+`web/src/utils/workItemGraph.ts`, with its paint rules in `web/src/utils/workItemGraphPaint.ts`.
+The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
+lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
+one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per

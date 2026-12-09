@@ -293,6 +293,7 @@ export function AssistantInput({
           disabled={blocked || !text.trim()}
           aria-label={t('assistant.send')}
           className="rounded-md bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"
+          data-testid="assistant-send"
         >
           <SendHorizontal className="h-4 w-4" />
         </button>

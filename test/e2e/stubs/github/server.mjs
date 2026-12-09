@@ -6,7 +6,8 @@
 //     GITHUB_APP_CLIENT_ID, unexpired and at most 10 minutes long;
 //   - installation tokens must be ones it issued;
 //   - a private repository without a token is a 404.
-// It also serves a fixture git repository for the repository mirror (serveGit).
+// It also serves a fixture git repository for the repository mirror (serveGit)
+// and issue fixtures for the issue sync (serveIssues).
 // At start it writes the App's private key to KEY_FILE (a Compose volume the
 // API and worker read), so no key is committed. Dependency-free on purpose.
 import crypto from 'node:crypto'
@@ -96,6 +97,82 @@ function serveGit(res, owner, rest) {
   })
 }
 
+// Issue fixtures, served for any repository of OWNER whose name starts with
+// "issues-", with or without a token, so specs can use unique names. #3 is a
+// pull request, which the API lists with the issues and the sync must skip.
+const ISSUE_REPO = /^issues-/
+const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
+const ISSUES = [
+  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }] },
+  { number: 2, title: 'Dark mode toggle', state: 'closed', comments: 0, updated_at: '2026-12-02T10:00:00Z', labels: [] },
+  { number: 3, title: 'Fix login', state: 'open', comments: 1, updated_at: '2026-12-03T10:00:00Z', labels: [], pull_request: { url: 'https://api.github.com/pulls/3' } },
+]
+const COMMENTS = [
+  { id: 9001, issue: 1, body: 'First', updated_at: '2026-12-01T10:05:00Z' },
+  { id: 9002, issue: 1, body: 'Second', updated_at: '2026-12-01T10:06:00Z' },
+  { id: 9003, issue: 3, body: 'Looks good', updated_at: '2026-12-03T10:05:00Z' },
+]
+const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
+
+function issueJSON(repo, i) {
+  return {
+    id: 7000 + i.number,
+    number: i.number,
+    title: i.title,
+    body: `Body of #${i.number}`,
+    state: i.state,
+    state_reason: i.state === 'closed' ? 'completed' : null,
+    user: ghUser,
+    labels: i.labels,
+    assignees: [],
+    milestone: null,
+    comments: i.comments,
+    html_url: `https://github.com/${OWNER}/${repo}/issues/${i.number}`,
+    created_at: '2026-11-30T09:00:00Z',
+    updated_at: i.updated_at,
+    closed_at: i.state === 'closed' ? i.updated_at : null,
+    ...(i.pull_request ? { pull_request: i.pull_request } : {}),
+  }
+}
+
+function commentJSON(repo, c) {
+  return {
+    id: c.id,
+    user: ghUser,
+    body: c.body,
+    html_url: `https://github.com/${OWNER}/${repo}/issues/${c.issue}#issuecomment-${c.id}`,
+    issue_url: issueURL(repo, c.issue),
+    created_at: c.updated_at,
+    updated_at: c.updated_at,
+  }
+}
+
+// Rows are in ascending updated_at, filtered to updated_at >= since. The
+// response's ETag answers a matching If-None-Match with 304.
+function serveIssues(req, res, url, repo, kind, number) {
+  const since = url.searchParams.get('since')
+  const fresh = (row) => !since || row.updated_at >= since
+  let rows
+  let etag = ''
+  if (kind === 'issues') {
+    rows = ISSUES.filter(fresh).map((i) => issueJSON(repo, i))
+    etag = '"issues-v1"'
+  } else if (kind === 'comments') {
+    rows = COMMENTS.filter(fresh).map((c) => commentJSON(repo, c))
+    etag = '"comments-v1"'
+  } else {
+    rows = COMMENTS.filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
+  }
+  const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
+  if (etag) headers.ETag = etag
+  if (etag && req.headers['if-none-match'] === etag) {
+    res.writeHead(304, headers)
+    return res.end()
+  }
+  res.writeHead(200, headers)
+  res.end(JSON.stringify(rows))
+}
+
 const badCredentials = { message: 'Bad credentials' }
 const notFound = { message: 'Not Found' }
 
@@ -130,6 +207,16 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && pathname === '/installation/repositories') {
     if (!validInstallationToken(req)) return send(res, 401, badCredentials)
     return send(res, 200, { total_count: REPOS.length, repositories: REPOS.map(repoJSON) })
+  }
+
+  // Issue routes come before the generic repository route below; the comments
+  // routes first, because "issues/comments" also matches "issues/<n>".
+  const issuePath = pathname.match(/^\/repos\/([^/]+)\/(issues-[^/]+)\/issues(?:\/(comments|(\d+)\/comments))?$/)
+  if (req.method === 'GET' && issuePath && issuePath[1].toLowerCase() === OWNER && ISSUE_REPO.test(issuePath[2])) {
+    const url = new URL(req.url, 'http://stub')
+    if (!issuePath[3]) return serveIssues(req, res, url, issuePath[2], 'issues')
+    if (issuePath[3] === 'comments') return serveIssues(req, res, url, issuePath[2], 'comments')
+    return serveIssues(req, res, url, issuePath[2], 'thread', Number(issuePath[4]))
   }
 
   const repoPath = pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/)

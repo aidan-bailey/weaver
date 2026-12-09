@@ -24,8 +24,9 @@ import (
 // the caller allows it. $1 = stale-before time, $2 = stale-before time for an
 // anonymous row, $3 = allowAnonymous, $4 = lease token, $5 = lease length in
 // seconds. The CASE result is cast because Postgres types two bare parameters
-// in a CASE as text, which timestamptz cannot be compared with. A new row takes the table defaults; a conflicting row keeps its
-// cursors, ETags, status, caught_up and anonymous.
+// in a CASE as text, which timestamptz cannot be compared with. A new row
+// takes the table defaults; a conflicting row keeps its cursors, ETags,
+// status, caught_up and anonymous.
 const issueClaimDueQuery = `WITH candidate AS (
 	SELECT sr.id FROM source_repositories sr
 	LEFT JOIN github_issue_syncs s ON s.source_repository_id = sr.id
@@ -103,20 +104,24 @@ SET issue_id = EXCLUDED.issue_id, author_login = EXCLUDED.author_login,
     github_created_at = EXCLUDED.github_created_at, github_updated_at = EXCLUDED.github_updated_at,
     updated_at = now()`
 
-// listDriftedIssuesQuery finds issues whose stored thread differs in size from
-// GitHub's comment count, at most once per version of the issue: a thread that
-// was fetched whole since the issue last changed is not fetched again.
-const listDriftedIssuesQuery = `SELECT gi.number FROM github_issues gi
+// listDriftedIssuesQuery finds issues, with GitHub's comment count, whose
+// stored thread differs in size from that count, at most once per version of
+// the issue: a thread that was fetched whole since the issue last changed is
+// not fetched again.
+const listDriftedIssuesQuery = `SELECT gi.number, gi.comment_count FROM github_issues gi
 	WHERE gi.source_repository_id = $1
 	  AND gi.comment_count <> (SELECT count(*) FROM github_issue_comments c WHERE c.issue_id = gi.id)
 	  AND (gi.thread_synced_at IS NULL OR gi.thread_synced_at < gi.github_updated_at)
 	ORDER BY gi.github_updated_at DESC, gi.number DESC
 	LIMIT $2`
 
-// replaceThreadDeleteQuery and replaceThreadMarkQuery bracket the inserts of
-// ReplaceThread ($1 = repository ID, $2 = issue number).
+// replaceThreadDeleteQuery and replaceThreadMarkQuery bracket the upserts of
+// ReplaceThread ($1 = repository ID, $2 = issue number). The delete removes
+// only the issue's comments whose GitHub ID is not in $3, the thread GitHub
+// lists now, so a comment that still exists keeps its row and ID.
 const replaceThreadDeleteQuery = `DELETE FROM github_issue_comments c USING github_issues gi
-	WHERE gi.source_repository_id = $1 AND gi.number = $2 AND c.issue_id = gi.id`
+	WHERE gi.source_repository_id = $1 AND gi.number = $2 AND c.issue_id = gi.id
+	  AND NOT (c.github_id = ANY($3))`
 
 const replaceThreadMarkQuery = `UPDATE github_issues
 	SET thread_synced_at = github_updated_at, updated_at = now()
@@ -328,40 +333,47 @@ func execComments(ctx context.Context, tx *sql.Tx, repoID uuid.UUID, comments []
 	return stored, nil
 }
 
-// ListDriftedIssues returns up to limit issue numbers whose stored thread
-// differs in size from comment_count, most recently updated first, skipping an
-// issue whose thread was fetched whole since it last changed.
-func (r *GitHubIssueSyncRepository) ListDriftedIssues(ctx context.Context, repoID uuid.UUID, limit int) ([]int, error) {
+// ListDriftedIssues returns up to limit issues, with GitHub's comment count,
+// whose stored thread differs in size from that count, most recently updated
+// first, skipping an issue whose thread was fetched whole since it last
+// changed.
+func (r *GitHubIssueSyncRepository) ListDriftedIssues(ctx context.Context, repoID uuid.UUID, limit int) ([]model.GitHubIssueDrift, error) {
 	rows, err := r.db.QueryContext(ctx, listDriftedIssuesQuery, repoID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing drifted issues: %w", err)
 	}
 	defer rows.Close()
-	var numbers []int
+	var drifted []model.GitHubIssueDrift
 	for rows.Next() {
-		var n int
-		if err := rows.Scan(&n); err != nil {
+		var d model.GitHubIssueDrift
+		if err := rows.Scan(&d.Number, &d.CommentCount); err != nil {
 			return nil, fmt.Errorf("scanning drifted issue: %w", err)
 		}
-		numbers = append(numbers, n)
+		drifted = append(drifted, d)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("listing drifted issues: %w", err)
 	}
-	return numbers, nil
+	return drifted, nil
 }
 
-// ReplaceThread swaps the stored comments of issue number for comments and
+// ReplaceThread makes the stored comments of issue number match comments and
 // marks the thread as fetched at the issue's current version, in one
-// transaction. It returns model.ErrNotFound when the issue is not stored.
+// transaction: it deletes the stored comments missing from comments and
+// upserts the rest, so a comment that is still there keeps its ID. It returns
+// model.ErrNotFound when the issue is not stored.
 func (r *GitHubIssueSyncRepository) ReplaceThread(ctx context.Context, repoID uuid.UUID, number int, comments []model.GitHubIssueComment) error {
+	ids := make([]int64, len(comments))
+	for i, c := range comments {
+		ids[i] = c.GitHubID
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning thread replace: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, replaceThreadDeleteQuery, repoID, number); err != nil {
-		return fmt.Errorf("deleting stored thread: %w", err)
+	if _, err := tx.ExecContext(ctx, replaceThreadDeleteQuery, repoID, number, pq.Array(ids)); err != nil {
+		return fmt.Errorf("deleting comments gone from the thread: %w", err)
 	}
 	if _, err := execComments(ctx, tx, repoID, comments, func(model.GitHubIssueComment) int { return number }); err != nil {
 		return err

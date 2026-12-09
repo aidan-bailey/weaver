@@ -83,6 +83,13 @@ type GitHubIssueComment struct {
 	GitHubUpdatedAt time.Time
 }
 
+// GitHubIssueDrift is an issue whose stored thread differs in size from
+// GitHub's comment count, with that count.
+type GitHubIssueDrift struct {
+	Number       int
+	CommentCount int
+}
+
 // IssueSyncProgress is where a repository's issue sync resumes.
 type IssueSyncProgress struct {
 	IssuesCursor, CommentsCursor *time.Time

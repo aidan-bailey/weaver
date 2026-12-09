@@ -46,7 +46,7 @@ type fakeIssueStore struct {
 	resultFor  []uuid.UUID
 	upIssues   [][]model.GitHubIssue
 	upComments [][]model.GitHubIssueComment
-	drifted    []int
+	drifted    []model.GitHubIssueDrift
 	driftLimit int
 	replaced   map[int][]model.GitHubIssueComment
 	marked     []int
@@ -124,7 +124,7 @@ func (s *fakeIssueStore) UpsertComments(_ context.Context, _ uuid.UUID, comments
 	return len(comments), nil
 }
 
-func (s *fakeIssueStore) ListDriftedIssues(_ context.Context, _ uuid.UUID, limit int) ([]int, error) {
+func (s *fakeIssueStore) ListDriftedIssues(_ context.Context, _ uuid.UUID, limit int) ([]model.GitHubIssueDrift, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.events = append(s.events, "ListDriftedIssues")
@@ -305,6 +305,15 @@ func isComments(n int) []model.GitHubIssueComment {
 	out := make([]model.GitHubIssueComment, n)
 	for i := range out {
 		out[i] = model.GitHubIssueComment{GitHubID: int64(i + 1)}
+	}
+	return out
+}
+
+// isDrift lists drifted issues whose GitHub thread fits one page.
+func isDrift(numbers ...int) []model.GitHubIssueDrift {
+	out := make([]model.GitHubIssueDrift, len(numbers))
+	for i, n := range numbers {
+		out[i] = model.GitHubIssueDrift{Number: n, CommentCount: 1}
 	}
 	return out
 }
@@ -517,41 +526,66 @@ func TestIssueSync_BlockLargerThanBudgetIsAFailedSync(t *testing.T) {
 	}
 }
 
-func TestIssueSync_CommentBlockLargerThanBudgetIsAFailedSync(t *testing.T) {
-	var buf bytes.Buffer
-	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT0}))
-	client := &fakeIssueClient{issues: []issueScripted[github.IssuePage]{isIssueNotModified()}}
-	for i := 0; i < issueSyncRequestBudget; i++ {
-		client.comments = append(client.comments, isCommentPage(100, isT0))
+// issuePollThenShort scripts an issue poll of n requests from the cursor
+// isT0: n-1 full pages that each move the cursor, then a short page.
+func issuePollThenShort(n int) []issueScripted[github.IssuePage] {
+	var script []issueScripted[github.IssuePage]
+	for i := 1; i < n; i++ {
+		script = append(script, isIssuePage(100, isT0.Add(time.Duration(i)*time.Second)))
 	}
-	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, testIssueCfg(), zerolog.New(&buf))
-	runIssueSync(t, task)
+	return append(script, isIssuePage(1, isT3))
+}
 
-	if n := len(client.commentQueries()); n != issueSyncRequestBudget-1 {
-		t.Errorf("comment requests = %d, want the %d the budget left", n, issueSyncRequestBudget-1)
-	}
-	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
-	if !strings.Contains(buf.String(), "comments") {
-		t.Errorf("log = %s, want the comments endpoint named", buf.String())
+func TestIssueSync_CommentBlockLargerThanBudgetIsAFailedSync(t *testing.T) {
+	// The comment loop spends what the issue poll left without moving its
+	// cursor; with at least the budget less two requests, that is a stall.
+	for _, issueRequests := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d issue requests", issueRequests), func(t *testing.T) {
+			var buf bytes.Buffer
+			store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT0, CommentsCursor: &isT0}))
+			client := &fakeIssueClient{issues: []issueScripted[github.IssuePage]{isIssueNotModified()}}
+			if issueRequests > 1 {
+				client.issues = issuePollThenShort(issueRequests)
+			}
+			for i := 0; i < issueSyncRequestBudget; i++ {
+				client.comments = append(client.comments, isCommentPage(100, isT0))
+			}
+			task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, testIssueCfg(), zerolog.New(&buf))
+			runIssueSync(t, task)
+
+			if n, want := len(client.commentQueries()), issueSyncRequestBudget-issueRequests; n != want {
+				t.Errorf("comment requests = %d, want the %d the budget left", n, want)
+			}
+			assertErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
+			if !strings.Contains(buf.String(), "comments") {
+				t.Errorf("log = %s, want the comments endpoint named", buf.String())
+			}
+		})
 	}
 }
 
 func TestIssueSync_OneRequestLeftOnABlockIsNotAStall(t *testing.T) {
-	// Issues use 29 requests and advance; the comment poll gets the last one,
-	// so it cannot have been paging by number: the sync is still ok.
-	var script []issueScripted[github.IssuePage]
-	for i := 1; i < issueSyncRequestBudget-1; i++ {
-		script = append(script, isIssuePage(100, isT0.Add(time.Duration(i)*time.Minute)))
-	}
-	script = append(script, isIssuePage(1, isT3))
-	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
-	client := &fakeIssueClient{issues: script, comments: []issueScripted[github.CommentPage]{isCommentPage(100, isT0)}}
-	runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+	// The issue poll leaves the comment poll fewer than the budget less two
+	// requests, all spent on a block at the comment cursor that never moves
+	// it. A full budget might have got past, so the sync is not done but ok.
+	for _, left := range []int{1, 5, issueSyncRequestBudget - 3} {
+		t.Run(fmt.Sprintf("%d left", left), func(t *testing.T) {
+			store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT0, CommentsCursor: &isT0}))
+			client := &fakeIssueClient{issues: issuePollThenShort(issueSyncRequestBudget - left)}
+			for i := 0; i < left; i++ {
+				client.comments = append(client.comments, isCommentPage(100, isT0))
+			}
+			runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
 
-	if n := len(client.commentQueries()); n != 1 {
-		t.Fatalf("comment requests = %d, want 1", n)
+			if n := len(client.commentQueries()); n != left {
+				t.Fatalf("comment requests = %d, want %d", n, left)
+			}
+			if p := store.lastProgress(t); p.CaughtUp || !sameTime(p.CommentsCursor, &isT0) {
+				t.Errorf("progress = %+v, want not caught up and the comment cursor still at %v", p, isT0)
+			}
+			assertOK(t, store.singleResult(t))
+		})
 	}
-	assertOK(t, store.singleResult(t))
 }
 
 func TestIssueSync_NotModifiedCostsNothingMore(t *testing.T) {
@@ -659,7 +693,7 @@ func TestIssueSync_CommentsWaitForIssues(t *testing.T) {
 
 func TestIssueSync_ReconcilesDriftedThreads(t *testing.T) {
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
-	store.drifted = []int{7}
+	store.drifted = []model.GitHubIssueDrift{{Number: 7, CommentCount: 102}}
 	client := &fakeIssueClient{
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
 		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
@@ -686,10 +720,12 @@ func TestIssueSync_ReconcilesDriftedThreads(t *testing.T) {
 }
 
 func TestIssueSync_PartialThreadIsNotReplaced(t *testing.T) {
-	// Two requests go to the issue and comment polls; the thread has more
-	// full pages than the 28 requests left, so it cannot be read whole.
+	// Two requests go to the issue and comment polls. GitHub's count for issue
+	// 7 says one page, but its thread runs past the 28 requests left, so it
+	// cannot be read whole: the stored thread stays, the reconcile goes on to
+	// the next issue, and with the budget spent it sends nothing more.
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
-	store.drifted = []int{7, 8}
+	store.drifted = isDrift(7, 8)
 	var thread []issueScripted[github.CommentPage]
 	for i := 0; i < issueSyncRequestBudget; i++ {
 		thread = append(thread, issueScripted[github.CommentPage]{page: github.CommentPage{Rows: 100, Comments: isComments(1)}})
@@ -704,8 +740,97 @@ func TestIssueSync_PartialThreadIsNotReplaced(t *testing.T) {
 	if len(client.threadReqs) != issueSyncRequestBudget-2 {
 		t.Errorf("thread requests = %d, want the %d the budget left", len(client.threadReqs), issueSyncRequestBudget-2)
 	}
-	if store.count("ReplaceThread") != 0 {
-		t.Error("a thread read only in part replaced the stored one")
+	for _, req := range client.threadReqs {
+		if req/1000 != 7 {
+			t.Errorf("thread requests = %v, want only issue 7's: the budget is spent", client.threadReqs)
+			break
+		}
+	}
+	if store.count("ReplaceThread")+store.count("MarkThreadSynced") != 0 {
+		t.Error("a thread read only in part was replaced or marked")
+	}
+	if !store.lastProgress(t).CaughtUp {
+		t.Error("CaughtUp = false, though both polls reached their end")
+	}
+	assertOK(t, store.singleResult(t))
+}
+
+func TestIssueSync_OversizedThreadIsMarkedAndSkipped(t *testing.T) {
+	tests := []struct {
+		name     string
+		creds    fakeCreds
+		comments int // one more page than the budget less the two polls
+	}{
+		{"token", fakeCreds{token: "t"}, (issueSyncRequestBudget-2)*100 + 1},
+		{"anonymous", fakeCreds{}, (issueSyncAnonRequestBudget-2)*100 + 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1})
+			store := newFakeIssueStore(claim)
+			store.drifted = []model.GitHubIssueDrift{{Number: 7, CommentCount: tt.comments}, {Number: 8, CommentCount: 2}}
+			client := &fakeIssueClient{
+				issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+				comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+				threads: map[int][]issueScripted[github.CommentPage]{
+					8: {{page: github.CommentPage{Rows: 2, Comments: isComments(2)}}},
+				},
+			}
+			task := NewIssueSyncTask(store, client, tt.creds, testIssueCfg(), zerolog.New(&buf))
+			task.now = func() time.Time { return srFixedNow }
+			runIssueSync(t, task)
+
+			if fmt.Sprint(client.threadReqs) != "[8001]" {
+				t.Errorf("thread requests = %v, want issue 8 only: issue 7 can never be read within one sync", client.threadReqs)
+			}
+			if fmt.Sprint(store.marked) != "[7]" {
+				t.Errorf("MarkThreadSynced calls = %v, want [7]", store.marked)
+			}
+			if _, ok := store.replaced[7]; ok {
+				t.Error("the oversized thread was replaced")
+			}
+			if got := len(store.replaced[8]); got != 2 {
+				t.Errorf("ReplaceThread(8) got %d comments, want 2", got)
+			}
+			assertOK(t, store.singleResult(t))
+			out := buf.String()
+			if !strings.Contains(out, `"level":"warn"`) || !strings.Contains(out, claim.Repo.ID.String()) ||
+				!strings.Contains(out, `"issue_number":7`) || !strings.Contains(out, fmt.Sprintf(`"comment_count":%d`, tt.comments)) {
+				t.Errorf("log = %s, want a warning with the repository id, issue number and comment count", out)
+			}
+		})
+	}
+}
+
+func TestIssueSync_ThreadTooBigForTheBudgetLeftIsSkipped(t *testing.T) {
+	// The issue poll takes 6 requests and the comment poll 1, leaving 23.
+	// Issue 7 needs 25 pages: it fits a whole sync but not this one, so it is
+	// left for the next sync and the smaller issue 8 behind it is replaced.
+	var script []issueScripted[github.IssuePage]
+	for i := 1; i <= 5; i++ {
+		script = append(script, isIssuePage(100, isT1.Add(time.Duration(i)*time.Second)))
+	}
+	script = append(script, isIssuePage(3, isT2))
+	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
+	store.drifted = []model.GitHubIssueDrift{{Number: 7, CommentCount: 2500}, {Number: 8, CommentCount: 1}}
+	client := &fakeIssueClient{
+		issues:   script,
+		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+		threads: map[int][]issueScripted[github.CommentPage]{
+			8: {{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}},
+		},
+	}
+	runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+	if fmt.Sprint(client.threadReqs) != "[8001]" {
+		t.Errorf("thread requests = %v, want issue 8 only", client.threadReqs)
+	}
+	if len(store.marked) != 0 {
+		t.Errorf("MarkThreadSynced calls = %v, want none: issue 7 fits a later sync", store.marked)
+	}
+	if got := len(store.replaced[8]); got != 1 {
+		t.Errorf("ReplaceThread(8) got %d comments, want 1", got)
 	}
 	assertOK(t, store.singleResult(t))
 }
@@ -759,7 +884,7 @@ func TestIssueSync_FailedReconcileIsAFailedSync(t *testing.T) {
 	for _, name := range []string{"replace", "thread request"} {
 		t.Run(name, func(t *testing.T) {
 			store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
-			store.drifted = []int{7}
+			store.drifted = isDrift(7)
 			client := &fakeIssueClient{
 				issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
 				comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
@@ -777,8 +902,9 @@ func TestIssueSync_FailedReconcileIsAFailedSync(t *testing.T) {
 				want = model.SourceRepoErrRateLimited
 			}
 			assertErrorKey(t, res, want)
-			if store.count("SaveProgress") != 0 {
-				t.Error("progress (CaughtUp) was saved for a sync that failed")
+			// Both polls reached their end before the reconcile failed.
+			if !store.lastProgress(t).CaughtUp {
+				t.Error("CaughtUp = false after both polls reached their end")
 			}
 		})
 	}
@@ -796,7 +922,7 @@ func testMissingThreadIsMarkedAndSkipped(t *testing.T, gone error) {
 	var buf bytes.Buffer
 	claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1})
 	store := newFakeIssueStore(claim)
-	store.drifted = []int{7, 9}
+	store.drifted = isDrift(7, 9)
 	client := &fakeIssueClient{
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
 		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
@@ -834,7 +960,7 @@ func testMissingThreadIsMarkedAndSkipped(t *testing.T, gone error) {
 func TestIssueSync_MissingThreadStillCostsBudget(t *testing.T) {
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
 	for i := 1; i <= 30; i++ {
-		store.drifted = append(store.drifted, i)
+		store.drifted = append(store.drifted, isDrift(i)...)
 	}
 	client := &fakeIssueClient{
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
@@ -857,7 +983,7 @@ func TestIssueSync_MissingThreadStillCostsBudget(t *testing.T) {
 
 func TestIssueSync_MarkThreadFailureIsAFailedSync(t *testing.T) {
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
-	store.drifted = []int{7}
+	store.drifted = isDrift(7)
 	store.markErr = errors.New("db down")
 	client := &fakeIssueClient{
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
@@ -1012,10 +1138,12 @@ func TestIssueSync_TokenRateLimitLeavesTheGateOpen(t *testing.T) {
 }
 
 func TestIssueSync_ClosedGateAtStartRecordsRateLimited(t *testing.T) {
+	var buf bytes.Buffer
 	claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CaughtUp: true})
 	store := newFakeIssueStore(claim)
 	client := &fakeIssueClient{}
-	task := newTestIssueTask(store, client, fakeCreds{})
+	task := NewIssueSyncTask(store, client, fakeCreds{}, testIssueCfg(), zerolog.New(&buf))
+	task.now = func() time.Time { return srFixedNow }
 	task.anonBlockedUntil = srFixedNow.Add(10 * time.Minute)
 	runIssueSync(t, task)
 
@@ -1024,34 +1152,183 @@ func TestIssueSync_ClosedGateAtStartRecordsRateLimited(t *testing.T) {
 	}
 	assertProgress(t, store.lastProgress(t), model.IssueSyncProgress{IssuesCursor: &isT1, CaughtUp: true, Anonymous: true})
 	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
+	if !strings.Contains(buf.String(), "without a credential") {
+		t.Errorf("log = %s, want the error to say requests without a credential are paused", buf.String())
+	}
 }
 
 func TestIssueSync_TokenRequestsIgnoreTheGate(t *testing.T) {
+	// A response to a token request that shows the quota nearly spent stops
+	// this sync by the credential reserve, but never closes the anonymous gate,
+	// which guards a different quota.
 	low := github.RateInfo{Known: true, Remaining: 1, Reset: srFixedNow.Add(time.Hour)}
-	withRate := func(p issueScripted[github.IssuePage]) issueScripted[github.IssuePage] {
-		p.page.Rate = low
-		return p
-	}
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
 	client := &fakeIssueClient{
 		issues: []issueScripted[github.IssuePage]{
-			withRate(isIssuePage(100, isT1)), withRate(isIssuePage(100, isT2)), withRate(isIssuePage(1, isT3)),
+			withIssueRate(isIssuePage(100, isT1), low), withIssueRate(isIssuePage(1, isT2), low),
 		},
-		comments: []issueScripted[github.CommentPage]{isCommentPage(0, time.Time{})},
 	}
 	task := newTestIssueTask(store, client, fakeCreds{token: "t"})
 	runIssueSync(t, task)
 
-	if n := len(client.issueQueries()); n != 3 {
-		t.Errorf("issue requests = %d, want 3: a low quota on a token request must not stop the sync", n)
+	if n := len(client.issueQueries()); n != 1 {
+		t.Errorf("issue requests = %d, want 1: the reserve stops the sync", n)
 	}
-	if !store.lastProgress(t).CaughtUp {
-		t.Error("the sync did not finish")
-	}
-	if !store.lastClaimArgs().allowAnonymous {
+	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
+	if !store.lastClaimArgs().allowAnonymous || task.anonGateClosed() {
 		t.Error("a token request closed the anonymous gate")
 	}
-	assertOK(t, store.singleResult(t))
+}
+
+func withIssueRate(p issueScripted[github.IssuePage], rate github.RateInfo) issueScripted[github.IssuePage] {
+	p.page.Rate = rate
+	return p
+}
+
+func withCommentRate(p issueScripted[github.CommentPage], rate github.RateInfo) issueScripted[github.CommentPage] {
+	p.page.Rate = rate
+	return p
+}
+
+func tokenRate(remaining int) github.RateInfo {
+	return github.RateInfo{Known: true, Remaining: remaining, Reset: srFixedNow.Add(30 * time.Minute)}
+}
+
+func TestIssueSync_TokenReserve(t *testing.T) {
+	low, atReserve := tokenRate(issueSyncTokenReserve-1), tokenRate(issueSyncTokenReserve)
+
+	t.Run("a low quota stops a sync with work left", func(t *testing.T) {
+		var buf bytes.Buffer
+		claim := issueClaim(model.IssueSyncProgress{})
+		store := newFakeIssueStore(claim)
+		client := &fakeIssueClient{
+			issues: []issueScripted[github.IssuePage]{withIssueRate(isIssuePage(100, isT1), low), isIssuePage(1, isT2)},
+		}
+		task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, testIssueCfg(), zerolog.New(&buf))
+		task.now = func() time.Time { return srFixedNow }
+		runIssueSync(t, task)
+
+		if n, m := len(client.issueQueries()), len(client.commentQueries()); n != 1 || m != 0 {
+			t.Errorf("requests = %d issue, %d comment; want exactly one", n, m)
+		}
+		assertProgress(t, store.lastProgress(t), model.IssueSyncProgress{IssuesCursor: &isT1})
+		assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
+		out := buf.String()
+		if !strings.Contains(out, `"level":"warn"`) || !strings.Contains(out, claim.Repo.ID.String()) ||
+			!strings.Contains(out, fmt.Sprintf(`"rate_remaining":%d`, issueSyncTokenReserve-1)) ||
+			!strings.Contains(out, low.Reset.UTC().Format(time.RFC3339)) {
+			t.Errorf("log = %s, want a warning with the repository id, the remaining quota and the reset time", out)
+		}
+	})
+
+	t.Run("a quota at the reserve continues", func(t *testing.T) {
+		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
+		client := &fakeIssueClient{
+			issues: []issueScripted[github.IssuePage]{
+				withIssueRate(isIssuePage(100, isT1), atReserve), withIssueRate(isIssuePage(1, isT2), atReserve),
+			},
+			comments: []issueScripted[github.CommentPage]{withCommentRate(isCommentPage(1, isT1), atReserve)},
+		}
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if n, m := len(client.issueQueries()), len(client.commentQueries()); n != 2 || m != 1 {
+			t.Errorf("requests = %d issue, %d comment; want 2 and 1", n, m)
+		}
+		if !store.lastProgress(t).CaughtUp {
+			t.Error("the sync did not finish")
+		}
+		assertOK(t, store.singleResult(t))
+	})
+
+	t.Run("low NotModified polls finish ok", func(t *testing.T) {
+		start := model.IssueSyncProgress{IssuesCursor: &isT2, CommentsCursor: &isT1, IssuesETag: "ie", CommentsETag: "ce", CaughtUp: true}
+		store := newFakeIssueStore(issueClaim(start))
+		client := &fakeIssueClient{
+			issues:   []issueScripted[github.IssuePage]{withIssueRate(isIssueNotModified(), tokenRate(10))},
+			comments: []issueScripted[github.CommentPage]{withCommentRate(isCommentNotModified(), tokenRate(10))},
+		}
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if n, m := len(client.issueQueries()), len(client.commentQueries()); n != 1 || m != 1 {
+			t.Errorf("requests = %d issue, %d comment; want one poll each", n, m)
+		}
+		assertProgress(t, store.lastProgress(t), start)
+		assertOK(t, store.singleResult(t))
+	})
+
+	t.Run("a low final comment page with nothing to reconcile finishes ok", func(t *testing.T) {
+		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
+		client := &fakeIssueClient{
+			issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+			comments: []issueScripted[github.CommentPage]{withCommentRate(isCommentPage(2, isT2), low)},
+		}
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if p := store.lastProgress(t); !p.CaughtUp || !sameTime(p.CommentsCursor, &isT2) {
+			t.Errorf("progress = %+v, want caught up at %v", p, isT2)
+		}
+		assertOK(t, store.singleResult(t))
+	})
+
+	t.Run("a low quota stops the reconcile before the next thread", func(t *testing.T) {
+		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
+		store.drifted = isDrift(7, 8)
+		client := &fakeIssueClient{
+			issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+			comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+			threads: map[int][]issueScripted[github.CommentPage]{
+				7: {withCommentRate(issueScripted[github.CommentPage]{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}, low)},
+				8: {{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}},
+			},
+		}
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if fmt.Sprint(client.threadReqs) != "[7001]" {
+			t.Errorf("thread requests = %v, want issue 7 only", client.threadReqs)
+		}
+		if _, ok := store.replaced[7]; !ok {
+			t.Error("issue 7's complete thread was not replaced")
+		}
+		if !store.lastProgress(t).CaughtUp {
+			t.Error("CaughtUp = false: a hold-back must not change it")
+		}
+		assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
+	})
+
+	t.Run("a low quota on the last thread finishes ok", func(t *testing.T) {
+		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
+		store.drifted = isDrift(7)
+		client := &fakeIssueClient{
+			issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+			comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+			threads: map[int][]issueScripted[github.CommentPage]{
+				7: {withCommentRate(issueScripted[github.CommentPage]{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}, low)},
+			},
+		}
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if _, ok := store.replaced[7]; !ok {
+			t.Error("issue 7's thread was not replaced")
+		}
+		assertOK(t, store.singleResult(t))
+	})
+
+	t.Run("a block stopped by the reserve is not a stall", func(t *testing.T) {
+		// The last request of the budget both ends the loop and shows a low
+		// quota: the reserve, not the block, is what the sync reports.
+		store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT0}))
+		client := &fakeIssueClient{}
+		for i := 1; i < issueSyncRequestBudget; i++ {
+			client.issues = append(client.issues, isIssuePage(100, isT0))
+		}
+		client.issues = append(client.issues, withIssueRate(isIssuePage(100, isT0), low))
+		runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+		if n := len(client.issueQueries()); n != issueSyncRequestBudget {
+			t.Fatalf("issue requests = %d, want %d", n, issueSyncRequestBudget)
+		}
+		assertErrorKey(t, store.singleResult(t), model.SourceRepoErrRateLimited)
+	})
 }
 
 func TestIssueSync_ClaimArguments(t *testing.T) {
@@ -1087,9 +1364,11 @@ func TestIssueSync_FinishedSyncClaimsNextDue(t *testing.T) {
 }
 
 func TestIssueSync_RunDoesNotWaitAndShutdownCancels(t *testing.T) {
+	var buf bytes.Buffer
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
 	client := &fakeIssueClient{block: true, started: make(chan struct{}, 1)}
-	task := newTestIssueTask(store, client, fakeCreds{token: "t"})
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, testIssueCfg(), zerolog.New(&buf))
+	task.now = func() time.Time { return srFixedNow }
 
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background()) }()
@@ -1112,6 +1391,9 @@ func TestIssueSync_RunDoesNotWaitAndShutdownCancels(t *testing.T) {
 	}
 	if n := store.count("RecordResult") + store.count("SaveProgress"); n != 0 {
 		t.Errorf("a sync cancelled by shutdown wrote %d times", n)
+	}
+	if out := buf.String(); strings.Contains(out, `"level":"warn"`) || !strings.Contains(out, "cancelled by shutdown") {
+		t.Errorf("log = %s, want only the shutdown line, no failure warning", out)
 	}
 	claims := store.count("ClaimDue")
 	if err := task.Run(context.Background()); err != nil || store.count("ClaimDue") != claims {

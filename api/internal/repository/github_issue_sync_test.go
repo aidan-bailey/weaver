@@ -35,6 +35,8 @@ func TestIssueClaimDueQuery_Shape(t *testing.T) {
 		"NULLS FIRST",
 		"LIMIT 1",
 		"last_attempt_at = now()",
+		// Requested syncs first.
+		"ORDER BY (s.sync_requested_at IS NOT NULL AND (s.last_attempt_at IS NULL OR s.sync_requested_at > s.last_attempt_at)) DESC",
 	} {
 		if !strings.Contains(issueClaimDueQuery, want) {
 			t.Errorf("issueClaimDueQuery lacks %q", want)
@@ -65,6 +67,14 @@ func TestIssueWriteQueries_CheckToken(t *testing.T) {
 	}
 }
 
+func TestIssueSaveProgressQuery_StoresEmptyETagsAsNull(t *testing.T) {
+	for _, want := range []string{"issues_etag = NULLIF($5, '')", "comments_etag = NULLIF($6, '')"} {
+		if !strings.Contains(issueSaveProgressQuery, want) {
+			t.Errorf("issueSaveProgressQuery lacks %q", want)
+		}
+	}
+}
+
 func TestIssueRecordErrorQuery_KeepsProgress(t *testing.T) {
 	for _, kept := range []string{"issues_cursor", "comments_cursor", "last_synced_at"} {
 		if strings.Contains(issueRecordErrorQuery, kept) {
@@ -90,7 +100,7 @@ func TestUpsertIssueQuery_KeepsIdentity(t *testing.T) {
 }
 
 func TestUpsertCommentQuery_NeedsIssueRow(t *testing.T) {
-	for _, want := range []string{"FROM github_issues gi", "ON CONFLICT (source_repository_id, github_id)", "gi.source_repository_id"} {
+	for _, want := range []string{"FROM github_issues gi", "ON CONFLICT (source_repository_id, github_id)", "gi.source_repository_id = $1", "gi.number = $2"} {
 		if !strings.Contains(upsertCommentQuery, want) {
 			t.Errorf("upsertCommentQuery lacks %q", want)
 		}
@@ -103,9 +113,32 @@ func TestListDriftedIssuesQuery_ChecksOncePerVersion(t *testing.T) {
 	}
 }
 
+func TestListDriftedIssuesQuery_ReturnsTheCommentCount(t *testing.T) {
+	// The worker sizes each thread from GitHub's count before fetching it.
+	if want := "SELECT gi.number, gi.comment_count FROM"; !strings.Contains(listDriftedIssuesQuery, want) {
+		t.Errorf("listDriftedIssuesQuery lacks %q", want)
+	}
+}
+
 func TestReplaceThreadQueries_KeepSyncMarkInStep(t *testing.T) {
 	if !strings.Contains(replaceThreadMarkQuery, "thread_synced_at = github_updated_at") {
 		t.Error("replaceThreadMarkQuery does not stamp thread_synced_at from github_updated_at")
+	}
+}
+
+func TestReplaceThreadQueries_KeepSurvivingComments(t *testing.T) {
+	// Comment IDs are in the API: the replace deletes only the comments GitHub
+	// no longer lists and upserts the rest, which keeps their rows and IDs.
+	for _, want := range []string{
+		"gi.source_repository_id = $1 AND gi.number = $2 AND c.issue_id = gi.id",
+		"NOT (c.github_id = ANY($3))",
+	} {
+		if !strings.Contains(replaceThreadDeleteQuery, want) {
+			t.Errorf("replaceThreadDeleteQuery lacks %q", want)
+		}
+	}
+	if !strings.Contains(upsertCommentQuery, "ON CONFLICT (source_repository_id, github_id) DO UPDATE") {
+		t.Error("upsertCommentQuery does not update a stored comment in place")
 	}
 }
 

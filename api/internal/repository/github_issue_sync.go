@@ -122,6 +122,12 @@ const replaceThreadMarkQuery = `UPDATE github_issues
 	SET thread_synced_at = github_updated_at, updated_at = now()
 	WHERE source_repository_id = $1 AND number = $2`
 
+// issueMarkThreadSyncedQuery marks an issue's thread as checked at the issue's
+// current version without touching its stored comments, for a thread GitHub no
+// longer has ($1 = repository ID, $2 = issue number). It is the statement that
+// ends ReplaceThread.
+const issueMarkThreadSyncedQuery = replaceThreadMarkQuery
+
 // issuePruneQuery removes the copy of every soft-deleted repository whose sync
 // row holds no live lease, in one statement; comments cascade from issues. A
 // repository that is merely unassigned keeps its copy. It returns the number of
@@ -369,6 +375,17 @@ func (r *GitHubIssueSyncRepository) ReplaceThread(ctx context.Context, repoID uu
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing thread replace: %w", err)
+	}
+	return nil
+}
+
+// MarkThreadSynced marks an issue's thread as checked at the issue's current
+// version and keeps its stored comments, so ListDriftedIssues skips the issue
+// until it changes. It is for a thread GitHub no longer has. An issue that is
+// not stored is not an error.
+func (r *GitHubIssueSyncRepository) MarkThreadSynced(ctx context.Context, repoID uuid.UUID, number int) error {
+	if _, err := r.db.ExecContext(ctx, issueMarkThreadSyncedQuery, repoID, number); err != nil {
+		return fmt.Errorf("marking thread of issue %d checked: %w", number, err)
 	}
 	return nil
 }

@@ -49,6 +49,7 @@ type fakeIssueStore struct {
 	drifted    []int
 	driftLimit int
 	replaced   map[int][]model.GitHubIssueComment
+	marked     []int
 
 	pruned     int64
 	pruneErr   error
@@ -58,6 +59,7 @@ type fakeIssueStore struct {
 	recordErr  error
 	upsertErr  error
 	replaceErr error
+	markErr    error
 }
 
 func newFakeIssueStore(claims ...*model.IssueSyncClaim) *fakeIssueStore {
@@ -138,6 +140,17 @@ func (s *fakeIssueStore) ReplaceThread(_ context.Context, _ uuid.UUID, number in
 		return s.replaceErr
 	}
 	s.replaced[number] = comments
+	return nil
+}
+
+func (s *fakeIssueStore) MarkThreadSynced(_ context.Context, _ uuid.UUID, number int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, "MarkThreadSynced")
+	if s.markErr != nil {
+		return s.markErr
+	}
+	s.marked = append(s.marked, number)
 	return nil
 }
 
@@ -669,13 +682,13 @@ func TestIssueSync_FailedReconcileIsAFailedSync(t *testing.T) {
 			if name == "replace" {
 				store.replaceErr = errors.New("db down")
 			} else {
-				client.threads[7] = []issueScripted[github.CommentPage]{{err: vcs.ErrNotFound}}
+				client.threads[7] = []issueScripted[github.CommentPage]{{err: vcs.ErrRateLimited}}
 			}
 			runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
 			res := store.singleResult(t)
 			want := model.SourceRepoErrFetchFailed
 			if name == "thread request" {
-				want = model.SourceRepoErrNotFound
+				want = model.SourceRepoErrRateLimited
 			}
 			assertErrorKey(t, res, want)
 			if store.count("SaveProgress") != 0 {
@@ -683,6 +696,82 @@ func TestIssueSync_FailedReconcileIsAFailedSync(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIssueSync_MissingThreadIsMarkedAndSkipped(t *testing.T) {
+	var buf bytes.Buffer
+	claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1})
+	store := newFakeIssueStore(claim)
+	store.drifted = []int{7, 9}
+	client := &fakeIssueClient{
+		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+		threads: map[int][]issueScripted[github.CommentPage]{
+			7: {{err: fmt.Errorf("listing comments of issue 7: %w", vcs.ErrNotFound)}},
+			9: {{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}},
+		},
+	}
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, testIssueCfg(), zerolog.New(&buf))
+	task.now = func() time.Time { return srFixedNow }
+	runIssueSync(t, task)
+
+	if fmt.Sprint(store.marked) != "[7]" {
+		t.Errorf("MarkThreadSynced calls = %v, want [7]", store.marked)
+	}
+	if _, ok := store.replaced[7]; ok {
+		t.Error("ReplaceThread ran for the missing thread")
+	}
+	if got := len(store.replaced[9]); got != 1 {
+		t.Errorf("ReplaceThread(9) got %d comments, want 1", got)
+	}
+	if fmt.Sprint(client.threadReqs) != "[7001 9001]" {
+		t.Errorf("thread requests = %v, want issue 7 then issue 9", client.threadReqs)
+	}
+	if !store.lastProgress(t).CaughtUp {
+		t.Error("CaughtUp = false")
+	}
+	assertOK(t, store.singleResult(t))
+	if !strings.Contains(buf.String(), claim.Repo.ID.String()) || !strings.Contains(buf.String(), `"issue_number":7`) ||
+		!strings.Contains(buf.String(), `"level":"info"`) || strings.Contains(buf.String(), `"level":"warn"`) {
+		t.Errorf("log = %s, want an info line with the repository id and issue number", buf.String())
+	}
+}
+
+func TestIssueSync_MissingThreadStillCostsBudget(t *testing.T) {
+	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
+	for i := 1; i <= 30; i++ {
+		store.drifted = append(store.drifted, i)
+	}
+	client := &fakeIssueClient{
+		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+		threads:  map[int][]issueScripted[github.CommentPage]{},
+	}
+	for i := 1; i <= 30; i++ {
+		client.threads[i] = []issueScripted[github.CommentPage]{{err: vcs.ErrNotFound}}
+	}
+	runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+	if got, want := len(client.threadReqs), issueSyncRequestBudget-2; got != want {
+		t.Errorf("thread requests = %d, want %d (the budget less the two polls)", got, want)
+	}
+	if len(store.marked) != issueSyncRequestBudget-2 {
+		t.Errorf("marked %d threads, want one per missing thread requested", len(store.marked))
+	}
+	assertOK(t, store.singleResult(t))
+}
+
+func TestIssueSync_MarkThreadFailureIsAFailedSync(t *testing.T) {
+	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1}))
+	store.drifted = []int{7}
+	store.markErr = errors.New("db down")
+	client := &fakeIssueClient{
+		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
+		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
+		threads:  map[int][]issueScripted[github.CommentPage]{7: {{err: vcs.ErrNotFound}}},
+	}
+	runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
 }
 
 func TestIssueSync_ErrorKeys(t *testing.T) {

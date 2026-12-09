@@ -37,6 +37,7 @@ type issueSyncStore interface {
 	UpsertComments(ctx context.Context, repoID uuid.UUID, comments []model.GitHubIssueComment) (int, error)
 	ListDriftedIssues(ctx context.Context, repoID uuid.UUID, limit int) ([]int, error)
 	ReplaceThread(ctx context.Context, repoID uuid.UUID, number int, comments []model.GitHubIssueComment) error
+	MarkThreadSynced(ctx context.Context, repoID uuid.UUID, number int) error
 	PruneDeleted(ctx context.Context) (int64, error)
 }
 
@@ -211,7 +212,7 @@ func (t *IssueSyncTask) sync(claim *model.IssueSyncClaim) {
 // syncOne runs one repository's sync and returns the result to record. record
 // is false when the lease was lost, which leaves nothing to record.
 func (t *IssueSyncTask) syncOne(ctx context.Context, claim *model.IssueSyncClaim, log zerolog.Logger) (res model.IssueSyncResult, record bool) {
-	r := &issueRun{t: t, ctx: ctx, claim: claim, p: claim.Progress}
+	r := &issueRun{t: t, ctx: ctx, claim: claim, p: claim.Progress, log: log}
 	token, err := t.creds.Resolve(ctx, &claim.Repo)
 	if err == nil {
 		r.token, r.anonymous = token, token == ""
@@ -265,6 +266,7 @@ type issueRun struct {
 	budget    int
 	requests  int
 	p         model.IssueSyncProgress
+	log       zerolog.Logger
 }
 
 // pageResult is what the page loop reads from one list response. store writes
@@ -456,7 +458,8 @@ func (r *issueRun) pageLoop(list pageLister, cursor **time.Time, etag *string) (
 
 // reconcile re-fetches the whole thread of issues whose stored comments differ
 // in number from GitHub's count (a comment edited, deleted or missed), while
-// the request budget lasts. A thread it cannot finish is left as it was.
+// the request budget lasts. A thread it cannot finish is left as it was, and a
+// thread GitHub answers 404 for is marked checked and kept as stored.
 func (r *issueRun) reconcile() error {
 	numbers, err := r.t.store.ListDriftedIssues(r.ctx, r.claim.Repo.ID, issueSyncReconcileLimit)
 	if err != nil {
@@ -464,6 +467,15 @@ func (r *issueRun) reconcile() error {
 	}
 	for _, number := range numbers {
 		thread, complete, err := r.fetchThread(number)
+		if errors.Is(err, vcs.ErrNotFound) {
+			// The issue is gone on GitHub: keep what is stored, stop asking
+			// until the issue changes, and go on with the next one.
+			r.log.Info().Int("issue_number", number).Msg("issue thread no longer exists on GitHub; keeping the stored comments")
+			if err := r.t.store.MarkThreadSynced(r.ctx, r.claim.Repo.ID, number); err != nil {
+				return fmt.Errorf("marking thread of issue %d checked: %w", number, err)
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}

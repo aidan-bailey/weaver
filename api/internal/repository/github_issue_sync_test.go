@@ -109,6 +109,15 @@ func TestReplaceThreadQueries_KeepSyncMarkInStep(t *testing.T) {
 	}
 }
 
+func TestIssueMarkThreadSyncedQuery_KeepsComments(t *testing.T) {
+	if want := "thread_synced_at = github_updated_at"; !strings.Contains(issueMarkThreadSyncedQuery, want) {
+		t.Errorf("issueMarkThreadSyncedQuery lacks %q", want)
+	}
+	if strings.Contains(strings.ToUpper(issueMarkThreadSyncedQuery), "DELETE") {
+		t.Error("issueMarkThreadSyncedQuery deletes: it must keep the stored comments")
+	}
+}
+
 func TestIssuePruneQuery_OnlyDeletedRepositories(t *testing.T) {
 	if !strings.Contains(issuePruneQuery, "sr.deleted_at IS NOT NULL") {
 		t.Error("issuePruneQuery does not require a deleted repository")

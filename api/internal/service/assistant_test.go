@@ -1112,9 +1112,9 @@ func TestAssistant_ConsumerPersists(t *testing.T) {
 		assistant.Event{Seq: 1, Type: assistant.EventSession, SessionID: "sess-1"},
 		assistant.Event{Seq: 2, Type: assistant.EventTextDelta, Text: "Hel"},
 		assistant.Event{Seq: 3, Type: assistant.EventTextDone, Text: "Hello"},
-		assistant.Event{Seq: 4, Type: assistant.EventToolStarted, ToolUseID: "t1", Tool: "get_work_item", Summary: "get_work_item TF-1"},
-		assistant.Event{Seq: 5, Type: assistant.EventToolFinished, ToolUseID: "t1", Tool: "get_work_item"},
-		assistant.Event{Seq: 6, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "update_work_item TF-1: status → Done",
+		assistant.Event{Seq: 4, Type: assistant.EventToolStarted, ToolUseID: "t1", Tool: "get_items", Summary: "get_items TF-1"},
+		assistant.Event{Seq: 5, Type: assistant.EventToolFinished, ToolUseID: "t1", Tool: "get_items"},
+		assistant.Event{Seq: 6, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items", Summary: "update_items TF-1: status → Done",
 			Input: json.RawMessage(`{"display_id":"TF-1","status":"Done"}`)},
 		assistant.Event{Seq: 7, Type: assistant.EventApprovalResolved, ApprovalID: "a1", Outcome: assistant.OutcomeAllowed},
 		assistant.Event{Seq: 8, Type: assistant.EventError, Code: assistant.ErrCodeUsageLimit},
@@ -1133,10 +1133,10 @@ func TestAssistant_ConsumerPersists(t *testing.T) {
 	if c := content(t, msgs[1]); c["text"] != "Hello" {
 		t.Fatalf("assistant %v", c)
 	}
-	if c := content(t, msgs[2]); c["tool"] != "get_work_item" || c["summary"] != "get_work_item TF-1" || c["is_error"] != false {
+	if c := content(t, msgs[2]); c["tool"] != "get_items" || c["summary"] != "get_items TF-1" || c["is_error"] != false {
 		t.Fatalf("tool %v", c)
 	}
-	if c := content(t, msgs[3]); c["approval_id"] != "a1" || c["outcome"] != "allowed" || c["summary"] != "update_work_item TF-1: status → Done" {
+	if c := content(t, msgs[3]); c["approval_id"] != "a1" || c["outcome"] != "allowed" || c["summary"] != "update_items TF-1: status → Done" {
 		t.Fatalf("approval %v", c)
 	}
 	if in, ok := content(t, msgs[3])["input"].(map[string]any); !ok || in["status"] != "Done" {
@@ -1155,7 +1155,7 @@ func TestAssistant_ApprovalWithoutInputStoresNoInput(t *testing.T) {
 	if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
 		t.Fatal(err)
 	}
-	e.emit(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "s"})
+	e.emit(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items", Summary: "s"})
 	eventually(t, "approval persisted", func() bool { return len(e.repo.messages()) == 2 })
 	c := content(t, e.repo.messages()[1])
 	if _, has := c["input"]; has || c["approval_id"] != "a1" {
@@ -1351,7 +1351,7 @@ func TestAssistant_ConversationPartial(t *testing.T) {
 	e.emit(assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "Done reading."},
 		assistant.Event{Seq: 2, Type: assistant.EventTextDelta, Text: "I will "},
 		assistant.Event{Seq: 3, Type: assistant.EventTextDelta, Text: "update"},
-		assistant.Event{Seq: 4, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_work_item", Summary: "s"})
+		assistant.Event{Seq: 4, Type: assistant.EventApprovalRequested, ApprovalID: "a1", Tool: "update_items", Summary: "s"})
 	var v *AssistantConversationView
 	eventually(t, "seq 4", func() bool {
 		v, _ = e.svc.Conversation(ctx, e.admin, e.admin.UserID, nil, 50)
@@ -1729,7 +1729,7 @@ func TestAssistantSend_ItemChatIgnoresPageContext(t *testing.T) {
 	if turn.Namespace != "acme" {
 		t.Fatalf("namespace %q", turn.Namespace)
 	}
-	if !strings.Contains(turn.SystemPrompt, "This conversation is about work item ADEVT-92 (https://weaver.example/acme/projects/ADEVT/items/92)") {
+	if !strings.Contains(turn.SystemPrompt, "This conversation is about work item acme/ADEVT-92 (https://weaver.example/acme/projects/ADEVT/items/92)") {
 		t.Fatalf("system prompt:\n%s", turn.SystemPrompt)
 	}
 	if c := e.repo.conv(conv); c.APIKeyID == nil {
@@ -1744,7 +1744,7 @@ func TestAssistantSend_GeneralKeepsPageContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := e.runner.turnsCopy()[0]
-	if !strings.Contains(turn.Text, "work item TF-141") || turn.Namespace != "acme" {
+	if !strings.Contains(turn.Text, "work item acme/TF-141") || turn.Namespace != "acme" {
 		t.Fatalf("turn %+v", turn)
 	}
 	if strings.Contains(turn.SystemPrompt, "This conversation is about") {
@@ -2061,7 +2061,7 @@ func TestAssistantClose_StopsAndRevokes(t *testing.T) {
 	if _, err := e.svc.Send(ctx, e.admin, conv, "close it", nil); err != nil {
 		t.Fatal(err)
 	}
-	e.runner.streams[conv] <- assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_work_item", Summary: "s"}
+	e.runner.streams[conv] <- assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items", Summary: "s"}
 	eventually(t, "pending approval", func() bool {
 		v, _ := e.svc.Conversation(ctx, e.admin, conv, nil, 50)
 		return v != nil && len(v.PendingApprovals) == 1

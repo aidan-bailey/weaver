@@ -953,7 +953,7 @@ func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInf
 		d.UserName = d.UserEmail
 	}
 	if item != nil {
-		d.Item = &assistantPromptItem{DisplayID: item.DisplayID(),
+		d.Item = &assistantPromptItem{Ref: qualifiedItem(item.Namespace, item.ProjectKey, item.Number),
 			URL: weburl.WorkItem(s.baseURL, item.Namespace, item.ProjectKey, item.Number)}
 	}
 	return renderAssistantPrompt(d)

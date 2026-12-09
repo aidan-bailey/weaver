@@ -114,9 +114,9 @@ func TestAssistantTagRender_WorkItem(t *testing.T) {
 	block, tags := f.render(t, itemRef("personal", "ADEVT", 22))
 	for _, want := range []string{
 		tagBlockStart + "\n",
-		"### Work item ADEVT-22: Fix it\n",
+		"### Work item personal/ADEVT-22: Fix it\n",
 		"Link: https://weaver.example/personal/projects/ADEVT/items/22\n",
-		"Namespace: personal · Project: ADEVT\n",
+		"Namespace: personal · Project: personal/ADEVT\n",
 		"Type: task · Status: In Progress (in_progress) · Priority: high\n",
 		"Assignee: Ada · Milestone: Launch · Labels: api, bug · Due: 2026-12-20\n",
 		"Description:\nIt is broken.\n",
@@ -165,7 +165,7 @@ func TestAssistantTagRender_DescriptionCleanedAndCut(t *testing.T) {
 	if !strings.Contains(block, "(description cut at 2000 characters)") {
 		t.Fatal("no cut note")
 	}
-	if !strings.Contains(block, "### Work item WEB-1: T (1)") {
+	if !strings.Contains(block, "### Work item personal/WEB-1: T (1)") {
 		t.Fatalf("title not cleaned:\n%s", block[:200])
 	}
 }
@@ -191,15 +191,15 @@ func TestAssistantTagRender_ProjectActivity(t *testing.T) {
 	}
 	block, tags := f.render(t, model.AssistantTagRef{Kind: model.AssistantTagProject, Namespace: "personal", ProjectKey: "WEB"})
 	for _, want := range []string{
-		"### Project WEB: Website\n",
+		"### Project personal/WEB: Website\n",
 		"Link: https://weaver.example/personal/projects/WEB\n",
 		"Namespace: personal\n",
 		"Description: The site.\n",
 		"Repositories: loom, weaver\n",
 		"Items by status category: to do 2 · in progress 1 · done 3 · cancelled 0\n",
-		"In progress:\n- WEB-4 Ship (Ada)\n- WEB-5 Lone (unassigned)\n",
+		"In progress:\n- personal/WEB-4 Ship (Ada)\n- personal/WEB-5 Lone (unassigned)\n",
 		"Open milestones:\n- Launch · due 2026-12-20 · 1/4 done\n- Later · due 2027-01-05 · 0/1 done\n- NoDate · due none · 0/2 done\n",
-		"Recent activity (last 14 days, newest first):\n- 2026-12-08 10:24 UTC · Ada · WEB-4 · status To Do → In Progress\n- 2026-12-07 09:00 UTC · someone · WEB-5 · created",
+		"Recent activity (last 14 days, newest first):\n- 2026-12-08 10:24 UTC · Ada · personal/WEB-4 · status To Do → In Progress\n- 2026-12-07 09:00 UTC · someone · personal/WEB-5 · created",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
@@ -243,7 +243,7 @@ func TestAssistantTagRender_Namespace(t *testing.T) {
 	for _, want := range []string{
 		"### Namespace personal: Personal\n",
 		"Link: https://weaver.example/personal/projects\n",
-		"Projects:\n- ADEVT Agent dev · to do 5 · in progress 2\n- WEB Website · to do 1 · in progress 0",
+		"Projects:\n- personal/ADEVT Agent dev · to do 5 · in progress 2\n- personal/WEB Website · to do 1 · in progress 0",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
@@ -267,9 +267,9 @@ func TestAssistantTagRender_Milestone(t *testing.T) {
 	}
 	block, tags := f.render(t, model.AssistantTagRef{Kind: model.AssistantTagMilestone, Namespace: "personal", ProjectKey: "WEB", MilestoneID: id.String()})
 	for _, want := range []string{
-		"### Milestone WEB:Launch\n",
+		"### Milestone personal/WEB:Launch\n",
 		"Link: https://weaver.example/personal/projects/WEB/milestones/" + id.String() + "\n",
-		"Project: WEB (personal) · Status: open · Due: 2026-12-20 · Progress: 1/4 done\n",
+		"Project: personal/WEB · Status: open · Due: 2026-12-20 · Progress: 1/4 done\n",
 		"Description:\n" + strings.Repeat("d", 1000) + "\n",
 	} {
 		if !strings.Contains(block, want) {
@@ -326,14 +326,14 @@ func TestAssistantTagRender_RepositoryAndMemories(t *testing.T) {
 		model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: f.weaver.Repo.ID.String()})
 	for _, want := range []string{
 		"### Repository loom\nLink: https://weaver.example/personal/projects/ADEVT/repositories/" + f.loom.Repo.ID.String() + "\nURL: https://github.com/aidan/loom\n",
-		"repository_id: " + f.loom.Repo.ID.String() + " (for search_repository_code and read_repository_file)\n",
+		"Repository ID: " + f.loom.Repo.ID.String() + " (pass it as repository to read_code and search_code)\n",
 		"Namespace: personal · Full name: aidan/loom · Default branch: main\n",
 		"Description: The loom.\n",
-		"Linked projects: ADEVT\n",
-		"### Memories of loom\nLink: https://weaver.example/personal/projects/ADEVT/repositories/" + f.loom.Repo.ID.String() + "/memories\nrepository_id: " + f.loom.Repo.ID.String() + " (for search_memories and read_memory)\nNamespace: personal · Repository: loom\nFiles: 3\n- [a](a.md) — first\n- [b](b.md) — second",
-		"### Memories of weaver\nrepository_id: " + f.weaver.Repo.ID.String() + " (for search_memories and read_memory)\nNamespace: personal · Repository: weaver\nFiles: 40\n",
+		"Linked projects: personal/ADEVT\n",
+		"### Memories of loom\nLink: https://weaver.example/personal/projects/ADEVT/repositories/" + f.loom.Repo.ID.String() + "/memories\nRepository ID: " + f.loom.Repo.ID.String() + " (pass it as repository to find_memories)\nNamespace: personal · Repository: loom\nFiles: 3\n- [a](a.md) — first\n- [b](b.md) — second",
+		"### Memories of weaver\nRepository ID: " + f.weaver.Repo.ID.String() + " (pass it as repository to find_memories)\nNamespace: personal · Repository: weaver\nFiles: 40\n",
 		"Files: 40\n",
-		"(index cut: find the rest with search_memories and open files with read_memory)",
+		"(index cut: find_memories searches the rest and reads files by path)",
 	} {
 		if !strings.Contains(block, want) {
 			t.Errorf("block lacks %q:\n%s", want, block)
@@ -372,7 +372,7 @@ func TestAssistantTagRender_MemoriesNoteWhenUpstreamTruncatedIndex(t *testing.T)
 	f.memories[f.loom.Repo.ID] = &MemorySet{
 		Files: make([]model.MemoryVersion, 250), Index: "- [a](a.md) — first\n", IndexTruncated: true}
 	block, _ := f.render(t, model.AssistantTagRef{Kind: model.AssistantTagMemories, RepositoryID: f.loom.Repo.ID.String()})
-	if !strings.Contains(block, "- [a](a.md) — first\n(index cut: find the rest with search_memories and open files with read_memory)") {
+	if !strings.Contains(block, "- [a](a.md) — first\n(index cut: find_memories searches the rest and reads files by path)") {
 		t.Fatalf("no cut note after a short, truncated index:\n%s", block)
 	}
 	f.memories[f.loom.Repo.ID] = &MemorySet{Files: make([]model.MemoryVersion, 1), Index: "- [a](a.md) — first\n"}
@@ -456,7 +456,7 @@ func TestAssistantTagRender_BudgetShortForm(t *testing.T) {
 		t.Fatalf("tags = %d", len(tags))
 	}
 	if !strings.Contains(block, "### Memories of repo0\n") ||
-		!strings.Contains(block, "### Memories of repo9 (details left out for size)\nTag: @repo9:memories\nrepository_id: "+ids[9]+" (for search_memories and read_memory)") {
+		!strings.Contains(block, "### Memories of repo9 (details left out for size)\nTag: @repo9:memories\nRepository ID: "+ids[9]+" (pass it as repository to find_memories)") {
 		t.Fatalf("short form missing:\n%.300s", block)
 	}
 	if strings.Count(block, "(details left out for size)") < 5 {
@@ -483,7 +483,7 @@ func TestAssistantTagRender_RepositoryShortFormNamesLabelLinkAndID(t *testing.T)
 	id := f.loom.Repo.ID.String()
 	want := "### Repository loom (details left out for size)\nTag: @loom\n" +
 		"Link: https://weaver.example/personal/projects/ADEVT/repositories/" + id + "\n" +
-		"repository_id: " + id + " (for search_repository_code and read_repository_file)"
+		"Repository ID: " + id + " (pass it as repository to read_code and search_code)"
 	if sec.short != want {
 		t.Fatalf("short = %q\nwant %q", sec.short, want)
 	}
@@ -542,13 +542,13 @@ func TestActivityLine(t *testing.T) {
 	}
 	for _, c := range cases {
 		c.a.At, c.a.Actor, c.a.ItemNumber = at, "Ada", 4
-		want := "2026-12-08 10:24 UTC · Ada · WEB-4 · " + c.want
-		if got := activityLine(c.a, "WEB"); got != want {
+		want := "2026-12-08 10:24 UTC · Ada · personal/WEB-4 · " + c.want
+		if got := activityLine(c.a, "personal/WEB"); got != want {
 			t.Errorf("%s: got %q, want %q", c.name, got, want)
 		}
 	}
 	a := model.TagActivity{At: at.In(time.FixedZone("x", 3600)), ItemNumber: 1, EventType: "created"}
-	if got := activityLine(a, "WEB"); got != "2026-12-08 10:24 UTC · someone · WEB-1 · created" {
+	if got := activityLine(a, "personal/WEB"); got != "2026-12-08 10:24 UTC · someone · personal/WEB-1 · created" {
 		t.Errorf("anonymous or non-UTC: %q", got)
 	}
 }

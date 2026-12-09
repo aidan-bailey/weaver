@@ -4,7 +4,10 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"strconv"
 	"text/template"
+
+	"github.com/aidan-bailey/weaver/internal/model"
 )
 
 //go:embed assistant_prompt.tmpl
@@ -23,8 +26,25 @@ type assistantPromptData struct {
 
 // assistantPromptItem is the work item an item conversation is about.
 type assistantPromptItem struct {
-	DisplayID string
-	URL       string
+	Ref string // namespace/KEY-N, from qualifiedItem
+	URL string
+}
+
+// qualifiedProject names a project the way the assistant passes it to a
+// Weaver tool: "namespace/KEY". The assistant's MCP server has no home
+// namespace to break a tie, so a bare key that two namespaces share would fail.
+// An empty slug is the default namespace, as in weburl.Segment.
+func qualifiedProject(namespaceSlug, key string) string {
+	if namespaceSlug == "" {
+		namespaceSlug = model.DefaultNamespaceSlug
+	}
+	return namespaceSlug + "/" + key
+}
+
+// qualifiedItem names a work item the way the assistant passes it to a Weaver
+// tool: "namespace/KEY-N".
+func qualifiedItem(namespaceSlug, key string, number int) string {
+	return qualifiedProject(namespaceSlug, key) + "-" + strconv.Itoa(number)
 }
 
 // renderAssistantPrompt renders the assistant's whole system prompt. The

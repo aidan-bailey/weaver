@@ -94,8 +94,8 @@ func TestRenderAgentPrompt_CutsDescription(t *testing.T) {
 	if len(got) > loomMaxPromptBytes {
 		t.Fatalf("prompt is %d bytes, over %d", len(got), loomMaxPromptBytes)
 	}
-	if !strings.Contains(got, "get_work_item") || !strings.Contains(got, "was cut") {
-		t.Fatal("a cut description must say so and point at get_work_item")
+	if !strings.Contains(got, "get_items") || !strings.Contains(got, "was cut") {
+		t.Fatal("a cut description must say so and point at get_items")
 	}
 	if !strings.Contains(got, "Start with the API side only.") || !strings.Contains(got, "Prefix every commit message with [PROJ-23].") {
 		t.Fatal("only the description may be cut")

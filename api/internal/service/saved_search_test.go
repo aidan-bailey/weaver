@@ -191,6 +191,22 @@ func TestSavedSearchCreate_InvalidViewMode_Validation(t *testing.T) {
 	}
 }
 
+func TestSavedSearchCreate_GraphViewMode(t *testing.T) {
+	svc, _, projectRepo, memberRepo := newTestSavedSearchService()
+	info := userAuthInfo()
+	setupSSProject(t, projectRepo, memberRepo, info, model.ProjectRoleMember)
+
+	input := validCreateSSInput()
+	input.ViewMode = "graph"
+	got, err := svc.Create(context.Background(), info, "SS", input)
+	if err != nil {
+		t.Fatalf("Create with the graph view: %v", err)
+	}
+	if got.ViewMode != "graph" {
+		t.Fatalf("ViewMode = %q, want graph", got.ViewMode)
+	}
+}
+
 func TestSavedSearchList_ReturnsUserAndShared(t *testing.T) {
 	svc, ssRepo, projectRepo, memberRepo := newTestSavedSearchService()
 	info := userAuthInfo()

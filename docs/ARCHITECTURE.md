@@ -629,6 +629,34 @@ an admin, one query for the page's GitHub App installations
 (`GitHubAppService.AuthSourcesFor`, `namespace_id = ANY($1)`) and one for mirror statuses;
 `TestListAcross_AuthSourcesBatched` pins the installation lookup.
 
+### Work item graph
+
+Both item lists, `GET /api/v1/projects/{projectKey}/items` and the global `GET /api/v1/items`,
+take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
+`relations` holds each relation with an end on the page and both ends readable (`id`, `source_id`,
+`target_id`, `relation_type`). `related_items` holds the readable ends that are not on the page,
+with `display_id`, `project_key`, `item_number`, `type`, `title`, `status`, `status_category` and
+`namespace_slug` (for links, since two namespaces can share a key). The project list also fills
+`status_category` on its rows under `include`, as the global list always does. *Readable* is the
+parent-summary rule in `api/internal/service/sub_item.go` (a global admin, a system key, or a
+non-`customer` membership in the end's project), and a relation with an unreadable end is left
+out entirely, so no relation reveals an item the caller cannot read. The lookup
+(`WorkItemService.RelationsForItems`, `api/internal/service/item_relations.go`) is one
+`ListTouchingItems` query per page, `= ANY($1)` over the page's item IDs, plus one membership
+lookup when a related end lies outside the page; without `include` nothing extra runs and the
+response is unchanged. Saved searches accept `view_mode` `graph` beside `list` and `board`;
+`include` is not a filter and is never stored in one.
+
+On the web, both items pages (`web/src/pages/WorkItemListPage.tsx` and `web/src/pages/GlobalItemsPage.tsx`) offer a Graph view
+beside List and Board (`?view=graph`). `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
+loads the filtered items page by page with `include=relations`, `limit=100`, up to 1,000 items,
+and says so when it stops short. The pure model, which turns the items and relations into nodes,
+edges, states (can start, blocked, ready to close) and stand-ins for parents a filter hides, is
+`web/src/utils/workItemGraph.ts`, with its paint rules in `web/src/utils/workItemGraphPaint.ts`.
+The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
+lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
+one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per

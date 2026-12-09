@@ -65,3 +65,15 @@ func TestBlockingQueries_ReadTheViews(t *testing.T) {
 		}
 	}
 }
+
+// The query runs only against Postgres; test/e2e/tests/workitems/graph-view.spec.ts proves its results.
+func TestRelationsTouchingItemsQuery_Shape(t *testing.T) {
+	requireAll(t, "relationsTouchingItems", relationsTouchingItemsQuery,
+		"r.source_id = ANY($1)", "r.target_id = ANY($1)",
+		"sw.deleted_at IS NULL", "tw.deleted_at IS NULL",
+		"sp.deleted_at IS NULL", "tp.deleted_at IS NULL",
+		"COALESCE(sn.slug, 'default')", "COALESCE(tn.slug, 'default')",
+		"work_item_categories",
+		"ORDER BY r.created_at ASC, r.id ASC",
+	)
+}

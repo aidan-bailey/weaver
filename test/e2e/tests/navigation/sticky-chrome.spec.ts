@@ -70,6 +70,14 @@ test.describe('Sticky top bar and sidebar', () => {
     await scrollDown(page);
     await expectChromeInView(page);
   });
+
+  test('stay in view when the agent workspace scrolls', async ({ page }) => {
+    await page.goto('/user/agents');
+    await waitForPageReady(page);
+    await makePageLong(page);
+    await scrollDown(page);
+    await expectChromeInView(page);
+  });
 });
 
 // A page's title row stays where it is, below the top bar, while its content

@@ -1,4 +1,4 @@
-import { Outlet, useNavigate, useMatch } from 'react-router-dom'
+import { Outlet, useNavigate, useMatch, useLocation } from 'react-router-dom'
 
 import { useTranslation } from 'react-i18next'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
@@ -30,6 +30,7 @@ import { useAssistantPanel } from '@/hooks/useAssistantPanel'
 import { useAgentDock } from '@/hooks/useAgentDock'
 import { useNeedsYouCount } from '@/hooks/useAgentSession'
 import { AgentDock } from '@/components/agent/AgentDock'
+import { isWorkspacePath } from '@/utils/agentWorkspace'
 import { AssistantPanel } from '@/components/assistant/AssistantPanel'
 
 export function AppShell() {
@@ -165,6 +166,7 @@ function AppShellContent() {
   useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, toggleAssistant, assistantAvailable)
 
   const agentDock = useAgentDock()
+  const { pathname } = useLocation()
   const needsYouCount = useNeedsYouCount()
   // Works from the dock's own reply box too, so Ctrl+; also closes it.
   useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, agentDock.toggle, agentDock.available)
@@ -338,7 +340,7 @@ function AppShellContent() {
           </main>
           <PoweredByFooter />
         </div>
-        {agentDock.open ? <AgentDock /> : assistantAvailable && assistantOpen && <AssistantPanel />}
+        {agentDock.open ? !isWorkspacePath(pathname) && <AgentDock /> : assistantAvailable && assistantOpen && <AssistantPanel />}
       </div>
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} projectKey={activeProjectKey} />
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

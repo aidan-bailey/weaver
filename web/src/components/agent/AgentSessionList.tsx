@@ -4,22 +4,13 @@ import type { MyAgentSession } from '@/api/agentSessions'
 import { dockItemOfRow, sameDockItem, spansNamespaces, type DockItem } from '@/utils/agentDock'
 import { AGENT_BADGE_COLOR, agentBadge } from '@/utils/agentSession'
 import { itemPath } from '@/utils/globalView'
+import { AGENT_DOT } from './styles'
 
 interface AgentSessionListProps {
   rows: MyAgentSession[]
   /** The item the dock shows; its chip is marked current. */
   current: DockItem | null
   onPick: (row: MyAgentSession) => void
-}
-
-/** A Badge colour (components/ui/Badge.tsx) to the dot's background. */
-const DOT: Record<(typeof AGENT_BADGE_COLOR)[keyof typeof AGENT_BADGE_COLOR], string> = {
-  gray: 'bg-gray-400',
-  blue: 'bg-blue-500',
-  green: 'bg-green-500',
-  yellow: 'bg-yellow-500',
-  red: 'bg-red-500',
-  indigo: 'bg-indigo-500',
 }
 
 /** A click the browser should handle itself: another button, or a modifier (new tab, new window). */
@@ -65,7 +56,7 @@ export function AgentSessionList({ rows, current, onPick }: AgentSessionListProp
                     : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
                 }`}
               >
-                <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${DOT[AGENT_BADGE_COLOR[badge]]}`} />
+                <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${AGENT_DOT[AGENT_BADGE_COLOR[badge]]}`} />
                 {displayId}
               </a>
               <span

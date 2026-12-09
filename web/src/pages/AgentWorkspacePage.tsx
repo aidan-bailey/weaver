@@ -1,0 +1,115 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import { ArrowLeft } from 'lucide-react'
+import { AgentItemHeader } from '@/components/agent/AgentItemHeader'
+import { AgentRail } from '@/components/agent/AgentRail'
+import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
+import { Spinner } from '@/components/ui/Spinner'
+import { useAgentDock } from '@/hooks/useAgentDock'
+import { useMyAgentSessions } from '@/hooks/useAgentSession'
+import { LG_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
+import { usePublicSettings } from '@/hooks/useSystemSettings'
+import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
+import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
+
+/**
+ * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
+ * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
+ * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
+ */
+export function AgentWorkspacePage() {
+  const { t } = useTranslation()
+  const { pathname } = useLocation()
+  const { available } = useAgentDock()
+  const { isPending: settingsPending } = usePublicSettings()
+  const { data: rows, error } = useMyAgentSessions(available)
+  const selection = useMemo(() => workspaceItemFromPath(pathname), [pathname])
+  const [kept, setKept] = useState<DockItem | null>(null)
+  const nextKept = keptWorkspaceItem(selection, kept, rows)
+  useEffect(() => {
+    if (nextKept && !kept) setKept(nextKept)
+  }, [nextKept, kept])
+  const shown = resolveDockItem(selection, nextKept, rows)
+  const isLg = useMediaQuery(LG_MEDIA_QUERY)
+  // The chat column shows the selected agent, or while the list loads with nothing selected, a spinner. Below lg it
+  // takes the rail's place, so with nothing selected it isn't rendered at all: no hidden chat polls its session.
+  const chatColumn = !!selection || (isLg && (!!shown || (rows === undefined && !error)))
+  // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
+  // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
+  useRefreshStaleAgentRows(available && chatColumn ? shown : null, rows)
+  const [descriptionOpen, setDescriptionOpen] = useState(false)
+
+  const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
+
+  if (settingsPending) {
+    return (
+      <>
+        {heading}
+        <div className="flex justify-center py-12">
+          <Spinner />
+        </div>
+      </>
+    )
+  }
+
+  if (!available) {
+    return (
+      <>
+        {heading}
+        <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">
+          <p className="text-sm text-gray-500 dark:text-gray-400">{t('agents.loomOff')}</p>
+        </div>
+      </>
+    )
+  }
+
+  const railClass = selection
+    ? 'hidden lg:flex lg:w-72 lg:shrink-0'
+    : chatColumn
+      ? 'flex w-full lg:w-72 lg:shrink-0'
+      : 'flex w-full'
+
+  return (
+    <>
+      {heading}
+      <div className="flex h-[calc(100dvh-var(--app-header-h)-3rem)] min-h-0 gap-4">
+        <AgentRail rows={rows} error={error} current={shown} className={`${railClass}${chatColumn ? ' lg:border-r' : ''}`} />
+        {chatColumn && (
+          <div className="flex min-w-0 flex-1 flex-col">
+            {shown ? (
+              <>
+                <Link
+                  to={AGENT_WORKSPACE_PATH}
+                  className="mb-2 flex items-center gap-1 text-sm text-indigo-600 hover:underline lg:hidden dark:text-indigo-400"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden />
+                  {t('agentWorkspace.backToList')}
+                </Link>
+                <AgentItemHeader
+                  item={shown}
+                  rowTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title}
+                  descriptionOpen={descriptionOpen}
+                  onToggleDescription={() => setDescriptionOpen((o) => !o)}
+                />
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <AgentSessionPane
+                    key={`${shown.namespace}/${shown.projectKey}-${shown.itemNumber}`}
+                    namespace={shown.namespace}
+                    projectKey={shown.projectKey}
+                    itemNumber={shown.itemNumber}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-1 items-center justify-center">
+                <Spinner />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  )
+}

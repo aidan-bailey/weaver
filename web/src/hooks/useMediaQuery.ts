@@ -1,0 +1,17 @@
+import { useCallback, useSyncExternalStore } from 'react'
+
+/** Tailwind's `lg` breakpoint (v4 defaults: 64rem). Keep it in step with the `lg:` classes it stands beside. */
+export const LG_MEDIA_QUERY = '(min-width: 64rem)'
+
+/** Whether the media query matches now; re-renders when that changes. The first render already has the right value. */
+export function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const list = window.matchMedia(query)
+      list.addEventListener('change', onChange)
+      return () => list.removeEventListener('change', onChange)
+    },
+    [query],
+  )
+  return useSyncExternalStore(subscribe, () => window.matchMedia(query).matches)
+}

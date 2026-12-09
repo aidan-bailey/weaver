@@ -19,9 +19,7 @@ import { NamespaceIcon } from '@/components/NamespaceIcon'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { SLAIndicator } from '@/components/SLAIndicator'
-import { AppSidebar } from '@/components/AppSidebar'
-import { useSidebar } from '@/contexts/SidebarContext'
-import { useLayout } from '@/contexts/LayoutContext'
+import { UserLayout } from '@/components/UserLayout'
 import { useInboxItems, useRemoveFromInbox, useReorderInboxItem, useClearCompletedInbox, useAddToInbox } from '@/hooks/useInbox'
 import { useAllProjects } from '@/hooks/useProjects'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
@@ -1081,21 +1079,13 @@ function MobileProjectFilterContent({ projectOptions, selectedProjects, setSelec
 // --- Layout Page ---
 
 export default function UserPage() {
-  const { collapsed } = useSidebar('app')
-  const { containerClass } = useLayout()
-
   return (
-    <div className={`${containerClass(true)} py-6 h-full flex flex-col`}>
-      <div className={`flex flex-1 min-h-0 transition-all duration-200 ${collapsed ? 'gap-4' : 'gap-8'}`}>
-        <AppSidebar />
-        <div className="flex-1 min-w-0">
-          <Routes>
-            <Route path="inbox" element={<InboxListPage />} />
-            <Route path="feed" element={<FeedPage />} />
-            <Route path="watchlist" element={<WatchlistPage />} />
-          </Routes>
-        </div>
-      </div>
-    </div>
+    <UserLayout>
+      <Routes>
+        <Route path="inbox" element={<InboxListPage />} />
+        <Route path="feed" element={<FeedPage />} />
+        <Route path="watchlist" element={<WatchlistPage />} />
+      </Routes>
+    </UserLayout>
   )
 }

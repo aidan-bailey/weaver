@@ -14,8 +14,8 @@ The E2E compose file publishes no host ports, so a stack under its own project n
 C="docker compose -f docker-compose.e2e.yml -p weaver-e2e-<you>"
 $C build
 $C up -d --wait api web worker mailpit loom-stub assistant-stub github-stub graphiti-stub ollama-stub
-mkdir -p /tmp/e2e-auth && chmod 777 /tmp/e2e-auth
-R="$C run --rm --no-deps -v /tmp/e2e-auth:/e2e/.auth playwright"
+mkdir -p /tmp/e2e-auth-<you> && chmod 777 /tmp/e2e-auth-<you>
+R="$C run --rm --no-deps -v /tmp/e2e-auth-<you>:/e2e/.auth playwright"
 $R --project=setup
 $R --project=chromium-setup --no-deps
 $R --project=chromium --no-deps tests/workitems/<spec>.spec.ts
@@ -35,6 +35,7 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 - **After `up -d` recreates `api` (a changed `environment`, a rebuilt image), run `$C restart web`.** nginx resolved the old container's address at start, so every request answers `502 Bad Gateway` (`Create user failed (502)` from a fixture) until `web` restarts.
 - **Start `worker`.** Without it, events never run: notifications, emails and repository syncs never happen.
 - **Mount `.auth`.** `setup` writes the admin token to `/e2e/.auth/admin.json`; each `compose run --rm` is a new container, so without the mount the next project finds no token.
+- **Name the `.auth` directory for your session (`/tmp/e2e-auth-<you>`, matching `weaver-e2e-<you>`), never a bare `/tmp/e2e-auth`.** A host path is shared by every session's stack, but each stack has its own database, so another session's `setup` run overwrites this stack's admin token and the next run logs in with a token its API doesn't know.
 - **`--no-deps` skips `admin`, and with it the global settings `admin` specs leave behind.** A spec that relies on one passes in the full suite and fails here, or the reverse.
 - **A spec under `tests/admin/` belongs to the `admin` project, which needs only `setup`.** Run `$R --project=setup`, then `$R --project=admin --no-deps tests/admin/<spec>.spec.ts`; `chromium-setup` is not needed.
 - **The `playwright` container writes its report and test-results directories into `test/e2e/` as root.** Both are git-ignored, but `rm -rf` from the host fails with `Permission denied`; remove them with `docker run --rm -v "$PWD/test/e2e:/x" alpine rm -rf /x/playwright-report /x/test-results`.

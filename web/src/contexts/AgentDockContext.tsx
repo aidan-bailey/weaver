@@ -8,13 +8,13 @@ import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import {
   AGENT_DOCK_OPEN_PREF,
   dockAvailable,
-  dockItemFromPath,
   resolveDockItem,
   resolveDocks,
   sameDockItem,
   type DockItem,
   type DockOpen,
 } from '@/utils/agentDock'
+import { dockRouteItem } from '@/utils/agentWorkspace'
 import { AgentDockContext, type AgentDockContextValue } from './agentDockContext'
 
 /**
@@ -61,7 +61,7 @@ export function AgentDockProvider({ children }: { children: ReactNode }) {
   const mineError = query.data ? null : query.error
 
   // The item the dock is on: the route's, else the last one shown, else the strip's first row.
-  const route = useMemo(() => dockItemFromPath(location.pathname), [location.pathname])
+  const route = useMemo(() => dockRouteItem(location.pathname), [location.pathname])
   const [last, setLast] = useState<DockItem | null>(null)
   const item = resolveDockItem(route, last, mine)
   useEffect(() => {

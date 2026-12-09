@@ -1,17 +1,16 @@
-import { useEffect, type ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQueryClient } from '@tanstack/react-query'
-import { Bot, X } from 'lucide-react'
+import { Bot, Maximize2, X } from 'lucide-react'
 import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
 import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Spinner } from '@/components/ui/Spinner'
-import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
-import { MY_AGENTS_KEY, NEEDS_YOU_KEY, useAgentSession } from '@/hooks/useAgentSession'
 import { useAgentDock } from '@/hooks/useAgentDock'
 import { useDockWidth } from '@/hooks/useDockWidth'
-import { AGENT_DOCK_WIDTH_PREF, dockItemOfRow, paneNamespace, rowOutOfDate, sameDockItem } from '@/utils/agentDock'
+import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
+import { AGENT_DOCK_WIDTH_PREF } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
+import { workspacePath } from '@/utils/agentWorkspace'
 import { itemPath } from '@/utils/globalView'
 import { AgentSessionList } from './AgentSessionList'
 import { AgentSessionPane } from './AgentSessionPane'
@@ -22,26 +21,11 @@ import { AgentSessionPane } from './AgentSessionPane'
  */
 export function AgentDock(): ReactElement {
   const { t } = useTranslation()
-  const qc = useQueryClient()
   const { guardedNavigate } = useNavigationGuard()
-  const { activeNamespace } = useNamespaceContext()
   const { setOpen, item, mine, mineError } = useAgentDock()
   const { width, onResize, onCommit, onReset } = useDockWidth(AGENT_DOCK_WIDTH_PREF)
 
-  // The shown agent's own view is polled faster than the strip, so when it disagrees with the strip's
-  // row the lists are stale: refetch them. This is the pane's cache entry, so it costs no request.
-  const { data: view } = useAgentSession(item?.projectKey ?? '', item?.itemNumber ?? 0, {
-    enabled: !!item,
-    tabOpen: true,
-    namespace: item ? paneNamespace(item.namespace, activeNamespace?.slug) : undefined,
-  })
-  const row = mine?.find((r) => sameDockItem(dockItemOfRow(r), item))
-  const stale = rowOutOfDate(row, view)
-  useEffect(() => {
-    if (!stale) return
-    void qc.invalidateQueries({ queryKey: MY_AGENTS_KEY })
-    void qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
-  }, [stale, qc])
+  useRefreshStaleAgentRows(item, mine)
 
   return (
     <aside aria-label={t('agentDock.title')} className={DOCK_ASIDE_CLASS} style={dockWidthStyle(width)} data-testid="agent-dock">
@@ -56,6 +40,15 @@ export function AgentDock(): ReactElement {
       <header className="flex items-center gap-2 border-b border-gray-200 px-4 py-2.5 dark:border-gray-700">
         <Bot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden />
         <h2 className="flex-1 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('agentDock.title')}</h2>
+        <button
+          type="button"
+          onClick={() => guardedNavigate(workspacePath(item))}
+          aria-label={t('agentDock.expand')}
+          data-testid="agent-dock-expand"
+          className="rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
+        >
+          <Maximize2 className="h-4 w-4" />
+        </button>
         <button
           type="button"
           onClick={() => setOpen(false)}

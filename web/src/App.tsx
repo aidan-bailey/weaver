@@ -31,6 +31,8 @@ import { GlobalItemsPage } from '@/pages/GlobalItemsPage'
 import { GlobalMilestonesPage } from '@/pages/GlobalMilestonesPage'
 import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
 import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
+import { AgentWorkspacePage } from '@/pages/AgentWorkspacePage'
+import { UserLayout } from '@/components/UserLayout'
 import { SidebarLayout } from '@/components/SidebarLayout'
 import { NamespaceSettingsPage } from '@/pages/NamespaceSettingsPage'
 import { Spinner } from '@/components/ui/Spinner'
@@ -107,6 +109,8 @@ export default function App() {
               <Route path="settings" element={<NamespaceSettingsPage />} />
             </Route>
           </Route>
+          {/* Declared here, not in /user/*, so /user/agents outranks /:namespace/agents */}
+          <Route path="/user/agents/*" element={<UserLayout><AgentWorkspacePage /></UserLayout>} />
           <Route path="/user/*" element={<UserPage />} />
           <Route path="/preferences/*" element={<PreferencesPage />} />
           {/* Declared here, not in a splat route, so /admin/repositories outranks /:namespace/repositories */}

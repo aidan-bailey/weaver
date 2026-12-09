@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useGlobalAgentSessions } from '@/hooks/useGlobal'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
+import { AgentWorkspaceLink } from '@/components/agent/AgentWorkspaceLink'
 import { AgentStatusBadge } from '@/components/agent/AgentStatusBadge'
 import { GlobalPageBody, GlobalPageHeader } from '@/components/GlobalPage'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
@@ -32,7 +33,9 @@ export function GlobalAgentsPage() {
         namespaces={namespaces}
         selected={selected}
         onSelectedChange={setSelected}
-      />
+      >
+        <AgentWorkspaceLink />
+      </GlobalPageHeader>
 
       {!enabled ? (
         <div className="border border-dashed border-gray-300 dark:border-gray-600 rounded-lg p-6 text-center">

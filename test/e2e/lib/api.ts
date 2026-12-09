@@ -196,8 +196,9 @@ export async function updateWorkItem(
   projectKey: string,
   itemNumber: number,
   data: Record<string, unknown>,
+  namespace = 'default',
 ): Promise<void> {
-  const res = await request.patch(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}`, {
+  const res = await request.patch(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}`, {
     headers: { Authorization: `Bearer ${token}` },
     data,
   });

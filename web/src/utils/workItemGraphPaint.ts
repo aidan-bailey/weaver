@@ -34,7 +34,7 @@ const LIGHT: WorkItemGraphColors = {
   halo: '#f59e0b', // amber-500
   subItemEdge: '#9ca3af', // gray-400
   blocksEdge: '#dc2626', // red-600
-  relatedEdge: '#6366f1', // indigo-500
+  relatedEdge: '#6b7280', // gray-500
   faded: '#e5e7eb', // gray-200
 }
 
@@ -50,7 +50,7 @@ const DARK: WorkItemGraphColors = {
   halo: '#fbbf24', // amber-400
   subItemEdge: '#6b7280', // gray-500
   blocksEdge: '#f87171', // red-400
-  relatedEdge: '#818cf8', // indigo-400
+  relatedEdge: '#9ca3af', // gray-400
   faded: '#374151', // gray-700
 }
 

@@ -129,6 +129,14 @@ describe('workItemGraphColors', () => {
     expect(dark.label).not.toBe(colors.label)
     expect(dark.todo).not.toBe(colors.todo)
   })
+
+  it('draws related lines in a gray of their own, apart from sub-item lines', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const c = workItemGraphColors(theme)
+      expect(c.relatedEdge).not.toBe(c.subItemEdge)
+      expect(c.relatedEdge).toMatch(/^#(6b7280|9ca3af)$/)
+    }
+  })
 })
 
 describe('fadeColor', () => {

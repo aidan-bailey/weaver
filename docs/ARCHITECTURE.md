@@ -361,9 +361,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   namespaces are re-enabled.
 - `GET /user/agent-sessions` (`AgentSessionService.ListMine`) returns the caller's active sessions
   on items assigned to them, closing ones included, in projects where they hold a read role,
-  across namespaces, in the dock strip's order. The order is waiting on you first, then oldest
-  first. The dock (while open) and the workspace poll it every 30 s, and refresh it and the needs-you list when the
-  shown session's live read disagrees with its row.
+  across namespaces, in the order the dock's strip and the assistant's list keep. The order is
+  waiting on you first, then oldest first. The dock (while open), the assistant panel (while open)
+  and the workspace poll it every 30 s; the dock and the workspace refresh it and the needs-you list
+  when the shown session's live read disagrees with its row.
 - Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
   `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
   through the `close_step` machine (`wrapping_up`, `pausing`, `waiting_jobs`, `copying`,
@@ -420,7 +421,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the Agents dock or the workspace shows, 30 s otherwise
-  (the item header's badge, the dock's strip, the Feed's list). The conversation components in
+  (the item header's badge, the dock's strip, the assistant's list, the Feed's list). The conversation components in
   `web/src/components/agent/` are ported from loom's web app.
 
 ### AI assistant
@@ -432,9 +433,14 @@ Weaver's MCP server. It runs in the `assistant` container (Compose profile `assi
 Claude credentials.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item. A chat is a tab in the panel; the panel opens or drafts the tab for the item on
-  the current route, and a draft becomes a conversation on its first message. Design:
-  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`.
+  per work item. The panel's top line names the chat it shows and opens its list: General, then
+  one row per item, merged in the browser from the open chats and the user's active agents
+  (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
+  (`web/src/utils/assistantList.ts`). The panel opens or drafts the chat for the item on the
+  current route, or for a row picked in the list without navigating, and a draft becomes a
+  conversation on its first message. Designs:
+  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md` and
+  `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md` (its first step).
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -466,7 +472,7 @@ Claude credentials.
   processes the runner no longer has.
 - The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
   fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a tab
+  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
@@ -475,7 +481,7 @@ Claude credentials.
   `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
   from the one-General-and-one-per-item unique index, which is therefore partial, so an
   `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
-  creates one; it is never listed as a tab, sends no page context (so only global and personal
+  creates one; it is never listed, sends no page context (so only global and personal
   skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for

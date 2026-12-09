@@ -317,8 +317,8 @@ function syncFocus(graph: Graph, renderer: Renderer, tracker: FocusTracker, all 
 
 /**
  * Turns the graph into `next` in place: positions stay, and a new node starts near its placed
- * neighbours (or, with none, inside the frozen `frame`). Every node and line then takes its data and
- * its colours for the theme again.
+ * neighbours (or, with none, inside the frozen `frame`). Every node and line that stays takes its
+ * data and its colours for the theme again.
  */
 function mergeGraph(
   graph: Graph,
@@ -333,6 +333,17 @@ function mergeGraph(
   })
   graph.forEachNode((id) => {
     if (!next.nodes.has(id)) graph.dropNode(id)
+  })
+
+  // Update what stays first: Sigma indexes an addition on its next render, and throws ("can't be
+  // repaint") if a bulk attribute update reaches an item it has not indexed yet.
+  graph.updateEachNodeAttributes((id, a) => {
+    const node = next.nodes.get(id)
+    return node ? { ...a, ...node, ...nodeColors(colors, node) } : a
+  })
+  graph.updateEachEdgeAttributes((id, a) => {
+    const edge = edges.get(id)
+    return edge ? { ...a, ...edge, ...edgeColors(colors, edge) } : a
   })
 
   const { jitter, fallbackScale } = placementScales(frame)
@@ -356,14 +367,6 @@ function mergeGraph(
     if (e.source === e.target || graph.hasEdge(e.key)) continue
     graph.addEdgeWithKey(e.key, e.source, e.target, { ...e, ...edgeColors(colors, e) })
   }
-  graph.updateEachNodeAttributes((id, a) => {
-    const node = next.nodes.get(id)
-    return node ? { ...a, ...node, ...nodeColors(colors, node) } : a
-  })
-  graph.updateEachEdgeAttributes((id, a) => {
-    const edge = edges.get(id)
-    return edge ? { ...a, ...edge, ...edgeColors(colors, edge) } : a
-  })
 }
 
 /**

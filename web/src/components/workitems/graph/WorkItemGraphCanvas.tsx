@@ -403,7 +403,6 @@ export default function WorkItemGraphCanvas({
   const focusSeqRef = useRef(0)
   // The latest props, for the handlers given to Sigma and the worker once.
   const handlers = useRef<Handlers>({ onHover, onOpen })
-  const modelRef = useRef(graph)
   const colorsRef = useRef(colors)
   const showUnlinkedRef = useRef(showUnlinked)
   const shownUnlinkedRef = useRef(showUnlinked)
@@ -415,7 +414,6 @@ export default function WorkItemGraphCanvas({
 
   useEffect(() => {
     handlers.current = { onHover, onOpen }
-    modelRef.current = graph
     showUnlinkedRef.current = showUnlinked
   })
 

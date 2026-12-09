@@ -149,6 +149,16 @@ test.describe('include=relations', () => {
       status_category: 'todo',
     });
 
+    // From the bug's page the same relation comes back with the task as its off-page end: the
+    // relation is stored on the task (its source), so this exercises the query's target_id half.
+    const fromBug = await listItems(request, testUser.token, testProject.key, '?include=relations&type=bug');
+    expect(fromBug.status).toBe(200);
+    expect(fromBug.body.data).toHaveLength(1);
+    expect(fromBug.body.relations).toHaveLength(1);
+    expect([fromBug.body.relations[0].source_id, fromBug.body.relations[0].target_id].sort()).toEqual([task.id, bug.id].sort());
+    expect(fromBug.body.related_items).toHaveLength(1);
+    expect(fromBug.body.related_items[0]).toMatchObject({ display_id: task.display_id, type: 'task' });
+
     await api.deleteWorkItem(request, testUser.token, testProject.key, bug.item_number);
     const after = await listItems(request, testUser.token, testProject.key, '?include=relations&type=task');
     expect(after.status).toBe(200);
@@ -218,7 +228,7 @@ test.describe('Graph view', () => {
     const tooltip = page.getByRole('tooltip');
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText(blocked.display_id);
-    await expect(tooltip).toContainText('Blocked');
+    await expect(tooltip.getByText('Blocked', { exact: true })).toBeVisible();
     await expect(tooltip).toContainText('Blocked by');
     await expect(tooltip).toContainText(blocker.display_id);
     await expect.poll(() => highlightedNodes(page)).toEqual(expect.arrayContaining([blocked.display_id, blocker.display_id]));
@@ -235,6 +245,21 @@ test.describe('Graph view', () => {
     // A plain click opens it here.
     await page.mouse.click(point.x, point.y);
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+  });
+
+  test('a selection made in List does not follow the user into Graph', async ({ request, testUser, testProject, page }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    const row = page.getByRole('row').filter({ hasText: blocked.display_id });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await row.getByRole('checkbox').check();
+    await expect(page.getByText('1 selected')).toBeVisible();
+
+    await graphButton(page).click();
+    await waitReady(page);
+    await expect(page.getByText('1 selected')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Clear', exact: true })).toHaveCount(0);
   });
 
   test('Find moves to a match and shows a hidden unlinked item', async ({ request, testUser, testProject, page }) => {

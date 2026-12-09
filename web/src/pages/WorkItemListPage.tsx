@@ -754,7 +754,7 @@ export function WorkItemListPage() {
       <TransitionWarningsBanner messages={bulkWarnings} onDismiss={() => setBulkWarnings([])} />
 
       {/* Bulk action toolbar */}
-      {!readOnly && selected.size > 0 && (
+      {!readOnly && !isGraph && selected.size > 0 && (
         <div className="flex items-center gap-3 rounded-md bg-indigo-50 dark:bg-indigo-900/30 px-4 py-2">
           <span className="text-sm font-medium text-indigo-700 dark:text-indigo-300">{t('workitems.selected', { count: selected.size })}</span>
           <div className="w-40">

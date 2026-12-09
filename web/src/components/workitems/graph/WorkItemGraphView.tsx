@@ -194,8 +194,9 @@ function Legend({ colors }: { colors: WorkItemGraphColors }) {
   const fills: { key: string; color: string }[] = [
     { key: 'todo', color: colors.todo },
     { key: 'in_progress', color: colors.inProgress },
-    { key: 'done', color: colors.done },
-    { key: 'cancelled', color: colors.cancelled },
+    // The canvas always draws done and cancelled nodes faded.
+    { key: 'done', color: fadeColor(colors, colors.done) },
+    { key: 'cancelled', color: fadeColor(colors, colors.cancelled) },
   ]
   const ring = (color: string) => ({ boxShadow: `inset 0 0 0 2px ${color}` })
   return (
@@ -333,7 +334,10 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: W
       </div>
     )
   } else if (graph) {
+    // The tooltip shows the node as the graph holds it now, so a refresh that changes or removes
+    // the hovered item updates or clears it while the pointer is still.
     const shown = hover && hover.layoutKey === layoutKey ? hover : null
+    const shownNode = shown ? graph.nodes.get(shown.node.id) : undefined
     body = (
       <div ref={stageRef} className="relative">
         <ChunkErrorBoundary message={t('workitems.graph.loadFailed')} retryLabel={t('workitems.graph.retry')}>
@@ -368,10 +372,10 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: W
               }}
               onOpen={onOpen}
             />
+            <Legend colors={colors} />
           </Suspense>
         </ChunkErrorBoundary>
-        <Legend colors={colors} />
-        {shown && <NodeTooltip hover={shown} graph={graph} />}
+        {shown && shownNode && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} />}
       </div>
     )
   }

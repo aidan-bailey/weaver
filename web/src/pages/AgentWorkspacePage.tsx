@@ -30,7 +30,8 @@ export function AgentWorkspacePage() {
     if (nextKept && !kept) setKept(nextKept)
   }, [nextKept, kept])
   const shown = resolveDockItem(selection, nextKept, rows)
-  useRefreshStaleAgentRows(shown, rows)
+  // Nothing is fetched while the page is off (loom off, a customer-only user, settings still loading).
+  useRefreshStaleAgentRows(available ? shown : null, rows)
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>

@@ -1,0 +1,233 @@
+import { useCallback, useId, useMemo, useRef, useState } from 'react'
+import type { ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import type { AssistantTab } from '@/api/assistantTypes'
+import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
+import { AssistantChatPane } from '@/components/assistant/AssistantChatPane'
+import { AssistantResizeHandle } from '@/components/assistant/AssistantResizeHandle'
+import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
+import { Modal } from '@/components/ui/Modal'
+import { Spinner } from '@/components/ui/Spinner'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { useDock } from '@/hooks/useDock'
+import { useDockWidth } from '@/hooks/useDockWidth'
+import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
+import { useWorkItem } from '@/hooks/useWorkItems'
+import { paneNamespace } from '@/utils/agentDock'
+import { agentBadge } from '@/utils/agentSession'
+import { workspacePath } from '@/utils/agentWorkspace'
+import { getLocalizedError } from '@/utils/apiError'
+import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
+import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF } from '@/utils/dock'
+import { itemPath } from '@/utils/globalView'
+import { DockList } from './DockList'
+import { DockSwitch } from './DockSwitch'
+import { DockTopLine, type DockTopLineShown } from './DockTopLine'
+
+/**
+ * The one right-hand dock (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md):
+ * a column at lg and up, an overlay below. Its top line names what it shows and opens the list of
+ * chats and agents; under it, for an item, the Assistant/Agent switch; then the assistant view (the
+ * item's chat, or General) or the agent view (`AgentSessionPane`). Mount it only while it shows
+ * (`useDock().rendered`), so a closed dock polls nothing.
+ */
+export function Dock(): ReactElement {
+  const { t } = useTranslation()
+  const {
+    halves, display, setOpen, chooseView, listOpen, setListOpen, pickGeneral, pickRow, closeChat, savedWidth, tabs, tabState, unread, agents, agentsError,
+  } = useDock()
+  const { activeNamespace, namespaces } = useNamespaceContext()
+  const labels = dockLabelKeys(halves)
+  const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
+  const listId = useId()
+  const topLineRef = useRef<HTMLButtonElement>(null)
+  // A failed pick or close shows under the top line, whichever view is open.
+  const [error, setError] = useState<string | null>(null)
+  const [closing, setClosing] = useState<AssistantTab | null>(null)
+  // What the open transcript knows about its chat being busy, sooner than the polled chat list.
+  const [liveBusy, setLiveBusy] = useState<LiveTabState | null>(null)
+
+  const shownRef = display.shown.kind === 'item' ? display.shown.item : null
+  const agentRow = activeAgentRow(agents, shownRef)
+  // Kept by value, so a new ref for the same item (each poll) neither re-keys the pane nor re-polls it.
+  const [shownNs, shownProject, shownNumber] = shownRef ? [shownRef.namespace, shownRef.project_key, shownRef.number] : ['', '', 0]
+  const agentItem = useMemo(
+    () => (shownProject ? dockItemOf({ namespace: shownNs, project_key: shownProject, number: shownNumber }) : null),
+    [shownNs, shownProject, shownNumber],
+  )
+
+  // The agent view's item, polled while the agent view shows it; when its live view disagrees with its
+  // row, the agents list is stale and refetches.
+  useRefreshStaleAgentRows(display.view === 'agent' ? agentItem : null, agents)
+
+  // The top line names what shows: an item by its chat or agent row, else (a draft made on an item
+  // page, or an item whose agent ended) by the item itself, read through paneNamespace so the active
+  // namespace's page shares its cached query.
+  const named = useMemo(() => shownItem(tabState, tabs, agents), [tabState, tabs, agents])
+  const titleItem = shownRef && named && named.title === null ? named.item : null
+  const { data: titleWorkItem } = useWorkItem(
+    titleItem?.project_key ?? '',
+    titleItem?.number ?? 0,
+    titleItem ? paneNamespace(titleItem.namespace, activeNamespace?.slug) : undefined,
+  )
+  const topLine: DockTopLineShown =
+    shownRef && named
+      ? {
+          kind: 'item',
+          displayId: named.displayId,
+          title: named.title ?? titleWorkItem?.title ?? null,
+          path: itemPath(shownRef.namespace, shownRef.project_key, shownRef.number),
+        }
+      : display.shown.kind === 'general'
+        ? { kind: 'general' }
+        : { kind: 'agents' }
+
+  const general = !halves.assistant ? 'none' : display.shown.kind === 'general' ? 'shown' : 'listed'
+  const list = useMemo(
+    () => listModel(tabs, agents, tabState, unread, { live: liveBusy, general }),
+    [tabs, agents, tabState, unread, liveBusy, general],
+  )
+  const namespaceName = useCallback(
+    (slug: string) => namespaces.find((ns) => ns.slug === slug)?.display_name ?? slug,
+    [namespaces],
+  )
+
+  /** Closes the list and hands focus back to the top line. */
+  const closeList = () => {
+    setListOpen(false)
+    topLineRef.current?.focus()
+  }
+
+  const onPickGeneral = () => {
+    closeList()
+    setError(null)
+    pickGeneral()
+  }
+
+  // A pick switches the dock and leaves the page alone.
+  const onPickRow = async (row: ListRow) => {
+    closeList()
+    setError(null)
+    try {
+      await pickRow(row)
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'assistant.loadFailed'))
+    }
+  }
+
+  const closeNow = async (id: string) => {
+    setClosing(null)
+    setError(null)
+    try {
+      await closeChat(id)
+    } catch (err) {
+      setError(getLocalizedError(err, t, 'assistant.loadFailed'))
+    }
+  }
+
+  // An idle chat closes at once; one still replying (or waiting for an approval) asks first, since
+  // closing stops it.
+  const onCloseChat = (row: ListRow) => {
+    const open = tabs.find((x) => x.id === row.chatId)
+    if (!open) return
+    const busy =
+      liveBusy?.id === open.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : open.turn_in_flight || open.awaiting_approval
+    if (busy) setClosing(open)
+    else void closeNow(open.id)
+  }
+
+  const hasActiveAgent = agents?.some((r) => !r.ended_at) ?? false
+
+  return (
+    <aside aria-label={t(labels.title)} className={DOCK_ASIDE_CLASS} style={dockWidthStyle(width)} data-testid="dock">
+      <AssistantResizeHandle
+        width={width}
+        onResize={onResize}
+        onCommit={onCommit}
+        onReset={onReset}
+        label={t(labels.resize)}
+        testId="dock-resize"
+      />
+      <DockTopLine
+        shown={topLine}
+        listId={listId}
+        listOpen={listOpen}
+        onToggleList={() => setListOpen(!listOpen)}
+        closeLabel={t(labels.close)}
+        onClose={() => setOpen(false)}
+        expandPath={display.view === 'agent' ? workspacePath(agentItem) : null}
+        buttonRef={topLineRef}
+      />
+      {display.switchShown && <DockSwitch view={display.view} onChoose={chooseView} badge={agentRow ? agentBadge(agentRow) : null} />}
+      {error && (
+        <p className="border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
+          {error}
+        </p>
+      )}
+
+      {/* The list lies over the item view, which stays mounted under it, so a half-typed message survives. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {listOpen && (
+          <DockList
+            id={listId}
+            model={list}
+            label={t(labels.list)}
+            filterLabel={t(labels.filter)}
+            emptyText={halves.assistant ? null : t('agentDock.empty')}
+            namespaceName={namespaceName}
+            onPickGeneral={onPickGeneral}
+            onPick={(row) => void onPickRow(row)}
+            onCloseChat={onCloseChat}
+            onDismiss={closeList}
+          />
+        )}
+
+        {halves.assistant && <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} />}
+
+        {display.view === 'agent' && (
+          <div className="flex min-h-0 flex-1 flex-col px-4 py-3" data-testid="agent-view">
+            {agentItem ? (
+              <AgentSessionPane
+                key={`${agentItem.namespace}/${agentItem.projectKey}-${agentItem.itemNumber}`}
+                namespace={agentItem.namespace}
+                projectKey={agentItem.projectKey}
+                itemNumber={agentItem.itemNumber}
+              />
+            ) : agents && !hasActiveAgent ? (
+              <p className="py-3 text-sm text-gray-500 dark:text-gray-400">{t('agentDock.empty')}</p>
+            ) : !agents && agentsError ? (
+              <p className="py-3 text-sm text-red-600 dark:text-red-400" role="alert">
+                {getLocalizedError(agentsError, t, 'agentDock.loadFailed')}
+              </p>
+            ) : (
+              // The list is loading, or its first agent is about to be shown.
+              <div className="flex flex-1 items-center justify-center">
+                <Spinner />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
+        <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setClosing(null)}
+            className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            onClick={() => closing && void closeNow(closing.id)}
+            className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
+          >
+            {t('assistant.closeAndStop')}
+          </button>
+        </div>
+      </Modal>
+    </aside>
+  )
+}

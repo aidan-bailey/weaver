@@ -195,8 +195,11 @@ export function onClose(s: TabState, id: string, agentItem: AssistantItemRef | n
   }
 }
 
-/** The user picked General: it shows the assistant view whatever the kept view. Drops a draft, a pending lookup and a bare item. */
-export function onGeneral(_s: TabState): TabState {
+/**
+ * The user picked General: whatever the state, it shows General on the assistant view, with no draft,
+ * pending lookup or bare item left over, and leaves the kept view alone.
+ */
+export function onGeneral(): TabState {
   return { ...showing(null), override: 'assistant' }
 }
 

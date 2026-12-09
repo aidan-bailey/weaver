@@ -155,10 +155,8 @@ describe('assistant tab state', () => {
     expect(onRouteChange(closed, refA, [general(), tabB], VISIT).lookup).toEqual(refA)
   })
 
-  it('onGeneral drops a draft, a pending lookup and a bare item, and shows the assistant view', () => {
-    expect(onGeneral(st({ activeId: 'b', draft: refA, beforeDraft: 'b' }))).toEqual(st({ override: 'assistant' }))
-    expect(onGeneral(st({ activeId: 'b', want: refB, wantFrom: 'pick' }))).toEqual(st({ override: 'assistant' }))
-    expect(onGeneral(st({ bare: refB, override: 'agent' }))).toEqual(st({ override: 'assistant' }))
+  it('onGeneral shows General on the assistant view, with nothing pending or bare', () => {
+    expect(onGeneral()).toEqual(st({ override: 'assistant' }))
   })
 
   it('a lookup, its failure and a draft\'s first send keep the view override', () => {

@@ -6,10 +6,15 @@ import { AGENT_DOT } from '@/components/agent/styles'
 import { AGENT_BADGE_COLOR } from '@/utils/agentSession'
 import { filterList, type ChatMarker, type ListGroup, type ListModel, type ListRow } from '@/utils/assistantList'
 
-interface AssistantListProps {
+interface DockListProps {
   id: string
   /** The whole list; the filter box narrows it here. */
   model: ListModel
+  /** The list's accessible name and its filter's, for what the user has of the dock. */
+  label: string
+  filterLabel: string
+  /** What an empty list says before any filter (a user with agents alone and none running); null for "Nothing matches". */
+  emptyText: string | null
   /** A namespace's name from its slug, for rows with no agent row to name it. */
   namespaceName: (slug: string) => string
   onPickGeneral: () => void
@@ -63,11 +68,12 @@ function ChatMark({ marker }: { marker: ChatMarker | null }): ReactElement {
 }
 
 /**
- * The panel's list of chats and agents, over the chat: a filter box, General, then the rows
- * grouped by what their agent is doing. Rows are buttons that switch the panel and never
- * navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first, Escape closes.
+ * The dock's list of chats and agents, over the item view: a filter box, General (with the
+ * assistant), then the rows grouped by what their agent is doing. Rows are buttons that switch the
+ * dock and never navigate; ArrowUp and ArrowDown walk them, Enter in the filter picks the first,
+ * Escape closes.
  */
-export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick, onCloseChat, onDismiss }: AssistantListProps): ReactElement {
+export function DockList({ id, model, label, filterLabel, emptyText, namespaceName, onPickGeneral, onPick, onCloseChat, onDismiss }: DockListProps): ReactElement {
   const { t } = useTranslation()
   const [query, setQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
@@ -106,7 +112,7 @@ export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick,
     <div
       id={id}
       onKeyDown={onKeyDown}
-      data-testid="assistant-list"
+      data-testid="dock-list"
       className="absolute inset-0 z-20 flex flex-col bg-white dark:bg-gray-900"
     >
       <div className="border-b border-gray-200 px-3 py-2 dark:border-gray-700">
@@ -121,19 +127,19 @@ export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick,
               picks()[0]?.click()
             }
           }}
-          aria-label={t('assistant.list.filter')}
+          aria-label={filterLabel}
           placeholder={t('assistant.list.filterPlaceholder')}
           className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
         />
       </div>
-      <nav ref={listRef} aria-label={t('assistant.list.label')} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-2">
+      <nav ref={listRef} aria-label={label} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-2">
         {shown.general && (
           <button
             type="button"
             {...{ [PICK_ATTR]: '' }}
             onClick={onPickGeneral}
             aria-current={shown.general.active ? 'true' : undefined}
-            data-testid="assistant-row"
+            data-testid="dock-row"
             data-row-key="general"
             className={`flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm ${rowClass(shown.general.active)}`}
           >
@@ -155,7 +161,7 @@ export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick,
               <div className="flex items-center gap-1 px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
                 <span id={labelId}>{t(GROUP_LABEL[g.group])}</span>
                 <span aria-hidden>·</span>
-                <span data-testid="assistant-group-count">{g.rows.length}</span>
+                <span data-testid="dock-group-count">{g.rows.length}</span>
               </div>
               <ul>
                 {g.rows.map((row) => (
@@ -165,7 +171,7 @@ export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick,
                       {...{ [PICK_ATTR]: '' }}
                       onClick={() => onPick(row)}
                       aria-current={row.active ? 'true' : undefined}
-                      data-testid="assistant-row"
+                      data-testid="dock-row"
                       data-row-key={row.key}
                       className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 text-left text-sm ${row.chatId ? 'pr-8' : 'pr-2'} ${rowClass(row.active)}`}
                     >
@@ -206,7 +212,11 @@ export function AssistantList({ id, model, namespaceName, onPickGeneral, onPick,
             </div>
           )
         })}
-        {empty && <p className="px-2 py-3 text-sm text-gray-500 dark:text-gray-400">{t('assistant.list.noMatches')}</p>}
+        {empty && (
+          <p className="px-2 py-3 text-sm text-gray-500 dark:text-gray-400">
+            {query.trim() === '' && emptyText !== null ? emptyText : t('assistant.list.noMatches')}
+          </p>
+        )}
       </nav>
     </div>
   )

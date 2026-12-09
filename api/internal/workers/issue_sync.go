@@ -27,6 +27,10 @@ const (
 // internal: the sync records nothing.
 var errIssueLeaseLost = errors.New("issue sync lease lost")
 
+// errIssueSameSecondBlock fails a sync that spent its request budget paging
+// through rows that share the cursor's second, without ever moving the cursor.
+var errIssueSameSecondBlock = errors.New("the sync could not get past a block of rows sharing the same timestamp within its request budget")
+
 // issueSyncStore is the persistence IssueSyncTask needs
 // (repository.GitHubIssueSyncRepository).
 type issueSyncStore interface {
@@ -290,12 +294,12 @@ func (r *issueRun) run() error {
 		return vcs.ErrRateLimited
 	}
 
-	issuesDone, err := r.pageLoop(r.listIssues, &r.p.IssuesCursor, &r.p.IssuesETag)
+	issuesDone, err := r.pageLoop("issues", r.listIssues, &r.p.IssuesCursor, &r.p.IssuesETag)
 	if err != nil {
 		return err
 	}
 	if issuesDone {
-		commentsDone, err := r.pageLoop(r.listComments, &r.p.CommentsCursor, &r.p.CommentsETag)
+		commentsDone, err := r.pageLoop("comments", r.listComments, &r.p.CommentsCursor, &r.p.CommentsETag)
 		if err != nil {
 			return err
 		}
@@ -391,10 +395,18 @@ func (r *issueRun) listComments(ctx context.Context, q github.PageQuery) (pageRe
 // that does not move it (a hundred rows share its second) is followed by
 // page 2, 3, and so on at the same cursor.
 //
+// A loop that spends the whole budget paging by number (two requests or more)
+// without the cursor ever moving cannot get past a block of rows sharing one
+// timestamp. The sync fails visibly instead of resuming by page number, which
+// would skip rows when the listing changes between syncs; progress already
+// saved stays. name is the endpoint, for that error.
+//
 // The saved ETag always belongs to a first-page request made at the saved
 // cursor, which is the request the next poll repeats.
-func (r *issueRun) pageLoop(list pageLister, cursor **time.Time, etag *string) (bool, error) {
+func (r *issueRun) pageLoop(name string, list pageLister, cursor **time.Time, etag *string) (bool, error) {
 	page := 1
+	requests := 0
+	moved := false
 	for r.budget > 0 {
 		if r.gateClosed() {
 			return false, nil
@@ -411,6 +423,7 @@ func (r *issueRun) pageLoop(list pageLister, cursor **time.Time, etag *string) (
 		}
 		res, err := list(r.ctx, q)
 		r.spend()
+		requests++
 		if err != nil {
 			r.noteError(err)
 			return false, err
@@ -431,6 +444,7 @@ func (r *issueRun) pageLoop(list pageLister, cursor **time.Time, etag *string) (
 		moveCursor := func() {
 			c := res.MaxUpdated.UTC()
 			*cursor = &c
+			moved = true
 		}
 		switch {
 		case !full:
@@ -453,13 +467,16 @@ func (r *issueRun) pageLoop(list pageLister, cursor **time.Time, etag *string) (
 			return false, err
 		}
 	}
+	if requests >= 2 && !moved {
+		return false, fmt.Errorf("%w: %s", errIssueSameSecondBlock, name)
+	}
 	return false, nil
 }
 
 // reconcile re-fetches the whole thread of issues whose stored comments differ
 // in number from GitHub's count (a comment edited, deleted or missed), while
 // the request budget lasts. A thread it cannot finish is left as it was, and a
-// thread GitHub answers 404 for is marked checked and kept as stored.
+// thread GitHub answers 404 or 410 for is marked checked and kept as stored.
 func (r *issueRun) reconcile() error {
 	numbers, err := r.t.store.ListDriftedIssues(r.ctx, r.claim.Repo.ID, issueSyncReconcileLimit)
 	if err != nil {
@@ -467,8 +484,10 @@ func (r *issueRun) reconcile() error {
 	}
 	for _, number := range numbers {
 		thread, complete, err := r.fetchThread(number)
-		if errors.Is(err, vcs.ErrNotFound) {
-			// The issue is gone on GitHub: keep what is stored, stop asking
+		if errors.Is(err, vcs.ErrNotFound) || errors.Is(err, vcs.ErrIssuesDisabled) {
+			// The issue is gone on GitHub (404, or 410 for a deleted issue,
+			// which the client reports as ErrIssuesDisabled; issues disabled
+			// for the whole repository already failed the issue poll): keep what is stored, stop asking
 			// until the issue changes, and go on with the next one.
 			r.log.Info().Int("issue_number", number).Msg("issue thread no longer exists on GitHub; keeping the stored comments")
 			if err := r.t.store.MarkThreadSynced(r.ctx, r.claim.Repo.ID, number); err != nil {

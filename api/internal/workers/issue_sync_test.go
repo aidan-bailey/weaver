@@ -446,24 +446,110 @@ func TestIssueSync_FullPagesAdvanceTheCursorByTimestamp(t *testing.T) {
 func TestIssueSync_SameSecondBlockPagesByNumber(t *testing.T) {
 	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT0}))
 	client := &fakeIssueClient{
-		issues:   []issueScripted[github.IssuePage]{isIssuePage(100, isT0), isIssuePage(100, isT0), isIssuePage(40, isT1)},
+		// The block at T0 ends on page 3, whose newest row moves the cursor to T1
+		// while the page is still full: the next query must start over at page 1.
+		issues: []issueScripted[github.IssuePage]{
+			isIssuePage(100, isT0), isIssuePage(100, isT0), isIssuePage(100, isT1), isIssuePage(5, isT2),
+		},
 		comments: []issueScripted[github.CommentPage]{isCommentPage(0, time.Time{})},
 	}
 	runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
 
 	qs := client.issueQueries()
-	if len(qs) != 3 {
-		t.Fatalf("issue queries = %d, want 3", len(qs))
+	if len(qs) != 4 {
+		t.Fatalf("issue queries = %d, want 4", len(qs))
 	}
 	for i, page := range []int{1, 2, 3} {
 		assertQuery(t, qs[i], isT0.Add(-time.Second), page)
 	}
-	if got := store.lastProgress(t); !sameTime(got.IssuesCursor, &isT1) {
-		t.Errorf("final cursor = %v, want %v", got.IssuesCursor, isT1)
+	assertQuery(t, qs[3], isT1.Add(-time.Second), 1)
+	if got := store.lastProgress(t); !sameTime(got.IssuesCursor, &isT2) {
+		t.Errorf("final cursor = %v, want %v", got.IssuesCursor, isT2)
 	}
 	// One save per page, plus the closing save.
-	if n := store.count("SaveProgress"); n < 3 {
+	if n := store.count("SaveProgress"); n < 4 {
 		t.Errorf("progress saved %d times, want at least once per page", n)
+	}
+	assertOK(t, store.singleResult(t))
+}
+
+func TestIssueSync_BlockLargerThanBudgetIsAFailedSync(t *testing.T) {
+	tests := []struct {
+		name  string
+		creds fakeCreds
+		pages int
+	}{
+		{"token", fakeCreds{token: "t"}, issueSyncRequestBudget},
+		{"anonymous", fakeCreds{}, issueSyncAnonRequestBudget},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT0})
+			store := newFakeIssueStore(claim)
+			client := &fakeIssueClient{}
+			for i := 0; i < tt.pages; i++ {
+				client.issues = append(client.issues, isIssuePage(100, isT0))
+			}
+			task := NewIssueSyncTask(store, client, tt.creds, testIssueCfg(), zerolog.New(&buf))
+			task.now = func() time.Time { return srFixedNow }
+			runIssueSync(t, task)
+
+			qs := client.issueQueries()
+			if len(qs) != tt.pages {
+				t.Fatalf("issue requests = %d, want %d", len(qs), tt.pages)
+			}
+			for i, q := range qs {
+				assertQuery(t, q, isT0.Add(-time.Second), i+1)
+			}
+			if got := store.lastProgress(t); !sameTime(got.IssuesCursor, &isT0) || got.CaughtUp {
+				t.Errorf("saved progress = %+v, want the cursor still at %v and not caught up", got, isT0)
+			}
+			if n := len(client.commentQueries()); n != 0 {
+				t.Errorf("ListRepoComments called %d times, want 0", n)
+			}
+			assertErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
+			if out := buf.String(); !strings.Contains(out, `"level":"warn"`) || !strings.Contains(out, "same timestamp") ||
+				!strings.Contains(out, "issues") || !strings.Contains(out, claim.Repo.ID.String()) {
+				t.Errorf("log = %s, want a warning naming the repository and the issues endpoint", out)
+			}
+		})
+	}
+}
+
+func TestIssueSync_CommentBlockLargerThanBudgetIsAFailedSync(t *testing.T) {
+	var buf bytes.Buffer
+	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT0}))
+	client := &fakeIssueClient{issues: []issueScripted[github.IssuePage]{isIssueNotModified()}}
+	for i := 0; i < issueSyncRequestBudget; i++ {
+		client.comments = append(client.comments, isCommentPage(100, isT0))
+	}
+	task := NewIssueSyncTask(store, client, fakeCreds{token: "t"}, testIssueCfg(), zerolog.New(&buf))
+	runIssueSync(t, task)
+
+	if n := len(client.commentQueries()); n != issueSyncRequestBudget-1 {
+		t.Errorf("comment requests = %d, want the %d the budget left", n, issueSyncRequestBudget-1)
+	}
+	assertErrorKey(t, store.singleResult(t), model.SourceRepoErrFetchFailed)
+	if !strings.Contains(buf.String(), "comments") {
+		t.Errorf("log = %s, want the comments endpoint named", buf.String())
+	}
+}
+
+func TestIssueSync_OneRequestLeftOnABlockIsNotAStall(t *testing.T) {
+	// Issues use 29 requests and advance; the comment poll gets the last one,
+	// so it cannot have been paging by number: the sync is still ok.
+	var script []issueScripted[github.IssuePage]
+	for i := 1; i < issueSyncRequestBudget-1; i++ {
+		script = append(script, isIssuePage(100, isT0.Add(time.Duration(i)*time.Minute)))
+	}
+	script = append(script, isIssuePage(1, isT3))
+	store := newFakeIssueStore(issueClaim(model.IssueSyncProgress{}))
+	client := &fakeIssueClient{issues: script, comments: []issueScripted[github.CommentPage]{isCommentPage(100, isT0)}}
+	runIssueSync(t, newTestIssueTask(store, client, fakeCreds{token: "t"}))
+
+	if n := len(client.commentQueries()); n != 1 {
+		t.Fatalf("comment requests = %d, want 1", n)
 	}
 	assertOK(t, store.singleResult(t))
 }
@@ -699,6 +785,14 @@ func TestIssueSync_FailedReconcileIsAFailedSync(t *testing.T) {
 }
 
 func TestIssueSync_MissingThreadIsMarkedAndSkipped(t *testing.T) {
+	// GitHub answers 404 for a thread it never had and 410 (which the client
+	// maps to ErrIssuesDisabled) for the comments of a deleted issue.
+	for name, gone := range map[string]error{"not found": vcs.ErrNotFound, "gone": vcs.ErrIssuesDisabled} {
+		t.Run(name, func(t *testing.T) { testMissingThreadIsMarkedAndSkipped(t, gone) })
+	}
+}
+
+func testMissingThreadIsMarkedAndSkipped(t *testing.T, gone error) {
 	var buf bytes.Buffer
 	claim := issueClaim(model.IssueSyncProgress{IssuesCursor: &isT1, CommentsCursor: &isT1})
 	store := newFakeIssueStore(claim)
@@ -707,7 +801,7 @@ func TestIssueSync_MissingThreadIsMarkedAndSkipped(t *testing.T) {
 		issues:   []issueScripted[github.IssuePage]{isIssueNotModified()},
 		comments: []issueScripted[github.CommentPage]{isCommentNotModified()},
 		threads: map[int][]issueScripted[github.CommentPage]{
-			7: {{err: fmt.Errorf("listing comments of issue 7: %w", vcs.ErrNotFound)}},
+			7: {{err: fmt.Errorf("listing comments of issue 7: %w", gone)}},
 			9: {{page: github.CommentPage{Rows: 1, Comments: isComments(1)}}},
 		},
 	}

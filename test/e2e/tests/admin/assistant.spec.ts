@@ -86,7 +86,7 @@ async function say(panel: Panel, text: string, nth: number): Promise<void> {
   const input = panel.getByTestId('assistant-input');
   await expect(input).toBeEnabled({ timeout: 15000 });
   await input.fill(text);
-  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  await panel.getByTestId('assistant-send').click();
   await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(nth, { timeout: 15000 });
   await expect(input).toBeEnabled({ timeout: 15000 });
 }
@@ -345,7 +345,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${key}-${item.item_number}`);
 
     await panel.getByTestId('assistant-input').fill('close this');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
 
     const approval = panel.getByTestId('assistant-approval');
     await expect(approval).toContainText('update_work_item: status → Done', { timeout: 15000 });
@@ -484,7 +484,7 @@ test.describe('AI assistant (admin)', () => {
     await page.goto(a.url);
     const panel = await openPanel(page);
     await panel.getByTestId('assistant-input').fill('close this');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
     const list = await openList(panel);
     await expect(row(list, a.displayId).getByText('Waiting for your approval', { exact: true })).toBeAttached({ timeout: 15000 });
@@ -650,7 +650,7 @@ test.describe('AI assistant (admin)', () => {
     await page.getByTestId('assistant-toggle').click();
     const panel = page.getByTestId('dock');
     await panel.getByTestId('assistant-input').fill('hello there');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
     await expect.poll(async () => (await adminTurns(request, seen))[0]?.resume_session_id ?? null).toBe('');
 
@@ -659,7 +659,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(0);
 
     await panel.getByTestId('assistant-input').fill('second chat');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
     await expect(panel.getByTestId('assistant-user-message')).toHaveText('second chat');
     const turns = await adminTurns(request, seen);
@@ -713,7 +713,7 @@ test.describe('AI assistant (admin)', () => {
     expect(await extraHeight()).toBeLessThanOrEqual(Math.max(closedExtra, 0));
 
     await panel.getByTestId('assistant-input').fill('show me a table');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Wide reply.', { exact: true })).toBeVisible({ timeout: 15000 });
     const overflow = await panel.getByTestId('assistant-messages').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
@@ -897,6 +897,10 @@ test.describe('AI assistant (admin)', () => {
       await expect.poll(async () => (await stubSession())?.replies.includes('Approve') ?? false, { timeout: 15000 }).toBe(true);
       await expect(pin).toBeVisible();
 
+      // The point of the pin: ask the assistant while the question stays on screen.
+      await say(panel, 'what did the agent change?', 1);
+      await expect(pin.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+
       // One draft: half a reply typed in the pin is in the agent view's box, and what is added there is back in the pin.
       await replyBox(pin).fill('half a reply');
       await sides.agent.click();
@@ -925,6 +929,8 @@ test.describe('AI assistant (admin)', () => {
       );
       await pin.getByRole('button', { name: 'Fold', exact: true }).click();
       await foldSaved;
+      // The switch back to Assistant saved dock_view too, and the reload must read it.
+      await expect.poll(() => api.getPreference(request, token, 'dock_view'), { timeout: 10000 }).toBe('assistant');
       await expect(pin).toContainText('Agent finished:');
       await expect(replyBox(pin)).toHaveCount(0);
       await reloadReadingPreferences(page);
@@ -1060,7 +1066,7 @@ test.describe('AI assistant (admin)', () => {
     const input = panel.getByTestId('assistant-input');
     await expect(input).toBeEnabled({ timeout: 15000 });
     await input.fill('this one fails');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     const failed = panel.getByText('The send broke.', { exact: true });
     await expect(failed).toBeVisible();
 
@@ -1089,7 +1095,7 @@ test.describe('AI assistant (admin)', () => {
       const panel = page.getByTestId('dock');
       const path = `/d/projects/${key}/items/${item.item_number}`;
       await panel.getByTestId('assistant-input').fill(`link ${path}`);
-      await panel.getByRole('button', { name: 'Send', exact: true }).click();
+      await panel.getByTestId('assistant-send').click();
       await panel.getByRole('link', { name: 'the item', exact: true }).click();
       await expect(page).toHaveURL(`${alt}${path}`);
       expect(context.pages()).toHaveLength(1);
@@ -1154,7 +1160,7 @@ test.describe('AI assistant (admin)', () => {
       await input.press('Enter');
       await expect(input).toHaveValue(`/${n} `);
       await input.pressSequentially('do X');
-      await panel.getByRole('button', { name: 'Send', exact: true }).click();
+      await panel.getByTestId('assistant-send').click();
       await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
       await expect(panel.getByTestId('assistant-user-skill')).toBeVisible();
 
@@ -1223,7 +1229,7 @@ test.describe('AI assistant (admin)', () => {
     const input = panel.getByTestId('assistant-input');
     const text = `/no-such-${suffix} hi`;
     await input.fill(text);
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByTestId('assistant-input-error')).toContainText(`/no-such-${suffix}`, { timeout: 10000 });
     await expect(input).toHaveValue(text);
     expect(await adminTurns(request, seen)).toHaveLength(0);
@@ -1253,7 +1259,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(input).toHaveValue(`${label} `);
     await expect(panel.getByTestId('assistant-tag-chip')).toContainText(label);
     await input.pressSequentially('summarise this');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(1);
@@ -1325,7 +1331,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(input).toHaveValue(new RegExp(`^@(\\S+/)?${key} $`));
     await expect(panel.getByTestId('assistant-tag-chip')).toHaveCount(1);
     await input.pressSequentially('what is happening');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(1);

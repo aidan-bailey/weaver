@@ -238,6 +238,8 @@ test.describe('Agents workspace', () => {
 
           await customerPage.goto(`/user/agents/d/${testProject.key}-${item.item_number}`);
           await expect(loomOff).toBeVisible({ timeout: 15000 });
+          // The page mounts after /me, so a regressed query would start just after the text shows: give it time to.
+          await customerPage.waitForTimeout(2_000);
           expect(sessionReads).toEqual([]);
         } finally {
           await context.close();

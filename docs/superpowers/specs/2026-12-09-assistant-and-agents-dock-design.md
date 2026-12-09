@@ -35,7 +35,7 @@ From the owner's account in the session, checked against the code:
 2. **The strip scrolls sideways.** At the dock's default 420 px, General and three or four item tabs
    fit. The rest sit off to the right, so finding a chat means swiping and guessing.
 3. **The order carries no meaning.** Item tabs follow the order their chats were created
-   (`ORDER BY c.created_at`), and a closed tab comes back in its old place. Nothing groups the chats
+   (`ORDER BY c.created_at`). Nothing groups the chats
    whose agent needs the owner.
 4. **A chat doesn't lead to its item.** Picking a tab only swaps the chat. Opening an item page picks
    its tab, but picking a tab never opens the item.
@@ -183,6 +183,10 @@ The list, opened from the top line, over the item view:
   on the agent view. Each button is `aria-pressed` while the dock shows its view. A shortcut whose
   view is already shown closes the dock; the other shortcut switches the view. The shortcuts dialog
   lists both.
+- **The agent button where there's no agent view to show** (the dock shows General, or nothing yet):
+  it shows the agent view of the last item shown that has an agent, else of the first agent row
+  (Waiting on you first), else the agent view's empty text, as today's Agents dock falls back to
+  the last item, then the first chip.
 - The one-dock-at-a-time rule (`resolveDocks`, and both providers writing each other's open
   preference) goes, since there is one dock.
 - The open state and the width stay user preferences that follow the user between devices, and so do
@@ -200,6 +204,9 @@ The list, opened from the top line, over the item view:
 - The dock's first line names what it shows and opens the list:
   `▾ ADEVT-404 Assistant chat: pill-style @ tags in a rich text input ↗ ✕`. The ID, the title cut to
   fit, ↗, then close.
+- The title comes from the item's row: its chat's item, or its agent row's `item_title`. A draft made
+  on an item page has no row, and reads it with `useWorkItem` through `paneNamespace`, which for
+  the active namespace is the page's own query and so its cached item, with no new request.
 - **↗ is a link to the item's page.** A plain click navigates through the navigation guard
   (`useNavigationGuard`, so an unsaved comment asks first); a modified click opens a new tab.
 - On General: `▾ ✦ General ✕`, with no ↗.
@@ -231,7 +238,8 @@ The list, opened from the top line, over the item view:
 - **Order.** The client groups rows and never otherwise re-sorts them. Inside the two agent groups,
   rows keep the agents list's order (`activeForUserQuery`, `api/internal/repository/loom_session.go`:
   needs-you before done, each oldest first, then the rest oldest first). Inside Chats, they keep the
-  chat list's order (oldest first). A new row joins the end of its group. A row changes group only
+  chat list's order (oldest first). So a brand-new chat or agent lands at the end of its group, and
+  a reopened chat, or an agent that changes group, takes its place by age. A row changes group only
   when its agent starts, stops, or starts or stops waiting on the user.
 - **Picking a row** switches the dock to that item and leaves the page alone. The dock stays open
   after the pick at every width, phones included.
@@ -243,9 +251,23 @@ The list, opened from the top line, over the item view:
   approval asks first, and visiting the item brings it back. A row whose agent is still active stays
   after its chat closes, without ✦. An agent row leaves the list when its session ends, as chips do
   today. General can't be closed.
-- **A draft.** On the page of an item with no chat and no agent, the dock shows that item in the top
-  line with an empty chat, as today's draft tab does. It isn't a row until the first message creates
-  its chat. Leaving the page without sending returns the dock to the item it showed before.
+- **Closing the chat the dock shows** moves the dock to that item's agent view when the item has an
+  active agent, else to General, as today. The chat stays closed while the user stays on the item's
+  page, as today.
+- **Asking for a chat.** When the assistant view shows an item whose chat isn't open (after a pick,
+  or a switch to the assistant side), the dock asks for it as a visit to the item's page does
+  (`POST /assistant/conversations/items/open`): a closed chat reopens with its history, and an item
+  that never had one shows a draft. The agent view asks for nothing, so a chat closed on an item
+  with a running agent stays closed while the user looks at the agent. An answer for an item the
+  dock no longer shows is dropped, as today's lookups are. An empty draft over a closed chat isn't
+  possible without an API change: a user has one chat per item
+  (`uq_assistant_conversations_user_item`). Visiting an item page still asks whether the dock is
+  open or closed, as today.
+- **A draft** is an item with no chat yet, shown with an empty chat as today's draft tab is; its
+  first message creates the chat. An item with no agent isn't a row until then. A draft made by
+  visiting an item page goes when the user leaves that page without sending, and the dock returns
+  to what it showed before, as today. A draft made by a pick stays until the dock shows something
+  else.
 
 ### The item view
 
@@ -259,22 +281,31 @@ The list, opened from the top line, over the item view:
   reply box, wrap-up and earlier sessions; for an item with no agent, its empty state (Start agent for
   the assignee, otherwise the assign hint).
 - **Which view shows.** A choice made with the switch, a top-bar button, a shortcut or a way in that
-  names a view sets the view, and the dock keeps it across items. Two exceptions: picking a row in
-  Chats shows the assistant view, since that's all the row has; General shows the assistant view.
+  names a view sets the view, and the dock keeps it across items. Two exceptions show the assistant
+  view without changing the kept view: a row in Chats, since that's all the row has, and General.
+  A user on the agent view who picks a Chats row and then a Waiting row is back on the agent view.
 - **The pin.** In the assistant view, while the item's agent waits on the user, the top of the view
   holds what the Inbox's waiting entry (`NeedsYouFeedEntry`, `web/src/components/agent/NeedsYouFeed.tsx`)
   shows for that agent, decided by the same helpers in `web/src/utils/needsYou.ts`, so the pin, the
   Inbox and the top bar's count never disagree:
-  - **Whether it shows:** `stillWaiting` on the item's live session view, which applies
-    `isWaitingOnUser` (Needs you, or Done and awaiting review) to loom's live state.
+  - **Whether it shows**, as an Inbox entry decides: the item's agent row waits on the user by
+    `isWaitingOnUser` (Needs you, or Done and awaiting review), and the item's live session view
+    hasn't stopped waiting by `stillWaiting`, which applies the same rule to loom's live state and
+    counts a view still loading, or a loom it can't reach, as waiting. `stillWaiting` alone would
+    show a pin on every item with no agent, since it counts a missing view as waiting. When the row
+    and the live view disagree, the dock already refetches the list (`rowOutOfDate`), so the pin
+    follows the agent within one 5 s poll of its session view.
   - **What it holds**, as `entryBody` picks: the agent's asks with their answer controls
     (`NeedsYou`); or the reason (`entryReason`), Approve and a `ReplyBox`; or the reason with the
     read-only or can't-reach-loom line.
   - **Its first line:** the agent's status badge and Fold. The switch's Agent side opens the whole
     session.
 
-  The pin doesn't show in the agent view, in General, or while the agent isn't waiting. Who may
-  answer from it follows the agent view's rule; the Inbox's `can_answer` lives only on its own rows.
+  The pin doesn't show in the agent view, in General, or while the agent isn't waiting. It passes
+  the agent row's `can_answer` to `entryBody` (the agents list's rows are the Inbox's row type:
+  `MyAgentSession` is `NeedsYouSession`, `web/src/api/agentSessions.ts`), so a user whose project
+  role can't answer sees the read-only line, as in the Inbox. The agent view doesn't check
+  `can_answer` today, and this design leaves it so.
 - **Folding the pin.** A Fold control shrinks the pin to one line: the dot, "Agent needs you:", the
   start of the question, and Show. Folding is one user preference for every item, kept until the user
   unfolds it. A folded pin still shows a new question's first line.
@@ -294,9 +325,10 @@ The list, opened from the top line, over the item view:
    when the assistant is available, else the first agent row, else the empty text ("No agents are
    running for you. Start one from an item assigned to you.").
 4. **On a reload:** the route decides, by rules 1 and 3.
-5. **When what's shown goes away** (a chat closed in another tab, its item deleted): an item chat with
-   no agent falls back to General, as an orphaned tab does today; an ended agent stays shown in its
-   ended state, as the pane already handles.
+5. **When what's shown goes away** (a chat closed in another tab, its item deleted): the dock does
+   what closing the chat here does, the item's agent view if it has an active agent, else General,
+   as an orphaned tab falls back today; an ended agent stays shown in its ended state, as the pane
+   already handles.
 
 ### Ways in
 
@@ -356,8 +388,13 @@ The items list's saved search still reaches General's page context (`useAssistan
   - grouping and order: each agent state to its group, the server's order kept inside groups, an
     ended agent's row moving to Chats, General first;
   - the filter;
-  - which item the dock shows: the route, a pick, a draft and leaving it, a reload, each fallback;
-  - which view shows, and when the pin shows;
+  - which item the dock shows: the route, a pick, a reload, each fallback; a draft made on an item
+    page and leaving it; a draft made by a pick surviving a non-item page; an answer for an item no
+    longer shown dropped; closing the shown chat with and without an agent;
+  - which view shows: the kept view, the Chats and General exceptions leaving it unchanged, the agent
+    button on General;
+  - when the pin shows: the row and the live view agreeing, each disagreeing, a missing view on an
+    item with no agent;
   - the table of what each user gets;
   - the preference carry-over.
 
@@ -432,9 +469,11 @@ Docs that describe today's docks, each updated in the step that makes it false:
 6. **An item with no agent has no pin**; its agent side shows Start agent to the assignee.
 7. **↗ opens the item's page**, through the navigation guard.
 8. **The list drops down from the top line**, with a filter, a key, and arrow keys, Enter and Escape.
-9. **Inside a group, rows keep the server's order**, oldest first.
+9. **Inside a group, rows keep the server's order**, oldest first: a brand-new row lands at the end,
+   and a reopened chat or an agent that changes group takes its place by age.
 10. **A row goes once its agent has ended and its chat is closed**; closing keeps the history.
-11. **A draft item isn't a row** until its first message.
+11. **A draft item isn't a row** until its first message. A draft made on an item page goes when the
+    user leaves the page; one made by a pick stays until the dock shows something else.
 12. **The second group is "Other agents"**, not "Agent working" as drawn, because it also holds
     paused and closing agents.
 13. **An assistant approval marks a row's ✦ amber but doesn't move the row**; the groups follow the
@@ -451,6 +490,17 @@ Docs that describe today's docks, each updated in the step that makes it false:
     the item's agent view; the workflow page's buttons open General.
 21. **Open state and width carry over** from the dock the user had open; with both saved open, the
     agent view wins.
+22. **On General, the agent button shows the last item shown that has an agent**, else the first
+    agent row, else the empty text, as today's Agents dock falls back.
+23. **The Chats and General exceptions don't change the kept view**; only the switch, the buttons,
+    the shortcuts and the ways in do.
+24. **Closing the chat the dock shows moves it to that item's agent view** when the item has an
+    active agent, else to General, as today.
+25. **Only the assistant view asks for a chat**, so a chat closed on an item with a running agent
+    stays closed while the owner looks at the agent, and comes back with its history when they open
+    the assistant side. Visiting an item page still reopens it, as today.
+26. **The top line's title comes from the item's row**, or from the page's already-loaded item for a
+    draft.
 
 ## Left to the builder
 

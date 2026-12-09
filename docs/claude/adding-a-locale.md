@@ -18,6 +18,7 @@
 ## Traps
 
 - **Untranslated values fail the suite.** A value copied from English is flagged; a term that is genuinely the same in both languages goes in `SAME_VALUE_ALLOWED` in `web/src/i18n/i18n.test.ts`.
+- **`web/src/i18n/en.json` groups its keys with blank lines, which the other locale files do not have.** Rewriting it by loading and dumping the JSON drops every group with no error and turns a few added keys into a diff of the whole file. Add keys to the locale files line by line.
 - **Error keys arrive from the API.** `errors.<key>` entries mirror the keys `model.NewKeyedError` returns; translate them all, or users see the raw English message.
 
 ## What the gates won't tell you

@@ -684,9 +684,6 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if c.item != nil {
 		pc = &model.AssistantPageContext{Namespace: c.item.Namespace, ProjectKey: c.item.ProjectKey,
 			Page: "item", ItemNumber: c.item.Number}
-		req.Namespace = c.item.Namespace
-	} else if pc != nil && validatePageContext(pc) != nil {
-		req.Namespace = pc.Namespace
 	}
 	var block string
 	if skill != nil {

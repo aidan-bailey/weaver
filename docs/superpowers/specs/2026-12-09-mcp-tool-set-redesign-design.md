@@ -437,7 +437,9 @@ All additive; no request that works today changes.
 
 - `GET /api/v1/repositories/{repoId}/search` takes `context` (0 to 5), passed to the mirror
   reader's `git grep` as `-C`. `grep` is already in `readAllowed`.
-- The comment and time-entry responses gain the author's and user's display name beside the ID.
+- (Dropped while building: the comment and time-entry responses were to gain display names
+  beside the IDs. The MCP server names users from the project's member list instead, which it
+  already caches, so the API did not need the change. See "As built".)
 
 Everything else the tools need exists: the cross-namespace project list, the item's
 repositories route, the list filters and cursor.
@@ -504,7 +506,7 @@ the new tools beside the old ones, so the tree stays green; stage 5 is the switc
 1. **Groundwork in `mcp/`:** reference resolution, the batch runner, the result size limit,
    `mcp/toolset.json` with the tool sets and annotations.
 2. **Read tools:** `get_items`, `find_items`, `get_projects`, `find_users`, `get_workflows`,
-   `find_memories`, with the API's display-name fields.
+   `find_memories`.
 3. **Code tools:** `read_code`, `search_code`, with the search route's `context`.
 4. **Write tools and `delete`.**
 5. **The switch:** remove the old tools; the assistant's lists, runner arguments, approval rule
@@ -578,7 +580,7 @@ The designer decided (open to correction):
 - `WEAVER_NAMESPACE` breaks a tie between namespaces, and the assistant stops setting it.
 - Search by meaning stays assistant-only, as ADEVT-369 ruled.
 - Existing chats start a new Claude session at the switch.
-- The two additive API changes.
+- The additive API change (one, as built).
 - Minutes, not seconds, for time entries and estimates.
 
 ## Left to the builder
@@ -594,3 +596,40 @@ The designer decided (open to correction):
 - How the files in `mcp/` are split (today `tools.go` is 2,800 lines).
 - The cache's shape for name lookups, within the 60-second rule.
 - The batch list's look in the approval card, following the existing card.
+
+## As built (2026-12-09)
+
+Built on `aidanb/adevt-479-rethink-weaver-assi` in one session, without separate plans per
+stage. Where the code differs from the text above, the code is right; the differences:
+
+- **One API change, not two.** Code search takes `context=0..5`. The display names on comments
+  and time entries were not needed: `userNames` (`mcp/refs.go`) names users from the project's
+  members.
+- **Two parameters the design did not list.** `get_items` takes `comments_skip`, so the older
+  comments a result leaves out can be read. `find_memories` takes `start_line` when reading
+  files, so a memory file larger than one result can be read to its end.
+- **`find_items` resolves the route for the caller.** `project` with `status_category` goes to
+  the cross-project route narrowed to the project; status names are checked against the
+  project's statuses first, so a wrong name fails with the valid ones.
+- **`read_code` tells a directory from a file by asking.** The file route answers a directory
+  and a missing path alike, so a path is read as a file and listed as a directory only after
+  that fails; a trailing `/` or `recursive` goes to the listing first.
+- **The assistant's turn request lost its `namespace` field** (`assistant.TurnRequest`): the
+  server has no home namespace to set.
+- **"Approve for this chat" covers a batch too large to show.** The size rule denies only a
+  call that would otherwise be approved from its card; after approve-all no card is shown for
+  any write. A `delete` still asks.
+- **Client code nothing calls any more was removed** with the old tools (inbox count and clear,
+  the single-item create and sub-item calls, the old list and search parameters).
+- **Measured definitions:** full set 23,624 bytes, assistant 22,345, agent 17,170, against
+  48,446 for the 76 tools.
+
+Found on the way, not fixed here:
+
+- `PATCH /{namespace}/projects/{key}` ignores `"description": null`, so the old tool's "clear
+  the description" never worked. `update_project` sends `""`, which does clear it.
+- The gaps under "Gaps" above remain: watchers, saved searches, teams, SLA and the rest have
+  no tool.
+
+The numbers under "Targets" are still to be measured, a week after the switch is deployed,
+with the SQL under "Measuring".

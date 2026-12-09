@@ -1,0 +1,33 @@
+# Adding, renaming or removing an MCP tool
+
+**Symptom:** the assistant asks for approval before a read, or changes data without asking; an approval card shows a one-line summary for a call that changes twenty things; an agent's prompt tells it to call a tool its server does not have; the web image build fails in `tsc` on a test.
+
+**Cause:** a tool is named in five places that share no compiler: the MCP server (`mcp/`, its own Go module), the assistant runner's permission lists (`api/internal/assistant`), the prompts (`api/internal/service`), the web app's approval cards and refresh rule (`web/src/utils`), and the docs. `mcp/toolset.json` is the one list, and tests on each side read it.
+
+**Rule:** start in `mcp/toolset.json`, then follow the failing tests; they name every place below except the docs.
+
+## Procedure
+
+1. **List it** in `mcp/toolset.json`: name, kind (`read`, `write`, `delete`, `local`) and sets (`full`, `assistant`, `agent`). A read tool's name starts `get_`, `find_`, `read_` or `search_`, and no other tool's does. Leave a `local` tool out of `assistant`, and a tool an agent must not have out of `agent`.
+2. **Write it** as `mcp/tool_<name>.go`: a definition built with `rawTool` (no annotations: `registerToolSet` sets them from the kind) and a handler that binds its arguments into a struct. Take lists and names, not single IDs: resolve references with `mcp/refs.go`, refuse an oversized call with `checkTargets`, return a write through `report` and a read through `output`. Models: `mcp/tool_update_items.go`, `mcp/tool_get_items.go`.
+3. **Register it** in `toolImpls` (`mcp/main.go`).
+4. **Test it** at the handler with `newFakeAPI` and `runTool` (`mcp/testkit_test.go`): the requests it sends, a refusal before any request, a failure that does not stop the rest, a result that stays under the limit.
+5. **Run `make test-mcp`.** `TestToolDefinitions_FitTheSizeTarget` fails when the definitions pass `maxDefinitionBytes`: shorten descriptions, the new one first.
+6. **The assistant's lists** (`api/internal/assistant/types.go`): a read tool of the `assistant` set goes in `ReadOnlyTools`, a delete tool in `AlwaysAskTools`. A tool that takes a list of targets goes in `toolTargets` (`api/internal/assistant/runner/summary.go`), so its summary counts them and a batch too large to show is denied.
+7. **The approval card** (`web/src/utils/approvalBatch.ts`): a write or delete tool of the `assistant` set needs an entry in `BATCH_TOOLS` and a parser in `PARSERS` that turns its input into rows, unless it has a card of its own as `save_transition_actions` does. `web/src/utils/assistantToolset.test.ts` fails until it has one.
+8. **The prompts**: name the tool where a model should learn of it (`api/internal/service/assistant_prompt.tmpl` for the assistant; `api/internal/service/agent_prompt.tmpl`, `api/internal/service/agent_wrapup.tmpl` and `api/internal/service/transition_prompt.go` for agents). A prompt may name only tools of its own set.
+9. **The docs**: `docs/ARCHITECTURE.md` ("MCP server" and the feature's own section), `README.md` if the count changes, `RELEASE_NOTES.md`.
+10. **Run `make test`**, then `make test-e2e` when the web side changed.
+
+Renaming or removing a tool is the same walk, plus two things a rename leaves behind in the database: a seeded skill that names the tool (rewrite it in a migration, as `000085_mcp_tool_set_switch` does, only where the body is still the seeded text), and every chat's stored Claude session, whose first system prompt Claude Code resends on each resume (the same migration clears `assistant_conversations.claude_session_id`).
+
+## Traps
+
+- **A test under `web/src` must not `import` a file outside `web/`.** `docker/Dockerfile.web` copies only `web/` and runs `tsc -b`, which type-checks test files: an `import toolset from '../../../mcp/toolset.json'` passes `make test-web` and fails the image build. Read it with `import.meta.glob`, as `web/src/utils/assistantToolset.test.ts` does.
+- **The E2E suite does not run the MCP server or the runner.** `test/e2e/stubs/assistant/server.mjs` plays both, with tool names, inputs and summaries written by hand. Change them with the tool, or the specs pass against a tool that no longer exists.
+- **The loom host runs its own `weaver-mcp` binary** (`LOOM_AGENT_MCP_COMMAND`), which no image build replaces, and a Claude Code registration or the Desktop bundle has another. Agent prompts name tools, so the binary and the images go out together.
+- **A prompt file the tests do not list is not checked.** `api/internal/service/prompt_tools_test.go` names each text it scans; add a new prompt file to it.
+
+## What the gates won't tell you
+
+No test runs a real model against the tools: whether a description leads the model to one call instead of five shows only in `assistant_messages` afterwards. The design ([MCP tool set redesign](../superpowers/specs/2026-12-09-mcp-tool-set-redesign-design.md), "Measuring") has the SQL that counts tool calls per user message.

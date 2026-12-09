@@ -1,0 +1,184 @@
+package main
+
+import (
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const testActionsRoute = "/api/v1/admin/workflows/wf1/transitions/t1/actions"
+
+// serveTransitionWorkflow answers the workflow list and workflow wf1
+// ("Default": open -> in_progress is t1, in_progress -> done is t2).
+func serveTransitionWorkflow(api *fakeAPI) {
+	api.data("GET /api/v1/admin/workflows", []map[string]any{
+		{"id": "wf1", "name": "Default", "is_default": true},
+		{"id": "wf2", "name": "Support"},
+	})
+	api.data("GET /api/v1/admin/workflows/wf1", map[string]any{
+		"id": "wf1", "name": "Default",
+		"statuses": []map[string]any{
+			{"name": "open", "display_name": "Open", "category": "todo"},
+			{"name": "in_progress", "display_name": "In Progress", "category": "in_progress"},
+			{"name": "done", "display_name": "Done", "category": "done"},
+		},
+		"transitions": []map[string]any{
+			{"id": "t1", "from_status": "open", "to_status": "in_progress"},
+			{"id": "t2", "from_status": "in_progress", "to_status": "done"},
+		},
+	})
+}
+
+// writesOf returns every request that is not a GET.
+func writesOf(api *fakeAPI) []string {
+	var out []string
+	for _, r := range api.requests() {
+		if !strings.HasPrefix(r, "GET ") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func TestSaveTransitionActions_CreatesUpdatesAndReorders(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.data("POST "+testActionsRoute, map[string]any{"id": "a2", "transition_id": "t1", "action_type": "start_session", "enabled": true})
+	api.data("PATCH "+testActionsRoute+"/a1", map[string]any{"id": "a1", "transition_id": "t1", "action_type": "prompt_session"})
+	api.data("PUT "+testActionsRoute+"/order", []map[string]any{{"id": "a2"}, {"id": "a1"}})
+
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow":   "default",
+		"transition": "open -> in_progress",
+		"actions": []any{
+			map[string]any{"action_type": "start_session", "prompt": "Start {{display_id}}", "context_fields": []any{"description"}},
+			map[string]any{"id": "a1", "enabled": false, "prompt": ""},
+		},
+		"order": []any{"a2", "a1"},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	want := []string{"POST " + testActionsRoute, "PATCH " + testActionsRoute + "/a1", "PUT " + testActionsRoute + "/order"}
+	if got := writesOf(api); !slices.Equal(got, want) {
+		t.Errorf("writes = %v, want %v", got, want)
+	}
+	wantJSONBody(t, onlyOne(t, api, "POST "+testActionsRoute), map[string]any{"action_type": "start_session", "prompt": "Start {{display_id}}", "context_fields": []string{"description"}})
+	wantJSONBody(t, onlyOne(t, api, "PATCH "+testActionsRoute+"/a1"), map[string]any{"enabled": false, "prompt": ""})
+	wantJSONBody(t, onlyOne(t, api, "PUT "+testActionsRoute+"/order"), map[string]any{"action_ids": []string{"a2", "a1"}})
+	for _, w := range []string{
+		"Done: 3 of 3", "Default: open -> in_progress: created action a2 (start_session)",
+		"updated action a1 (enabled, prompt)", "actions run in the order a2, a1",
+	} {
+		if !strings.Contains(text, w) {
+			t.Errorf("result lacks %q:\n%s", w, text)
+		}
+	}
+}
+
+func TestSaveTransitionActions_TransitionByIDOrDisplayName(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	route := "/api/v1/admin/workflows/wf1/transitions/t2/actions/order"
+	api.data("PUT "+route, []map[string]any{})
+	for _, ref := range []string{"t2", "In Progress → Done"} {
+		if text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{"workflow": "wf1", "transition": ref, "order": []any{"a"}}); isErr {
+			t.Errorf("transition %q: %s", ref, text)
+		}
+	}
+	if n := len(api.sent("PUT " + route)); n != 2 {
+		t.Errorf("reordered t2 %d times, want 2", n)
+	}
+}
+
+func TestSaveTransitionActions_UnknownTransitionListsThem(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{"workflow": "Default", "transition": "open -> done", "order": []any{"a"}})
+	if !isErr || !strings.Contains(text, "open -> in_progress (id t1)") || !strings.Contains(text, "in_progress -> done (id t2)") {
+		t.Errorf("want an error listing the transitions, got %v: %s", isErr, text)
+	}
+	text, isErr = runTool(t, handleSaveTransitionActions, map[string]any{"workflow": "Nope", "transition": "t1", "order": []any{"a"}})
+	if !isErr || !strings.Contains(text, "Default") {
+		t.Errorf("want an error listing the workflows, got %v: %s", isErr, text)
+	}
+}
+
+func TestSaveTransitionActions_403SaysItNeedsASystemAdmin(t *testing.T) {
+	api := newFakeAPI(t)
+	api.fails("GET /api/v1/admin/workflows", http.StatusForbidden, "forbidden")
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{"workflow": "Default", "transition": "t1", "order": []any{"a"}})
+	if !isErr || !strings.Contains(text, "system admin") {
+		t.Errorf("listing: want a system-admin error, got %v: %s", isErr, text)
+	}
+
+	api = newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.fails("POST "+testActionsRoute, http.StatusForbidden, "forbidden")
+	text, isErr = runTool(t, handleSaveTransitionActions, map[string]any{"workflow": "Default", "transition": "t1", "actions": []any{map[string]any{"action_type": "end_session"}}})
+	if !isErr || !strings.Contains(text, "FAILED actions[0] (new end_session): this needs a system admin") {
+		t.Errorf("writing: want a system-admin failure, got %v: %s", isErr, text)
+	}
+}
+
+func TestSaveTransitionActions_OneFailureDoesNotStopTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.on("PATCH "+testActionsRoute+"/a1", func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIError(w, http.StatusBadRequest, "only one action may post its output")
+	})
+	api.data("PATCH "+testActionsRoute+"/a2", map[string]any{"id": "a2"})
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow": "Default", "transition": "t1",
+		"actions": []any{map[string]any{"id": "a1", "post_output_as_comment": true}, map[string]any{"id": "a2", "session_policy": "new"}},
+	})
+	if isErr || !strings.Contains(text, "Done: 1 of 2") || !strings.Contains(text, "FAILED action a1: only one action may post its output") {
+		t.Errorf("want one failure and one success, got %v: %s", isErr, text)
+	}
+}
+
+func TestSaveTransitionActions_RefusesMalformedCallsBeforeAnyRequest(t *testing.T) {
+	api := newFakeAPI(t)
+	base := func(extra map[string]any) map[string]any {
+		args := map[string]any{"workflow": "Default", "transition": "t1"}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return args
+	}
+	cases := map[string]map[string]any{
+		"no workflow":             {"transition": "t1", "order": []any{"a"}},
+		"no transition":           {"workflow": "Default", "order": []any{"a"}},
+		"nothing to do":           base(nil),
+		"create sans action_type": base(map[string]any{"actions": []any{map[string]any{"prompt": "x"}}}),
+		"update changing nothing": base(map[string]any{"actions": []any{map[string]any{"id": "a1"}}}),
+		"id not a string":         base(map[string]any{"actions": []any{map[string]any{"id": 5, "enabled": true}}}),
+		"context_fields a string": base(map[string]any{"actions": []any{map[string]any{"id": "a1", "context_fields": "title"}}}),
+		"enabled not a boolean":   base(map[string]any{"actions": []any{map[string]any{"id": "a1", "enabled": "yes"}}}),
+		"empty order id":          base(map[string]any{"order": []any{"a", ""}}),
+		"order not strings":       base(map[string]any{"order": []any{"a", 2}}),
+		"over the target limit":   base(map[string]any{"order": make([]any, maxTargets+1)}),
+	}
+	cases["over the target limit"]["order"] = func() []any {
+		ids := make([]any, maxTargets+1)
+		for i := range ids {
+			ids[i] = "a"
+		}
+		return ids
+	}()
+	for name, args := range cases {
+		if text, isErr := runTool(t, handleSaveTransitionActions, args); !isErr {
+			t.Errorf("%s: want a refusal, got %s", name, text)
+		}
+	}
+	if got := api.requests(); len(got) != 0 {
+		t.Errorf("malformed calls made requests: %v", got)
+	}
+}
+
+func TestSaveTransitionActions_DescriptionCarriesThePromptGrammar(t *testing.T) {
+	if d := saveTransitionActionsTool(setFull).Description; !strings.Contains(d, promptGrammarSentence) {
+		t.Errorf("description lacks the prompt grammar sentence:\n%s", d)
+	}
+}

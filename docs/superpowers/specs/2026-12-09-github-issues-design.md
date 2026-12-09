@@ -216,9 +216,9 @@ than a reserve (on the order of 20) remain, it makes no further credential-less 
 no credential-less repository until the reset time. The state is held in memory per worker
 process. (Changed while building: requests made with a credential keep a reserve too, since an App
 installation's quota also serves metadata sync and every repository under it. Once a response
-to such a request reports fewer than 500 requests left, the sync sends nothing more; a 304 does
-not count. If work was left it records `repo_rate_limited`, else `ok`. Nothing is remembered
-across syncs.)
+to such a request reports fewer than 500 requests left, the sync sends nothing more. A 304 never
+counts, since GitHub does not charge a 304 to a request with a credential. If work was left it
+records `repo_rate_limited`, else `ok`. Nothing is remembered across syncs.)
 The first full pass reads history through the repository-wide comments endpoint, never one
 request per issue.
 

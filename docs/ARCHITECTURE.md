@@ -210,10 +210,11 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
 - **Credential reserve** (`issueSyncTokenReserve`): a credential's quota is shared too (an App
   installation's with metadata sync and every repository under it, a personal token's with its
   owner). Once a response to a request with a credential reports fewer than 500 requests left,
-  that sync sends nothing more; a 304 does not count, as GitHub does not charge for it. If work
-  was left, the progress is saved, a warning logged and `repo_rate_limited` recorded; a sync that
-  had finished anyway records `ok`. Nothing is remembered across syncs, so the next sync sends
-  one request and looks again.
+  that sync sends nothing more. A 304 never counts: GitHub does not charge a 304 to a request
+  with a credential, so the next conditional poll is free when nothing changed. If work was
+  left, the progress is saved, a warning logged and `repo_rate_limited` recorded; a sync that had
+  finished anyway records `ok`. Nothing is remembered across syncs, so the next sync sends one
+  request and looks again.
 - **Pruning**: each run deletes the issues, comments and sync row of soft-deleted repositories
   whose lease is free.
 - **API** (`api/internal/handler/github_issue.go`, under

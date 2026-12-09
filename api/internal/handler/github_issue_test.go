@@ -213,7 +213,18 @@ func TestGitHubIssueHandler_List_ShapeAndCursor(t *testing.T) {
 		t.Errorf("meta = %v", meta)
 	}
 
+	// The last page: rows, but no cursor, since nothing follows.
 	e.store.hasMore = false
+	w = e.do(http.MethodGet, "/", e.user(model.ProjectRoleViewer))
+	body = decodeMap(t, w)
+	if d, ok := body["data"].([]any); !ok || len(d) != 2 {
+		t.Errorf("data = %#v, want the two issues", body["data"])
+	}
+	meta = body["meta"].(map[string]any)
+	if meta["cursor"] != "" || meta["has_more"] != false {
+		t.Errorf("last-page meta = %v, want an empty cursor", meta)
+	}
+
 	e.store.issues = nil
 	w = e.do(http.MethodGet, "/", e.user(model.ProjectRoleViewer))
 	body = decodeMap(t, w)

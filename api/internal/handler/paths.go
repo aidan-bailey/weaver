@@ -34,5 +34,5 @@ const (
 	PathAssistant        = "assistant"
 	PathTransitionActions = "actions"
 	PathAssistantSkills   = "assistant-skills"
-	PathIssues            = "issues"
+	PathIssues           = "issues"
 )

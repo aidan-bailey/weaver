@@ -27,9 +27,14 @@ func NewGitHubIssueRepository(db *sql.DB) *GitHubIssueRepository {
 	return &GitHubIssueRepository{db: db}
 }
 
-const githubIssueColumns = `gi.id, gi.source_repository_id, gi.github_id, gi.number, gi.title, gi.body,
+// githubIssueListColumns are the columns List reads: all but the body, which
+// the list response never sends. githubIssueColumns adds the body last;
+// scanGitHubIssue reads either.
+const githubIssueListColumns = `gi.id, gi.source_repository_id, gi.github_id, gi.number, gi.title,
 	gi.state, gi.state_reason, gi.author_login, gi.author_avatar_url, gi.labels, gi.assignees,
 	gi.milestone_title, gi.comment_count, gi.html_url, gi.github_created_at, gi.github_updated_at, gi.closed_at`
+
+const githubIssueColumns = githubIssueListColumns + `, gi.body`
 
 // getIssueByNumberQuery reads one issue by repository ($1) and number ($2).
 const getIssueByNumberQuery = `SELECT ` + githubIssueColumns + `
@@ -137,7 +142,7 @@ func listIssuesQuery(repoIDs []uuid.UUID, f model.GitHubIssueFilter) (string, []
 		c.add("(gi.github_updated_at, gi.id) < (SELECT c.github_updated_at, c.id FROM github_issues c WHERE c.id = " + c.bind(*f.Cursor) + ")")
 	}
 	limit := issuePageLimit(f)
-	sqlText := `SELECT ` + githubIssueColumns + ` FROM github_issues gi WHERE ` + c.where() +
+	sqlText := `SELECT ` + githubIssueListColumns + ` FROM github_issues gi WHERE ` + c.where() +
 		` ORDER BY gi.github_updated_at DESC, gi.id DESC LIMIT ` + c.bind(limit+1)
 	return sqlText, c.args
 }
@@ -165,7 +170,7 @@ func (r *GitHubIssueRepository) List(ctx context.Context, repoIDs []uuid.UUID, f
 
 	var issues []model.GitHubIssue
 	for rows.Next() {
-		issue, err := scanGitHubIssue(rows)
+		issue, err := scanGitHubIssue(rows, false)
 		if err != nil {
 			return nil, false, err
 		}
@@ -197,7 +202,7 @@ func (r *GitHubIssueRepository) Counts(ctx context.Context, repoIDs []uuid.UUID,
 
 // GetByRepoAndNumber returns one issue, or model.ErrNotFound.
 func (r *GitHubIssueRepository) GetByRepoAndNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.GitHubIssue, error) {
-	issue, err := scanGitHubIssue(r.db.QueryRowContext(ctx, getIssueByNumberQuery, repoID, number))
+	issue, err := scanGitHubIssue(r.db.QueryRowContext(ctx, getIssueByNumberQuery, repoID, number), true)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, model.ErrNotFound
@@ -232,18 +237,23 @@ func (r *GitHubIssueRepository) ListComments(ctx context.Context, issueID uuid.U
 	return comments, nil
 }
 
-// scanGitHubIssue reads one githubIssueColumns row. sql.ErrNoRows comes back
-// unwrapped for QueryRow callers to test.
-func scanGitHubIssue(row interface{ Scan(dest ...any) error }) (*model.GitHubIssue, error) {
+// scanGitHubIssue reads one githubIssueColumns row, or a githubIssueListColumns
+// row (no body) when withBody is false. sql.ErrNoRows comes back unwrapped for
+// QueryRow callers to test.
+func scanGitHubIssue(row interface{ Scan(dest ...any) error }, withBody bool) (*model.GitHubIssue, error) {
 	var (
 		i                  model.GitHubIssue
 		stateReason, miles sql.NullString
 		labels, assignees  []byte
 		closedAt           sql.NullTime
 	)
-	if err := row.Scan(&i.ID, &i.SourceRepositoryID, &i.GitHubID, &i.Number, &i.Title, &i.Body,
+	dest := []any{&i.ID, &i.SourceRepositoryID, &i.GitHubID, &i.Number, &i.Title,
 		&i.State, &stateReason, &i.Author.Login, &i.Author.AvatarURL, &labels, &assignees,
-		&miles, &i.CommentCount, &i.HTMLURL, &i.GitHubCreatedAt, &i.GitHubUpdatedAt, &closedAt); err != nil {
+		&miles, &i.CommentCount, &i.HTMLURL, &i.GitHubCreatedAt, &i.GitHubUpdatedAt, &closedAt}
+	if withBody {
+		dest = append(dest, &i.Body)
+	}
+	if err := row.Scan(dest...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}

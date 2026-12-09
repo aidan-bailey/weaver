@@ -145,11 +145,13 @@ func (h *GitHubIssueHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]githubIssueResponse, len(page.Issues))
-	cursor := ""
 	for i := range page.Issues {
 		repo := page.Repos[page.Issues[i].SourceRepositoryID]
 		items[i] = toGitHubIssueResponse(&page.Issues[i], &repo)
-		cursor = page.Issues[i].ID.String()
+	}
+	cursor := "" // the last row's ID, only when more rows follow
+	if page.HasMore && len(page.Issues) > 0 {
+		cursor = page.Issues[len(page.Issues)-1].ID.String()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"data": items,

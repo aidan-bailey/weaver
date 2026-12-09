@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -156,5 +157,41 @@ func TestIssueReadQueries_BindTheirKeys(t *testing.T) {
 	if !strings.Contains(listIssueCommentsQuery, "WHERE c.issue_id = $1") ||
 		!strings.Contains(listIssueCommentsQuery, "ORDER BY c.github_created_at, c.id") {
 		t.Error("listIssueCommentsQuery is not the issue's comments, oldest first")
+	}
+}
+
+func TestListIssuesQuery_OmitsBody(t *testing.T) {
+	// The list response never sends the body, which can be 64K per issue.
+	sql, _ := listIssuesQuery([]uuid.UUID{uuid.New()}, model.GitHubIssueFilter{})
+	cols, _, _ := strings.Cut(sql, " FROM ")
+	if strings.Contains(cols, "body") {
+		t.Errorf("the list query selects the body: %s", cols)
+	}
+	if !strings.Contains(getIssueByNumberQuery, "gi.body") {
+		t.Error("the detail query lost the body")
+	}
+}
+
+// columnCounter is a row whose Scan records how many destinations it got.
+type columnCounter struct{ n int }
+
+func (c *columnCounter) Scan(dest ...any) error {
+	c.n = len(dest)
+	return errors.New("counted")
+}
+
+func TestIssueColumns_MatchTheScan(t *testing.T) {
+	for name, tt := range map[string]struct {
+		cols     string
+		withBody bool
+	}{
+		"list":   {githubIssueListColumns, false},
+		"detail": {githubIssueColumns, true},
+	} {
+		var row columnCounter
+		_, _ = scanGitHubIssue(&row, tt.withBody)
+		if want := strings.Count(tt.cols, ",") + 1; row.n != want {
+			t.Errorf("%s: the scan reads %d columns, the query selects %d", name, row.n, want)
+		}
 	}
 }

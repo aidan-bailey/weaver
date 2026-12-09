@@ -1,5 +1,5 @@
 import { createContext } from 'react'
-import type { AssistantTab } from '@/api/assistantTypes'
+import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
 import type { TabState } from '@/utils/assistantTabs'
 
 export interface AssistantPageExtras {
@@ -23,6 +23,16 @@ export interface AssistantContextValue {
   tabState: TabState
   /** Activates a tab by conversation id; null = General. */
   selectTab: (id: string | null) => void
+  /**
+   * Shows a row of the list without navigating: its open chat (`chatId`), else asks for the
+   * item's chat, which reopens a closed one or makes a draft. Rejects when the lookup fails.
+   */
+  pickItem: (item: AssistantItemRef, chatId: string | null) => Promise<void>
+  /** Whether the panel's list of chats and agents is open over the chat. */
+  listOpen: boolean
+  setListOpen: (v: boolean) => void
+  /** Ctrl+/: opens the panel on its list, or closes the list when it shows. */
+  toggleList: () => void
   /** Closes an item chat's tab; rejects when the API refuses. */
   closeTab: (id: string) => Promise<void>
   /** The draft's first send created its conversation: show the real tab. */

@@ -161,9 +161,11 @@ function AppShellContent() {
   useKeyboardShortcut({ key: '?' }, () => setShortcutsOpen(true))
   useKeyboardShortcut({ key: ',', ctrlKey: true }, () => guardedNavigate('/preferences'))
 
-  const { open: assistantOpen, toggle: toggleAssistant, available: assistantAvailable } = useAssistantPanel()
+  const { open: assistantOpen, toggle: toggleAssistant, toggleList: toggleAssistantList, available: assistantAvailable } = useAssistantPanel()
   // Works from the assistant's own input too, so Ctrl+. also closes it.
   useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, toggleAssistant, assistantAvailable)
+  // The assistant's list of chats and agents, opening the panel first when it is closed.
+  useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, toggleAssistantList, assistantAvailable)
 
   const agentDock = useAgentDock()
   const { pathname } = useLocation()

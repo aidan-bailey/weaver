@@ -358,16 +358,6 @@ func (c *Client) ListNamespaces() ([]Namespace, error) {
 	return namespaces, nil
 }
 
-// Search performs a cross-project search via /api/v1/search (namespace-agnostic)
-// and returns its full-text hits.
-func (c *Client) Search(query, entityType string, limit int) ([]SearchResult, error) {
-	res, err := c.SearchAll(SearchParams{Query: query, EntityTypes: entityType, Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	return res.FTS.Results, nil
-}
-
 // SearchAll calls /api/v1/search and returns both its full-text and semantic
 // sections. The endpoint ignores the client's namespace; Namespace narrows it.
 func (c *Client) SearchAll(p SearchParams) (*SearchResponse, error) {
@@ -396,22 +386,6 @@ func (c *Client) SearchAll(p SearchParams) (*SearchResponse, error) {
 		return nil, fmt.Errorf("decode search response: %w", err)
 	}
 	return &resp.Data, nil
-}
-
-func (c *Client) ListProjects() ([]Project, error) {
-	data, err := c.doRequest("GET", "/api/v1"+c.nsPrefix()+"/projects", nil)
-	if err != nil {
-		return nil, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	var projects []Project
-	if err := json.Unmarshal(resp.Data, &projects); err != nil {
-		return nil, fmt.Errorf("decode projects: %w", err)
-	}
-	return projects, nil
 }
 
 func (c *Client) GetProject(key string) (*Project, error) {
@@ -447,86 +421,6 @@ type ListWorkItemsParams struct {
 	Limit            int
 }
 
-func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error) {
-	q := url.Values{}
-	if params.Search != "" {
-		q.Set("q", params.Search)
-	}
-	if len(params.Statuses) > 0 {
-		q.Set("status", strings.Join(params.Statuses, ","))
-	}
-	if len(params.Priorities) > 0 {
-		q.Set("priority", strings.Join(params.Priorities, ","))
-	}
-	if len(params.Types) > 0 {
-		q.Set("type", strings.Join(params.Types, ","))
-	}
-	if params.Assignee != "" {
-		q.Set("assignees", params.Assignee)
-	}
-	if len(params.Milestones) > 0 {
-		q.Set("milestones", strings.Join(params.Milestones, ","))
-	}
-	if len(params.Repositories) > 0 {
-		q.Set("repositories", strings.Join(params.Repositories, ","))
-	}
-	if params.Parent != "" {
-		q.Set("parent", params.Parent)
-	}
-	if params.HasParent != nil {
-		q.Set("has_parent", fmt.Sprintf("%t", *params.HasParent))
-	}
-	if params.Dependency != "" {
-		q.Set("dependency", params.Dependency)
-	}
-	if params.HasSubItems != nil {
-		q.Set("has_sub_items", fmt.Sprintf("%t", *params.HasSubItems))
-	}
-	if params.Limit > 0 {
-		q.Set("limit", fmt.Sprintf("%d", params.Limit))
-	}
-
-	var path string
-	if params.Project == "" {
-		if len(params.StatusCategories) > 0 {
-			q.Set("status_category", strings.Join(params.StatusCategories, ","))
-		}
-		// Narrow to the namespace nsPrefix resolves for project routes:
-		// the set_namespace override, else WEAVER_NAMESPACE, else the
-		// saved credentials'. The default namespace is the global view.
-		if c.namespace != "" && c.namespace != "default" {
-			q.Set("namespace", c.namespace)
-		}
-		path = "/api/v1/items"
-	} else {
-		path = fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items", url.PathEscape(params.Project))
-	}
-	if len(q) > 0 {
-		path += "?" + q.Encode()
-	}
-
-	data, err := c.doRequest("GET", path, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	// The list endpoint returns {data: [...], meta: {...}}
-	var raw struct {
-		Data []WorkItem `json:"data"`
-		Meta listMeta   `json:"meta"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, fmt.Errorf("decode work items: %w", err)
-	}
-
-	return &WorkItemList{
-		Items:   raw.Data,
-		Cursor:  raw.Meta.Cursor,
-		HasMore: raw.Meta.HasMore,
-		Total:   raw.Meta.Total,
-	}, nil
-}
-
 func (c *Client) GetWorkItem(projectKey string, itemNumber int) (*WorkItem, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d", url.PathEscape(projectKey), itemNumber)
 	data, err := c.doRequest("GET", path, nil)
@@ -554,23 +448,6 @@ type CreateWorkItemParams struct {
 	Labels        []string `json:"labels,omitempty"`
 	DueDate       *string  `json:"due_date,omitempty"`
 	RepositoryIDs []string `json:"repository_ids,omitempty"`
-}
-
-func (c *Client) CreateWorkItem(params CreateWorkItemParams) (*WorkItem, error) {
-	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items", url.PathEscape(params.Project))
-	data, err := c.doRequest("POST", path, params)
-	if err != nil {
-		return nil, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	var item WorkItem
-	if err := json.Unmarshal(resp.Data, &item); err != nil {
-		return nil, fmt.Errorf("decode work item: %w", err)
-	}
-	return &item, nil
 }
 
 func (c *Client) UpdateWorkItem(projectKey string, itemNumber int, updates map[string]interface{}) (*WorkItem, error) {
@@ -1280,23 +1157,6 @@ func (c *Client) CreateMilestone(projectKey string, params CreateMilestoneParams
 	return &milestone, nil
 }
 
-func (c *Client) GetMilestone(projectKey, milestoneID string) (*Milestone, error) {
-	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/milestones/%s", url.PathEscape(projectKey), url.PathEscape(milestoneID))
-	data, err := c.doRequest("GET", path, nil)
-	if err != nil {
-		return nil, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	var milestone Milestone
-	if err := json.Unmarshal(resp.Data, &milestone); err != nil {
-		return nil, fmt.Errorf("decode milestone: %w", err)
-	}
-	return &milestone, nil
-}
-
 func (c *Client) UpdateMilestone(projectKey, milestoneID string, updates map[string]interface{}) (*Milestone, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/milestones/%s", url.PathEscape(projectKey), url.PathEscape(milestoneID))
 	data, err := c.doRequest("PATCH", path, updates)
@@ -1350,23 +1210,6 @@ func (c *Client) ListQueues(projectKey string) ([]Queue, error) {
 func (c *Client) CreateQueue(projectKey string, params CreateQueueParams) (*Queue, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/queues", url.PathEscape(projectKey))
 	data, err := c.doRequest("POST", path, params)
-	if err != nil {
-		return nil, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	var queue Queue
-	if err := json.Unmarshal(resp.Data, &queue); err != nil {
-		return nil, fmt.Errorf("decode queue: %w", err)
-	}
-	return &queue, nil
-}
-
-func (c *Client) GetQueue(projectKey, queueID string) (*Queue, error) {
-	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/queues/%s", url.PathEscape(projectKey), url.PathEscape(queueID))
-	data, err := c.doRequest("GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1507,42 +1350,6 @@ func (c *Client) ReorderInboxItem(inboxItemID string, position int) error {
 	return err
 }
 
-func (c *Client) InboxCount() (int, error) {
-	data, err := c.doRequest("GET", "/api/v1/user/inbox/count", nil)
-	if err != nil {
-		return 0, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return 0, fmt.Errorf("decode response: %w", err)
-	}
-	var result struct {
-		Count int `json:"count"`
-	}
-	if err := json.Unmarshal(resp.Data, &result); err != nil {
-		return 0, fmt.Errorf("decode count: %w", err)
-	}
-	return result.Count, nil
-}
-
-func (c *Client) ClearCompletedInbox() (int, error) {
-	data, err := c.doRequest("DELETE", "/api/v1/user/inbox/completed", nil)
-	if err != nil {
-		return 0, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return 0, fmt.Errorf("decode response: %w", err)
-	}
-	var result struct {
-		Removed int `json:"removed"`
-	}
-	if err := json.Unmarshal(resp.Data, &result); err != nil {
-		return 0, fmt.Errorf("decode result: %w", err)
-	}
-	return result.Removed, nil
-}
-
 func (c *Client) ListProjectStatuses(projectKey string) ([]WorkflowStatus, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/workflows/statuses", url.PathEscape(projectKey))
 	data, err := c.doRequest("GET", path, nil)
@@ -1592,41 +1399,6 @@ func (c *Client) ListSubItems(projectKey string, itemNumber int) (*SubItemList, 
 		Total:     raw.Meta.Total,
 		Completed: raw.Meta.Completed,
 	}, nil
-}
-
-func (c *Client) postSubItem(projectKey string, itemNumber int, body interface{}) (*SubItemDetail, error) {
-	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items", url.PathEscape(projectKey), itemNumber)
-	data, err := c.doRequest("POST", path, body)
-	if err != nil {
-		return nil, err
-	}
-	var resp apiResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-	var item SubItemDetail
-	if err := json.Unmarshal(resp.Data, &item); err != nil {
-		return nil, fmt.Errorf("decode sub-item: %w", err)
-	}
-	return &item, nil
-}
-
-func (c *Client) CreateSubItem(projectKey string, itemNumber int, params CreateSubItemParams) (*SubItemDetail, error) {
-	return c.postSubItem(projectKey, itemNumber, params)
-}
-
-func (c *Client) LinkSubItem(projectKey string, itemNumber int, childDisplayID string, replaceParent bool) (*SubItemDetail, error) {
-	return c.postSubItem(projectKey, itemNumber, map[string]interface{}{
-		"child_display_id": childDisplayID,
-		"replace_parent":   replaceParent,
-	})
-}
-
-func (c *Client) UnlinkSubItem(projectKey string, itemNumber int, childID string) error {
-	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/sub-items/%s",
-		url.PathEscape(projectKey), itemNumber, url.PathEscape(childID))
-	_, err := c.doRequest("DELETE", path, nil)
-	return err
 }
 
 func (c *Client) ReorderSubItems(projectKey string, itemNumber int, orderedIDs []string) error {

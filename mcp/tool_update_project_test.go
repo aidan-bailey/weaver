@@ -61,7 +61,7 @@ func TestUpdateProject_CreatesThenAddsAMemberAndAMilestone(t *testing.T) {
 	api.data("POST /api/v1/default/projects/NP/members", map[string]any{"user_id": "u1", "role": "admin"})
 	api.data("POST /api/v1/default/projects/NP/milestones", map[string]any{"id": "m1", "name": "v1"})
 
-	text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{
+	text, isErr := runTool(t, handleUpdateProject, map[string]any{
 		"create":      map[string]any{"key": "NP", "name": "New project"},
 		"description": "The plan.",
 		"members":     []any{map[string]any{"user": "ann@x.io", "role": "admin"}},
@@ -96,10 +96,10 @@ func TestUpdateProject_CreateNamespace(t *testing.T) {
 	api.data("POST /api/v1/acme/projects", map[string]any{"key": "NP", "name": "N"})
 	api.data("POST /api/v1/team/projects", map[string]any{"key": "NP", "name": "N"})
 
-	if text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{"create": map[string]any{"key": "NP", "name": "N"}}); isErr || !strings.Contains(text, "acme/NP") {
+	if text, isErr := runTool(t, handleUpdateProject, map[string]any{"create": map[string]any{"key": "NP", "name": "N"}}); isErr || !strings.Contains(text, "acme/NP") {
 		t.Errorf("WEAVER_NAMESPACE must be the default namespace: %s", text)
 	}
-	if text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{"create": map[string]any{"namespace": "team", "key": "NP", "name": "N"}}); isErr || !strings.Contains(text, "team/NP") {
+	if text, isErr := runTool(t, handleUpdateProject, map[string]any{"create": map[string]any{"namespace": "team", "key": "NP", "name": "N"}}); isErr || !strings.Contains(text, "team/NP") {
 		t.Errorf("create.namespace must win: %s", text)
 	}
 }
@@ -108,7 +108,7 @@ func TestUpdateProject_FailedCreateSkipsTheRest(t *testing.T) {
 	api := newFakeAPI(t)
 	api.fails("POST /api/v1/default/projects", http.StatusConflict, "project key already exists")
 
-	text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{
+	text, isErr := runTool(t, handleUpdateProject, map[string]any{
 		"create":     map[string]any{"key": "NP", "name": "New project"},
 		"members":    []any{map[string]any{"user": "ann@x.io"}},
 		"milestones": []any{map[string]any{"name": "v1"}},
@@ -138,7 +138,7 @@ func TestUpdateProject_MemberAlreadyPresentGetsARoleChange(t *testing.T) {
 	api.data("POST /api/v1/default/projects/TF/members", map[string]any{"user_id": "u2", "role": "member"})
 	api.on("DELETE /api/v1/default/projects/TF/members/u3", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-	text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{
+	text, isErr := runTool(t, handleUpdateProject, map[string]any{
 		"project": "TF",
 		"members": []any{
 			map[string]any{"user": "ann@x.io", "role": "admin"},
@@ -179,7 +179,7 @@ func TestUpdateProject_FieldsMilestonesAndQueues(t *testing.T) {
 	api.data("PATCH /api/v1/default/projects/TF/queues/q1", map[string]any{"id": "q1", "name": "Support"})
 	api.data("POST /api/v1/default/projects/TF/queues", map[string]any{"id": "q2", "name": "Alerts"})
 
-	text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{
+	text, isErr := runTool(t, handleUpdateProject, map[string]any{
 		"project":     "TF",
 		"name":        "Renamed",
 		"description": "",
@@ -215,7 +215,7 @@ func TestUpdateProject_FieldsMilestonesAndQueues(t *testing.T) {
 func TestUpdateProject_UnknownProjectIsAnError(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("default/TF")
-	text, isErr := runTool(t, handleUpdateProjectV2, map[string]any{"project": "ZZ", "name": "X"})
+	text, isErr := runTool(t, handleUpdateProject, map[string]any{"project": "ZZ", "name": "X"})
 	if !isErr || !strings.Contains(text, "no project ZZ") {
 		t.Errorf("want an error naming the project, got %v: %s", isErr, text)
 	}
@@ -247,7 +247,7 @@ func TestUpdateProject_RefusesMalformedCallsBeforeAnyRequest(t *testing.T) {
 		"over the target limit":        {"project": "TF", "members": many},
 	}
 	for name, args := range cases {
-		if text, isErr := runTool(t, handleUpdateProjectV2, args); !isErr {
+		if text, isErr := runTool(t, handleUpdateProject, args); !isErr {
 			t.Errorf("%s: want a refusal, got %s", name, text)
 		}
 	}

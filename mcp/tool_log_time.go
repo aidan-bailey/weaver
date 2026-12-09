@@ -10,10 +10,8 @@ import (
 )
 
 // log_time: log time on work items and change logged entries, many at a time.
-// The Go names carry "Batch" because the old log_time tool still holds
-// logTimeTool and handleLogTime until the switch.
 
-func logTimeBatchTool(string) mcp.Tool {
+func logTimeTool(string) mcp.Tool {
 	return rawTool("log_time",
 		"Log time spent on work items, or change a logged entry. Entries run first, then edits, in order; a failure does not stop the rest and nothing is rolled back.",
 		`{"type":"object","properties":{
@@ -45,7 +43,7 @@ type timeEditArg struct {
 	Description *string `json:"description"`
 }
 
-func handleLogTimeBatch(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func handleLogTime(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args struct {
 		Entries []timeEntryArg `json:"entries"`
 		Edits   []timeEditArg  `json:"edits"`

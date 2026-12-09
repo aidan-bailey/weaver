@@ -12,19 +12,19 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
-// handleLoginV2's success path runs BrowserLogin, which opens the user's
+// handleLogin's success path runs BrowserLogin, which opens the user's
 // browser and waits for its callback; it is left untested here for that
 // reason. The failure that needs no browser (no WEAVER_URL) is tested.
 
 func TestAdminAndLocalTools_Definitions(t *testing.T) {
 	defs := map[string]func(string) mcp.Tool{
-		"update_project":          updateProjectToolV2,
+		"update_project":          updateProjectTool,
 		"save_transition_actions": saveTransitionActionsTool,
 		"delete":                  deleteTool,
-		"login":                   loginToolV2,
-		"logout":                  logoutToolV2,
-		"upload_attachment":       uploadAttachmentToolV2,
-		"download_attachment":     downloadAttachmentToolV2,
+		"login":                   loginTool,
+		"logout":                  logoutTool,
+		"upload_attachment":       uploadAttachmentTool,
+		"download_attachment":     downloadAttachmentTool,
 	}
 	for name, define := range defs {
 		tool := define(setFull)
@@ -44,7 +44,7 @@ func TestAdminAndLocalTools_Definitions(t *testing.T) {
 	}
 }
 
-func TestUploadAttachmentV2_ResolvesAQualifiedItem(t *testing.T) {
+func TestUploadAttachment_ResolvesAQualifiedItem(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("acme/TF", "default/TF")
 	path := filepath.Join(t.TempDir(), "notes.txt")
@@ -67,7 +67,7 @@ func TestUploadAttachmentV2_ResolvesAQualifiedItem(t *testing.T) {
 		writeAPIData(w, map[string]any{"id": "att1", "filename": "notes.txt", "content_type": "text/plain", "size_bytes": 5, "download_url": "/dl/att1"}, nil)
 	})
 
-	text, isErr := runTool(t, handleUploadAttachmentV2, map[string]any{"item": "acme/TF-7", "file_path": path, "comment": "Meeting notes"})
+	text, isErr := runTool(t, handleUploadAttachment, map[string]any{"item": "acme/TF-7", "file_path": path, "comment": "Meeting notes"})
 	if isErr {
 		t.Fatalf("error result: %s", text)
 	}
@@ -78,14 +78,14 @@ func TestUploadAttachmentV2_ResolvesAQualifiedItem(t *testing.T) {
 	}
 }
 
-func TestUploadAttachmentV2_RefusesBeforeAnyRequest(t *testing.T) {
+func TestUploadAttachment_RefusesBeforeAnyRequest(t *testing.T) {
 	api := newFakeAPI(t)
 	for name, args := range map[string]map[string]any{
 		"missing file": {"item": "TF-7", "file_path": filepath.Join(t.TempDir(), "absent.txt")},
 		"no item":      {"file_path": "/tmp/x"},
 		"no path":      {"item": "TF-7"},
 	} {
-		if text, isErr := runTool(t, handleUploadAttachmentV2, args); !isErr {
+		if text, isErr := runTool(t, handleUploadAttachment, args); !isErr {
 			t.Errorf("%s: want a refusal, got %s", name, text)
 		}
 	}
@@ -94,19 +94,19 @@ func TestUploadAttachmentV2_RefusesBeforeAnyRequest(t *testing.T) {
 	}
 }
 
-func TestUploadAttachmentV2_APIError(t *testing.T) {
+func TestUploadAttachment_APIError(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("default/TF")
 	path := filepath.Join(t.TempDir(), "big.bin")
 	_ = os.WriteFile(path, []byte("x"), 0o600)
 	api.fails("POST /api/v1/default/projects/TF/items/7/attachments", http.StatusRequestEntityTooLarge, "file too large")
-	text, isErr := runTool(t, handleUploadAttachmentV2, map[string]any{"item": "TF-7", "file_path": path})
+	text, isErr := runTool(t, handleUploadAttachment, map[string]any{"item": "TF-7", "file_path": path})
 	if !isErr || !strings.Contains(text, "file too large") {
 		t.Errorf("want the API's message, got %v: %s", isErr, text)
 	}
 }
 
-func TestDownloadAttachmentV2_ResolvesAQualifiedItem(t *testing.T) {
+func TestDownloadAttachment_ResolvesAQualifiedItem(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("acme/TF", "default/TF")
 	api.on("GET /api/v1/acme/projects/TF/items/7/attachments/att1", func(w http.ResponseWriter, _ *http.Request) {
@@ -114,7 +114,7 @@ func TestDownloadAttachmentV2_ResolvesAQualifiedItem(t *testing.T) {
 	})
 	dest := filepath.Join(t.TempDir(), "out.bin")
 
-	text, isErr := runTool(t, handleDownloadAttachmentV2, map[string]any{"item": "acme/TF-7", "attachment_id": "att1", "file_path": dest})
+	text, isErr := runTool(t, handleDownloadAttachment, map[string]any{"item": "acme/TF-7", "attachment_id": "att1", "file_path": dest})
 	if isErr {
 		t.Fatalf("error result: %s", text)
 	}
@@ -125,32 +125,32 @@ func TestDownloadAttachmentV2_ResolvesAQualifiedItem(t *testing.T) {
 		t.Errorf("result: %s", text)
 	}
 
-	if text, isErr := runTool(t, handleDownloadAttachmentV2, map[string]any{"item": "acme/TF-7", "file_path": dest}); !isErr {
+	if text, isErr := runTool(t, handleDownloadAttachment, map[string]any{"item": "acme/TF-7", "file_path": dest}); !isErr {
 		t.Errorf("no attachment_id: want a refusal, got %s", text)
 	}
 	api.fails("GET /api/v1/acme/projects/TF/items/7/attachments/gone", http.StatusNotFound, "attachment not found")
-	if text, isErr := runTool(t, handleDownloadAttachmentV2, map[string]any{"item": "acme/TF-7", "attachment_id": "gone", "file_path": dest}); !isErr || !strings.Contains(text, "attachment not found") {
+	if text, isErr := runTool(t, handleDownloadAttachment, map[string]any{"item": "acme/TF-7", "attachment_id": "gone", "file_path": dest}); !isErr || !strings.Contains(text, "attachment not found") {
 		t.Errorf("missing attachment: want the API's message, got %v: %s", isErr, text)
 	}
 }
 
-func TestLoginV2_NeedsWeaverURL(t *testing.T) {
+func TestLogin_NeedsWeaverURL(t *testing.T) {
 	t.Setenv("WEAVER_URL", "")
 	t.Setenv("WEAVER_API_KEY", "")
 	t.Setenv("WEAVER_CONFIG_DIR", t.TempDir())
-	text, isErr := runTool(t, handleLoginV2, map[string]any{})
+	text, isErr := runTool(t, handleLogin, map[string]any{})
 	if !isErr || !strings.Contains(text, "WEAVER_URL") {
 		t.Errorf("want an error naming WEAVER_URL, got %v: %s", isErr, text)
 	}
 }
 
-func TestLogoutV2_RemovesSavedCredentials(t *testing.T) {
+func TestLogout_RemovesSavedCredentials(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("WEAVER_CONFIG_DIR", dir)
 	if err := SaveCredentials(&Credentials{URL: "http://weaver.test", APIKey: "wvk_x"}); err != nil {
 		t.Fatal(err)
 	}
-	text, isErr := runTool(t, handleLogoutV2, map[string]any{})
+	text, isErr := runTool(t, handleLogout, map[string]any{})
 	if isErr || text != "Logged out. Credentials removed." {
 		t.Errorf("got %v: %s", isErr, text)
 	}

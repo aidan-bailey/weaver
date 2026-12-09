@@ -98,3 +98,10 @@ func handleAddComments(_ context.Context, request mcp.CallToolRequest) (*mcp.Cal
 	}
 	return rep.result(), nil
 }
+
+func commentVisibility(internal bool) string {
+	if internal {
+		return "internal"
+	}
+	return "public"
+}

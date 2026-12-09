@@ -13,7 +13,7 @@ import (
 // update_project: create a project or change one, with its members,
 // milestones and queues, in one call.
 
-func updateProjectToolV2(string) mcp.Tool {
+func updateProjectTool(string) mcp.Tool {
 	return rawTool("update_project",
 		"Create or change a project: name, description, members, milestones and queues. Give project, or create for a new one. Runs name and description, then members, milestones, queues, in order; a failure does not stop the rest (a failed create skips everything) and nothing is rolled back.",
 		`{"type":"object","properties":{
@@ -137,7 +137,7 @@ func checkNamedChange(what string, i int, ref, name *string, otherFields bool) e
 	return nil
 }
 
-func handleUpdateProjectV2(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func handleUpdateProject(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	var args updateProjectArgs
 	if err := request.BindArguments(&args); err != nil {
 		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil

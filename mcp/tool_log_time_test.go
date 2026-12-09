@@ -17,7 +17,7 @@ func TestLogTime_LogsAndEditsInMinutes(t *testing.T) {
 	api.data("PATCH /api/v1/default/projects/TF/items/1/time-entries/e8", map[string]any{"id": "e8"})
 
 	before := time.Now()
-	text, isErr := runTool(t, handleLogTimeBatch, map[string]any{
+	text, isErr := runTool(t, handleLogTime, map[string]any{
 		"entries": []map[string]any{
 			{"item": "TF-1", "minutes": 90, "description": "Review"},
 			{"item": "TF-2", "minutes": 30},
@@ -55,7 +55,7 @@ func TestLogTime_LogsAndEditsInMinutes(t *testing.T) {
 		t.Errorf("e8 edit = %v, want started_at only", e8)
 	}
 
-	text, isErr = runTool(t, handleLogTimeBatch, map[string]any{"entries": []map[string]any{{"item": "TF-2", "minutes": 5}}})
+	text, isErr = runTool(t, handleLogTime, map[string]any{"entries": []map[string]any{{"item": "TF-2", "minutes": 5}}})
 	if !isErr {
 		t.Errorf("nothing succeeded: want an error result: %s", text)
 	}
@@ -78,7 +78,7 @@ func TestLogTime_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
 		{"entries": many[:200], "edits": []map[string]any{{"item": "TF-1", "entry_id": "e1", "minutes": 5}}},
 	}
 	for i, args := range cases {
-		if text, isErr := runTool(t, handleLogTimeBatch, args); !isErr {
+		if text, isErr := runTool(t, handleLogTime, args); !isErr {
 			t.Errorf("case %d: want an error result, got: %s", i, text)
 		}
 	}

@@ -51,8 +51,8 @@ func parallelMap[T any](n int, fn func(i int) T) []T {
 
 // report collects one line per element of a write batch.
 type report struct {
-	lines             []string
-	done, failed, cut int
+	lines        []string
+	done, failed int
 }
 
 func oneLine(s string) string {

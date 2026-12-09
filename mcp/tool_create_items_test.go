@@ -231,7 +231,7 @@ func TestCreateItems_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
 func TestItemWriteTools_DefinitionsAreValidJSON(t *testing.T) {
 	defs := map[string]func(string) mcp.Tool{
 		"create_items": createItemsTool, "add_comments": addCommentsTool, "relate_items": relateItemsTool,
-		"split_item": splitItemTool, "log_time": logTimeBatchTool,
+		"split_item": splitItemTool, "log_time": logTimeTool,
 	}
 	total := 0
 	for name, define := range defs {

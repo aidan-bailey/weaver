@@ -1,0 +1,159 @@
+package main
+
+import (
+	"encoding/json"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// maxDefinitionBytes is the most the full set's tool definitions may take,
+// as JSON. Every session that loads the server pays for them in its context
+// before it sends a word; the 76 tools this set replaced took 48,446 bytes.
+const maxDefinitionBytes = 24000
+
+func env(vars map[string]string) func(string) string {
+	return func(k string) string { return vars[k] }
+}
+
+// Each tool set registers exactly the tools toolset.json gives it, annotated
+// from their kind. The assistant's permission lists and the prompts are tested
+// against the same file (api/internal/assistant, api/internal/service), so
+// this is what ties them to the tools a server really has.
+func TestNewServer_RegistersEachToolSet(t *testing.T) {
+	specs, err := loadToolSpecs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, set := range toolSets {
+		s, err := newServer(env(map[string]string{"WEAVER_TOOLSET": set}))
+		if err != nil {
+			t.Fatalf("%s: %v", set, err)
+		}
+		tools := s.ListTools()
+		var want, got []string
+		for _, spec := range specs {
+			if !slices.Contains(spec.Sets, set) {
+				continue
+			}
+			want = append(want, spec.Name)
+			tool := s.GetTool(spec.Name)
+			if tool == nil {
+				continue
+			}
+			if tool.Tool.Name != spec.Name {
+				t.Errorf("%s: %s is defined as %q", set, spec.Name, tool.Tool.Name)
+			}
+			a := tool.Tool.Annotations
+			if a.ReadOnlyHint == nil || a.DestructiveHint == nil {
+				t.Errorf("%s: %s has no annotations", set, spec.Name)
+				continue
+			}
+			if *a.ReadOnlyHint != (spec.Kind == kindRead) || *a.DestructiveHint != (spec.Kind == kindDelete) {
+				t.Errorf("%s: %s (%s) is annotated readOnly=%v destructive=%v", set, spec.Name, spec.Kind, *a.ReadOnlyHint, *a.DestructiveHint)
+			}
+		}
+		for name := range tools {
+			got = append(got, name)
+		}
+		sort.Strings(want)
+		sort.Strings(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s registers %v, want %v", set, got, want)
+		}
+	}
+}
+
+func TestNewServer_DefaultsToTheFullSet(t *testing.T) {
+	s, err := newServer(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// login is in the full set only.
+	if s.GetTool("login") == nil {
+		t.Error("with WEAVER_TOOLSET unset the server lacks login, a full-set tool")
+	}
+}
+
+// A mistyped set must not start a server: falling back to the full set would
+// hand an assistant or an agent tools it is not meant to have.
+func TestNewServer_RefusesAnUnknownToolSet(t *testing.T) {
+	if _, err := newServer(env(map[string]string{"WEAVER_TOOLSET": "asistant"})); err == nil || !strings.Contains(err.Error(), "asistant") {
+		t.Fatalf("want an error naming the set, got %v", err)
+	}
+}
+
+func TestToolImpls_MatchToolsetJSON(t *testing.T) {
+	specs, err := loadToolSpecs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, spec := range specs {
+		listed[spec.Name] = true
+		if _, ok := toolImpls[spec.Name]; !ok {
+			t.Errorf("toolset.json lists %s, which has no implementation", spec.Name)
+		}
+	}
+	for name := range toolImpls {
+		if !listed[name] {
+			t.Errorf("%s is implemented and not in toolset.json, so no set registers it", name)
+		}
+	}
+}
+
+func TestToolDefinitions_FitTheSizeTarget(t *testing.T) {
+	for _, set := range toolSets {
+		s, err := newServer(env(map[string]string{"WEAVER_TOOLSET": set}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		total := 0
+		for name, tool := range s.ListTools() {
+			raw, err := json.Marshal(tool.Tool)
+			if err != nil {
+				t.Fatalf("%s: %s does not encode: %v", set, name, err)
+			}
+			var def struct {
+				Description string `json:"description"`
+				InputSchema struct {
+					Type string `json:"type"`
+				} `json:"inputSchema"`
+			}
+			if err := json.Unmarshal(raw, &def); err != nil || def.Description == "" || def.InputSchema.Type != "object" {
+				t.Errorf("%s: %s needs a description and an object schema (%v): %.200s", set, name, err, raw)
+			}
+			total += len(raw)
+		}
+		t.Logf("%s: %d tools, %d bytes of definitions", set, len(s.ListTools()), total)
+		if total > maxDefinitionBytes {
+			t.Errorf("%s: the tool definitions take %d bytes, over the %d target: shorten descriptions before adding more", set, total, maxDefinitionBytes)
+		}
+	}
+}
+
+// Search by meaning is the assistant's alone (ADEVT-369): find_items offers
+// its query parameter in that set only.
+func TestFindItems_QueryOnlyInTheAssistantSet(t *testing.T) {
+	for _, set := range toolSets {
+		raw, err := json.Marshal(findItemsTool(set))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var def struct {
+			InputSchema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"inputSchema"`
+		}
+		if err := json.Unmarshal(raw, &def); err != nil {
+			t.Fatal(err)
+		}
+		if _, has := def.InputSchema.Properties["query"]; has != (set == setAssistant) {
+			t.Errorf("%s: find_items has query = %v", set, has)
+		}
+		if _, has := def.InputSchema.Properties["project"]; !has {
+			t.Errorf("%s: find_items lost its project parameter; the schema did not decode as expected", set)
+		}
+	}
+}

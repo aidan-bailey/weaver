@@ -84,6 +84,22 @@ export function AssistantChatPane({ active, onLiveBusy }: AssistantChatPaneProps
   const [actionError, setActionError] = useState<string | null>(null)
   // An unknown /skill shows under the input, where the text it is about stays.
   const [skillError, setSkillError] = useState<string | null>(null)
+  // Both errors belong to the chat they came from: the pane stays mounted across picks, so showing
+  // another chat drops them. A chat is its item (a draft and the chat its first send creates are one),
+  // or General; null while the shown chat is not listed yet, which keeps them as they are.
+  const errorsFor = shownRef
+    ? itemKey(shownRef)
+    : shownTab
+      ? shownTab.kind === 'item' && shownTab.item
+        ? itemKey(shownTab.item)
+        : shownTab.id
+      : null
+  const [errorsShownFor, setErrorsShownFor] = useState(errorsFor)
+  if (errorsFor !== null && errorsShownFor !== errorsFor) {
+    setErrorsShownFor(errorsFor)
+    setActionError(null)
+    setSkillError(null)
+  }
   const [confirmNew, setConfirmNew] = useState(false)
   const [tempOpen, setTempOpen] = useState(false)
   // The open transcript knows whether its chat is busy sooner than the polled

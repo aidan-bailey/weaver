@@ -950,6 +950,33 @@ test.describe('AI assistant (admin)', () => {
     await expect.poll(width).toBeCloseTo(500, 0);
   });
 
+  test("a send's error stays with its chat: picking another chat clears it", async ({ page, request }) => {
+    await freshChat(request);
+    const a = await itemIn(request, 'Send fails here');
+    const b = await itemIn(request, 'Sends fine', a.key);
+    await openItemChat(request, a.key, a.number);
+    await openItemChat(request, b.key, b.number);
+    await page.goto(a.url);
+    const panel = await openPanel(page);
+    await expect(topLine(panel)).toHaveText(`${a.displayId} Send fails here`);
+
+    await page.route('**/api/v1/assistant/conversations/*/messages', (r) =>
+      r.request().method() === 'POST'
+        ? r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":{"code":"INTERNAL_ERROR","message":"The send broke."}}' })
+        : r.fallback());
+    const input = panel.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.fill('this one fails');
+    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    const failed = panel.getByText('The send broke.', { exact: true });
+    await expect(failed).toBeVisible();
+
+    // B's chat shows none of A's error.
+    await pick(panel, b.displayId);
+    await expect(topLine(panel)).toHaveText(`${b.displayId} Sends fine`);
+    await expect(failed).toHaveCount(0);
+  });
+
   test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {
     await freshChat(request);
     const key = projectKey();

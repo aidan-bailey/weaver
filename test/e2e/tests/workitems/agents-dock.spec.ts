@@ -199,6 +199,21 @@ test.describe('Agents dock', () => {
       }
     });
 
+    test("when your agents can't be listed, the dock's list says so, never that you have none", async ({ page }) => {
+      await page.route('**/api/v1/user/agent-sessions', (r) =>
+        r.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }));
+      await page.goto('/d/projects');
+      await toggleOf(page).click();
+      const dock = dockOf(page);
+      // The query retries once before it gives up; the agent view says so first.
+      await expect(dock.getByText("Couldn't load your agents.", { exact: true })).toBeVisible({ timeout: 15000 });
+
+      await topLineOf(dock).click();
+      const list = dock.getByTestId('dock-list');
+      await expect(list.getByText("Couldn't load your agents.", { exact: true })).toBeVisible();
+      await expect(list.getByText(/^No agents are running for you/)).toHaveCount(0);
+    });
+
     test('?tab=agent opens the dock, even after you closed it', async ({ page, request, testUser, testProject }) => {
       const { repo, item } = await setUpAgentItem(request, testUser, testProject);
       try {

@@ -56,6 +56,17 @@ export function dockDisplay(halves: DockHalves, kept: DockView, s: TabState, tab
     : { view, shown: { kind: 'agents' }, switchShown: false }
 }
 
+/**
+ * agentFallbackDue: the agent view picks an agent itself only while the dock holds no item: nothing
+ * yet, or General. An active chat the list does not hold yet (a lookup that answered before the first
+ * chat list arrived) is an item still to come, so the view waits for the list rather than jump to
+ * another agent.
+ */
+export function agentFallbackDue(s: TabState, tabs: AssistantTab[]): boolean {
+  if (shownRef(s, tabs)) return false
+  return s.activeId === null || tabs.some((t) => t.id === s.activeId)
+}
+
 /** dockRendered: the dock shows when open, with a half, and never its agent view on the Agents workspace, which shows the agent itself. */
 export function dockRendered(halves: DockHalves, open: boolean, view: DockView, onWorkspace: boolean): boolean {
   return open && (halves.assistant || halves.agents) && !(onWorkspace && view === 'agent')

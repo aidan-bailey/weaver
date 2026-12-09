@@ -5,6 +5,7 @@ import { initialTabState, type TabState } from './assistantTabs'
 import {
   activeAgentRow,
   agentFallback,
+  agentFallbackDue,
   dockDisplay,
   dockHalves,
   dockItemOf,
@@ -149,6 +150,26 @@ describe('dockRendered', () => {
     expect(dockRendered(BOTH, true, 'assistant', true)).toBe(true)
     expect(dockRendered(BOTH, true, 'agent', true)).toBe(false)
     expect(dockRendered(AGENTS, true, 'agent', true)).toBe(false)
+  })
+})
+
+describe('agentFallbackDue: when the agent view picks an agent itself', () => {
+  const generalTab: AssistantTab = { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z' }
+
+  it('is due when the dock holds no item: nothing yet, or General', () => {
+    expect(agentFallbackDue(initialTabState, [])).toBe(true)
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'g' }, [generalTab])).toBe(true)
+  })
+
+  it('waits while the active chat is not listed yet, as when a lookup answers before the first chat list', () => {
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'c1' }, [])).toBe(false)
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'c1' }, [generalTab])).toBe(false)
+  })
+
+  it('is not due while an item shows', () => {
+    expect(agentFallbackDue({ ...initialTabState, bare: ref(1) }, [])).toBe(false)
+    expect(agentFallbackDue({ ...initialTabState, want: ref(1) }, [])).toBe(false)
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'c1' }, [chat('c1', ref(1))])).toBe(false)
   })
 })
 

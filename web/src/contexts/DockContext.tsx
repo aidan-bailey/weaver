@@ -33,6 +33,7 @@ import {
   AGENT_DOCK_OPEN_PREF,
   AGENT_DOCK_WIDTH_PREF,
   agentFallback,
+  agentFallbackDue,
   ASSISTANT_OPEN_PREF,
   ASSISTANT_WIDTH_PREF,
   DOCK_OPEN_PREF,
@@ -188,7 +189,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         const want = stateRef.current.want
         if (!want || itemKey(want) !== itemKey(requested)) return
-        commit(onLookupFailed(stateRef.current, requested))
+        commit(onLookupFailed(stateRef.current, requested, displayRef.current.view))
         throw err
       }
       if (found) await seedTab(found)
@@ -234,8 +235,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
   }, [shownItemKey, agents])
 
   // The agent view with no item shows the last item with an agent, else the first agent (waiting on
-  // the user first), and keeps it, so it stays put as the list changes.
-  const needsFallback = open && display.shown.kind === 'agents' && agents !== undefined
+  // the user first), and keeps it, so it stays put as the list changes. An active chat the list does
+  // not hold yet is an item still to come (agentFallbackDue).
+  const needsFallback = open && display.shown.kind === 'agents' && agents !== undefined && agentFallbackDue(tabState, tabs)
   useEffect(() => {
     if (!needsFallback) return
     const f = agentFallback(lastAgent.current, agentsRef.current)

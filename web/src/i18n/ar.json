@@ -2472,6 +2472,7 @@
   "dock.switch.label": "المساعد أو الوكيل",
   "dock.switch.agent": "الوكيل",
   "dock.list.filterAgents": "تصفية وكلائك",
+  "dock.list.loadingAgents": "جارٍ تحميل وكلائك…",
   "agentDock.title": "الوكلاء",
   "agentDock.toggle": "لوحة الوكلاء",
   "agentDock.close": "إغلاق لوحة الوكلاء",

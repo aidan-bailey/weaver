@@ -2472,6 +2472,7 @@
   "dock.switch.label": "アシスタントまたはエージェント",
   "dock.switch.agent": "エージェント",
   "dock.list.filterAgents": "エージェントを絞り込む",
+  "dock.list.loadingAgents": "エージェントを読み込んでいます…",
   "agentDock.title": "エージェント",
   "agentDock.toggle": "エージェントパネル",
   "agentDock.close": "エージェントパネルを閉じる",

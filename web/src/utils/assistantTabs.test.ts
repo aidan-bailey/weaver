@@ -99,9 +99,17 @@ describe('assistant tab state', () => {
   })
 
   it('a failed lookup stops waiting and shows what was shown before', () => {
-    expect(onLookupFailed(st({ activeId: 'b', want: refA }), refA)).toEqual(st({ activeId: 'b' }))
+    expect(onLookupFailed(st({ activeId: 'b', want: refA }), refA, 'assistant')).toEqual(st({ activeId: 'b' }))
     const other = st({ activeId: 'b', want: refB })
-    expect(onLookupFailed(other, refA)).toBe(other)
+    expect(onLookupFailed(other, refA, 'assistant')).toBe(other)
+  })
+
+  it('a failed lookup on the agent view keeps its item, bare, so the view never falls back to another agent', () => {
+    // A fresh load's route lookup has nothing before it to go back to.
+    expect(onLookupFailed(st({ want: refA }), refA, 'agent')).toEqual(st({ bare: refA }))
+    expect(onLookupFailed(st({ activeId: 'b', want: refA, override: 'agent' }), refA, 'agent')).toEqual(st({ bare: refA, override: 'agent' }))
+    const other = st({ want: refB })
+    expect(onLookupFailed(other, refA, 'agent')).toBe(other)
   })
 
   it("leaving the item of a visit's draft removes it and returns to the previous tab", () => {
@@ -164,7 +172,7 @@ describe('assistant tab state', () => {
     expect(onLookup(st({ want: refA, wantFrom: 'pick', override: 'assistant' }), refA, null)).toEqual(
       st({ draft: refA, draftFrom: 'pick', override: 'assistant' }),
     )
-    expect(onLookupFailed(st({ want: refA, override: 'agent' }), refA)).toEqual(st({ override: 'agent' }))
+    expect(onLookupFailed(st({ want: refA, override: 'assistant' }), refA, 'assistant')).toEqual(st({ override: 'assistant' }))
     expect(onDraftCreated(st({ draft: refA, override: 'assistant' }), tabA)).toEqual(st({ activeId: 'a', override: 'assistant' }))
   })
 })

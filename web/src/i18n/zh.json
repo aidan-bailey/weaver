@@ -2472,6 +2472,7 @@
   "dock.switch.label": "助手或代理",
   "dock.switch.agent": "代理",
   "dock.list.filterAgents": "筛选你的代理",
+  "dock.list.loadingAgents": "正在加载你的代理…",
   "agentDock.title": "代理",
   "agentDock.toggle": "代理面板",
   "agentDock.close": "关闭代理面板",

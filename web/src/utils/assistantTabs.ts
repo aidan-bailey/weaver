@@ -169,9 +169,14 @@ export function onLookup(s: TabState, requested: AssistantItemRef, found: Assist
   }
 }
 
-/** The lookup for `requested` failed: stop waiting, so the active tab shows again. */
-export function onLookupFailed(s: TabState, requested: AssistantItemRef): TabState {
-  return sameItem(s.want, requested) ? { ...s, want: null, wantFrom: 'route' } : s
+/**
+ * The lookup for `requested` failed: stop waiting. On the assistant view the active tab shows again;
+ * the agent view (`view`, the one showing) needs no chat, so it keeps the item, bare, and never falls
+ * back to another agent.
+ */
+export function onLookupFailed(s: TabState, requested: AssistantItemRef, view: DockView): TabState {
+  if (!sameItem(s.want, requested)) return s
+  return view === 'agent' ? bareItem(requested, s.override) : { ...s, want: null, wantFrom: 'route' }
 }
 
 /** The draft's first send created its conversation: swap the real tab in. */

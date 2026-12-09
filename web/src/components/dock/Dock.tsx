@@ -137,6 +137,15 @@ export function Dock(): ReactElement {
   }
 
   const hasActiveAgent = agents?.some((r) => !r.ended_at) ?? false
+  // With nothing to list, the agents-only list says why: none running, still loading, or the load
+  // failed. The assistant's list always holds General, so it only ever has nothing matching.
+  const listEmptyText = halves.assistant
+    ? null
+    : agents
+      ? t('agentDock.empty')
+      : agentsError
+        ? getLocalizedError(agentsError, t, 'agentDock.loadFailed')
+        : t('dock.list.loadingAgents')
 
   return (
     <aside aria-label={t(labels.title)} className={DOCK_ASIDE_CLASS} style={dockWidthStyle(width)} data-testid="dock">
@@ -173,7 +182,7 @@ export function Dock(): ReactElement {
             model={list}
             label={t(labels.list)}
             filterLabel={t(labels.filter)}
-            emptyText={halves.assistant ? null : t('agentDock.empty')}
+            emptyText={listEmptyText}
             namespaceName={namespaceName}
             onPickGeneral={onPickGeneral}
             onPick={(row) => void onPickRow(row)}

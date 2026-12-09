@@ -2577,6 +2577,7 @@
   "dock.switch.label": "Assistant or agent",
   "dock.switch.agent": "Agent",
   "dock.list.filterAgents": "Filter your agents",
+  "dock.list.loadingAgents": "Loading your agents…",
   "agentDock.title": "Agents",
   "agentDock.toggle": "Agents panel",
   "agentDock.close": "Close the Agents panel",

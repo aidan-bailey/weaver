@@ -2472,6 +2472,7 @@
   "dock.switch.label": "Assistant ou agent",
   "dock.switch.agent": "Agent",
   "dock.list.filterAgents": "Filtrer vos agents",
+  "dock.list.loadingAgents": "Chargement de vos agents…",
   "agentDock.title": "Agents",
   "agentDock.toggle": "Panneau des agents",
   "agentDock.close": "Fermer le panneau des agents",

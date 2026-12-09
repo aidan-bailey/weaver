@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-478
 builds_on:
   - docs/superpowers/specs/2026-12-08-memory-graph-sigma-design.md

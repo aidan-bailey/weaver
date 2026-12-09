@@ -1,0 +1,25 @@
+{
+  "tools": [
+    {"name": "get_items", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "find_items", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "get_projects", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "read_code", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "search_code", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "find_memories", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "get_workflows", "kind": "read", "sets": ["full", "assistant"]},
+    {"name": "find_users", "kind": "read", "sets": ["full", "assistant", "agent"]},
+    {"name": "create_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
+    {"name": "update_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
+    {"name": "add_comments", "kind": "write", "sets": ["full", "assistant", "agent"]},
+    {"name": "relate_items", "kind": "write", "sets": ["full", "assistant", "agent"]},
+    {"name": "split_item", "kind": "write", "sets": ["full", "assistant", "agent"]},
+    {"name": "log_time", "kind": "write", "sets": ["full", "assistant", "agent"]},
+    {"name": "update_project", "kind": "write", "sets": ["full", "assistant"]},
+    {"name": "save_transition_actions", "kind": "write", "sets": ["full", "assistant"]},
+    {"name": "delete", "kind": "delete", "sets": ["full", "assistant"]},
+    {"name": "login", "kind": "local", "sets": ["full"]},
+    {"name": "logout", "kind": "local", "sets": ["full"]},
+    {"name": "upload_attachment", "kind": "local", "sets": ["full", "agent"]},
+    {"name": "download_attachment", "kind": "local", "sets": ["full", "agent"]}
+  ]
+}

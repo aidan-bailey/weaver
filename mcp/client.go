@@ -87,6 +87,7 @@ type Project struct {
 	MemberCount       int     `json:"member_count,omitempty"`
 	OpenCount         int     `json:"open_count,omitempty"`
 	InProgressCount   int     `json:"in_progress_count,omitempty"`
+	NamespaceSlug     string  `json:"namespace_slug,omitempty"` // set on the cross-namespace list
 	CreatedAt         string  `json:"created_at"`
 	UpdatedAt         string  `json:"updated_at"`
 }
@@ -143,37 +144,48 @@ type SubItemList struct {
 }
 
 type WorkItem struct {
-	ID             string            `json:"id"`
-	ProjectKey     string            `json:"project_key"`
-	ItemNumber     int               `json:"item_number"`
-	DisplayID      string            `json:"display_id"`
-	URL            string            `json:"url,omitempty"`
-	Type           string            `json:"type"`
-	Title          string            `json:"title"`
-	Description    *string           `json:"description,omitempty"`
-	Status         string            `json:"status"`
-	Priority       string            `json:"priority"`
-	AssigneeID     *string           `json:"assignee_id,omitempty"`
-	ReporterID     string            `json:"reporter_id"`
-	QueueID        *string           `json:"queue_id,omitempty"`
-	MilestoneID    *string           `json:"milestone_id,omitempty"`
-	Parent         *ParentSummary    `json:"parent,omitempty"`
-	SubItemSummary *SubItemSummary   `json:"sub_item_summary,omitempty"`
-	BlockerSummary *BlockerSummary   `json:"blocker_summary,omitempty"`
-	Warnings       []WorkItemWarning `json:"warnings,omitempty"` // PATCH responses only
-	Visibility     string            `json:"visibility"`
-	Labels         []string          `json:"labels"`
-	Complexity     *int              `json:"complexity,omitempty"`
-	DueDate        *string           `json:"due_date,omitempty"`
-	ResolvedAt     *string           `json:"resolved_at,omitempty"`
-	CreatedAt      string            `json:"created_at"`
-	UpdatedAt      string            `json:"updated_at"`
+	ID             string          `json:"id"`
+	ProjectKey     string          `json:"project_key"`
+	ItemNumber     int             `json:"item_number"`
+	DisplayID      string          `json:"display_id"`
+	URL            string          `json:"url,omitempty"`
+	Type           string          `json:"type"`
+	Title          string          `json:"title"`
+	Description    *string         `json:"description,omitempty"`
+	Status         string          `json:"status"`
+	Priority       string          `json:"priority"`
+	AssigneeID     *string         `json:"assignee_id,omitempty"`
+	ReporterID     string          `json:"reporter_id"`
+	ReporterName   string          `json:"reporter_name,omitempty"`
+	QueueID        *string         `json:"queue_id,omitempty"`
+	MilestoneID    *string         `json:"milestone_id,omitempty"`
+	ParentID       *string         `json:"parent_id,omitempty"`
+	Parent         *ParentSummary  `json:"parent,omitempty"`
+	SubItemSummary *SubItemSummary `json:"sub_item_summary,omitempty"`
+	BlockerSummary *BlockerSummary `json:"blocker_summary,omitempty"`
+	// Repositories is set on list rows only; one item's links come from ListItemRepos.
+	Repositories     []ItemRepoSummary `json:"repositories,omitempty"`
+	EstimatedSeconds *int              `json:"estimated_seconds,omitempty"`
+	Warnings         []WorkItemWarning `json:"warnings,omitempty"` // PATCH responses only
+	Visibility       string            `json:"visibility"`
+	Labels           []string          `json:"labels"`
+	Complexity       *int              `json:"complexity,omitempty"`
+	DueDate          *string           `json:"due_date,omitempty"`
+	ResolvedAt       *string           `json:"resolved_at,omitempty"`
+	CreatedAt        string            `json:"created_at"`
+	UpdatedAt        string            `json:"updated_at"`
 
 	// Set only on rows of the global list (GET /api/v1/items).
 	NamespaceSlug  string `json:"namespace_slug,omitempty"`
 	NamespaceName  string `json:"namespace_name,omitempty"`
 	ProjectName    string `json:"project_name,omitempty"`
 	StatusCategory string `json:"status_category,omitempty"`
+}
+
+// ItemRepoSummary is a linked repository as a work item list row carries it.
+type ItemRepoSummary struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type WorkItemList struct {

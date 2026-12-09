@@ -10,7 +10,9 @@
 //     session Ready with a fresh `since` (as loom does when a turn ends); a
 //     reply of exactly "[e2e] finish" finishes the session (your_turn, verdict
 //     done); a reply of exactly "[e2e] busy" leaves it Running (working), as
-//     an agent mid-turn, and it stays so;
+//     an agent mid-turn, and it stays so; a reply never clears an open ask, so
+//     a session finished before its question was answered still holds it (an
+//     Inbox entry and the dock's pin then show the ask, not Approve);
 //   - an unknown session is 404, a closed ask 409, a taken title 409;
 //   - closing: POST /pause sets the session Paused at once, GET /chats lists
 //     one conversation and one subagent, GET /turns?of=<conversation> pages

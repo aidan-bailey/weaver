@@ -772,16 +772,8 @@ func (s *WorkItemService) ListAcross(ctx context.Context, info *model.AuthInfo, 
 		return nil, err
 	}
 
-	ids := make([]uuid.UUID, len(result.Items))
-	for i := range result.Items {
-		ids[i] = result.Items[i].ID
-	}
-	categories, err := s.items.CategoriesFor(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("loading status categories: %w", err)
-	}
-	for i := range result.Items {
-		result.Items[i].StatusCategory = categories[result.Items[i].ID]
+	if err := s.FillStatusCategories(ctx, result.Items); err != nil {
+		return nil, err
 	}
 
 	s.attachRepoSummaries(ctx, result.Items)

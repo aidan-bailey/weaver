@@ -237,6 +237,8 @@ type mockWorkItemRepo struct {
 	counters          map[uuid.UUID]int          // project item counters
 	projectKeys       map[uuid.UUID]string       // projectID -> project key
 	statusCategoryFn  func(projectID uuid.UUID, itemType, status string) string
+	categories        map[uuid.UUID]string // CategoriesFor's answer, by item ID
+	categoriesErr     error                // when set, CategoriesFor fails with it
 	projectDeletedFn   func(projectID uuid.UUID) bool
 	countIncompleteFn  func(itemID uuid.UUID) (int, error)
 	beforeCheckboxTxFn func()
@@ -524,8 +526,17 @@ func (m *mockWorkItemRepo) GetSubItemSummaries(_ context.Context, parentIDs []uu
 	return out, nil
 }
 
-func (m *mockWorkItemRepo) CategoriesFor(_ context.Context, _ []uuid.UUID) (map[uuid.UUID]string, error) {
-	return map[uuid.UUID]string{}, nil
+func (m *mockWorkItemRepo) CategoriesFor(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	if m.categoriesErr != nil {
+		return nil, m.categoriesErr
+	}
+	out := make(map[uuid.UUID]string, len(ids))
+	for _, id := range ids {
+		if cat, ok := m.categories[id]; ok {
+			out[id] = cat
+		}
+	}
+	return out, nil
 }
 
 func (m *mockWorkItemRepo) GetParentSummaries(_ context.Context, childIDs []uuid.UUID) (map[uuid.UUID]model.ParentSummary, error) {

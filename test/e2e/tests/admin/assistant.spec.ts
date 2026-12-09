@@ -136,6 +136,37 @@ function closeChatButton(list: Panel, displayId: string) {
   return list.getByRole('button', { name: `Close the ${displayId} chat`, exact: true });
 }
 
+/** The question the loom stub's agent asks on its first turn (test/e2e/stubs/loom). */
+const AGENT_QUESTION = 'Which approach should I take?';
+
+/** The switch's two sides, under an item's top line. */
+function switchOf(panel: Panel) {
+  const group = panel.getByTestId('dock-switch');
+  return {
+    assistant: group.getByRole('button', { name: 'Assistant', exact: true }),
+    agent: group.getByRole('button', { name: 'Agent', exact: true }),
+  };
+}
+
+/** The agent view's Needs you region showing the stub agent's question. */
+function agentQuestion(panel: Panel) {
+  return panel.getByRole('region', { name: 'Needs you', exact: true }).getByText(AGENT_QUESTION);
+}
+
+/**
+ * A project of the spec admin's (deleted after the test) with an item whose agent is theirs and waits
+ * on its question.
+ */
+async function adminAgentItem(request: APIRequestContext) {
+  const key = projectKey();
+  await api.createProject(request, specAdmin().token, key, `Dock ${key}`);
+  itemProjects.push(key);
+  const me = { ...specAdmin(), displayName: 'Assistant Admin', password: '' } as TestUser;
+  const { repo, item, displayId } = await setUpAgentItem(request, me, { key });
+  await startAgentAndWait(request, me, key, item.item_number);
+  return { key, repo, displayId, url: `/d/projects/${key}/items/${item.item_number}` };
+}
+
 // Projects the item tests made, deleted after each test: the admin directory lists
 // projects by name, 20 to a page, and system-projects.spec expects a project named
 // "UI Table Project" on the first page, so a name that sorts ahead of it must not pile up.
@@ -766,6 +797,157 @@ test.describe('AI assistant (admin)', () => {
     await expect(assistantToggle).toBeVisible();
     await expect(dock).toBeHidden();
     await expect(agentToggle).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test("the switch shows an item's agent beside its chat; the view is kept across items, and a Chats row or General shows the assistant without changing it", async ({ page, request }) => {
+    await freshChat(request);
+    const token = specAdmin().token;
+    const { key, repo, displayId: agentId, url } = await adminAgentItem(request);
+    try {
+      const chat = await api.createWorkItem(request, token, key, { title: 'Chat only', type: 'task' });
+      const chatId = `${key}-${chat.item_number}`;
+      await openItemChat(request, key, chat.item_number);
+      const keptView = (view: string) => expect.poll(() => api.getPreference(request, token, 'dock_view'), { timeout: 10000 }).toBe(view);
+
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+
+      // Agent shows the item's agent, waiting on its question, in place of the chat.
+      await sides.agent.click();
+      await expect(sides.agent).toHaveAttribute('aria-pressed', 'true');
+      await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByTestId('assistant-view')).toBeHidden();
+      await keptView('agent');
+
+      // A Chats row shows its chat on the assistant side, and General shows no switch, since it is no item.
+      await pick(panel, chatId);
+      await expect(topLine(panel)).toHaveText(`${chatId} Chat only`);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+      await pick(panel, 'general');
+      await expect(topLine(panel)).toHaveText('General');
+      await expect(panel.getByTestId('dock-switch')).toHaveCount(0);
+      // Neither changed the kept view.
+      await keptView('agent');
+
+      // The Waiting row is an agent's, so it shows in the kept view, and a reload keeps it.
+      await pick(panel, agentId);
+      await expect(sides.agent).toHaveAttribute('aria-pressed', 'true');
+      await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+      await reloadReadingPreferences(page);
+      await expect(sides.agent).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
+      await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('✦ and the agent button open their own view; a shortcut whose view shows closes the dock, the other switches', async ({ page, request }) => {
+    await freshChat(request);
+    const { repo, displayId: agentId, url } = await adminAgentItem(request);
+    try {
+      const dock = page.getByTestId('dock');
+      const assistantToggle = page.getByTestId('assistant-toggle');
+      const agentToggle = page.getByTestId('agent-dock-toggle');
+      const pressed = async (assistant: boolean, agent: boolean) => {
+        await expect(assistantToggle).toHaveAttribute('aria-pressed', String(assistant));
+        await expect(agentToggle).toHaveAttribute('aria-pressed', String(agent));
+      };
+      await page.goto(url);
+      await pressed(false, false);
+
+      await assistantToggle.click();
+      await expect(dock.getByTestId('assistant-view')).toBeVisible();
+      await pressed(true, false);
+      await agentToggle.click();
+      await expect(dock.getByTestId('agent-view')).toBeVisible();
+      await expect(dock.getByTestId('assistant-view')).toBeHidden();
+      await pressed(false, true);
+      await dock.getByRole('button', { name: 'Close the assistant and agents panel', exact: true }).click();
+      await expect(dock).toBeHidden();
+      await pressed(false, false);
+
+      // Ctrl+; opens the agent view, Ctrl+. switches to the assistant's, and Ctrl+. again closes.
+      await page.keyboard.press('Control+;');
+      await expect(dock.getByTestId('agent-view')).toBeVisible();
+      await expect(agentQuestion(dock)).toBeVisible({ timeout: 15000 });
+      await page.keyboard.press('Control+.');
+      await expect(dock.getByTestId('assistant-view')).toBeVisible();
+      await expect(dock.getByTestId('agent-view')).toHaveCount(0);
+      await pressed(true, false);
+      await page.keyboard.press('Control+.');
+      await expect(dock).toBeHidden();
+
+      // From General, the agent button shows the last item shown that has an agent.
+      await assistantToggle.click();
+      await pick(dock, 'general');
+      await expect(topLine(dock)).toHaveText('General');
+      await agentToggle.click();
+      await expect(topLine(dock)).toHaveText(`${agentId} Fix login redirect`, { timeout: 15000 });
+      await expect(agentQuestion(dock)).toBeVisible({ timeout: 15000 });
+      await pressed(false, true);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("with loom off, an admin's dock is the assistant alone", async ({ page, request }) => {
+    await freshChat(request);
+    // An agent of the admin's, which a dock with agents would list.
+    const { key, repo } = await adminAgentItem(request);
+    try {
+      const chat = await itemIn(request, 'Loom off chat', key);
+      await openItemChat(request, key, chat.number);
+      // The API runs with loom on; the page learns of it from the public settings, rewritten here as off.
+      await page.route('**/api/v1/settings/public', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, data: { ...body.data, loom_enabled: false } } });
+      });
+      const settingsRead = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v1/settings/public'));
+      await page.goto(chat.url);
+      await settingsRead;
+
+      const panel = await openPanel(page);
+      await expect(page.getByRole('complementary', { name: 'Assistant', exact: true })).toBeVisible();
+      await expect(page.getByTestId('agent-dock-toggle')).toHaveCount(0);
+      await expect(topLine(panel)).toHaveText(`${chat.displayId} Loom off chat`);
+      await expect(panel.getByTestId('dock-switch')).toHaveCount(0);
+      // The list holds General and the chat; the agent is not in it.
+      const list = await openList(panel);
+      await expect(list.getByTestId('dock-row')).toHaveCount(2);
+      await expect(row(list, 'general')).toBeVisible();
+      await expect(row(list, chat.displayId)).toBeVisible();
+      await expect(list.getByRole('group', { name: 'Waiting on you', exact: true })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("the old docks' keys carry over", async ({ page, request }) => {
+    // freshChat deletes the dock's own keys and saves the old docks' closed.
+    await freshChat(request);
+    const token = specAdmin().token;
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const dock = page.getByTestId('dock');
+    const width = async () => (await dock.boundingBox())!.width;
+
+    // The assistant was open at 600: the dock opens on the assistant view, 600 wide.
+    await api.setPreference(request, token, 'assistant_open', true);
+    await api.setPreference(request, token, 'assistant_width', 600);
+    await page.goto('/user/inbox');
+    await expect(dock.getByTestId('assistant-view')).toBeVisible({ timeout: 15000 });
+    await expect.poll(width).toBeCloseTo(600, 0);
+
+    // Both were open: the agent view wins, as the Agents dock did, at its width.
+    await api.setPreference(request, token, 'agent_dock_open', true);
+    await api.setPreference(request, token, 'agent_dock_width', 500);
+    await page.reload();
+    await expect(dock.getByTestId('agent-view')).toBeVisible({ timeout: 15000 });
+    await expect.poll(width).toBeCloseTo(500, 0);
   });
 
   test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {

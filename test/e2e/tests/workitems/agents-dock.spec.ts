@@ -170,6 +170,35 @@ test.describe('Agents dock', () => {
       }
     });
 
+    test("a member's dock is their agents alone, and opens where their Agents dock was", async ({ page, request, testUser, testProject }) => {
+      const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+      try {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        // The Agents dock was open at 520 before the one dock: it opens there, never having saved its own keys.
+        await api.setPreference(request, testUser.token, 'agent_dock_open', true);
+        await api.setPreference(request, testUser.token, 'agent_dock_width', 520);
+
+        const settingsRead = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v1/settings/public'));
+        await page.goto('/d/projects');
+        await settingsRead;
+        const dock = dockOf(page);
+        await expect(dock).toBeVisible({ timeout: 15000 });
+        await expect.poll(async () => (await dock.boundingBox())!.width).toBeCloseTo(520, 0);
+        await expect(topLineOf(dock)).toHaveText(names(displayId), { timeout: 15000 });
+
+        // No assistant: no ✦, no switch, and no General row; the list is the member's agents.
+        await expect(page.getByTestId('assistant-toggle')).toHaveCount(0);
+        await expect(dock.getByTestId('dock-switch')).toHaveCount(0);
+        await topLineOf(dock).click();
+        const list = dock.getByTestId('dock-list');
+        await expect(list.getByTestId('dock-row')).toHaveCount(1, { timeout: 15000 });
+        await expect(list.locator('[data-row-key="general"]')).toHaveCount(0);
+        await expect(list.locator(`[data-row-key="default/${displayId}"]`)).toBeVisible();
+      } finally {
+        await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+      }
+    });
+
     test('?tab=agent opens the dock, even after you closed it', async ({ page, request, testUser, testProject }) => {
       const { repo, item } = await setUpAgentItem(request, testUser, testProject);
       try {

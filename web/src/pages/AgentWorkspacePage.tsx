@@ -8,6 +8,7 @@ import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { Spinner } from '@/components/ui/Spinner'
 import { useAgentDock } from '@/hooks/useAgentDock'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
+import { LG_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
@@ -15,7 +16,8 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '
 
 /**
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
- * The URL selects the agent; with none selected the page keeps showing the last one, else the first row's.
+ * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
+ * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
  */
 export function AgentWorkspacePage() {
   const { t } = useTranslation()
@@ -30,8 +32,13 @@ export function AgentWorkspacePage() {
     if (nextKept && !kept) setKept(nextKept)
   }, [nextKept, kept])
   const shown = resolveDockItem(selection, nextKept, rows)
-  // Nothing is fetched while the page is off (loom off, a customer-only user, settings still loading).
-  useRefreshStaleAgentRows(available ? shown : null, rows)
+  const isLg = useMediaQuery(LG_MEDIA_QUERY)
+  // The chat column shows the selected agent, or while the list loads with nothing selected, a spinner. Below lg it
+  // takes the rail's place, so with nothing selected it isn't rendered at all: no hidden chat polls its session.
+  const chatColumn = !!selection || (isLg && (!!shown || (rows === undefined && !error)))
+  // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
+  // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
+  useRefreshStaleAgentRows(available && chatColumn ? shown : null, rows)
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
@@ -58,8 +65,6 @@ export function AgentWorkspacePage() {
     )
   }
 
-  // The chat column shows the selected agent, or while the list loads with nothing selected, a spinner.
-  const chatColumn = !!shown || (!selection && rows === undefined && !error)
   const railClass = selection
     ? 'hidden lg:flex lg:w-72 lg:shrink-0'
     : chatColumn
@@ -72,7 +77,7 @@ export function AgentWorkspacePage() {
       <div className="flex h-[calc(100dvh-var(--app-header-h)-3rem)] min-h-0 gap-4">
         <AgentRail rows={rows} error={error} current={shown} className={`${railClass}${chatColumn ? ' lg:border-r' : ''}`} />
         {chatColumn && (
-          <div className={`min-w-0 flex-1 flex-col ${selection ? 'flex' : 'hidden lg:flex'}`}>
+          <div className="flex min-w-0 flex-1 flex-col">
             {shown ? (
               <>
                 <Link

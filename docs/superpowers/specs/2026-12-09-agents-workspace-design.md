@@ -200,11 +200,13 @@ and the dock shows or not once you leave.
 
 ### Narrow screens (below `lg`)
 
-- No selection in the URL: the rail fills the width, and the chat column is hidden.
+- No selection in the URL: the rail fills the width, and the chat column isn't rendered.
 - A selection: the chat fills the width, the rail is hidden, and a back link ("Back to your
   agents", an arrow and the text, hidden from `lg` up) at the top of the chat column goes to
   `/user/agents`.
-- This is CSS on the URL's selection alone (`hidden lg:flex` and the like); no media-query code.
+- The rail's width is CSS on the URL's selection (`hidden lg:flex` and the like). The chat column
+  without a selection is left out below `lg` by `useMediaQuery` (`web/src/hooks/useMediaQuery.ts`),
+  not hidden by CSS: a hidden chat would still poll its session, which the anti-goals forbid.
 
 ### The dock on this page
 

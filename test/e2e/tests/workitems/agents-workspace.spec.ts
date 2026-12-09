@@ -254,12 +254,19 @@ test.describe('Agents workspace', () => {
     test.use({ viewport: { width: 390, height: 844 } });
 
     test('on a phone the rail and the chat take turns', async ({ page, request, testUser, testProject }) => {
-      const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+      const { repo, item, displayId: idA } = await setUpAgentItem(request, testUser, testProject);
       try {
         const key = testProject.key;
-        const b = await startTwoAgents(request, testUser, testProject, repo.id, item.item_number);
+        const a = item.item_number;
+        const b = await startTwoAgents(request, testUser, testProject, repo.id, a);
         const rail = railOf(page);
         const reply = replyOf(page);
+        const back = page.getByRole('link', { name: 'Back to your agents', exact: true });
+        // With nothing picked, no chat is on the page, so nothing reads an agent session.
+        const sessionReads: string[] = [];
+        page.on('request', (r) => {
+          if (new URL(r.url()).pathname.endsWith('/agent-session')) sessionReads.push(r.url());
+        });
 
         await page.goto('/user/agents');
         await expect(rowsOf(page)).toHaveCount(2, { timeout: 15000 });
@@ -272,11 +279,22 @@ test.describe('Agents workspace', () => {
         }));
         expect(railWidth).toBeGreaterThan(320);
         expect(railWidth).toBeCloseTo(column, 0);
-        // The first agent's chat is on the page, but its column is hidden until you pick one. (A role locator skips
-        // hidden elements unless told otherwise, so this one finds the box in the hidden column.)
-        const hiddenReply = page.getByRole('textbox', { name: 'Reply', exact: true, includeHidden: true });
-        await expect(hiddenReply).toBeAttached({ timeout: 15000 });
-        await expect(hiddenReply).not.toBeVisible();
+        // The rows show in the commit after the list answers, so a stray chat would mount just after: give it time to.
+        await page.waitForTimeout(2_000);
+        await expect(page.getByRole('textbox', { name: 'Reply', exact: true, includeHidden: true })).toHaveCount(0);
+        expect(sessionReads).toEqual([]);
+
+        // The first row is the agent the page kept: tapping it shows its chat.
+        await rowOf(page, idA).click();
+        await expect(page).toHaveURL(workspaceUrl(key, a));
+        await expect(rail).toBeHidden();
+        await expect(titleOf(page, TITLE_A)).toBeVisible();
+        await expect(reply).toBeVisible({ timeout: 15000 });
+        await expect(page.getByText(FIRST_TURN)).toBeVisible();
+
+        await back.click();
+        await expect(page).toHaveURL(/\/user\/agents$/);
+        await expect(rail).toBeVisible();
 
         await rowOf(page, `${key}-${b}`).click();
         await expect(page).toHaveURL(workspaceUrl(key, b));
@@ -284,7 +302,7 @@ test.describe('Agents workspace', () => {
         await expect(titleOf(page, TITLE_B)).toBeVisible();
         await expect(reply).toBeVisible({ timeout: 15000 });
 
-        await page.getByRole('link', { name: 'Back to your agents', exact: true }).click();
+        await back.click();
         await expect(page).toHaveURL(/\/user\/agents$/);
         await expect(rail).toBeVisible();
       } finally {

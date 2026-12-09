@@ -292,6 +292,58 @@ func TestRepoCodeHandler_Search_FlagsDefaultFalse(t *testing.T) {
 	}
 }
 
+func TestRepoCodeHandler_Search_Context(t *testing.T) {
+	f := &fakeRepoCode{at: repoCodeAt(), search: &model.CodeSearchResult{Matches: []model.CodeMatch{
+		{Path: "a.go", Line: 1, Text: "package a", Before: []string{}, After: []string{"", "func A() {}"}},
+		// A service result without context slices still shapes as [].
+		{Path: "b.go", Line: 9, Text: "x"},
+	}}}
+	w := serveRepoCode(f, &model.AuthInfo{UserID: uuid.New()}, repoCodeURL(uuid.New(), "search")+"?q=a&context=2")
+	data := repoCodeData(t, w)
+	if f.opts.Context != 2 {
+		t.Errorf("service got context %d, want 2", f.opts.Context)
+	}
+	ms := data["matches"].([]any)
+	if len(ms) != 2 {
+		t.Fatalf("matches = %v", ms)
+	}
+	m0, m1 := ms[0].(map[string]any), ms[1].(map[string]any)
+	if len(m0) != 5 || m0["path"] != "a.go" || m0["line"] != float64(1) || m0["text"] != "package a" {
+		t.Errorf("match 0 = %v", m0)
+	}
+	if before, ok := m0["context_before"].([]any); !ok || len(before) != 0 {
+		t.Errorf("context_before = %#v, want []", m0["context_before"])
+	}
+	if after, ok := m0["context_after"].([]any); !ok || len(after) != 2 || after[0] != "" || after[1] != "func A() {}" {
+		t.Errorf("context_after = %#v, want [\"\", \"func A() {}\"]", m0["context_after"])
+	}
+	for _, k := range []string{"context_before", "context_after"} {
+		if v, ok := m1[k].([]any); !ok || len(v) != 0 {
+			t.Errorf("match 1 %s = %#v, want []", k, m1[k])
+		}
+	}
+	if !contains(w.Body.String(), `"context_before":[]`) {
+		t.Errorf("body lacks an empty context_before array: %s", w.Body)
+	}
+}
+
+func TestRepoCodeHandler_Search_NoContextOmitsFields(t *testing.T) {
+	for _, target := range []string{"?q=a", "?q=a&context=0", "?q=a&context="} {
+		t.Run(target, func(t *testing.T) {
+			f := &fakeRepoCode{at: repoCodeAt(), search: &model.CodeSearchResult{Matches: []model.CodeMatch{{Path: "a.go", Line: 3, Text: "a"}}}}
+			w := serveRepoCode(f, &model.AuthInfo{UserID: uuid.New()}, repoCodeURL(uuid.New(), "search")+target)
+			data := repoCodeData(t, w)
+			if f.opts.Context != 0 {
+				t.Errorf("service got context %d, want 0", f.opts.Context)
+			}
+			m := data["matches"].([]any)[0].(map[string]any)
+			if len(m) != 3 || contains(w.Body.String(), "context_") {
+				t.Errorf("match = %v, body %s; want no context fields", m, w.Body)
+			}
+		})
+	}
+}
+
 func TestRepoCodeHandler_BadParams(t *testing.T) {
 	info := &model.AuthInfo{UserID: uuid.New()}
 	id := uuid.New()
@@ -306,6 +358,10 @@ func TestRepoCodeHandler_BadParams(t *testing.T) {
 		{"end_line zero", repoCodeURL(id, "file") + "?path=a&end_line=0", 400, "invalid_line_range"},
 		{"end_line negative", repoCodeURL(id, "file") + "?path=a&end_line=-2", 400, "invalid_line_range"},
 		{"search without q", repoCodeURL(id, "search"), 400, "invalid_query"},
+		{"context over the limit", repoCodeURL(id, "search") + "?q=a&context=9", 400, "invalid_query"},
+		{"context one over the limit", repoCodeURL(id, "search") + "?q=a&context=6", 400, "invalid_query"},
+		{"context not a number", repoCodeURL(id, "search") + "?q=a&context=x", 400, "invalid_query"},
+		{"context negative", repoCodeURL(id, "search") + "?q=a&context=-1", 400, "invalid_query"},
 		{"malformed uuid branches", "/api/v1/repositories/not-a-uuid/branches", 404, ""},
 		{"malformed uuid tree", "/api/v1/repositories/not-a-uuid/tree", 404, ""},
 		{"malformed uuid file", "/api/v1/repositories/not-a-uuid/file?path=a", 404, ""},

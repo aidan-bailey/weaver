@@ -16,7 +16,7 @@
  *
  * This module must stay free of `@/api/client` — see `@/utils/sidebarNav`.
  */
-import { Building2, FolderKanban, Settings } from 'lucide-react'
+import { Bot, Building2, FolderKanban, Settings } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
   isCustomerOnly,
@@ -28,6 +28,7 @@ import {
 } from '@/utils/sidebarNav'
 import type { NavUser, SidebarNavItem, Translate } from '@/utils/sidebarNav'
 import type { Scope } from '@/utils/scope'
+import { AGENT_WORKSPACE_PATH } from '@/utils/agentWorkspace'
 
 /** Which section of the palette an entry belongs to. */
 export type NavigationGroupId = 'scope' | 'user' | 'preferences' | 'admin' | 'namespace'
@@ -125,6 +126,19 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
   // matching what AppSidebar does.
   if (!isCustomerOnly(user)) {
     entries.push(...fromSidebar('user', userNavItems(t)))
+
+    // The Agents workspace has no sidebar entry (it is a full-width page with
+    // its own rail), so no builder in `@/utils/sidebarNav` yields it and the
+    // palette needs a hand-written one (docs/claude/adding-a-page.md, step 2).
+    if (agentsEnabled) {
+      entries.push({
+        id: `user:${AGENT_WORKSPACE_PATH}`,
+        label: t('agentWorkspace.title'),
+        icon: Bot,
+        group: 'user',
+        target: { kind: 'route', to: AGENT_WORKSPACE_PATH },
+      })
+    }
   }
 
   entries.push(...fromSidebar('preferences', preferencesNavItems(t, { assistantSkills: isSystemAdmin(user) })))

@@ -190,6 +190,21 @@ describe('buildNavigationCatalog — user pages', () => {
     // Projects survives the gate — AppSidebar links it for customers too.
     expect(labels(inGroup(build({ user: customerOnly }), 'user'))).toEqual(['sidebar.projects'])
   })
+
+  it('adds Agent workspace after Feed while agents are enabled', () => {
+    const user = inGroup(build({ agentsEnabled: true }), 'user')
+    expect(labels(user).slice(-2)).toEqual(['user.sidebar.feed', 'agentWorkspace.title'])
+    expect(user.at(-1)!.target).toEqual({ kind: 'route', to: '/user/agents' })
+  })
+
+  it('leaves Agent workspace out while agents are disabled', () => {
+    expect(labels(inGroup(build({ agentsEnabled: false }), 'user'))).not.toContain('agentWorkspace.title')
+  })
+
+  it('hides Agent workspace from a user who is a customer in every project', () => {
+    const customerOnly: NavUser = { global_role: 'member', total_project_count: 1, portal_projects: [{ project_key: 'TF' }] }
+    expect(labels(inGroup(build({ user: customerOnly, agentsEnabled: true }), 'user'))).toEqual(['sidebar.projects'])
+  })
 })
 
 describe('buildNavigationCatalog — the project list', () => {

@@ -74,6 +74,10 @@ type WorkItemRelationRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItemRelation, error)
 	ListByWorkItem(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelation, error)
 	ListByWorkItemWithDetails(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelationWithDetails, error)
+	// ListTouchingItems returns the relations with an end in itemIDs, with both
+	// ends' items, in (created_at, id) order. A relation whose end, or its
+	// project, is soft-deleted is left out.
+	ListTouchingItems(ctx context.Context, itemIDs []uuid.UUID) ([]model.RelationWithEnds, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	// BlockingEdgeExists reports whether blockerID blocks blockedID, in either spelling.
 	BlockingEdgeExists(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error)

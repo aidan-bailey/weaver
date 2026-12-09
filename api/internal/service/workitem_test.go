@@ -1037,6 +1037,7 @@ type mockRelationRepo struct {
 	createErr         error
 	pathExists        bool
 	pathDepthExceeded bool
+	listTouchingErr   error
 	openBlockers      map[uuid.UUID][]model.BlockerRef
 	unblockedBy       map[uuid.UUID][]model.UnblockedItem
 }
@@ -1105,6 +1106,60 @@ func (m *mockRelationRepo) ListByWorkItemWithDetails(_ context.Context, workItem
 		}
 	}
 	return result, nil
+}
+
+// ListTouchingItems mirrors the real query's ORDER BY created_at, id; map
+// iteration alone has no order.
+func (m *mockRelationRepo) ListTouchingItems(_ context.Context, itemIDs []uuid.UUID) ([]model.RelationWithEnds, error) {
+	if m.listTouchingErr != nil {
+		return nil, m.listTouchingErr
+	}
+	result := []model.RelationWithEnds{}
+	for _, rel := range m.relations {
+		if !slices.Contains(itemIDs, rel.SourceID) && !slices.Contains(itemIDs, rel.TargetID) {
+			continue
+		}
+		src, srcOK := m.relationEnd(rel.SourceID)
+		tgt, tgtOK := m.relationEnd(rel.TargetID)
+		if !srcOK || !tgtOK {
+			continue
+		}
+		result = append(result, model.RelationWithEnds{WorkItemRelation: *rel, Source: src, Target: tgt})
+	}
+	slices.SortFunc(result, func(a, b model.RelationWithEnds) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	return result, nil
+}
+
+// relationEnd builds one end of a relation from the item repo, as the query's
+// joins do; ok is false for an item that is missing or soft-deleted, or whose
+// project is deleted.
+func (m *mockRelationRepo) relationEnd(id uuid.UUID) (model.RelationItem, bool) {
+	if m.itemRepo == nil {
+		return model.RelationItem{}, false
+	}
+	item, ok := m.itemRepo.items[id]
+	if !ok || item.DeletedAt != nil || m.itemRepo.isProjectDeleted(item.ProjectID) {
+		return model.RelationItem{}, false
+	}
+	end := model.RelationItem{
+		ID:            item.ID,
+		ProjectID:     item.ProjectID,
+		ProjectKey:    m.itemRepo.projectKeys[item.ProjectID],
+		NamespaceSlug: "default",
+		ItemNumber:    item.ItemNumber,
+		Type:          item.Type,
+		Title:         item.Title,
+		Status:        item.Status,
+	}
+	if m.itemRepo.statusCategoryFn != nil {
+		end.StatusCategory = m.itemRepo.statusCategoryFn(item.ProjectID, item.Type, item.Status)
+	}
+	return end, true
 }
 
 func (m *mockRelationRepo) Delete(_ context.Context, id uuid.UUID) error {

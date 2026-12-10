@@ -2449,3 +2449,76 @@ export async function listAssistantSkills(
   const body = await res.json();
   return body.data;
 }
+
+// --- Labels ---
+
+export interface LabelInputE2E {
+  name: string;
+  color: string;
+  description?: string;
+}
+
+async function postLabel(request: APIRequestContext, token: string, path: string, data: LabelInputE2E): Promise<{ id: string; name: string }> {
+  const res = await request.post(`${BASE_URL}/api/v1${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  if (!res.ok()) throw new Error(`Create label failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function createGlobalLabel(request: APIRequestContext, token: string, data: LabelInputE2E) {
+  return postLabel(request, token, '/admin/labels', data);
+}
+
+export async function createNamespaceLabel(request: APIRequestContext, token: string, slug: string, data: LabelInputE2E) {
+  return postLabel(request, token, `/namespaces/${slug}/labels`, data);
+}
+
+export async function createRepositoryLabel(request: APIRequestContext, token: string, slug: string, repoId: string, data: LabelInputE2E) {
+  return postLabel(request, token, `/namespaces/${slug}/repositories/${repoId}/labels`, data);
+}
+
+export async function createProjectLabel(request: APIRequestContext, token: string, projectKey: string, data: LabelInputE2E, namespace = 'default') {
+  return postLabel(request, token, `/${namespace}/projects/${projectKey}/labels`, data);
+}
+
+/** Deletes a label of any scope; a label already gone is not an error. */
+export async function deleteLabel(request: APIRequestContext, token: string, labelId: string): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/labels/${labelId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok() && res.status() !== 404) throw new Error(`Delete label failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Adds and removes labels (ids or names) on an item. Returns the status and body so a spec can assert a refusal. */
+export async function changeItemLabels(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  change: { add?: string[]; remove?: string[] },
+  namespace = 'default',
+): Promise<{ status: number; body: unknown }> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/labels`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: change,
+  });
+  return { status: res.status(), body: await res.json().catch(() => null) };
+}
+
+export async function linkItemRepository(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  itemNumber: number,
+  repoId: string,
+  namespace = 'default',
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/repositories`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { repository_id: repoId },
+  });
+  if (!res.ok()) throw new Error(`Link repository failed (${res.status()}): ${await res.text()}`);
+}

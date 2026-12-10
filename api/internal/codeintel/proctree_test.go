@@ -124,3 +124,51 @@ func TestProcRef_AliveAndSignal(t *testing.T) {
 		t.Error("signalling a stale ref killed the process")
 	}
 }
+
+func TestSnapshotRooted_RefusesAReusedPid(t *testing.T) {
+	cmd := startSleepers(t)
+	root, ok := refOf(cmd.Process.Pid)
+	if !ok || !root.exists() {
+		t.Fatal("cannot name the shell")
+	}
+	if got := snapshotRooted(root); len(got) != 2 {
+		t.Errorf("tree below the shell = %v", got)
+	}
+	// The same pid with another start time is another process.
+	if got := snapshotRooted(procRef{pid: root.pid, start: root.start + 1}); got != nil {
+		t.Errorf("tree below a reused pid = %v", got)
+	}
+	if (procRef{pid: 1 << 30}).exists() {
+		t.Error("a process that does not exist exists")
+	}
+}
+
+func TestFindByMarker(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const marker = "WEAVER_TEST_MARKER=3f9a7c1e"
+	cmd := exec.Command(sh, "-c", "sleep 60 & wait")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), marker}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	check(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+	eventually(t, "the shell's child", func() bool { return len(descendants(cmd.Process.Pid)) == 1 })
+
+	got := findByMarker(marker)
+	pids := []int{}
+	for _, r := range got {
+		pids = append(pids, r.pid)
+	}
+	slices.Sort(pids)
+	want := append([]int{cmd.Process.Pid}, descendants(cmd.Process.Pid)...)
+	slices.Sort(want)
+	wantEqual(t, "processes with the marker", pids, want)
+	wantEqual(t, "processes with another marker", len(findByMarker("WEAVER_TEST_MARKER=other")), 0)
+	// Only a whole entry matches.
+	wantEqual(t, "processes with a prefix of the marker", len(findByMarker("WEAVER_TEST_MARKER=3f9a")), 0)
+}

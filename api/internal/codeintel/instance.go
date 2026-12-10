@@ -2,14 +2,16 @@ package codeintel
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,8 +36,12 @@ const (
 	// waitDelay bounds the wait for Serena's output pipes after it exits, in
 	// case a language server it left behind holds them.
 	waitDelay = 5 * time.Second
-	// killWait is how long Stop waits for killed processes to be gone.
+	// killWait is how long to wait for killed processes to be gone.
 	killWait = 5 * time.Second
+	// markerName is the variable that carries an instance's marker.
+	markerName = "WEAVER_SERENA_INSTANCE"
+	// orphanRounds bounds the sweeps for processes that outlived their parent.
+	orphanRounds = 5
 )
 
 // Instance is one running Serena process, serving the three allowed tools.
@@ -50,6 +56,22 @@ type Instance struct {
 	waitErr    error // set before done is closed
 	cancelProc context.CancelFunc
 	stopOnce   sync.Once
+
+	// root names the Serena process, so its pid is never acted on once it has
+	// been reaped and possibly reused.
+	root procRef
+	// marker is a random NAME=value pair in the environment of the process and
+	// of everything it starts, whatever session they move to: it identifies
+	// the instance's processes after their parent has gone and they have been
+	// re-parented.
+	marker string
+	// stopping is set when Stop takes over the cleanup, which gives the
+	// descendants a grace period.
+	stopping    atomic.Bool
+	releaseOnce sync.Once
+
+	mu    sync.Mutex
+	known []procRef // descendants seen while the instance ran
 }
 
 // Port is the loopback port the instance serves MCP on.
@@ -68,10 +90,68 @@ func (i *Instance) Done() <-chan struct{} { return i.done }
 // RSS is the resident memory in bytes of the instance's process tree, 0 once
 // the process is gone.
 func (i *Instance) RSS() int64 {
-	if i.exited() {
+	if i.exited() || !i.root.exists() {
 		return 0
 	}
-	return treeRSS(i.cmd.Process.Pid)
+	return sumRSS(i.root.pid, i.liveTree())
+}
+
+// liveTree returns the processes below the running Serena process, and
+// remembers them, so that they can still be found when it exits by itself and
+// they are re-parented. It returns nil once the process has exited: the pid
+// may be another process's by then.
+func (i *Instance) liveTree() []procRef {
+	if i.exited() {
+		return nil
+	}
+	refs := snapshotRooted(i.root)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.known = slices.DeleteFunc(i.known, func(r procRef) bool { return !r.alive() })
+	for _, r := range refs {
+		if !slices.Contains(i.known, r) {
+			i.known = append(i.known, r)
+		}
+	}
+	return refs
+}
+
+// orphans returns the live processes that are provably the instance's: the
+// extra ones given, those seen while it ran and those that carry its marker.
+// Each is identified by pid and start time.
+func (i *Instance) orphans(extra []procRef) []procRef {
+	i.mu.Lock()
+	all := append(slices.Clone(extra), i.known...)
+	i.mu.Unlock()
+	all = append(all, findByMarker(i.marker)...)
+	var out []procRef
+	for _, r := range all {
+		if r.alive() && !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// killOrphans SIGKILLs the instance's processes that are still alive and waits
+// for them to be gone, until a sweep finds none (what a dying process forked
+// last is caught by the next one).
+func (i *Instance) killOrphans(extra []procRef) {
+	for range orphanRounds {
+		refs := i.orphans(extra)
+		if len(refs) == 0 {
+			return
+		}
+		for _, r := range refs {
+			r.signal(syscall.SIGKILL)
+		}
+		waitFor(killWait, func() bool { return !slices.ContainsFunc(refs, procRef.alive) })
+	}
+}
+
+// releasePort gives the instance's port back for other instances to use.
+func (i *Instance) releasePort() {
+	i.releaseOnce.Do(func() { releasePort(i.port) })
 }
 
 func (i *Instance) exited() bool {
@@ -130,8 +210,13 @@ func startOnce(ctx context.Context, bin string, spec InstanceSpec, env []string,
 	if err != nil {
 		return nil, fmt.Errorf("writing serena files: %w", err)
 	}
-	port, err := freePort()
+	port, err := reservePort()
 	if err != nil {
+		return nil, err
+	}
+	marker, err := newMarker()
+	if err != nil {
+		releasePort(port)
 		return nil, err
 	}
 	argv := SerenaArgv(bin, spec, contextPath, port)
@@ -144,7 +229,7 @@ func startOnce(ctx context.Context, bin string, spec InstanceSpec, env []string,
 	// interpreter puts its working directory on the module search path, and a
 	// repository's json.py would run.
 	cmd.Dir = spec.Home
-	cmd.Env = append(childEnvWithout(env, "SERENA_HOME", "SERENA_TOKEN"), "SERENA_HOME="+spec.Home)
+	cmd.Env = append(childEnvWithout(env, "SERENA_HOME", "SERENA_TOKEN", markerName), "SERENA_HOME="+spec.Home, marker)
 	cmd.WaitDelay = waitDelay
 	ownGroup(cmd)
 	out := &outputSink{tail: tailBuffer{max: outputTail}, logger: logger}
@@ -152,9 +237,14 @@ func startOnce(ctx context.Context, bin string, spec InstanceSpec, env []string,
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
 		cancelProc()
+		releasePort(port)
 		return nil, fmt.Errorf("starting serena: %w", err)
 	}
+	pid := cmd.Process.Pid
+	root, _ := refOf(pid)
 	inst := &Instance{
+		root:       root,
+		marker:     marker,
 		logger:     logger,
 		cmd:        cmd,
 		port:       port,
@@ -163,12 +253,19 @@ func startOnce(ctx context.Context, bin string, spec InstanceSpec, env []string,
 		done:       make(chan struct{}),
 		cancelProc: cancelProc,
 	}
-	pid := cmd.Process.Pid
 	go func() {
 		inst.waitErr = cmd.Wait()
-		// Whatever is left in the process group goes with the leader.
+		// Whatever is left in the process group goes with the leader. Pids are
+		// handed out in turn, so the one just freed is the last to be reused.
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		cancelProc()
+		// A process that exits by itself (a failed start included) must not
+		// leave language servers behind, in their own sessions or not. When
+		// Stop is in charge it does this after the grace period.
+		if !inst.stopping.Load() {
+			inst.killOrphans(nil)
+			inst.releasePort()
+		}
 		close(inst.done)
 	}()
 
@@ -191,14 +288,13 @@ func childEnvWithout(env []string, drop ...string) []string {
 	return out
 }
 
-// freePort asks the kernel for a loopback port that is free now.
-func freePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, fmt.Errorf("finding a free port: %w", err)
+// newMarker returns a NAME=value environment entry no other instance has.
+func newMarker() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("creating an instance marker: %w", err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
+	return markerName + "=" + hex.EncodeToString(b), nil
 }
 
 // awaitReady probes the instance until it serves exactly AllowedTools. It
@@ -270,53 +366,49 @@ func difference(a, b []string) []string {
 	return out
 }
 
-// Stop ends the instance's whole process tree and returns once the process is
-// gone. It collects the descendants first (a language server may live in a
-// session of its own), sends SIGTERM to the process group and to each of them,
-// gives them stopGrace to exit, then SIGKILLs the group and whatever is left
-// and waits for it to be gone.
-// It is idempotent, and safe to call while the process exits by itself.
+// Stop ends the instance's whole process tree and returns once it is gone. It
+// collects the descendants first (a language server may live in a session of
+// its own) and sends SIGTERM to the process group and to each of them, gives
+// them stopGrace to exit, then SIGKILLs the group and whatever is left and
+// waits for it to be gone. It is idempotent, and safe to call while the
+// process exits by itself; once it has exited, Stop acts only on processes
+// that are provably the instance's (its marker, or a pid and start time seen
+// while it ran), never on the old pid.
 func (i *Instance) Stop() {
 	i.stopOnce.Do(i.stop)
 }
 
 func (i *Instance) stop() {
+	i.stopping.Store(true)
 	pid := i.cmd.Process.Pid
-	refs := snapshotTree(pid)
+	refs := i.orphans(i.liveTree())
 	if !i.exited() {
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
 	}
 	for _, r := range refs {
 		r.signal(syscall.SIGTERM)
 	}
-	i.waitGone(refs, stopGrace)
+	waitFor(stopGrace, func() bool { return i.exited() && !slices.ContainsFunc(refs, procRef.alive) })
 
 	// Not gone in time: take another look at the tree, which may have grown,
 	// and kill all of it.
 	if !i.exited() {
-		refs = append(refs, snapshotTree(pid)...)
+		refs = append(refs, i.liveTree()...)
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}
-	for _, r := range refs {
-		r.signal(syscall.SIGKILL)
 	}
 	i.cancelProc()
 	<-i.done
-	// SIGKILL is not instant: give the stragglers a moment to be gone.
-	i.waitGone(refs, killWait)
+	i.killOrphans(refs)
+	i.releasePort()
 }
 
-// waitGone waits until the process has exited and every ref is dead, or grace
-// has passed.
-func (i *Instance) waitGone(refs []procRef, grace time.Duration) {
-	timeout := time.NewTimer(grace)
+// waitFor waits until cond holds, or d has passed.
+func waitFor(d time.Duration, cond func() bool) {
+	timeout := time.NewTimer(d)
 	defer timeout.Stop()
 	poll := time.NewTicker(20 * time.Millisecond)
 	defer poll.Stop()
-	for {
-		if i.exited() && !slices.ContainsFunc(refs, procRef.alive) {
-			return
-		}
+	for !cond() {
 		select {
 		case <-timeout.C:
 			return

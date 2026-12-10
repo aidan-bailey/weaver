@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -59,6 +60,8 @@ type fakeConfig struct {
 	EnvDump         string   `json:"env_dump,omitempty"`
 	StartLog        string   `json:"start_log,omitempty"`
 	SpawnChild      bool     `json:"spawn_child,omitempty"`
+	ScrubEnv        bool     `json:"scrub_env,omitempty"`
+	ExitAfterSpawn  bool     `json:"exit_after_spawn,omitempty"`
 	Hang            bool     `json:"hang,omitempty"`
 }
 
@@ -319,14 +322,21 @@ func TestStart_EnvPassedInIsFiltered(t *testing.T) {
 	cfg.EnvDump = filepath.Join(t.TempDir(), "env")
 	bin := installFake(t, cfg)
 	spec := testSpec(t, "go")
-	env := []string{"PATH=/usr/bin", "SERENA_TOKEN=leaked", "SERENA_HOME=/elsewhere"}
+	env := []string{"PATH=/usr/bin", "SERENA_TOKEN=leaked", "SERENA_HOME=/elsewhere", markerName + "=forged"}
 	inst, err := StartInstance(context.Background(), bin, spec, env, zerolog.Nop())
 	check(t, err)
 	inst.Stop()
 
 	dump, err := os.ReadFile(cfg.EnvDump)
 	check(t, err)
-	wantEqual(t, "the child's environment", strings.Split(string(dump), "\n"), []string{"PATH=/usr/bin", "SERENA_HOME=" + spec.Home})
+	lines := strings.Split(string(dump), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("environment = %q", lines)
+	}
+	wantEqual(t, "the child's environment", lines[:2], []string{"PATH=/usr/bin", "SERENA_HOME=" + spec.Home})
+	if !strings.HasPrefix(lines[2], markerName+"=") || lines[2] == markerName+"=forged" {
+		t.Errorf("want the instance's own marker as the third entry, got %q", lines[2])
+	}
 }
 
 func TestStop_KillsTree(t *testing.T) {
@@ -396,16 +406,12 @@ func TestStop_AfterTheProcessExitedByItself(t *testing.T) {
 	check(t, err)
 
 	check(t, syscall.Kill(inst.cmd.Process.Pid, syscall.SIGKILL))
-	eventually(t, "Done to close", func() bool {
-		select {
-		case <-inst.Done():
-			return true
-		default:
-			return false
-		}
-	})
+	waitDone(t, inst)
 	if got := inst.RSS(); got != 0 {
 		t.Errorf("RSS of an exited instance = %d", got)
+	}
+	if portHeld(inst.Port()) {
+		t.Error("the port of an exited instance is still held")
 	}
 	inst.Stop()
 	wantEqual(t, "running copies", runningCopies(bin), []int(nil))
@@ -451,5 +457,198 @@ func TestOutputSink(t *testing.T) {
 	_, _ = s.Write([]byte(strings.Repeat("x", maxLogLine+1)))
 	if len(s.partial) != 0 {
 		t.Errorf("%d bytes of an endless line are held", len(s.partial))
+	}
+}
+
+func waitDone(t *testing.T, inst *Instance) {
+	t.Helper()
+	eventually(t, "Done to close", func() bool {
+		select {
+		case <-inst.Done():
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+// A process that exits by itself leaves its children in sessions of their own
+// to init: they must still be found and killed, and by the time Done is
+// closed.
+func TestExit_KillsReparentedLanguageServers(t *testing.T) {
+	shortTimings(t, time.Minute, 300*time.Millisecond)
+	cfg := allowedConfig()
+	cfg.SpawnChild = true
+	inst, _, bin, err := startFake(t, cfg, "go")
+	check(t, err)
+	wantEqual(t, "running copies (the fake and its child)", len(runningCopies(bin)), 2)
+
+	check(t, syscall.Kill(inst.cmd.Process.Pid, syscall.SIGKILL))
+	waitDone(t, inst)
+	wantEqual(t, "running copies when Done is closed", runningCopies(bin), []int(nil))
+}
+
+// A child that clears its environment carries no marker; the tree seen while
+// the instance ran still finds it.
+func TestExit_KillsChildThatScrubbedItsEnvironmentWhenSeenWhileRunning(t *testing.T) {
+	shortTimings(t, time.Minute, 300*time.Millisecond)
+	cfg := allowedConfig()
+	cfg.SpawnChild = true
+	cfg.ScrubEnv = true
+	inst, _, bin, err := startFake(t, cfg, "go")
+	check(t, err)
+
+	for _, r := range findByMarker(inst.marker) {
+		if r.pid != inst.cmd.Process.Pid {
+			t.Fatalf("process %d carries the marker: the child did not scrub its environment", r.pid)
+		}
+	}
+	if inst.RSS() <= 0 { // takes the tree's refs
+		t.Fatal("no RSS")
+	}
+	check(t, syscall.Kill(inst.cmd.Process.Pid, syscall.SIGKILL))
+	waitDone(t, inst)
+	wantEqual(t, "running copies when Done is closed", runningCopies(bin), []int(nil))
+}
+
+// Every failed attempt of a start, the language-dropping retries included,
+// leaves nothing behind.
+func TestStart_FailedAttemptsLeaveNoOrphans(t *testing.T) {
+	shortTimings(t, time.Minute, 300*time.Millisecond)
+	cfg := fakeConfig{SpawnChild: true, ExitAfterSpawn: true, StartLog: filepath.Join(t.TempDir(), "starts")}
+	inst, _, bin, err := startFake(t, cfg, "go", "typescript")
+	if inst != nil {
+		t.Fatal("an instance was returned")
+	}
+	wantErr(t, err, "exited before it was ready")
+	wantEqual(t, "attempts", startLog(t, cfg.StartLog), []string{"go,typescript", "go"})
+	wantEqual(t, "running copies", runningCopies(bin), []int(nil))
+}
+
+// Once the process has been reaped its pid may be another process's: Stop must
+// not walk or signal anything below it.
+func TestStop_AfterExitLeavesTheReusedPidAlone(t *testing.T) {
+	shortTimings(t, time.Minute, 200*time.Millisecond)
+	inst, _, _, err := startFake(t, allowedConfig(), "go")
+	check(t, err)
+	check(t, syscall.Kill(inst.cmd.Process.Pid, syscall.SIGKILL))
+	waitDone(t, inst)
+
+	// Another process takes over the pid.
+	bystander := startSleepers(t)
+	refs := snapshotTree(bystander.Process.Pid)
+	inst.cmd.Process.Pid = bystander.Process.Pid
+
+	if got := inst.liveTree(); got != nil {
+		t.Errorf("liveTree of an exited instance = %v", got)
+	}
+	if got := inst.RSS(); got != 0 {
+		t.Errorf("RSS = %d", got)
+	}
+	inst.Stop()
+	for _, r := range refs {
+		if !r.alive() {
+			t.Errorf("Stop killed %v, which is not the instance's", r)
+		}
+	}
+	if _, ok := readStat(bystander.Process.Pid); !ok {
+		t.Error("Stop killed the process that took the pid")
+	}
+}
+
+// recordPorts makes the ports the instances pick observable.
+func recordPorts(t *testing.T) func() []int {
+	t.Helper()
+	var mu sync.Mutex
+	var got []int
+	old := portSource
+	portSource = func() (int, error) {
+		p, err := kernelPort()
+		mu.Lock()
+		got = append(got, p)
+		mu.Unlock()
+		return p, err
+	}
+	t.Cleanup(func() { portSource = old })
+	return func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+func TestStop_ReleasesThePort(t *testing.T) {
+	shortTimings(t, time.Minute, 300*time.Millisecond)
+	inst, _, _, err := startFake(t, allowedConfig(), "go")
+	check(t, err)
+	if !portHeld(inst.Port()) {
+		t.Error("the port of a running instance is not held")
+	}
+	inst.Stop()
+	if portHeld(inst.Port()) {
+		t.Error("the port of a stopped instance is still held")
+	}
+}
+
+func TestStart_FailedStartReleasesItsPorts(t *testing.T) {
+	shortTimings(t, time.Minute, 300*time.Millisecond)
+	picked := recordPorts(t)
+	cfg := allowedConfig()
+	cfg.BrokenLanguages = []string{"go"}
+	_, _, _, err := startFake(t, cfg, "go", "typescript")
+	wantErr(t, err, "exited before")
+	ports := picked()
+	wantEqual(t, "ports picked, one per attempt", len(ports), 2)
+	for _, p := range ports {
+		if portHeld(p) {
+			t.Errorf("port %d is still held after the start failed", p)
+		}
+	}
+}
+
+// Two starts that are given the same port by the kernel never share it: the
+// slower one's probe would otherwise reach the faster one's server.
+func TestStart_OverlappingStartsDoNotShareAPort(t *testing.T) {
+	shortTimings(t, time.Minute, 300*time.Millisecond)
+	fixed, err := kernelPort()
+	check(t, err)
+	var calls atomic.Int32
+	old := portSource
+	portSource = func() (int, error) {
+		if calls.Add(1) <= 2 {
+			return fixed, nil // both starts are offered the same port first
+		}
+		return kernelPort()
+	}
+	t.Cleanup(func() { portSource = old })
+
+	var bins [2]string
+	var specs [2]InstanceSpec
+	for i := range bins {
+		bins[i] = installFake(t, allowedConfig())
+		specs[i] = testSpec(t, "go")
+	}
+	var insts [2]*Instance
+	var errs [2]error
+	var wg sync.WaitGroup
+	for i := range insts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			insts[i], errs[i] = StartInstance(context.Background(), bins[i], specs[i], nil, zerolog.Nop())
+		}()
+	}
+	wg.Wait()
+	for i := range insts {
+		check(t, errs[i])
+		t.Cleanup(insts[i].Stop)
+	}
+	if insts[0].Port() == insts[1].Port() {
+		t.Fatalf("both instances got port %d", insts[0].Port())
+	}
+	for _, in := range insts {
+		if !portHeld(in.Port()) {
+			t.Errorf("port %d of a running instance is not held", in.Port())
+		}
 	}
 }

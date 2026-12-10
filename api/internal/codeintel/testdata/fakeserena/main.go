@@ -2,11 +2,14 @@
 // supervisor's tests. It reads fake.json beside its own executable:
 //
 //	{"tools": [...], "broken_languages": [...], "env_dump": "<path>",
-//	 "start_log": "<path>", "spawn_child": true, "hang": true}
+//	 "start_log": "<path>", "spawn_child": true, "scrub_env": true,
+//	 "exit_after_spawn": true, "hang": true}
 //
 // It appends the project's languages, comma-separated, as a line to start_log,
 // exits 1 when the project's .serena/project.yml lists a broken language,
-// optionally starts a child that ignores SIGTERM in a session of its own,
+// optionally starts a child that ignores SIGTERM in a session of its own (with
+// an empty environment under scrub_env, and then exits 1 at once under
+// exit_after_spawn, leaving the child an orphan),
 // writes its environment to env_dump, and serves initialize and tools/list at
 // /mcp on the given port. With hang it does none of the serving and just
 // sleeps. It imports nothing outside the standard library.
@@ -33,6 +36,8 @@ type config struct {
 	EnvDump         string   `json:"env_dump"`
 	StartLog        string   `json:"start_log"`
 	SpawnChild      bool     `json:"spawn_child"`
+	ScrubEnv        bool     `json:"scrub_env"`
+	ExitAfterSpawn  bool     `json:"exit_after_spawn"`
 	Hang            bool     `json:"hang"`
 }
 
@@ -93,8 +98,14 @@ func main() {
 	if cfg.SpawnChild {
 		child := exec.Command(exe, "child")
 		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if cfg.ScrubEnv {
+			child.Env = []string{}
+		}
 		if err := child.Start(); err != nil {
 			fatalf("%v", err)
+		}
+		if cfg.ExitAfterSpawn {
+			fatalf("exiting after starting a child")
 		}
 	}
 	if cfg.Hang {

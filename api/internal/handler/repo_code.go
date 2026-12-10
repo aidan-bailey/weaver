@@ -80,6 +80,9 @@ type repoCodeMatchJSON struct {
 	Path string `json:"path"`
 	Line int    `json:"line"`
 	Text string `json:"text"`
+	// Set, [] included, only when the request asks for context; absent otherwise.
+	ContextBefore []string `json:"context_before,omitzero"`
+	ContextAfter  []string `json:"context_after,omitzero"`
 }
 
 type repoCodeSearchResponse struct {
@@ -244,7 +247,9 @@ func (h *RepoCodeHandler) File(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, resp)
 }
 
-// Search handles GET /api/v1/repositories/{repoId}/search?q=&ref=&path=&regex=&ignore_case=.
+// Search handles GET /api/v1/repositories/{repoId}/search?q=&ref=&path=&regex=&ignore_case=&context=.
+// context, 0 to model.MaxCodeSearchContext and 0 when absent, is the number
+// of lines before and after each match to return with it.
 func (h *RepoCodeHandler) Search(w http.ResponseWriter, r *http.Request) {
 	info, id, ok := h.begin(w, r)
 	if !ok {
@@ -256,10 +261,21 @@ func (h *RepoCodeHandler) Search(w http.ResponseWriter, r *http.Request) {
 		writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "invalid_query", "q is required", nil)
 		return
 	}
+	lines := 0
+	if s := q.Get("context"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 || n > model.MaxCodeSearchContext {
+			writeErrorKeyed(w, http.StatusBadRequest, CodeValidationError, "invalid_query",
+				"context must be a number from 0 to "+strconv.Itoa(model.MaxCodeSearchContext), nil)
+			return
+		}
+		lines = n
+	}
 	at, res, err := h.svc.Search(r.Context(), info, id, q.Get("ref"), query, model.CodeSearchOptions{
 		Path:       q.Get("path"),
 		Regex:      repoCodeFlag(r, "regex"),
 		IgnoreCase: repoCodeFlag(r, "ignore_case"),
+		Context:    lines,
 	})
 	if err != nil {
 		handleRepoCodeError(w, r, err, "repository search")
@@ -267,7 +283,13 @@ func (h *RepoCodeHandler) Search(w http.ResponseWriter, r *http.Request) {
 	}
 	matches := make([]repoCodeMatchJSON, 0, len(res.Matches))
 	for _, m := range res.Matches {
-		matches = append(matches, repoCodeMatchJSON{Path: m.Path, Line: m.Line, Text: m.Text})
+		mj := repoCodeMatchJSON{Path: m.Path, Line: m.Line, Text: m.Text}
+		if lines > 0 {
+			// Non-nil, so a match at a file's edge still shows its [] side.
+			mj.ContextBefore = append([]string{}, m.Before...)
+			mj.ContextAfter = append([]string{}, m.After...)
+		}
+		matches = append(matches, mj)
 	}
 	writeData(w, http.StatusOK, repoCodeSearchResponse{
 		Ref: at.Ref, Commit: at.Commit,

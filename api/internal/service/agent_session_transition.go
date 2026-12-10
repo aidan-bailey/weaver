@@ -179,7 +179,7 @@ func (s *AgentSessionService) activeRow(ctx context.Context, itemID uuid.UUID) (
 // its template instead.
 func postOutputNote(displayID string) string {
 	return "\n\n(Reply here in the session. Weaver posts your reply on " + displayID +
-		" as a comment, so don't post it yourself with add_comment. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
+		" as a comment, so don't post it yourself with add_comments. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
 }
 
 // startForTransition starts the item's session with prompt as its task. With

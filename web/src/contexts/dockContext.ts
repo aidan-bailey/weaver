@@ -79,6 +79,10 @@ export interface DockContextValue {
   getDraft: (sessionId: string) => string
   /** Keeps (or, for '', forgets) a reply draft until a reload. */
   saveDraft: (sessionId: string, text: string) => void
+  /** The pin over the assistant view is folded to one line: one preference for every item (dock_pin_folded). */
+  pinFolded: boolean
+  /** Folds or unfolds the pin and saves dock_pin_folded. */
+  setPinFolded: (folded: boolean) => void
 }
 
 /** The dock's state; provided by DockProvider. */

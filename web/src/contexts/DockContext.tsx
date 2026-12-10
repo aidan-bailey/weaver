@@ -37,6 +37,7 @@ import {
   ASSISTANT_OPEN_PREF,
   ASSISTANT_WIDTH_PREF,
   DOCK_OPEN_PREF,
+  DOCK_PIN_FOLDED_PREF,
   DOCK_VIEW_PREF,
   DOCK_WIDTH_PREF,
   dockDisplay,
@@ -85,6 +86,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const { data: agentsOpenPref } = usePreference<boolean>(AGENT_DOCK_OPEN_PREF)
   const { data: assistantWidthPref } = usePreference<number>(ASSISTANT_WIDTH_PREF)
   const { data: agentsWidthPref } = usePreference<number>(AGENT_DOCK_WIDTH_PREF)
+  const { data: pinFoldedPref } = usePreference<boolean>(DOCK_PIN_FOLDED_PREF)
   const prefs = dockPrefs({
     open: openPref,
     view: viewPref,
@@ -99,6 +101,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const [viewLocal, setViewLocal] = useState<DockView | null>(null)
   const open = anyHalf && (openLocal ?? prefs.open)
   const kept = viewLocal ?? prefs.view
+  // One fold for every item's pin; the local value holds a choice until its save comes back.
+  const [pinFoldedLocal, setPinFoldedLocal] = useState<boolean | null>(null)
+  const pinFolded = pinFoldedLocal ?? pinFoldedPref === true
 
   // The list over the item view; a closed dock reopens on its item.
   const [listOpenLocal, setListOpenLocal] = useState(false)
@@ -403,19 +408,27 @@ export function DockProvider({ children }: { children: ReactNode }) {
     else drafts.current.set(sessionId, text)
   }, [])
 
+  const setPinFolded = useCallback(
+    (v: boolean) => {
+      setPinFoldedLocal(v)
+      savePref({ key: DOCK_PIN_FOLDED_PREF, value: v })
+    },
+    [savePref],
+  )
+
   const savedWidth = prefs.width
   const value = useMemo<DockContextValue>(
     () => ({
       halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent,
       listOpen, setListOpen, toggleList, pickGeneral, pickRow, closeChat, adoptDraft,
       extras, setExtras, tabs, tabState, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill,
-      agents, agentsError, getDraft, saveDraft,
+      agents, agentsError, getDraft, saveDraft, pinFolded, setPinFolded,
     }),
     [
       halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent,
       listOpen, setListOpen, toggleList, pickGeneral, pickRow, closeChat, adoptDraft,
       extras, tabs, tabState, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill,
-      agents, agentsError, getDraft, saveDraft,
+      agents, agentsError, getDraft, saveDraft, pinFolded, setPinFolded,
     ],
   )
   return <DockContext.Provider value={value}>{children}</DockContext.Provider>

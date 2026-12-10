@@ -121,7 +121,7 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
 
   const lastIndex = items.length - 1
   return (
-    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden px-4 py-3" data-testid="assistant-messages">
+    <div ref={scroller} onScroll={onScroll} className="flex-1 space-y-3 overflow-y-auto overflow-x-hidden overscroll-contain px-4 py-3" data-testid="assistant-messages">
       {onLoadOlder && (
         <div className="flex flex-col items-center gap-1">
           <button

@@ -1,0 +1,332 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// itemJSON is a work item as the API returns it.
+func itemJSON(key string, n int, extra map[string]any) map[string]any {
+	m := map[string]any{
+		"id": fmt.Sprintf("uuid-%s-%d", key, n), "project_key": key, "item_number": n,
+		"display_id": fmt.Sprintf("%s-%d", key, n), "type": "task", "title": fmt.Sprintf("Item %d", n),
+		"status": "open", "priority": "medium", "labels": []string{}, "visibility": "internal",
+		"created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-02T00:00:00Z",
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+// serveItems answers GET and PATCH for every item of default/TF and the
+// project's member list.
+func serveItems(api *fakeAPI) {
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{
+		{"user_id": "u1", "display_name": "Ann Lee", "email": "ann@x.io", "role": "member"},
+	})
+	itemOf := func(r *http.Request) int {
+		var n int
+		fmt.Sscanf(strings.TrimPrefix(r.URL.Path, "/api/v1/default/projects/TF/items/"), "%d", &n)
+		return n
+	}
+	api.onPrefix("GET", "/api/v1/default/projects/TF/items/", func(w http.ResponseWriter, r *http.Request) {
+		writeAPIData(w, itemJSON("TF", itemOf(r), nil), nil)
+	})
+	api.onPrefix("PATCH", "/api/v1/default/projects/TF/items/", func(w http.ResponseWriter, r *http.Request) {
+		writeAPIData(w, itemJSON("TF", itemOf(r), nil), nil)
+	})
+}
+
+func TestGetItems_OneCallReturnsTheWholeItem(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{
+		{"user_id": "u1", "display_name": "Ann Lee", "email": "ann@x.io", "role": "member"},
+	})
+	api.data("GET /api/v1/default/projects/TF/milestones", []map[string]any{{"id": "m1", "name": "v1"}})
+	api.data("GET /api/v1/default/projects/TF/items/7", itemJSON("TF", 7, map[string]any{
+		"assignee_id": "u1", "reporter_name": "Bo", "milestone_id": "m1", "description": "The body.",
+		"estimated_seconds": 5400,
+	}))
+	api.data("GET /api/v1/default/projects/TF/items/7/comments", []map[string]any{
+		{"id": "c1", "author_id": "u1", "body": "First comment", "visibility": "internal", "created_at": "2026-12-03T00:00:00Z"},
+	})
+	api.data("GET /api/v1/default/projects/TF/items/7/relations", []map[string]any{
+		{"id": "r1", "source_display_id": "TF-7", "target_display_id": "TF-9", "relation_type": "blocks", "source_title": "Item 7", "target_title": "Item 9"},
+	})
+	api.on("GET /api/v1/default/projects/TF/items/7/sub-items", func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIData(w, []map[string]any{{"id": "s1", "display_id": "TF-8", "type": "task", "title": "Child", "status": "open", "priority": "low", "assignee_display_name": "Ann Lee"}},
+			map[string]any{"total": 1, "completed": 0})
+	})
+	api.data("GET /api/v1/default/projects/TF/items/7/repositories", []map[string]any{
+		{"id": "repo1", "name": "weaver", "full_name": "acme/weaver", "default_branch": "main"},
+	})
+
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{
+		"## TF-7: Item 7", "**Assignee**: Ann Lee", "**Reporter**: Bo", "**Milestone**: v1", "**Estimate**: 1h 30m",
+		"The body.", "**Ann Lee**", "comment id c1", "First comment", "TF-7 blocks TF-9", "TF-8 [task] Child", "acme/weaver (default branch main)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "u1") {
+		t.Errorf("result prints a user ID where it has the name:\n%s", text)
+	}
+}
+
+func TestGetItems_IncludeSelectsSections(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	api.data("GET /api/v1/default/projects/TF/items/7/time-entries", map[string]any{
+		"entries":              []map[string]any{{"id": "t1", "user_id": "u1", "started_at": "2026-12-03T00:00:00Z", "duration_seconds": 1800}},
+		"total_logged_seconds": 1800,
+	})
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"time"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if !strings.Contains(text, "30m by Ann Lee") || strings.Contains(text, "### Comments") {
+		t.Errorf("want only the time section:\n%s", text)
+	}
+	if text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"everything"}}); !isErr {
+		t.Errorf("an unknown include must be refused: %s", text)
+	}
+}
+
+func TestGetItems_ManyItemsStayUnderTheLimitAndNameWhatIsLeftOut(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	long := strings.Repeat("A line of description text.\n", 400) // about 11 KB
+	api.onPrefix("GET", "/api/v1/default/projects/TF/items/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/default/projects/TF/items/")
+		if strings.HasSuffix(rest, "/comments") {
+			var comments []map[string]any
+			for i := 0; i < 30; i++ {
+				comments = append(comments, map[string]any{"id": fmt.Sprintf("c%d", i), "body": strings.Repeat("comment text ", 40), "visibility": "internal", "created_at": "2026-12-03T00:00:00Z"})
+			}
+			writeAPIData(w, comments, nil)
+			return
+		}
+		var n int
+		fmt.Sscanf(rest, "%d", &n)
+		writeAPIData(w, itemJSON("TF", n, map[string]any{"description": long}), nil)
+	})
+
+	refs := make([]string, 12)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("TF-%d", i+1)
+	}
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": refs, "include": []string{"comments"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Fatalf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "Left out") || !strings.Contains(text, "get_items") {
+		t.Errorf("result must say what it left out and how to get it:\n%s", text[len(text)-600:])
+	}
+	for _, ref := range refs {
+		if !strings.Contains(text, ref) {
+			t.Errorf("%s is neither shown nor named as left out", ref)
+		}
+	}
+}
+
+func TestGetItems_CommentsSkipReachesOlderComments(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	api.data("GET /api/v1/default/projects/TF/items/7/comments", []map[string]any{
+		{"id": "c1", "body": "oldest", "created_at": "2026-12-01T00:00:00Z"},
+		{"id": "c2", "body": "middle", "created_at": "2026-12-02T00:00:00Z"},
+		{"id": "c3", "body": "newest", "created_at": "2026-12-03T00:00:00Z"},
+	})
+	text, _ := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-7"}, "include": []string{"comments"}, "comments_skip": 2})
+	if !strings.Contains(text, "oldest") || strings.Contains(text, "middle") || strings.Contains(text, "newest") {
+		t.Errorf("comments_skip 2 must leave only the oldest:\n%s", text)
+	}
+}
+
+func TestGetItems_OneBadItemDoesNotFailTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	api.fails("GET /api/v1/default/projects/TF/items/404", http.StatusNotFound, "work item not found")
+	text, isErr := runTool(t, handleGetItems, map[string]any{"items": []string{"TF-1", "TF-404"}, "include": []string{"history"}})
+	_ = text
+	if isErr {
+		t.Fatalf("one readable item: not an error result: %s", text)
+	}
+	text, isErr = runTool(t, handleGetItems, map[string]any{"items": []string{"TF-404"}, "include": []string{"time"}})
+	if !isErr || !strings.Contains(text, "work item not found") {
+		t.Errorf("nothing readable: want an error result with the API's message, got %v: %s", isErr, text)
+	}
+}
+
+func TestUpdateItems_OneCallSetsTheParentOf177Items(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	refs := make([]string, 177)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("TF-%d", i+100)
+	}
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{{"items": refs, "parent": "TF-1"}},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	patches := api.sent("PATCH /api/v1/default/projects/TF/items/")
+	if len(patches) != 177 {
+		t.Fatalf("made %d PATCH requests, want 177", len(patches))
+	}
+	if got := bodyOf(t, patches[0])["parent_id"]; got != "uuid-TF-1" {
+		t.Errorf("parent_id = %v, want the parent's UUID", got)
+	}
+	// The parent is read once, not once per child.
+	if n := len(api.sent("GET /api/v1/default/projects/TF/items/1")); n != 1 {
+		t.Errorf("the parent was read %d times, want 1", n)
+	}
+	if n := strings.Count(text, "\n- TF-"); n != 177 || !strings.Contains(text, "Done: 177 of 177") {
+		t.Errorf("want 177 result lines, got %d:\n%s", n, text[:300])
+	}
+}
+
+func TestUpdateItems_OneFailureDoesNotStopTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	api.fails("PATCH /api/v1/default/projects/TF/items/2", http.StatusBadRequest, "invalid status transition")
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{{"items": []string{"TF-1", "TF-2", "TF-3"}, "status": "done"}},
+	})
+	if isErr {
+		t.Fatalf("two of three succeeded: not an error result: %s", text)
+	}
+	if !strings.Contains(text, "Done: 2 of 3") || !strings.Contains(text, "FAILED TF-2: invalid status transition") {
+		t.Errorf("want the failure reported beside the successes:\n%s", text)
+	}
+	if n := len(api.sent("PATCH ")); n != 3 {
+		t.Errorf("made %d PATCH requests, want 3", n)
+	}
+
+	text, isErr = runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{{"items": []string{"TF-2"}, "status": "done"}},
+	})
+	if !isErr {
+		t.Errorf("nothing succeeded: want an error result: %s", text)
+	}
+}
+
+func TestUpdateItems_ResolvesNamesAndClears(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	api.data("GET /api/v1/users", []map[string]any{{"id": "u1", "email": "ann@x.io", "display_name": "Ann Lee"}})
+	api.data("GET /api/v1/default/projects/TF/milestones", []map[string]any{{"id": "m1", "name": "v1"}})
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{
+			{"items": []string{"TF-1"}, "assignee": "ann@x.io", "milestone": "v1", "estimate_minutes": 90, "description": ""},
+			{"items": []string{"TF-2"}, "assignee": "none", "milestone": "none", "due_date": "none", "estimate_minutes": 0, "parent": "none"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	first := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/1")[0])
+	if first["assignee_id"] != "u1" || first["milestone_id"] != "m1" || first["estimated_seconds"] != float64(5400) || first["description"] != "" {
+		t.Errorf("names not resolved to IDs: %v", first)
+	}
+	second := bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/2")[0])
+	for _, field := range []string{"assignee_id", "milestone_id", "due_date", "estimated_seconds", "parent_id"} {
+		if v, ok := second[field]; !ok || v != nil {
+			t.Errorf("%s must be sent as null to clear it, got %v (present %v)", field, v, ok)
+		}
+	}
+}
+
+func TestUpdateItems_LabelsAddAndRemove(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/items/1", itemJSON("TF", 1, map[string]any{"labels": []string{"a", "b"}}))
+	api.data("PATCH /api/v1/default/projects/TF/items/1", itemJSON("TF", 1, nil))
+	if text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{{"items": []string{"TF-1"}, "add_labels": []string{"c", "a"}, "remove_labels": []string{"b"}}},
+	}); isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	got := fmt.Sprint(bodyOf(t, api.sent("PATCH ")[0])["labels"])
+	if got != "[a c]" {
+		t.Errorf("labels = %s, want [a c]", got)
+	}
+}
+
+func TestUpdateItems_RepositoriesSubItemOrderAndInbox(t *testing.T) {
+	api := newFakeAPI(t)
+	serveItems(api)
+	api.data("GET /api/v1/default/projects/TF/repositories", []map[string]any{
+		{"id": "repo1", "name": "weaver", "full_name": "acme/weaver"}, {"id": "repo2", "name": "loom"},
+	})
+	api.data("POST /api/v1/default/projects/TF/items/1/repositories", map[string]any{"id": "repo1", "name": "weaver"})
+	api.data("DELETE /api/v1/default/projects/TF/items/1/repositories/repo2", nil)
+	api.data("GET /api/v1/default/projects/TF/items/1/sub-items", []map[string]any{
+		{"id": "s2", "display_id": "TF-2"}, {"id": "s3", "display_id": "TF-3"},
+	})
+	api.data("PATCH /api/v1/default/projects/TF/items/1/sub-items/reorder", nil)
+	api.data("POST /api/v1/user/inbox", nil)
+	api.data("GET /api/v1/user/inbox", map[string]any{"items": []map[string]any{{"id": "inbox-9", "work_item_id": "uuid-TF-9", "display_id": "TF-9"}}})
+	api.data("DELETE /api/v1/user/inbox/inbox-9", nil)
+
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{
+			{"items": []string{"TF-1"}, "add_repositories": []string{"acme/weaver"}, "remove_repositories": []string{"loom"},
+				"sub_item_order": []string{"TF-3", "TF-2"}, "inbox": "add"},
+			{"items": []string{"TF-9"}, "inbox": "remove"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if got := bodyOf(t, api.sent("POST /api/v1/default/projects/TF/items/1/repositories")[0])["repository_id"]; got != "repo1" {
+		t.Errorf("linked repository %v, want repo1", got)
+	}
+	if got := fmt.Sprint(bodyOf(t, api.sent("PATCH /api/v1/default/projects/TF/items/1/sub-items/reorder")[0])["ordered_ids"]); got != "[s3 s2]" {
+		t.Errorf("ordered_ids = %s, want [s3 s2]", got)
+	}
+	if got := bodyOf(t, api.sent("POST /api/v1/user/inbox")[0])["work_item_id"]; got != "uuid-TF-1" {
+		t.Errorf("inbox add sent %v, want the item's UUID", got)
+	}
+	if len(api.sent("DELETE /api/v1/user/inbox/inbox-9")) != 1 {
+		t.Errorf("inbox remove did not delete the entry; requests: %v", api.requests())
+	}
+}
+
+func TestUpdateItems_RefusesBadBatchesBeforeAnyRequest(t *testing.T) {
+	api := newFakeAPI(t)
+	refs := make([]string, maxTargets+1)
+	for i := range refs {
+		refs[i] = fmt.Sprintf("TF-%d", i+1)
+	}
+	cases := []map[string]any{
+		{"updates": []map[string]any{{"items": refs, "status": "done"}}},
+		{"updates": []map[string]any{{"items": []string{"TF-1"}}}},
+		{"updates": []map[string]any{{"items": []string{}, "status": "done"}}},
+		{"updates": []map[string]any{{"items": []string{"TF-1"}, "labels": []string{"a"}, "add_labels": []string{"b"}}}},
+		{"updates": []map[string]any{}},
+	}
+	for i, args := range cases {
+		if text, isErr := runTool(t, handleUpdateItems, args); !isErr {
+			t.Errorf("case %d: want an error result, got: %s", i, text)
+		}
+	}
+	if reqs := api.requests(); len(reqs) != 0 {
+		t.Errorf("a refused batch must make no request, made %v", reqs)
+	}
+}

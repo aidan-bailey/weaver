@@ -797,7 +797,7 @@ func TestAgentStart_Success(t *testing.T) {
 	mcp := req.MCPServers["weaver"]
 	if req.Workspace != "weaver" || req.Title != row.Title || mcp.Command != "weaver-mcp" ||
 		mcp.Env["WEAVER_URL"] != "http://localhost:8080" || mcp.Env["WEAVER_API_KEY"] != "wvk_secret" ||
-		mcp.Env["WEAVER_NAMESPACE"] != "acme" {
+		mcp.Env["WEAVER_NAMESPACE"] != "acme" || mcp.Env["WEAVER_TOOLSET"] != "agent" {
 		t.Fatalf("create request %+v", req)
 	}
 	for _, want := range []string{"PROJ-23: Fix login redirect", "http://weaver.test/acme/projects/PROJ/items/23",

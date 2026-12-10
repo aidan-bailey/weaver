@@ -625,7 +625,7 @@ func TestApplyTransitionAction_EndThenCloseSendsFinalPrompt(t *testing.T) {
 
 func TestApplyTransitionAction_PostOutputNote(t *testing.T) {
 	const (
-		note      = "(Reply here in the session. Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself with add_comment. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
+		note      = "(Reply here in the session. Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself with add_comments. Ask any question with the AskUserQuestion tool, not in a plain reply.)"
 		startLine = "Weaver posts your reply on PROJ-23 as a comment, so don't post it yourself."
 	)
 	for _, post := range []bool{true, false} {
@@ -693,7 +693,7 @@ func TestApplyTransitionAction_PostOutputNote(t *testing.T) {
 			if got := strings.Contains(p, startLine); got != post {
 				t.Errorf("reply line present = %v, want %v:\n%s", got, post, p)
 			}
-			if strings.Contains(p, "so don't post it yourself with add_comment") {
+			if strings.Contains(p, "so don't post it yourself with add_comments") {
 				t.Errorf("a start's prompt carries the trailing note:\n%s", p)
 			}
 		})

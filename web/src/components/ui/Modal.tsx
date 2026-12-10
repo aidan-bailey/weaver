@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useKeyboardShortcutContext } from '@/contexts/KeyboardShortcutContext'
+import { lockPageScroll } from '@/utils/scrollLock'
 
 interface ModalProps {
   open: boolean
@@ -37,11 +38,10 @@ export function Modal({ open, onClose, title, position = 'center', size = 'defau
   useEffect(() => {
     if (!open) return
     incrementModalOpen()
-    const prev = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
+    const unlock = lockPageScroll()
     return () => {
       decrementModalOpen()
-      document.body.style.overflow = prev
+      unlock()
     }
   }, [open, incrementModalOpen, decrementModalOpen])
 

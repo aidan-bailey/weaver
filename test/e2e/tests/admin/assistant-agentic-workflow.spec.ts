@@ -150,7 +150,10 @@ test.describe('AI assistant: agentic workflow actions', () => {
     const approval = panel.getByTestId('assistant-approval');
     const card = approval.getByTestId('assistant-action-card');
     await expect(card).toBeVisible({ timeout: 15000 });
-    await expect(card).toContainText('Open → Doing');
+    // The card shows the workflow and transition as the call names them, here by name.
+    await expect(card).toContainText('Actions on open -> started');
+    await expect(card).toContainText(`Workflow: ${wf().name}`);
+    await expect(card).toContainText('New action');
     await expect(card).toContainText('Start session');
     await expect(card).toContainText('New session');
     await expect(card.locator('pre')).toHaveText(START_PROMPT);
@@ -183,8 +186,9 @@ test.describe('AI assistant: agentic workflow actions', () => {
     expect(await api.listTransitionActions(request, getAdminToken(), wf().id, transitionId('open', 'started'))).toHaveLength(1);
   });
 
-  test('an improved prompt shows as a diff and the approved change reaches the row', async ({ page, request }) => {
+  test('an improved prompt shows in full and the approved change reaches the row', async ({ page, request }) => {
     await freshChat(request);
+    const [action] = await api.listTransitionActions(request, getAdminToken(), wf().id, transitionId('open', 'started'));
     await openActionsPage(page);
     await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
     const panel = page.getByTestId('dock');
@@ -193,10 +197,11 @@ test.describe('AI assistant: agentic workflow actions', () => {
     const approval = panel.getByTestId('assistant-approval');
     const card = approval.getByTestId('assistant-action-card');
     await expect(card).toBeVisible({ timeout: 15000 });
-    await expect(card).toContainText('Change the Start session action on Open → Doing');
-    // The diff marks the new prompt with + and the old one with -.
-    await expect(card).toContainText(`+${IMPROVED_PROMPT}`);
-    await expect(card).toContainText(`-${START_PROMPT}`);
+    // This call names the workflow and transition by ID, and the card shows them as given.
+    await expect(card).toContainText(`Actions on ${transitionId('open', 'started')}`);
+    await expect(card).toContainText(`Workflow: ${wf().id}`);
+    await expect(card).toContainText(`Change action ${action.id}`);
+    await expect(card.locator('pre')).toHaveText(IMPROVED_PROMPT);
     await approval.getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(panel.getByText('Updated it.', { exact: true })).toBeVisible({ timeout: 15000 });
 

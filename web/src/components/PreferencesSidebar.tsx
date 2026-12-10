@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { isSystemAdmin, preferencesNavItems } from '@/utils/sidebarNav'
+import { useRevealActiveNavRow } from '@/hooks/useRevealActiveNavRow'
+import { placeSidebarTooltip, SIDEBAR_COLUMN_CLASS, SIDEBAR_SCROLL_CLASS, SIDEBAR_TOOLTIP_CLASS } from '@/components/ui/sidebarFrame'
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 
 export function PreferencesSidebar() {
@@ -12,6 +14,8 @@ export function PreferencesSidebar() {
   const { user } = useAuth()
   const navItems = preferencesNavItems(t, { assistantSkills: isSystemAdmin(user) })
 
+  const navListRef = useRevealActiveNavRow()
+
   function renderNavItems(showLabels: boolean) {
     return (
       <ul className="space-y-1">
@@ -20,6 +24,7 @@ export function PreferencesSidebar() {
             <NavLink
               to={item.to}
               end={item.end}
+              onMouseEnter={placeSidebarTooltip}
               className={({ isActive }) =>
                 `group/nav relative flex items-center gap-3 rounded-md text-sm font-medium transition-colors ${
                   !showLabels ? 'justify-center px-0 py-2' : 'px-3 py-2'
@@ -33,7 +38,7 @@ export function PreferencesSidebar() {
               <item.icon className="h-5 w-5 shrink-0" />
               {showLabels && <span>{item.label}</span>}
               {!showLabels && (
-                <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50">
+                <span className={SIDEBAR_TOOLTIP_CLASS}>
                   {item.label}
                 </span>
               )}
@@ -52,34 +57,38 @@ export function PreferencesSidebar() {
           collapsed ? 'w-14' : 'w-48'
         }`}
       >
-        {renderNavItems(!collapsed)}
+        <div className={SIDEBAR_COLUMN_CLASS}>
+          <div ref={navListRef} className={SIDEBAR_SCROLL_CLASS}>
+            {renderNavItems(!collapsed)}
+          </div>
 
-        <div
-          className={`mt-4 border-t border-gray-200 pt-4 dark:border-gray-700 ${
-            collapsed ? 'flex justify-center' : ''
-          }`}
-        >
-          <button
-            onClick={toggleCollapsed}
-            className={`group/toggle relative flex items-center gap-3 rounded-md text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-300 ${
-              collapsed ? 'justify-center px-0 py-2 w-full' : 'px-3 py-2 w-full'
+          <div
+            className={`mt-4 shrink-0 border-t border-gray-200 pt-4 dark:border-gray-700 ${
+              collapsed ? 'flex justify-center' : ''
             }`}
-            aria-label={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
           >
-            {collapsed ? (
-              <PanelLeftOpen className="h-5 w-5 shrink-0" />
-            ) : (
-              <>
-                <PanelLeftClose className="h-5 w-5 shrink-0" />
-                <span>{t('sidebar.collapse')}</span>
-              </>
-            )}
-            {collapsed && (
-              <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/toggle:opacity-100 dark:bg-gray-700 z-50">
-                {t('sidebar.expand')}
-              </span>
-            )}
-          </button>
+            <button
+              onClick={toggleCollapsed}
+              className={`group/toggle relative flex items-center gap-3 rounded-md text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-300 ${
+                collapsed ? 'justify-center px-0 py-2 w-full' : 'px-3 py-2 w-full'
+              }`}
+              aria-label={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="h-5 w-5 shrink-0" />
+              ) : (
+                <>
+                  <PanelLeftClose className="h-5 w-5 shrink-0" />
+                  <span>{t('sidebar.collapse')}</span>
+                </>
+              )}
+              {collapsed && (
+                <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/toggle:opacity-100 dark:bg-gray-700 z-50">
+                  {t('sidebar.expand')}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
       </nav>
 

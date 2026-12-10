@@ -45,7 +45,7 @@ export function AgentRail({ rows, error, current, className = '' }: AgentRailPro
       ) : rows.length === 0 ? (
         <p className={`px-3 py-2 text-sm ${MUTED}`}>{t('agentDock.empty')}</p>
       ) : (
-        <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto">
+        <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain">
           {rows.map((row) => {
             const badge = agentBadge(row)
             const isCurrent = sameDockItem(dockItemOfRow(row), current)

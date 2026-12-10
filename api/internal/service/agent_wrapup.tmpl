@@ -1,6 +1,6 @@
 Weaver is closing this session. Before it ends, record two things from this conversation, if you have them, then end your turn:
 
-1. **Rulings I made**: post them as one comment on {{.DisplayID}} (add_comment), under the heading "Rulings I made".
-2. **Deferred minors**: for each one, create a work item in project {{.ProjectKey}} (create_work_item), put it in the "{{.MilestoneName}}" milestone (update_work_item with milestone_id `{{.MilestoneID}}`), and link it to {{.DisplayID}} with create_relation, relation type relates_to.
+1. **Rulings I made**: post them as one comment on {{.DisplayID}} (add_comments), under the heading "Rulings I made".
+2. **Deferred minors**: create a work item for each one in project {{.ProjectKey}}, all in one create_items call, each in the "{{.MilestoneName}}" milestone (`milestone: "{{.MilestoneID}}"`) and related to {{.DisplayID}} (`relations: [{"type": "relates_to", "target": "{{.DisplayID}}"}]`). A minor that already has an item goes in the same milestone with update_items, and is related to {{.DisplayID}} with relate_items.
 
 If you have neither, do nothing and end your turn. Creating these items and relations is allowed; {{.DisplayID}} itself still only gets a comment. Don't start other work: the session is paused and archived when this turn ends.

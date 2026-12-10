@@ -45,7 +45,7 @@ func BuildPreamble(pc *model.AssistantPageContext, r PreambleRefs) string {
 		lines = append(lines, "Namespace: "+pc.Namespace)
 	}
 	if pc.ProjectKey != "" {
-		lines = append(lines, "Project: "+pc.ProjectKey)
+		lines = append(lines, "Project: "+qualifiedProject(pc.Namespace, pc.ProjectKey))
 	}
 	if page := preamblePage(pc, r); page != "" {
 		lines = append(lines, "Page: "+page)
@@ -73,7 +73,7 @@ func preamblePage(pc *model.AssistantPageContext, refs PreambleRefs) string {
 	switch pc.Page {
 	case "item":
 		if hasProject && pc.ItemNumber > 0 {
-			return fmt.Sprintf("work item %s-%d (%s)", pc.ProjectKey, pc.ItemNumber,
+			return fmt.Sprintf("work item %s (%s)", qualifiedItem(pc.Namespace, pc.ProjectKey, pc.ItemNumber),
 				weburl.WorkItem(base, pc.Namespace, pc.ProjectKey, pc.ItemNumber))
 		}
 	case "board":

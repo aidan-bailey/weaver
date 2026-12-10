@@ -74,7 +74,7 @@ export function AgentWorkspacePage() {
   return (
     <>
       {heading}
-      <div className="flex h-[calc(100dvh-var(--app-header-h)-3rem)] min-h-0 gap-4">
+      <div className="flex h-(--app-fill-h) min-h-0 gap-4">
         <AgentRail rows={rows} error={error} current={shown} className={`${railClass}${chatColumn ? ' lg:border-r' : ''}`} />
         {chatColumn && (
           <div className="flex min-w-0 flex-1 flex-col">

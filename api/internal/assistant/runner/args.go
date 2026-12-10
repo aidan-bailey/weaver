@@ -80,7 +80,6 @@ func ClaudeArgs(s ProcessSpec) []string {
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config", s.MCPConfigPath,
 		"--allowedTools", weaverTools(assistant.ReadOnlyTools),
-		"--disallowedTools", weaverTools(assistant.DisallowedTools),
 		"--permission-prompt-tool", approvalTool,
 		"--system-prompt", s.SystemPrompt,
 	}
@@ -98,9 +97,9 @@ func ClaudeArgs(s ProcessSpec) []string {
 
 // MCPConfigSpec is what a claude process's --mcp-config file holds.
 type MCPConfigSpec struct {
-	WeaverMCPPath, WeaverURL, WeaverAPIKey, Namespace, WeaverConfigDir string
-	SelfPath, ApprovalSocket                                           string
-	ConversationID                                                     uuid.UUID
+	WeaverMCPPath, WeaverURL, WeaverAPIKey, WeaverConfigDir string
+	SelfPath, ApprovalSocket                                string
+	ConversationID                                          uuid.UUID
 }
 
 type mcpServer struct {
@@ -110,16 +109,18 @@ type mcpServer struct {
 }
 
 // MCPConfigJSON renders the --mcp-config file: Weaver's MCP server with the
-// user's key, and the runner's own approval server.
+// user's key and the assistant's tool set, and the runner's own approval
+// server. The server gets no home namespace: the prompt and the context blocks
+// give the assistant namespace-qualified references.
 func MCPConfigJSON(s MCPConfigSpec) ([]byte, error) {
 	cfg := map[string]map[string]mcpServer{"mcpServers": {
 		weaverServer: {Command: s.WeaverMCPPath, Env: map[string]string{
 			"WEAVER_URL":        s.WeaverURL,
 			"WEAVER_API_KEY":    s.WeaverAPIKey,
-			"WEAVER_NAMESPACE":  s.Namespace,
 			"WEAVER_CONFIG_DIR": s.WeaverConfigDir,
-			// Registers the assistant-only tools (semantic_search).
-			"WEAVER_ASSISTANT": "1",
+			// The assistant's tools of mcp/toolset.json: no credential or
+			// local-file tools, and find_items with search by meaning.
+			"WEAVER_TOOLSET": "assistant",
 		}},
 		approvalServer: {Command: s.SelfPath, Args: []string{"mcp-approve"}, Env: map[string]string{
 			"ASSISTANT_APPROVAL_SOCKET": s.ApprovalSocket,

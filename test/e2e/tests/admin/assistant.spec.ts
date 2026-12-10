@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
@@ -86,7 +86,7 @@ async function say(panel: Panel, text: string, nth: number): Promise<void> {
   const input = panel.getByTestId('assistant-input');
   await expect(input).toBeEnabled({ timeout: 15000 });
   await input.fill(text);
-  await panel.getByRole('button', { name: 'Send', exact: true }).click();
+  await panel.getByTestId('assistant-send').click();
   await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(nth, { timeout: 15000 });
   await expect(input).toBeEnabled({ timeout: 15000 });
 }
@@ -151,6 +151,16 @@ function switchOf(panel: Panel) {
 /** The agent view's Needs you region showing the stub agent's question. */
 function agentQuestion(panel: Panel) {
   return panel.getByRole('region', { name: 'Needs you', exact: true }).getByText(AGENT_QUESTION);
+}
+
+/** The pin at the top of the assistant view: the item's agent's waiting question. */
+function pinOf(panel: Panel) {
+  return panel.getByTestId('dock-pin');
+}
+
+/** A reply box to the agent: the pin's, or the agent view's. */
+function replyBox(scope: Panel) {
+  return scope.getByRole('textbox', { name: 'Reply', exact: true });
 }
 
 /**
@@ -335,10 +345,15 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${key}-${item.item_number}`);
 
     await panel.getByTestId('assistant-input').fill('close this');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
 
     const approval = panel.getByTestId('assistant-approval');
-    await expect(approval).toContainText('update_work_item: status → Done', { timeout: 15000 });
+    await expect(approval).toContainText(`update_items default/${key}-${item.item_number}: status → Done`, { timeout: 15000 });
+    // The card lists the call's input, one row per update: the item and what it sets.
+    const row = approval.getByTestId('assistant-batch-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(`${key}-${item.item_number}`);
+    await expect(row).toContainText('status: Done');
     await approval.getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(panel.getByText('Done, closed it.', { exact: true })).toBeVisible({ timeout: 15000 });
     await expect(panel.getByTestId('assistant-user-message')).toHaveText('close this');
@@ -348,10 +363,11 @@ test.describe('AI assistant (admin)', () => {
     expect(turns[0].text.startsWith('[Weaver page context')).toBe(true);
     expect(turns[0].text).toContain(`${key}-${item.item_number}`);
     expect(turns[0].text.endsWith('close this')).toBe(true);
-    expect(turns[0].namespace).toBe('default');
+    // The namespace reaches the assistant inside each reference: its MCP server has no home namespace.
+    expect(turns[0].text).toContain(`default/${key}-${item.item_number}`);
     expect(turns[0].key_email).toBe(specAdmin().email);
     expect(turns[0].system_prompt).not.toBe('');
-    expect(turns[0].system_prompt).toContain(`This conversation is about work item ${key}-${item.item_number}`);
+    expect(turns[0].system_prompt).toContain(`This conversation is about work item default/${key}-${item.item_number}`);
 
     await page.reload();
     const reloaded = page.getByTestId('dock');
@@ -399,7 +415,7 @@ test.describe('AI assistant (admin)', () => {
 
     let turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(2);
-    expect(turns[1].text).toContain(`Page: work item ${a.displayId}`);
+    expect(turns[1].text).toContain(`Page: work item default/${a.displayId}`);
     expect(turns[1].text).not.toContain('board');
     expect(turns[1].conversation_id).toBe(turns[0].conversation_id);
 
@@ -458,10 +474,10 @@ test.describe('AI assistant (admin)', () => {
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(3);
     const [turnA, turnB, turnGeneral] = turns;
-    expect(turnA.text).toContain(`work item ${a.displayId}`);
-    expect(turnB.text).toContain(`work item ${b.displayId}`);
-    expect(turnA.system_prompt).toContain(`This conversation is about work item ${a.displayId}`);
-    expect(turnB.system_prompt).toContain(`This conversation is about work item ${b.displayId}`);
+    expect(turnA.text).toContain(`work item default/${a.displayId}`);
+    expect(turnB.text).toContain(`work item default/${b.displayId}`);
+    expect(turnA.system_prompt).toContain(`This conversation is about work item default/${a.displayId}`);
+    expect(turnB.system_prompt).toContain(`This conversation is about work item default/${b.displayId}`);
     expect(turnA.conversation_id).not.toBe(turnB.conversation_id);
     expect(turnA.conversation_id).not.toBe(specAdmin().id);
     expect(turnB.conversation_id).not.toBe(specAdmin().id);
@@ -474,7 +490,7 @@ test.describe('AI assistant (admin)', () => {
     await page.goto(a.url);
     const panel = await openPanel(page);
     await panel.getByTestId('assistant-input').fill('close this');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByTestId('assistant-approval')).toBeVisible({ timeout: 15000 });
     const list = await openList(panel);
     await expect(row(list, a.displayId).getByText('Waiting for your approval', { exact: true })).toBeAttached({ timeout: 15000 });
@@ -489,7 +505,7 @@ test.describe('AI assistant (admin)', () => {
     await page.goto(a.url);
     await expect(topLine(panel)).toHaveText(`${a.displayId} Busy close`, { timeout: 15000 });
     // Closing stopped the chat, which ended the pending approval: its card shows the outcome, with no buttons.
-    await expect(panel.getByTestId('assistant-approval-resolved')).toContainText('update_work_item: status → Done· Cancelled', { timeout: 15000 });
+    await expect(panel.getByTestId('assistant-approval-resolved')).toContainText(`update_items default/${a.displayId}: status → Done· Cancelled`, { timeout: 15000 });
     await expect(panel.getByTestId('assistant-approval')).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
   });
@@ -640,7 +656,7 @@ test.describe('AI assistant (admin)', () => {
     await page.getByTestId('assistant-toggle').click();
     const panel = page.getByTestId('dock');
     await panel.getByTestId('assistant-input').fill('hello there');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
     await expect.poll(async () => (await adminTurns(request, seen))[0]?.resume_session_id ?? null).toBe('');
 
@@ -649,7 +665,7 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(0);
 
     await panel.getByTestId('assistant-input').fill('second chat');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toBeVisible({ timeout: 15000 });
     await expect(panel.getByTestId('assistant-user-message')).toHaveText('second chat');
     const turns = await adminTurns(request, seen);
@@ -703,7 +719,7 @@ test.describe('AI assistant (admin)', () => {
     expect(await extraHeight()).toBeLessThanOrEqual(Math.max(closedExtra, 0));
 
     await panel.getByTestId('assistant-input').fill('show me a table');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Wide reply.', { exact: true })).toBeVisible({ timeout: 15000 });
     const overflow = await panel.getByTestId('assistant-messages').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
@@ -845,6 +861,95 @@ test.describe('AI assistant (admin)', () => {
     }
   });
 
+  test("the agent's waiting question is pinned above the item's chat: answered there, folded across a reload, one draft with the agent view", async ({ page, request }) => {
+    test.setTimeout(180000);
+    await freshChat(request);
+    const token = specAdmin().token;
+    const { key, repo, displayId: agentId, url } = await adminAgentItem(request);
+    const agentNumber = Number(agentId.split('-').pop());
+    // The session Weaver started for the item is titled "[<display ID>] <item title>".
+    const stubSession = async () => (await stubSessions(request)).find((s) => s.title.startsWith(`[${agentId}]`));
+    try {
+      const other = await api.createWorkItem(request, token, key, { title: 'Another chat', type: 'task' });
+      const otherId = `${key}-${other.item_number}`;
+      await openItemChat(request, key, other.item_number);
+
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      const pin = pinOf(panel);
+      const agentView = panel.getByTestId('agent-view');
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+
+      // The agent's question is pinned at the top of the assistant view, with the chat still usable under it.
+      await expect(pin.getByText(AGENT_QUESTION)).toBeVisible({ timeout: 15000 });
+      await expect(pin).toContainText('Needs you');
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+
+      // Answering the ask from the pin reaches the agent, and the pin goes once the agent stops waiting on you.
+      await pin.getByText('Small fix').click();
+      await pin.getByRole('button', { name: 'Answer', exact: true }).click();
+      await expect(pin).toHaveCount(0, { timeout: 20000 });
+      expect((await stubSession())?.answers.length).toBe(1);
+      await expect(panel.getByTestId('assistant-input')).toBeVisible();
+
+      // A finished agent waits for review: the pin comes back with the reason, Approve and a reply box.
+      await sendAgentReply(request, token, key, agentNumber, '[e2e] finish');
+      await expect(pin.getByText('Finished: PR is up')).toBeVisible({ timeout: 30000 });
+      await expect(pin).toContainText('Done');
+
+      // Approve sends "Approve"; the stub stays done, so the pin stays.
+      await pin.getByRole('button', { name: 'Approve', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.replies.includes('Approve') ?? false, { timeout: 15000 }).toBe(true);
+      await expect(pin).toBeVisible();
+
+      // The point of the pin: ask the assistant while the question stays on screen.
+      await say(panel, 'what did the agent change?', 1);
+      await expect(pin.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+
+      // One draft: half a reply typed in the pin is in the agent view's box, and what is added there is back in the pin.
+      await replyBox(pin).fill('half a reply');
+      await sides.agent.click();
+      await expect(replyBox(agentView)).toHaveValue('half a reply', { timeout: 15000 });
+      await replyBox(agentView).fill('half a reply and more');
+      await sides.assistant.click();
+      await expect(replyBox(pin)).toHaveValue('half a reply and more');
+      // Another item has no agent, so no pin; coming back finds the draft.
+      await pick(panel, otherId);
+      await expect(topLine(panel)).toHaveText(`${otherId} Another chat`);
+      await expect(pin).toHaveCount(0);
+      await pick(panel, agentId);
+      await expect(replyBox(pin)).toHaveValue('half a reply and more', { timeout: 15000 });
+
+      // Sending from the pin clears the draft for the agent view as well.
+      await pin.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect.poll(async () => (await stubSession())?.replies.includes('half a reply and more') ?? false, { timeout: 15000 }).toBe(true);
+      await expect(replyBox(pin)).toHaveValue('');
+      await sides.agent.click();
+      await expect(replyBox(agentView)).toHaveValue('', { timeout: 15000 });
+
+      // The fold: one line naming the state and the question, kept after a reload.
+      await sides.assistant.click();
+      const foldSaved = page.waitForResponse(
+        (r) => r.url().endsWith('/user/preferences/dock_pin_folded') && r.request().method() === 'PUT',
+      );
+      await pin.getByRole('button', { name: 'Fold', exact: true }).click();
+      await foldSaved;
+      // The switch back to Assistant saved dock_view too, and the reload must read it.
+      await expect.poll(() => api.getPreference(request, token, 'dock_view'), { timeout: 10000 }).toBe('assistant');
+      await expect(pin).toContainText('Agent finished:');
+      await expect(replyBox(pin)).toHaveCount(0);
+      await reloadReadingPreferences(page);
+      await expect(pin.getByRole('button', { name: 'Show', exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(pin).toContainText('Agent finished:');
+      await expect(replyBox(pin)).toHaveCount(0);
+      await pin.getByRole('button', { name: 'Show', exact: true }).click();
+      await expect(replyBox(pin)).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('✦ and the agent button open their own view; a shortcut whose view shows closes the dock, the other switches', async ({ page, request }) => {
     await freshChat(request);
     const { repo, displayId: agentId, url } = await adminAgentItem(request);
@@ -967,7 +1072,7 @@ test.describe('AI assistant (admin)', () => {
     const input = panel.getByTestId('assistant-input');
     await expect(input).toBeEnabled({ timeout: 15000 });
     await input.fill('this one fails');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     const failed = panel.getByText('The send broke.', { exact: true });
     await expect(failed).toBeVisible();
 
@@ -996,7 +1101,7 @@ test.describe('AI assistant (admin)', () => {
       const panel = page.getByTestId('dock');
       const path = `/d/projects/${key}/items/${item.item_number}`;
       await panel.getByTestId('assistant-input').fill(`link ${path}`);
-      await panel.getByRole('button', { name: 'Send', exact: true }).click();
+      await panel.getByTestId('assistant-send').click();
       await panel.getByRole('link', { name: 'the item', exact: true }).click();
       await expect(page).toHaveURL(`${alt}${path}`);
       expect(context.pages()).toHaveLength(1);
@@ -1061,7 +1166,7 @@ test.describe('AI assistant (admin)', () => {
       await input.press('Enter');
       await expect(input).toHaveValue(`/${n} `);
       await input.pressSequentially('do X');
-      await panel.getByRole('button', { name: 'Send', exact: true }).click();
+      await panel.getByTestId('assistant-send').click();
       await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
       await expect(panel.getByTestId('assistant-user-skill')).toBeVisible();
 
@@ -1130,7 +1235,7 @@ test.describe('AI assistant (admin)', () => {
     const input = panel.getByTestId('assistant-input');
     const text = `/no-such-${suffix} hi`;
     await input.fill(text);
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByTestId('assistant-input-error')).toContainText(`/no-such-${suffix}`, { timeout: 10000 });
     await expect(input).toHaveValue(text);
     expect(await adminTurns(request, seen)).toHaveLength(0);
@@ -1160,12 +1265,12 @@ test.describe('AI assistant (admin)', () => {
     await expect(input).toHaveValue(`${label} `);
     await expect(panel.getByTestId('assistant-tag-chip')).toContainText(label);
     await input.pressSequentially('summarise this');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(1);
     expect(turns[0].text).toContain('[Weaver tagged context');
-    expect(turns[0].text).toContain(`### Work item ${key}-${beta.item_number}: ${word}zz beta`);
+    expect(turns[0].text).toContain(`### Work item default/${key}-${beta.item_number}: ${word}zz beta`);
     expect(turns[0].text.indexOf('[End tagged context]')).toBeLessThan(turns[0].text.indexOf('summarise this'));
     expect(turns[0].text.endsWith(`${label} summarise this`)).toBe(true);
     const link = panel.getByTestId('assistant-user-tag');
@@ -1232,14 +1337,14 @@ test.describe('AI assistant (admin)', () => {
     await expect(input).toHaveValue(new RegExp(`^@(\\S+/)?${key} $`));
     await expect(panel.getByTestId('assistant-tag-chip')).toHaveCount(1);
     await input.pressSequentially('what is happening');
-    await panel.getByRole('button', { name: 'Send', exact: true }).click();
+    await panel.getByTestId('assistant-send').click();
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(1);
-    expect(turns[0].text).toContain(`### Project ${key}: Assistant ${key}`);
+    expect(turns[0].text).toContain(`### Project default/${key}: Assistant ${key}`);
     expect(turns[0].text).toContain('Items by status category:');
     expect(turns[0].text).toContain('In progress:');
-    expect(turns[0].text).toContain(`${key}-${item.item_number} Ship it`);
+    expect(turns[0].text).toContain(`- default/${key}-${item.item_number} Ship it`);
     expect(turns[0].text).toContain('Recent activity (last 14 days, newest first):');
     await expect(panel.getByTestId('assistant-user-tag')).toHaveAttribute('href', `/d/projects/${key}`);
   });

@@ -1,0 +1,153 @@
+package main
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+const (
+	gwEngineering = "0198f1a0-aaaa-7000-8000-0000000000e1"
+	gwSupport     = "0198f1a0-aaaa-7000-8000-0000000000e2"
+	gwTransOne    = "0198f1a0-bbbb-7000-8000-0000000000f1"
+	gwTransTwo    = "0198f1a0-bbbb-7000-8000-0000000000f2"
+	gwAction      = "0198f1a0-cccc-7000-8000-0000000000a1"
+)
+
+var gwStatuses = []map[string]any{
+	{"id": "s1", "name": "open", "display_name": "Open", "category": "todo"},
+	{"id": "s2", "name": "doing", "display_name": "Doing", "category": "in_progress"},
+	{"id": "s3", "name": "done", "display_name": "Done", "category": "done"},
+}
+
+var gwOptions = map[string]any{
+	"action_types": []map[string]any{
+		{"type": "start_session", "session_policies": []string{"new", "reuse_or_new"}, "prompt_required": true},
+		{"type": "end_session", "session_policies": []string{"end"}, "prompt_required": false},
+	},
+	"context_fields": []string{"title", "comments"}, "placeholders": []string{"title", "display_id"}, "prompt_max_length": 20000,
+}
+
+// gwServe registers the workflow list, Engineering (a system workflow with two
+// transitions, the first with one action) and Support (a project workflow).
+func gwServe(api *fakeAPI, prompt string) {
+	api.data("GET /api/v1/admin/workflows", []map[string]any{
+		{"id": gwEngineering, "name": "Engineering", "is_default": true, "statuses": gwStatuses},
+		{"id": gwSupport, "name": "Support", "project_id": "p1", "statuses": gwStatuses[:1]},
+	})
+	api.data("GET /api/v1/admin/workflows/"+gwEngineering, map[string]any{
+		"id": gwEngineering, "name": "Engineering", "is_default": true, "statuses": gwStatuses,
+		"transitions": []map[string]any{
+			{"id": gwTransOne, "from_status": "open", "to_status": "doing"},
+			{"id": gwTransTwo, "from_status": "doing", "to_status": "done", "name": "Finish"},
+		},
+	})
+	api.data("GET /api/v1/admin/workflows/"+gwSupport, map[string]any{
+		"id": gwSupport, "name": "Support", "project_id": "p1", "statuses": gwStatuses[:1],
+		"transitions": []map[string]any{{"id": "t-p", "from_status": "open", "to_status": "open"}},
+	})
+	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransOne+"/actions", []map[string]any{
+		{"id": gwAction, "transition_id": gwTransOne, "action_type": "start_session", "prompt": prompt, "context_fields": []string{"title"},
+			"session_policy": "reuse_or_new", "post_output_as_comment": true, "enabled": true, "position": 0},
+	})
+	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransTwo+"/actions", []map[string]any{})
+	api.data("GET /api/v1/admin/workflows/transition-action-options", gwOptions)
+}
+
+func TestGetWorkflows_WithoutArgumentsListsEveryWorkflowWithItsStatuses(t *testing.T) {
+	api := newFakeAPI(t)
+	api.data("GET /api/v1/admin/workflows", []map[string]any{
+		{"id": "wf-1", "name": "Engineering", "is_default": true, "statuses": gwStatuses},
+		{"id": "wf-2", "name": "Support", "statuses": gwStatuses[2:]},
+		{"id": "wf-3", "name": "engineering", "project_id": "p1", "statuses": gwStatuses[:1]},
+	})
+	text, isErr := runTool(t, handleGetWorkflows, map[string]any{})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{
+		"- **Engineering** (id wf-1) (default)", "  - open (Open, todo)", "  - doing (Doing, in_progress)",
+		"- **Support**\n  - done (Done, done)", "- **engineering** (id wf-3) (project workflow)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "wf-2") {
+		t.Errorf("a unique name needs no ID:\n%s", text)
+	}
+}
+
+func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T) {
+	api := newFakeAPI(t)
+	prompt := "Work on {{display_id}}:\n```\nmake test\n```"
+	gwServe(api, prompt)
+	text, isErr := runTool(t, handleGetWorkflows, map[string]any{"workflows": []string{"engineering", "Support"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{
+		"## Engineering", "The default workflow.", "- open (Open, todo)",
+		"#### open → doing\n\nTransition ID: " + gwTransOne, "#### doing → done\n\nTransition ID: " + gwTransTwo, "Name: Finish",
+		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "````\n" + prompt + "\n````", "No actions",
+		"## Support", "A project workflow: actions can't attach to it",
+		"start_session: new, reuse_or_new", "end_session: end (prompt optional)", "Prompt limit: 20000 characters",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if n := strings.Count(text, "## Rules"); n != 1 {
+		t.Errorf("the rules print %d times, want once:\n%s", n, text)
+	}
+	if n := len(api.sent("GET /api/v1/admin/workflows/" + gwEngineering + "/transitions/")); n != 2 {
+		t.Errorf("read %d transitions' actions, want 2 (none for the project workflow)", n)
+	}
+}
+
+func TestGetWorkflows_ByIDSkipsTheList(t *testing.T) {
+	api := newFakeAPI(t)
+	gwServe(api, "Go")
+	text, isErr := runTool(t, handleGetWorkflows, map[string]any{"workflows": []string{gwSupport}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(api.sent("GET /api/v1/admin/workflows/transition-action-options")) != 0 || strings.Contains(text, "## Rules") {
+		t.Errorf("a project workflow alone needs no rules:\n%s", text)
+	}
+	for _, c := range api.sent("GET /api/v1/admin/workflows") {
+		if c.Path == "/api/v1/admin/workflows" {
+			t.Errorf("an ID needs no list lookup")
+		}
+	}
+}
+
+func TestGetWorkflows_ForbiddenSaysItNeedsASystemAdmin(t *testing.T) {
+	api := newFakeAPI(t)
+	api.fails("GET /api/v1/admin/workflows", http.StatusForbidden, "admin access required")
+	api.fails("GET /api/v1/admin/workflows/"+gwEngineering, http.StatusForbidden, "admin access required")
+	for _, args := range []map[string]any{{}, {"workflows": []string{"Engineering"}}, {"workflows": []string{gwEngineering}}} {
+		text, isErr := runTool(t, handleGetWorkflows, args)
+		if !isErr || !strings.Contains(text, "needs a system administrator") || !strings.Contains(text, "HTTP 403") {
+			t.Errorf("%v: want the admin error, got %v: %s", args, isErr, text)
+		}
+	}
+}
+
+func TestGetWorkflows_UnknownOrAmbiguousNames(t *testing.T) {
+	api := newFakeAPI(t)
+	gwServe(api, "Go")
+	text, isErr := runTool(t, handleGetWorkflows, map[string]any{"workflows": []string{"Ops"}})
+	if !isErr || !strings.Contains(text, `no workflow "Ops". There are: Engineering, Support (project workflow)`) {
+		t.Errorf("want the candidates, got %v: %s", isErr, text)
+	}
+
+	api2 := newFakeAPI(t)
+	api2.data("GET /api/v1/admin/workflows", []map[string]any{
+		{"id": "wf-1", "name": "Engineering"}, {"id": "wf-2", "name": "Engineering", "project_id": "p1"},
+	})
+	text, isErr = runTool(t, handleGetWorkflows, map[string]any{"workflows": []string{"Engineering"}})
+	if !isErr || !strings.Contains(text, "matches several") || !strings.Contains(text, "id wf-2") {
+		t.Errorf("want the ambiguous candidates with IDs, got %v: %s", isErr, text)
+	}
+}

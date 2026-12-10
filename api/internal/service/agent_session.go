@@ -570,7 +570,8 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 			Env: map[string]string{
 				"WEAVER_URL":       s.agentWeaverURL,
 				"WEAVER_API_KEY":   secret,
-				"WEAVER_NAMESPACE": slug,
+				"WEAVER_NAMESPACE": slug, // breaks a tie when a bare key exists in two namespaces
+				"WEAVER_TOOLSET":   "agent",
 			},
 		}},
 	})

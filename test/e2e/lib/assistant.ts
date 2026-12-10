@@ -11,7 +11,6 @@ export interface StubTurn {
   conversation_id: string;
   text: string;
   system_prompt: string;
-  namespace: string;
   resume_session_id: string;
   /** The assistant_model and assistant_effort settings sent with the turn; '' when unset. */
   model: string;
@@ -64,7 +63,7 @@ export async function createAssistantAdmin(request: APIRequestContext, adminToke
  * then opens on the view of whichever button opens it, at the default width.
  */
 export async function resetDock(request: APIRequestContext, token: string): Promise<void> {
-  for (const key of ['dock_open', 'dock_view', 'dock_width']) await api.deletePreference(request, token, key);
+  for (const key of ['dock_open', 'dock_view', 'dock_width', 'dock_pin_folded']) await api.deletePreference(request, token, key);
   await api.setPreference(request, token, 'assistant_open', false);
   await api.setPreference(request, token, 'agent_dock_open', false);
 }

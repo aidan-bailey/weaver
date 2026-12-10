@@ -236,9 +236,9 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
         )}
       </div>
 
-      {/* Mobile: search bar + icons on same row */}
-      <div className="flex lg:hidden items-center gap-2">
-        <div className="flex-1 min-w-0 relative">
+      {/* Mobile: search bar + icons on same row; the icons wrap under the search bar when a page adds enough of them to push it below a usable width */}
+      <div className="flex flex-wrap lg:hidden items-center gap-2">
+        <div className="flex-1 min-w-24 relative">
           <Input
             placeholder={t('workitems.filters.search')}
             value={search}

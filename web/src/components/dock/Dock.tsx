@@ -11,6 +11,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDock } from '@/hooks/useDock'
 import { useDockWidth } from '@/hooks/useDockWidth'
+import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
@@ -18,9 +20,10 @@ import { agentBadge } from '@/utils/agentSession'
 import { workspacePath } from '@/utils/agentWorkspace'
 import { getLocalizedError } from '@/utils/apiError'
 import { listModel, shownItem, type ListRow, type LiveTabState } from '@/utils/assistantList'
-import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF } from '@/utils/dock'
+import { activeAgentRow, dockItemOf, dockLabelKeys, DOCK_WIDTH_PREF, pinShown } from '@/utils/dock'
 import { itemPath } from '@/utils/globalView'
 import { DockList } from './DockList'
+import { DockPin } from './DockPin'
 import { DockSwitch } from './DockSwitch'
 import { DockTopLine, type DockTopLineShown } from './DockTopLine'
 
@@ -39,6 +42,8 @@ export function Dock(): ReactElement {
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
+  // Below sm the dock covers the whole page, which must not scroll behind it.
+  usePageScrollLock(!useMediaQuery(SM_MEDIA_QUERY))
   const listId = useId()
   const topLineRef = useRef<HTMLButtonElement>(null)
   // A failed pick or close shows under the top line, whichever view is open.
@@ -56,9 +61,16 @@ export function Dock(): ReactElement {
     [shownNs, shownProject, shownNumber],
   )
 
-  // The agent view's item, polled while the agent view shows it; when its live view disagrees with its
-  // row, the agents list is stale and refetches.
-  useRefreshStaleAgentRows(display.view === 'agent' ? agentItem : null, agents)
+  // The item's live session view, polled while the agent view shows it, and on the assistant view
+  // while the item has an active agent, since the pin reads it. When it disagrees with its row, the
+  // agents list is stale and refetches.
+  const liveView = useRefreshStaleAgentRows(display.view === 'agent' || (display.switchShown && agentRow) ? agentItem : null, agents)
+  // The pin shows while the Inbox would list the item's agent, and only on the assistant view, so the
+  // hidden pane never holds one: its reply box mounts afresh from the shared draft on each switch.
+  const pin =
+    agentRow && pinShown(display, agentRow, liveView) ? (
+      <DockPin key={agentRow.id} row={agentRow} namespace={paneNamespace(agentRow.namespace_slug, activeNamespace?.slug)} />
+    ) : null
 
   // The top line names what shows: an item by its chat or agent row, else (a draft made on an item
   // page, or an item whose agent ended) by the item itself, read through paneNamespace so the active
@@ -191,10 +203,12 @@ export function Dock(): ReactElement {
           />
         )}
 
-        {halves.assistant && <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} />}
+        {halves.assistant && <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} pin={pin} />}
 
         {display.view === 'agent' && (
-          <div className="flex min-h-0 flex-1 flex-col px-4 py-3" data-testid="agent-view">
+          // Its content shrinks to fit. It scrolls only when even the smallest layout is taller than the
+          // dock, so nothing ends up out of reach.
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3" data-testid="agent-view">
             {agentItem ? (
               <AgentSessionPane
                 key={`${agentItem.namespace}/${agentItem.projectKey}-${agentItem.itemNumber}`}

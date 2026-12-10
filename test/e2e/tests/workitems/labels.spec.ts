@@ -11,6 +11,19 @@ function sidebar(page: Page) {
   return page.getByRole('complementary', { name: 'Properties', exact: true });
 }
 
+/**
+ * The picker's inline create form: the innermost box holding a Name field and a Cancel button. The
+ * picker's popover is portalled to the body, outside the sidebar and any dialog; ancestors come first in
+ * document order, so the last match is the form itself.
+ */
+function labelForm(page: Page) {
+  return page
+    .locator('div')
+    .filter({ has: page.getByRole('textbox', { name: 'Name', exact: true }) })
+    .filter({ has: page.getByRole('button', { name: 'Cancel', exact: true }) })
+    .last();
+}
+
 async function openItem(page: Page, projectKey: string, itemNumber: number) {
   await page.goto(`/d/projects/${projectKey}/items/${itemNumber}`);
   await expect(sidebar(page).getByRole('button', { name: 'Labels', exact: true })).toBeVisible({ timeout: 15000 });
@@ -74,7 +87,8 @@ test.describe('Item labels', () => {
     await sidebar(page).getByRole('button', { name: 'Labels', exact: true }).click();
     const list = page.getByRole('listbox');
     await expect(list.getByRole('option')).toHaveCount(5);
-    // The popover opens below the field, past the fold of the sidebar's scroller; opening scrolls it into view.
+    // The field sits low in the sidebar's scroller, and the popover is wider than the sidebar: it opens
+    // whole, in view (above the field when below has no room), not clipped by the scroller.
     await expect(page.getByRole('textbox', { name: 'Filter labels…', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(list.getByRole('option').last()).toBeInViewport({ ratio: 1 });
   });
@@ -88,8 +102,8 @@ test.describe('Item labels', () => {
     await page.getByRole('textbox', { name: 'Filter labels…', exact: true }).fill('perf');
     await page.getByRole('button', { name: 'Create label “perf”' }).click();
     // The form replaces the list; the name is prefilled, and the colour has its default.
-    await expect(sidebar(page).getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('perf');
-    await sidebar(page).getByRole('button', { name: 'Create', exact: true }).click();
+    await expect(labelForm(page).getByRole('textbox', { name: 'Name', exact: true })).toHaveValue('perf');
+    await labelForm(page).getByRole('button', { name: 'Create', exact: true }).click();
     await expect(trigger).toContainText('perf', { timeout: 10000 });
 
     // The label is a project label, so it is in Project settings → Labels.
@@ -135,15 +149,21 @@ test.describe('Item labels', () => {
     try {
       await api.createRepositoryLabel(request, adminToken, 'default', repo.id, { name: 'api', color: '#2563eb' });
       await api.assignProjectRepository(request, testUser.token, testProject.key, repo.id);
+      await api.createProjectLabel(request, testUser.token, testProject.key, { name: 'perf', color: '#0d9488' });
       const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Touches the repo', type: 'task' });
 
+      // The labels that reach the project, which include the repository's: armed before the page asks.
+      const reach = page.waitForResponse(
+        (r) => r.url().includes(`/projects/${testProject.key}/labels`) && r.request().method() === 'GET',
+      );
       await openItem(page, testProject.key, item.item_number);
       const trigger = sidebar(page).getByRole('button', { name: 'Labels', exact: true });
       const group = page.getByText(`Repository · ${repo.name}`, { exact: true });
 
-      // Unlinked: the repository's label is not offered.
+      // Unlinked: the repository's label is not offered, once the list has the project's labels.
+      expect((await reach).ok()).toBe(true);
       await trigger.click();
-      await expect(page.getByRole('listbox')).toBeVisible();
+      await expect(page.getByRole('listbox').getByRole('option', { name: 'perf', exact: true })).toBeVisible();
       await expect(group).toHaveCount(0);
       await page.keyboard.press('Escape');
 
@@ -177,9 +197,11 @@ test.describe('Item labels', () => {
 
     await page.goto(`/d/projects/${testProject.key}/items`);
     await page.getByRole('button', { name: 'New Item', exact: true }).click();
+    // .first(): the discard prompt can render a second dialog on top (create-modal.spec.ts).
     const dialog = page.getByRole('dialog').first();
-    await dialog.locator('input#title').fill('Born labelled');
-    await dialog.locator('select#type').selectOption('task');
+    const titleBox = dialog.getByRole('textbox', { name: 'Title', exact: true });
+    await titleBox.fill('Born labelled');
+    await dialog.getByRole('combobox', { name: 'Type', exact: true }).selectOption('task');
     const trigger = dialog.getByRole('button', { name: 'Labels', exact: true });
     await expect(trigger).toContainText('No labels');
 
@@ -187,14 +209,15 @@ test.describe('Item labels', () => {
     await page.getByRole('listbox').getByRole('option', { name: 'bug', exact: true }).click();
     await page.getByRole('textbox', { name: 'Filter labels…', exact: true }).fill('perf');
     await page.getByRole('button', { name: 'Create label “perf”' }).click();
-    await dialog.getByRole('button', { name: 'Create', exact: true }).first().click();
+    // The inline label form's Create, not the modal's.
+    await labelForm(page).getByRole('button', { name: 'Create', exact: true }).click();
     await expect(trigger).toContainText('perf', { timeout: 10000 });
     await expect(trigger).toContainText('bug');
 
     // Escape closes the popover only; the modal and its title stay.
     await page.keyboard.press('Escape');
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator('input#title')).toHaveValue('Born labelled');
+    await expect(titleBox).toHaveValue('Born labelled');
 
     await page.keyboard.press('ControlOrMeta+Enter');
     await expect(dialog).not.toBeVisible({ timeout: 10000 });

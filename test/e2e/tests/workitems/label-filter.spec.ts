@@ -107,6 +107,8 @@ test.describe('Label filter', () => {
     await urlFiltered;
     await expect(summary).toContainText('Unknown label', { timeout: 10000 });
     await expect(summary.getByRole('button', { name: 'Remove Unknown label', exact: true })).toBeVisible();
+    // The list has rendered the response (empty: the id matches nothing) before Item A's absence counts.
+    await expect(page.getByRole('table').getByText('No work items found', { exact: true })).toBeVisible();
     await expect(title('Item A')).not.toBeVisible();
     await summary.getByRole('button', { name: 'Clear label filter', exact: true }).click();
     await expect(summary).toHaveCount(0);

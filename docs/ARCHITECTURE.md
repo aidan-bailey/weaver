@@ -795,7 +795,14 @@ response is unchanged. Saved searches accept `view_mode` `graph` beside `list` a
 `include` is not a filter and is never stored in one.
 
 On the web, both items pages (`web/src/pages/WorkItemListPage.tsx` and `web/src/pages/GlobalItemsPage.tsx`) offer a Graph view
-beside List and Board (`?view=graph`). `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
+beside List and Board (`?view=graph`). The same view has a page of its own, listed under Overview
+in the sidebar: `/:namespace/projects/:projectKey/graph` (`web/src/pages/ProjectGraphPage.tsx`) and
+`/:namespace/graph` (`web/src/pages/GlobalGraphPage.tsx`), both drawing `WorkItemGraphView` in fill
+mode, so the canvas fills the window from `lg` up. The project page remembers its filter apart from
+the Items page's, under the `graph_view_state` user setting, through `useProjectItemsView`
+(`web/src/hooks/useProjectItemsView.ts`); the All-level page starts on the open categories
+(`todo`, `in_progress`) whenever a navigation brings it to a URL with no filter, a scope switch
+included. Neither page's URL carries `view`. `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
 loads the filtered items page by page with `include=relations`, `limit=100`, up to 1,000 items,
 and says so when it stops short. The pure model, which turns the items and relations into nodes,
 edges, states (can start, blocked, ready to close) and stand-ins for parents a filter hides, is

@@ -38,7 +38,15 @@ export interface WorkItemGraphViewProps {
   /** The namespace of items that carry none of their own (the project page's). */
   namespaceSlug: string
   onOpen: (node: GraphNode, newTab: boolean) => void
+  /**
+   * From `lg` up, take the room the parent leaves (a flex column, as `GRAPH_PAGE_CLASS` makes it)
+   * and let the canvas fill it, instead of the canvas's 60% of the window. Below `lg` nothing changes.
+   */
+  fill?: boolean
 }
+
+/** The root of a page whose graph fills the window from `lg` up; the view must be a direct child. */
+export const GRAPH_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
 
 /** The hovered node, where to put its tooltip and which side of that point the tooltip hangs on. */
 interface Hover {
@@ -291,7 +299,7 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
  * component stays mounted while its query is in error, and says so in place: an error over a drawn
  * graph shows above it, and the graph stays.
  */
-export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: WorkItemGraphViewProps) {
+export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fill = false }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const theme = useResolvedTheme()
   const colors = useMemo(() => workItemGraphColors(theme), [theme])
@@ -339,7 +347,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: W
     const shown = hover && hover.layoutKey === layoutKey ? hover : null
     const shownNode = shown ? graph.nodes.get(shown.node.id) : undefined
     body = (
-      <div ref={stageRef} className="relative">
+      <div ref={stageRef} className={fill ? 'relative lg:min-h-0 lg:flex-1' : 'relative'}>
         <ChunkErrorBoundary message={t('workitems.graph.loadFailed')} retryLabel={t('workitems.graph.retry')}>
           <Suspense
             fallback={
@@ -355,6 +363,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: W
               showUnlinked={showUnlinked}
               focusRequest={focusRequest?.layoutKey === layoutKey ? focusRequest : null}
               fitSeq={fitSeq}
+              fill={fill}
               label={t('workitems.graph.canvasLabel')}
               onHover={(h) => {
                 if (!h) {
@@ -381,7 +390,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: W
   }
 
   return (
-    <div className="space-y-3 min-w-0">
+    <div className={fill ? 'space-y-3 min-w-0 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col' : 'space-y-3 min-w-0'}>
       {data?.truncated && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
           {t('workitems.graph.capped', {
@@ -418,7 +427,15 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen }: W
           </Button>
         </div>
       )}
-      <div className="min-w-0 rounded-lg border border-gray-200 dark:border-gray-700">{body}</div>
+      <div
+        className={
+          fill
+            ? 'min-w-0 rounded-lg border border-gray-200 dark:border-gray-700 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
+            : 'min-w-0 rounded-lg border border-gray-200 dark:border-gray-700'
+        }
+      >
+        {body}
+      </div>
     </div>
   )
 }

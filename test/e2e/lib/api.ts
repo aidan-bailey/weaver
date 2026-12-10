@@ -444,8 +444,9 @@ export async function createRelation(
   projectKey: string,
   itemNumber: number,
   data: { target_display_id: string; relation_type: string },
+  namespace = 'default',
 ): Promise<{ id: string }> {
-  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/relations`, {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/relations`, {
     headers: { Authorization: `Bearer ${token}` },
     data,
   });

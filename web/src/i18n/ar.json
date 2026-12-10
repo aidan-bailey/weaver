@@ -1816,6 +1816,7 @@
   "sidebar.repositories": "المستودعات",
   "sidebar.agents": "الوكلاء",
   "sidebar.overview": "نظرة عامة",
+  "sidebar.graph": "الرسم البياني",
   "sidebar.projects": "المشاريع",
   "sidebar.pickProject": "اختر مشروعًا لفتح هذه الصفحة",
   "scope.global": "عام",

@@ -68,6 +68,7 @@ describe('pageFromPath', () => {
 const TABLE: [Scope, ScopePage, string | null][] = [
   [GLOBAL_SCOPE, 'projects', '/d/projects'],
   [GLOBAL_SCOPE, 'overview', null],
+  [GLOBAL_SCOPE, 'graph', '/d/graph'],
   [GLOBAL_SCOPE, 'items', '/d/items'],
   [GLOBAL_SCOPE, 'milestones', '/d/milestones'],
   [GLOBAL_SCOPE, 'issues', null],
@@ -78,6 +79,7 @@ const TABLE: [Scope, ScopePage, string | null][] = [
   [GLOBAL_SCOPE, 'settings', null],
   [NS, 'projects', '/personal/projects'],
   [NS, 'overview', null],
+  [NS, 'graph', '/personal/graph'],
   [NS, 'items', '/personal/items'],
   [NS, 'milestones', '/personal/milestones'],
   [NS, 'issues', null],
@@ -88,6 +90,7 @@ const TABLE: [Scope, ScopePage, string | null][] = [
   [NS, 'settings', '/personal/settings'],
   [PROJECT, 'projects', null],
   [PROJECT, 'overview', '/personal/projects/ADEVT'],
+  [PROJECT, 'graph', '/personal/projects/ADEVT/graph'],
   [PROJECT, 'items', '/personal/projects/ADEVT/items'],
   [PROJECT, 'milestones', '/personal/projects/ADEVT/milestones'],
   [PROJECT, 'issues', '/personal/projects/ADEVT/issues'],
@@ -98,6 +101,7 @@ const TABLE: [Scope, ScopePage, string | null][] = [
   [PROJECT, 'settings', '/personal/projects/ADEVT/settings'],
   [DEFAULT_PROJECT, 'projects', null],
   [DEFAULT_PROJECT, 'overview', '/d/projects/TF'],
+  [DEFAULT_PROJECT, 'graph', '/d/projects/TF/graph'],
   [DEFAULT_PROJECT, 'items', '/d/projects/TF/items'],
   [DEFAULT_PROJECT, 'settings', '/d/projects/TF/settings'],
 ]

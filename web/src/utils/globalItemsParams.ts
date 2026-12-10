@@ -36,6 +36,9 @@ export interface GlobalItemsParams {
 export const DEFAULT_SORT = 'created_at'
 export const DEFAULT_ORDER: SortOrder = 'desc'
 
+/** The categories of work that is not finished: the Graph page's first-visit filter. */
+export const OPEN_CATEGORIES: StatusCategory[] = ['todo', 'in_progress']
+
 // URL parameter for each list-valued field. The names match the API's, so a
 // copied URL reads like the request it makes.
 const LIST_PARAMS = {
@@ -72,6 +75,41 @@ export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
   // An old link carries `label`; it means labels_all. The API refuses both together, so labels_all wins.
   if (!params.labels_all.length) params.labels_all = splitList(sp.get('label'))
   return params
+}
+
+/**
+ * Whether the URL holds any param. A page pinned to one view passes `includeView = false`: a link
+ * that names only a view is no shared link, so it counts as empty.
+ */
+export function urlHasGlobalItemsParams(sp: URLSearchParams, includeView = true): boolean {
+  for (const key of sp.keys()) {
+    if (includeView || key !== 'view') return true
+  }
+  return false
+}
+
+/**
+ * Router state a page with a default filter puts on its own URL writes: the visit the write belongs
+ * to. A visit begins with every navigation that is not such a write (a link, a scope switch, back
+ * or forward), so a bare URL reached that way is a first visit again, while the page's own writes,
+ * an emptied filter included, stay in the visit they were made in.
+ */
+export interface FilterWriteState {
+  itemsFilterVisit: string
+}
+
+export function filterWriteState(visit: string): FilterWriteState {
+  return { itemsFilterVisit: visit }
+}
+
+/** The visit a location belongs to: the one its state names when the page wrote it, else its own key. */
+export function filterVisit(location: { key: string; state: unknown }): string {
+  const state = location.state
+  if (typeof state === 'object' && state !== null) {
+    const visit = (state as { itemsFilterVisit?: unknown }).itemsFilterVisit
+    if (typeof visit === 'string') return visit
+  }
+  return location.key
 }
 
 /** The URL for `params`, leaving out whatever is at its default. */

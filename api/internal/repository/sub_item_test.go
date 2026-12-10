@@ -124,12 +124,26 @@ func TestBuildWorkItemListFilter_HasParentAndHasSubItems(t *testing.T) {
 }
 
 func TestWorkItemSelectColumnsMatchesScanArgs(t *testing.T) {
-	cols := strings.Split(workItemSelectColumns, ",")
+	// Count the select list's columns: commas inside a subquery or function
+	// call (the label_details column) do not separate columns.
+	ncols, depth := 1, 0
+	for _, c := range workItemSelectColumns {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				ncols++
+			}
+		}
+	}
 	var item model.WorkItem
 	var scan workItemScanCols
 	args := scan.scanArgs(&item)
-	if len(cols) != len(args) {
-		t.Fatalf("workItemSelectColumns has %d columns, scanArgs has %d destinations", len(cols), len(args))
+	if ncols != len(args) {
+		t.Fatalf("workItemSelectColumns has %d columns, scanArgs has %d destinations", ncols, len(args))
 	}
 	if !strings.Contains(workItemSelectColumns, "wi.parent_position") {
 		t.Fatalf("expected wi.parent_position in workItemSelectColumns")

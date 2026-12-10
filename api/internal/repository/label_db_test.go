@@ -608,3 +608,221 @@ func TestDB_ItemLabelsJSON(t *testing.T) {
 		t.Errorf("an item with no labels yields %s, want []", raw)
 	}
 }
+
+// newLabelledItem returns a minimal work item of project projectID.
+func newLabelledItem(w labelWorld, projectID uuid.UUID, title string) *model.WorkItem {
+	return &model.WorkItem{
+		ID:           uuid.Must(uuid.NewV7()),
+		ProjectID:    projectID,
+		Type:         "task",
+		Title:        title,
+		Status:       "open",
+		Priority:     "medium",
+		ReporterID:   w.User,
+		Visibility:   "internal",
+		CustomFields: map[string]interface{}{},
+	}
+}
+
+func TestDB_WorkItemGet_CarriesLabels(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewWorkItemRepository(db)
+	ctx := context.Background()
+
+	// Order: non-repository labels first by name, then repository labels by
+	// repository name and label name.
+	rb := w.label(t, db, model.LabelScopeRepository, &w.R1, "b")
+	pz := w.label(t, db, model.LabelScopeProject, &w.P1, "zeta")
+	ga := w.label(t, db, model.LabelScopeGlobal, nil, "Alpha")
+	for _, id := range []uuid.UUID{rb, pz, ga} {
+		attach(t, db, w.I1, id)
+	}
+
+	for name, get := range map[string]func() (*model.WorkItem, error){
+		"GetByID":               func() (*model.WorkItem, error) { return r.GetByID(ctx, w.I1) },
+		"GetByProjectAndNumber": func() (*model.WorkItem, error) { return r.GetByProjectAndNumber(ctx, w.P1, 1) },
+	} {
+		item, err := get()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var ids []uuid.UUID
+		for _, l := range item.LabelDetails {
+			ids = append(ids, l.ID)
+		}
+		if !slices.Equal(ids, []uuid.UUID{ga, pz, rb}) {
+			t.Errorf("%s: LabelDetails ids = %v, want [%v %v %v]", name, ids, ga, pz, rb)
+		}
+		if want := []string{"Alpha", "zeta", "r1/b"}; !slices.Equal(item.Labels, want) {
+			t.Errorf("%s: Labels = %v, want %v", name, item.Labels, want)
+		}
+		last := item.LabelDetails[2]
+		if last.Scope != model.LabelScopeRepository || last.RepositoryName != "r1" || last.RepositoryID == nil || *last.RepositoryID != w.R1 || last.Color != "#64748b" {
+			t.Errorf("%s: repository label detail = %+v", name, last)
+		}
+	}
+
+	// Through the list path (scanWorkItems) too.
+	page, err := r.List(ctx, w.P1, &model.WorkItemFilter{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(page.Items) != 1 || !slices.Equal(page.Items[0].Labels, []string{"Alpha", "zeta", "r1/b"}) {
+		t.Errorf("List items = %+v", page.Items)
+	}
+
+	none, err := r.GetByID(ctx, w.I2)
+	if err != nil {
+		t.Fatalf("GetByID(unlabelled): %v", err)
+	}
+	if none.Labels == nil || len(none.Labels) != 0 || none.LabelDetails == nil || len(none.LabelDetails) != 0 {
+		t.Errorf("unlabelled item: Labels = %#v, LabelDetails = %#v, want both non-nil and empty", none.Labels, none.LabelDetails)
+	}
+}
+
+// skipSeededNumbers moves the project's item counter past the numbers
+// seedLabelWorld gave its items directly.
+func skipSeededNumbers(t *testing.T, db *sql.DB, projectID uuid.UUID) {
+	t.Helper()
+	if _, err := db.Exec(`UPDATE projects SET item_counter = 100 WHERE id = $1`, projectID); err != nil {
+		t.Fatalf("moving the item counter: %v", err)
+	}
+}
+
+func TestDB_WorkItemCreateAndUpdate(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	skipSeededNumbers(t, db, w.P1)
+	r := NewWorkItemRepository(db)
+	ctx := context.Background()
+
+	item := newLabelledItem(w, w.P1, "created")
+	// Labels on the model are not written: the label tables are the only store.
+	item.Labels = []string{"ignored"}
+	if err := r.Create(ctx, item); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	got, err := r.GetByID(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if got.Title != "created" || len(got.Labels) != 0 {
+		t.Errorf("created item = %+v", got)
+	}
+
+	attach(t, db, item.ID, w.label(t, db, model.LabelScopeProject, &w.P1, "kept"))
+	got.Title = "updated"
+	got.Priority = "high"
+	got.Labels = []string{"ignored"}
+	if err := r.Update(ctx, got); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	again, err := r.GetByID(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetByID after Update: %v", err)
+	}
+	if again.Title != "updated" || again.Priority != "high" {
+		t.Errorf("updated item = %+v", again)
+	}
+	if !slices.Equal(again.Labels, []string{"kept"}) {
+		t.Errorf("Labels after Update = %v, want [kept] (Update must not touch the label tables)", again.Labels)
+	}
+}
+
+func TestDB_MilestoneStats_ByLabel(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	skipSeededNumbers(t, db, w.P1)
+	ctx := context.Background()
+
+	if _, err := db.Exec(`UPDATE source_repositories SET name = 'weaver' WHERE id = $1`, w.R1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE source_repositories SET name = 'loom' WHERE id = $1`, w.R2); err != nil {
+		t.Fatal(err)
+	}
+	var milestone uuid.UUID
+	if err := db.QueryRow(`INSERT INTO milestones (project_id, name) VALUES ($1, 'm') RETURNING id`, w.P1).Scan(&milestone); err != nil {
+		t.Fatalf("seeding milestone: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE work_items SET milestone_id = $1 WHERE id = $2`, milestone, w.I1); err != nil {
+		t.Fatal(err)
+	}
+	items := NewWorkItemRepository(db)
+	second := newLabelledItem(w, w.P1, "second")
+	second.MilestoneID = &milestone
+	deleted := newLabelledItem(w, w.P1, "deleted")
+	deleted.MilestoneID = &milestone
+	for _, it := range []*model.WorkItem{second, deleted} {
+		if err := items.Create(ctx, it); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, deleted.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	weaverTests := w.label(t, db, model.LabelScopeRepository, &w.R1, "tests")
+	loomTests := w.label(t, db, model.LabelScopeRepository, &w.R2, "tests")
+	bug := w.label(t, db, model.LabelScopeProject, &w.P1, "bug")
+	attach(t, db, w.I1, weaverTests)
+	attach(t, db, second.ID, weaverTests)
+	attach(t, db, w.I1, loomTests)
+	attach(t, db, w.I1, bug)
+	attach(t, db, deleted.ID, bug) // a deleted item does not count
+	// Labelled but outside the milestone.
+	attach(t, db, w.I2, w.label(t, db, model.LabelScopeGlobal, nil, "elsewhere"))
+
+	stats, err := NewMilestoneRepository(db).Stats(ctx, milestone)
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	want := map[string]int{"weaver/tests": 2, "loom/tests": 1, "bug": 1}
+	if len(stats.ByLabel) != len(want) {
+		t.Errorf("ByLabel = %v, want %v", stats.ByLabel, want)
+	}
+	for k, v := range want {
+		if stats.ByLabel[k] != v {
+			t.Errorf("ByLabel[%q] = %d, want %d (all: %v)", k, stats.ByLabel[k], v, stats.ByLabel)
+		}
+	}
+	if len(stats.LabelCounts) != 3 {
+		t.Fatalf("LabelCounts = %+v, want 3 entries", stats.LabelCounts)
+	}
+	first := stats.LabelCounts[0]
+	if first.Count != 2 || first.Label.ID != weaverTests || first.Label.RepositoryName != "weaver" || first.Label.Color != "#64748b" {
+		t.Errorf("LabelCounts[0] = %+v, want the weaver/tests label with count 2", first)
+	}
+	// Equal counts order by qualified name: "bug" before "loom/tests".
+	if stats.LabelCounts[1].Label.Name != "bug" || stats.LabelCounts[2].Label.QualifiedName() != "loom/tests" {
+		t.Errorf("LabelCounts tail = %+v", stats.LabelCounts[1:])
+	}
+}
+
+func TestDB_SubItemQueries_AgainstLabelTables(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	skipSeededNumbers(t, db, w.P1)
+	r := NewWorkItemRepository(db)
+	ctx := context.Background()
+
+	child := newLabelledItem(w, w.P1, "child")
+	child.Labels = []string{"ignored"}
+	if _, err := r.CreateWithParentDescriptionUpdate(ctx, child, w.I1, nil,
+		func(displayID string) (string, error) { return "see " + displayID, nil }); err != nil {
+		t.Fatalf("CreateWithParentDescriptionUpdate: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE work_items SET parent_id = $1 WHERE id = $2`, w.I1, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	attach(t, db, child.ID, w.label(t, db, model.LabelScopeProject, &w.P1, "carried"))
+
+	detached, err := r.DetachDirectChildren(ctx, w.I1)
+	if err != nil {
+		t.Fatalf("DetachDirectChildren: %v", err)
+	}
+	if len(detached) != 1 || detached[0].ID != child.ID || !slices.Equal(detached[0].Labels, []string{"carried"}) {
+		t.Errorf("detached = %+v, want the child carrying [carried]", detached)
+	}
+}

@@ -89,6 +89,7 @@ type workItemResponse struct {
 	BlockerSummary   model.BlockerSummary   `json:"blocker_summary"`
 	Visibility       string                     `json:"visibility"`
 	Labels           []string                   `json:"labels"`
+	LabelDetails     []model.ItemLabel          `json:"label_details"`
 	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
 	Complexity       *int                       `json:"complexity,omitempty"`
 	CustomFields     map[string]interface{} `json:"custom_fields"`
@@ -129,6 +130,7 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		BlockerSummary:   item.BlockerSummary,
 		Visibility:       item.Visibility,
 		Labels:           item.Labels,
+		LabelDetails:     item.LabelDetails,
 		Repositories:     item.Repositories,
 		Complexity:       item.Complexity,
 		CustomFields:     item.CustomFields,
@@ -144,6 +146,9 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 	}
 	if resp.Labels == nil {
 		resp.Labels = []string{}
+	}
+	if resp.LabelDetails == nil {
+		resp.LabelDetails = []model.ItemLabel{}
 	}
 	if resp.CustomFields == nil {
 		resp.CustomFields = map[string]interface{}{}
@@ -361,11 +366,6 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 			}
 			filter.SourceRepoIDs = append(filter.SourceRepoIDs, id)
 		}
-	}
-
-	// Parse label
-	if v := q.Get("label"); v != "" {
-		filter.Labels = strings.Split(v, ",")
 	}
 
 	// Parse parent

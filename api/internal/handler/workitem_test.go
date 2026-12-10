@@ -2022,6 +2022,50 @@ func TestGetWorkItem_Handler_Success(t *testing.T) {
 	}
 }
 
+func TestGetWorkItem_Handler_LabelDetailsNeverNull(t *testing.T) {
+	h, info, projectKey := workItemTestSetup(t)
+	createTestWorkItem(t, h, info, projectKey)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/items/1", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", projectKey)
+	rctx.URLParams.Add("itemNumber", "1")
+	req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), info))
+	w := httptest.NewRecorder()
+
+	h.Get(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"labels", "label_details"} {
+		if got := string(resp.Data[field]); got != "[]" {
+			t.Errorf("%s = %s, want []", field, got)
+		}
+	}
+}
+
+func TestToWorkItemResponse_CopiesLabelDetails(t *testing.T) {
+	repoID := uuid.New()
+	item := &model.WorkItem{
+		Labels: []string{"bug", "weaver/tests"},
+		LabelDetails: []model.ItemLabel{
+			{ID: uuid.New(), Name: "bug", Color: "#dc2626", Scope: model.LabelScopeGlobal},
+			{ID: uuid.New(), Name: "tests", Color: "#16a34a", Scope: model.LabelScopeRepository, RepositoryID: &repoID, RepositoryName: "weaver"},
+		},
+	}
+	resp := toWorkItemResponse(item, "TEST", "https://weaver.test", "default")
+	if len(resp.LabelDetails) != 2 || resp.LabelDetails[1].QualifiedName() != "weaver/tests" || resp.Labels[1] != "weaver/tests" {
+		t.Errorf("response labels = %v, details = %+v", resp.Labels, resp.LabelDetails)
+	}
+}
+
 func TestGetWorkItem_Handler_ReturnsURL(t *testing.T) {
 	tests := []struct {
 		name      string

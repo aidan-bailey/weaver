@@ -65,7 +65,7 @@ const tagSearchMilestonesQuery = `SELECT m.id, m.project_id, m.name, m.status, m
 // milestone names and its workflow status category. A status missing from its
 // workflow yields an empty category.
 const tagWorkItemDetailQuery = `SELECT wi.title, wi.type, wi.status, COALESCE(c.category, ''), wi.priority,
-	u.display_name, m.name, wi.labels, wi.due_date, wi.description
+	u.display_name, m.name, ` + itemLabelNames + `, wi.due_date, wi.description
 	FROM work_items wi
 	LEFT JOIN work_item_categories c ON c.work_item_id = wi.id
 	LEFT JOIN users u ON u.id = wi.assignee_id

@@ -147,7 +147,8 @@ type WorkItem struct {
 	ReporterName    string                 `json:"reporter_name"`
 	PortalContactID *uuid.UUID             `json:"portal_contact_id,omitempty"`
 	Visibility      string                 `json:"visibility"`
-	Labels          []string               `json:"labels"`
+	Labels          []string               `json:"labels"`        // qualified names, derived from LabelDetails
+	LabelDetails    []ItemLabel            `json:"label_details"` // filled by every read; the label tables are the only store
 	Repositories    []WorkItemRepoSummary  `json:"repositories,omitempty"`
 	Complexity      *int                   `json:"complexity,omitempty"`
 	CustomFields    map[string]interface{} `json:"custom_fields"`
@@ -197,7 +198,6 @@ type WorkItemFilter struct {
 	MilestoneNone bool        // true = WHERE milestone_id IS NULL
 	SourceRepoIDs  []uuid.UUID // filter by linked source repository (any of)
 	SourceRepoNone bool        // true = items with no linked (non-deleted) repository
-	Labels        []string   // filter items that contain ALL these labels
 	ParentID        *uuid.UUID // children of a specific parent
 	ParentDisplayID string     // filter children of parent by display ID (resolved in service layer)
 	ParentNone      bool       // true = top-level items only (parent_id IS NULL)

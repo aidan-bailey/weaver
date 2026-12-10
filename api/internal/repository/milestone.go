@@ -263,12 +263,25 @@ func (r *MilestoneRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
+// milestoneLabelCountsQuery counts the live items of milestone $1 per label,
+// most used first, ties by qualified name. A repository label whose repository
+// is soft-deleted does not count.
+const milestoneLabelCountsQuery = `SELECT l.id, l.name, l.color, l.description, l.scope, sr.id, sr.name, COUNT(*) AS count
+	FROM work_item_labels wil
+	JOIN work_items wi ON wi.id = wil.work_item_id AND wi.deleted_at IS NULL
+	JOIN labels l ON l.id = wil.label_id
+	LEFT JOIN source_repositories sr ON sr.id = l.repository_id AND sr.deleted_at IS NULL
+	WHERE wi.milestone_id = $1 AND (l.scope <> 'repository' OR sr.id IS NOT NULL)
+	GROUP BY l.id, sr.id
+	ORDER BY count DESC, CASE WHEN l.scope = 'repository' THEN sr.name || '/' || l.name ELSE l.name END, l.id`
+
 // Stats returns aggregate counts by type, priority, and label for a milestone's work items.
 func (r *MilestoneRepository) Stats(ctx context.Context, milestoneID uuid.UUID) (*model.MilestoneStats, error) {
 	stats := &model.MilestoneStats{
-		ByType:     make(map[string]model.StatusCount),
-		ByPriority: make(map[string]model.StatusCount),
-		ByLabel:    make(map[string]int),
+		ByType:      make(map[string]model.StatusCount),
+		ByPriority:  make(map[string]model.StatusCount),
+		ByLabel:     make(map[string]int),
+		LabelCounts: []model.MilestoneLabelCount{},
 	}
 
 	// Counts by type and priority
@@ -306,24 +319,26 @@ func (r *MilestoneRepository) Stats(ctx context.Context, milestoneID uuid.UUID) 
 	}
 
 	// Counts by label
-	labelRows, err := r.db.QueryContext(ctx,
-		`SELECT label, COUNT(*) AS count
-		 FROM work_items wi, unnest(wi.labels) AS label
-		 WHERE wi.milestone_id = $1 AND wi.deleted_at IS NULL
-		 GROUP BY label
-		 ORDER BY count DESC`, milestoneID)
+	labelRows, err := r.db.QueryContext(ctx, milestoneLabelCountsQuery, milestoneID)
 	if err != nil {
 		return nil, fmt.Errorf("querying milestone label stats: %w", err)
 	}
 	defer labelRows.Close()
 
 	for labelRows.Next() {
-		var label string
-		var count int
-		if err := labelRows.Scan(&label, &count); err != nil {
+		var lc model.MilestoneLabelCount
+		var repositoryID uuid.NullUUID
+		var repositoryName sql.NullString
+		if err := labelRows.Scan(&lc.Label.ID, &lc.Label.Name, &lc.Label.Color, &lc.Label.Description, &lc.Label.Scope,
+			&repositoryID, &repositoryName, &lc.Count); err != nil {
 			return nil, fmt.Errorf("scanning milestone label stats row: %w", err)
 		}
-		stats.ByLabel[label] = count
+		if repositoryID.Valid {
+			lc.Label.RepositoryID = &repositoryID.UUID
+			lc.Label.RepositoryName = repositoryName.String
+		}
+		stats.LabelCounts = append(stats.LabelCounts, lc)
+		stats.ByLabel[lc.Label.QualifiedName()] = lc.Count
 	}
 	if err := labelRows.Err(); err != nil {
 		return nil, fmt.Errorf("iterating milestone label stats: %w", err)

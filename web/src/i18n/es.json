@@ -2499,5 +2499,7 @@
   "assistant.tags.chips": "Etiquetado",
   "errors.assistant_tag_invalid": "Una etiqueta de este mensaje no es válida. Elimínala y vuelve a elegirla desde la búsqueda con @.",
   "errors.assistant_tag_unavailable": "No se encuentra {{tag}}, o no puedes verlo. Elimina la etiqueta e inténtalo de nuevo.",
-  "errors.assistant_tags_too_many": "Un mensaje puede etiquetar como máximo {{max}} elementos."
+  "errors.assistant_tags_too_many": "Un mensaje puede etiquetar como máximo {{max}} elementos.",
+  "labels.more": "+{{count}}",
+  "labels.remove": "Quitar {{name}}"
 }

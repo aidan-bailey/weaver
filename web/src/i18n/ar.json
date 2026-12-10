@@ -2499,5 +2499,7 @@
   "assistant.tags.chips": "موسوم",
   "errors.assistant_tag_invalid": "وسم في هذه الرسالة غير صالح. احذفه ثم اخترْه مجددًا من بحث @.",
   "errors.assistant_tag_unavailable": "تعذر العثور على {{tag}} أو لا يمكنك رؤيته. احذف الوسم وحاول مرة أخرى.",
-  "errors.assistant_tags_too_many": "يمكن لرسالة واحدة وسم {{max}} عناصر كحد أقصى."
+  "errors.assistant_tags_too_many": "يمكن لرسالة واحدة وسم {{max}} عناصر كحد أقصى.",
+  "labels.more": "+{{count}}",
+  "labels.remove": "إزالة {{name}}"
 }

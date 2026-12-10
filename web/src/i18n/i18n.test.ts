@@ -27,6 +27,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'memories.author.curation', // fr: "Curation" is the French word too
   'memories.graph.title', // de: "Graph" is the German word too
   'memories.graph.summary', // "{{entities}} · {{facts}}": format only, the words are in the count keys
+  'labels.more', // "+{{count}}": format only, no words to translate
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
   'agentDock.title', // "Agents" is the French word too

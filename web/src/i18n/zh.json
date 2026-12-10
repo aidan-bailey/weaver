@@ -2499,5 +2499,7 @@
   "assistant.tags.chips": "已标记",
   "errors.assistant_tag_invalid": "此消息中的某个标签无效。请删除它，然后从 @ 搜索中重新选择。",
   "errors.assistant_tag_unavailable": "找不到 {{tag}}，或您无权查看。请删除该标签后重试。",
-  "errors.assistant_tags_too_many": "一条消息最多可以标记 {{max}} 项。"
+  "errors.assistant_tags_too_many": "一条消息最多可以标记 {{max}} 项。",
+  "labels.more": "+{{count}}",
+  "labels.remove": "移除 {{name}}"
 }

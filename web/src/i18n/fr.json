@@ -2499,5 +2499,7 @@
   "assistant.tags.chips": "Mentionné",
   "errors.assistant_tag_invalid": "Une mention de ce message n'est pas valide. Supprimez-la et choisissez-la de nouveau depuis la recherche @.",
   "errors.assistant_tag_unavailable": "{{tag}} est introuvable, ou vous ne pouvez pas le voir. Supprimez la mention et réessayez.",
-  "errors.assistant_tags_too_many": "Un message peut mentionner au plus {{max}} éléments."
+  "errors.assistant_tags_too_many": "Un message peut mentionner au plus {{max}} éléments.",
+  "labels.more": "+{{count}}",
+  "labels.remove": "Retirer {{name}}"
 }

@@ -2604,5 +2604,7 @@
   "assistant.tags.chips": "Tagged",
   "errors.assistant_tag_invalid": "A tag in this message isn't valid. Delete it and pick it again from the @ search.",
   "errors.assistant_tag_unavailable": "{{tag}} can't be found, or you can't see it. Delete the tag and try again.",
-  "errors.assistant_tags_too_many": "A message can tag at most {{max}} things."
+  "errors.assistant_tags_too_many": "A message can tag at most {{max}} things.",
+  "labels.more": "+{{count}}",
+  "labels.remove": "Remove {{name}}"
 }

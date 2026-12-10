@@ -50,6 +50,7 @@ export function LabelPicker({
   const [createPending, setCreatePending] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
 
   const selectedIds = useMemo(() => new Set(selected.map((l) => l.id)), [selected])
 
@@ -71,6 +72,12 @@ export function LabelPicker({
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
   }, [open])
+
+  // The field can sit low in a scrolling sidebar, where the popover would open below the fold.
+  const showingForm = creatingName !== null
+  useEffect(() => {
+    if (open) popoverRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [open, showingForm])
 
   function closeAndRefocus() {
     setOpen(false)
@@ -120,7 +127,7 @@ export function LabelPicker({
       </button>
 
       {open && (
-        <div className="absolute z-20 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
+        <div ref={popoverRef} className="absolute z-20 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
           {creatingName !== null ? (
             <LabelForm
               initial={{ name: creatingName }}

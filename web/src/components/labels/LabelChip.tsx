@@ -21,7 +21,7 @@ export function LabelChip({ label, className = '', onRemove }: LabelChipProps) {
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${className}`}
-      style={colors}
+      style={{ background: colors.background, color: colors.color, borderColor: colors.border }}
     >
       <span>
         {repository && (

@@ -1,0 +1,588 @@
+package repository
+
+// The tests in this file need Postgres: they are TestDB_* tests, which
+// `go test` skips without WEAVER_TEST_DATABASE_URL and `make test-db` runs.
+// They cover the paths of label.go that no other test reaches.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/lib/pq"
+
+	"github.com/aidan-bailey/weaver/internal/database/dbtest"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// labelWorld holds the ids seedLabelWorld inserted.
+type labelWorld struct {
+	User           uuid.UUID
+	N1, N2         uuid.UUID
+	P1, P2, P3, P4 uuid.UUID // P1, P2 in N1; P3 in N2; P4 in no namespace
+	P5             uuid.UUID // in N1, soft-deleted
+	R1, R2, R3     uuid.UUID // all in N1; R1 assigned to P1, R2 unassigned, R3 soft-deleted and assigned to P1
+	I1, I2, I3     uuid.UUID // the item of P1, P2, P3
+	I4, I5         uuid.UUID // the item of P4, P5
+}
+
+func seedLabelWorld(t *testing.T, db *sql.DB) labelWorld {
+	t.Helper()
+	var w labelWorld
+	insert := func(query string, args ...any) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := db.QueryRow(query, args...).Scan(&id); err != nil {
+			t.Fatalf("seeding (%s): %v", query, err)
+		}
+		return id
+	}
+	w.User = insert(`INSERT INTO users (email, display_name) VALUES ('seed@example.com', 'Seed') RETURNING id`)
+	namespace := func(slug string) uuid.UUID {
+		return insert(`INSERT INTO namespaces (slug, display_name, created_by) VALUES ($1, $1, $2) RETURNING id`, slug, w.User)
+	}
+	w.N1, w.N2 = namespace("n1"), namespace("n2")
+	project := func(key string, namespaceID *uuid.UUID, deleted bool) uuid.UUID {
+		return insert(`INSERT INTO projects (name, key, namespace_id, deleted_at) VALUES ($1, $1, $2, CASE WHEN $3 THEN now() END) RETURNING id`,
+			key, namespaceID, deleted)
+	}
+	w.P1, w.P2 = project("P1", &w.N1, false), project("P2", &w.N1, false)
+	w.P3 = project("P3", &w.N2, false)
+	w.P4 = project("P4", nil, false)
+	w.P5 = project("P5", &w.N1, true)
+	repo := func(name string, deleted bool) uuid.UUID {
+		return insert(`INSERT INTO source_repositories (namespace_id, name, url, provider, created_by, deleted_at)
+			VALUES ($1, $2, 'https://example.com/' || $2, 'generic', $3, CASE WHEN $4 THEN now() END) RETURNING id`,
+			w.N1, name, w.User, deleted)
+	}
+	w.R1, w.R2, w.R3 = repo("r1", false), repo("r2", false), repo("r3", true)
+	for _, r := range []uuid.UUID{w.R1, w.R3} {
+		if _, err := db.Exec(`INSERT INTO project_source_repositories (project_id, source_repository_id) VALUES ($1, $2)`, w.P1, r); err != nil {
+			t.Fatalf("assigning repository: %v", err)
+		}
+	}
+	n := 0
+	item := func(projectID uuid.UUID) uuid.UUID {
+		n++
+		return insert(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id)
+			VALUES ($1, $2, $3, 'task', 'seed', $4) RETURNING id`, projectID, n, fmt.Sprintf("SEED-%d", n), w.User)
+	}
+	w.I1, w.I2, w.I3, w.I4, w.I5 = item(w.P1), item(w.P2), item(w.P3), item(w.P4), item(w.P5)
+	return w
+}
+
+// label inserts a label of the given scope owned by ownerID (nil for global).
+func (w labelWorld) label(t *testing.T, db *sql.DB, scope string, ownerID *uuid.UUID, name string) uuid.UUID {
+	t.Helper()
+	var ns, pr, rp *uuid.UUID
+	switch scope {
+	case model.LabelScopeNamespace:
+		ns = ownerID
+	case model.LabelScopeProject:
+		pr = ownerID
+	case model.LabelScopeRepository:
+		rp = ownerID
+	}
+	var id uuid.UUID
+	if err := db.QueryRow(`INSERT INTO labels (scope, namespace_id, project_id, repository_id, name, color)
+		VALUES ($1, $2, $3, $4, $5, '#64748b') RETURNING id`, scope, ns, pr, rp, name).Scan(&id); err != nil {
+		t.Fatalf("seeding %s label %q: %v", scope, name, err)
+	}
+	return id
+}
+
+func attach(t *testing.T, db *sql.DB, itemID, labelID uuid.UUID) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO work_item_labels (work_item_id, label_id) VALUES ($1, $2)`, itemID, labelID); err != nil {
+		t.Fatalf("attaching label: %v", err)
+	}
+}
+
+func attachedLabels(t *testing.T, db *sql.DB, itemID uuid.UUID) []uuid.UUID {
+	t.Helper()
+	rows, err := db.Query(`SELECT label_id FROM work_item_labels WHERE work_item_id = $1`, itemID)
+	if err != nil {
+		t.Fatalf("querying attachments: %v", err)
+	}
+	defer rows.Close()
+	var out []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scanning attachment: %v", err)
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+func sortedIDs(ids []uuid.UUID) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = id.String()
+	}
+	slices.Sort(out)
+	return out
+}
+
+func labelIDs(ls []model.Label) []uuid.UUID {
+	out := make([]uuid.UUID, len(ls))
+	for i, l := range ls {
+		out[i] = l.ID
+	}
+	return out
+}
+
+func requireIDSet(t *testing.T, what string, got, want []uuid.UUID) {
+	t.Helper()
+	if !slices.Equal(sortedIDs(got), sortedIDs(want)) {
+		t.Errorf("%s = %v, want %v", what, sortedIDs(got), sortedIDs(want))
+	}
+}
+
+func peers(t *testing.T, r *LabelRepository, name string, exclude *uuid.UUID) []model.LabelPeer {
+	t.Helper()
+	var out []model.LabelPeer
+	err := r.WithRuleLock(context.Background(), func(tx model.LabelTx) error {
+		var err error
+		out, err = tx.Peers(context.Background(), name, exclude)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("Peers(%q): %v", name, err)
+	}
+	return out
+}
+
+func TestDB_LabelPeers(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	g := w.label(t, db, model.LabelScopeGlobal, nil, "x")
+	n1 := w.label(t, db, model.LabelScopeNamespace, &w.N1, "x")
+	p1 := w.label(t, db, model.LabelScopeProject, &w.P1, "x")
+	w.label(t, db, model.LabelScopeProject, &w.P5, "x")
+	r1 := w.label(t, db, model.LabelScopeRepository, &w.R1, "x")
+	w.label(t, db, model.LabelScopeRepository, &w.R3, "x")
+	w.label(t, db, model.LabelScopeGlobal, nil, "other")
+
+	got := peers(t, r, "X", nil)
+	byID := map[uuid.UUID]model.LabelPeer{}
+	var ids []uuid.UUID
+	for _, p := range got {
+		byID[p.ID] = p
+		ids = append(ids, p.ID)
+	}
+	requireIDSet(t, "peers of X", ids, []uuid.UUID{g, n1, p1, r1})
+
+	requireIDSet(t, "P1 label LinkedIDs", byID[p1].LinkedIDs, []uuid.UUID{w.R1})
+	requireIDSet(t, "R1 label LinkedIDs", byID[r1].LinkedIDs, []uuid.UUID{w.P1})
+	if len(byID[g].LinkedIDs) != 0 || len(byID[n1].LinkedIDs) != 0 {
+		t.Errorf("global and namespace peers carry LinkedIDs: %v, %v", byID[g].LinkedIDs, byID[n1].LinkedIDs)
+	}
+	for name, id := range map[string]uuid.UUID{"P1 label": p1, "R1 label": r1} {
+		if oid := byID[id].OwnerNamespaceID; oid == nil || *oid != w.N1 {
+			t.Errorf("%s OwnerNamespaceID = %v, want %v", name, oid, w.N1)
+		}
+	}
+	if pk := byID[p1].ProjectKey; pk != "P1" {
+		t.Errorf("P1 label ProjectKey = %q", pk)
+	}
+	if rn := byID[r1].RepositoryName; rn != "r1" {
+		t.Errorf("R1 label RepositoryName = %q", rn)
+	}
+
+	got = peers(t, r, "x", &p1)
+	ids = nil
+	for _, p := range got {
+		ids = append(ids, p.ID)
+	}
+	requireIDSet(t, "peers of x excluding the P1 label", ids, []uuid.UUID{g, n1, r1})
+
+	if got := peers(t, r, "nothing", nil); len(got) != 0 {
+		t.Errorf("peers of an unused name = %d, want 0", len(got))
+	}
+}
+
+func TestDB_LabelReach(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	g := w.label(t, db, model.LabelScopeGlobal, nil, "g")
+	n1 := w.label(t, db, model.LabelScopeNamespace, &w.N1, "n1")
+	w.label(t, db, model.LabelScopeNamespace, &w.N2, "n2")
+	p1 := w.label(t, db, model.LabelScopeProject, &w.P1, "p1")
+	w.label(t, db, model.LabelScopeProject, &w.P2, "p2")
+	p4 := w.label(t, db, model.LabelScopeProject, &w.P4, "p4")
+	r1 := w.label(t, db, model.LabelScopeRepository, &w.R1, "r1")
+	w.label(t, db, model.LabelScopeRepository, &w.R2, "r2")
+	w.label(t, db, model.LabelScopeRepository, &w.R3, "r3")
+
+	// ItemCount counts live items: P1's item and one more, minus a deleted one.
+	attach(t, db, w.I1, p1)
+	var extra, gone uuid.UUID
+	for i, dst := range []*uuid.UUID{&extra, &gone} {
+		if err := db.QueryRow(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id, deleted_at)
+			VALUES ($1, $2, $3, 'task', 'extra', $4, CASE WHEN $5 THEN now() END) RETURNING id`,
+			w.P1, 100+i, fmt.Sprintf("EXTRA-%d", i), w.User, i == 1).Scan(dst); err != nil {
+			t.Fatalf("seeding item: %v", err)
+		}
+	}
+	attach(t, db, extra, p1)
+	attach(t, db, gone, p1)
+
+	got, err := r.ListReachingProject(ctx, w.P1)
+	if err != nil {
+		t.Fatalf("ListReachingProject(P1): %v", err)
+	}
+	// Project, namespace, global, repository.
+	if want := []uuid.UUID{p1, n1, g, r1}; !slices.Equal(labelIDs(got), want) {
+		t.Errorf("P1 reach = %v, want %v", labelIDs(got), want)
+	}
+	if got[0].ItemCount != 2 {
+		t.Errorf("P1 label ItemCount = %d, want 2 (the deleted item does not count)", got[0].ItemCount)
+	}
+	if got[1].ItemCount != 0 {
+		t.Errorf("namespace label ItemCount = %d, want 0", got[1].ItemCount)
+	}
+
+	got, err = r.ListReachingProject(ctx, w.P4)
+	if err != nil {
+		t.Fatalf("ListReachingProject(P4): %v", err)
+	}
+	if want := []uuid.UUID{p4, g}; !slices.Equal(labelIDs(got), want) {
+		t.Errorf("P4 reach = %v, want %v", labelIDs(got), want)
+	}
+
+	// GetByID agrees on the item count, and hides a soft-deleted owner's labels.
+	l, err := r.GetByID(ctx, p1)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if l.ItemCount != 2 || l.ProjectKey != "P1" || l.Scope != model.LabelScopeProject {
+		t.Errorf("GetByID = %+v", l)
+	}
+	l, err = r.GetByID(ctx, r1)
+	if err != nil || l.RepositoryName != "r1" || l.OwnerNamespaceID == nil || *l.OwnerNamespaceID != w.N1 {
+		t.Errorf("GetByID(R1 label) = %+v, %v", l, err)
+	}
+	l, err = r.GetByID(ctx, n1)
+	if err != nil || l.NamespaceSlug != "n1" {
+		t.Errorf("GetByID(N1 label) = %+v, %v", l, err)
+	}
+	deletedProject := w.label(t, db, model.LabelScopeProject, &w.P5, "dp")
+	deletedRepo := w.label(t, db, model.LabelScopeRepository, &w.R3, "dr")
+	for name, id := range map[string]uuid.UUID{"soft-deleted project": deletedProject, "soft-deleted repository": deletedRepo, "unknown id": uuid.New()} {
+		if _, err := r.GetByID(ctx, id); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("GetByID(%s) error = %v, want ErrNotFound", name, err)
+		}
+	}
+}
+
+func TestDB_LabelListByOwner(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	w.label(t, db, model.LabelScopeGlobal, nil, "g")
+	b := w.label(t, db, model.LabelScopeProject, &w.P1, "beta")
+	a := w.label(t, db, model.LabelScopeProject, &w.P1, "Alpha")
+	w.label(t, db, model.LabelScopeProject, &w.P2, "elsewhere")
+	n := w.label(t, db, model.LabelScopeNamespace, &w.N1, "n")
+	rl := w.label(t, db, model.LabelScopeRepository, &w.R1, "rl")
+	attach(t, db, w.I1, a)
+
+	got, err := r.ListByOwner(ctx, model.LabelScopeProject, &w.P1)
+	if err != nil {
+		t.Fatalf("ListByOwner(project): %v", err)
+	}
+	if want := []uuid.UUID{a, b}; !slices.Equal(labelIDs(got), want) {
+		t.Errorf("project labels = %v, want %v (by lower(name))", labelIDs(got), want)
+	}
+	if got[0].ItemCount != 1 {
+		t.Errorf("ItemCount = %d, want 1", got[0].ItemCount)
+	}
+	for scope, want := range map[string]struct {
+		owner *uuid.UUID
+		id    uuid.UUID
+	}{
+		model.LabelScopeNamespace:  {&w.N1, n},
+		model.LabelScopeRepository: {&w.R1, rl},
+	} {
+		got, err := r.ListByOwner(ctx, scope, want.owner)
+		if err != nil || len(got) != 1 || got[0].ID != want.id {
+			t.Errorf("ListByOwner(%s) = %v, %v", scope, labelIDs(got), err)
+		}
+	}
+	got, err = r.ListByOwner(ctx, model.LabelScopeGlobal, nil)
+	if err != nil || len(got) != 1 || got[0].Name != "g" {
+		t.Errorf("ListByOwner(global) = %v, %v", got, err)
+	}
+	if got, err := r.ListByOwner(ctx, model.LabelScopeProject, &w.P3); err != nil || len(got) != 0 {
+		t.Errorf("ListByOwner(empty project) = %v, %v; want an empty list", got, err)
+	}
+}
+
+func TestDB_ChangeItemLabels(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	a := w.label(t, db, model.LabelScopeProject, &w.P1, "a")
+	b := w.label(t, db, model.LabelScopeProject, &w.P1, "b")
+	c := w.label(t, db, model.LabelScopeProject, &w.P1, "c")
+
+	if err := r.ChangeItemLabels(ctx, w.I1, []uuid.UUID{a, b}, nil, nil); err != nil {
+		t.Fatalf("adding two: %v", err)
+	}
+	requireIDSet(t, "after adding a, b", attachedLabels(t, db, w.I1), []uuid.UUID{a, b})
+
+	if err := r.ChangeItemLabels(ctx, w.I1, nil, []uuid.UUID{a}, nil); err != nil {
+		t.Fatalf("removing one: %v", err)
+	}
+	requireIDSet(t, "after removing a", attachedLabels(t, db, w.I1), []uuid.UUID{b})
+
+	if err := r.ChangeItemLabels(ctx, w.I1, []uuid.UUID{b, c}, nil, &w.User); err != nil {
+		t.Fatalf("adding an attached one: %v", err)
+	}
+	requireIDSet(t, "after adding b again and c", attachedLabels(t, db, w.I1), []uuid.UUID{b, c})
+
+	// created_by: null for a nil by, kept for the existing row, set for the new one.
+	for label, want := range map[uuid.UUID]*uuid.UUID{b: nil, c: &w.User} {
+		var by *uuid.UUID
+		if err := db.QueryRow(`SELECT created_by FROM work_item_labels WHERE work_item_id = $1 AND label_id = $2`, w.I1, label).Scan(&by); err != nil {
+			t.Fatalf("reading created_by: %v", err)
+		}
+		if (by == nil) != (want == nil) || (by != nil && *by != *want) {
+			t.Errorf("created_by of %v = %v, want %v", label, by, want)
+		}
+	}
+
+	// Removing and adding in one call is one change; an unknown label fails it whole.
+	err := r.ChangeItemLabels(ctx, w.I1, []uuid.UUID{a, uuid.New()}, []uuid.UUID{b}, nil)
+	if err == nil {
+		t.Fatal("adding an unknown label succeeded")
+	}
+	requireIDSet(t, "after the failed change", attachedLabels(t, db, w.I1), []uuid.UUID{b, c})
+}
+
+func TestDB_LabelDelete_ReturnsItemRefs(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	g := w.label(t, db, model.LabelScopeGlobal, nil, "g")
+	attach(t, db, w.I1, g)
+	attach(t, db, w.I2, g)
+	var gone uuid.UUID
+	if err := db.QueryRow(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id, deleted_at)
+		VALUES ($1, 100, 'GONE-1', 'task', 'gone', $2, now()) RETURNING id`, w.P1, w.User).Scan(&gone); err != nil {
+		t.Fatalf("seeding deleted item: %v", err)
+	}
+	attach(t, db, gone, g)
+
+	refs, err := r.ItemRefs(ctx, g)
+	if err != nil {
+		t.Fatalf("ItemRefs: %v", err)
+	}
+	want := []model.ItemRef{{ID: w.I1, ProjectID: w.P1}, {ID: w.I2, ProjectID: w.P2}}
+	if !slices.Equal(refs, want) {
+		t.Errorf("ItemRefs = %v, want %v", refs, want)
+	}
+
+	refs, err = r.Delete(ctx, g)
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if !slices.Equal(refs, want) {
+		t.Errorf("Delete returned %v, want %v", refs, want)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM work_item_labels WHERE label_id = $1) + (SELECT count(*) FROM labels WHERE id = $1)`, g).Scan(&n); err != nil || n != 0 {
+		t.Errorf("rows left after delete = %d, %v", n, err)
+	}
+	if _, err := r.Delete(ctx, g); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("second Delete error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDB_LabelUniqueIndex_Backstop(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	insert := func(name string) (*model.Label, error) {
+		l := &model.Label{Scope: model.LabelScopeProject, ProjectID: &w.P1, Name: name, Color: "#64748b"}
+		return l, r.WithRuleLock(ctx, func(tx model.LabelTx) error { return tx.Insert(ctx, l) })
+	}
+	first, err := insert("Bug")
+	if err != nil {
+		t.Fatalf("first Insert: %v", err)
+	}
+	if first.ID == uuid.Nil || first.ID.Version() != 4 || first.CreatedAt.IsZero() || first.UpdatedAt.IsZero() {
+		t.Errorf("Insert did not set ID (v4), CreatedAt and UpdatedAt: %+v", first)
+	}
+	if _, err := insert("bug"); !errors.Is(err, model.ErrAlreadyExists) {
+		t.Errorf("second Insert error = %v, want ErrAlreadyExists", err)
+	}
+
+	// Update: a rename onto an existing name clashes, a free one succeeds and
+	// moves UpdatedAt, and a missing label is not found.
+	other, err := insert("Other")
+	if err != nil {
+		t.Fatalf("Insert(Other): %v", err)
+	}
+	update := func(l *model.Label) error {
+		return r.WithRuleLock(ctx, func(tx model.LabelTx) error { return tx.Update(ctx, l) })
+	}
+	other.Name = "BUG"
+	if err := update(other); !errors.Is(err, model.ErrAlreadyExists) {
+		t.Errorf("Update onto a taken name error = %v, want ErrAlreadyExists", err)
+	}
+	other.Name, other.Color, other.Description = "Renamed", "#dc2626", "a description"
+	before := other.UpdatedAt
+	if err := update(other); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, err := r.GetByID(ctx, other.ID)
+	if err != nil || got.Name != "Renamed" || got.Color != "#dc2626" || got.Description != "a description" {
+		t.Errorf("after Update: %+v, %v", got, err)
+	}
+	if !other.UpdatedAt.After(before) {
+		t.Errorf("Update left UpdatedAt at %v (was %v)", other.UpdatedAt, before)
+	}
+	if err := update(&model.Label{ID: uuid.New(), Name: "x", Color: "#64748b"}); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("Update of a missing label error = %v, want ErrNotFound", err)
+	}
+
+	// An error from fn rolls the lock's transaction back.
+	boom := errors.New("boom")
+	err = r.WithRuleLock(ctx, func(tx model.LabelTx) error {
+		l := &model.Label{Scope: model.LabelScopeProject, ProjectID: &w.P1, Name: "rolled-back", Color: "#64748b"}
+		if err := tx.Insert(ctx, l); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Errorf("WithRuleLock error = %v, want the callback's", err)
+	}
+	if got := peers(t, r, "rolled-back", nil); len(got) != 0 {
+		t.Errorf("a rolled-back Insert left %d labels", len(got))
+	}
+}
+
+// TestDB_LabelRuleLock_SerialisesWriters pins that the rule lock makes a
+// peer check and the write after it one step. A namespace label and a project
+// label of the same name do not share a unique index, so only the lock stops
+// both being created: without it every goroutine sees no peer and inserts.
+func TestDB_LabelRuleLock_SerialisesWriters(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	db.SetMaxOpenConns(30)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	const writers = 20
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs <- r.WithRuleLock(ctx, func(tx model.LabelTx) error {
+				found, err := tx.Peers(ctx, "race", nil)
+				if err != nil {
+					return err
+				}
+				// Widen the window between the check and the write.
+				time.Sleep(5 * time.Millisecond)
+				if len(found) > 0 {
+					return nil
+				}
+				l := &model.Label{Scope: model.LabelScopeNamespace, NamespaceID: &w.N1, Name: "race", Color: "#64748b"}
+				if i%2 == 0 {
+					l = &model.Label{Scope: model.LabelScopeProject, ProjectID: &w.P1, Name: "race", Color: "#64748b"}
+				}
+				return tx.Insert(ctx, l)
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("WithRuleLock: %v", err)
+		}
+	}
+
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM labels WHERE lower(name) = 'race'`).Scan(&n); err != nil {
+		t.Fatalf("counting: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("%d labels named race, want exactly 1", n)
+	}
+}
+
+func TestDB_ItemLabelsJSON(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+
+	zeta := w.label(t, db, model.LabelScopeGlobal, nil, "zeta")
+	alpha := w.label(t, db, model.LabelScopeProject, &w.P1, "Alpha")
+	bug := w.label(t, db, model.LabelScopeRepository, &w.R1, "bug")
+	for _, l := range []uuid.UUID{bug, zeta, alpha} {
+		attach(t, db, w.I1, l)
+	}
+
+	var raw []byte
+	if err := db.QueryRow(`SELECT `+itemLabelsJSON+` FROM work_items wi WHERE wi.id = $1`, w.I1).Scan(&raw); err != nil {
+		t.Fatalf("querying itemLabelsJSON: %v", err)
+	}
+	var got []model.ItemLabel
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshalling %s: %v", raw, err)
+	}
+	if len(got) != 3 || got[0].ID != alpha || got[1].ID != zeta || got[2].ID != bug {
+		t.Fatalf("labels = %+v, want Alpha, zeta, then the repository label", got)
+	}
+	if got[2].RepositoryName != "r1" || got[2].RepositoryID == nil || *got[2].RepositoryID != w.R1 || got[2].Scope != model.LabelScopeRepository {
+		t.Errorf("repository label = %+v", got[2])
+	}
+	if got[0].RepositoryName != "" || got[0].RepositoryID != nil || got[0].Color != "#64748b" {
+		t.Errorf("project label = %+v", got[0])
+	}
+
+	var names pq.StringArray
+	if err := db.QueryRow(`SELECT `+itemLabelNames+` FROM work_items wi WHERE wi.id = $1`, w.I1).Scan(&names); err != nil {
+		t.Fatalf("querying itemLabelNames: %v", err)
+	}
+	if want := []string{"Alpha", "zeta", "r1/bug"}; !slices.Equal(names, want) {
+		t.Errorf("itemLabelNames = %q, want %q", names, want)
+	}
+
+	if err := db.QueryRow(`SELECT `+itemLabelsJSON+` FROM work_items wi WHERE wi.id = $1`, w.I2).Scan(&raw); err != nil {
+		t.Fatalf("querying itemLabelsJSON for a bare item: %v", err)
+	}
+	if string(raw) != "[]" {
+		t.Errorf("an item with no labels yields %s, want []", raw)
+	}
+}

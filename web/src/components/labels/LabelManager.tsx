@@ -188,7 +188,8 @@ export function LabelManager({ scopeRef, canManage, title }: LabelManagerProps) 
         </section>
       )}
 
-      <Modal open={dialog !== null} onClose={() => setDialog(null)} title={dialogTitle}>
+      {/* Not dismissable while a save or delete runs: its error, or its success, needs this dialog. */}
+      <Modal open={dialog !== null} onClose={() => setDialog(null)} title={dialogTitle} dismissable={!pending}>
         {dialog?.kind === 'form' && (
           <LabelForm
             key={dialog.label?.id ?? 'new'}

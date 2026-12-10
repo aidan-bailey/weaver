@@ -522,7 +522,7 @@
   "errors.label_not_applicable": "L'étiquette {{label}} ne s'applique pas à cet élément.",
   "errors.label_limit_exceeded": "Un élément peut avoir au plus {{max}} étiquettes.",
   "errors.repo_label_clash": "Les étiquettes de ce dépôt portent le même nom que des étiquettes de ce projet : {{names}}. Renommez d'abord l'un des deux côtés.",
-  "errors.project_label_clash": "Les étiquettes de ce projet portent le même nom que des étiquettes du namespace {{namespace}} : {{names}}. Renommez d'abord l'un des deux côtés.",
+  "errors.project_label_clash": "Les étiquettes de ce projet portent le même nom que des étiquettes de l’espace de noms {{namespace}} : {{names}}. Renommez d'abord l'un des deux côtés.",
   "errors.agent_session_not_found": "Cet élément n'a aucune session d'agent.",
   "errors.agent_session_gone": "Loom n'a plus cette session d'agent.",
   "errors.agent_session_active": "Cet élément a déjà une session d'agent active.",

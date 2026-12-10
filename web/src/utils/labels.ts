@@ -56,7 +56,11 @@ export function contrastRatio(fg: string, bg: string): number {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
 
-const PAGE_BACKGROUND = { light: '#ffffff', dark: '#1f2937' } as const
+// The darkest surface a chip sits on in each theme, which the tint is composited over: the text then
+// reads on every lighter one (light theme) as the text there is dark. Light: gray-100, the hover and
+// selected rows and summaries over the gray-50 page; dark: gray-800 cards (gray-900 rows are darker, and
+// the light text gains there).
+const PAGE_BACKGROUND = { light: '#f3f4f6', dark: '#1f2937' } as const
 const TEXT_BASE = { light: '#111827', dark: '#f9fafb' } as const
 const MIN_CONTRAST = 4.5
 
@@ -66,7 +70,7 @@ function mix(a: RGB, b: RGB, shareOfA: number): RGB {
 
 /**
  * The chip's inline colours for a label colour: a tinted background and border, and a text colour
- * that keeps at least 4.5:1 contrast against the background as it sits on the page. The text starts
+ * that keeps at least 4.5:1 contrast against the background as it sits on any page surface. The text starts
  * as 72% label colour and 28% theme text, and gives up label colour in 8-point steps until it reads.
  */
 export function labelChipColors(

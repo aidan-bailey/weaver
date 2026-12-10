@@ -48,10 +48,14 @@ export function LabelForm({ initial, submitLabel, error, pending = false, onSubm
       e.preventDefault()
       e.stopPropagation()
       onCancel()
-    } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement) {
-      // Never submits a form the popover sits in.
-      e.preventDefault()
-      submit()
+    } else if (e.key === 'Enter') {
+      // Never submits a form the popover sits in, Cmd/Ctrl+Enter included: the item would be saved
+      // before the new label is applied.
+      e.stopPropagation()
+      if (e.target instanceof HTMLInputElement) {
+        e.preventDefault()
+        submit()
+      }
     }
   }
 

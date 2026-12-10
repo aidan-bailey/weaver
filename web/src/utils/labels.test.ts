@@ -48,7 +48,10 @@ describe('LABEL_PRESET_COLORS', () => {
 })
 
 describe('labelChipColors', () => {
-  const page = { light: '#ffffff', dark: '#1f2937' } as const
+  // Every surface a chip sits on: white cards and rows, the page's gray-50, a row's hover and the
+  // gray-100 of selected rows and filter summaries; in the dark theme gray-800 cards and gray-900 rows.
+  const surfaces = { light: ['#ffffff', '#f9fafb', '#f3f4f6'], dark: ['#1f2937', '#111827'] } as const
+  const hostile = ['#ffffff', '#000000', '#fef08a', '#64748b', '#dc2626']
 
   // Composite an rgba() string over an opaque #rrggbb page colour.
   function composite(rgba: string, over: string): string {
@@ -61,11 +64,13 @@ describe('labelChipColors', () => {
   }
 
   for (const theme of ['light', 'dark'] as const) {
-    for (const hex of ['#ffffff', '#000000', '#fef08a', '#64748b', '#dc2626']) {
-      it(`keeps text readable: ${hex} in ${theme}`, () => {
+    for (const hex of [...LABEL_PRESET_COLORS, ...hostile]) {
+      it(`keeps text readable: ${hex} in ${theme} on ${surfaces[theme].join(', ')}`, () => {
         const { background, color } = labelChipColors(hex, theme)
-        const bg = composite(background, page[theme])
-        expect(contrastRatio(color, bg)).toBeGreaterThanOrEqual(4.5)
+        for (const surface of surfaces[theme]) {
+          const bg = composite(background, surface)
+          expect(contrastRatio(color, bg), `${hex} on ${surface}`).toBeGreaterThanOrEqual(4.5)
+        }
       })
     }
   }

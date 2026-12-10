@@ -194,7 +194,8 @@ function Operator({ children }: { children: ReactNode }) {
 /**
  * The active label filter under the filter bar, such as `bug AND weaver · api NOT wontfix`, each chip
  * removable, with a button that clears it. A filter with both an all and an any list (a URL can carry
- * one) shows both groups, joined by AND. Nothing renders when the filter is empty.
+ * one) shows both groups, joined by AND, the any-group in parentheses. Nothing renders when the filter
+ * is empty.
  */
 export function LabelFilterSummary({ labels, value, onChange, className = '' }: LabelFilterSummaryProps) {
   const { t } = useTranslation()
@@ -225,7 +226,14 @@ export function LabelFilterSummary({ labels, value, onChange, className = '' }: 
     <div className={`flex flex-wrap items-center gap-x-1.5 gap-y-1 ${className}`} data-testid="label-filter-summary">
       {all.length > 0 && <span className="inline-flex flex-wrap items-center gap-1.5">{group('labels_all', t('labels.filter.and'))}</span>}
       {all.length > 0 && any.length > 0 && <Operator>{t('labels.filter.and')}</Operator>}
-      {any.length > 0 && <span className="inline-flex flex-wrap items-center gap-1.5">{group('labels_any', t('labels.filter.or'))}</span>}
+      {any.length > 0 && (
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          {/* After an all-group, the any-group is grouped: a AND b AND (c OR d), not (a AND b AND c) OR d. */}
+          {all.length > 0 && any.length > 1 && <Operator>(</Operator>}
+          {group('labels_any', t('labels.filter.or'))}
+          {all.length > 0 && any.length > 1 && <Operator>)</Operator>}
+        </span>
+      )}
       {none.length > 0 && (
         <>
           <Operator>{t('labels.filter.not')}</Operator>

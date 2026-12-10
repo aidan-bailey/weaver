@@ -42,17 +42,35 @@ function projectKeyTail(key: readonly unknown[]): readonly unknown[] {
   return key[0] === 'namespaces' ? key.slice(2) : key
 }
 
-function isProjectLabelsOrItems(query: Query): boolean {
+/** A project's label lists, its items and its milestone stats (whose label counts show chips); one project's with `projectKey`. */
+function isProjectLabelView(query: Query, projectKey?: string): boolean {
   const key = projectKeyTail(query.queryKey)
-  return key[0] === 'projects' && (key[key.length - 1] === 'labels' || key[2] === 'items')
+  if (key[0] !== 'projects' || (projectKey !== undefined && key[1] !== projectKey)) return false
+  return key[key.length - 1] === 'labels' || key[2] === 'items' || (key[2] === 'milestones' && key[key.length - 1] === 'stats')
 }
 
-/** Everything a label edit can change: the collections, project label lists, and the items that show a chip. */
+/** Everything a label edit can change: the collections, project label lists, and every view that shows a chip. */
 function invalidateLabelViews(qc: QueryClient) {
   return Promise.all([
     qc.invalidateQueries({ queryKey: LABELS_KEY }),
-    qc.invalidateQueries({ predicate: isProjectLabelsOrItems }),
+    qc.invalidateQueries({ predicate: (q) => isProjectLabelView(q) }),
     qc.invalidateQueries({ queryKey: ['global', 'items'] }),
+    qc.invalidateQueries({ queryKey: ['watchedItems'] }),
+  ])
+}
+
+/**
+ * Everything assigning or unassigning a repository changes for one project: which labels reach it
+ * (its label lists, under either key) and, after an unassign strips them, its items' chips.
+ */
+export function invalidateProjectLabelReach(qc: QueryClient, projectKey: string) {
+  return Promise.all([
+    qc.invalidateQueries({
+      predicate: (q) => q.queryKey[0] === LABELS_KEY[0] && q.queryKey[1] === 'project' && q.queryKey[3] === projectKey,
+    }),
+    qc.invalidateQueries({ predicate: (q) => isProjectLabelView(q, projectKey) }),
+    qc.invalidateQueries({ queryKey: ['global', 'items'] }),
+    qc.invalidateQueries({ queryKey: ['watchedItems'] }),
   ])
 }
 

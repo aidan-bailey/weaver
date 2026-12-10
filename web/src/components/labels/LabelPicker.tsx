@@ -1,9 +1,12 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ItemLabel, Label, LabelInput } from '@/api/labelTypes'
 import { getLocalizedError } from '@/utils/apiError'
 import { canCreateLabel } from '@/utils/labels'
+import { placePopover, type PopoverPlacement } from '@/utils/popoverPlacement'
 import { LabelChips } from './LabelChips'
 import { LabelForm } from './LabelForm'
 import { LabelListbox } from './LabelListbox'
@@ -21,6 +24,11 @@ interface LabelPickerProps {
   onCreate?: (input: LabelInput) => Promise<Label>
   disabled?: boolean
 }
+
+/** At least 16rem wide, so names read in the narrow item sidebar; 0.25rem below the trigger (mt-1). */
+const POPOVER = { minWidth: 256, gap: 4, inset: 8 }
+
+const TABBABLE = 'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])'
 
 /** A selected label as a list entry, for one that is no longer among the labels that reach the item. */
 function asListLabel(label: ItemLabel): Label {
@@ -51,6 +59,7 @@ export function LabelPicker({
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null)
 
   const selectedIds = useMemo(() => new Set(selected.map((l) => l.id)), [selected])
 
@@ -64,20 +73,64 @@ export function LabelPicker({
   useEffect(() => {
     if (!open) return
     function handler(e: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (rootRef.current && !rootRef.current.contains(target) && !popoverRef.current?.contains(target)) {
         setOpen(false)
         setCreatingName(null)
+        setCreateError(null)
       }
     }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
   }, [open])
 
-  // The field can sit low in a scrolling sidebar, where the popover would open below the fold.
+  // The popover is portalled to the body and fixed against the trigger: the item sidebar and the create
+  // modal's form both scroll, and a scroller clips an absolute popover wider than the field (the sidebar
+  // is narrower than the 16rem minimum). It follows the trigger as anything scrolls, flips above it when
+  // only above has room, and keeps inside the modal's sides. It is placed before the first paint, so its
+  // unplaced first render needs no hiding (a hidden filter input could not take its autoFocus).
   const showingForm = creatingName !== null
-  useEffect(() => {
-    if (open) popoverRef.current?.scrollIntoView({ block: 'nearest' })
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    const popover = popoverRef.current
+    if (!open || !root || !popover) return
+    const place = () => {
+      const viewport = document.documentElement
+      const dialog = root.closest('[role="dialog"]')?.getBoundingClientRect()
+      const bounds = { top: 0, bottom: viewport.clientHeight, left: dialog?.left ?? 0, right: dialog?.right ?? viewport.clientWidth }
+      // The natural height: the content's, though capped, plus the borders.
+      const height = popover.scrollHeight + popover.offsetHeight - popover.clientHeight
+      setPlacement(placePopover(root.getBoundingClientRect(), height, bounds, POPOVER))
+    }
+    // Scrolling the list inside the popover moves nothing.
+    const onScroll = (e: Event) => {
+      if (!popover.contains(e.target as Node)) place()
+    }
+    place()
+    // The content, not the popover: a capped popover keeps its size while the list under it changes.
+    const resize = new ResizeObserver(place)
+    if (popover.firstElementChild) resize.observe(popover.firstElementChild)
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      resize.disconnect()
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', onScroll, true)
+      setPlacement(null)
+    }
   }, [open, showingForm])
+
+  /** The popover sits at the end of the body: Tab out of it as if it followed the trigger. */
+  function keepTabOrder(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== 'Tab') return
+    const tabbable = [...e.currentTarget.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => !el.matches(':disabled'))
+    const leavingBack = e.shiftKey && document.activeElement === tabbable[0]
+    const leavingForward = !e.shiftKey && document.activeElement === tabbable.at(-1)
+    if (!leavingBack && !leavingForward) return
+    closeAndRefocus()
+    // Forward, the browser's own Tab then moves on from the trigger; back, the trigger is the stop.
+    if (leavingBack) e.preventDefault()
+  }
 
   function closeAndRefocus() {
     setOpen(false)
@@ -126,44 +179,51 @@ export function LabelPicker({
         <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden="true" />
       </button>
 
-      {open && (
-        <div ref={popoverRef} className="absolute z-20 mt-1 w-full rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800">
-          {creatingName !== null ? (
-            <LabelForm
-              initial={{ name: creatingName }}
-              submitLabel={t('labels.form.create')}
-              error={createError}
-              pending={createPending}
-              onSubmit={create}
-              onCancel={() => {
-                setCreatingName(null)
-                setCreateError(null)
-              }}
-            />
-          ) : (
-            <LabelListbox
-              labels={options}
-              linkedRepositoryIds={offeredRepositoryIds}
-              markOf={(label) => (selectedIds.has(label.id) ? 'checked' : 'none')}
-              onToggle={(label) => onToggle(label, !selectedIds.has(label.id))}
-              onClose={closeAndRefocus}
-              emptyText={selected.length === 0 && options.length === 0 ? t('labels.picker.none') : t('labels.picker.empty')}
-              footer={(query) =>
-                canCreate && onCreate && canCreateLabel(query, options) ? (
-                  <button
-                    type="button"
-                    onClick={() => setCreatingName(query.trim())}
-                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-700"
-                  >
-                    <span aria-hidden="true">+</span>
-                    <span className="min-w-0 truncate">{t('labels.picker.create', { name: query.trim() })}</span>
-                  </button>
-                ) : null
-              }
-            />
-          )}
-        </div>
-      )}
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            onKeyDown={keepTabOrder}
+            style={placement ?? { top: 0, left: 0 }}
+            className="fixed z-[60] overflow-y-auto rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800"
+          >
+            {creatingName !== null ? (
+              <LabelForm
+                initial={{ name: creatingName }}
+                submitLabel={t('labels.form.create')}
+                error={createError}
+                pending={createPending}
+                onSubmit={create}
+                onCancel={() => {
+                  setCreatingName(null)
+                  setCreateError(null)
+                }}
+              />
+            ) : (
+              <LabelListbox
+                labels={options}
+                linkedRepositoryIds={offeredRepositoryIds}
+                markOf={(label) => (selectedIds.has(label.id) ? 'checked' : 'none')}
+                onToggle={(label) => onToggle(label, !selectedIds.has(label.id))}
+                onClose={closeAndRefocus}
+                emptyText={selected.length === 0 && options.length === 0 ? t('labels.picker.none') : t('labels.picker.empty')}
+                footer={(query) =>
+                  canCreate && onCreate && canCreateLabel(query, options) ? (
+                    <button
+                      type="button"
+                      onClick={() => setCreatingName(query.trim())}
+                      className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm text-indigo-600 hover:bg-gray-100 dark:text-indigo-400 dark:hover:bg-gray-700"
+                    >
+                      <span aria-hidden="true">+</span>
+                      <span className="min-w-0 truncate">{t('labels.picker.create', { name: query.trim() })}</span>
+                    </button>
+                  ) : null
+                }
+              />
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

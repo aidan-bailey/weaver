@@ -13,8 +13,9 @@ interface LabelChipProps {
   /** Shows a remove button when given. */
   onRemove?: () => void
   /**
-   * Below 20rem of the nearest `@container`, shrinks to a solid colour dot of the label's colour;
-   * the name stays for assistive technology. Needs `truncate`, and no `onRemove`.
+   * Below 20rem of the nearest `@container`, shrinks to a solid colour dot of the label's colour, with a
+   * neutral edge so a pale or dark dot shows on either theme's rows; the name stays for assistive
+   * technology. Needs `truncate`, and no `onRemove`.
    */
   collapsible?: boolean
 }
@@ -32,7 +33,7 @@ export function LabelChip({ label, className = '', truncate = false, onRemove, c
     : { background: colors.background, color: colors.color, borderColor: colors.border }
   const pillColors = collapsible ? 'bg-(color:--chip-bg) text-(color:--chip-fg) border-(color:--chip-border)' : ''
   const dot = collapsible
-    ? '@max-[20rem]:h-2.5 @max-[20rem]:w-2.5 @max-[20rem]:min-w-0 @max-[20rem]:gap-0 @max-[20rem]:border-0 @max-[20rem]:p-0 @max-[20rem]:bg-(color:--chip-dot)'
+    ? '@max-[20rem]:h-2.5 @max-[20rem]:w-2.5 @max-[20rem]:min-w-0 @max-[20rem]:gap-0 @max-[20rem]:p-0 @max-[20rem]:bg-(color:--chip-dot) @max-[20rem]:border-black/25 dark:@max-[20rem]:border-white/40'
     : ''
 
   return (

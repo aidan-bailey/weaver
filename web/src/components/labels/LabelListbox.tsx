@@ -83,6 +83,9 @@ export function LabelListbox({
         setHighlight(moveHighlight(active, rows.length, e.key))
         break
       case 'Enter':
+        // Cmd/Ctrl+Enter is the surrounding form's submit; it must not also toggle a row, which the
+        // submit would miss.
+        if (e.metaKey || e.ctrlKey) return
         // Never submits a form the popover sits in.
         e.preventDefault()
         if (active >= 0) onToggle(rows[active])
@@ -164,9 +167,13 @@ export function LabelListbox({
                       className="h-2.5 w-2.5 shrink-0 rounded-full"
                       style={{ backgroundColor: label.color }}
                     />
-                    <span className="max-w-[60%] shrink-0 truncate font-medium">{label.name}</span>
+                    {/* The name is never cut: two long names may differ only at the end. It wraps within
+                        the row and takes the room it needs first; the description gets what is left. */}
+                    <span className="min-w-0 max-w-[calc(100%-2.5rem)] shrink-0 font-medium [overflow-wrap:anywhere]">
+                      {label.name}
+                    </span>
                     {label.description && (
-                      <span className="min-w-0 truncate text-xs text-gray-500 dark:text-gray-400">{label.description}</span>
+                      <span className="min-w-0 flex-1 truncate text-xs text-gray-500 dark:text-gray-400">{label.description}</span>
                     )}
                   </li>
                 )

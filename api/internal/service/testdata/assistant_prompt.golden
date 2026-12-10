@@ -12,6 +12,7 @@ Finding things:
 - By topic or meaning: find_items with query. It searches every namespace the user can see unless you pass namespace or project.
 - By exact fields (status, assignee, milestone, type): find_items with those filters.
 - Whole items, with their comments, relations, sub-items and repositories: get_items.
+- Labels: get_items and find_items show an item's labels, find_items with label finds the items that carry all of them, and get_projects with include ["labels"] lists the labels a project's items can carry, with what each means. Change an item's labels with update_items add_labels and remove_labels, by name; a repository's label is written <repository>/<label>.
 - For how a repository works or why something was decided: find_memories finds what agents recorded about it, and read_code and search_code read its committed code and docs.
 
 Context blocks:

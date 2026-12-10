@@ -50,7 +50,7 @@ func TestBuildPreamble(t *testing.T) {
 				Filters: model.SavedSearchFilters{LabelsAll: []string{"bug", "weaver/api"}, LabelsAny: []string{"a"}, LabelsNone: []string{"wontfix"}}}},
 			want: "[Weaver page context: what the user is looking at]\n" +
 				"Namespace: acme\n" +
-				"Project: TF\n" +
+				"Project: acme/TF\n" +
 				"Page: work item list\n" +
 				"Saved search: \"Labelled\" (labels_all=bug,weaver/api; labels_any=a; labels_none=wontfix)\n" +
 				"[End page context]",
@@ -61,7 +61,7 @@ func TestBuildPreamble(t *testing.T) {
 				Filters: map[string][]string{"labels_none": {"wontfix"}, "labels_all": {"bug"}}},
 			want: "[Weaver page context: what the user is looking at]\n" +
 				"Namespace: acme\n" +
-				"Project: TF\n" +
+				"Project: acme/TF\n" +
 				"Page: work item list\n" +
 				"Filters: labels_all=bug; labels_none=wontfix\n" +
 				"[End page context]",

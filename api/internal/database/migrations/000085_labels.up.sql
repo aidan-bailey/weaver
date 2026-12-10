@@ -32,10 +32,13 @@ CREATE INDEX idx_work_item_labels_label ON work_item_labels (label_id);
 -- Existing free-text labels become project labels. Soft-deleted projects and
 -- items are included. Case variants merge: the most-used spelling wins, then
 -- the first in C order. The colour comes from md5 so it is the same on every
--- install and for the same name in every project.
+-- install and for the same name in every project. A name from before any
+-- length limit is cut to 100 characters and trimmed again, here only, so the
+-- dedupe below and the match of each old entry to its new label both see the
+-- cut name, and names that share their first 100 characters become one label.
 WITH raw AS (
     SELECT wi.id AS work_item_id, wi.project_id,
-           btrim(replace(l, ',', ' '), E' \t\n\r') AS name
+           btrim(left(btrim(replace(l, ',', ' '), E' \t\n\r\x0b\f'), 100), E' \t\n\r\x0b\f') AS name
     FROM work_items wi, unnest(wi.labels) AS l
 ), cleaned AS (
     SELECT work_item_id, project_id, name, lower(name) AS lname FROM raw WHERE name <> ''

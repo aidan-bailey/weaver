@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lib/pq"
@@ -100,7 +101,7 @@ func TestDB_LabelsMigration(t *testing.T) {
 	project := func(key string, deleted bool) string {
 		return scan(`INSERT INTO projects (name, key, deleted_at) VALUES ($1, $1, CASE WHEN $2 THEN now() END) RETURNING id`, key, deleted)
 	}
-	p1, p2, p3 := project("P1", false), project("P2", true), project("P3", false)
+	p1, p2, p3, p4 := project("P1", false), project("P2", true), project("P3", false), project("P4", false)
 
 	number := 0
 	item := func(projectID string, deleted bool, labels []string) string {
@@ -114,6 +115,19 @@ func TestDB_LabelsMigration(t *testing.T) {
 	i3 := item(p1, true, []string{"BUG", "ghost"})
 	i4 := item(p2, false, []string{"Bug"})
 	i5 := item(p3, false, []string{"Zed", "zed"})
+	// P4: legacy names from before any length limit. A 120-character name is
+	// cut to 100; two names that share their first 100 characters (the 100th a
+	// space, trimmed after the cut) become one label. \v and \f trim like
+	// Go's strings.TrimSpace (written \x0b in SQL: "\v" there is a literal
+	// v, which would cut "dev"), and a NULL element drops out.
+	long120 := strings.Repeat("x", 120)
+	shared := strings.Repeat("y", 99) + " "
+	i6 := item(p4, false, []string{long120, "\vfeed\f", "dev"})
+	i7 := item(p4, false, []string{shared + "alpha"})
+	i8 := item(p4, false, []string{shared + "alpha", shared + "BETA"})
+	if _, err := db.Exec(`UPDATE work_items SET labels = array_append(labels, NULL) WHERE id = $1`, i6); err != nil {
+		t.Fatalf("appending a NULL label: %v", err)
+	}
 
 	if err := database.MigrateTo(ctx, db, 85); err != nil {
 		t.Fatalf("migrating to 85: %v", err)
@@ -147,6 +161,12 @@ func TestDB_LabelsMigration(t *testing.T) {
 	equal(t, "i4 labels", itemLabelNames(t, db, i4), []string{"Bug"})
 	equal(t, "i5 labels", itemLabelNames(t, db, i5), []string{"Zed"})
 
+	x100, y99 := strings.Repeat("x", 100), strings.Repeat("y", 99)
+	equal(t, "P4 label names", names(projectLabels(t, db, p4)), []string{"dev", "feed", x100, y99})
+	equal(t, "i6 labels", itemLabelNames(t, db, i6), []string{"dev", "feed", x100})
+	equal(t, "i7 labels", itemLabelNames(t, db, i7), []string{y99})
+	equal(t, "i8 labels", itemLabelNames(t, db, i8), []string{y99})
+
 	if n := scan(`SELECT count(*) FROM information_schema.columns WHERE table_name = 'work_items' AND column_name = 'labels'`); n != "0" {
 		t.Errorf("work_items.labels still exists after the migration")
 	}
@@ -168,6 +188,8 @@ func TestDB_LabelsMigration(t *testing.T) {
 	}
 	equal(t, "i1 labels after down", downLabels(i1), []string{"Padded", "a b", "bug"})
 	equal(t, "i2 labels after down", downLabels(i2), []string{"bug"})
+	equal(t, "i6 labels after down", downLabels(i6), []string{"dev", "feed", x100})
+	equal(t, "i8 labels after down", downLabels(i8), []string{y99})
 	if reg := scan(`SELECT coalesce(to_regclass('labels')::text, 'null')`); reg != "null" {
 		t.Errorf("labels table still exists after the down migration: %s", reg)
 	}

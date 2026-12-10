@@ -55,14 +55,16 @@ test.describe('Unified sidebar', () => {
 
     const sidebar = page.locator('nav.hidden.sm\\:block');
 
-    // Click "Projects" in sidebar
-    await sidebar.getByText('Projects').click();
+    // The Projects link: its name is "Projects <KEY>" inside a project (the key badge is part of the link) and
+    // "Projects" under All. getByText('Projects') also matched the scope badge's "All projects".
+    const projectsLink = sidebar.getByRole('link', { name: /^Projects\b/ });
+    await projectsLink.click();
     await expect(page).toHaveURL(/\/d\/projects$/, { timeout: 5000 });
 
     // Sidebar should still be visible on the project list page
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByText('Inbox')).toBeVisible();
-    await expect(sidebar.getByText('Projects')).toBeVisible();
+    await expect(projectsLink).toBeVisible();
   });
 
   test('the project list shows the All scope', async ({ page, testProject }) => {

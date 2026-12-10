@@ -88,6 +88,7 @@
   "errors.assistant_temp_effort_invalid": "Temp chat effort must be one of {{allowed}}.",
   "errors.assistant_temp_model_invalid": "Enter a model alias or ID for temp chats, such as sonnet or claude-sonnet-5-5.",
   "errors.assistant_auth_invalid": "Choose the subscription or the API key.",
+  "errors.assistant_context7_invalid": "The library docs switch must be on or off.",
   "errors.assistant_api_key_missing": "The assistant is set to use an API key, but the assistant container has none. Set ASSISTANT_ANTHROPIC_API_KEY, or switch back to the subscription.",
   "errors.assistant_skill_unknown": "Unknown skill {{name}}",
   "errors.assistant_skill_name_invalid": "Use 1 to 64 lowercase letters, digits or hyphens, starting with a letter or digit.",

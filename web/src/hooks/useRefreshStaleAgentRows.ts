@@ -1,12 +1,15 @@
 import { useEffect } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { MyAgentSession } from '@/api/agentSessions'
+import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { MY_AGENTS_KEY, NEEDS_YOU_KEY, useAgentSession } from '@/hooks/useAgentSession'
 import { dockItemOfRow, paneNamespace, rowOutOfDate, sameDockItem, type DockItem } from '@/utils/agentDock'
 
-/** Refetches the agent lists when the shown item's own view disagrees with its row in them. */
-export function useRefreshStaleAgentRows(item: DockItem | null, rows: MyAgentSession[] | undefined): void {
+/**
+ * Reads the shown item's live session view, and refetches the agent lists when it disagrees with the
+ * item's row in them. Returns the view (undefined while loading, or with no item).
+ */
+export function useRefreshStaleAgentRows(item: DockItem | null, rows: MyAgentSession[] | undefined): AgentSessionView | null | undefined {
   const qc = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
 
@@ -24,4 +27,5 @@ export function useRefreshStaleAgentRows(item: DockItem | null, rows: MyAgentSes
     void qc.invalidateQueries({ queryKey: MY_AGENTS_KEY })
     void qc.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
   }, [stale, qc])
+  return item ? view : undefined
 }

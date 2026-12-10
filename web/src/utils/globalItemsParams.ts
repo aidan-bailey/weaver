@@ -7,7 +7,12 @@ import type { GlobalItemFilter } from '@/api/global'
 import type { WorkflowStatus } from '@/api/workflows'
 import { STATUS_CATEGORIES, type StatusCategory } from './globalView'
 
-export type ItemsViewMode = 'list' | 'board'
+export type ItemsViewMode = 'list' | 'board' | 'graph'
+
+/** The `view` URL value as a view mode; anything unknown is the list. */
+export function parseItemsView(value: string | null): ItemsViewMode {
+  return value === 'board' || value === 'graph' ? value : 'list'
+}
 export type SortOrder = 'asc' | 'desc'
 
 /** The page's filter state, as held in the URL. `status` holds workflow categories. */
@@ -61,7 +66,7 @@ export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
     q: sp.get('q') ?? '',
     sort: sp.get('sort') || DEFAULT_SORT,
     order: sp.get('order') === 'asc' ? 'asc' : sp.get('order') === 'desc' ? 'desc' : DEFAULT_ORDER,
-    view: sp.get('view') === 'board' ? 'board' : 'list',
+    view: parseItemsView(sp.get('view')),
   }
   for (const field of LIST_FIELDS) params[field] = splitList(sp.get(LIST_PARAMS[field]))
   // An old link carries `label`; it means labels_all. The API refuses both together, so labels_all wins.

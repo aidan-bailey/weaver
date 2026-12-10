@@ -94,6 +94,8 @@ export interface WorkItem {
   title: string
   description: string | null
   status: string
+  /** The status's workflow category. The global list always sends it; the project list sends it with `include=relations`. */
+  status_category?: string
   priority: string
   assignee_id: string | null
   reporter_id: string
@@ -125,6 +127,27 @@ export interface WorkItemListMeta {
   cursor: string
   has_more: boolean
   total: number
+}
+
+/** One relation between two items, as `include=relations` returns it. */
+export interface RelationEdge {
+  id: string
+  source_id: string
+  target_id: string
+  relation_type: string
+}
+
+/** An item at the far end of a relation, which may sit outside the loaded page. */
+export interface RelatedItem {
+  id: string
+  display_id: string
+  project_key: string
+  item_number: number
+  namespace_slug: string
+  type: string
+  title: string
+  status: string
+  status_category: string
 }
 
 export interface WorkItemFilter {
@@ -299,9 +322,12 @@ export interface WorkItemEvent {
 
 // --- API Functions ---
 
-interface WorkItemListResponse {
+export interface WorkItemListResponse {
   data: WorkItem[]
   meta: WorkItemListMeta
+  /** Present only with `include=relations`. */
+  relations?: RelationEdge[]
+  related_items?: RelatedItem[]
 }
 
 interface DataResponse<T> {
@@ -340,8 +366,9 @@ export function workItemFilterParams(filter: WorkItemFilter): URLSearchParams {
   return params
 }
 
-export async function listWorkItems(projectKey: string, filter: WorkItemFilter = {}) {
+export async function listWorkItems(projectKey: string, filter: WorkItemFilter = {}, opts: { include?: 'relations' } = {}) {
   const params = workItemFilterParams(filter)
+  if (opts.include) params.set('include', opts.include)
   const res = await api.get<WorkItemListResponse>(`${nsPrefix()}/projects/${projectKey}/items`, { params })
   return res.data
 }

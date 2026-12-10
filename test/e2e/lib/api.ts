@@ -909,6 +909,14 @@ export async function setPreference(
   if (!res.ok()) throw new Error(`Set preference failed (${res.status()}): ${await res.text()}`);
 }
 
+/** Deletes a user preference, so the app reads it as never set; a key never set is not an error. */
+export async function deletePreference(request: APIRequestContext, token: string, key: string): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/user/preferences/${key}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok() && res.status() !== 404) throw new Error(`Delete preference failed (${res.status()}): ${await res.text()}`);
+}
+
 /** A user preference's value, or undefined when the user has never set it. */
 export async function getPreference(request: APIRequestContext, token: string, key: string): Promise<unknown> {
   const res = await request.get(`${BASE_URL}/api/v1/user/preferences/${key}`, {

@@ -19,6 +19,11 @@ var (
 	ErrNotFound    = errors.New("repository not found")
 	ErrAuth        = errors.New("repository auth failed")
 	ErrRateLimited = errors.New("provider rate limited")
+
+	// ErrIssuesForbidden and ErrIssuesDisabled are what the issue reads return
+	// when the credential cannot read issues or the repository has them off.
+	ErrIssuesForbidden = errors.New("credential cannot read issues")
+	ErrIssuesDisabled  = errors.New("issues are disabled for the repository")
 )
 
 // GitHub App sentinels. ErrInstallationGone and ErrInstallationSuspended mean

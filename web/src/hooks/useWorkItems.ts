@@ -56,11 +56,11 @@ import type { WorkItemWarning } from '@/utils/dependencies'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { transitionActionWarnings } from '@/utils/transitionWarnings'
 
-export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, refetchInterval?: number) {
+export function useWorkItems(projectKey: string, filter: WorkItemFilter = {}, refetchInterval?: number, enabled = true) {
   return useQuery({
     queryKey: ['projects', projectKey, 'items', filter],
     queryFn: () => listWorkItems(projectKey, filter),
-    enabled: !!projectKey,
+    enabled: !!projectKey && enabled,
     refetchInterval: refetchInterval || undefined,
   })
 }

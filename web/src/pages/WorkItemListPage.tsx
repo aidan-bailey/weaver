@@ -19,6 +19,7 @@ import { Modal } from '@/components/ui/Modal'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
+import { WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { BoardView } from '@/components/workitems/BoardView'
 import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
@@ -35,20 +36,24 @@ import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
+import { itemPath } from '@/utils/globalView'
+import { parseItemsView, type ItemsViewMode } from '@/utils/globalItemsParams'
 
 import type { SavedSearch } from '@/api/savedSearches'
 import type { Label, LabelChange } from '@/api/labelTypes'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
-import { useAssistantPageExtras } from '@/hooks/useAssistantPanel'
+import { useAssistantPageExtras } from '@/hooks/useDock'
 import { countNeedingStartConfirm, parseDependency } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
 import { labelFilterCount, pruneLabelFilter, setLabelLists } from '@/utils/labelFilter'
 
-type ViewMode = 'list' | 'board'
+type ViewMode = ItemsViewMode
 
 const NO_LABELS: Label[] = []
 
@@ -132,6 +137,7 @@ export function WorkItemListPage() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const { p } = useNamespacePath()
+  const { activeNamespace } = useNamespaceContext()
   const { user } = useAuth()
   const { statuses, transitionsMap } = useProjectWorkflow(projectKey ?? '')
   const { data: allStatuses } = useAvailableStatuses(projectKey ?? '')
@@ -180,7 +186,7 @@ export function WorkItemListPage() {
       hasParams,
       filter: parseUrlFilter(searchParams),
       search: searchParams.get('q') ?? '',
-      view: (searchParams.get('view') === 'board' ? 'board' : 'list') as ViewMode,
+      view: parseItemsView(searchParams.get('view')),
       sort: searchParams.get('sort') ?? 'created_at',
       order: (searchParams.get('order') === 'asc' ? 'asc' : 'desc'),
     }
@@ -482,7 +488,13 @@ export function WorkItemListPage() {
     if (refreshIntervalPref != null) setRefreshInterval(refreshIntervalPref as RefreshInterval)
   }, [refreshIntervalPref])
 
-  const { data: result, isLoading, refetch, isFetching } = useWorkItems(projectKey ?? '', activeFilter, refreshInterval)
+  const isGraph = viewMode === 'graph'
+  const { data: result, isLoading, refetch, isFetching } = useWorkItems(projectKey ?? '', activeFilter, refreshInterval, !isGraph)
+  const graphSource = useMemo<GraphSource>(
+    () => ({ kind: 'project', projectKey: projectKey ?? '', filter: activeFilter }),
+    [projectKey, activeFilter],
+  )
+  const graphQuery = useWorkItemGraph(graphSource, { enabled: isGraph, refetchInterval: refreshInterval })
 
   const deleteMutation = useDeleteWorkItem(projectKey ?? '')
   const bulkMutation = useBulkUpdateWorkItems(projectKey ?? '')
@@ -747,8 +759,8 @@ export function WorkItemListPage() {
               setRefreshInterval(val)
               setPreferenceMutation.mutate({ key: 'workitems_refresh_interval', value: val })
             }}
-            onRefresh={() => refetch()}
-            isRefreshing={isFetching}
+            onRefresh={() => (isGraph ? graphQuery.refetch() : refetch())}
+            isRefreshing={isGraph ? graphQuery.isFetching : isFetching}
           />
         }
         trailingContentMobileButton={
@@ -758,8 +770,8 @@ export function WorkItemListPage() {
               setRefreshInterval(val)
               setPreferenceMutation.mutate({ key: 'workitems_refresh_interval', value: val })
             }}
-            onRefresh={() => refetch()}
-            isRefreshing={isFetching}
+            onRefresh={() => (isGraph ? graphQuery.refetch() : refetch())}
+            isRefreshing={isGraph ? graphQuery.isFetching : isFetching}
           />
         }
       />
@@ -778,7 +790,7 @@ export function WorkItemListPage() {
       <TransitionWarningsBanner messages={bulkWarnings} onDismiss={() => setBulkWarnings([])} />
 
       {/* Bulk action toolbar */}
-      {!readOnly && selected.size > 0 && (
+      {!readOnly && !isGraph && selected.size > 0 && (
         <div className="flex items-center gap-3 rounded-md bg-indigo-50 dark:bg-indigo-900/30 px-4 py-2">
           <span className="text-sm font-medium text-indigo-700 dark:text-indigo-300">{t('workitems.selected', { count: selected.size })}</span>
           <div className="w-40">
@@ -823,7 +835,25 @@ export function WorkItemListPage() {
         </div>
       )}
 
-      {isLoading ? (
+      {isGraph ? (
+        <WorkItemGraphView
+          query={graphQuery}
+          layoutKey={graphLayoutKey(graphSource)}
+          namespaceSlug={activeNamespace?.slug ?? 'default'}
+          onOpen={(node, newTab) => {
+            const inThisProject = !node.standIn && node.projectKey === projectKey
+            const href = inThisProject
+              ? p(`/projects/${projectKey}/items/${node.itemNumber}`)
+              : itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+            if (newTab) {
+              openInNewWindow(href)
+            } else {
+              sessionStorage.setItem(filterStorageKey, currentParamsString())
+              navigate(href)
+            }
+          }}
+        />
+      ) : isLoading ? (
         <div className="flex justify-center py-12">
           <Spinner size="lg" />
         </div>

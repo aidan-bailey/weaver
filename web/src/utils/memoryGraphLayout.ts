@@ -7,7 +7,7 @@ import Graph from 'graphology'
 import louvain from 'graphology-communities-louvain'
 import forceAtlas2 from 'graphology-layout-forceatlas2'
 import noverlap from 'graphology-layout-noverlap'
-import { nodeRadius, type Point } from './memoryGraphModel'
+import type { Point } from './memoryGraphModel'
 import {
   boxOf,
   connectedComponents,
@@ -22,7 +22,8 @@ export interface LayoutNode {
   id: string
   x: number
   y: number
-  facts: number
+  /** The node's radius in screen pixels. */
+  radius: number
 }
 
 export interface LayoutInput {
@@ -128,10 +129,10 @@ function layoutComponent(
 }
 
 /** Pushes apart the nodes of one main component whose discs, at `unit` graph units per pixel, would overlap. */
-function removeOverlaps(ids: string[], positions: LayoutPositions, facts: (id: string) => number, unit: number): void {
+function removeOverlaps(ids: string[], positions: LayoutPositions, radius: (id: string) => number, unit: number): void {
   const graph = new Graph()
   for (const id of ids) {
-    graph.addNode(id, { x: positions[id].x, y: positions[id].y, size: (nodeRadius(facts(id)) + 1.2) * unit })
+    graph.addNode(id, { x: positions[id].x, y: positions[id].y, size: (radius(id) + 1.2) * unit })
   }
   noverlap.assign(graph, {
     maxIterations: NOVERLAP_MAX_ITERATIONS,
@@ -149,8 +150,7 @@ export function computeLayout(input: LayoutInput, iterations: number): LayoutRes
   if (input.nodes.length === 0) return { positions: {}, clusters: {} }
   const ids = input.nodes.map((n) => n.id)
   const seeds = new Map(input.nodes.map((n) => [n.id, n]))
-  const facts = (id: string) => seeds.get(id)!.facts
-  const radiusPx = (id: string) => nodeRadius(facts(id))
+  const radiusPx = (id: string) => seeds.get(id)!.radius
 
   const clusters = detectClusters(ids, input.edges)
   const { main, small } = splitComponents(connectedComponents(ids, input.edges))
@@ -173,7 +173,7 @@ export function computeLayout(input: LayoutInput, iterations: number): LayoutRes
 
   for (let pass = 0; pass < 2; pass++) {
     const unit = unitPerPixel(boxOf(positions, ids), input.view)
-    for (const component of main) removeOverlaps(component, positions, facts, unit)
+    for (const component of main) removeOverlaps(component, positions, radiusPx, unit)
     arrange()
   }
   return { positions, clusters }

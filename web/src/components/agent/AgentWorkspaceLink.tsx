@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Maximize2 } from 'lucide-react'
-import { useAgentDock } from '@/hooks/useAgentDock'
+import { useDock } from '@/hooks/useDock'
 import { AGENT_WORKSPACE_PATH } from '@/utils/agentWorkspace'
 
 // Button's `secondary` variant at size `sm`, on a Link.
@@ -11,7 +11,7 @@ const LINK_CLASS =
 /** A link from the Agents table pages to the Agents workspace, shown only where the dock is available. */
 export function AgentWorkspaceLink() {
   const { t } = useTranslation()
-  const { available } = useAgentDock()
+  const available = useDock().halves.agents
   if (!available) return null
   return (
     <Link to={AGENT_WORKSPACE_PATH} className={LINK_CLASS}>

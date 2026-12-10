@@ -55,3 +55,22 @@ Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/me
 **Cause:** the two noverlap passes cost an amount that `layoutIterations` cannot reduce, and it grows with a dense graph (about 1.8 s at 3,300 entities with a high cap). Past about 300 iterations, more ForceAtlas2 iterations did not pull a densely interlinked core any further apart.
 
 **Rule:** tune `NOVERLAP_MAX_ITERATIONS` and the `layoutIterations` tiers (`web/src/utils/memoryGraphLayout.ts`) together, on real data in a browser, never on one alone and never on a small fixture. Nothing tests the timing.
+
+## A dashed node ring
+
+**Symptom:** a node needs a dashed ring (the work item graph's "ready to close" mark was drawn dashed in its mockup), and no option of `layerBorder` makes one.
+
+**Cause:** `layerBorder` (`@sigma/node-border`) draws only solid concentric borders, each a band between two circles; it has no dash pattern, so a dashed ring is impossible with it.
+
+**Rule:** draw such a mark as a solid outer border, set apart from the node's own ring by a gap border in the canvas colour: halo, gap, ring, then the `fill: true` entry, each colour read from its own attribute (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`). Three more traps of the same layer, found by rendering it:
+- A border of 2 px or less in `pixels` mode is not drawn: the shader replaces a band no wider than twice the antialiasing width (1 px) with the colour of the band outside it, so a 2 px ring vanishes with no error. Every band is 3 px (`HALO_PX`, `GAP_PX`, `RING_PX` in `web/src/utils/workItemGraphPaint.ts`).
+- Layers blend over each other, so a `transparent` band shows `layerFill` through it and the disc fills the whole node, margin included. The work item graph has no `layerFill`: the `fill: true` border reads a `fillColor` variable, which still takes `whenState` and so still fades. Draw an absent ring or halo in the canvas colour, not `transparent`, which would also leave a dark fringe where the shader blends it with the band beside it.
+- Each band after the first spends its outer 2 px blending from the band outside it, so only its inner part is solid.
+
+## A bulk attribute update after an addition
+
+**Symptom:** a refetch that adds a node or line to a drawn graph throws `Sigma: edge "…" can't be repaint`, and the view's error boundary replaces the canvas.
+
+**Cause:** Sigma indexes an added node or line on its next render. `updateEachNodeAttributes` and `updateEachEdgeAttributes` make Sigma repaint every item at once, and one it has not indexed yet throws. Only a browser shows it, and only on a merge that adds something.
+
+**Rule:** in a merge, update the items that stay (`updateEach*Attributes`) before adding the new ones (`mergeGraph` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`); an added item already carries its data and colours. `test/e2e/tests/workitems/graph-view.spec.ts` (`a refresh merges changes without a new layout`) fails if the order is reversed.

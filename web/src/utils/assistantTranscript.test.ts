@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantConversationView, AssistantEvent, AssistantStoredTag } from '@/api/assistantTypes'
-import { addOptimisticUser, applyAssistantEvent, lastUserTurn, prependOlder, transcriptFromView } from './assistantTranscript'
+import {
+  addOptimisticUser,
+  applyAssistantEvent,
+  drawSend,
+  lastUserTurn,
+  newSendKey,
+  prependOlder,
+  transcriptFromView,
+  withUnconfirmed,
+  type PendingSend,
+} from './assistantTranscript'
 
 const view: AssistantConversationView = {
   messages: [
@@ -188,5 +198,65 @@ describe('transcript tags', () => {
     const next = addOptimisticUser(s, '@ADEVT-22 again', [tag])
     expect(next.items.at(-1)?.tags).toEqual([tag])
     expect(addOptimisticUser(s, 'x').items.at(-1)?.tags).toBeUndefined()
+  })
+})
+
+describe('unconfirmed sends', () => {
+  const page = (ids: string[], cursor?: string): AssistantConversationView => ({
+    messages: ids.map((id) => ({ id, role: 'user', content: { text: id }, created_at: '2026-12-02T10:00:00Z' })),
+    turn_in_flight: false,
+    partial_text: '',
+    pending_approvals: [],
+    last_seq: 9,
+    next_cursor: cursor,
+  })
+  const send = (over: Partial<PendingSend> = {}): PendingSend => ({ key: 'send-1', chat: 'c', text: 'next', tags: [], ...over })
+  const keys = (s: { items: { key: string }[] }) => s.items.map((i) => i.key)
+
+  it('draws a send at the end and marks the turn in flight', () => {
+    const s = drawSend(transcriptFromView({ ...view, turn_in_flight: false }), { key: 'send-1', text: 'close this', tags: [] })
+    expect(s.turnInFlight).toBe(true)
+    expect(s.items.at(-1)).toEqual({ key: 'send-1', role: 'user', text: 'close this' })
+    const tagged = drawSend(transcriptFromView(view), { key: 'send-2', text: '@ADEVT-22 again', tags: [tag] })
+    expect(tagged.items.at(-1)?.tags).toEqual([tag])
+  })
+
+  it('a load keeps the sends it does not hold, after its own messages', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView({ ...view, turn_in_flight: false }), [send()])
+    expect(keys(state)).toEqual(['m1', 'm2', 'send-1'])
+    expect(state.turnInFlight).toBe(true)
+    expect(held).toEqual([])
+  })
+
+  it('a load that holds a confirmed send drops it', () => {
+    const loaded = transcriptFromView(view)
+    const { state, held } = withUnconfirmed(loaded, [send({ text: 'hi', id: 'm1' })])
+    expect(state).toBe(loaded)
+    expect(held).toEqual(['send-1'])
+  })
+
+  it('a send with no id is never matched by its text', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ key: 'send-2', text: 'hi' })])
+    expect(keys(state)).toEqual(['m1', 'm2', 'send-2'])
+    expect(held).toEqual([])
+  })
+
+  it('a confirmed send the load lacks is drawn again', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ id: 'm9' })])
+    expect(keys(state).at(-1)).toBe('send-1')
+    expect(held).toEqual([])
+  })
+
+  it('older messages go in above a drawn send', () => {
+    const s = drawSend(transcriptFromView(page(['m3'], 'c1')), { key: 'send-1', text: 'x', tags: [] })
+    expect(keys(prependOlder(s, page(['m1', 'm2'])))).toEqual(['m1', 'm2', 'm3', 'send-1'])
+  })
+
+  it('send keys are unique', () => {
+    const a = newSendKey()
+    const b = newSendKey()
+    expect(a).not.toBe(b)
+    expect(a.startsWith('send-')).toBe(true)
+    expect(b.startsWith('send-')).toBe(true)
   })
 })

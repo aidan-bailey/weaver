@@ -147,6 +147,53 @@ export function addOptimisticUser(s: TranscriptState, text: string, tags: Assist
   return { ...s, turnInFlight: true, items: [...s.items, item] }
 }
 
+/**
+ * A message this browser sent that no loaded transcript holds yet. The server
+ * stores a message only after its turn starts, and a reload replaces the whole
+ * transcript, so the sends live apart from it and are drawn back into each load.
+ */
+export interface PendingSend {
+  /** Local, and the drawn message's item key. */
+  key: string
+  /** The conversation it was sent to. */
+  chat: string
+  text: string
+  tags: AssistantStoredTag[]
+  /** The stored message's id, once the send returned. */
+  id?: string
+}
+
+let sendSeq = 0
+
+/** A fresh key for a send. */
+export function newSendKey(): string {
+  sendSeq += 1
+  return `send-${sendSeq}`
+}
+
+/** Draws a send at the end of the transcript and marks the turn in flight. */
+export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'text' | 'tags'>): TranscriptState {
+  const item: TranscriptItem = { key: send.key, role: 'user', text: send.text, ...(send.tags.length ? { tags: send.tags } : {}) }
+  return { ...s, turnInFlight: true, items: [...s.items, item] }
+}
+
+/**
+ * A freshly loaded transcript with the sends it does not hold drawn at its
+ * end, so the reply streams in below them. `held` names the sends whose stored
+ * id the load holds: they are confirmed and can go. A send is matched by its
+ * stored id alone, never by its text, so one with no id yet is always drawn.
+ */
+export function withUnconfirmed(loaded: TranscriptState, sends: PendingSend[]): { state: TranscriptState; held: string[] } {
+  const ids = new Set(loaded.items.map((i) => i.key))
+  const held: string[] = []
+  let state = loaded
+  for (const send of sends) {
+    if (send.id !== undefined && ids.has(send.id)) held.push(send.key)
+    else state = drawSend(state, send)
+  }
+  return { state, held }
+}
+
 /** The last user message with its tags, which Retry sends again; null when there is none. */
 export function lastUserTurn(items: TranscriptItem[]): { text: string; tags: AssistantStoredTag[] } | null {
   for (let i = items.length - 1; i >= 0; i--) {

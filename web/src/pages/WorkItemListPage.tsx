@@ -48,7 +48,8 @@ import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workite
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useAssistantPageExtras } from '@/hooks/useDock'
-import { countNeedingStartConfirm, parseDependency } from '@/utils/dependencies'
+import { countNeedingStartConfirm } from '@/utils/dependencies'
+import { buildUrlParams, openStatusNames, parseUrlFilter, pickSavedFilter, savedSearchFilter, urlHasFilterParams, type ProjectViewState, type SavedFilter } from '@/utils/projectItemsParams'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
@@ -60,74 +61,15 @@ const NO_LABELS: Label[] = []
 
 const SETTINGS_KEY = 'workitem_filters'
 const VIEW_STATE_KEY = 'workitem_view_state'
-const closedCategories = new Set(['done', 'cancelled'])
 
 function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
   const category = statuses.find((s) => s.name === status)?.category
   return category === 'done' || category === 'cancelled'
 }
 
-/** Filter keys synced to URL and persisted. */
-const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy', 'labels_all', 'labels_any', 'labels_none'] as const
-type FilterParam = typeof FILTER_PARAMS[number]
-
-type SavedFilter = Pick<WorkItemFilter, FilterParam | 'dependency'>
-
-/** Full view state persisted to user settings — survives navigation. */
-interface ViewState {
-  filter: SavedFilter
-  search: string
-  viewMode: ViewMode
-  sort: string
-  order: 'asc' | 'desc'
-  activeSearchId: string | null
-  activeSearchSnapshot: { filter: SavedFilter; search: string; viewMode: ViewMode } | null
-}
-
-function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, dependency: f.dependency }
-}
-
 /** The filter without the label ids that are not among `knownIds`, so a stale id can't empty the list. Names stay. */
 function pruneLabelIds<T extends WorkItemFilter>(f: T, knownIds: ReadonlySet<string>): T {
   return setLabelLists(f, pruneLabelFilter(f, knownIds))
-}
-
-/** Check if URL has any filter/search/view params. */
-function urlHasFilterParams(sp: URLSearchParams): boolean {
-  for (const key of FILTER_PARAMS) {
-    if (sp.has(key)) return true
-  }
-  return sp.has('dependency') || sp.has('q') || sp.has('view') || sp.has('sort')
-}
-
-/** Parse filter state from URL search params. */
-function parseUrlFilter(sp: URLSearchParams): SavedFilter {
-  const filter: SavedFilter = {}
-  for (const key of FILTER_PARAMS) {
-    const val = sp.get(key)
-    if (val) filter[key] = val.split(',')
-  }
-  const dependency = parseDependency(sp.get('dependency'))
-  if (dependency) filter.dependency = dependency
-  return filter
-}
-
-/** Build URL search params from filter, search, view, and sort. */
-function buildUrlParams(filter: WorkItemFilter, search: string, view: ViewMode, sort: string, order: string): URLSearchParams {
-  const sp = new URLSearchParams()
-  for (const key of FILTER_PARAMS) {
-    const val = filter[key]
-    if (val?.length) sp.set(key, val.join(','))
-  }
-  if (filter.dependency) sp.set('dependency', filter.dependency)
-  if (search) sp.set('q', search)
-  if (view !== 'list') sp.set('view', view)
-  if (sort !== 'created_at' || order !== 'desc') {
-    sp.set('sort', sort)
-    sp.set('order', order)
-  }
-  return sp
 }
 
 export function WorkItemListPage() {
@@ -155,7 +97,7 @@ export function WorkItemListPage() {
   const readOnly = !canEdit
 
   // Load saved view state from user settings (full state: filter + search + view + sort + active search)
-  const { data: savedViewState, isLoading: settingsLoading } = useUserSetting<ViewState>(projectKey ?? '', VIEW_STATE_KEY)
+  const { data: savedViewState, isLoading: settingsLoading } = useUserSetting<ProjectViewState>(projectKey ?? '', VIEW_STATE_KEY)
   // Legacy: load old filter-only setting as fallback for migration
   const { data: savedFilterLegacy } = useUserSetting<SavedFilter>(projectKey ?? '', SETTINGS_KEY)
   const saveMutation = useSetUserSetting(projectKey ?? '')
@@ -174,9 +116,7 @@ export function WorkItemListPage() {
 
   // Compute default open statuses from ALL workflows (exclude done/cancelled)
   const defaultOpenStatuses = useMemo(() => {
-    if (!allStatuses?.length) return undefined
-    const names = new Set(allStatuses.filter((s) => !closedCategories.has(s.category)).map((s) => s.name))
-    return Array.from(names)
+    return openStatusNames(allStatuses)
   }, [allStatuses])
 
   // Capture initial URL state once (before any effects run)
@@ -277,7 +217,7 @@ export function WorkItemListPage() {
     clearTimeout(saveTimerRef.current)
     saveTimerRef.current = setTimeout(() => {
       const s = stateRefs.current
-      const vs: ViewState = {
+      const vs: ProjectViewState = {
         filter: pickSavedFilter(f),
         search: s.search,
         viewMode: s.viewMode,
@@ -370,19 +310,7 @@ export function WorkItemListPage() {
   }, [activeSearchId, activeSearchSnapshot, filter, search, viewMode])
 
   function handleSelectSearch(ss: SavedSearch) {
-    let f: WorkItemFilter = {}
-    if (ss.filters.type?.length) f.type = ss.filters.type
-    if (ss.filters.status?.length) f.status = ss.filters.status
-    if (ss.filters.priority?.length) f.priority = ss.filters.priority
-    if (ss.filters.assignee?.length) f.assignee = ss.filters.assignee
-    if (ss.filters.milestone?.length) f.milestone = ss.filters.milestone
-    if (ss.filters.repositories?.length) f.repositories = ss.filters.repositories
-    if (ss.filters.hierarchy?.length) f.hierarchy = ss.filters.hierarchy
-    if (ss.filters.labels_all?.length) f.labels_all = ss.filters.labels_all
-    if (ss.filters.labels_any?.length) f.labels_any = ss.filters.labels_any
-    if (ss.filters.labels_none?.length) f.labels_none = ss.filters.labels_none
-    const dependency = parseDependency(ss.filters.dependency)
-    if (dependency) f.dependency = dependency
+    let f: WorkItemFilter = savedSearchFilter(ss.filters)
     if (projectLabels) f = pruneLabelIds(f, new Set(projectLabels.map((l) => l.id)))
 
     setFilter(f)

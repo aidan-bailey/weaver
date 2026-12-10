@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "Selecione repositórios",
   "githubApp.title": "Aplicativo do GitHub",
   "githubApp.description": "Permite que os namespaces sincronizem e adicionem repositórios privados pelo aplicativo do GitHub desta instância, em vez de guardar um token de acesso por repositório.",
+  "githubApp.issuesPermission": "Para copiar as issues de repositórios privados, o aplicativo também precisa da permissão de repositório \"Issues: Read-only\". Depois de adicioná-la no GitHub, cada instalação deve aceitar a nova permissão.",
   "githubApp.notConfigured": "O aplicativo do GitHub não está configurado. Defina GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG e GITHUB_APP_PRIVATE_KEY (ou GITHUB_APP_PRIVATE_KEY_FILE) no servidor da API e no worker e reinicie-os. O MANUAL_INSTALL.md explica como registrar o aplicativo.",
   "githubApp.install": "Instalar no GitHub",
   "githubApp.refresh": "Atualizar",

@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "저장소 선택",
   "githubApp.title": "GitHub 앱",
   "githubApp.description": "저장소마다 액세스 토큰을 저장하는 대신, 이 인스턴스의 GitHub 앱을 통해 네임스페이스가 비공개 저장소를 동기화하고 추가할 수 있게 합니다.",
+  "githubApp.issuesPermission": "비공개 저장소의 이슈를 복사하려면 앱에 저장소 권한 \"Issues: Read-only\"도 필요합니다. GitHub에서 추가한 후에는 각 설치에서 새 권한을 수락해야 합니다.",
   "githubApp.notConfigured": "GitHub 앱이 구성되지 않았습니다. API 서버와 워커에 GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY(또는 GITHUB_APP_PRIVATE_KEY_FILE)를 설정한 뒤 다시 시작하세요. 앱 등록 방법은 MANUAL_INSTALL.md에 있습니다.",
   "githubApp.install": "GitHub에 설치",
   "githubApp.refresh": "새로 고침",

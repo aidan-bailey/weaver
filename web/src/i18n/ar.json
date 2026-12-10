@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "اختر المستودعات",
   "githubApp.title": "تطبيق GitHub",
   "githubApp.description": "يتيح لمساحات الأسماء مزامنة المستودعات الخاصة وإضافتها عبر تطبيق GitHub الخاص بهذه النسخة، بدلًا من حفظ رمز وصول لكل مستودع.",
+  "githubApp.issuesPermission": "لنسخ مشكلات المستودعات الخاصة، يحتاج التطبيق أيضًا إلى إذن المستودع \"Issues: Read-only\". بعد إضافته على GitHub، يجب أن يقبل كل تثبيت الإذن الجديد.",
   "githubApp.notConfigured": "تطبيق GitHub غير مُعدّ. اضبط GITHUB_APP_CLIENT_ID وGITHUB_APP_SLUG وGITHUB_APP_PRIVATE_KEY (أو GITHUB_APP_PRIVATE_KEY_FILE) على خادم الواجهة البرمجية والعامل، ثم أعد تشغيلهما. يشرح الملف MANUAL_INSTALL.md كيفية تسجيل التطبيق.",
   "githubApp.install": "التثبيت على GitHub",
   "githubApp.refresh": "تحديث",

@@ -53,6 +53,7 @@ export function GitHubAppCard() {
             {t('githubApp.title')}
           </h3>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('githubApp.description')}</p>
+          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('githubApp.issuesPermission')}</p>
         </div>
         {app?.configured && (
           <div className="flex shrink-0 items-center gap-2">

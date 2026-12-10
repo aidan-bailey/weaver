@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "选择仓库",
   "githubApp.title": "GitHub 应用",
   "githubApp.description": "让命名空间通过本实例的 GitHub 应用同步和添加私有仓库，而无需为每个仓库保存访问令牌。",
+  "githubApp.issuesPermission": "要复制私有仓库的议题，该应用还需要仓库权限 \"Issues: Read-only\"。在 GitHub 上添加后，每个安装都必须接受新权限。",
   "githubApp.notConfigured": "尚未配置 GitHub 应用。请在 API 服务器和 worker 上设置 GITHUB_APP_CLIENT_ID、GITHUB_APP_SLUG 和 GITHUB_APP_PRIVATE_KEY(或 GITHUB_APP_PRIVATE_KEY_FILE)，然后重启它们。注册应用的方法见 MANUAL_INSTALL.md。",
   "githubApp.install": "在 GitHub 上安装",
   "githubApp.refresh": "刷新",

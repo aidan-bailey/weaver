@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "Sélectionnez des dépôts",
   "githubApp.title": "Application GitHub",
   "githubApp.description": "Permet aux espaces de noms de synchroniser et d'ajouter des dépôts privés via l'application GitHub de cette instance, au lieu d'enregistrer un jeton d'accès par dépôt.",
+  "githubApp.issuesPermission": "Pour copier les tickets des dépôts privés, l'application a aussi besoin de l'autorisation de dépôt \"Issues: Read-only\". Après l'avoir ajoutée sur GitHub, chaque installation doit accepter la nouvelle autorisation.",
   "githubApp.notConfigured": "L'application GitHub n'est pas configurée. Définissez GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG et GITHUB_APP_PRIVATE_KEY (ou GITHUB_APP_PRIVATE_KEY_FILE) sur le serveur d'API et le worker, puis redémarrez-les. MANUAL_INSTALL.md explique comment enregistrer l'application.",
   "githubApp.install": "Installer sur GitHub",
   "githubApp.refresh": "Actualiser",

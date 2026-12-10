@@ -836,6 +836,7 @@
   "repositories.formPlaceholder": "Select repositories",
   "githubApp.title": "GitHub App",
   "githubApp.description": "Let namespaces sync private repositories and add repositories through this instance's GitHub App, instead of storing an access token for each repository.",
+  "githubApp.issuesPermission": "To copy the issues of private repositories, the App also needs the repository permission \"Issues: Read-only\". After you add it on GitHub, each installation must accept the new permission.",
   "githubApp.notConfigured": "The GitHub App is not configured. Set GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG and GITHUB_APP_PRIVATE_KEY (or GITHUB_APP_PRIVATE_KEY_FILE) on the API server and the worker, then restart them. MANUAL_INSTALL.md describes how to register the App.",
   "githubApp.install": "Install on GitHub",
   "githubApp.refresh": "Refresh",

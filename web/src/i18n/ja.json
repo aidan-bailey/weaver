@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "リポジトリを選択",
   "githubApp.title": "GitHub アプリ",
   "githubApp.description": "リポジトリごとにアクセストークンを保存する代わりに、このインスタンスの GitHub アプリを使って、ネームスペースがプライベートリポジトリを同期・追加できるようにします。",
+  "githubApp.issuesPermission": "プライベートリポジトリの Issue をコピーするには、アプリにリポジトリ権限 \"Issues: Read-only\" も必要です。GitHub で追加した後、各インストールで新しい権限を承認する必要があります。",
   "githubApp.notConfigured": "GitHub アプリが設定されていません。API サーバーとワーカーに GITHUB_APP_CLIENT_ID、GITHUB_APP_SLUG、GITHUB_APP_PRIVATE_KEY(または GITHUB_APP_PRIVATE_KEY_FILE)を設定して再起動してください。アプリの登録方法は MANUAL_INSTALL.md にあります。",
   "githubApp.install": "GitHub にインストール",
   "githubApp.refresh": "更新",

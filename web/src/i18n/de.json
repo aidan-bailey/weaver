@@ -1313,6 +1313,7 @@
   "repositories.formPlaceholder": "Repositorys auswählen",
   "githubApp.title": "GitHub-App",
   "githubApp.description": "Namensräume können private Repositorys über die GitHub-App dieser Instanz synchronisieren und hinzufügen, statt für jedes Repository ein Zugangstoken zu speichern.",
+  "githubApp.issuesPermission": "Um die Issues privater Repositorys zu kopieren, braucht die App zusätzlich die Repository-Berechtigung \"Issues: Read-only\". Nachdem Sie sie auf GitHub hinzugefügt haben, muss jede Installation die neue Berechtigung akzeptieren.",
   "githubApp.notConfigured": "Die GitHub-App ist nicht konfiguriert. Setzen Sie GITHUB_APP_CLIENT_ID, GITHUB_APP_SLUG und GITHUB_APP_PRIVATE_KEY (oder GITHUB_APP_PRIVATE_KEY_FILE) auf dem API-Server und dem Worker und starten Sie beide neu. MANUAL_INSTALL.md beschreibt die Registrierung der App.",
   "githubApp.install": "Auf GitHub installieren",
   "githubApp.refresh": "Aktualisieren",

@@ -77,6 +77,17 @@ export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
   return params
 }
 
+/**
+ * Whether the URL holds any param. A page pinned to one view passes `includeView = false`: a link
+ * that names only a view is no shared link, so it counts as empty.
+ */
+export function urlHasGlobalItemsParams(sp: URLSearchParams, includeView = true): boolean {
+  for (const key of sp.keys()) {
+    if (includeView || key !== 'view') return true
+  }
+  return false
+}
+
 /** The URL for `params`, leaving out whatever is at its default. */
 export function buildGlobalItemsParams(params: GlobalItemsParams): URLSearchParams {
   const sp = new URLSearchParams()

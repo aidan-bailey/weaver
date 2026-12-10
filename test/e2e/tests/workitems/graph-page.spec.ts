@@ -153,6 +153,18 @@ test.describe('Graph page', () => {
     await expect(page).toHaveURL(/[?&]status_category=todo(%2C|,)in_progress/);
   });
 
+  test('an All-level link that names only a view starts on open categories', async ({ request, testUser, testProject, page }) => {
+    await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto('/d/graph?view=list');
+    await waitReady(page);
+
+    // The first-visit filter applies, and the stray view leaves the URL.
+    await expect(page).toHaveURL(/[?&]status_category=todo(%2C|,)in_progress/);
+    await expect(page).not.toHaveURL(/[?&]view=/);
+    expect(await layoutCount(page)).toBe(1);
+  });
+
   test('a viewer gets no New button', async ({ browser, request, testUser, testProject, page }) => {
     await createBlockedPair(request, testUser.token, testProject.key);
 

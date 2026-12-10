@@ -11,6 +11,7 @@ import {
   categoryStatus,
   parseGlobalItemsParams,
   toGlobalItemFilter,
+  urlHasGlobalItemsParams,
   type GlobalItemsParams,
 } from '@/utils/globalItemsParams'
 import { STATUS_CATEGORIES, type StatusCategory } from '@/utils/globalView'
@@ -42,8 +43,8 @@ export interface GlobalItemsFilters {
 
 /**
  * The All-level Items pages' filter state, kept in the URL, with the options the
- * filter bar offers. With `defaultStatus`, a visit whose URL has no search params
- * starts on that status filter, and `clear` returns to it.
+ * filter bar offers. With `defaultStatus`, a visit whose URL has no search params,
+ * or only a `view`, starts on that status filter, and `clear` returns to it.
  */
 export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] }): GlobalItemsFilters {
   const { t } = useTranslation()
@@ -61,14 +62,17 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
   // to the URL once, and report `ready` only when the URL carries it, so a page
   // never queries before the filter is in place. The router applies the write in a
   // transition, so state set beside it could commit first. `settled` latches once
-  // the URL has params, so emptying the filter later leaves it empty.
-  const [settled, setSettled] = useState(() => !defaultStatus?.length || searchParams.size > 0)
-  const ready = settled || searchParams.size > 0
+  // the URL has params, so emptying the filter later leaves it empty. A page with a
+  // default status shows one view, so a URL with only a `view` counts as empty, and
+  // the write drops it (the URL leaves out the default view, `list`).
+  const hasParams = urlHasGlobalItemsParams(searchParams, !defaultStatus?.length)
+  const [settled, setSettled] = useState(() => !defaultStatus?.length || hasParams)
+  const ready = settled || hasParams
   useEffect(() => {
     if (settled) return
-    if (searchParams.size > 0) setSettled(true)
-    else setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [] }), { replace: true })
-  }, [settled, searchParams, defaultStatus, setSearchParams])
+    if (hasParams) setSettled(true)
+    else setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [], view: 'list' }), { replace: true })
+  }, [settled, hasParams, defaultStatus, setSearchParams])
 
   // The search box keeps its own text and writes it to the URL once typing pauses.
   // A `q` that changes any other way (a namespace switch, back or forward, Clear)

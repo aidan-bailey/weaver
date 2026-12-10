@@ -45,6 +45,8 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   const [actionError, setActionError] = useState<string | null>(null)
   // A failed send shows under the box, where its text is put back.
   const [sendError, setSendError] = useState<string | null>(null)
+  // Each send bumps it, so the transcript scrolls to the message.
+  const [sentCount, setSentCount] = useState(0)
   const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend } =
     useAssistantConversation(true, conversationId)
   const state = useMemo(
@@ -95,6 +97,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
 
   /** Resolves true when the message was accepted; on false the box puts the text back. */
   const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
+    setSentCount((n) => n + 1)
     setActionError(null)
     setSendError(null)
     const tags = tagged.map((tag) => tag.ref)
@@ -202,6 +205,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
             onRetry={lastUser?.text && !turnInFlight && conversationId !== null ? () => void doSend(lastUser.text, lastUser.tags) : null}
             onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
             olderStatus={olderStatus}
+            sentCount={sentCount}
             webUrl={status.data?.web_url}
           />
         ) : loadError && !gone ? (

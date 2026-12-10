@@ -88,6 +88,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const [actionError, setActionError] = useState<string | null>(null)
   // A failed send shows under the box, where its text is put back.
   const [sendError, setSendError] = useState<string | null>(null)
+  // Each send bumps it, so the transcript scrolls to the message.
+  const [sentCount, setSentCount] = useState(0)
   // Both errors belong to the chat they came from: the pane stays mounted across picks, so showing
   // another chat drops them. A chat is its item (a draft and the chat its first send creates are one),
   // or General; null while the shown chat is not listed yet, which keeps them as they are.
@@ -155,6 +157,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
 
   /** Resolves true when the message was accepted; on false the box puts the text back. */
   const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
+    setSentCount((n) => n + 1)
     const tags = tagged.map((tag) => tag.ref)
     setActionError(null)
     setSendError(null)
@@ -270,6 +273,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
             onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
             olderStatus={olderStatus}
+            sentCount={sentCount}
             webUrl={status.data?.web_url}
           />
         ) : loadError ? (

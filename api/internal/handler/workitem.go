@@ -89,6 +89,7 @@ type workItemResponse struct {
 	BlockerSummary   model.BlockerSummary   `json:"blocker_summary"`
 	Visibility       string                     `json:"visibility"`
 	Labels           []string                   `json:"labels"`
+	LabelDetails     []model.ItemLabel          `json:"label_details"`
 	Repositories     []model.WorkItemRepoSummary `json:"repositories,omitempty"`
 	Complexity       *int                       `json:"complexity,omitempty"`
 	CustomFields     map[string]interface{} `json:"custom_fields"`
@@ -129,6 +130,7 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 		BlockerSummary:   item.BlockerSummary,
 		Visibility:       item.Visibility,
 		Labels:           item.Labels,
+		LabelDetails:     item.LabelDetails,
 		Repositories:     item.Repositories,
 		Complexity:       item.Complexity,
 		CustomFields:     item.CustomFields,
@@ -144,6 +146,9 @@ func toWorkItemResponse(item *model.WorkItem, projectKey, baseURL, namespaceSlug
 	}
 	if resp.Labels == nil {
 		resp.Labels = []string{}
+	}
+	if resp.LabelDetails == nil {
+		resp.LabelDetails = []model.ItemLabel{}
 	}
 	if resp.CustomFields == nil {
 		resp.CustomFields = map[string]interface{}{}
@@ -262,6 +267,74 @@ func (h *WorkItemHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusCreated, resp)
 }
 
+// changeLabelsRequest is the body of POST .../items/{itemNumber}/labels. Each
+// entry is a label id or a name; either list may be left out.
+type changeLabelsRequest struct {
+	Add    []string `json:"add"`
+	Remove []string `json:"remove"`
+}
+
+// ChangeLabels handles POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/labels
+// and returns the updated item.
+func (h *WorkItemHandler) ChangeLabels(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	itemNumber, ok := parseItemNumber(w, r)
+	if !ok {
+		return
+	}
+	var req changeLabelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+
+	projectKey := chi.URLParam(r, "projectKey")
+	item, err := h.items.ChangeLabels(r.Context(), info, projectKey, itemNumber, req.Add, req.Remove)
+	if err != nil {
+		handleWorkItemError(w, r, err, "failed to change work item labels")
+		return
+	}
+
+	resp := toWorkItemResponse(item, projectKey, h.baseURL, chi.URLParam(r, "namespace"))
+	if slaMap := h.sla.ComputeSLAForItems(r.Context(), projectKey, []model.WorkItem{*item}); slaMap != nil {
+		resp.SLA = slaMap[item.ID]
+	}
+	writeData(w, http.StatusOK, resp)
+}
+
+// maxLabelFilterEntries caps one label filter list, so a request cannot make
+// the query carry an unbounded number of conditions.
+const maxLabelFilterEntries = 50
+
+// parseLabelFilterList parses a comma-separated list of label ids and names.
+// Blanks and padding are dropped, a canonical UUID (model.ParseLabelID) goes to
+// IDs and any other entry to Names as typed: the query compares names
+// case-insensitively. It returns a message for a 400 when the list is longer
+// than maxLabelFilterEntries.
+func parseLabelFilterList(raw string) (model.LabelFilterList, string) {
+	var list model.LabelFilterList
+	n := 0
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if n++; n > maxLabelFilterEntries {
+			return model.LabelFilterList{}, fmt.Sprintf("too many labels in filter (max %d)", maxLabelFilterEntries)
+		}
+		if id, ok := model.ParseLabelID(part); ok {
+			list.IDs = append(list.IDs, id)
+			continue
+		}
+		list.Names = append(list.Names, part)
+	}
+	return list, ""
+}
+
 // parseWorkItemListFilter parses the work item list query parameters shared by
 // the per-project and the global list endpoints. It returns the filter, or a
 // non-empty message for a 400 response.
@@ -347,6 +420,31 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 		}
 	}
 
+	// Parse the label lists; label is a deprecated alias of labels_all.
+	labelOld := q.Get("label")
+	labelsAll := q.Get("labels_all")
+	if labelOld != "" && labelsAll != "" {
+		return nil, "cannot use both 'label' and 'labels_all' parameters"
+	}
+	if labelOld != "" {
+		log.Ctx(ctx).Warn().Msg("deprecated: use 'labels_all' query param instead of 'label'")
+		labelsAll = labelOld
+	}
+	for _, l := range []struct {
+		raw string
+		dst *model.LabelFilterList
+	}{
+		{labelsAll, &filter.LabelsAll},
+		{q.Get("labels_any"), &filter.LabelsAny},
+		{q.Get("labels_none"), &filter.LabelsNone},
+	} {
+		list, msg := parseLabelFilterList(l.raw)
+		if msg != "" {
+			return nil, msg
+		}
+		*l.dst = list
+	}
+
 	// Parse repositories (multi-value; "none" = items with no linked repository)
 	if raw := q.Get("repositories"); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
@@ -361,11 +459,6 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 			}
 			filter.SourceRepoIDs = append(filter.SourceRepoIDs, id)
 		}
-	}
-
-	// Parse label
-	if v := q.Get("label"); v != "" {
-		filter.Labels = strings.Split(v, ",")
 	}
 
 	// Parse parent

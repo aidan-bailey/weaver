@@ -36,7 +36,7 @@ func findItemsTool(set string) mcp.Tool {
 "assignee":{"type":"string","description":"Email, exact name, 'me' or 'unassigned'"},
 "milestone":{"type":"array","items":{"type":"string"},"description":"Milestone names (needs project), or ['none']"},
 "repositories":{"type":"array","items":{"type":"string"},"description":"Linked repository names, or ['none']"},
-"label":{"type":"array","items":{"type":"string"}},
+"label":{"type":"array","items":{"type":"string"},"description":"Items carrying all of these"},
 "queue":{"type":"array","items":{"type":"string"},"description":"One queue name; needs project"},
 "parent":{"type":"string","description":"Parent item reference, or 'none' for top-level items"},
 "has_parent":{"type":"boolean"},
@@ -431,7 +431,7 @@ func findByFilters(a findItemsArgs) *mcp.CallToolResult {
 	setList("status_category", a.StatusCategory)
 	setList("priority", a.Priority)
 	setList("type", a.Type)
-	setList("label", a.Label)
+	setList("labels_all", a.Label) // every one of them; ?label= is its deprecated alias
 	if len(a.Status) > 0 {
 		names := make([]string, len(a.Status))
 		for i, s := range a.Status {

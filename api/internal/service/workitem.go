@@ -273,6 +273,7 @@ type WorkItemService struct {
 	repoLinks       WorkItemSourceRepoRepository
 	repoCatalog     WorkItemSourceRepoCatalog
 	repoAssignments WorkItemSourceRepoAssignments
+	labels          WorkItemLabelStore
 }
 
 // WorkItemServiceOption configures a WorkItemService at construction time.
@@ -457,9 +458,6 @@ func (s *WorkItemService) createWorkItem(
 	if err := validateWorkItemDescription(input.Description); err != nil {
 		return nil, err
 	}
-	if err := validateWorkItemLabels(input.Labels); err != nil {
-		return nil, err
-	}
 	if err := validateWorkItemCustomFields(input.CustomFields); err != nil {
 		return nil, err
 	}
@@ -518,6 +516,24 @@ func (s *WorkItemService) createWorkItem(
 		return nil, repoErr
 	}
 
+	// Resolve the labels against what reaches the new item: the repositories
+	// it will be linked to count.
+	linkedRepoIDs := make([]uuid.UUID, len(createRepos))
+	for i, r := range createRepos {
+		linkedRepoIDs[i] = r.ID
+	}
+	reach, err := s.itemReach(ctx, project.ID, linkedRepoIDs)
+	if err != nil {
+		return nil, err
+	}
+	newLabels, err := resolveLabelEntries(input.Labels, reach)
+	if err != nil {
+		return nil, err
+	}
+	if len(newLabels) > model.MaxWorkItemLabels {
+		return nil, labelLimitError()
+	}
+
 	// Validate complexity against project settings
 	if input.Complexity != nil {
 		if err := validateComplexity(*input.Complexity, project.AllowedComplexityValues); err != nil {
@@ -532,10 +548,6 @@ func (s *WorkItemService) createWorkItem(
 		}
 	}
 
-	labels := input.Labels
-	if labels == nil {
-		labels = []string{}
-	}
 	customFields := input.CustomFields
 	if customFields == nil {
 		customFields = map[string]interface{}{}
@@ -614,7 +626,6 @@ func (s *WorkItemService) createWorkItem(
 		AssigneeID:     input.AssigneeID,
 		ReporterID:     info.UserID,
 		Visibility:     input.Visibility,
-		Labels:         labels,
 		Complexity:     input.Complexity,
 		CustomFields:   customFields,
 		DueDate:        input.DueDate,
@@ -649,6 +660,22 @@ func (s *WorkItemService) createWorkItem(
 		}
 	}
 	s.linkReposOnCreate(ctx, info, item.ID, createRepos)
+
+	// Labels are attached after the repository links, which a repository
+	// label needs to reach the item. Creating an item with labels records no
+	// labeled events: they are part of its start, and the created event
+	// covers them. The item exists now, so a failed attach is logged and
+	// create carries on, as linkReposOnCreate does: a 500 here would hide the
+	// item from a client that then retries into a duplicate. The response is
+	// re-fetched below, so it shows the item without the labels.
+	item.LabelDetails = itemLabels(newLabels)
+	item.Labels = labelNames(item.LabelDetails)
+	if len(newLabels) > 0 {
+		if err := s.labels.ChangeItemLabels(ctx, item.ID, labelIDs(item.LabelDetails), nil, labelActor(info)); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Msg("failed to attach labels on create")
+			item.LabelDetails, item.Labels = []model.ItemLabel{}, []string{}
+		}
+	}
 
 	// Publish assignment notification if item was created with an assignee
 	s.publishAssignment(ctx, projectKey, item, info.UserID)
@@ -806,6 +833,26 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 	item, err := s.items.GetByProjectAndNumber(ctx, project.ID, itemNumber)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	// Resolve the labels before anything is written, so a name that matches
+	// nothing refuses the whole request.
+	var labelPlan *pendingLabels
+	if input.Labels != nil {
+		reach, err := s.existingItemReach(ctx, item)
+		if err != nil {
+			return nil, nil, err
+		}
+		// A label already on the item is kept even if it no longer reaches
+		// it, so writing back what a read returned never fails.
+		wanted, err := resolveLabelEntries(*input.Labels, reachAndCurrent(reach, item.LabelDetails))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(wanted) > model.MaxWorkItemLabels {
+			return nil, nil, labelLimitError()
+		}
+		labelPlan = planLabels(item, itemLabels(wanted))
 	}
 
 	// Track field changes for watcher notifications
@@ -1055,19 +1102,6 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 		}
 	}
 
-	if input.Labels != nil {
-		if err := validateWorkItemLabels(*input.Labels); err != nil {
-			return nil, nil, err
-		}
-		oldLabels := strings.Join(item.Labels, ",")
-		newLabels := strings.Join(*input.Labels, ",")
-		if oldLabels != newLabels {
-			s.recordFieldChange(ctx, item.ID, info, "labels", oldLabels, newLabels)
-			watcherChanges = append(watcherChanges, fieldChange{"labels", oldLabels, newLabels})
-			item.Labels = *input.Labels
-		}
-	}
-
 	if input.ClearComplexity {
 		if item.Complexity != nil {
 			s.recordEvent(ctx, item.ID, info, "complexity_cleared", strPtr("complexity"), strPtr(strconv.Itoa(*item.Complexity)), nil)
@@ -1220,6 +1254,14 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 			s.recordEvent(ctx, item.ID, info, "estimate_set", strPtr("estimated_seconds"), strPtr(oldVal), strPtr(newVal))
 			item.EstimatedSeconds = input.EstimatedSeconds
 		}
+	}
+
+	if labelPlan != nil {
+		oldNames, newNames, err := s.applyLabels(ctx, info, item, labelPlan)
+		if err != nil {
+			return nil, nil, err
+		}
+		watcherChanges = append(watcherChanges, fieldChange{"labels", oldNames, newNames})
 	}
 
 	if err := s.items.Update(ctx, item); err != nil {
@@ -2908,19 +2950,6 @@ func validateWorkItemDescription(desc *string) error {
 	}
 	if len(*desc) > model.MaxWorkItemDescriptionLen {
 		return fmt.Errorf("description exceeds %d characters: %w", model.MaxWorkItemDescriptionLen, model.ErrValidation)
-	}
-	return nil
-}
-
-// validateWorkItemLabels caps both the number and per-label length of labels.
-func validateWorkItemLabels(labels []string) error {
-	if len(labels) > model.MaxWorkItemLabels {
-		return fmt.Errorf("too many labels (max %d): %w", model.MaxWorkItemLabels, model.ErrValidation)
-	}
-	for _, l := range labels {
-		if len(l) > model.MaxWorkItemLabelLen {
-			return fmt.Errorf("label exceeds %d characters: %w", model.MaxWorkItemLabelLen, model.ErrValidation)
-		}
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ import {
 } from '@/api/repositories'
 import type { CreateRepoInput, UpdateRepoInput } from '@/api/repositories'
 import { namespacedKey } from '@/utils/namespacedKey'
+import { invalidateProjectLabelReach } from './useLabels'
 import { hasPendingSync } from '@/utils/sourceRepo'
 
 /** Poll the catalog this often while a repository waits for the worker. */
@@ -93,7 +94,8 @@ export function useAssignProjectRepo(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (repoId: string) => assignProjectRepo(projectKey, repoId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: projectReposKey(projectKey) }),
+    onSuccess: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: projectReposKey(projectKey) }), invalidateProjectLabelReach(qc, projectKey)]),
   })
 }
 
@@ -101,7 +103,8 @@ export function useUnassignProjectRepo(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (repoId: string) => unassignProjectRepo(projectKey, repoId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: projectReposKey(projectKey) }),
+    onSuccess: () =>
+      Promise.all([qc.invalidateQueries({ queryKey: projectReposKey(projectKey) }), invalidateProjectLabelReach(qc, projectKey)]),
   })
 }
 

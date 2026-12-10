@@ -757,6 +757,59 @@ func (c *Client) UnlinkItemRepo(projectKey string, itemNumber int, repoID string
 	return err
 }
 
+// Label is a label record as GET .../projects/{key}/labels returns it
+// (labelResponse in api/internal/handler/label.go).
+type Label struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Color          string `json:"color"`
+	Description    string `json:"description"`
+	Scope          string `json:"scope"` // global, namespace, project or repository
+	RepositoryName string `json:"repository_name,omitempty"`
+}
+
+// QualifiedName is the name a request accepts and a work item lists: a
+// repository's label is written <repository>/<label>, any other by its name.
+func (l Label) QualifiedName() string {
+	if l.RepositoryName != "" {
+		return l.RepositoryName + "/" + l.Name
+	}
+	return l.Name
+}
+
+// ListProjectLabels lists every label that reaches a project.
+func (c *Client) ListProjectLabels(projectKey string) ([]Label, error) {
+	var labels []Label
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/labels", url.PathEscape(projectKey))
+	if err := c.getData(path, "labels", &labels); err != nil {
+		return nil, err
+	}
+	return labels, nil
+}
+
+// ChangeItemLabels adds and removes labels (names or ids) on a work item in
+// one request and returns the updated item.
+func (c *Client) ChangeItemLabels(projectKey string, itemNumber int, add, remove []string) (*WorkItem, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/labels", url.PathEscape(projectKey), itemNumber)
+	body := struct {
+		Add    []string `json:"add,omitempty"`
+		Remove []string `json:"remove,omitempty"`
+	}{add, remove}
+	data, err := c.doRequest("POST", path, body)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var item WorkItem
+	if err := json.Unmarshal(resp.Data, &item); err != nil {
+		return nil, fmt.Errorf("decode work item: %w", err)
+	}
+	return &item, nil
+}
+
 func (c *Client) ListAttachments(projectKey string, itemNumber int) ([]Attachment, error) {
 	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/attachments", url.PathEscape(projectKey), itemNumber)
 	data, err := c.doRequest("GET", path, nil)

@@ -11,9 +11,10 @@ import (
 )
 
 // get_projects: the namespaces and projects the caller can see, or chosen
-// projects with their statuses, milestones, repositories, members and queues.
+// projects with their statuses, milestones, repositories, members, queues and
+// labels.
 
-var getProjectsIncludes = []string{"statuses", "milestones", "repositories", "members", "queues"}
+var getProjectsIncludes = []string{"statuses", "milestones", "repositories", "members", "queues", "labels"}
 
 var getProjectsDefaultIncludes = []string{"statuses", "milestones", "repositories"}
 
@@ -22,7 +23,7 @@ func getProjectsTool(string) mcp.Tool {
 		"Without projects: every namespace and project you can see, with open and in-progress counts. With projects: each one's details and, by default, its statuses, milestones and repositories.",
 		`{"type":"object","properties":{
 "projects":{"type":"array","items":{"type":"string"},"description":"Project references: KEY or namespace/KEY"},
-"include":{"type":"array","items":{"type":"string","enum":["statuses","milestones","repositories","members","queues"]},"description":"Sections to add. Default: statuses, milestones, repositories"}}}`)
+"include":{"type":"array","items":{"type":"string","enum":["statuses","milestones","repositories","members","queues","labels"]},"description":"Sections to add. Default: statuses, milestones, repositories"}}}`)
 }
 
 type getProjectsArgs struct {
@@ -306,6 +307,21 @@ func projectSection(nc *Client, key, section string) string {
 			var sb strings.Builder
 			for _, m := range members {
 				fmt.Fprintf(&sb, "- %s <%s> · %s\n", m.DisplayName, m.Email, m.Role)
+			}
+			return sb.String(), nil
+		})
+	case "labels":
+		return sectionOrError("Labels", func() (string, error) {
+			labels, err := nc.ListProjectLabels(key)
+			if err != nil {
+				return "", err
+			}
+			var sb strings.Builder
+			for _, l := range labels {
+				fmt.Fprintf(&sb, "- %s · %s\n", l.QualifiedName(), l.Scope)
+				if strings.TrimSpace(l.Description) != "" {
+					fmt.Fprintf(&sb, "  %s\n", oneLine(l.Description))
+				}
 			}
 			return sb.String(), nil
 		})

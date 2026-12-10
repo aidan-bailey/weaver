@@ -54,7 +54,15 @@ type MilestonePage struct {
 type MilestoneStats struct {
 	ByType     map[string]StatusCount `json:"by_type"`
 	ByPriority map[string]StatusCount `json:"by_priority"`
-	ByLabel    map[string]int         `json:"by_label"`
+	ByLabel    map[string]int         `json:"by_label"` // keyed by qualified label name
+	// LabelCounts holds the same counts with each label's details, most used first.
+	LabelCounts []MilestoneLabelCount `json:"label_counts"`
+}
+
+// MilestoneLabelCount is the number of a milestone's items carrying a label.
+type MilestoneLabelCount struct {
+	Label ItemLabel `json:"label"`
+	Count int       `json:"count"`
 }
 
 // StatusCount holds open and closed counts for an aggregate bucket.

@@ -86,7 +86,7 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 			Description:   &desc,
 			Priority:      item.Priority,
 			AssigneeID:    assignee,
-			Labels:        append([]string(nil), item.Labels...),
+			Labels:        splitLabelIDs(item.LabelDetails, e.SourceRepositoryID),
 			Complexity:    complexity,
 			ParentID:      parent,
 			QueueID:       item.QueueID,
@@ -163,6 +163,21 @@ func (s *WorkItemService) Split(ctx context.Context, info *model.AuthInfo, proje
 
 	s.attachRepoSummaries(ctx, created)
 	return created, nil
+}
+
+// splitLabelIDs is the ids of the labels a split item takes from the
+// original: every label that is not a repository label, and the repository
+// labels of the repository the item takes. Ids, not names: a repository
+// label's name is qualified by its repository, which the item no longer has
+// the other repositories of.
+func splitLabelIDs(labels []model.ItemLabel, repoID uuid.UUID) []string {
+	ids := make([]string, 0, len(labels))
+	for _, l := range labels {
+		if l.Scope != model.LabelScopeRepository || (l.RepositoryID != nil && *l.RepositoryID == repoID) {
+			ids = append(ids, l.ID.String())
+		}
+	}
+	return ids
 }
 
 // splitCopyable returns the original's assignee, complexity and parent to copy

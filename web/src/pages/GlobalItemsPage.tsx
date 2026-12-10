@@ -137,6 +137,10 @@ export function GlobalItemsPage() {
     assignee: params.assignee.length ? params.assignee : undefined,
     milestone: params.milestone.length ? params.milestone : undefined,
     repositories: params.repositories.length ? params.repositories : undefined,
+    // No control here (labels differ per project), but a link may carry them and the summary count must show.
+    labels_all: params.labels_all.length ? params.labels_all : undefined,
+    labels_any: params.labels_any.length ? params.labels_any : undefined,
+    labels_none: params.labels_none.length ? params.labels_none : undefined,
   }
 
   function handleFilterChange(next: WorkItemFilter) {
@@ -148,6 +152,9 @@ export function GlobalItemsPage() {
       assignee: next.assignee ?? [],
       milestone: next.milestone ?? [],
       repositories: next.repositories ?? [],
+      labels_all: next.labels_all ?? [],
+      labels_any: next.labels_any ?? [],
+      labels_none: next.labels_none ?? [],
     }))
   }
 
@@ -155,7 +162,7 @@ export function GlobalItemsPage() {
     clearTimeout(searchTimer.current)
     writtenQ.current = ''
     setSearch('')
-    updateParams((p) => ({ ...p, namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [], label: '', q: '' }))
+    updateParams((p) => ({ ...p, namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], q: '' }))
   }
 
   function handleSort(sortKey: string) {

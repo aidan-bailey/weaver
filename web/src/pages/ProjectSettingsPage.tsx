@@ -25,6 +25,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { TeamsPage } from './TeamsPage'
 import { ProjectRepositoriesTab } from '@/components/repositories/ProjectRepositoriesTab'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
+import { LabelManager } from '@/components/labels/LabelManager'
 import type { UserSearchResult } from '@/api/users'
 
 function TruncatedName({ name, className }: { name: string; className?: string }) {
@@ -346,6 +347,7 @@ export function ProjectSettingsPage() {
       { key: 'invites', label: t('projects.settings.tab.invites') },
       { key: 'workItems', label: t('projects.settings.tab.workItems') },
       { key: 'repositories', label: t('projects.settings.tab.repositories') },
+      { key: 'labels', label: t('labels.tab') },
       { key: 'assistantSkills', label: t('assistantSkills.tab') },
     ] : []),
   ]
@@ -752,6 +754,15 @@ export function ProjectSettingsPage() {
 
       {/* ───── Repositories tab ───── */}
       {effectiveTab === 'repositories' && <ProjectRepositoriesTab />}
+
+      {/* ───── Labels tab ───── */}
+      {effectiveTab === 'labels' && (
+        <LabelManager
+          scopeRef={{ scope: 'project', namespace: activeNamespace?.slug ?? 'default', projectKey: project.key }}
+          canManage={canManageMembers}
+          title={t('labels.manager.titleProject', { name: project.key })}
+        />
+      )}
 
       {/* ───── Invites tab ───── */}
       {effectiveTab === 'invites' && (

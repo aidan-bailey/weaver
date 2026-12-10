@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -118,7 +119,6 @@ func (f *srFakeCatalog) SoftDelete(_ context.Context, id uuid.UUID) error {
 type srFakeAssignments struct {
 	catalog *srFakeCatalog
 	pairs   map[[2]uuid.UUID]bool // {projectID, repoID}
-	cleared []uuid.UUID
 }
 
 func newSRFakeAssignments(c *srFakeCatalog) *srFakeAssignments {
@@ -160,16 +160,6 @@ func (f *srFakeAssignments) ListByProject(_ context.Context, projectID uuid.UUID
 	return out, nil
 }
 
-func (f *srFakeAssignments) UnassignAllForProject(_ context.Context, projectID uuid.UUID) error {
-	for key := range f.pairs {
-		if key[0] == projectID {
-			delete(f.pairs, key)
-		}
-	}
-	f.cleared = append(f.cleared, projectID)
-	return nil
-}
-
 type srFakeEncryptor struct{ err error }
 
 func (f srFakeEncryptor) Encrypt(s string) (string, error) {
@@ -190,6 +180,65 @@ func (f *srFakePublisher) Publish(subject string, data any) error {
 	return nil
 }
 
+// srFakeLabelOps is RepoLabelOps over the fake catalog and assignments, with
+// no labels of its own: it reports the clash, strips and item refs it is given.
+type srFakeLabelOps struct {
+	catalog     *srFakeCatalog
+	assignments *srFakeAssignments
+	clash       []string
+	stripped    []model.StrippedLabel
+	refs        []model.ItemRef
+	err         error
+	calls       []string
+}
+
+var _ RepoLabelOps = (*srFakeLabelOps)(nil)
+
+func (f *srFakeLabelOps) AssignRepo(ctx context.Context, projectID, repoID uuid.UUID) (bool, []string, error) {
+	f.calls = append(f.calls, "AssignRepo")
+	if f.err != nil {
+		return false, nil, f.err
+	}
+	if len(f.clash) > 0 {
+		return false, f.clash, nil
+	}
+	created, err := f.assignments.Assign(ctx, projectID, repoID)
+	return created, nil, err
+}
+
+func (f *srFakeLabelOps) UnassignRepo(ctx context.Context, projectID, repoID uuid.UUID) ([]model.StrippedLabel, error) {
+	f.calls = append(f.calls, "UnassignRepo")
+	if f.err != nil {
+		return nil, f.err
+	}
+	if err := f.assignments.Unassign(ctx, projectID, repoID); err != nil {
+		return nil, err
+	}
+	return f.stripped, nil
+}
+
+func (f *srFakeLabelOps) DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]model.ItemRef, error) {
+	f.calls = append(f.calls, "DeleteRepo")
+	if f.err != nil {
+		return nil, f.err
+	}
+	if err := f.catalog.SoftDelete(ctx, repoID); err != nil {
+		return nil, err
+	}
+	return f.refs, nil
+}
+
+// srFakeStripRecorder records the strips it is asked to write events for.
+type srFakeStripRecorder struct {
+	infos    []*model.AuthInfo
+	stripped [][]model.StrippedLabel
+}
+
+func (f *srFakeStripRecorder) RecordLabelsStripped(_ context.Context, info *model.AuthInfo, stripped []model.StrippedLabel) {
+	f.infos = append(f.infos, info)
+	f.stripped = append(f.stripped, stripped)
+}
+
 // --- Test environment ---
 
 type srTestEnv struct {
@@ -197,6 +246,8 @@ type srTestEnv struct {
 	catalog     *srFakeCatalog
 	assignments *srFakeAssignments
 	publisher   *srFakePublisher
+	labelOps    *srFakeLabelOps
+	recorder    *srFakeStripRecorder
 	nsRepo      *mockNamespaceRepo
 	nsMembers   *mockNamespaceMemberRepo
 	members     *mockProjectMemberRepo
@@ -231,6 +282,13 @@ func newSRTestEnv(t *testing.T) *srTestEnv {
 		Encryptor:   srFakeEncryptor{},
 	})
 	e.svc.SetPublisher(e.publisher)
+	e.labelOps = &srFakeLabelOps{catalog: e.catalog, assignments: e.assignments}
+	e.recorder = &srFakeStripRecorder{}
+	e.svc.SetLabelOps(e.labelOps, e.recorder)
+	flags := &mockFlagSettings{settings: map[string]*model.SystemSetting{
+		"semantic_search": {Key: "semantic_search", Value: json.RawMessage("true")},
+	}}
+	e.svc.SetEmbedCache(NewFeatureFlagCache("semantic_search", time.Minute, flags))
 	return e
 }
 
@@ -997,4 +1055,120 @@ func sameIDs(a, b []uuid.UUID) bool {
 		}
 	}
 	return true
+}
+
+// --- Reach changes: labels ---
+
+func TestAssignProjectRepo_LabelClash(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.labelOps.clash = []string{"api", "Docs"}
+
+	_, _, err := e.svc.AssignProjectRepo(context.Background(), e.projectUser(model.ProjectRoleOwner), "TEST", repo.ID)
+	if !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("error = %v, want ErrConflict", err)
+	}
+	if key, params := model.ErrorKey(err); key != "repo_label_clash" || params["names"] != "api, Docs" {
+		t.Errorf("error key %q params %v, want repo_label_clash naming api, Docs", key, params)
+	}
+	if ok, _ := e.assignments.IsAssigned(context.Background(), e.project.ID, repo.ID); ok {
+		t.Errorf("the clashing repository was assigned")
+	}
+}
+
+func TestSourceRepoReach_StoreErrors(t *testing.T) {
+	boom := errors.New("boom")
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.labelOps.err = boom
+	owner := e.projectUser(model.ProjectRoleOwner)
+
+	if _, _, err := e.svc.AssignProjectRepo(context.Background(), owner, "TEST", repo.ID); !errors.Is(err, boom) {
+		t.Errorf("assign error = %v, want the store's", err)
+	}
+	if err := e.svc.UnassignProjectRepo(context.Background(), owner, "TEST", repo.ID); !errors.Is(err, boom) {
+		t.Errorf("unassign error = %v, want the store's", err)
+	}
+	if err := e.svc.DeleteNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", repo.ID); !errors.Is(err, boom) {
+		t.Errorf("delete error = %v, want the store's", err)
+	}
+	if len(e.recorder.stripped) != 0 || len(e.publisher.subjects) != 0 {
+		t.Errorf("a failed change recorded events %v or published %v", e.recorder.stripped, e.publisher.subjects)
+	}
+}
+
+func TestUnassignProjectRepo_RecordsStrippedLabels(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	info := e.projectUser(model.ProjectRoleOwner)
+	if _, _, err := e.svc.AssignProjectRepo(context.Background(), info, "TEST", repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	stripped := []model.StrippedLabel{{WorkItemID: uuid.New(), ProjectID: e.project.ID, Label: model.ItemLabel{ID: uuid.New(), Name: "api"}}}
+	e.labelOps.stripped = stripped
+
+	if err := e.svc.UnassignProjectRepo(context.Background(), info, "TEST", repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.recorder.stripped) != 1 || !slices.Equal(e.recorder.stripped[0], stripped) || e.recorder.infos[0] != info {
+		t.Errorf("recorded %+v for %v, want the strip by the caller", e.recorder.stripped, e.recorder.infos)
+	}
+
+	// A change that fails records nothing.
+	before := len(e.recorder.stripped)
+	if err := e.svc.UnassignProjectRepo(context.Background(), info, "TEST", repo.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("second unassign: %v", err)
+	}
+	if len(e.recorder.stripped) != before {
+		t.Errorf("a failed unassign recorded a strip")
+	}
+}
+
+func TestDeleteNamespaceRepo_ReindexesItemsAndWritesNoEvents(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	refs := []model.ItemRef{{ID: uuid.New(), ProjectID: e.project.ID}, {ID: uuid.New(), ProjectID: e.project.ID}}
+	e.labelOps.refs = refs
+
+	if err := e.svc.DeleteNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.labelOps.calls, []string{"DeleteRepo"}) {
+		t.Errorf("label ops calls = %v, want one DeleteRepo", e.labelOps.calls)
+	}
+	var got []uuid.UUID
+	for i, subject := range e.publisher.subjects {
+		evt, ok := e.publisher.payloads[i].(model.EmbedIndexEvent)
+		if subject != "embed.index" || !ok || evt.EntityType != model.EntityTypeWorkItem || evt.ProjectID == nil || *evt.ProjectID != e.project.ID {
+			t.Errorf("published %q %#v, want embed.index of a work item of the project", subject, e.publisher.payloads[i])
+			continue
+		}
+		got = append(got, evt.EntityID)
+	}
+	if !slices.Equal(got, []uuid.UUID{refs[0].ID, refs[1].ID}) {
+		t.Errorf("re-indexed %v, want the two items", got)
+	}
+	if len(e.recorder.stripped) != 0 {
+		t.Errorf("deleting a repository recorded unlabeled events: %v", e.recorder.stripped)
+	}
+}
+
+func TestSourceRepoReach_RefusesWithoutLabelOps(t *testing.T) {
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	e.svc.SetLabelOps(nil, nil)
+	owner := e.projectUser(model.ProjectRoleOwner)
+
+	if _, _, err := e.svc.AssignProjectRepo(context.Background(), owner, "TEST", repo.ID); !errors.Is(err, errRepoLabelOpsNotConfigured) {
+		t.Errorf("assign error = %v", err)
+	}
+	if err := e.svc.UnassignProjectRepo(context.Background(), owner, "TEST", repo.ID); !errors.Is(err, errRepoLabelOpsNotConfigured) {
+		t.Errorf("unassign error = %v", err)
+	}
+	if err := e.svc.DeleteNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", repo.ID); !errors.Is(err, errRepoLabelOpsNotConfigured) {
+		t.Errorf("delete error = %v", err)
+	}
+	if _, err := e.svc.GetNamespaceRepo(context.Background(), e.nsUser(model.NamespaceRoleOwner), "acme", repo.ID); err != nil {
+		t.Errorf("the refused delete removed the repository: %v", err)
+	}
 }

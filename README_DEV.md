@@ -61,7 +61,7 @@ make dev       # starts Postgres + MinIO + NATS + Mailpit + Ollama + API (hot-re
 make dev-seed  # idempotently populate sample namespaces, repositories, projects, and tasks
 ./dev.sh            # all-in-one: starts services, builds API + web, seeds, runs dev servers, tears down on Ctrl+C
 ./dev.sh --ollama   # same, plus local Ollama (nomic-embed-text) for semantic search
-./dev.sh --assistant  # same, plus the AI assistant container; sign in once with `docker compose exec assistant claude auth login`
+./dev.sh --assistant  # same, plus the AI assistant container; sign in once with `docker compose exec assistant claude auth login`, or set ASSISTANT_ANTHROPIC_API_KEY
 ```
 
 `make dev-seed` accepts optional CLI flags via `SEED_ARGS`, for example:
@@ -71,6 +71,8 @@ make dev-seed SEED_ARGS="-tasks 20"
 make dev-seed SEED_ARGS="-namespaces 3 -projects 3"
 make dev-seed SEED_ARGS="-only projects,tasks -projects 3"
 ```
+
+The seed's `tasks` stage needs the `projects` stage to have run first: it names labels from the label pool the `projects` stage creates, so `-only tasks` on a database seeded before labels existed fails with a `label_not_found` error until you run `projects` too.
 
 `make setup` runs `./install.sh --manual-setup -y` automatically when `.env` is
 missing. To regenerate `.env` from scratch, delete it and re-run `make setup`

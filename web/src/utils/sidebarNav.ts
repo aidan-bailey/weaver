@@ -37,6 +37,7 @@ import {
   FolderGit2,
   Bot,
   Sparkles,
+  Tags,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { projectPath } from '@/utils/globalView'
@@ -203,6 +204,7 @@ export function systemSettingsNavItems(t: Translate): SidebarNavItem[] {
     { to: `${base}/integrations`, label: t('admin.sidebar.integrations'), icon: Plug, end: false },
     { to: `${base}/repositories`, label: t('admin.sidebar.repositories'), icon: FolderGit2, end: false },
     { to: `${base}/features`, label: t('admin.sidebar.features'), icon: ToggleRight, end: false },
+    { to: `${base}/labels`, label: t('admin.sidebar.labels'), icon: Tags, end: false },
     { to: `${base}/assistant-skills`, label: t('admin.sidebar.assistantSkills'), icon: Sparkles, end: false },
   ]
 }

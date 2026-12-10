@@ -260,6 +260,8 @@ var (
 		map[string]string{"allowed": strings.Join(assistant.Efforts, ", ")})
 	errAssistantTempModelInvalid = model.NewKeyedError(model.ErrValidation, "assistant_temp_model_invalid",
 		"assistant_temp_model must be a model alias or ID, such as sonnet or claude-sonnet-5-5", nil)
+	errAssistantAuthInvalid = model.NewKeyedError(model.ErrValidation, "assistant_auth_invalid",
+		"assistant_auth must be subscription or api_key", nil)
 )
 
 // A temp chat's model and effort when their settings are unset or unusable.
@@ -337,6 +339,55 @@ func (s *AssistantService) modelSetting(ctx context.Context, key string) string 
 	return v
 }
 
+// assistantAuthSetting decodes and checks a value of assistant_auth: a JSON
+// string assistant.ValidAuth accepts, else errAssistantAuthInvalid.
+func assistantAuthSetting(raw json.RawMessage) (string, error) {
+	var v string
+	if json.Unmarshal(raw, &v) != nil || !assistant.ValidAuth(v) {
+		return "", errAssistantAuthInvalid
+	}
+	return v, nil
+}
+
+// authSetting is the credential a new claude process starts with: the
+// admin's assistant_auth, the subscription when unset. Unlike the model
+// settings it never falls back on a failed read or a stored value that no
+// longer validates: that error refuses the turn, so a chat is never billed to
+// the credential the admin didn't pick.
+func (s *AssistantService) authSetting(ctx context.Context) (string, error) {
+	if s.settings == nil {
+		return assistant.AuthSubscription, nil
+	}
+	st, err := s.settings.Get(ctx, model.SettingAssistantAuth)
+	if errors.Is(err, model.ErrNotFound) {
+		return assistant.AuthSubscription, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading assistant_auth: %w", err)
+	}
+	v, err := assistantAuthSetting(st.Value)
+	if err != nil {
+		return "", fmt.Errorf("stored assistant_auth: %w", err)
+	}
+	return v, nil
+}
+
+// AssistantSettingStopsChats reports whether saving key=value must stop every
+// running conversation: switching the assistant off, or changing the
+// credential (assistant_auth), so no process keeps using the old one. The
+// settings change hook runs on Set only, so deleting assistant_auth (back to
+// the subscription) stops nothing.
+func AssistantSettingStopsChats(key string, value json.RawMessage) bool {
+	switch key {
+	case model.SettingAssistantAuth:
+		return true
+	case model.SettingAssistantEnabled:
+		var on bool
+		return json.Unmarshal(value, &on) != nil || !on
+	}
+	return false
+}
+
 var (
 	errAssistantUnavailable = model.NewKeyedError(model.ErrConflict, "assistant_unavailable",
 		"the AI assistant is not available", nil)
@@ -352,6 +403,8 @@ var (
 		"close or finish another assistant chat first", map[string]string{"max": strconv.Itoa(assistantMaxChatsPerUser)})
 	errAssistantGeneralNotClosable = model.NewKeyedError(model.ErrValidation, "assistant_general_not_closable",
 		"the general assistant chat cannot be closed", nil)
+	errAssistantAPIKeyMissing = model.NewKeyedError(model.ErrConflict, "assistant_api_key_missing",
+		"the assistant is set to use an API key, but the assistant container has none", nil)
 )
 
 // gate checks the caller is a system admin and the assistant is available.
@@ -372,6 +425,8 @@ func runnerError(op string, err error) error {
 		return errAssistantTurnInFlight
 	case errors.Is(err, assistant.ErrApprovalGone), errors.Is(err, assistant.ErrNoConversation):
 		return errAssistantApprovalGone
+	case errors.Is(err, assistant.ErrAPIKeyMissing):
+		return errAssistantAPIKeyMissing
 	case errors.Is(err, assistant.ErrRunnerUnreachable), errors.Is(err, assistant.ErrRunnerUnauthorized):
 		log.Warn().Err(err).Str("op", op).Msg("assistant runner unreachable")
 		return errAssistantUnreachable
@@ -401,6 +456,11 @@ type AssistantStatusView struct {
 	// unset (a temp chat then starts on sonnet at high).
 	TempModelSetting  string `json:"temp_model_setting,omitempty"`
 	TempEffortSetting string `json:"temp_effort_setting,omitempty"`
+	// AuthSetting is the admin's assistant_auth setting, "subscription" when
+	// unset; empty when it can't be read.
+	AuthSetting string `json:"auth_setting,omitempty"`
+	// APIKeySet says the runner has an Anthropic API key (not that it works).
+	APIKeySet bool `json:"api_key_set"`
 	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
 	// the panel opens links on it in the app, on whatever origin it runs.
 	WebURL string `json:"web_url,omitempty"`
@@ -419,13 +479,18 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 	v.ModelSetting, v.EffortSetting = s.modelSettings(ctx)
 	v.TempModelSetting = s.modelSetting(ctx, model.SettingAssistantTempModel)
 	v.TempEffortSetting = s.modelSetting(ctx, model.SettingAssistantTempEffort)
+	if auth, err := s.authSetting(ctx); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("reading the assistant's credential setting for its status")
+	} else {
+		v.AuthSetting = auth
+	}
 	st, err := s.runner.Status(ctx)
 	if err != nil {
 		v.Error = err.Error()
 		return v, nil
 	}
 	v.Reachable, v.SignedIn, v.Version, v.Error = true, st.SignedIn, st.Version, st.Error
-	v.Model, v.Effort = st.Model, st.Effort
+	v.Model, v.Effort, v.APIKeySet = st.Model, st.Effort, st.APIKeySet
 	return v, nil
 }
 
@@ -697,6 +762,9 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 		req.Model, req.Effort = s.tempModelSettings(ctx)
 	} else {
 		req.Model, req.Effort = s.modelSettings(ctx)
+	}
+	if req.Auth, err = s.authSetting(ctx); err != nil {
+		return nil, err
 	}
 
 	var minted *uuid.UUID

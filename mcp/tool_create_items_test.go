@@ -168,6 +168,37 @@ func TestCreateItems_ResolvesNamesToIDs(t *testing.T) {
 	}
 }
 
+// An unknown label is the API's 400 for that element, with its message; the
+// other items are created.
+func TestCreateItems_UnknownLabelIsReportedForItsItem(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.on("POST /api/v1/default/projects/TF/items", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if fmt.Sprint(body["labels"]) == "[nope]" {
+			writeValidationError(w, http.StatusBadRequest, "label_not_found", "no label named nope applies to this item", map[string]string{"names": "nope"})
+			return
+		}
+		writeAPIData(w, itemJSON("TF", 101, map[string]any{"title": body["title"]}), nil)
+	})
+	text, isErr := runTool(t, handleCreateItems, map[string]any{"items": []map[string]any{
+		{"project": "TF", "title": "Bad", "labels": []string{"nope"}},
+		{"project": "TF", "title": "Good", "labels": []string{"bug"}},
+	}})
+	if isErr {
+		t.Fatalf("one item was created: not an error result: %s", text)
+	}
+	for _, want := range []string{
+		`- FAILED items[0] "Bad": no label named nope applies to this item (HTTP 400, error_key label_not_found, names=nope)`,
+		`- TF-101: created "Good"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestCreateItems_AFailedRelationKeepsTheItem(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("default/TF", "other/OPS")

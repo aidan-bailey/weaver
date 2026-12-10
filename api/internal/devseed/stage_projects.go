@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // ProjectStore provides project creation, listing, and member lookup operations.
@@ -16,19 +17,28 @@ type ProjectStore interface {
 	ListMembers(ctx context.Context, info *model.AuthInfo, projectKey string) ([]model.ProjectMemberWithUser, int, error)
 }
 
-// ProjectsStage seeds projects per namespace and assigns namespace repositories to them.
+// LabelStore lists and creates labels, as service.LabelService does.
+type LabelStore interface {
+	List(ctx context.Context, info *model.AuthInfo, ref service.LabelScopeRef) ([]service.LabelView, error)
+	Create(ctx context.Context, info *model.AuthInfo, ref service.LabelScopeRef, in service.LabelInput) (*service.LabelView, error)
+}
+
+// ProjectsStage seeds projects per namespace, assigns namespace repositories to
+// them and gives each project the label pool its work items draw from.
 type ProjectsStage struct {
 	namespaces NamespaceStore
 	projects   ProjectStore
 	repos      SourceRepoStore
+	labels     LabelStore
 }
 
 // NewProjectsStage creates a ProjectsStage with the given stores.
-func NewProjectsStage(namespaces NamespaceStore, projects ProjectStore, repos SourceRepoStore) *ProjectsStage {
+func NewProjectsStage(namespaces NamespaceStore, projects ProjectStore, repos SourceRepoStore, labels LabelStore) *ProjectsStage {
 	return &ProjectsStage{
 		namespaces: namespaces,
 		projects:   projects,
 		repos:      repos,
+		labels:     labels,
 	}
 }
 
@@ -100,6 +110,9 @@ func (s *ProjectsStage) Run(ctx context.Context, state *State) error {
 				}
 				assignedIDs = append(assignedIDs, nsRepos[i].ID)
 			}
+			if err := s.seedLabelPool(nsCtx, state.Actor, proj.Key); err != nil {
+				return err
+			}
 			state.Projects = append(state.Projects, SeededProject{
 				Namespace: ns,
 				Project:   proj,
@@ -108,5 +121,31 @@ func (s *ProjectsStage) Run(ctx context.Context, state *State) error {
 		}
 	}
 
+	return nil
+}
+
+// seedLabelPool creates a project label for each name of workItemLabelPool
+// that no label reaching the project already has, so a rerun adds none. The
+// pool is created after the project's repositories are assigned, so a name a
+// repository label already holds is skipped too.
+func (s *ProjectsStage) seedLabelPool(ctx context.Context, actor *model.AuthInfo, projectKey string) error {
+	ref := service.LabelScopeRef{Scope: model.LabelScopeProject, ProjectKey: projectKey}
+	have, err := s.labels.List(ctx, actor, ref)
+	if err != nil {
+		return fmt.Errorf("listing labels of project %q: %w", projectKey, err)
+	}
+	taken := make(map[string]bool, len(have))
+	for _, v := range have {
+		taken[v.Label.Name] = true
+	}
+	for i, name := range workItemLabelPool {
+		if taken[name] {
+			continue
+		}
+		in := service.LabelInput{Name: name, Color: model.LabelPresetColors[i%len(model.LabelPresetColors)]}
+		if _, err := s.labels.Create(ctx, actor, ref, in); err != nil {
+			return fmt.Errorf("creating label %q in project %q: %w", name, projectKey, err)
+		}
+	}
 	return nil
 }

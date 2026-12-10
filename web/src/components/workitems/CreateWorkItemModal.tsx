@@ -11,6 +11,9 @@ import { useProjectRepos } from '@/hooks/useRepositories'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { useLastProjectKey } from '@/hooks/useLastProjectKey'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
+import { useAuth } from '@/contexts/AuthContext'
+import { useCreateLabel, useProjectLabels } from '@/hooks/useLabels'
+import { canCreateProjectLabel } from '@/utils/labels'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useNotification } from '@/contexts/NotificationContext'
 import { useStagedAttachments, uploadStagedAttachments } from '@/hooks/useStagedAttachments'
@@ -37,6 +40,7 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespace
   const { showNotification } = useNotification()
   const lastProjectKey = useLastProjectKey()
   const { activeNamespace } = useNamespaceContext()
+  const { user } = useAuth()
   // The id the user picked; null until they pick, so the remembered project
   // can seed the selection once the project list has loaded. Keys repeat
   // across namespaces, so the selection is an id.
@@ -87,6 +91,11 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespace
   const { data: milestones } = useMilestones(activeProjectKey, projectNamespaceSlug)
   // Like members and milestones, read from the selected project's namespace.
   const { data: repositories } = useProjectRepos(activeProjectKey, projectNamespaceSlug)
+  // The labels the item can carry: every one that reaches the selected project.
+  const { data: projectLabels } = useProjectLabels(activeProjectKey, projectNamespaceSlug)
+  const createLabel = useCreateLabel({ scope: 'project', namespace: projectNamespaceSlug, projectKey: activeProjectKey })
+  const viewerManagesProject =
+    user?.global_role === 'admin' || project?.member_role === 'owner' || project?.member_role === 'admin'
   // Statuses come from the workflow the project maps this type to.
   const { statuses } = useProjectWorkflow(activeProjectKey, type || undefined, projectNamespaceSlug)
 
@@ -179,6 +188,9 @@ export function CreateWorkItemModal({ open, onClose, lockedProjectKey, namespace
         members={members ?? []}
         milestones={milestones}
         repositories={repositories}
+        labels={projectLabels}
+        canCreateLabel={!!project && canCreateProjectLabel(projectLabels ?? [], viewerManagesProject)}
+        onCreateLabel={createLabel.mutateAsync}
         allowedComplexityValues={project?.allowed_complexity_values}
         projects={lockedProjectKey ? undefined : creatableProjects}
         projectLocked={!!lockedProjectKey}

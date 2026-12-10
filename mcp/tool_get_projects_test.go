@@ -165,3 +165,63 @@ func TestGetProjects_ManyLargeProjectsStayUnderTheLimit(t *testing.T) {
 		}
 	}
 }
+
+// include labels prints the labels that reach a project: the name a request
+// takes (qualified for a repository's label), the scope, and any description.
+// It is not a default section.
+func TestGetProjects_LabelsListTheLabelsThatReachTheProject(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF", map[string]any{"key": "TF", "name": "Tasks"})
+	// labelResponse in api/internal/handler/label.go.
+	api.data("GET /api/v1/default/projects/TF/labels", []map[string]any{
+		{"id": "l1", "name": "bug", "color": "#ef4444", "description": "Something is broken", "scope": "global", "item_count": 3},
+		{"id": "l2", "name": "ux", "color": "#3b82f6", "description": "", "scope": "project", "project_key": "TF", "item_count": 0},
+		{"id": "l3", "name": "api", "color": "#22c55e", "description": "", "scope": "repository", "repository_id": "r1", "repository_name": "weaver", "item_count": 1},
+	})
+	text, isErr := runTool(t, handleGetProjects, map[string]any{"projects": []string{"TF"}, "include": []string{"labels"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	for _, want := range []string{"### Labels", "- bug · global\n  Something is broken\n", "- ux · project\n", "- weaver/api · repository\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "l1") || strings.Contains(text, "#ef4444") {
+		t.Errorf("result prints an ID or a colour:\n%s", text)
+	}
+
+	api.data("GET /api/v1/default/projects/TF/workflows/statuses", []map[string]any{})
+	api.data("GET /api/v1/default/projects/TF/milestones", []map[string]any{})
+	api.data("GET /api/v1/default/projects/TF/repositories", []map[string]any{})
+	before := len(api.sent("GET /api/v1/default/projects/TF/labels"))
+	if text, _ := runTool(t, handleGetProjects, map[string]any{"projects": []string{"TF"}}); strings.Contains(text, "### Labels") {
+		t.Errorf("labels is not a default section:\n%s", text)
+	}
+	if after := len(api.sent("GET /api/v1/default/projects/TF/labels")); after != before {
+		t.Errorf("the default include read the labels")
+	}
+}
+
+func TestGetProjects_ManyLabelsStayUnderTheLimit(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF", map[string]any{"key": "TF", "name": "Tasks"})
+	desc := strings.Repeat("word ", 60)
+	var labels []map[string]any
+	for i := 0; i < 2000; i++ {
+		labels = append(labels, map[string]any{"id": fmt.Sprintf("l%d", i), "name": fmt.Sprintf("label-%d", i), "color": "#000000", "description": desc, "scope": "project"})
+	}
+	api.data("GET /api/v1/default/projects/TF/labels", labels)
+	text, isErr := runTool(t, handleGetProjects, map[string]any{"projects": []string{"TF"}, "include": []string{"labels"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	if len(text) > maxResultChars {
+		t.Fatalf("result is %d bytes, over the %d limit", len(text), maxResultChars)
+	}
+	if !strings.Contains(text, "- label-0 · project") || !strings.Contains(text, "Left out") || !strings.Contains(text, "get_projects") {
+		t.Errorf("result must start the list and say what it left out:\n%s", text[len(text)-600:])
+	}
+}

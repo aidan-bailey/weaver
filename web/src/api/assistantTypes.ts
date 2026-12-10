@@ -126,6 +126,10 @@ export interface AssistantStatusView {
   /** The admin's assistant_temp_model and assistant_temp_effort settings for temp chats; absent when unset (sonnet at high). */
   temp_model_setting?: string
   temp_effort_setting?: string
+  /** The admin's assistant_auth setting: which credential chats run on ('subscription' when unset; absent when unreadable). */
+  auth_setting?: 'subscription' | 'api_key'
+  /** Whether the runner has an Anthropic API key (ASSISTANT_ANTHROPIC_API_KEY); says nothing about whether it works. */
+  api_key_set?: boolean
   /** Weaver's configured BASE_URL, which the assistant's links are built from. */
   web_url?: string
 }

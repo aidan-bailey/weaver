@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
 import { PriorityBadge } from './PriorityBadge'
 import { RepoTags } from './RepoTags'
+import { LabelChips } from '@/components/labels/LabelChips'
 import { ParentChip, SubItemRollup } from './SubItemBadges'
 import { BlockedBadge } from './BlockedBadge'
 import { StatusBadge } from './StatusBadge'
@@ -410,13 +411,14 @@ function BoardCard<T extends WorkItem>({
       {item.description && (
         <p className={`text-xs line-clamp-1 mt-0.5 ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
       )}
-      {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0)) && (
+      {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0) || item.label_details.length > 0) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           <AgentIndicator session={agentSession} />
           <BlockedBadge summary={item.blocker_summary} />
           <ParentChip parent={item.parent} isCompleted={isCompleted} namespaceSlug={namespaceSlug} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
           <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />
+          <LabelChips labels={item.label_details} maxVisible={3} isCompleted={isCompleted} />
         </div>
       )}
       {!isCompleted && item.sla && (

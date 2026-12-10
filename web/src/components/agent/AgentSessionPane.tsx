@@ -52,6 +52,9 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
   const globalAdmin = user?.global_role === 'admin'
   const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
   const canManage = agentRoleCanManage(myRole, globalAdmin)
+  // Until the members load, the user's role is unknown: the asks and reply box show disabled, so a
+  // member never sees the read-only line flash. The API answers and sends for the same roles.
+  const roleKnown = globalAdmin || members !== undefined
   const isAssignee = agentStartableBy(item?.assignee_id, user?.id)
   const displayId = item?.display_id ?? `${projectKey}-${itemNumber}`
 
@@ -164,7 +167,8 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
                 itemNumber={itemNumber}
                 namespace={ns}
                 session={loom}
-                readOnly={closingNow}
+                readOnly={closingNow || !roleKnown}
+                canAnswer={canManage || !roleKnown}
                 replyDraft={{ initialText: getDraft(session.id), onTextChange: (text) => saveDraft(session.id, text) }}
               />
             ) : (

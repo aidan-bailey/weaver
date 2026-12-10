@@ -80,12 +80,13 @@ func serve(ctx context.Context) error {
 		return err
 	}
 	claudePath := env("CLAUDE_PATH", "claude")
+	apiKey := strings.TrimSpace(os.Getenv(runner.APIKeyVar))
 	socket := env("ASSISTANT_APPROVAL_SOCKET", "/tmp/assistant-approve.sock")
 	m := runner.NewManager(runner.Config{
 		ClaudePath: claudePath, WeaverMCPPath: env("WEAVER_MCP_PATH", "weaver-mcp"), WeaverURL: weaverURL,
 		SelfPath: self, WorkRoot: env("ASSISTANT_WORK_ROOT", "/home/assistant/work"), ApprovalSocket: socket,
 		IdleTimeout: 15 * time.Minute, ApprovalTimeout: 10 * time.Minute, BufferTurns: 2,
-		Model: models.Model, Effort: models.Effort,
+		Model: models.Model, Effort: models.Effort, APIKey: apiKey,
 	})
 
 	_ = os.Remove(socket)
@@ -103,7 +104,9 @@ func serve(ctx context.Context) error {
 		}
 	}()
 
-	status := func(ctx context.Context) assistant.Status { return runner.ProbeStatus(ctx, claudePath) }
+	status := func(ctx context.Context) assistant.Status {
+		return runner.ProbeStatus(ctx, claudePath, runner.SubscriptionEnv(os.Environ()))
+	}
 	api := &http.Server{
 		Addr:              env("ASSISTANT_LISTEN", ":7431"),
 		Handler:           runner.NewServer(m, token, 15*time.Second, status),
@@ -111,7 +114,7 @@ func serve(ctx context.Context) error {
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- api.ListenAndServe() }()
-	log.Info().Str("addr", api.Addr).Str("model", models.Model).Str("effort", models.Effort).Msg("assistant runner listening")
+	log.Info().Str("addr", api.Addr).Str("model", models.Model).Str("effort", models.Effort).Bool("api_key_set", apiKey != "").Msg("assistant runner listening")
 
 	select {
 	case err := <-errc:

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -35,4 +36,11 @@ func TestExtractTeamText(t *testing.T) {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	})
+}
+
+func TestExtractWorkItemText_QualifiedLabels(t *testing.T) {
+	item := &model.WorkItem{Type: "task", Title: "Fix", Priority: "high", Labels: []string{"bug", "weaver/api"}}
+	if got := extractWorkItemText(item); !strings.Contains(got, "\n\nLabels: bug, weaver/api\n") {
+		t.Errorf("got %q, want the line %q", got, "Labels: bug, weaver/api")
+	}
 }

@@ -50,16 +50,11 @@ func (r *WorkItemRepository) Create(ctx context.Context, item *model.WorkItem) e
 		return fmt.Errorf("marshaling custom fields: %w", err)
 	}
 
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO work_items (
-			id, project_id, queue_id, milestone_id, parent_id, parent_position, item_number, display_id, type, title, description,
-			status, priority, assignee_id, reporter_id, portal_contact_id, visibility,
-			labels, complexity, custom_fields, due_date, sla_target_at, estimated_seconds
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+	_, err = tx.ExecContext(ctx, insertWorkItemQuery,
 		item.ID, item.ProjectID, item.QueueID, item.MilestoneID, item.ParentID, item.ParentPosition, item.ItemNumber, item.DisplayID,
 		item.Type, item.Title, item.Description, item.Status, item.Priority,
 		item.AssigneeID, item.ReporterID, item.PortalContactID, item.Visibility,
-		pq.Array(item.Labels), item.Complexity, customFieldsJSON, item.DueDate, item.SLATargetAt, item.EstimatedSeconds)
+		item.Complexity, customFieldsJSON, item.DueDate, item.SLATargetAt, item.EstimatedSeconds)
 	if err != nil {
 		return fmt.Errorf("inserting work item: %w", err)
 	}
@@ -76,14 +71,24 @@ func (r *WorkItemRepository) ListAllIDs(ctx context.Context, limit, offset int) 
 	return listAllIDs(ctx, r.db, "work_items", limit, offset)
 }
 
+// insertWorkItemQuery inserts a work item with its item number and display ID
+// already allocated. It names no labels column: labels live in work_item_labels
+// and change only through the label repository.
+const insertWorkItemQuery = `INSERT INTO work_items (
+		id, project_id, queue_id, milestone_id, parent_id, parent_position, item_number, display_id, type, title, description,
+		status, priority, assignee_id, reporter_id, portal_contact_id, visibility,
+		complexity, custom_fields, due_date, sla_target_at, estimated_seconds
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`
+
 // workItemSelectColumns is the standard column list returned by scanWorkItem /
 // scanWorkItems. The qualifier `wi` must match the alias applied to the
 // work_items table in the surrounding query.
 const workItemSelectColumns = `wi.id, wi.project_id, wi.queue_id, wi.milestone_id, wi.parent_id, wi.parent_position, wi.item_number, wi.display_id,
 	wi.type, wi.title, wi.description, wi.status, wi.priority,
 	wi.assignee_id, wi.reporter_id, wi.portal_contact_id, wi.visibility,
-	wi.labels, wi.complexity, wi.custom_fields, wi.due_date, wi.resolved_at, wi.sla_target_at, wi.estimated_seconds,
-	wi.created_at, wi.updated_at, u.display_name AS reporter_name`
+	wi.complexity, wi.custom_fields, wi.due_date, wi.resolved_at, wi.sla_target_at, wi.estimated_seconds,
+	wi.created_at, wi.updated_at, u.display_name AS reporter_name,
+	` + itemLabelsJSON + ` AS label_details`
 
 // GetByID returns a work item by its UUID.
 func (r *WorkItemRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItem, error) {
@@ -104,6 +109,18 @@ func (r *WorkItemRepository) GetByProjectAndNumber(ctx context.Context, projectI
 		 WHERE wi.project_id = $1 AND wi.item_number = $2 AND wi.deleted_at IS NULL`,
 		projectID, itemNumber)
 	return scanWorkItem(row)
+}
+
+// labelListArgs returns the id and name arrays of a label list, never NULL.
+func labelListArgs(l model.LabelFilterList) (ids, names any) {
+	i, n := l.IDs, l.Names
+	if i == nil {
+		i = []uuid.UUID{}
+	}
+	if n == nil {
+		n = []string{}
+	}
+	return pq.Array(i), pq.Array(n)
 }
 
 // buildWorkItemListFilter translates a WorkItemFilter into a parameterized queryBuilder.
@@ -201,11 +218,6 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 		qb.add(linkedRepoExists+" AND wsr.source_repository_id = ANY(?))", pq.Array(filter.SourceRepoIDs))
 	}
 
-	// Labels filter (items must contain ALL specified labels)
-	if len(filter.Labels) > 0 {
-		qb.add("labels @> ?", pq.Array(filter.Labels))
-	}
-
 	// Parent filter
 	if filter.ParentNone {
 		qb.addRaw("parent_id IS NULL")
@@ -249,6 +261,23 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 		qb.addRaw(`EXISTS (SELECT 1 FROM work_item_categories sc
 			WHERE sc.work_item_id = wi.id AND sc.category = 'todo')`)
 		qb.addRaw("NOT " + openBlockerExistsSQL)
+	}
+
+	// Label filters: every label of LabelsAll, at least one of LabelsAny, none of
+	// LabelsNone. An unknown name or id matches no item.
+	for _, id := range filter.LabelsAll.IDs {
+		qb.add(itemLabelExists+"fl.id = ?)", id)
+	}
+	for _, name := range filter.LabelsAll.Names {
+		qb.add(itemLabelExists+labelNameIs+")", name, name)
+	}
+	if !filter.LabelsAny.Empty() {
+		ids, names := labelListArgs(filter.LabelsAny)
+		qb.add(itemLabelExists+labelIsAnyOf+")", ids, names, names)
+	}
+	if !filter.LabelsNone.Empty() {
+		ids, names := labelListArgs(filter.LabelsNone)
+		qb.add("NOT "+itemLabelExists+labelIsAnyOf+")", ids, names, names)
 	}
 
 	// Item IDs filter (for watchlist). Qualified because the outer query joins
@@ -371,23 +400,26 @@ func (r *WorkItemRepository) List(ctx context.Context, projectID uuid.UUID, filt
 	}, nil
 }
 
-// Update modifies a work item's mutable fields.
+// updateWorkItemQuery writes a work item's mutable columns. It names no labels
+// column: labels change only through the label repository.
+const updateWorkItemQuery = `UPDATE work_items SET
+		title = $1, description = $2, status = $3, priority = $4,
+		assignee_id = $5, visibility = $6, complexity = $7, custom_fields = $8,
+		due_date = $9, type = $10, parent_id = $11, parent_position = $12,
+		queue_id = $13, milestone_id = $14, portal_contact_id = $15, resolved_at = $16,
+		sla_target_at = $17, estimated_seconds = $18, updated_at = now()
+	 WHERE id = $19 AND deleted_at IS NULL`
+
+// Update modifies a work item's mutable fields. Labels are not among them.
 func (r *WorkItemRepository) Update(ctx context.Context, item *model.WorkItem) error {
 	customFieldsJSON, err := json.Marshal(item.CustomFields)
 	if err != nil {
 		return fmt.Errorf("marshaling custom fields: %w", err)
 	}
 
-	result, err := r.db.ExecContext(ctx,
-		`UPDATE work_items SET
-			title = $1, description = $2, status = $3, priority = $4,
-			assignee_id = $5, visibility = $6, labels = $7, complexity = $8, custom_fields = $9,
-			due_date = $10, type = $11, parent_id = $12, parent_position = $13,
-			queue_id = $14, milestone_id = $15, portal_contact_id = $16, resolved_at = $17,
-			sla_target_at = $18, estimated_seconds = $19, updated_at = now()
-		 WHERE id = $20 AND deleted_at IS NULL`,
+	result, err := r.db.ExecContext(ctx, updateWorkItemQuery,
 		item.Title, item.Description, item.Status, item.Priority,
-		item.AssigneeID, item.Visibility, pq.Array(item.Labels), item.Complexity, customFieldsJSON,
+		item.AssigneeID, item.Visibility, item.Complexity, customFieldsJSON,
 		item.DueDate, item.Type, item.ParentID, item.ParentPosition,
 		item.QueueID, item.MilestoneID, item.PortalContactID, item.ResolvedAt,
 		item.SLATargetAt, item.EstimatedSeconds, item.ID)
@@ -449,9 +481,9 @@ type workItemScanCols struct {
 	resolvedAt       sql.NullTime
 	slaTargetAt      sql.NullTime
 	estimatedSeconds sql.NullInt64
-	labels           pq.StringArray
 	customFieldsRaw  []byte
 	reporterName     sql.NullString
+	labelDetailsRaw  []byte
 }
 
 // scanArgs returns the pointer list for the standard work_items SELECT column
@@ -461,9 +493,9 @@ func (c *workItemScanCols) scanArgs(item *model.WorkItem) []interface{} {
 		&item.ID, &item.ProjectID, &c.queueID, &c.milestoneID, &c.parentID, &item.ParentPosition, &item.ItemNumber, &item.DisplayID,
 		&item.Type, &item.Title, &c.description, &item.Status, &item.Priority,
 		&c.assigneeID, &item.ReporterID, &c.portalContactID, &item.Visibility,
-		&c.labels, &c.complexity, &c.customFieldsRaw, &c.dueDate, &c.resolvedAt, &c.slaTargetAt, &c.estimatedSeconds,
+		&c.complexity, &c.customFieldsRaw, &c.dueDate, &c.resolvedAt, &c.slaTargetAt, &c.estimatedSeconds,
 		&item.CreatedAt, &item.UpdatedAt,
-		&c.reporterName,
+		&c.reporterName, &c.labelDetailsRaw,
 	}
 }
 
@@ -474,7 +506,7 @@ func (c *workItemScanCols) apply(item *model.WorkItem) error {
 		item.ReporterName = c.reporterName.String
 	}
 	return populateWorkItem(item, c.description, c.queueID, c.milestoneID, c.parentID, c.assigneeID,
-		c.portalContactID, c.complexity, c.dueDate, c.resolvedAt, c.slaTargetAt, c.estimatedSeconds, c.labels, c.customFieldsRaw)
+		c.portalContactID, c.complexity, c.dueDate, c.resolvedAt, c.slaTargetAt, c.estimatedSeconds, c.labelDetailsRaw, c.customFieldsRaw)
 }
 
 func scanWorkItem(row *sql.Row) (*model.WorkItem, error) {
@@ -519,7 +551,7 @@ func populateWorkItem(
 	complexity sql.NullInt64,
 	dueDate, resolvedAt, slaTargetAt sql.NullTime,
 	estimatedSeconds sql.NullInt64,
-	labels pq.StringArray,
+	labelDetailsRaw []byte,
 	customFieldsRaw []byte,
 ) error {
 	if description.Valid {
@@ -558,9 +590,18 @@ func populateWorkItem(
 		item.EstimatedSeconds = &v
 	}
 
-	item.Labels = []string(labels)
-	if item.Labels == nil {
-		item.Labels = []string{}
+	item.LabelDetails = []model.ItemLabel{}
+	if len(labelDetailsRaw) > 0 {
+		if err := json.Unmarshal(labelDetailsRaw, &item.LabelDetails); err != nil {
+			return fmt.Errorf("unmarshaling labels for work item %s: %w", item.ID, err)
+		}
+	}
+	if item.LabelDetails == nil { // a JSON null
+		item.LabelDetails = []model.ItemLabel{}
+	}
+	item.Labels = make([]string, len(item.LabelDetails))
+	for i, l := range item.LabelDetails {
+		item.Labels[i] = l.QualifiedName()
 	}
 
 	item.CustomFields = make(map[string]interface{})

@@ -4,12 +4,16 @@ import type { TFunction } from 'i18next'
 import { Link } from 'react-router-dom'
 import { useEvents } from '@/hooks/useWorkItems'
 import { useMembers } from '@/hooks/useProjects'
+import { useProjectLabels } from '@/hooks/useLabels'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { Spinner } from '@/components/ui/Spinner'
+import { LabelChip } from '@/components/labels/LabelChip'
 import { DiffPreviewModal } from '@/components/workitems/DiffPreviewModal'
 import type { DiffPreviewTarget } from '@/components/workitems/DiffPreviewModal'
 import type { WorkItemEvent } from '@/api/workitems'
 import type { ProjectMember } from '@/api/projects'
+import type { Label } from '@/api/labelTypes'
+import { labelFromEvent } from '@/utils/labels'
 import { safeRepoHref } from '@/utils/sourceRepo'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
 import { formatTransitionActionEvent } from '@/utils/transitionWarnings'
@@ -48,6 +52,8 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction): string {
   if (event.event_type === 'comment_deleted') return t('activity.deletedComment')
   if (event.event_type === 'repository_linked') return t('activity.linkedRepository')
   if (event.event_type === 'repository_unlinked') return t('activity.unlinkedRepository')
+  if (event.event_type === 'labeled') return t('activity.labeled')
+  if (event.event_type === 'unlabeled') return t('activity.unlabeled')
   if (event.event_type === 'sub_item_added') return t('activity.subItemAdded')
   if (event.event_type === 'sub_item_removed') return t('activity.subItemRemoved')
   if (event.event_type === 'parent_set') return t('activity.parentSet')
@@ -68,6 +74,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
   const { t } = useTranslation()
   const { data: events, isLoading } = useEvents(projectKey, itemNumber)
   const { data: members } = useMembers(projectKey)
+  const { data: projectLabels } = useProjectLabels(projectKey)
   const [diffTarget, setDiffTarget] = useState<DiffPreviewTarget | null>(null)
 
   if (isLoading) return <Spinner size="sm" />
@@ -91,6 +98,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
               <CommentLink event={event} onClick={onCommentClick} t={t} />
               <AttachmentLink event={event} onClick={onAttachmentClick} />
               <RepositoryLink event={event} />
+              <LabelEventChip event={event} live={projectLabels} />
               <SubItemLink event={event} />
             </div>
             <FieldChangeDiff event={event} members={members} t={t} onExpand={setDiffTarget} />
@@ -532,6 +540,18 @@ function RepositoryLink({ event }: { event: WorkItemEvent }) {
       <a href={href} target="_blank" rel="noopener noreferrer" className="text-indigo-600 dark:text-indigo-400 hover:underline">
         {name}
       </a>
+    </>
+  )
+}
+
+/** The chip of a `labeled` / `unlabeled` event; a label that still exists shows under its current name and colour. */
+function LabelEventChip({ event, live }: { event: WorkItemEvent; live?: Label[] }) {
+  const label = labelFromEvent(event, live)
+  if (!label) return null
+  return (
+    <>
+      {' '}
+      <LabelChip label={label} />
     </>
   )
 }

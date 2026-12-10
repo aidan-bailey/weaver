@@ -65,8 +65,8 @@ type Event struct {
 }
 
 // TurnRequest is one user turn sent to the runner. WeaverAPIKey,
-// SystemPrompt, Model and Effort are used only when the turn starts a new
-// claude process; an empty Model or Effort leaves the runner's default.
+// SystemPrompt, Model, Effort and Auth are used only when the turn starts a
+// new claude process; an empty Model or Effort leaves the runner's default.
 type TurnRequest struct {
 	Text            string `json:"text"`
 	SystemPrompt    string `json:"system_prompt"`
@@ -74,6 +74,10 @@ type TurnRequest struct {
 	ResumeSessionID string `json:"resume_session_id,omitempty"`
 	Model           string `json:"model,omitempty"`
 	Effort          string `json:"effort,omitempty"`
+	// Auth is the credential a process this turn starts uses (AuthSubscription
+	// or AuthAPIKey; empty means the subscription). A running process keeps
+	// the one it started with.
+	Auth string `json:"auth,omitempty"`
 }
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event
@@ -94,11 +98,14 @@ type ApprovalAnswer struct {
 // Status is Claude Code's state in the runner's container, and the model and
 // effort the runner starts it with.
 type Status struct {
+	// SignedIn is the subscription's sign-in state, probed without any API key.
 	SignedIn bool   `json:"signed_in"`
 	Version  string `json:"version"`
 	Error    string `json:"error,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
+	// APIKeySet says the runner has an Anthropic API key; not that it works.
+	APIKeySet bool `json:"api_key_set"`
 }
 
 // LiveConversation is one conversation with a running claude process.

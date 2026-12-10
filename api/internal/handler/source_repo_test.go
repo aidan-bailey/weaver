@@ -25,6 +25,7 @@ type srHandlerEnv struct {
 	members   *mockProjectMemberRepo
 	ns        *model.Namespace
 	project   *model.Project
+	labels    *fakeLabelStore
 }
 
 func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
@@ -36,9 +37,10 @@ func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
 	e.project = &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test", NamespaceID: &e.ns.ID}
 	projects.Create(context.Background(), e.project)
 
+	assignments := newSRFakeAssignments(e.catalog)
 	svc := service.NewSourceRepoService(service.SourceRepoDeps{
 		Repos:       e.catalog,
-		Assignments: newSRFakeAssignments(e.catalog),
+		Assignments: assignments,
 		Namespaces:  &srFakeNamespaces{bySlug: map[string]*model.Namespace{"acme": e.ns}},
 		NSMembers:   e.nsMembers,
 		Projects:    projects,
@@ -46,9 +48,21 @@ func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
 		Encryptor:   srFakeEncryptor{},
 	})
 	svc.SetPublisher(e.publisher)
+	store := newFakeLabelStore()
+	store.catalog, store.assignments = e.catalog, assignments
+	// AssignRepo checks, as the real one does, that both are live and share a
+	// namespace; seed registers each repository.
+	store.projects[e.project.ID] = fakeLabelProject{NamespaceID: &e.ns.ID, Key: e.project.Key}
+	e.labels = store
+	svc.SetLabelOps(store, srNoStrips{})
 	e.h = NewSourceRepoHandler(svc)
 	return e
 }
+
+// srNoStrips records no events: the repositories of these tests carry no labels.
+type srNoStrips struct{}
+
+func (srNoStrips) RecordLabelsStripped(context.Context, *model.AuthInfo, []model.StrippedLabel) {}
 
 func (e *srHandlerEnv) nsUser(role string) *model.AuthInfo {
 	info := &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser}
@@ -66,6 +80,7 @@ func (e *srHandlerEnv) seed(url string) *model.SourceRepo {
 	r := &model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: url, URL: url,
 		Provider: model.SourceRepoProviderGitHub, SyncStatus: model.SourceRepoSyncOK}
 	e.catalog.Create(context.Background(), r)
+	e.labels.repos[r.ID] = fakeLabelRepo{NamespaceID: r.NamespaceID, Name: r.Name}
 	return r
 }
 

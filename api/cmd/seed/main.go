@@ -177,6 +177,7 @@ func main() {
 	sourceRepoRepo := repository.NewSourceRepoRepository(db)
 	projectSourceRepoRepo := repository.NewProjectSourceRepoRepository(db)
 	workItemSourceRepoRepo := repository.NewWorkItemSourceRepoRepository(db)
+	labelRepo := repository.NewLabelRepository(db)
 
 	store, err := storage.NewMinIOStorage(
 		cfg.StorageEndpoint, cfg.StorageAccessKey, cfg.StorageSecretKey,
@@ -214,6 +215,7 @@ func main() {
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),
 		service.WithSourceRepos(workItemSourceRepoRepo, sourceRepoRepo, projectSourceRepoRepo),
+		service.WithLabels(labelRepo),
 	)
 	systemSettingService := service.NewSystemSettingService(systemSettingRepo)
 	namespaceService := service.NewNamespaceService(namespaceRepo, namespaceMemberRepo, projectRepo, projectMemberRepo, userRepo, systemSettingRepo, userSettingRepo, inviteRepo)
@@ -257,6 +259,7 @@ func main() {
 	projectService.SetPublisher(publisher)
 	namespaceService.SetPublisher(publisher)
 	sourceRepoService.SetPublisher(publisher)
+	sourceRepoService.SetLabelOps(labelRepo, workItemService)
 	workItemService.SetSLANotifications(slaNotificationRepo)
 
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
@@ -268,10 +271,21 @@ func main() {
 		log.Fatal().Err(err).Msg("failed to resolve admin actor")
 	}
 
+	labelService := service.NewLabelService(service.LabelDeps{
+		Store:            labelRepo,
+		Namespaces:       namespaceRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		Projects:         projectRepo,
+		ProjectMembers:   projectMemberRepo,
+		Repos:            sourceRepoRepo,
+		Items:            workItemRepo,
+		RepoLinks:        workItemSourceRepoRepo,
+	})
+
 	runner := devseed.NewRunner(
 		devseed.NewNamespacesStage(systemSettingService, namespaceService),
 		devseed.NewRepositoriesStage(namespaceService, sourceRepoService),
-		devseed.NewProjectsStage(namespaceService, projectService, sourceRepoService),
+		devseed.NewProjectsStage(namespaceService, projectService, sourceRepoService, labelService),
 		devseed.NewTasksStage(namespaceService, projectService, sourceRepoService, workItemService),
 	)
 

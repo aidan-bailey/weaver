@@ -147,3 +147,47 @@ export function filterLabels(labels: Label[], query: string): Label[] {
 export function splitVisible<T>(items: T[], max: number): { visible: T[]; hidden: T[] } {
   return { visible: items.slice(0, max), hidden: items.slice(max) }
 }
+
+/** The next highlighted row for a navigation key: wraps at both ends, and is -1 when there are no rows. */
+export function moveHighlight(index: number, count: number, key: 'ArrowDown' | 'ArrowUp' | 'Home' | 'End'): number {
+  if (count <= 0) return -1
+  switch (key) {
+    case 'Home':
+      return 0
+    case 'End':
+      return count - 1
+    case 'ArrowDown':
+      return index < 0 || index >= count - 1 ? 0 : index + 1
+    case 'ArrowUp':
+      return index <= 0 || index >= count ? count - 1 : index - 1
+  }
+}
+
+/** True when the trimmed query can name a new label: not empty, no comma, and no label has that name (bare or qualified) ignoring case. */
+export function canCreateLabel(query: string, labels: Label[]): boolean {
+  const name = query.trim().toLowerCase()
+  if (!name || name.includes(',')) return false
+  return !labels.some((l) => l.name.toLowerCase() === name || qualifiedLabelName(l).toLowerCase() === name)
+}
+
+/**
+ * Whether the viewer may create a project label. A project label's `can_manage` answers it once the
+ * project has one; before that, the viewer's own standing (project owner or admin, or instance admin) does.
+ */
+export function canCreateProjectLabel(labels: Label[], viewerManagesProject: boolean): boolean {
+  const own = labels.filter((l) => l.scope === 'project')
+  return own.length > 0 ? own.some((l) => l.can_manage) : viewerManagesProject
+}
+
+/** The selection without the labels of repositories that are not in `linkedRepositoryIds`. */
+export function dropUnlinkedRepositoryLabels<T extends ItemLabel>(selected: T[], linkedRepositoryIds: string[]): T[] {
+  const linked = new Set(linkedRepositoryIds)
+  return selected.filter((l) => l.scope !== 'repository' || (l.repository_id !== undefined && linked.has(l.repository_id)))
+}
+
+/** True when both lists hold the same label ids, in any order. */
+export function sameLabelIds(a: ItemLabel[], b: ItemLabel[]): boolean {
+  if (a.length !== b.length) return false
+  const ids = new Set(a.map((l) => l.id))
+  return b.every((l) => ids.has(l.id))
+}

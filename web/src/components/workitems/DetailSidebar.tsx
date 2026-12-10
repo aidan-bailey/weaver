@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Select } from '@/components/ui/Select'
 import { Input } from '@/components/ui/Input'
@@ -7,8 +7,15 @@ import { UserPicker } from '@/components/ui/UserPicker'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Modal } from '@/components/ui/Modal'
 import { RepositorySelect } from '@/components/workitems/RepositorySelect'
+import { LabelPicker } from '@/components/labels/LabelPicker'
 import type { WorkItem, UpdateWorkItemInput } from '@/api/workitems'
 import { useTimeEntries } from '@/hooks/useWorkItems'
+import { useAuth } from '@/contexts/AuthContext'
+import { useChangeItemLabels, useCreateLabel, useProjectLabels } from '@/hooks/useLabels'
+import { useItemRepos } from '@/hooks/useRepositories'
+import { getLocalizedError } from '@/utils/apiError'
+import { canCreateProjectLabel } from '@/utils/labels'
+import type { Label } from '@/api/labelTypes'
 import type { WorkflowStatus, Workflow } from '@/api/workflows'
 import type { ProjectMember, ProjectTypeWorkflow } from '@/api/projects'
 import type { Milestone } from '@/api/milestones'
@@ -47,6 +54,7 @@ const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic']
 const VISIBILITIES = ['internal', 'portal', 'public'] as const
 
 const MAX_COMPLEXITY = 1000000
+const NO_LABELS: Label[] = []
 
 function formatDuration(totalSeconds: number): string {
   const h = Math.floor(totalSeconds / 3600)
@@ -79,6 +87,15 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   const [showVisibilityInfo, setShowVisibilityInfo] = useState(false)
   const [estimateError, setEstimateError] = useState<string | undefined>(undefined)
   const { data: timeData } = useTimeEntries(projectKey, itemNumber)
+  const { user } = useAuth()
+  const { data: projectLabels = NO_LABELS } = useProjectLabels(projectKey)
+  const { data: itemRepos } = useItemRepos(projectKey, itemNumber)
+  const changeLabels = useChangeItemLabels(projectKey, itemNumber)
+  const createLabel = useCreateLabel({ scope: 'project', projectKey })
+  const [labelError, setLabelError] = useState<string | null>(null)
+  const linkedRepositoryIds = useMemo(() => (itemRepos ?? []).map((r) => r.id), [itemRepos])
+  const myRole = members.find((m) => m.user_id === user?.id)?.role
+  const viewerManagesProject = user?.global_role === 'admin' || myRole === 'owner' || myRole === 'admin'
   const incompleteCount = remainingSubItems(item.sub_item_summary)
 
   // Resolve statuses to show: either from pending type's workflow or current workflow
@@ -98,6 +115,16 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
   function findStatus(name: string): WorkflowStatus {
     const found = statuses.find((s) => s.name === name) ?? allWorkflows?.flatMap((w) => w.statuses).find((s) => s.name === name)
     return found ?? { id: name, name, display_name: name, position: 0, color: null, category: 'todo' }
+  }
+
+  /** Saves one label change at once; a label that no longer reaches the item can still be removed by id. */
+  async function toggleLabel(label: Label, selected: boolean) {
+    setLabelError(null)
+    try {
+      await changeLabels.mutateAsync(selected ? { add: [label.id] } : { remove: [label.id] })
+    } catch (err) {
+      setLabelError(getLocalizedError(err, t, 'workitems.detail.updateError'))
+    }
   }
 
   function handleTypeChange(newType: string) {
@@ -391,24 +418,16 @@ export function DetailSidebar({ item, projectKey, itemNumber, statuses, allowedT
       </Field>
 
       <Field label={t('workitems.form.labels')}>
-        <Input
-          defaultValue={item.labels.join(', ')}
-          placeholder={t('workitems.form.labelsPlaceholder')}
+        <LabelPicker
+          labels={projectLabels}
+          linkedRepositoryIds={linkedRepositoryIds}
+          selected={item.label_details}
+          onToggle={toggleLabel}
+          canCreate={!readOnly && canCreateProjectLabel(projectLabels, viewerManagesProject)}
+          onCreate={createLabel.mutateAsync}
           disabled={readOnly}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-            if (e.key === 'Escape') {
-              (e.target as HTMLInputElement).value = item.labels.join(', ')
-              ;(e.target as HTMLInputElement).blur()
-            }
-          }}
-          onBlur={(e) => {
-            const newLabels = e.target.value ? e.target.value.split(',').map((l) => l.trim()).filter(Boolean) : []
-            if (JSON.stringify(newLabels) !== JSON.stringify(item.labels)) {
-              onUpdate({ labels: newLabels })
-            }
-          }}
         />
+        {labelError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{labelError}</p>}
       </Field>
 
       <RepositorySelect projectKey={projectKey} itemNumber={itemNumber} readOnly={readOnly} />

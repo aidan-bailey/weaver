@@ -80,13 +80,18 @@ export function useDeleteLabel() {
   })
 }
 
-/** Attaches and detaches labels on one item, then refreshes the project's items. */
+/** Attaches and detaches labels on one item, then refreshes the items that show it and the labels' item counts. */
 export function useChangeItemLabels(projectKey: string, itemNumber: number, namespace?: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (change: LabelChange) => labelsApi.changeItemLabels(projectKey, itemNumber, change, namespace),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) })
-    },
+    onSuccess: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) }),
+        qc.invalidateQueries({ queryKey: ['global', 'items'] }),
+        // A label's item count changes with every attach and detach.
+        qc.invalidateQueries({ queryKey: LABELS_KEY }),
+        qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'labels'], namespace) }),
+      ]),
   })
 }

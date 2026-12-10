@@ -16,6 +16,9 @@ import type { ProjectMember, Project } from '@/api/projects'
 import type { Milestone } from '@/api/milestones'
 import type { SourceRepo } from '@/api/repositories'
 import { MultiSelect } from '@/components/ui/MultiSelect'
+import { LabelPicker } from '@/components/labels/LabelPicker'
+import type { ItemLabel, Label, LabelInput } from '@/api/labelTypes'
+import { dropUnlinkedRepositoryLabels, sameLabelIds } from '@/utils/labels'
 
 const TYPES = ['task', 'ticket', 'bug', 'feedback', 'epic']
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
@@ -43,13 +46,19 @@ interface WorkItemFormProps {
    */
   type?: string
   onTypeChange?: (type: string) => void
+  /** Every label that reaches the selected project: what the labels field offers. */
+  labels?: Label[]
+  /** Offers to create a project label from the labels field. */
+  canCreateLabel?: boolean
+  /** Creates a project label for the labels field; must reject with the API error on failure. */
+  onCreateLabel?: (input: LabelInput) => Promise<Label>
   initialValues?: {
     type?: string
     title?: string
     description?: string
     priority?: string
     assignee_id?: string
-    labels?: string[]
+    labels?: ItemLabel[]
     complexity?: number | null
     visibility?: string
     due_date?: string
@@ -82,6 +91,9 @@ export function WorkItemForm({
   members,
   milestones = [],
   repositories = [],
+  labels: projectLabels = [],
+  canCreateLabel = false,
+  onCreateLabel,
   allowedComplexityValues = [],
   projects,
   projectLocked,
@@ -110,7 +122,7 @@ export function WorkItemForm({
   const [description, setDescription] = useState(initialValues.description ?? '')
   const [priority, setPriority] = useState(initialValues.priority ?? 'medium')
   const [assigneeId, setAssigneeId] = useState<string | null>(initialValues.assignee_id ?? null)
-  const [labels, setLabels] = useState(initialValues.labels?.join(', ') ?? '')
+  const [pickedLabels, setPickedLabels] = useState<ItemLabel[]>(initialValues.labels ?? [])
   const [visibility, setVisibility] = useState(initialValues.visibility ?? 'internal')
   const [complexity, setComplexity] = useState(initialValues.complexity != null ? String(initialValues.complexity) : '')
   const [dueDate, setDueDate] = useState(initialValues.due_date ?? '')
@@ -121,6 +133,12 @@ export function WorkItemForm({
   const [statusChoice, setStatusChoice] = useState<{ type: string; name: string } | null>(null)
   const [watcherIds, setWatcherIds] = useState<string[]>([])
   const [repositoryIds, setRepositoryIds] = useState<string[]>([])
+  // Another project's labels do not apply once the project changes: only a label the selected
+  // project offers counts, and only while the labels have loaded.
+  const selectedLabels = useMemo(
+    () => (mode === 'create' ? pickedLabels.filter((l) => projectLabels.some((p) => p.id === l.id)) : pickedLabels),
+    [mode, pickedLabels, projectLabels],
+  )
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   // Required fields are only marked once the user has tried to submit, so an
   // untouched form doesn't open covered in red.
@@ -176,7 +194,7 @@ export function WorkItemForm({
     description !== (initialValues.description ?? '') ||
     priority !== (initialValues.priority ?? 'medium') ||
     assigneeId !== (initialValues.assignee_id ?? null) ||
-    labels !== (initialValues.labels?.join(', ') ?? '') ||
+    !sameLabelIds(selectedLabels, initialValues.labels ?? []) ||
     visibility !== (initialValues.visibility ?? 'internal') ||
     complexity !== (initialValues.complexity != null ? String(initialValues.complexity) : '') ||
     dueDate !== (initialValues.due_date ?? '') ||
@@ -272,7 +290,7 @@ export function WorkItemForm({
         // workflow's initial status itself.
         status: chosenStatus || undefined,
         assignee_id: assigneeId || undefined,
-        labels: labels ? labels.split(',').map((l) => l.trim()).filter(Boolean) : undefined,
+        labels: selectedLabels.length > 0 ? selectedLabels.map((l) => l.id) : undefined,
         complexity: complexity ? Number(complexity) : undefined,
         milestone_id: milestoneId || undefined,
         visibility,
@@ -288,8 +306,7 @@ export function WorkItemForm({
       if (visibility !== initialValues.visibility) values.visibility = visibility
       if (dueDate !== (initialValues.due_date ?? '')) values.due_date = dueDate || null
       if (status && status !== initialValues.status) values.status = status
-      const newLabels = labels ? labels.split(',').map((l) => l.trim()).filter(Boolean) : []
-      if (JSON.stringify(newLabels) !== JSON.stringify(initialValues.labels ?? [])) values.labels = newLabels
+      if (!sameLabelIds(selectedLabels, initialValues.labels ?? [])) values.labels = selectedLabels.map((l) => l.id)
       if (assigneeId !== (initialValues.assignee_id ?? null)) values.assignee_id = assigneeId
       const oldComplexity = initialValues.complexity != null ? String(initialValues.complexity) : ''
       if (complexity !== oldComplexity) values.complexity = complexity ? Number(complexity) : null
@@ -456,7 +473,20 @@ export function WorkItemForm({
   )
 
   const labelsField = (
-    <Input label={t('workitems.form.labels')} value={labels} onChange={(e) => setLabels(e.target.value)} placeholder={t('workitems.form.labelsPlaceholder')} disabled={locked} />
+    <div>
+      <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.form.labels')}</label>
+      <LabelPicker
+        labels={projectLabels}
+        linkedRepositoryIds={repositoryIds}
+        selected={selectedLabels}
+        onToggle={(label, on) =>
+          setPickedLabels((prev) => (on ? [...prev.filter((l) => l.id !== label.id), label] : prev.filter((l) => l.id !== label.id)))
+        }
+        canCreate={canCreateLabel}
+        onCreate={onCreateLabel}
+        disabled={locked}
+      />
+    </div>
   )
 
   const visibilityField = (
@@ -477,7 +507,11 @@ export function WorkItemForm({
       <MultiSelect
         options={repositories.map((r) => ({ value: r.id, label: r.name }))}
         selected={repositoryIds}
-        onChange={setRepositoryIds}
+        onChange={(next) => {
+          setRepositoryIds(next)
+          // A repository's labels only apply while the repository is chosen.
+          setPickedLabels((prev) => dropUnlinkedRepositoryLabels(prev, next))
+        }}
         placeholder={t('repositories.formPlaceholder')}
         searchable={repositories.length > 8}
       />

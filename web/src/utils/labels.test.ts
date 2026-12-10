@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   LABEL_PRESET_COLORS,
+  canCreateLabel,
+  canCreateProjectLabel,
+  dropUnlinkedRepositoryLabels,
+  moveHighlight,
+  sameLabelIds,
   contrastRatio,
   filterLabels,
   groupLabels,
@@ -148,5 +153,100 @@ describe('splitVisible', () => {
   it('splits at max', () => {
     expect(splitVisible([1, 2, 3, 4, 5], 3)).toEqual({ visible: [1, 2, 3], hidden: [4, 5] })
     expect(splitVisible([1, 2], 3)).toEqual({ visible: [1, 2], hidden: [] })
+  })
+})
+
+describe('moveHighlight', () => {
+  it('moves down and up, wrapping at both ends', () => {
+    expect(moveHighlight(0, 3, 'ArrowDown')).toBe(1)
+    expect(moveHighlight(2, 3, 'ArrowDown')).toBe(0)
+    expect(moveHighlight(1, 3, 'ArrowUp')).toBe(0)
+    expect(moveHighlight(0, 3, 'ArrowUp')).toBe(2)
+  })
+
+  it('starts from the ends when nothing is highlighted', () => {
+    expect(moveHighlight(-1, 3, 'ArrowDown')).toBe(0)
+    expect(moveHighlight(-1, 3, 'ArrowUp')).toBe(2)
+  })
+
+  it('jumps to the first and last row', () => {
+    expect(moveHighlight(1, 4, 'Home')).toBe(0)
+    expect(moveHighlight(1, 4, 'End')).toBe(3)
+  })
+
+  it('returns -1 for an empty list', () => {
+    for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End'] as const) {
+      expect(moveHighlight(0, 0, key)).toBe(-1)
+    }
+  })
+})
+
+describe('canCreateLabel', () => {
+  const existing = [
+    label({ name: 'bug', scope: 'project' }),
+    label({ name: 'api', scope: 'repository', repository_id: 'r', repository_name: 'weaver' }),
+  ]
+
+  it('accepts a new name', () => {
+    expect(canCreateLabel('perf', existing)).toBe(true)
+    expect(canCreateLabel('  perf  ', existing)).toBe(true)
+  })
+
+  it('rejects an empty name and a name with a comma', () => {
+    expect(canCreateLabel('', existing)).toBe(false)
+    expect(canCreateLabel('   ', existing)).toBe(false)
+    expect(canCreateLabel('a,b', existing)).toBe(false)
+  })
+
+  it('rejects a name that is taken, ignoring case, bare or qualified', () => {
+    expect(canCreateLabel('BUG', existing)).toBe(false)
+    expect(canCreateLabel('weaver/api', existing)).toBe(false)
+    expect(canCreateLabel('Weaver/API', existing)).toBe(false)
+    expect(canCreateLabel('api', existing)).toBe(false)
+  })
+})
+
+describe('canCreateProjectLabel', () => {
+  it('follows can_manage of a project label when the project has one', () => {
+    const labels = [
+      label({ name: 'a', scope: 'project', can_manage: false }),
+      label({ name: 'b', scope: 'project', can_manage: true }),
+    ]
+    expect(canCreateProjectLabel(labels, false)).toBe(true)
+    expect(canCreateProjectLabel([labels[0]], true)).toBe(false)
+  })
+
+  it('ignores labels of other scopes', () => {
+    const labels = [label({ name: 'g', scope: 'global', can_manage: true })]
+    expect(canCreateProjectLabel(labels, false)).toBe(false)
+  })
+
+  it('falls back to the viewer role when the project has no labels yet', () => {
+    expect(canCreateProjectLabel([], true)).toBe(true)
+    expect(canCreateProjectLabel([], false)).toBe(false)
+    expect(canCreateProjectLabel([label({ name: 'g', scope: 'global' })], true)).toBe(true)
+  })
+})
+
+describe('dropUnlinkedRepositoryLabels', () => {
+  const selected = [
+    label({ id: '1', name: 'bug', scope: 'project' }),
+    label({ id: '2', name: 'api', scope: 'repository', repository_id: 'r1', repository_name: 'weaver' }),
+    label({ id: '3', name: 'web', scope: 'repository', repository_id: 'r2', repository_name: 'site' }),
+  ]
+
+  it('keeps non-repository labels and labels of linked repositories', () => {
+    expect(dropUnlinkedRepositoryLabels(selected, ['r1']).map((l) => l.id)).toEqual(['1', '2'])
+    expect(dropUnlinkedRepositoryLabels(selected, []).map((l) => l.id)).toEqual(['1'])
+  })
+})
+
+describe('sameLabelIds', () => {
+  it('compares ids regardless of order', () => {
+    const a = label({ id: 'a', name: 'a', scope: 'project' })
+    const b = label({ id: 'b', name: 'b', scope: 'project' })
+    expect(sameLabelIds([a, b], [b, a])).toBe(true)
+    expect(sameLabelIds([a], [a, b])).toBe(false)
+    expect(sameLabelIds([], [])).toBe(true)
   })
 })

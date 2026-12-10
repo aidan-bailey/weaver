@@ -159,6 +159,22 @@ requests with `mirror_unavailable`.
 | `MIRROR_CONCURRENCY` | `2` | concurrent fetches per worker |
 | `MIRROR_POLL_INTERVAL` | `1m` | how often the worker looks for due mirrors |
 
+### GitHub issues
+
+The worker keeps a read-only copy of the issues and comments of every GitHub repository linked
+to a project, and the API serves it to the project's members. It needs neither `git` nor
+`MIRROR_DIR`. Weaver never writes to GitHub. Set `ISSUE_SYNC_INTERVAL=0` to turn the copy off.
+Without a credential GitHub allows 60 requests an hour per IP address, so a public repository's
+first sync is slow; a repository token or a GitHub App (below) lifts that.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ISSUE_SYNC_INTERVAL` | `5m` | how old a repository's last attempt must be before its issues are synced again; `0` turns issue sync off |
+| `ISSUE_SYNC_ANON_INTERVAL` | `30m` | the same for a repository synced without a credential |
+| `ISSUE_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
+| `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories |
+| `ISSUE_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |
+
 ## 6. Web Frontend
 
 The `html/` directory contains the built frontend. Serve it with Nginx (or any static file server) and proxy `/api/` requests to the API.
@@ -199,7 +215,7 @@ Without a GitHub App, a private GitHub repository needs its own access token in 
    - **Homepage URL:** your `BASE_URL`.
    - **Setup URL:** `<BASE_URL>/admin/integrations?github_app=installed`, with **Redirect on update** ticked.
    - **Webhook:** untick **Active**.
-   - **Repository permissions:** leave only **Metadata: Read-only** (the default).
+   - **Repository permissions:** **Metadata: Read-only** (the default). To copy the issues of private repositories, also set **Issues: Read-only**; each installation must then accept the new permission on GitHub after it is added, or its private repositories' issue syncs fail with `repo_issues_forbidden`. Public repositories need nothing more.
    - **Where can this GitHub App be installed?** "Only on this account", or "Any account" to let other organizations install it.
 2. On the App's settings page, note the **Client ID** and the slug (the last part of its public page, `https://github.com/apps/<slug>`), and **Generate a private key** (a `.pem` file).
 3. Configure the API **and** the worker, then restart both:

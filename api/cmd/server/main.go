@@ -269,6 +269,13 @@ func main() {
 		Encryptor:   encryptor,
 	})
 	namespaceService.SetSourceRepoAssignments(projectSourceRepoRepo)
+	githubIssueService := service.NewGitHubIssueService(service.GitHubIssueDeps{
+		Issues:   repository.NewGitHubIssueRepository(db),
+		Syncs:    repository.NewGitHubIssueSyncRepository(db),
+		Repos:    projectSourceRepoRepo,
+		Projects: projectRepo,
+		Members:  projectMemberRepo,
+	})
 
 	// GitHub App (optional): lets namespaces sync repositories through
 	// installation tokens and pick repositories from an installation.
@@ -613,6 +620,7 @@ func main() {
 	search := handler.NewSearchHandler(searchService, cfg.BaseURL)
 	namespaces := handler.NewNamespaceHandler(namespaceService, cfg.BaseURL)
 	sourceRepos := handler.NewSourceRepoHandler(sourceRepoService)
+	githubIssues := handler.NewGitHubIssueHandler(githubIssueService)
 	githubApp := handler.NewGitHubAppHandler(githubAppService)
 	invites := handler.NewInviteHandler(projectService, namespaceService)
 	portal := handler.NewPortalHandler(workItemService, queueService, authService, cfg.MaxUploadSize)
@@ -955,6 +963,12 @@ func main() {
 							r.Get("/available", sourceRepos.ListAvailableProject)
 							r.Post("/", sourceRepos.AssignProject)
 							r.Delete("/{repoId}", sourceRepos.UnassignProject)
+						})
+						r.Route("/"+handler.PathIssues, func(r chi.Router) {
+							r.Get("/", githubIssues.List)
+							r.Get("/summary", githubIssues.Summary)
+							r.Post("/sync", githubIssues.Sync)
+							r.Get("/{repoId}/{number}", githubIssues.Get)
 						})
 						r.Get("/"+handler.PathAgentSessions, agentSessions.ListProject)
 						r.Get("/"+handler.PathAgentSessions+"/active", agentSessions.ListActive)

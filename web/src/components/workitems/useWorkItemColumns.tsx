@@ -100,7 +100,7 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
         const watching = watchedIds.has(row.id)
         const inboxItemId = inboxByWorkItemId.get(row.id)
         return (
-          <div className="flex items-center gap-1 min-w-0">
+          <div className="@container flex items-center gap-1 min-w-0">
             <Tooltip content={row.title} className="relative block min-w-0 flex-1">
               <span className={`truncate block ${!done && row.description ? 'text-gray-400 dark:text-gray-500' : ''}`}>
                 <a
@@ -127,9 +127,9 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
             {row.label_details.length > 0 && (
-              // Capped so chips never take all of the title's width: they shrink and ellipsise inside the cap, down to a few letters each.
-              <span className="flex min-w-0 max-w-[60%] shrink overflow-hidden">
-                <LabelChips labels={row.label_details} maxVisible={2} nowrap isCompleted={done} />
+              // Capped so chips never take all of the title's width: in a cell narrower than 20rem (the row is an `@container`) they collapse to colour dots, and wider they shrink and ellipsise inside the cap, down to a few letters each.
+              <span className="flex min-w-0 max-w-[40%] shrink overflow-hidden">
+                <LabelChips labels={row.label_details} maxVisible={2} nowrap collapsible isCompleted={done} />
               </span>
             )}
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>

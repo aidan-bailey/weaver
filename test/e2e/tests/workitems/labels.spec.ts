@@ -203,29 +203,65 @@ test.describe('Item labels', () => {
     await expect(row).toContainText('perf');
   });
 
-  test('the list row of a labelled item shows its chips, folding the rest', async ({ page, request, testUser, testProject }) => {
+  /** Three labelled items in a project: the row under test carries alpha, beta and gamma; the other none. */
+  async function seedListRows(request: import('@playwright/test').APIRequestContext, token: string, key: string) {
     for (const [name, color] of [['alpha', '#16a34a'], ['beta', '#9333ea'], ['gamma', '#db2777']]) {
-      await api.createProjectLabel(request, testUser.token, testProject.key, { name, color });
+      await api.createProjectLabel(request, token, key, { name, color });
     }
-    const labelled = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Has three labels', type: 'task' });
-    await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Has none', type: 'task' });
-    const change = await api.changeItemLabels(request, testUser.token, testProject.key, labelled.item_number, { add: ['alpha', 'beta', 'gamma'] });
+    const labelled = await api.createWorkItem(request, token, key, { title: 'Has three labels', type: 'task' });
+    await api.createWorkItem(request, token, key, { title: 'Has none', type: 'task' });
+    const change = await api.changeItemLabels(request, token, key, labelled.item_number, { add: ['alpha', 'beta', 'gamma'] });
     expect(change.status).toBe(200);
+  }
 
+  const width = (loc: import('@playwright/test').Locator) => loc.evaluate((el) => el.getBoundingClientRect().width);
+
+  test('in a narrow Title cell the chips collapse to colour dots and the title keeps its width', async ({ page, request, testUser, testProject }) => {
+    await seedListRows(request, testUser.token, testProject.key);
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`/d/projects/${testProject.key}/items`);
     const table = page.getByRole('table');
     const row = table.getByRole('row').filter({ hasText: 'Has three labels' });
     await expect(row).toBeVisible({ timeout: 10000 });
-    await expect(row).toContainText('alpha');
-    await expect(row).toContainText('beta');
     await expect(row).toContainText('+1');
     await expect(row).not.toContainText('gamma');
     await expect(table.getByRole('row').filter({ hasText: 'Has none' })).not.toContainText('alpha');
 
-    // A squeezed chip keeps room for a few letters: with none left it would be a blank dot.
+    // The title's visible box (the link's parent truncates, so the link itself would report its full text).
+    const link = row.getByRole('link', { name: 'Has three labels', exact: true });
+    expect(await width(link.locator('xpath=..'))).toBeGreaterThanOrEqual(100);
+
+    // Each visible label is a dot about 10px wide, and its name is still in the page and on its tooltip.
     for (const name of ['alpha', 'beta']) {
-      const chipWidth = await row.getByText(name, { exact: true }).evaluate((el) => el.parentElement!.getBoundingClientRect().width);
-      expect(chipWidth, `chip ${name}`).toBeGreaterThanOrEqual(40);
+      const chip = row.getByText(name, { exact: true }).locator('xpath=..');
+      expect(await width(chip), `chip ${name}`).toBeGreaterThanOrEqual(8);
+      expect(await width(chip), `chip ${name}`).toBeLessThanOrEqual(12);
+    }
+    await row.getByText('beta', { exact: true }).locator('xpath=../..').hover();
+    await expect(page.getByRole('tooltip')).toHaveText('beta');
+
+    // The +1 sits wholly inside the Title cell.
+    const cell = link.locator('xpath=ancestor::td');
+    const more = row.getByText('+1', { exact: true });
+    const [cellBox, moreBox] = [await cell.boundingBox(), await more.boundingBox()];
+    expect(moreBox!.x + moreBox!.width).toBeLessThanOrEqual(cellBox!.x + cellBox!.width);
+
+    // A labelled row is no taller than a row with none.
+    const rowHeight = (await row.boundingBox())!.height;
+    expect((await table.getByRole('row').filter({ hasText: 'Has none' }).boundingBox())!.height).toBeCloseTo(rowHeight, 0);
+  });
+
+  test('in a wide Title cell the chips are tinted pills with their text', async ({ page, request, testUser, testProject }) => {
+    await seedListRows(request, testUser.token, testProject.key);
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    const row = page.getByRole('table').getByRole('row').filter({ hasText: 'Has three labels' });
+    await expect(row).toBeVisible({ timeout: 10000 });
+    await expect(row).toContainText('+1');
+    for (const name of ['alpha', 'beta']) {
+      const text = row.getByText(name, { exact: true });
+      expect(await width(text), `text ${name}`).toBeGreaterThan(10);
+      expect(await width(text.locator('xpath=..')), `chip ${name}`).toBeGreaterThanOrEqual(40);
     }
   });
 });

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-597
 ---
 

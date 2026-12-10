@@ -541,7 +541,9 @@ setting (`subscription`, the default, or `api_key`) can switch new processes to 
 `ASSISTANT_ANTHROPIC_API_KEY`, which only the assistant container is given: the API sends the setting with
 each turn, and the runner puts the key in a `claude` process's environment as `ANTHROPIC_API_KEY` in key
 mode only, stripping it otherwise (`api/internal/assistant/runner/auth.go`). Changing the setting stops
-every running process. Weaver's database never holds either credential.
+every running process, and the runner itself restarts (resuming the session) any idle process a turn finds
+on the other credential, so a missed stop never leaves a chat on the old one. Weaver's database never holds
+either credential.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
   per work item. The dock's top line names what it shows and opens its list: General, then one row

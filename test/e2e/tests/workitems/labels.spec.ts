@@ -64,6 +64,21 @@ test.describe('Item labels', () => {
     await expect(removedEntry).toContainText('blocked');
   });
 
+  test('the sidebar picker opens in view, though the field sits low in a scrolling sidebar', async ({ page, request, testUser, testProject }) => {
+    for (const [name, color] of [['alpha', '#16a34a'], ['beta', '#9333ea'], ['gamma', '#db2777'], ['delta', '#d97706'], ['epsilon', '#2563eb']]) {
+      await api.createProjectLabel(request, testUser.token, testProject.key, { name, color });
+    }
+    const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Low field', type: 'task' });
+    await openItem(page, testProject.key, item.item_number);
+
+    await sidebar(page).getByRole('button', { name: 'Labels', exact: true }).click();
+    const list = page.getByRole('listbox');
+    await expect(list.getByRole('option')).toHaveCount(5);
+    // The popover opens below the field, past the fold of the sidebar's scroller; opening scrolls it into view.
+    await expect(page.getByRole('textbox', { name: 'Filter labels…', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(list.getByRole('option').last()).toBeInViewport({ ratio: 1 });
+  });
+
   test('an owner creates a label from the picker; a member is not offered the create row', async ({ page, request, browser, testUser, testProject }) => {
     const item = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Needs a new label', type: 'task' });
     await openItem(page, testProject.key, item.item_number);
@@ -206,5 +221,11 @@ test.describe('Item labels', () => {
     await expect(row).toContainText('+1');
     await expect(row).not.toContainText('gamma');
     await expect(table.getByRole('row').filter({ hasText: 'Has none' })).not.toContainText('alpha');
+
+    // A squeezed chip keeps room for a few letters: with none left it would be a blank dot.
+    for (const name of ['alpha', 'beta']) {
+      const chipWidth = await row.getByText(name, { exact: true }).evaluate((el) => el.parentElement!.getBoundingClientRect().width);
+      expect(chipWidth, `chip ${name}`).toBeGreaterThanOrEqual(40);
+    }
   });
 });

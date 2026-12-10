@@ -195,3 +195,22 @@ func TestIssueColumns_MatchTheScan(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueFilterOptionQueries_Shape(t *testing.T) {
+	for name, q := range map[string]string{"labels": issueLabelOptionsQuery, "assignees": issueAssigneeOptionsQuery} {
+		for _, want := range []string{
+			"gi.source_repository_id = ANY($1)", // only the caller's repositories
+			"GROUP BY",                          // one row per name
+			"ORDER BY count(*) DESC",            // the most used first, so the cap drops the rarest
+			"LIMIT $2",
+		} {
+			if !strings.Contains(q, want) {
+				t.Errorf("%s query lacks %q:\n%s", name, want, q)
+			}
+		}
+	}
+	if !strings.Contains(issueLabelOptionsQuery, "jsonb_array_elements(gi.labels)") ||
+		!strings.Contains(issueAssigneeOptionsQuery, "jsonb_array_elements(gi.assignees)") {
+		t.Error("each query must expand its own column")
+	}
+}

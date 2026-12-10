@@ -24,6 +24,9 @@ type ghiStore struct {
 	issue     *model.GitHubIssue
 	getErr    error
 	comments  []model.GitHubIssueComment
+	optsCalls int
+	optsIDs   []uuid.UUID
+	opts      model.GitHubIssueFilterOptions
 }
 
 func (s *ghiStore) List(_ context.Context, ids []uuid.UUID, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
@@ -46,8 +49,14 @@ func (s *ghiStore) ListComments(context.Context, uuid.UUID) ([]model.GitHubIssue
 	return s.comments, nil
 }
 
+func (s *ghiStore) FilterOptions(_ context.Context, ids []uuid.UUID) (model.GitHubIssueFilterOptions, error) {
+	s.optsCalls++
+	s.optsIDs = ids
+	return s.opts, nil
+}
+
 func (s *ghiStore) called() bool {
-	return s.listCalls+s.getCalls > 0 || s.listIDs != nil || s.countsIDs != nil
+	return s.listCalls+s.getCalls+s.optsCalls > 0 || s.listIDs != nil || s.countsIDs != nil
 }
 
 type ghiSyncs struct {
@@ -399,5 +408,61 @@ func TestGitHubIssueService_RequestSync_NoGitHubRepos(t *testing.T) {
 	n, err := fx.svc.RequestSync(context.Background(), fx.adm, "PROJ")
 	if err != nil || n != 0 {
 		t.Errorf("n = %d, err = %v, want 0, nil", n, err)
+	}
+}
+
+func TestGitHubIssueService_FilterOptions_ScopeAndRepository(t *testing.T) {
+	fx := newGHIFixture(t)
+	second := model.SourceRepo{ID: uuid.New(), Name: "gamma", Provider: model.SourceRepoProviderGitHub}
+	fx.svc.repos = ghiRepos{repos: []model.SourceRepo{fx.gh, fx.generic, second}}
+	fx.store.opts = model.GitHubIssueFilterOptions{Labels: []model.GitHubLabel{{Name: "bug", Color: "d73a4a"}}}
+	ctx, viewer := context.Background(), fx.as(model.ProjectRoleViewer)
+
+	got, err := fx.svc.FilterOptions(ctx, viewer, "PROJ", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fx.store.optsIDs, []uuid.UUID{fx.gh.ID, second.ID}) {
+		t.Errorf("scope = %v, want both github repositories and not the generic one", fx.store.optsIDs)
+	}
+	if len(got.Labels) != 1 || got.Labels[0].Name != "bug" {
+		t.Errorf("options = %+v", got)
+	}
+
+	if _, err := fx.svc.FilterOptions(ctx, viewer, "PROJ", &second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fx.store.optsIDs, []uuid.UUID{second.ID}) {
+		t.Errorf("scope = %v, want only the chosen repository", fx.store.optsIDs)
+	}
+
+	fx.store.optsCalls = 0
+	for name, id := range map[string]uuid.UUID{"generic repository": fx.generic.ID, "unknown repository": uuid.New()} {
+		if _, err := fx.svc.FilterOptions(ctx, viewer, "PROJ", &id); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("%s: err = %v, want ErrNotFound", name, err)
+		}
+	}
+	if fx.store.optsCalls != 0 {
+		t.Error("the store was reached for a repository outside the project")
+	}
+}
+
+func TestGitHubIssueService_FilterOptions_Access(t *testing.T) {
+	ctx := context.Background()
+	fx := newGHIFixture(t)
+	if _, err := fx.svc.FilterOptions(ctx, fx.as(model.ProjectRoleViewer), "PROJ", nil); err != nil {
+		t.Errorf("viewer: %v", err)
+	}
+	for who, info := range map[string]*model.AuthInfo{
+		"customer":   fx.as(model.ProjectRoleCustomer),
+		"non-member": fx.nonMember,
+	} {
+		fx := newGHIFixture(t)
+		if _, err := fx.svc.FilterOptions(ctx, info, "PROJ", nil); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("%s: err = %v, want ErrNotFound", who, err)
+		}
+		if fx.store.called() {
+			t.Errorf("%s reached the store", who)
+		}
 	}
 }

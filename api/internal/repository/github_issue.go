@@ -46,6 +46,24 @@ const listIssueCommentsQuery = `SELECT c.id, c.issue_id, c.github_id, c.author_l
 	FROM github_issue_comments c WHERE c.issue_id = $1
 	ORDER BY c.github_created_at, c.id`
 
+// issueLabelOptionsQuery and issueAssigneeOptionsQuery read the labels and
+// assignees ($1: repository IDs) the filter dropdowns offer, one row per name,
+// the most used first so the cap ($2) drops the rarest. max() picks one colour
+// or avatar when copies of a name disagree.
+const issueLabelOptionsQuery = `SELECT l->>'name', max(l->>'color')
+	FROM github_issues gi CROSS JOIN LATERAL jsonb_array_elements(gi.labels) AS l
+	WHERE gi.source_repository_id = ANY($1) AND coalesce(l->>'name', '') <> ''
+	GROUP BY l->>'name'
+	ORDER BY count(*) DESC, l->>'name'
+	LIMIT $2`
+
+const issueAssigneeOptionsQuery = `SELECT a->>'login', max(a->>'avatar_url')
+	FROM github_issues gi CROSS JOIN LATERAL jsonb_array_elements(gi.assignees) AS a
+	WHERE gi.source_repository_id = ANY($1) AND coalesce(a->>'login', '') <> ''
+	GROUP BY a->>'login'
+	ORDER BY count(*) DESC, a->>'login'
+	LIMIT $2`
+
 // issueNumberQuery reports the issue number q asks for ("214" or "#214"), if
 // it is one. The number must fit the INTEGER column it is compared with, so an
 // overflowing "number" is not one: it stays a text search.
@@ -198,6 +216,47 @@ func (r *GitHubIssueRepository) Counts(ctx context.Context, repoIDs []uuid.UUID,
 		return model.GitHubIssueCounts{}, fmt.Errorf("counting github issues: %w", err)
 	}
 	return counts, nil
+}
+
+// FilterOptions returns the labels and assignees the repositories' issues
+// carry, each list capped at model.MaxGitHubIssueFilterOptions.
+func (r *GitHubIssueRepository) FilterOptions(ctx context.Context, repoIDs []uuid.UUID) (model.GitHubIssueFilterOptions, error) {
+	var opts model.GitHubIssueFilterOptions
+	if len(repoIDs) == 0 {
+		return opts, nil
+	}
+	err := scanOptionRows(ctx, r.db, issueLabelOptionsQuery, repoIDs, func(name string, extra sql.NullString) {
+		opts.Labels = append(opts.Labels, model.GitHubLabel{Name: name, Color: extra.String})
+	})
+	if err != nil {
+		return model.GitHubIssueFilterOptions{}, fmt.Errorf("listing github issue labels: %w", err)
+	}
+	err = scanOptionRows(ctx, r.db, issueAssigneeOptionsQuery, repoIDs, func(login string, extra sql.NullString) {
+		opts.Assignees = append(opts.Assignees, model.GitHubIssueUser{Login: login, AvatarURL: extra.String})
+	})
+	if err != nil {
+		return model.GitHubIssueFilterOptions{}, fmt.Errorf("listing github issue assignees: %w", err)
+	}
+	return opts, nil
+}
+
+// scanOptionRows runs a filter-option query and hands each (name, colour or
+// avatar) row to add; a NULL second column arrives as an empty string.
+func scanOptionRows(ctx context.Context, db *sql.DB, query string, repoIDs []uuid.UUID, add func(name string, extra sql.NullString)) error {
+	rows, err := db.QueryContext(ctx, query, pq.Array(repoIDs), model.MaxGitHubIssueFilterOptions)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var extra sql.NullString
+		if err := rows.Scan(&name, &extra); err != nil {
+			return err
+		}
+		add(name, extra)
+	}
+	return rows.Err()
 }
 
 // GetByRepoAndNumber returns one issue, or model.ErrNotFound.

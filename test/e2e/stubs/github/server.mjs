@@ -104,8 +104,9 @@ function serveGit(res, owner, rest) {
 // never lists it, so only the sync's thread reconcile can copy it.
 const ISSUE_REPO = /^issues-/
 const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
+const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 const ISSUES = [
-  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }] },
+  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }], assignees: [ghUser] },
   { number: 2, title: 'Dark mode toggle', state: 'closed', comments: 1, updated_at: '2026-12-02T10:00:00Z', labels: [] },
   { number: 3, title: 'Fix login', state: 'open', comments: 1, updated_at: '2026-12-03T10:00:00Z', labels: [], pull_request: { url: 'https://api.github.com/pulls/3' } },
 ]
@@ -117,7 +118,6 @@ const COMMENTS = [
 const THREAD_ONLY = [
   { id: 9004, issue: 2, body: 'Late', updated_at: '2026-12-02T10:05:00Z' },
 ]
-const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 
 function issueJSON(repo, i) {
   return {
@@ -129,7 +129,7 @@ function issueJSON(repo, i) {
     state_reason: i.state === 'closed' ? 'completed' : null,
     user: ghUser,
     labels: i.labels,
-    assignees: [],
+    assignees: i.assignees ?? [],
     milestone: null,
     comments: i.comments,
     html_url: `https://github.com/${OWNER}/${repo}/issues/${i.number}`,

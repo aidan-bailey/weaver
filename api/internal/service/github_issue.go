@@ -21,6 +21,7 @@ type GitHubIssueStore interface {
 	Counts(ctx context.Context, repoIDs []uuid.UUID, f model.GitHubIssueFilter) (model.GitHubIssueCounts, error)
 	GetByRepoAndNumber(ctx context.Context, repoID uuid.UUID, number int) (*model.GitHubIssue, error)
 	ListComments(ctx context.Context, issueID uuid.UUID) ([]model.GitHubIssueComment, error)
+	FilterOptions(ctx context.Context, repoIDs []uuid.UUID) (model.GitHubIssueFilterOptions, error)
 }
 
 // GitHubIssueSyncStates reads repositories' issue sync state and queues syncs
@@ -225,6 +226,33 @@ func (s *GitHubIssueService) Summary(ctx context.Context, info *model.AuthInfo, 
 		summary.Repositories = append(summary.Repositories, GitHubIssueRepoSync{Repo: r, Sync: st})
 	}
 	return summary, nil
+}
+
+// FilterOptions returns the labels and assignees the project's issues carry,
+// for the repository named or, when repositoryID is nil, all the project's
+// GitHub repositories. A repository outside them is model.ErrNotFound before
+// the store is reached.
+func (s *GitHubIssueService) FilterOptions(ctx context.Context, info *model.AuthInfo, projectKey string, repositoryID *uuid.UUID) (*model.GitHubIssueFilterOptions, error) {
+	project, err := s.project(ctx, info, projectKey)
+	if err != nil {
+		return nil, err
+	}
+	repos, err := s.scope(ctx, project.ID)
+	if err != nil {
+		return nil, err
+	}
+	ids := repoIDsOf(repos)
+	if repositoryID != nil {
+		if !containsRepo(repos, *repositoryID) {
+			return nil, model.ErrNotFound
+		}
+		ids = []uuid.UUID{*repositoryID}
+	}
+	opts, err := s.issues.FilterOptions(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("listing github issue filter options: %w", err)
+	}
+	return &opts, nil
 }
 
 // Get returns an issue and its thread. A repository outside the project's

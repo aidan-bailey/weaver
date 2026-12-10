@@ -494,7 +494,8 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `transition_action_failed` warning in the PATCH response, and each action leaves a
   `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
-- The frontend polls: 5 s for the session the dock's agent view or the workspace shows, 30 s
+- The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
+  shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
   otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
   `web/src/components/agent/` are ported from loom's web app.
 
@@ -522,8 +523,11 @@ Claude credentials.
   Ctrl+. open the assistant view, the agent button and Ctrl+; the agent view; `?tab=agent` links,
   the item header's agent badge and Start agent open the item's agent view. The open state and width
   (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
-  (`dockPrefs`). Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
-  and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md` (its first two steps).
+  (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
+  assistant view (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
+  (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing the
+  agent view's draft. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
+  and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above

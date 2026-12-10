@@ -1,8 +1,10 @@
-import type { MyAgentSession } from '@/api/agentSessions'
+import type { AgentSession, AgentSessionView, MyAgentSession, NeedsYouSession } from '@/api/agentSessions'
 import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { Session } from '@/api/loomTypes'
 import { dockAvailable, type DockItem } from '@/utils/agentDock'
+import { agentBadge } from '@/utils/agentSession'
 import { itemKey, shownRef, type DockView, type TabState } from '@/utils/assistantTabs'
-import { isWaitingOnUser } from '@/utils/needsYou'
+import { entryReason, isWaitingOnUser, stillWaiting } from '@/utils/needsYou'
 import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
 
 // The one dock's rules (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
@@ -13,6 +15,8 @@ import { isSystemAdmin, type NavUser } from '@/utils/sidebarNav'
 export const DOCK_OPEN_PREF = 'dock_open'
 export const DOCK_VIEW_PREF = 'dock_view'
 export const DOCK_WIDTH_PREF = 'dock_width'
+/** Whether the pin is folded: one preference for every item ("Folding the pin"). */
+export const DOCK_PIN_FOLDED_PREF = 'dock_pin_folded'
 /** The two old docks' keys, read until the dock saves its own ("Carry-over from today's keys"). */
 export const ASSISTANT_OPEN_PREF = 'assistant_open'
 export const ASSISTANT_WIDTH_PREF = 'assistant_width'
@@ -160,4 +164,29 @@ export function dockLabelKeys(halves: DockHalves): DockLabelKeys {
   const list = { list: 'assistant.list.label', filter: 'assistant.list.filter' }
   if (!halves.agents) return { title: 'assistant.title', close: 'assistant.close', resize: 'assistant.resize', ...list }
   return { title: 'dock.title', close: 'dock.close', resize: 'dock.resize', ...list }
+}
+
+/**
+ * pinShown: the assistant view pins the item's agent's question while the Inbox would list the agent
+ * ("The pin"): where the switch shows (both halves, an item, not the Agents workspace), the agent's
+ * row waits on the user, and its live view hasn't stopped waiting. The row is needed as well, since
+ * stillWaiting counts a missing view as waiting.
+ */
+export function pinShown(display: DockDisplay, row: MyAgentSession | undefined, view: AgentSessionView | null | undefined): boolean {
+  return display.view === 'assistant' && display.switchShown && !!row && isWaitingOnUser(row) && stillWaiting(view)
+}
+
+/**
+ * pinQuestion: what a folded pin says after its label ("Folding the pin"): the first line of the first
+ * ask's first question, else of a permission ask's summary, else of the entry's reason; '' with none.
+ */
+export function pinQuestion(row: NeedsYouSession, loom: Session | null): string {
+  const ask = loom?.asks?.[0]
+  const text = ask?.questions?.[0]?.question || ask?.summary || entryReason(row, loom)
+  return text.split('\n').map((line) => line.trim()).find((line) => line !== '') ?? ''
+}
+
+/** pinFoldedLabelKey: the folded pin's label, which tells a finished agent from one that needs you. */
+export function pinFoldedLabelKey(session: AgentSession): 'dock.pin.foldedDone' | 'dock.pin.foldedNeedsYou' {
+  return agentBadge(session) === 'done' ? 'dock.pin.foldedDone' : 'dock.pin.foldedNeedsYou'
 }

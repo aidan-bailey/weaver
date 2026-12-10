@@ -1,7 +1,7 @@
 import type { ItemLabel, Label, LabelScope, LabelScopeRef } from '@/api/labelTypes'
 import type { WorkItem, WorkItemEvent } from '@/api/workitems'
 
-/** The palette the label colour picker offers; the first is the default. Kept equal to the one in migration 000086. */
+/** The palette the label colour picker offers; the first is the default. Kept equal to the one in migration 000087. */
 export const LABEL_PRESET_COLORS: readonly string[] = [
   '#64748b',
   '#dc2626',

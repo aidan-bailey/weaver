@@ -23,7 +23,7 @@ import {
 } from './labels'
 import type { ItemLabel, Label } from '@/api/labelTypes'
 // The migration's text, read through Vite so the app's tsconfig needs no Node types.
-import labelsMigration from '../../../api/internal/database/migrations/000086_labels.up.sql?raw'
+import labelsMigration from '../../../api/internal/database/migrations/000087_labels.up.sql?raw'
 
 function label(over: Partial<Label> & Pick<Label, 'name' | 'scope'>): Label {
   return {

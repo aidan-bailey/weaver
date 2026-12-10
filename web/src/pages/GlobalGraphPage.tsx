@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
@@ -8,7 +8,6 @@ import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
 import { MultiSelect } from '@/components/ui/MultiSelect'
 import { RefreshButton } from '@/components/ui/RefreshButton'
-import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { GRAPH_PAGE_CLASS, WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
@@ -18,7 +17,7 @@ import { openInNewWindow } from '@/utils/middleClick'
 
 /**
  * The work item graph of a namespace, or of all namespaces, on a page of its own, with the global
- * Items page's filter bar. A first visit starts on the open categories.
+ * Items page's filter bar, and no New button. A first visit starts on the open categories.
  */
 export function GlobalGraphPage() {
   const { t } = useTranslation()
@@ -26,7 +25,6 @@ export function GlobalGraphPage() {
   const { isGlobal, activeSlug, scope, scopeLabel, namespaces } = useGlobalScope()
   const filters = useGlobalItemsFilters({ defaultStatus: OPEN_CATEGORIES })
   const { params, updateParams } = filters
-  const [showCreate, setShowCreate] = useState(false)
 
   const { refreshInterval, setRefreshInterval } = useRefreshInterval()
   const setPreferenceMutation = useSetPreference()
@@ -67,7 +65,6 @@ export function GlobalGraphPage() {
         headingLevel={1}
         search={filters.search}
         onSearchChange={filters.setSearch}
-        onNew={() => setShowCreate(true)}
       />
 
       <WorkItemFilters
@@ -101,12 +98,6 @@ export function GlobalGraphPage() {
           if (newTab) openInNewWindow(href)
           else navigate(href)
         }}
-      />
-
-      <CreateWorkItemModal
-        open={showCreate}
-        onClose={() => setShowCreate(false)}
-        namespaceSlug={isGlobal ? undefined : activeSlug}
       />
     </div>
   )

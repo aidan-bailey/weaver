@@ -19,7 +19,7 @@ export interface ProjectItemsViewOptions {
   /**
    * Pins the view: the URL's `view`, the remembered view, a saved search's view
    * and `clear` never change it, `setViewMode` does nothing, the URL never gets
-   * `view`, and saved searches store this view.
+   * `view`, a new saved search stores this view, and updating one leaves its view as it is.
    */
   fixedView?: ItemsViewMode
 }
@@ -79,7 +79,12 @@ function pinSnapshot(fixedView: ItemsViewMode | undefined, s: SearchSnapshot): S
  */
 export function useProjectItemsView({ projectKey, settingsKey, legacySettingsKey, fixedView }: ProjectItemsViewOptions): ProjectItemsView {
   const [searchParams, setSearchParams] = useSearchParams()
-  const { data: allStatuses } = useAvailableStatuses(projectKey)
+  const statusesQuery = useAvailableStatuses(projectKey)
+  const allStatuses = statusesQuery.data
+  // A pinned page waits for `initialized` before it loads anything, so statuses that failed to load
+  // can't hold it back: it starts without the open-status default. The Items page lists at once and
+  // never reads `initialized`, so it keeps waiting here as before.
+  const statusesFailed = !!fixedView && statusesQuery.isError
   const labelsQuery = useProjectLabels(projectKey)
   const projectLabels = labelsQuery.data
   const projectLabelsPending = labelsQuery.isPending
@@ -132,7 +137,7 @@ export function useProjectItemsView({ projectKey, settingsKey, legacySettingsKey
   // If no URL params, initialize from saved view state or defaults once data loads
   useEffect(() => {
     if (filterInitialized || settingsLoading) return
-    if (!allStatuses?.length) return
+    if (!allStatuses?.length && !statusesFailed) return
 
     const vs = savedViewState
     const legacyFilter = savedFilterLegacy
@@ -158,7 +163,7 @@ export function useProjectItemsView({ projectKey, settingsKey, legacySettingsKey
       setFilterState({ status: defaultOpenStatuses })
     }
     setFilterInitialized(true)
-  }, [savedViewState, savedFilterLegacy, settingsLoading, defaultOpenStatuses, allStatuses, filterInitialized, projectLabels, projectLabelsPending, fixedView])
+  }, [savedViewState, savedFilterLegacy, settingsLoading, defaultOpenStatuses, allStatuses, statusesFailed, filterInitialized, projectLabels, projectLabelsPending, fixedView])
 
   // When page loads with URL params (reload), restore activeSearchId from saved view state.
   // The main init effect above skips when filterInitialized=true (URL case), but we still
@@ -175,8 +180,9 @@ export function useProjectItemsView({ projectKey, settingsKey, legacySettingsKey
     searchIdRestoredRef.current = true
   }, [savedViewState, settingsLoading, fixedView])
 
-  // Sync URL when filter initializes from settings/defaults (non-URL case)
-  const urlSyncedRef = useRef(initialUrlRef.current.hasParams)
+  // Sync URL when filter initializes from settings/defaults (non-URL case), and on a pinned page
+  // when a shared link carries a stray `view`, which the sync drops (it saves nothing).
+  const urlSyncedRef = useRef(initialUrlRef.current.hasParams && !(fixedView && searchParams.has('view')))
   useEffect(() => {
     if (!filterInitialized || urlSyncedRef.current) return
     setSearchParams(buildUrlParams(filter, search, viewMode, sort, order, includeView), { replace: true })
@@ -313,7 +319,8 @@ export function useProjectItemsView({ projectKey, settingsKey, legacySettingsKey
       searchId: activeSearchId,
       input: {
         filters: { ...pickSavedFilter(filter), q: search || undefined },
-        view_mode: viewMode,
+        // A pinned page leaves the search's own view as it is: a List search updated here stays a List search.
+        ...(fixedView ? {} : { view_mode: viewMode }),
       },
     }, {
       onSuccess: () => {

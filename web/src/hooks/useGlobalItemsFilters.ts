@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
 import { useGlobalMilestones, useGlobalRepositories } from '@/hooks/useGlobal'
@@ -9,6 +9,8 @@ import type { WorkflowStatus } from '@/api/workflows'
 import {
   buildGlobalItemsParams,
   categoryStatus,
+  filterVisit,
+  filterWriteState,
   parseGlobalItemsParams,
   toGlobalItemFilter,
   urlHasGlobalItemsParams,
@@ -23,7 +25,7 @@ const ASCENDING_FIRST = ['title', 'type', 'status', 'sla_target_at']
 export interface GlobalItemsFilters {
   params: GlobalItemsParams
   updateParams: (change: (current: GlobalItemsParams) => GlobalItemsParams) => void
-  /** False only while a first visit's default status is being written to the URL. */
+  /** False only while a visit's default status is being written to the URL. */
   ready: boolean
   /** The search box's text; `setSearch` writes it to the URL once typing pauses. */
   search: string
@@ -44,7 +46,9 @@ export interface GlobalItemsFilters {
 /**
  * The All-level Items pages' filter state, kept in the URL, with the options the
  * filter bar offers. With `defaultStatus`, a visit whose URL has no search params,
- * or only a `view`, starts on that status filter, and `clear` returns to it.
+ * or only a `view`, starts on that status filter, and `clear` returns to it; a visit
+ * begins with every navigation the hook did not make itself, so a link or a scope
+ * switch to the bare URL starts on the default again.
  */
 export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] }): GlobalItemsFilters {
   const { t } = useTranslation()
@@ -52,27 +56,47 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
   const [searchParams, setSearchParams] = useSearchParams()
   const defaultStatus = opts?.defaultStatus
 
-  const params = useMemo(() => parseGlobalItemsParams(searchParams), [searchParams])
+  const needsDefault = !!defaultStatus?.length
+  // A page with a default status shows one view: its params always hold the default view, so the
+  // URL never carries `view` (the URL leaves out the default view, `list`).
+  const pinView = (p: GlobalItemsParams): GlobalItemsParams => (needsDefault ? { ...p, view: 'list' } : p)
+  const params = useMemo(() => {
+    const parsed = parseGlobalItemsParams(searchParams)
+    return needsDefault ? { ...parsed, view: 'list' as const } : parsed
+  }, [searchParams, needsDefault])
+
+  // With a default status, every write says which visit it belongs to (`filterWriteState`), and any
+  // other navigation (a link, a scope switch, back or forward) begins a new visit.
+  const location = useLocation()
+  const visit = filterVisit(location)
+  const writeOptions = needsDefault ? { replace: true, state: filterWriteState(visit) } : { replace: true }
 
   function updateParams(change: (current: GlobalItemsParams) => GlobalItemsParams) {
-    setSearchParams((prev) => buildGlobalItemsParams(change(parseGlobalItemsParams(prev))), { replace: true })
+    setSearchParams((prev) => buildGlobalItemsParams(pinView(change(pinView(parseGlobalItemsParams(prev))))), writeOptions)
   }
 
-  // A first visit (no search params at all) starts on the default status: write it
-  // to the URL once, and report `ready` only when the URL carries it, so a page
-  // never queries before the filter is in place. The router applies the write in a
-  // transition, so state set beside it could commit first. `settled` latches once
-  // the URL has params, so emptying the filter later leaves it empty. A page with a
-  // default status shows one view, so a URL with only a `view` counts as empty, and
-  // the write drops it (the URL leaves out the default view, `list`).
-  const hasParams = urlHasGlobalItemsParams(searchParams, !defaultStatus?.length)
-  const [settled, setSettled] = useState(() => !defaultStatus?.length || hasParams)
-  const ready = settled || hasParams
+  // A visit that arrives on a URL with no params starts on the default status: write it to the URL,
+  // and report `ready` only when the URL carries it, so a page never queries before the filter is in
+  // place. The router applies a navigation in a transition, so state set beside one could commit
+  // first: `ready` reads the location (its params, and the visit it belongs to) and a visit's
+  // `settled` mark, which is set only once that visit's URL has params, so emptying the filter
+  // later in the same visit leaves it empty. A stray `view` counts as no param, and is dropped.
+  const hasParams = urlHasGlobalItemsParams(searchParams, !needsDefault)
+  const strayView = needsDefault && searchParams.has('view')
+  const [settledVisit, setSettledVisit] = useState<string | null>(() => (!needsDefault || hasParams ? visit : null))
+  const ready = !needsDefault || hasParams || settledVisit === visit
   useEffect(() => {
-    if (settled) return
-    if (hasParams) setSettled(true)
-    else setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [], view: 'list' }), { replace: true })
-  }, [settled, hasParams, defaultStatus, setSearchParams])
+    if (!needsDefault) return
+    const options = { replace: true, state: filterWriteState(visit) }
+    if (settledVisit !== visit) {
+      if (!hasParams) {
+        setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [], view: 'list' }), options)
+        return
+      }
+      setSettledVisit(visit)
+    }
+    if (strayView) setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), view: 'list' }), options)
+  }, [needsDefault, visit, settledVisit, hasParams, strayView, defaultStatus, setSearchParams])
 
   // The search box keeps its own text and writes it to the URL once typing pauses.
   // A `q` that changes any other way (a namespace switch, back or forward, Clear)

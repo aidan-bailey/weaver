@@ -88,6 +88,30 @@ export function urlHasGlobalItemsParams(sp: URLSearchParams, includeView = true)
   return false
 }
 
+/**
+ * Router state a page with a default filter puts on its own URL writes: the visit the write belongs
+ * to. A visit begins with every navigation that is not such a write (a link, a scope switch, back
+ * or forward), so a bare URL reached that way is a first visit again, while the page's own writes,
+ * an emptied filter included, stay in the visit they were made in.
+ */
+export interface FilterWriteState {
+  itemsFilterVisit: string
+}
+
+export function filterWriteState(visit: string): FilterWriteState {
+  return { itemsFilterVisit: visit }
+}
+
+/** The visit a location belongs to: the one its state names when the page wrote it, else its own key. */
+export function filterVisit(location: { key: string; state: unknown }): string {
+  const state = location.state
+  if (typeof state === 'object' && state !== null) {
+    const visit = (state as { itemsFilterVisit?: unknown }).itemsFilterVisit
+    if (typeof visit === 'string') return visit
+  }
+  return location.key
+}
+
 /** The URL for `params`, leaving out whatever is at its default. */
 export function buildGlobalItemsParams(params: GlobalItemsParams): URLSearchParams {
   const sp = new URLSearchParams()

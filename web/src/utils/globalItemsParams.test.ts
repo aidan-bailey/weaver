@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 import {
   buildGlobalItemsParams,
   categoryStatus,
+  filterVisit,
+  filterWriteState,
   OPEN_CATEGORIES,
   parseGlobalItemsParams,
   parseItemsView,
@@ -135,6 +137,20 @@ describe('urlHasGlobalItemsParams', () => {
     expect(urlHasGlobalItemsParams(new URLSearchParams('view=list&type=bug'), false)).toBe(true)
     expect(urlHasGlobalItemsParams(new URLSearchParams('status_category=todo'), false)).toBe(true)
     expect(urlHasGlobalItemsParams(new URLSearchParams('sort=title&order=asc'), false)).toBe(true)
+  })
+})
+
+describe('filterVisit', () => {
+  it("is a navigation's own key when the page did not write it", () => {
+    expect(filterVisit({ key: 'k1', state: null })).toBe('k1')
+    expect(filterVisit({ key: 'k1', state: undefined })).toBe('k1')
+    // A scope switch marks its navigation with state of its own.
+    expect(filterVisit({ key: 'k1', state: { scopeSwitch: true } })).toBe('k1')
+    expect(filterVisit({ key: 'k1', state: { itemsFilterVisit: 3 } })).toBe('k1')
+  })
+
+  it('is the visit the page wrote it in, whatever its key', () => {
+    expect(filterVisit({ key: 'k2', state: filterWriteState('k1') })).toBe('k1')
   })
 })
 

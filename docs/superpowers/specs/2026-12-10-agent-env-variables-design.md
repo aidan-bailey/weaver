@@ -6,23 +6,26 @@ Work item: ADEVT-562 (Secret store for agents). Status: design, awaiting approva
 
 Agents started from a work item mostly need API keys to do real work: Anthropic, Binance, FRED and the like. Today a key reaches a session only if it is already on the loom host or someone pastes it into the chat, where it lands in the transcript Weaver archives.
 
-Weaver will hold a list of named variables, some secret and some plain, and write them to a `.env` file in the agent's worktree when the session starts. The code the agent runs and tests then finds its keys the way it does on a developer's machine.
+Weaver will hold named variables, some secret and some plain, and write the ones chosen for a session to a `.env` file in the agent's worktree when the session starts. The code the agent runs and tests then finds its keys the way it does on a developer's machine.
 
 ## Goals
 
-- A namespace and a project each own a list of `NAME=value` variables. Each variable is marked secret or plain.
-- A session gets its project's namespace's variables plus its project's. On a name clash the project's value wins.
-- Every session in scope gets them with no step at start, including sessions a workflow starts.
+- A namespace, a project and a repository each own a list of `NAME=value` variables. Each variable is marked secret or plain.
+- The variables that reach a session are its project's namespace's, its project's and its repository's. On a name clash the repository's value wins, then the project's, then the namespace's.
+- A session gets only the variables picked for it. The Start dialog shows every variable in reach with the repository's defaults ticked, and the person starting adjusts the picks for that one session.
+- Defaults are opt-in: a repository's own variables are ticked by default, and a namespace's or project's variable only on repositories whose settings tick its name. A new shared key reaches no session until a repository opts in.
+- A session started without a dialog (a workflow's start) gets the repository's defaults.
 - A secret's value is encrypted at rest and is never returned to a person after it is saved; it can only be replaced.
 - Values reach the worktree as a file, not through the conversation, so they enter the archived transcript only if the agent prints them.
 - The file is never committed by loom's push (`git add .`).
 
 ## Non-goals
 
-- Variables owned by a user or by a repository.
+- Variables owned by a user.
 - Real process environment variables for Claude. That needs a loom change; the file is the delivery.
 - A file name other than `.env`, or more than one file.
 - Multi-line values.
+- Changing a running session's picks. A new session picks again.
 - Importing a pasted `.env`, a description field, a change history of values, or an audit log of reads beyond one server log line.
 - Redacting values from transcripts or archives.
 - Showing or managing the variables in the MCP tool sets of the assistant or of people.
@@ -31,6 +34,7 @@ Weaver will hold a list of named variables, some secret and some plain, and writ
 
 - A secret value in a log line, an error text, an event, a tool result or a prompt.
 - A route through which a signed-in person, or any key other than a live session's own, reads a secret's value.
+- A variable in a session that nobody picked and no repository default named.
 - A `.env` that a push commits.
 - A write that destroys what the agent or the repository put in `.env`.
 
@@ -40,17 +44,24 @@ Weaver will hold a list of named variables, some secret and some plain, and writ
 - `weaver-mcp` runs inside every agent session as a child of Claude, with the session worktree as its working directory (checked on the loom host: `/proc/<pid>/cwd` of each running `weaver-mcp` is its session's worktree). It is a binary on the loom host's `PATH` that no image build replaces, so it ships separately from the API.
 - A session's API key is an ordinary key of the bot user (`LOOM_AGENT_USER`). The only link from key to session is `loom_sessions.api_key_id`, which is set at start and set to NULL when the session ends, when the key is also revoked.
 - `model.AuthInfo.KeyID` holds the calling key's id for `wvk_` keys and the zero UUID for a JWT.
-- `projects.namespace_id` is nullable.
-- The API is additive only: no existing route, parameter or response changes.
+- A session works in exactly one repository, recorded in `loom_sessions.source_repository_id`. Repositories belong to a namespace and are assigned to projects. `projects.namespace_id` is nullable.
+- The Start dialog already reads its options per repository (`GET …/agent-session/launch-options?source_repository_id=`).
+- The API is additive only: no existing route, parameter or response changes its meaning. A start request without the new field behaves as a workflow's start does.
 - The repo's rules apply as written in the `CLAUDE.md` files: migrations through `make migrate-new`, RBAC in the service, keyed errors, every UI string in all nine locale files, tests at the entry point the client hits.
 
 ## Approaches
 
 ### Where a variable lives
 
-1. **Namespace or project (picked by the owner).** A variable belongs to a namespace or to one project; a session gets both lists, project first. A shared key such as `ANTHROPIC_API_KEY` is defined once on the namespace, and `BINANCE_API_KEY` sits on the trading project. It mirrors how labels are scoped.
-2. **Per repository.** Simple, but a shared key is copied into every repository and rotated in each.
+1. **Namespace, project or repository (picked by the owner).** A shared key such as `ANTHROPIC_API_KEY` is defined once on the namespace, a project's on the project, and one that only a single codebase uses on its repository. It mirrors the scopes labels have.
+2. **Namespace or project only.** The first design; the owner added repositories.
 3. **Per user.** Worth its cost only when several people use different keys on the same repositories.
+
+### Which variables a session gets
+
+1. **A picker at launch with opt-in repository defaults (picked by the owner).** Only what is picked is written. A shared key is ticked by default only where a repository opted in, so `BINANCE_API_KEY` never lands in an unrelated worktree by accident. Adding a shared key costs one click per repository that needs it.
+2. **A picker with opt-out defaults.** Everything in reach is ticked unless a repository unticks it. A new key works everywhere at once and lands in every worktree until someone unticks it.
+3. **No picker: every session gets everything in reach.** The first design's call; the owner replaced it.
 
 ### How the file reaches the worktree
 
@@ -60,58 +71,89 @@ Weaver will hold a list of named variables, some secret and some plain, and writ
 
 ## Design
 
+### Terms
+
+- **In reach** of a session, or of an item with a repository: the variables of the project's namespace (when it has one), of the project, and of the repository.
+- **Effective list:** one entry per name in reach. Where several owners define the same exact name, the entry is the repository's, else the project's, else the namespace's. Everything a person or an agent is shown, and everything written, comes from the effective list.
+- **Default names** of a repository: a stored set of names its settings ticked.
+- **Ticked by default** for an item and a repository: an effective entry that the repository owns, or whose name is among the repository's default names.
+
+Defaults and picks are by name, not by variable: a repository says "my agents need `ANTHROPIC_API_KEY`", and whichever owner supplies that name in a given session supplies the value.
+
 ### Storage
 
-One new table, `agent_env_vars` (my call for the name), shaped like `labels`' owner columns:
+A new table, `agent_env_vars` (my call for the name), shaped like `labels`' owner columns:
 
-- `scope` is `namespace` or `project`; `namespace_id` and `project_id` are nullable owners with `ON DELETE CASCADE`, and CHECKs tie each to its scope.
+- `scope` is `namespace`, `project` or `repository`; `namespace_id`, `project_id` and `repository_id` are nullable owners with `ON DELETE CASCADE`, and CHECKs tie each to its scope.
 - `name` matches `^[A-Za-z_][A-Za-z0-9_]*$`, at most 128 bytes. Names are case-sensitive, as environment names are, and unique per owner by exact name.
 - `secret` is a boolean.
 - `value_enc` holds every value, secret or plain, encrypted with the existing `crypto.Encryptor` (my call: one code path, and `secret` then decides only whether the API shows the value).
 - `created_by`, `updated_by`, `created_at`, `updated_at`. Rows are hard-deleted: a deleted secret is gone.
-- `loom_sessions` gains an index on `api_key_id` for the session route's lookup.
 
-Limits, each a keyed 400: at most 100 variables per owner; a value is at most 8,192 bytes and holds no newline, NUL or other control character. An empty value is allowed.
+A second table holds each repository's default names: the repository's id and a name, one row per name, deleted with the repository.
+
+`loom_sessions` gains `env_names`, the names picked for the session (an array, empty by default), and an index on `api_key_id` for the session route's lookup.
+
+Projects and repositories are soft-deleted. Deleting one deletes its variables for good in the same transaction, and a repository's default names with it, as a repository's labels are deleted today (my call). Every read joins live owners only.
+
+Limits, each a keyed 400: at most 100 variables per owner; a value is at most 8,192 bytes and holds no newline, NUL or other control character (an empty value is allowed); at most 300 default names per repository and 300 picked names per start.
 
 ### Managing variables (people)
 
-Routes, mounted beside the label and assistant-skill scope routes:
+Routes, mounted beside the label scope routes of each owner:
 
 | Route | Does |
 |---|---|
-| `GET /api/v1/namespaces/{slug}/agent-env` | lists the namespace's variables |
-| `POST /api/v1/namespaces/{slug}/agent-env` | creates one: `{name, value, secret}` |
-| `PATCH /api/v1/namespaces/{slug}/agent-env/{name}` | changes one: any of `name`, `value`, `secret` |
-| `DELETE /api/v1/namespaces/{slug}/agent-env/{name}` | deletes one |
-| the same four under `/api/v1/{namespace}/projects/{projectKey}/agent-env` | the project's variables |
+| `GET …/agent-env` | lists the owner's variables |
+| `POST …/agent-env` | creates one: `{name, value, secret}` |
+| `PATCH …/agent-env/{name}` | changes one: any of `name`, `value`, `secret` |
+| `DELETE …/agent-env/{name}` | deletes one |
 
-A variable is addressed by its name within its owner, so no new top-level path segment is needed.
+under each of `/api/v1/namespaces/{slug}`, `/api/v1/{namespace}/projects/{projectKey}` and `/api/v1/namespaces/{slug}/repositories/{repoId}`. A variable is addressed by its name within its owner, so no new top-level path segment is needed.
 
-- **Who.** Listing and writing both need the manager role: namespace owner or admin for a namespace's variables, project owner or admin for a project's; a global admin passes. Another member gets 403 and a non-member 404, as for labels. As for labels too, the project's role alone decides for a project's variables: a namespace owner or admin who is not a member of the project gets 404.
-- **Never the agent.** All eight routes refuse the agent bot user (`LOOM_AGENT_USER`, matched by email as the transition engine does) with 403 and a keyed error, whatever role the bot holds and whichever of its keys calls. An agent must not change what the next session receives. A person's own API key works as their sign-in does.
+- **Who.** Listing and writing both need the manager role: namespace owner or admin for a namespace's variables and for a repository's (the roles that manage a repository's labels), project owner or admin for a project's; a global admin passes. Another member gets 403 and a non-member 404, as for labels. As for labels too, the project's role alone decides for a project's variables: a namespace owner or admin who is not a member of the project gets 404.
+- **Never the agent.** Every route in this section and the next refuses the agent bot user (`LOOM_AGENT_USER`, matched by email as the transition engine does) with 403 and a keyed error, whatever role the bot holds and whichever of its keys calls. An agent must not change what the next session receives. A person's own API key works as their sign-in does.
 - **The response** is a named struct, never the model: `name`, `secret`, `value` (present only when `secret` is false), `created_at`, `updated_at`. A secret's value is in no response of these routes, including the reply to the write that set it.
-- **A project's list** also carries `inherited`: the names of its namespace's variables, each with `secret` and `overridden` (the project defines the same name), and no values. A project admin sees what the `.env` will hold without being a namespace admin: the project's manager role is the only check on `inherited`, and no namespace role is asked for. A project without a namespace has an empty `inherited`.
-- **PATCH.** An absent `value` keeps the stored one; a present one, the empty string included, replaces it. Changing `secret` from false to true is always allowed and keeps the value, which no response shows from then on. Changing it from true to false needs a `value` in the same request, since it would otherwise reveal a hidden value (400, keyed). A `name` renames and keeps the value; a taken name is 409, keyed, as on create.
+- **PATCH.** An absent `value` keeps the stored one; a present one, the empty string included, replaces it. Changing `secret` from false to true is always allowed and keeps the value, which no response shows from then on. Changing it from true to false needs a `value` in the same request, since it would otherwise reveal a hidden value (400, keyed). A `name` renames and keeps the value; a taken name is 409, keyed, as on create. Default names and sessions' picks are names, so they do not follow a rename.
+
+### A repository's defaults (people)
+
+Under `/api/v1/namespaces/{slug}/repositories/{repoId}`, for the same roles as the repository's variables:
+
+- `GET …/agent-env-defaults` answers `names` (the stored default names) and `candidates`: every name defined by the namespace or by a project the repository is assigned to, each with `secret`, its owner's kind and, for a project's, the project's key. No values. A candidate the repository itself also defines is marked as overridden by it. A stored name nothing defines is still in `names`, so the screen can show it and let it be removed.
+- `PUT …/agent-env-defaults` replaces the set: `{names: [...]}`. Each name must match the name pattern; it need not be defined anywhere yet.
+
+The repository's own variables are always ticked by default and are not stored in the set.
+
+### Launch
+
+**The options.** `GET …/agent-session/launch-options` gains a field, `env`: the effective list for the item and the repository the request names, each entry with `name`, `secret`, the owner's kind and `default` (ticked by default). No values. It is read with the roles that may start the session, not the manager roles: a member who may start an agent sees the names. It is computed from Weaver's own tables, and the builder keeps it from depending on loom answering beyond what the route already does.
+
+**The start.** The start request gains an optional `env`: an array of names.
+
+- Absent: the session gets the names ticked by default. This is what a workflow's start, an older web client and any script get.
+- Present, the empty array included: the session gets exactly those names. Each must be in the effective list for the item and repository, else the start is refused with a keyed 400 naming the name; duplicates are dropped.
+- Whoever may start the session may pick any name in reach, default or not (my call).
+
+`AgentSessionService.Start` stores the resolved names in `loom_sessions.env_names` when it inserts the row, and changes in two more ways:
+
+- The `weaver` MCP server's `env` gains `WEAVER_ENV_FILE=.env`, on every start, whether or not the session has variables. It is the switch that tells `weaver-mcp` it is in an agent session: without it `weaver-mcp` never asks for variables and never writes a file, so a person's own Claude Desktop or CLI is untouched.
+- When the session has at least one name, the prompt (`agent_prompt.tmpl`) gains a short section naming them, names only, capped at 50 with "and N more". It says: Weaver's MCP server writes them to `.env` at the root of the worktree when it starts; never print their values, paste them into a comment or commit the file; if `.env` is missing or lacks them, call the weaver MCP tool `write_env_file` and report what it says. Names need no neutralizing: their pattern admits only letters, digits and `_`.
+
+Reading the effective list inside the start has no manager-role check. A failure of that read (a database error) fails the start before anything is created, like the start's other early checks.
 
 ### What a session gets (the session route)
 
 `GET /api/v1/user/agent-env`, callable only by a live session's own key:
 
-- The caller must be a `wvk_` user key whose id is the `api_key_id` of a `loom_sessions` row with `ended_at IS NULL`. Anyone else (a JWT, a system key, the bot's `loom memory sync` key, an assistant key, an ended session's key) gets 404 with a keyed error.
-- It resolves the row's work item to its project, and the project to its namespace when it has one, and answers `{"variables": [{"name", "value"}]}`: the two lists merged, the project's value winning on an exact name, sorted by name, values decrypted. The reply carries `Cache-Control: no-store`.
-- The session's key never names a project or item in the request, so it can read no other session's variables.
+- The caller must be a `wvk_` user key whose id is the `api_key_id` of a `loom_sessions` row with `ended_at IS NULL`. Anyone else (a JWT, a system key, the bot's `loom memory sync` key, an assistant key, an ended session's key) gets 404 with a keyed error. This is the one route here the bot's key may call.
+- It takes the row's `env_names` and resolves each against the effective list as it is now, for the row's work item and repository. It answers `{"variables": [{"name", "value"}], "missing": [names]}`: the resolved names sorted, values decrypted, and the picked names nothing defines any more. The reply carries `Cache-Control: no-store`.
+- Resolving at read time means a replaced value, or a narrower owner's new variable of the same name, reaches the session at its next write of the file. A name not in `env_names` never does.
+- A session whose repository is gone (`source_repository_id` NULL) resolves against the namespace and project alone.
+- The session's key never names a project, item or variable in the request, so it can read no other session's variables and none it was not given.
 - A value that fails to decrypt (the encryption key changed) fails the whole request with 500 and a keyed error; the server logs the variable's name and owner, never a value. A partial file that silently lacks one key is worse than no file and a clear message.
 - Each read logs one line: the session row's id and the count of variables.
-- The route must be mounted where the bot's read+write key passes the middleware. The builder checks the groups in `api/cmd/server/main.go`.
-
-### Start
-
-`AgentSessionService.Start` changes in two ways:
-
-- The `weaver` MCP server's `env` gains `WEAVER_ENV_FILE=.env`, on every start, whether or not variables exist yet. It is the switch that tells `weaver-mcp` it is in an agent session: without it `weaver-mcp` never asks for variables and never writes a file, so a person's own Claude Desktop or CLI is untouched.
-- When the session has at least one variable at start, the prompt (`agent_prompt.tmpl`) gains a short section naming the variables, names only, capped at 50 with "and N more". It says: Weaver's MCP server writes them to `.env` at the root of the worktree when it starts; never print their values, paste them into a comment or commit the file; if `.env` is missing or lacks them, call the weaver MCP tool `write_env_file` and report what it says. Names need no neutralizing: their pattern admits only letters, digits and `_`.
-
-The names are read inside the service with no role check on whoever starts the session: a member who may start an agent, or a workflow's start, gets the same section as an admin would. A failure of that read (a database error) fails the start before anything is created, like the start's other early checks.
+- The route must be mounted where the bot's read+write key passes the middleware (the `/user` group does today).
 
 ### `weaver-mcp`: writing the file
 
@@ -119,7 +161,7 @@ One function does the write. It runs in two places: once at startup when `WEAVER
 
 **At startup.** Before serving stdio, `weaver-mcp` fetches the session route and writes the file, bounded at 10 seconds in total. Whatever happens, it then serves: a failure is printed to stderr and never stops the server. The invariant is that the file is written, or the attempt is over, before the first tool result. A resume relaunches Claude and so `weaver-mcp`, which refreshes the file: a rotated key reaches a paused session on resume.
 
-**The tool `write_env_file`** (kind `local`, in the `agent` set only, no arguments): fetches and writes again and answers with the outcome and the variables' names, never a value. It is how an agent recovers a `.env` it overwrote (copying `.env.template` over it, say) and how a key rotated mid-session is picked up. Without `WEAVER_ENV_FILE` it refuses.
+**The tool `write_env_file`** (kind `local`, in the `agent` set only, no arguments): fetches and writes again and answers with the outcome, the written variables' names and the missing ones, never a value. It is how an agent recovers a `.env` it overwrote (copying `.env.template` over it, say) and how a key rotated mid-session is picked up. Without `WEAVER_ENV_FILE` it refuses.
 
 **The file.** The path is `WEAVER_ENV_FILE` relative to the working directory; the API always sends `.env`. The writer owns one delimited block and nothing else in the file:
 
@@ -157,12 +199,14 @@ Loom's remote-job snapshot lists files with `git ls-files --others --exclude-sta
 
 ### Web
 
-A new tab, **Agent environment**, in `NamespaceSettingsPage` and `ProjectSettingsPage`, shown to those who may manage (the same condition as the Labels tab) and only when the instance has the loom integration, by the signal the dock already uses. Both render one shared manager component given a scope, as `LabelManager` and `AssistantSkillsManager` are.
+Everything here is shown only when the instance has the loom integration, by the signal the dock already uses.
+
+**Settings.** A new tab, **Agent environment**, in `NamespaceSettingsPage` and `ProjectSettingsPage`, shown to those who may manage (the same condition as the Labels tab). Both render one shared manager component given a scope, as `LabelManager` is. The namespace's tab has the switch its Labels tab has (`LabelManagerSwitch`): the namespace itself, or one of its repositories.
 
 ```
-Agent environment
-Every agent started in this namespace gets these in its .env file.
-A project's variable of the same name wins.
+Agent environment                      [ Namespace ▾ ]   (or a repository)
+Variables an agent can be given in its .env file. A session gets the ones
+picked when it starts; a repository's settings choose the defaults.
 
                                                     [ Add variable ]
 NAME                VALUE                         UPDATED
@@ -170,55 +214,74 @@ ANTHROPIC_API_KEY   ••••••••  Secret              2 days ago   E
 FRED_BASE_URL       https://api.stlouisfed.org    5 Dec        Edit  Delete
 ```
 
-The project tab adds a read-only list under its own:
+With a repository chosen, the same list shows the repository's own variables (always given by default), and a second section sets its default names:
 
 ```
-From the namespace "personal"
-ANTHROPIC_API_KEY   Secret
-BINANCE_API_KEY     Secret     Overridden by this project
+Also given by default to agents on aidan-bailey/finab
+[x] ANTHROPIC_API_KEY   Secret   Namespace
+[ ] BINANCE_API_KEY     Secret   Namespace
+[x] FRED_API_KEY        Secret   Project FIN
+[x] OLD_TOKEN                    Not defined anywhere        Remove
+                                                    [ Save ]
 ```
 
 - **Add and Edit** open a Modal: Name, Value, a Secret switch (on by default). While Secret is on the value field is masked, with a show toggle for what is being typed now. Editing a secret shows an empty value field that says leaving it empty keeps the current value. Turning Secret off on an existing secret requires a new value, and the form says so before the save.
-- **Delete** confirms in a Modal. Saves show the inline check, not a toast; unsaved edits use `useDirtyGuard`.
-- A note on the tab says what the feature cannot promise: anyone who can talk to an agent in scope can have it read the file.
+- **Delete** confirms in a Modal. Saves show the inline check, not a toast; unsaved edits, the defaults checklist included, use `useDirtyGuard`.
+- A note on the tab says what the feature cannot promise: anyone who can talk to an agent that was given a variable can have it read the file.
+
+**The Start dialog** gains an Environment section, built from the launch options' `env` and hidden when it is empty:
+
+```
+Environment
+[x] ANTHROPIC_API_KEY   Secret   Namespace
+[ ] BINANCE_API_KEY     Secret   Namespace
+[x] DATABASE_URL                 Repository
+```
+
+The ticks start at the defaults, follow the repository when the dialog's repository changes, and are sent as the start's `env`. The dialog always sends the field, so what was shown is what the session gets.
 
 ### Rollout
 
 - No new server configuration and no Compose change.
+- Sessions running when this ships have no picked names and get no file.
 - The API and `weaver-mcp` ship together, as the MCP rules already require. An old binary ignores `WEAVER_ENV_FILE`: no file, and the agent's call to `write_env_file` fails, which it reports. A new binary against an old API gets 404 from the route and carries on.
 - `RELEASE_NOTES.md` says to redeploy `weaver-mcp` on the loom host. `docs/ARCHITECTURE.md` gains the feature under Loom agent sessions, and `mcp/CLAUDE.md` a rule for the startup write if the work teaches one.
 
 ### Tests
 
-- **API, at the handler:** each management route for both scopes with each role; a secret's value absent from every response; the PATCH rules (keep, replace, reveal needs a value, rename clash); the limits; the agent bot refused on every management route, as an owner too; the session route with a live session's key, an ended session's key, a JWT, another bot key, a project without a namespace, the override order, and an undecryptable value.
-- **Database:** the table's constraints and the lookup by `api_key_id`, as `TestDB_*`.
-- **Start:** `WEAVER_ENV_FILE` in the MCP env; the prompt section present with variables and absent without, and its cap.
+- **API, at the handler:** each management route for the three owners with each role; a secret's value absent from every response; the PATCH rules (keep, replace, reveal needs a value, rename clash); the limits; the defaults routes (candidates, a name nothing defines, replace); the agent bot refused on every management and defaults route, as an owner too.
+- **Launch:** the options' effective list and its `default` marks across the three owners and each clash order; a start with `env` absent, empty, a subset, a non-default name and a name out of reach; `env_names` on the row; `WEAVER_ENV_FILE` in the MCP env; the prompt section present with names and absent without, and its cap.
+- **The session route:** a live session's key, an ended session's key, a JWT, another bot key; only picked names returned; a name defined at two owners; a picked name deleted since (`missing`); a project without a namespace; a session without a repository; an undecryptable value.
+- **Database:** the tables' constraints, the delete of an owner's variables with its soft delete, and the lookup by `api_key_id`, as `TestDB_*`.
 - **MCP:** the writer against the fake API in temporary directories: each file case, each git case in a real temporary repository and worktree, each quoting rule, a failure leaving the file untouched, no value in any tool result; startup with and without `WEAVER_ENV_FILE`.
-- **E2E:** on both settings pages: add a secret and a plain variable, reload, see the secret masked and its value in no response; edit; the inherited list and its Overridden mark; delete.
+- **E2E:** the settings tabs for a namespace, a project and a repository: add a secret and a plain variable, reload, see the secret masked and its value in no response, edit, delete; a repository's defaults ticked and saved. The Start dialog's Environment section needs loom, which the E2E stack lacks: its logic is covered by the launch tests above and by unit tests of the dialog's pure selection code.
 
 ## Decided by the owner
 
 - Secrets and plain variables both, delivered as a `.env` file.
-- Ownership: namespace or project.
+- Ownership: namespace, project or repository.
+- A picker at launch, with defaults set per repository, opt-in for variables the repository does not own.
 - Delivery: `weaver-mcp` writes the file.
 
 ## My calls (for the owner to check)
 
-1. Every session in scope gets the variables; there is no picker at start.
-2. Only owners and admins (of the namespace or the project) can list or change variables; other members see nothing in Weaver, though an agent they drive can read the file.
-3. A project's variable overrides the namespace's of the same exact name; names are case-sensitive.
-4. Every value is encrypted at rest; `secret` decides only whether Weaver shows it again.
-5. A secret can be made plain only by entering a new value.
-6. Values are single-line, at most 8 KiB; at most 100 variables per namespace or project.
-7. The writer owns one marked block in `.env` and leaves the rest of the file alone; it refuses a tracked `.env`, and adds an unignored one to the repository's shared exclude file.
-8. A `write_env_file` tool lets the agent rewrite the file; it returns names only.
-9. The prompt lists the variables' names and tells the agent not to print or commit the values.
-10. A project's tab shows the namespace's variable names, without values.
-11. No `.env` paste import, description field or value history in this version.
-12. The agent bot can never list or change variables through the management routes, whatever its role; a person's own API key can.
-13. A repository that tracks `.env` gets no variables, and the agent is told why; there is no fallback file.
-14. An unignored `.env` is hidden by one `/.env` line in the repository's shared exclude file, which stays after the session.
+1. On a name clash the repository's value wins, then the project's, then the namespace's; names are case-sensitive.
+2. Defaults and picks are names: a repository opts into `ANTHROPIC_API_KEY`, and whichever owner in reach defines it supplies the value.
+3. A start without picks (a workflow's, a script's) gets the repository's defaults.
+4. Whoever may start an agent may pick any variable in reach, default or not, and sees the names, never the values.
+5. A session's picks are fixed at start; values are read fresh each time the file is written, so a rotated key arrives on resume or through `write_env_file`.
+6. Only namespace owners and admins manage a namespace's and a repository's variables and a repository's defaults; project owners and admins manage a project's.
+7. Every value is encrypted at rest; `secret` decides only whether Weaver shows it again. A secret can be made plain only by entering a new value.
+8. Values are single-line, at most 8 KiB; at most 100 variables per owner.
+9. Deleting a project or repository deletes its variables for good.
+10. The writer owns one marked block in `.env` and leaves the rest of the file alone.
+11. A repository that tracks `.env` gets no variables, and the agent is told why; there is no fallback file.
+12. An unignored `.env` is hidden by one `/.env` line in the repository's shared exclude file, which stays after the session.
+13. A `write_env_file` tool lets the agent rewrite the file; it returns names only.
+14. The prompt lists the session's variable names and tells the agent not to print or commit the values.
+15. The agent bot can never list or change variables or defaults through the management routes, whatever its role; a person's own API key can.
+16. No `.env` paste import, description field or value history in this version.
 
 ## Left to the builder
 
-File, type and component names; the SQL; the error keys' exact names; where the prompt section sits in the template; how the startup fetch is bounded so long as the invariant holds; the layout details of the tab within the existing settings pages' conventions.
+File, type and component names; the SQL; the error keys' exact names; where the prompt section sits in the template; how the startup fetch is bounded so long as the invariant holds; whether the effective list is computed in SQL or in Go; the layout details of the tab and the dialog section within the existing conventions.

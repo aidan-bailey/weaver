@@ -42,6 +42,11 @@ test.describe('GitHub App', () => {
     const card = page.getByRole('region', { name: 'GitHub App', exact: true });
     await expect(card.getByText(OWNER, { exact: true })).toBeVisible({ timeout: 15000 });
     await expect(card.getByText('Active', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText(
+        'To copy the issues of private repositories, the App also needs the repository permission "Issues: Read-only". After you add it on GitHub, each installation must accept the new permission.',
+      ),
+    ).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('github_app')).toBeNull();
 
     await card.getByRole('combobox', { name: `Grant ${OWNER} to a namespace`, exact: true }).selectOption('default');

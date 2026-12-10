@@ -220,7 +220,9 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
 - **API** (`api/internal/handler/github_issue.go`, under
   `/api/v1/{namespace}/projects/{projectKey}/issues`): `GET /` (filters `state`, `repository`,
   `label`, `assignee`, `q`; newest update first, cursor-paged), `GET /summary` (open and closed
-  counts, and each repository's sync state), `GET /{repoId}/{number}` (one issue with its
+  counts, and each repository's sync state), `GET /filters` (the labels and assignees of the
+  project's copied issues, most used first, at most 200 of each, narrowed by `repository` when
+  given), `GET /{repoId}/{number}` (one issue with its
   thread; a number above 2147483647 is a 400) and `POST /sync` (202 with the number of
   repositories queued; one attempted under a minute ago is left alone; it answers 202 but
   nothing syncs while `ISSUE_SYNC_INTERVAL=0`). A system admin or a
@@ -228,8 +230,38 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
   token must not be encoded.
 - E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
-  `issues-*` of `weaver-e2e`, and `test/e2e/tests/projects/github-issues.spec.ts` reads them
-  back through the API; today it is the only test that runs the sync's and the read API's SQL.
+  `issues-*` of `weaver-e2e`. `test/e2e/tests/projects/github-issues.spec.ts` reads them back
+  through the API, and `test/e2e/tests/projects/github-issues-page.spec.ts` drives the two pages
+  (and the issue-text rule's test) against the same sync; both run the sync's and the read API's
+  SQL, which no Go test does.
+- **Pages**: `GitHubIssuesPage` (the list, at `/issues`) and `GitHubIssuePage` (one issue and its
+  thread, at `/issues/{repoId}/{number}`) are routes of `ProjectDetailPage`. The sidebar's and
+  the command palette's Issues entry (`web/src/utils/sidebarNav.ts`) is project-only, greyed
+  out under Project = All, and a customer sees Support alone, so the pages are hidden from
+  customers as the API is. The list's filters (state, repository, label, assignee and search
+  text) live in the URL, so a filtered list can be shared and the back button restores it, and an
+  issue's "Back to issues" returns to the list with the same filters (the list passes its query
+  string in router state, which `issuesBackSearch` accepts only as a `?…` string without `#`);
+  `web/src/utils/githubIssues.ts` converts both ways and drops anything it does not know. A
+  `repository` that is not the project's makes the summary answer 404, and the page then drops it
+  from the URL. The list and the filter options are requested only once the summary lists a
+  repository, and the previous filter's summary stays on screen while a changed filter loads.
+- **Sync state in the page**: `useGitHubIssues` polls the summary (`issueSummaryPollMs`): every
+  5 s while a repository is pending or syncing, every 15 s during a first sync (a repository
+  that has not caught up and did not fail), else every 60 s. When the newest finished sync
+  changes, the list and the filter options are refetched (`useRefreshIssuesOnSync`), so a sync
+  that ends shows its issues without a reload. `IssueSyncLine` shows the sync state and the
+  repositories that failed, and "Sync now" calls `POST /sync`.
+- **Issue references**: an issue is shown as `<name>#<number>` (`issueRef`), and as
+  `<owner>/<name>#<number>` when another repository of the project has the same name, compared
+  without case. The Repository filter and the sync errors name a repository the same way
+  (`repoLabel`).
+- **Issue text is third-party text.** `IssueMarkdown`
+  (`web/src/components/issues/IssueMarkdown.tsx`) is the only renderer of an issue's body and
+  comments. It drops raw HTML, links only absolute `http(s)` URLs and loads only absolute
+  `https` images with no referrer, and it never uses the shared `markdownComponents`, which
+  fetch `/api/v1/…` images and links with the reader's login and render `mermaid` blocks. The
+  title, labels and logins are plain text.
 
 #### Repository memories
 

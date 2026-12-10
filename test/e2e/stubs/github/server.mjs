@@ -102,13 +102,46 @@ function serveGit(res, owner, rest) {
 // pull request, which the API lists with the issues and the sync must skip.
 // #2's one comment is in THREAD_ONLY: the repository-wide comments endpoint
 // never lists it, so only the sync's thread reconcile can copy it.
+// A repository named "issues-many-*" serves instead 60 open issues with no
+// comments and no labels (#n is "Bulk issue n", updated n minutes after the
+// first), for the Issues page's "Load more".
 const ISSUE_REPO = /^issues-/
+const MANY_REPO = /^issues-many-/
 const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
+const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 const ISSUES = [
-  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }] },
+  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }], assignees: [ghUser],
+    // Third-party text the issue page must render safely: only the docs link may become a link,
+    // and no image or HTML tag may make the browser fetch /api/v1/issue-body-probe.
+    body: [
+      'Steps to reproduce:',
+      '',
+      '1. Sign in',
+      '2. Wait for the token to expire',
+      '',
+      '**Expected:** a redirect to the login page.',
+      '',
+      'See [the docs](https://example.com/docs) and [a local path](/api/v1/issue-body-probe?kind=link).',
+      '',
+      '![probe image](/api/v1/issue-body-probe?kind=image)',
+      '',
+      '<img src="/api/v1/issue-body-probe?kind=html" alt="html probe">',
+      '',
+      '[click me](javascript:alert(1))',
+      '',
+      '[a protocol-relative link](//evil.example/issue-body-probe)',
+    ].join('\n') },
   { number: 2, title: 'Dark mode toggle', state: 'closed', comments: 1, updated_at: '2026-12-02T10:00:00Z', labels: [] },
   { number: 3, title: 'Fix login', state: 'open', comments: 1, updated_at: '2026-12-03T10:00:00Z', labels: [], pull_request: { url: 'https://api.github.com/pulls/3' } },
 ]
+const BULK_ISSUES = Array.from({ length: 60 }, (_, k) => ({
+  number: k + 1,
+  title: `Bulk issue ${k + 1}`,
+  state: 'open',
+  comments: 0,
+  updated_at: new Date(Date.UTC(2026, 11, 1, 0, k + 1)).toISOString().replace('.000Z', 'Z'),
+  labels: [],
+}))
 const COMMENTS = [
   { id: 9001, issue: 1, body: 'First', updated_at: '2026-12-01T10:05:00Z' },
   { id: 9002, issue: 1, body: 'Second', updated_at: '2026-12-01T10:06:00Z' },
@@ -117,19 +150,18 @@ const COMMENTS = [
 const THREAD_ONLY = [
   { id: 9004, issue: 2, body: 'Late', updated_at: '2026-12-02T10:05:00Z' },
 ]
-const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 
 function issueJSON(repo, i) {
   return {
     id: 7000 + i.number,
     number: i.number,
     title: i.title,
-    body: `Body of #${i.number}`,
+    body: i.body ?? `Body of #${i.number}`,
     state: i.state,
     state_reason: i.state === 'closed' ? 'completed' : null,
     user: ghUser,
     labels: i.labels,
-    assignees: [],
+    assignees: i.assignees ?? [],
     milestone: null,
     comments: i.comments,
     html_url: `https://github.com/${OWNER}/${repo}/issues/${i.number}`,
@@ -157,16 +189,17 @@ function commentJSON(repo, c) {
 function serveIssues(req, res, url, repo, kind, number) {
   const since = url.searchParams.get('since')
   const fresh = (row) => !since || row.updated_at >= since
+  const many = MANY_REPO.test(repo)
   let rows
   let etag = ''
   if (kind === 'issues') {
-    rows = ISSUES.filter(fresh).map((i) => issueJSON(repo, i))
+    rows = (many ? BULK_ISSUES : ISSUES).filter(fresh).map((i) => issueJSON(repo, i))
     etag = '"issues-v1"'
   } else if (kind === 'comments') {
-    rows = COMMENTS.filter(fresh).map((c) => commentJSON(repo, c))
+    rows = (many ? [] : COMMENTS).filter(fresh).map((c) => commentJSON(repo, c))
     etag = '"comments-v1"'
   } else {
-    rows = COMMENTS.concat(THREAD_ONLY).filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
+    rows = (many ? [] : COMMENTS.concat(THREAD_ONLY)).filter((c) => c.issue === number).map((c) => commentJSON(repo, c))
   }
   const headers = { 'Content-Type': 'application/json', 'X-RateLimit-Remaining': '4999', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600) }
   if (etag) headers.ETag = etag

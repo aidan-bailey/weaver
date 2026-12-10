@@ -9,8 +9,9 @@ const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 // closed with one comment (Late) that only its own thread lists, so only the
 // thread reconcile copies it, and #3 a pull request, which the sync must not
 // copy. The worker syncs a new repository within a couple of seconds
-// (ISSUE_SYNC_POLL_INTERVAL in docker-compose.e2e.yml). Nothing else runs the
-// sync's and the read API's SQL against Postgres, so this spec is its proof.
+// (ISSUE_SYNC_POLL_INTERVAL in docker-compose.e2e.yml). Nothing but E2E runs the
+// sync's and the read API's SQL against Postgres: this spec proves them through
+// the API, and github-issues-page.spec.ts through the pages.
 test.describe('GitHub issues', () => {
   test('a project member reads the synced issues through the API', async ({ request, testUser, testProject }) => {
     const name = `issues-${randomUUID().slice(0, 8)}`;
@@ -66,6 +67,11 @@ test.describe('GitHub issues', () => {
         return { numbers: body.data.map((i: { number: number }) => i.number), meta: body.meta };
       };
       expect((await numbers('?label=bug')).numbers).toEqual([1]);
+
+      const filters = await (await get('/filters')).json();
+      expect(filters.data.labels).toEqual([{ name: 'bug', color: 'd73a4a' }]);
+      expect(filters.data.assignees.map((a: { login: string }) => a.login)).toEqual(['octo']);
+      expect((await numbers('?assignee=octo')).numbers).toEqual([1]);
       expect((await numbers('?state=all&q=%231')).numbers).toEqual([1]);
 
       const first = await numbers('?state=all&limit=1');

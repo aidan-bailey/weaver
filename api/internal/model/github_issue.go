@@ -161,3 +161,12 @@ type GitHubIssueFilter struct {
 
 // GitHubIssueCounts is the open and closed totals for a filter.
 type GitHubIssueCounts struct{ Open, Closed int }
+
+// MaxGitHubIssueFilterOptions caps each list of filter options.
+const MaxGitHubIssueFilterOptions = 200
+
+// GitHubIssueFilterOptions is the labels and assignees a project's issues carry.
+type GitHubIssueFilterOptions struct {
+	Labels    []GitHubLabel
+	Assignees []GitHubIssueUser
+}

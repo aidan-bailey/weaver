@@ -25,6 +25,13 @@ type ghihStore struct {
 	listF    model.GitHubIssueFilter
 	listIDs  []uuid.UUID
 	listErr  error
+	opts     model.GitHubIssueFilterOptions
+	optsIDs  []uuid.UUID
+}
+
+func (s *ghihStore) FilterOptions(_ context.Context, ids []uuid.UUID) (model.GitHubIssueFilterOptions, error) {
+	s.optsIDs = ids
+	return s.opts, nil
 }
 
 func (s *ghihStore) List(_ context.Context, ids []uuid.UUID, f model.GitHubIssueFilter) ([]model.GitHubIssue, bool, error) {
@@ -107,6 +114,7 @@ func newGHIHEnv(t *testing.T) *ghihEnv {
 	r.Route("/api/v1/{namespace}/projects/{projectKey}/"+PathIssues, func(r chi.Router) {
 		r.Get("/", h.List)
 		r.Get("/summary", h.Summary)
+		r.Get("/filters", h.Filters)
 		r.Post("/sync", h.Sync)
 		r.Get("/{repoId}/{number}", h.Get)
 	})
@@ -394,6 +402,7 @@ func TestGitHubIssueHandler_CustomerAndOutsiderGet404(t *testing.T) {
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/"},
 		{http.MethodGet, "/summary"},
+		{http.MethodGet, "/filters"},
 		{http.MethodPost, "/sync"},
 		{http.MethodGet, "/" + e.repo.ID.String() + "/1"},
 	}
@@ -414,6 +423,7 @@ func TestGitHubIssueHandler_Unauthenticated(t *testing.T) {
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodGet, "/"},
 		{http.MethodGet, "/summary"},
+		{http.MethodGet, "/filters"},
 		{http.MethodPost, "/sync"},
 		{http.MethodGet, "/" + e.repo.ID.String() + "/1"},
 	} {
@@ -475,6 +485,26 @@ func TestGitHubIssueHandler_Summary_NoRepositoriesIsEmptyList(t *testing.T) {
 	}
 }
 
+func TestGitHubIssueHandler_Filters_NoRepositoriesIsEmptyLists(t *testing.T) {
+	e := newGHIHEnv(t)
+	h := NewGitHubIssueHandler(service.NewGitHubIssueService(service.GitHubIssueDeps{
+		Issues: e.store, Syncs: e.syncs, Repos: ghihRepos{}, Projects: mustProjects(t, e.project), Members: e.members,
+	}))
+	r := chi.NewRouter()
+	r.Get("/api/v1/{namespace}/projects/{projectKey}/issues/filters", h.Filters)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/acme/projects/TEST/issues/filters", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.user(model.ProjectRoleMember)))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"labels":[]`) || !strings.Contains(body, `"assignees":[]`) {
+		t.Errorf("body = %s, want empty labels and assignees", body)
+	}
+}
+
 func mustProjects(t *testing.T, p *model.Project) *mockProjectRepo {
 	t.Helper()
 	m := newMockProjectRepo()
@@ -533,5 +563,55 @@ func TestGitHubIssueHandler_RepositoryWithoutFullNameIsNull(t *testing.T) {
 	repo := decodeMap(t, w)["data"].(map[string]any)["repositories"].([]any)[0].(map[string]any)
 	if v, ok := repo["full_name"]; !ok || v != nil {
 		t.Errorf("full_name = %#v, want null", v)
+	}
+}
+
+func TestGitHubIssueHandler_Filters(t *testing.T) {
+	e := newGHIHEnv(t)
+	e.store.opts = model.GitHubIssueFilterOptions{
+		Labels:    []model.GitHubLabel{{Name: "bug", Color: "d73a4a"}},
+		Assignees: []model.GitHubIssueUser{{Login: "octo", AvatarURL: "https://a/o.png"}},
+	}
+	w := e.do(http.MethodGet, "/filters?repository="+e.repo.ID.String(), e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{
+		`"labels":[{"name":"bug","color":"d73a4a"}]`,
+		`"assignees":[{"login":"octo","avatar_url":"https://a/o.png"}]`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %s: %s", want, body)
+		}
+	}
+	if data := decodeMap(t, w)["data"].(map[string]any); len(data) != 2 {
+		t.Errorf("data = %v, want only labels and assignees", data)
+	}
+	if len(e.store.optsIDs) != 1 || e.store.optsIDs[0] != e.repo.ID {
+		t.Errorf("store ids = %v", e.store.optsIDs)
+	}
+}
+
+func TestGitHubIssueHandler_Filters_EmptyIsArrays(t *testing.T) {
+	e := newGHIHEnv(t)
+	w := e.do(http.MethodGet, "/filters", e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"labels":[]`) || !strings.Contains(body, `"assignees":[]`) || strings.Contains(body, "null") {
+		t.Errorf("body = %s, want empty arrays and no null", body)
+	}
+}
+
+func TestGitHubIssueHandler_Filters_BadAndForeignRepository(t *testing.T) {
+	e := newGHIHEnv(t)
+	u := e.user(model.ProjectRoleMember)
+	if w := e.do(http.MethodGet, "/filters?repository=nope", u); w.Code != http.StatusBadRequest {
+		t.Errorf("bad repository: status %d, want 400", w.Code)
+	}
+	if w := e.do(http.MethodGet, "/filters?repository="+uuid.New().String(), u); w.Code != http.StatusNotFound {
+		t.Errorf("foreign repository: status %d, want 404", w.Code)
 	}
 }

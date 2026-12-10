@@ -55,6 +55,7 @@ describe('pageFromPath', () => {
     expect(pageFromPath('/d/projects/TF/items/42')).toBe('items')
     expect(pageFromPath('/d/projects/TF/queues/abc/items')).toBe('queues')
     expect(pageFromPath('/d/projects/TF/repositories/abc/blob/main/src/a.ts')).toBe('repositories')
+    expect(pageFromPath('/d/projects/TF/issues/0193b3a0-0000-7000-8000-000000000001/7')).toBe('issues')
     expect(pageFromPath('/d/projects/TF/support')).toBeNull()
     expect(pageFromPath('/d/projects/TF/teams/abc')).toBeNull()
     expect(pageFromPath('/personal')).toBeNull()
@@ -69,6 +70,7 @@ const TABLE: [Scope, ScopePage, string | null][] = [
   [GLOBAL_SCOPE, 'overview', null],
   [GLOBAL_SCOPE, 'items', '/d/items'],
   [GLOBAL_SCOPE, 'milestones', '/d/milestones'],
+  [GLOBAL_SCOPE, 'issues', null],
   [GLOBAL_SCOPE, 'repositories', '/d/repositories'],
   [GLOBAL_SCOPE, 'agents', '/d/agents'],
   [GLOBAL_SCOPE, 'queues', null],
@@ -78,6 +80,7 @@ const TABLE: [Scope, ScopePage, string | null][] = [
   [NS, 'overview', null],
   [NS, 'items', '/personal/items'],
   [NS, 'milestones', '/personal/milestones'],
+  [NS, 'issues', null],
   [NS, 'repositories', '/personal/repositories'],
   [NS, 'agents', '/personal/agents'],
   [NS, 'queues', null],
@@ -87,6 +90,7 @@ const TABLE: [Scope, ScopePage, string | null][] = [
   [PROJECT, 'overview', '/personal/projects/ADEVT'],
   [PROJECT, 'items', '/personal/projects/ADEVT/items'],
   [PROJECT, 'milestones', '/personal/projects/ADEVT/milestones'],
+  [PROJECT, 'issues', '/personal/projects/ADEVT/issues'],
   [PROJECT, 'repositories', '/personal/projects/ADEVT/repositories'],
   [PROJECT, 'agents', '/personal/projects/ADEVT/agents'],
   [PROJECT, 'queues', '/personal/projects/ADEVT/queues'],
@@ -118,6 +122,7 @@ describe('scopeTarget', () => {
   it('keeps the page when it exists and falls back to items', () => {
     expect(scopeTarget(NS, 'milestones')).toBe('/personal/milestones')
     expect(scopeTarget(NS, 'workflows')).toBe('/personal/items')
+    expect(scopeTarget(NS, 'issues')).toBe('/personal/items')
     expect(scopeTarget(GLOBAL_SCOPE, 'settings')).toBe('/d/items')
     expect(scopeTarget(PROJECT, 'projects')).toBe('/personal/projects/ADEVT/items')
     expect(scopeTarget(PROJECT, null)).toBe('/personal/projects/ADEVT/items')

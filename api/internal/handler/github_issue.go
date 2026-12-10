@@ -192,6 +192,33 @@ func (h *GitHubIssueHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Filters handles GET /api/v1/{namespace}/projects/{projectKey}/issues/filters
+func (h *GitHubIssueHandler) Filters(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	f, ok := parseGitHubIssueFilter(w, r)
+	if !ok {
+		return
+	}
+	opts, err := h.issues.FilterOptions(r.Context(), info, chi.URLParam(r, "projectKey"), f.RepositoryID)
+	if err != nil {
+		handleGitHubIssueError(w, r, err, "failed to list github issue filter options")
+		return
+	}
+	labels := opts.Labels
+	if labels == nil {
+		labels = []model.GitHubLabel{}
+	}
+	assignees := opts.Assignees
+	if assignees == nil {
+		assignees = []model.GitHubIssueUser{}
+	}
+	writeData(w, http.StatusOK, map[string]any{"labels": labels, "assignees": assignees})
+}
+
 // Get handles GET /api/v1/{namespace}/projects/{projectKey}/issues/{repoId}/{number}
 func (h *GitHubIssueHandler) Get(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())

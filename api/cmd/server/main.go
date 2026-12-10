@@ -990,6 +990,7 @@ func main() {
 						r.Route("/"+handler.PathIssues, func(r chi.Router) {
 							r.Get("/", githubIssues.List)
 							r.Get("/summary", githubIssues.Summary)
+							r.Get("/filters", githubIssues.Filters)
 							r.Post("/sync", githubIssues.Sync)
 							r.Get("/{repoId}/{number}", githubIssues.Get)
 						})

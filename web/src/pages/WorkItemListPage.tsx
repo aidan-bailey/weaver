@@ -7,6 +7,7 @@ import { useMembers } from '@/hooks/useProjects'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useMilestones } from '@/hooks/useMilestones'
 import { useProjectRepos } from '@/hooks/useRepositories'
+import { useProjectLabels } from '@/hooks/useLabels'
 import { useUserSetting, useSetUserSetting } from '@/hooks/useUserSettings'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -35,6 +36,7 @@ import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 
 import type { SavedSearch } from '@/api/savedSearches'
+import type { Label } from '@/api/labelTypes'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
@@ -43,8 +45,11 @@ import { countNeedingStartConfirm, parseDependency } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
+import { labelFilterCount, pruneLabelFilter, setLabelLists } from '@/utils/labelFilter'
 
 type ViewMode = 'list' | 'board'
+
+const NO_LABELS: Label[] = []
 
 const SETTINGS_KEY = 'workitem_filters'
 const VIEW_STATE_KEY = 'workitem_view_state'
@@ -56,7 +61,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 }
 
 /** Filter keys synced to URL and persisted. */
-const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy'] as const
+const FILTER_PARAMS = ['type', 'status', 'priority', 'assignee', 'milestone', 'repositories', 'hierarchy', 'labels_all', 'labels_any', 'labels_none'] as const
 type FilterParam = typeof FILTER_PARAMS[number]
 
 type SavedFilter = Pick<WorkItemFilter, FilterParam | 'dependency'>
@@ -73,7 +78,12 @@ interface ViewState {
 }
 
 function pickSavedFilter(f: WorkItemFilter): SavedFilter {
-  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, dependency: f.dependency }
+  return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, dependency: f.dependency }
+}
+
+/** The filter without the label ids that are not among `knownIds`, so a stale id can't empty the list. Names stay. */
+function pruneLabelIds<T extends WorkItemFilter>(f: T, knownIds: ReadonlySet<string>): T {
+  return setLabelLists(f, pruneLabelFilter(f, knownIds))
 }
 
 /** Check if URL has any filter/search/view params. */
@@ -128,6 +138,9 @@ export function WorkItemListPage() {
   const { data: members } = useMembers(projectKey ?? '')
   const { data: milestones } = useMilestones(projectKey ?? '')
   const { data: projectRepos } = useProjectRepos(projectKey ?? '')
+  const labelsQuery = useProjectLabels(projectKey ?? '')
+  const projectLabels = labelsQuery.data
+  const projectLabelsPending = labelsQuery.isPending
 
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
@@ -196,16 +209,21 @@ export function WorkItemListPage() {
 
     const vs = savedViewState
     const legacyFilter = savedFilterLegacy
+    // A saved label id may be stale (the label was deleted), and an include filter on it matches
+    // nothing, so wait for the project's labels to prune against. A failed fetch prunes nothing.
+    if (vs && labelFilterCount(vs.filter) > 0 && projectLabelsPending) return
+    const knownLabelIds = projectLabels ? new Set(projectLabels.map((l) => l.id)) : null
+    const prune = <T extends WorkItemFilter>(f: T): T => (knownLabelIds ? pruneLabelIds(f, knownLabelIds) : f)
 
     if (vs) {
       // Restore full view state
-      setFilter(vs.filter)
+      setFilter(prune(vs.filter))
       if (vs.search) setSearch(vs.search)
       if (vs.viewMode) setViewMode(vs.viewMode)
       if (vs.sort) setSort(vs.sort)
       if (vs.order) setOrder(vs.order)
       if (vs.activeSearchId) setActiveSearchId(vs.activeSearchId)
-      if (vs.activeSearchSnapshot) setActiveSearchSnapshot(vs.activeSearchSnapshot)
+      if (vs.activeSearchSnapshot) setActiveSearchSnapshot({ ...vs.activeSearchSnapshot, filter: prune(vs.activeSearchSnapshot.filter) })
     } else if (legacyFilter) {
       // Migrate from legacy filter-only setting
       setFilter(legacyFilter)
@@ -213,7 +231,7 @@ export function WorkItemListPage() {
       setFilter({ status: defaultOpenStatuses })
     }
     setFilterInitialized(true)
-  }, [savedViewState, savedFilterLegacy, settingsLoading, defaultOpenStatuses, allStatuses, filterInitialized])
+  }, [savedViewState, savedFilterLegacy, settingsLoading, defaultOpenStatuses, allStatuses, filterInitialized, projectLabels, projectLabelsPending])
 
   // When page loads with URL params (reload), restore activeSearchId from saved view state.
   // The main init effect above skips when filterInitialized=true (URL case), but we still
@@ -344,7 +362,7 @@ export function WorkItemListPage() {
   }, [activeSearchId, activeSearchSnapshot, filter, search, viewMode])
 
   function handleSelectSearch(ss: SavedSearch) {
-    const f: WorkItemFilter = {}
+    let f: WorkItemFilter = {}
     if (ss.filters.type?.length) f.type = ss.filters.type
     if (ss.filters.status?.length) f.status = ss.filters.status
     if (ss.filters.priority?.length) f.priority = ss.filters.priority
@@ -352,8 +370,12 @@ export function WorkItemListPage() {
     if (ss.filters.milestone?.length) f.milestone = ss.filters.milestone
     if (ss.filters.repositories?.length) f.repositories = ss.filters.repositories
     if (ss.filters.hierarchy?.length) f.hierarchy = ss.filters.hierarchy
+    if (ss.filters.labels_all?.length) f.labels_all = ss.filters.labels_all
+    if (ss.filters.labels_any?.length) f.labels_any = ss.filters.labels_any
+    if (ss.filters.labels_none?.length) f.labels_none = ss.filters.labels_none
     const dependency = parseDependency(ss.filters.dependency)
     if (dependency) f.dependency = dependency
+    if (projectLabels) f = pruneLabelIds(f, new Set(projectLabels.map((l) => l.id)))
 
     setFilter(f)
     setSearch(ss.filters.q ?? '')
@@ -664,6 +686,7 @@ export function WorkItemListPage() {
         statuses={allStatuses ?? statuses}
         milestones={milestones ?? []}
         repositories={projectRepos ?? []}
+        labels={projectLabels ?? NO_LABELS}
         members={members ?? []}
         showHierarchyFilter
         showDependencyFilter

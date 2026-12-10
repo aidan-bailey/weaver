@@ -27,6 +27,7 @@ Web:
 ## Traps
 
 - **The watchlist and queue pages reuse `WorkItemFilters`.** Default the new prop to `[]` and hide the control when it's empty, so pages that don't pass the prop show no dead filter.
+- **The global Items page has its own URL state.** `GlobalItemsParams` in `web/src/utils/globalItemsParams.ts` (its `LIST_PARAMS`, `parseGlobalItemsParams`, `toGlobalItemFilter`) and the filter `web/src/pages/GlobalItemsPage.tsx` builds and clears are separate from `FILTER_PARAMS`, so a filter missing there is dropped from the global list's URL and request, and a renamed param left in them is still sent (the API rejects some pairs with 400).
 - **`listWatchedItems` builds its own params.** A filter meant for the watchlist too needs the param there as well.
 - **`FILTER_PARAMS` holds only array filters.** A single-valued filter (one string, like `dependency`) goes into `SavedFilter`, `pickSavedFilter`, `urlHasFilterParams`, `parseUrlFilter`, `buildUrlParams` and `handleSelectSearch` in `web/src/pages/WorkItemListPage.tsx` by hand; validate the URL value (`parseDependency` in `web/src/utils/dependencies.ts`) so a hand-edited URL can't send a value the API rejects with 400.
 - **Agents and the search box are clients too.** The MCP `list_work_items` tool (`mcp/tools.go`, `ListWorkItemsParams` in `mcp/client.go`) needs the param to expose the filter to agents, and an `is:`-style qualifier goes in `api/internal/service/search_qualifiers.go`.

@@ -9,16 +9,16 @@ import {
 describe('parseGlobalItemsParams', () => {
   it('defaults an empty URL to the list view, newest first', () => {
     const p = parseGlobalItemsParams(new URLSearchParams())
-    expect(p).toMatchObject({ view: 'list', sort: 'created_at', order: 'desc', q: '', label: '', status: [], assignee: [] })
+    expect(p).toMatchObject({ view: 'list', sort: 'created_at', order: 'desc', q: '', labels_all: [], labels_any: [], labels_none: [], status: [], assignee: [] })
   })
 
   it('reads the API parameter names', () => {
     const p = parseGlobalItemsParams(new URLSearchParams(
-      'namespace=a,b&status_category=todo,done&assignees=me&milestones=m1&repositories=r1&type=bug&priority=high&label=x&q=hi&sort=title&order=asc&view=board',
+      'namespace=a,b&status_category=todo,done&assignees=me&milestones=m1&repositories=r1&type=bug&priority=high&labels_all=x&labels_any=y,z&labels_none=w&q=hi&sort=title&order=asc&view=board',
     ))
     expect(p).toEqual({
       namespace: ['a', 'b'], status: ['todo', 'done'], type: ['bug'], priority: ['high'], assignee: ['me'],
-      milestone: ['m1'], repositories: ['r1'], label: 'x', q: 'hi', sort: 'title', order: 'asc', view: 'board',
+      milestone: ['m1'], repositories: ['r1'], labels_all: ['x'], labels_any: ['y', 'z'], labels_none: ['w'], q: 'hi', sort: 'title', order: 'asc', view: 'board',
     })
   })
 
@@ -29,13 +29,32 @@ describe('parseGlobalItemsParams', () => {
   })
 })
 
+describe('legacy label parameter', () => {
+  it('parses label=a,b into labels_all', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams('label=a,b'))
+    expect(p.labels_all).toEqual(['a', 'b'])
+    expect(p).not.toHaveProperty('label')
+  })
+
+  it('lets labels_all win when a URL carries both, as the API refuses the pair', () => {
+    const p = parseGlobalItemsParams(new URLSearchParams('label=a,b&labels_all=c'))
+    expect(p.labels_all).toEqual(['c'])
+  })
+
+  it('builds labels_all and never label', () => {
+    const sp = buildGlobalItemsParams(parseGlobalItemsParams(new URLSearchParams('label=a,b')))
+    expect(sp.get('labels_all')).toBe('a,b')
+    expect(sp.has('label')).toBe(false)
+  })
+})
+
 describe('buildGlobalItemsParams', () => {
   it('writes nothing for the defaults', () => {
     expect(buildGlobalItemsParams(parseGlobalItemsParams(new URLSearchParams())).toString()).toBe('')
   })
 
   it('round-trips a full state', () => {
-    const qs = 'namespace=a%2Cb&status_category=todo&type=bug&priority=high&assignees=me&milestones=m1&repositories=r1&label=x&q=hi&view=board&sort=title&order=asc'
+    const qs = 'namespace=a%2Cb&status_category=todo&type=bug&priority=high&assignees=me&milestones=m1&repositories=r1&labels_all=x&labels_any=y%2Cz&labels_none=w&q=hi&view=board&sort=title&order=asc'
     const p = parseGlobalItemsParams(new URLSearchParams(qs))
     expect(parseGlobalItemsParams(buildGlobalItemsParams(p))).toEqual(p)
   })
@@ -66,7 +85,14 @@ describe('toGlobalItemFilter', () => {
 
   it('leaves unset fields undefined', () => {
     const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams()))
-    expect(f).toMatchObject({ q: undefined, type: undefined, status_category: undefined, label: undefined })
+    expect(f).toMatchObject({ q: undefined, type: undefined, status_category: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined })
+    expect(f).not.toHaveProperty('label')
+  })
+
+  it('sends the label lists', () => {
+    const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('labels_all=a,b&labels_none=c')))
+    expect(f).toMatchObject({ labels_all: ['a', 'b'], labels_none: ['c'], labels_any: undefined })
+    expect(f).not.toHaveProperty('label')
   })
 })
 

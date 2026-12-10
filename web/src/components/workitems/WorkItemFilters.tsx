@@ -13,6 +13,10 @@ import type { WorkflowStatus } from '@/api/workflows'
 import type { Milestone } from '@/api/milestones'
 import type { SourceRepo } from '@/api/repositories'
 import type { ProjectMember } from '@/api/projects'
+import type { Label } from '@/api/labelTypes'
+import { LabelFilter, LabelFilterSummary } from '@/components/labels/LabelFilter'
+import { labelFilterCount, setLabelLists } from '@/utils/labelFilter'
+import type { LabelFilterLists } from '@/utils/labelFilter'
 import { useAuth } from '@/contexts/AuthContext'
 
 interface WorkItemFiltersProps {
@@ -21,6 +25,8 @@ interface WorkItemFiltersProps {
   statuses: WorkflowStatus[]
   milestones?: Milestone[]
   repositories?: SourceRepo[]
+  /** Every label that reaches the project. The Labels filter is shown only when there are some (default: none). */
+  labels?: Label[]
   members?: ProjectMember[]
   search: string
   onSearchChange: (value: string) => void
@@ -50,7 +56,7 @@ interface WorkItemFiltersProps {
 
 const closedCategories = new Set(['done', 'cancelled'])
 
-export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false }: WorkItemFiltersProps) {
+export function WorkItemFilters({ filter, onFilterChange, statuses, milestones = [], repositories = [], labels = [], members = [], search, onSearchChange, sort, order, onSort, onOrderChange, showDates, onShowDatesChange, onSave, onClearFilters, hasUnsavedChanges, hasActiveSearch, savedSearchSelector, savedSearchMobileButton, leadingContent, leadingContentMobileButton, trailingContent, trailingContentMobileButton, hideTypeFilter, showHierarchyFilter = false, showDependencyFilter = false }: WorkItemFiltersProps) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -94,6 +100,10 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     onFilterChange({ ...filter, [key]: values.length > 0 ? values : undefined, cursor: undefined })
   }
 
+  function setLabelFilter(lists: LabelFilterLists) {
+    onFilterChange({ ...setLabelLists(filter, lists), cursor: undefined })
+  }
+
   const milestoneOptions: MultiSelectOption[] = [
     { value: 'none', label: t('workitems.filters.noMilestone') },
     ...milestones.filter((m) => m.status === 'open').map((m) => ({
@@ -128,6 +138,7 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
     (filter.assignee?.length ? 1 : 0) +
     (filter.milestone?.length ? 1 : 0) +
     (filter.repositories?.length ? 1 : 0) +
+    (labelFilterCount(filter) > 0 ? 1 : 0) +
     (showHierarchyFilter && filter.hierarchy?.length ? 1 : 0) +
     (showDependencyFilter && filter.dependency ? 1 : 0)
 
@@ -194,6 +205,11 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
           </div>
         )}
+        {labels.length > 0 && (
+          <div className="shrink-0">
+            <LabelFilter labels={labels} value={filter} onChange={setLabelFilter} />
+          </div>
+        )}
         {showHierarchyFilter && (
           <div className="shrink-0">
             <MultiSelect options={hierarchyOptions} selected={filter.hierarchy ?? []} onChange={(v) => setArray('hierarchy', v)} placeholder={t('workitems.filters.allHierarchy')} />
@@ -235,6 +251,10 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
           </div>
         )}
       </div>
+
+      {labels.length > 0 && (
+        <LabelFilterSummary labels={labels} value={filter} onChange={setLabelFilter} className="hidden lg:flex" />
+      )}
 
       {/* Mobile: search bar + icons on same row */}
       <div className="flex lg:hidden items-center gap-2">
@@ -434,6 +454,13 @@ export function WorkItemFilters({ filter, onFilterChange, statuses, milestones =
             <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.allRepositories')}</label>
               <MultiSelect options={repositoryOptions} selected={filter.repositories ?? []} onChange={(v) => setArray('repositories', v)} placeholder={t('workitems.filters.allRepositories')} />
+            </div>
+          )}
+          {labels.length > 0 && (
+            <div>
+              <span className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">{t('workitems.filters.labels')}</span>
+              <LabelFilter labels={labels} value={filter} onChange={setLabelFilter} />
+              <LabelFilterSummary labels={labels} value={filter} onChange={setLabelFilter} className="mt-2" />
             </div>
           )}
           {showHierarchyFilter && (

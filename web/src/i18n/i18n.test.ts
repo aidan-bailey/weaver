@@ -34,6 +34,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'labels.group.repository', // de: the loanword "Repository" before the owner's name
   'admin.sidebar.labels', // de: the loanword "Labels", as in labels.field
   'labels.tab', // de: the loanword "Labels", as in labels.field
+  'workitems.filters.labels', // de: the loanword "Labels", as in labels.field
   'labels.manager.items_one', // pt: "{{count}} item" is the Portuguese word too
   'labels.manager.ownerGlobal', // de, es, fr, pt: "Global" is the word there too
   'labels.where.global', // de, es, fr, pt: "Global" is the word there too

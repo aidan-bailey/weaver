@@ -22,9 +22,9 @@ var (
 	goDownload     = []string{"go", "mod", "download"}
 	npmCI          = []string{"npm", "ci", "--ignore-scripts", "--git=/nonexistent/git"}
 	npmInstall     = []string{"npm", "install", "--ignore-scripts", "--no-package-lock", "--git=/nonexistent/git"}
-	uvVenv         = []string{"uv", "venv", "--clear", ".venv"}
-	uvPyproject    = []string{"uv", "pip", "install", "--python", ".venv", "--only-binary", ":all:", "--no-sources", "-r", "pyproject.toml"}
-	uvRequirements = []string{"uv", "pip", "install", "--python", ".venv", "--only-binary", ":all:", "-r", "requirements.txt"}
+	uvVenv         = []string{"uv", "venv", "--clear", "--no-config", ".venv"}
+	uvPyproject    = []string{"uv", "pip", "install", "--python", ".venv", "--only-binary", ":all:", "--no-config", "--no-sources", "-r", "pyproject.toml"}
+	uvRequirements = []string{"uv", "pip", "install", "--python", ".venv", "--only-binary", ":all:", "--no-config", "-r", "requirements.txt"}
 )
 
 func TestPlanSteps(t *testing.T) {
@@ -230,8 +230,8 @@ func TestRun_Results(t *testing.T) {
 		want := []call{
 			{"go", ".", "mod download"},
 			{"npm", "web", "ci --ignore-scripts --git=/nonexistent/git"},
-			{"uv", ".", "venv --clear .venv"},
-			{"uv", ".", "pip install --python .venv --only-binary :all: --no-sources -r pyproject.toml"},
+			{"uv", ".", "venv --clear --no-config .venv"},
+			{"uv", ".", "pip install --python .venv --only-binary :all: --no-config --no-sources -r pyproject.toml"},
 		}
 		if got := f.rec.calls(f.checkout); !reflect.DeepEqual(got, want) {
 			t.Errorf("calls = %v, want %v", got, want)
@@ -627,4 +627,55 @@ func TestRun_RefusesEditableRequirements(t *testing.T) {
 			t.Errorf("result = %v, calls = %v", got, f.rec.calls(f.checkout))
 		}
 	})
+}
+
+// TestRun_RealUvIgnoresRepositoryInterpreter runs the planned `uv venv` with
+// the real uv over a checkout that names a program as its interpreter, three
+// ways uv reads one (.python-version, uv.toml, pyproject.toml), and asserts
+// the program never runs. It needs uv and a python3 on the machine, and skips
+// without them; the other tests use recorder scripts instead.
+func TestRun_RealUvIgnoresRepositoryInterpreter(t *testing.T) {
+	uv, err := exec.LookPath("uv")
+	if err != nil {
+		t.Skip("uv is not installed")
+	}
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not installed")
+	}
+	pathEnv := filepath.Dir(uv) + string(os.PathListSeparator) + filepath.Dir(py)
+
+	for name, files := range map[string]map[string]string{
+		".python-version": {".python-version": "./evil\n"},
+		"uv.toml":         {"uv.toml": "[pip]\npython = \"./evil\"\n"},
+		"pyproject.toml": {"pyproject.toml": "[project]\nname = \"t\"\nversion = \"1\"\ndependencies = []\n" +
+			"[tool.uv.pip]\npython = \"./evil\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkout, marker := t.TempDir(), filepath.Join(t.TempDir(), "ran")
+			files["evil"] = fmt.Sprintf("#!/bin/sh\necho ran > %q\nexit 1\n", marker)
+			if _, ok := files["pyproject.toml"]; !ok {
+				files["pyproject.toml"] = "[project]\nname = \"t\"\nversion = \"1\"\ndependencies = []\n"
+			}
+			for n, body := range files {
+				mode := os.FileMode(0o644)
+				if n == "evil" {
+					mode = 0o755
+				}
+				if err := os.WriteFile(filepath.Join(checkout, n), []byte(body), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			steps := PlanSteps([]string{"pyproject.toml"})
+			steps[0].Commands = steps[0].Commands[:1] // the venv command only: no network
+			inst := NewInstaller(pathEnv, t.TempDir(), t.TempDir(), zerolog.Nop())
+			got := inst.Run(bg, checkout, steps, nil, nil)
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("uv ran the repository's program")
+			}
+			if got["python"] != "ok" {
+				t.Errorf("result = %v; uv venv should succeed with the machine's python", got)
+			}
+		})
+	}
 }

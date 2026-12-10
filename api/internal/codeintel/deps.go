@@ -76,6 +76,10 @@ type DepResult map[string]string
 //     whatever the flag), so checkRequirements refuses those files first,
 //     and --no-sources ignores `[tool.uv.sources]` editable path sources in
 //     a pyproject.toml.
+//   - uv --no-config (on venv and pip install): uv otherwise reads the
+//     repository's .python-version, uv.toml and pyproject.toml [tool.uv] /
+//     [tool.uv.pip], and each can name a program (`./evil`) that uv then
+//     runs to ask for its version. With the flag none is read.
 //   - uv venv --clear: without it uv queries a tracked .venv/bin/python
 //     (the repository's own executable) and refuses to replace a venv left
 //     by an earlier run.
@@ -123,9 +127,9 @@ func PlanSteps(files []string) []Step {
 			if name == "requirements.txt" && tracked[at("pyproject.toml")] {
 				continue // the pyproject's step covers the directory
 			}
-			install := []string{"uv", "pip", "install", "--python", ".venv", "--only-binary", ":all:", "-r", name}
+			install := []string{"uv", "pip", "install", "--python", ".venv", "--only-binary", ":all:", "--no-config", "-r", name}
 			if name == "pyproject.toml" {
-				install = slices.Insert(install, 7, "--no-sources")
+				install = slices.Insert(install, 8, "--no-sources")
 			}
 			manifests := []string{at(name)}
 			if tracked[at("uv.lock")] {
@@ -133,7 +137,7 @@ func PlanSteps(files []string) []Step {
 			}
 			steps = append(steps, Step{
 				Kind: kindPython, Dir: dir,
-				Commands:  [][]string{{"uv", "venv", "--clear", ".venv"}, install},
+				Commands:  [][]string{{"uv", "venv", "--clear", "--no-config", ".venv"}, install},
 				Manifests: manifests,
 			})
 		}

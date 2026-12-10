@@ -267,7 +267,12 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   that has not caught up and did not fail), else every 60 s. When the newest finished sync
   changes, the list and the filter options are refetched (`useRefreshIssuesOnSync`), so a sync
   that ends shows its issues without a reload. `IssueSyncLine` shows the sync state and the
-  repositories that failed, and "Sync now" calls `POST /sync`.
+  repositories that failed, and "Sync now" calls `POST /sync`. While the summary's
+  `sync_enabled` is false the line says "Issue sync is turned off." in place of the syncing
+  texts, "Sync now" is disabled, and the summary is refetched only every 60 s. An administrator
+  turns sync on and off, and sets the two intervals in minutes, in the "GitHub issues" card
+  (`IssueSyncSettingsCard`) of Admin → Integrations; saving also refetches the open project
+  pages' issue queries.
 - **Issue references**: an issue is shown as `<name>#<number>` (`issueRef`), and as
   `<owner>/<name>#<number>` when another repository of the project has the same name, compared
   without case. The Repository filter and the sync errors name a repository the same way

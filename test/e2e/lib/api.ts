@@ -1046,6 +1046,52 @@ export async function deleteSystemSetting(
   if (!res.ok() && res.status() !== 404) throw new Error(`Delete system setting failed (${res.status()}): ${await res.text()}`);
 }
 
+// --- GitHub issue sync settings (instance-wide; intervals in seconds) ---
+
+export interface IssueSyncSettings {
+  enabled: boolean;
+  interval_seconds: number;
+  anon_interval_seconds: number;
+}
+
+/** The values in effect: the saved ones, else the environment's. */
+export async function getIssueSyncSettings(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<IssueSyncSettings> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/settings/github_issue_sync`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Get issue sync settings failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function setIssueSyncSettings(
+  request: APIRequestContext,
+  adminToken: string,
+  settings: IssueSyncSettings,
+): Promise<IssueSyncSettings> {
+  const res = await request.put(`${BASE_URL}/api/v1/admin/settings/github_issue_sync`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: settings,
+  });
+  if (!res.ok()) throw new Error(`Set issue sync settings failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+/** Back to the environment's values (sync on). Answers 204 whether or not anything was saved. */
+export async function deleteIssueSyncSettings(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/admin/settings/github_issue_sync`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Delete issue sync settings failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Enable email auth (login + registration). Requires SMTP to be configured first. */
 export async function enableEmailAuth(
   request: APIRequestContext,

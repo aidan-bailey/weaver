@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getSystemSettings, getSystemSetting, setSystemSetting, deleteSystemSetting, getPublicSettings, getSMTPConfig, setSMTPConfig, testSMTPConfig, getOAuthConfig, setOAuthConfig } from '@/api/systemSettings'
-import type { SMTPConfig, OAuthProviderConfig } from '@/api/systemSettings'
+import { getSystemSettings, getSystemSetting, setSystemSetting, deleteSystemSetting, getPublicSettings, getSMTPConfig, setSMTPConfig, testSMTPConfig, getOAuthConfig, setOAuthConfig, getIssueSyncSettings, setIssueSyncSettings } from '@/api/systemSettings'
+import type { SMTPConfig, OAuthProviderConfig, IssueSyncSettings } from '@/api/systemSettings'
 
 export function useSystemSettings() {
   return useQuery({
@@ -103,6 +103,30 @@ export function useSetOAuthConfig(provider: string) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['system-settings', 'oauth_config', provider] })
       qc.invalidateQueries({ queryKey: ['public-settings'] })
+    },
+  })
+}
+
+export const issueSyncSettingsKey = ['system-settings', 'github_issue_sync'] as const
+
+export function useIssueSyncSettings() {
+  return useQuery({
+    queryKey: issueSyncSettingsKey,
+    queryFn: getIssueSyncSettings,
+  })
+}
+
+/** On success writes the saved values into the settings query and refetches every project's issue queries, whose `sync_enabled` may have changed. */
+export function useSetIssueSyncSettings() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (settings: IssueSyncSettings) => setIssueSyncSettings(settings),
+    onSuccess: (saved) => {
+      qc.setQueryData(issueSyncSettingsKey, saved)
+      qc.invalidateQueries({
+        queryKey: ['projects'],
+        predicate: (query) => query.queryKey[2] === 'issues',
+      })
     },
   })
 }

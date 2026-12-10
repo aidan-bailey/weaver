@@ -80,3 +80,22 @@ export async function setOAuthConfig(provider: string, config: OAuthProviderConf
   const res = await api.put<DataResponse<OAuthProviderConfig>>(`/admin/settings/oauth_config/${provider}`, config)
   return res.data.data
 }
+
+// GitHub issue sync
+
+/** The values in effect: the saved ones, else the environment's. Intervals are in seconds. */
+export interface IssueSyncSettings {
+  enabled: boolean
+  interval_seconds: number
+  anon_interval_seconds: number
+}
+
+export async function getIssueSyncSettings(): Promise<IssueSyncSettings> {
+  const res = await api.get<DataResponse<IssueSyncSettings>>('/admin/settings/github_issue_sync')
+  return res.data.data
+}
+
+export async function setIssueSyncSettings(settings: IssueSyncSettings): Promise<IssueSyncSettings> {
+  const res = await api.put<DataResponse<IssueSyncSettings>>('/admin/settings/github_issue_sync', settings)
+  return res.data.data
+}

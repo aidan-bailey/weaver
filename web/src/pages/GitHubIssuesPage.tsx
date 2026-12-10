@@ -11,10 +11,10 @@ import { IssueSyncLine } from '@/components/issues/IssueSyncLine'
 import type { GitHubIssue, IssueFilter } from '@/api/githubIssues'
 import { useAuth } from '@/contexts/AuthContext'
 import { useDebounce } from '@/hooks/useDebounce'
-import { isNotFound, useIssueList, useIssueSummary, useRefreshIssuesOnSync } from '@/hooks/useGitHubIssues'
+import { useIssueList, useIssueSummary, useRefreshIssuesOnSync } from '@/hooks/useGitHubIssues'
 import { useMembers } from '@/hooks/useProjects'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
-import { getLocalizedError } from '@/utils/apiError'
+import { getLocalizedError, isNotFound } from '@/utils/apiError'
 import { issueFilterFromParams, issueFilterToParams, issuePagePath, issueRef } from '@/utils/githubIssues'
 
 const MANAGE_LINK_CLASS =
@@ -211,7 +211,7 @@ export function GitHubIssuesPage() {
       ) : (
         <>
           <IssueFilters projectKey={projectKey} filter={filter} summary={summary} onChange={updateFilter} />
-          {repositories.length > 0 && <IssueSyncLine projectKey={projectKey} repositories={repositories} />}
+          {repositories.length > 0 && <IssueSyncLine projectKey={projectKey} repositories={repositories} syncEnabled={summary?.sync_enabled ?? true} />}
         </>
       )}
       {renderBody()}

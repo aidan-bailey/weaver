@@ -896,6 +896,67 @@ test.describe('AI assistant (admin)', () => {
     }
   });
 
+  test('switching to the agent and back keeps the chat where the user was reading, earlier messages included', async ({ page, request }) => {
+    test.setTimeout(180000);
+    await freshChat(request);
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    const { key, repo, url } = await adminAgentItem(request);
+    try {
+      const number = Number(url.split('/').pop());
+      await openItemChat(request, key, number);
+      const tabs: { id: string; item?: { project_key: string; number: number } }[] = (
+        await (await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers })).json()
+      ).data;
+      const chatId = tabs.find((t) => t.item?.project_key === key && t.item.number === number)?.id;
+      if (!chatId) throw new Error(`no chat for ${key}-${number}`);
+      const sendTurn = async (text: string) => {
+        const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${chatId}/messages`, { headers, data: { text } });
+        expect(res.status()).toBe(201);
+        await expect
+          .poll(async () => (await (await request.get(`${BASE_URL}/api/v1/assistant/conversations/${chatId}`, { headers })).json()).data.turn_in_flight, { timeout: 10000 })
+          .toBe(false);
+      };
+      // Each stub turn stores three messages (yours, a tool card, the reply): 18 turns pass one page of 50.
+      for (let i = 1; i <= 18; i++) await sendTurn(`message ${i}`);
+
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      const messages = panel.getByTestId('assistant-user-message');
+      await expect(messages.last()).toHaveText('message 18', { timeout: 10000 });
+      await panel.getByRole('button', { name: 'Load earlier messages', exact: true }).click();
+      await expect(messages).toHaveCount(18, { timeout: 10000 });
+
+      // Scroll up to read message 3 at the top of the transcript, and wait for the scroll to land.
+      const scroller = panel.getByTestId('assistant-messages');
+      const third = messages.filter({ hasText: /^message 3$/ });
+      const offset = () => third.evaluate((m) => Math.round(m.getBoundingClientRect().top - m.closest('[data-testid="assistant-messages"]')!.getBoundingClientRect().top));
+      await scroller.evaluate(
+        (el) =>
+          new Promise<void>((resolve) => {
+            const m = [...el.querySelectorAll('[data-testid="assistant-user-message"]')].find((n) => n.textContent === 'message 3')!;
+            el.addEventListener('scroll', () => resolve(), { once: true });
+            el.scrollTop += m.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          }),
+      );
+      const before = await offset();
+
+      await sides.agent.click();
+      await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+      // A turn while the chat is hidden, so its reload on the way back shows: message 19 marks it done.
+      await sendTurn('message 19');
+      await sides.assistant.click();
+      await expect(messages.last()).toHaveText('message 19', { timeout: 15000 });
+
+      // The earlier messages are still there, and message 3 is where the user left it.
+      await expect(messages).toHaveCount(19);
+      expect(await offset()).toBe(before);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test("the agent's waiting question is pinned above the item's chat: answered there, folded across a reload, one draft with the agent view", async ({ page, request }) => {
     test.setTimeout(180000);
     await freshChat(request);

@@ -24,6 +24,7 @@ var reservedSlugs = map[string]bool{
 	"system":           true,
 	"repositories":     true,
 	"assistant-skills": true, // mounted at /assistant-skills, ahead of /{namespace}/...
+	"labels":           true, // mounted at /labels, ahead of /{namespace}/...
 }
 
 // NamespaceRepository defines persistence operations for namespaces.

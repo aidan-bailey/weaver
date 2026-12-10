@@ -198,6 +198,12 @@ test.describe('Graph page', () => {
   }) => {
     await rememberBlockedSearch(page, testProject.key);
 
+    // Every save of the Graph page's setting from here on; nothing done on the shared link may make one.
+    const saves: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'PUT' && new URL(r.url()).pathname.endsWith('/user-settings/graph_view_state')) saves.push(r.url());
+    });
+
     await page.goto(`${graphPath(testProject.key)}?type=bug`);
     await expect(page.getByText('No work items found', { exact: true })).toBeVisible();
     await expect(searchBox(page)).toHaveValue('');
@@ -208,8 +214,32 @@ test.describe('Graph page', () => {
     await expect(page).toHaveURL(/[?&]type=bug/);
     await expect(searchBox(page)).toHaveValue('');
 
+    // A change on the shared link is not remembered: wait well past the save's 500 ms debounce.
+    await searchBox(page).fill('Shared');
+    await expect(page).toHaveURL(/[?&]q=Shared/);
+    await page.waitForTimeout(2000);
+    expect(saves).toEqual([]);
+
     await page.goto(graphPath(testProject.key));
     await expect(searchBox(page)).toHaveValue('Blocked');
+  });
+
+  test('a search saved from the Graph page is stored as a graph search', async ({ request, testUser, testProject, page }) => {
+    await page.goto(graphPath(testProject.key));
+    await expect(page).toHaveURL(/[?&]status=/);
+
+    await page.locator('button[aria-label="Save current filters"]').filter({ visible: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('heading', { name: 'Save Search', exact: true })).toBeVisible();
+    await dialog.getByPlaceholder('e.g. My open bugs').fill('Graph search');
+    const created = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith(`/projects/${testProject.key}/saved-searches`),
+    );
+    await dialog.getByRole('button', { name: 'Save Search', exact: true }).click();
+    expect((await created).ok()).toBe(true);
+
+    const searches = await api.listSavedSearches(request, testUser.token, testProject.key);
+    expect(searches.filter((s) => s.name === 'Graph search').map((s) => s.view_mode)).toEqual(['graph']);
   });
 
   test('the sidebar lists Graph under Overview, for a project and under All', async ({ testProject, page }) => {

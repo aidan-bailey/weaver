@@ -127,8 +127,8 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
             {row.label_details.length > 0 && (
-              // Capped so chips never take the title's width: they shrink and ellipsise inside the cap.
-              <span className="flex min-w-0 max-w-[40%] shrink">
+              // Capped so chips never take all of the title's width: they shrink and ellipsise inside the cap, down to a few letters each.
+              <span className="flex min-w-0 max-w-[60%] shrink overflow-hidden">
                 <LabelChips labels={row.label_details} maxVisible={2} nowrap isCompleted={done} />
               </span>
             )}

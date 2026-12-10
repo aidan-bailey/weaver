@@ -7,7 +7,7 @@ import { labelChipColors, labelDisplayName } from '@/utils/labels'
 interface LabelChipProps {
   label: Pick<ItemLabel, 'name' | 'color' | 'scope' | 'repository_name'>
   className?: string
-  /** Lets the chip shrink and cut its text with an ellipsis, for a row that must stay one line. */
+  /** Lets the chip shrink and cut its text with an ellipsis, for a row that must stay one line. It never shrinks below a few letters: a chip with no text left is an unreadable dot. */
   truncate?: boolean
   /** Shows a remove button when given. */
   onRemove?: () => void
@@ -22,7 +22,7 @@ export function LabelChip({ label, className = '', truncate = false, onRemove }:
 
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${truncate ? 'min-w-0 max-w-full' : ''} ${className}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${truncate ? 'min-w-[2.75rem] max-w-full' : ''} ${className}`}
       style={{ background: colors.background, color: colors.color, borderColor: colors.border }}
     >
       <span className={truncate ? 'min-w-0 truncate' : undefined}>

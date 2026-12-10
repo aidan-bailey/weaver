@@ -27,7 +27,7 @@ export function LabelChips({ labels, maxVisible = 3, nowrap = false, isCompleted
     >
       {visible.map((label) =>
         nowrap ? (
-          <Tooltip key={label.id} content={labelDisplayName(label)} maxWidth={320} className="relative inline-flex min-w-0 shrink">
+          <Tooltip key={label.id} content={labelDisplayName(label)} maxWidth={320} className="relative inline-flex min-w-[2.75rem] shrink">
             <LabelChip label={label} truncate />
           </Tooltip>
         ) : (

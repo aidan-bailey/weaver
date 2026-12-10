@@ -112,6 +112,7 @@ type ItemRef struct{ ID, ProjectID uuid.UUID }
 // LabelTx is what a duplicate-rule check may do inside the rule lock. It lives
 // here because the repository passes it to a callback the service supplies.
 type LabelTx interface {
+	Get(ctx context.Context, id uuid.UUID) (*Label, error) // ErrNotFound when the label is gone
 	Peers(ctx context.Context, name string, excludeID *uuid.UUID) ([]LabelPeer, error)
 	Insert(ctx context.Context, l *Label) error // sets ID (uuid v4), CreatedAt, UpdatedAt
 	Update(ctx context.Context, l *Label) error // name, color, description, updated_at

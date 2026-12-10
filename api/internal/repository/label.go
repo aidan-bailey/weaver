@@ -199,6 +199,20 @@ type labelTx struct{ tx *sql.Tx }
 
 var _ model.LabelTx = (*labelTx)(nil)
 
+// Get returns the label as the transaction sees it, with its item count. It is
+// model.ErrNotFound when the label is gone or its project or repository is
+// soft-deleted.
+func (t *labelTx) Get(ctx context.Context, id uuid.UUID) (*model.Label, error) {
+	var l model.Label
+	if err := scanLabel(t.tx.QueryRowContext(ctx, getLabelQuery, id), &l, &l.ItemCount); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("getting label: %w", err)
+	}
+	return &l, nil
+}
+
 // Peers returns the live labels named name, in any case, except the one with
 // id excludeID, each with the ids the duplicate rule compares.
 func (t *labelTx) Peers(ctx context.Context, name string, excludeID *uuid.UUID) ([]model.LabelPeer, error) {

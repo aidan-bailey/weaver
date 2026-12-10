@@ -629,6 +629,59 @@ func TestLabels_Rename_SameNameDifferentCase(t *testing.T) {
 	}
 }
 
+// A request that loaded a label, then waited for the rule lock, must apply its
+// patch to the label as the lock finds it: a colour edit may not write back the
+// name it loaded, and a rename is checked against what the name is by then.
+func TestLabels_Update_StaleLoad(t *testing.T) {
+	t.Run("colour edit keeps a name changed meanwhile", func(t *testing.T) {
+		e := newLabelEnv(t)
+		id := e.seedProject(e.p1, "bug")
+		e.store.beforeLock = func() {
+			e.store.rename(id, "feature")
+			e.seedNamespace(e.n1, "bug") // free now, and overlaps the project's scope
+		}
+		d := labelData(t, e.do(e.projAdmin, "PATCH", "/labels/"+id.String(), `{"color":"#dc2626"}`), http.StatusOK)
+		if d["name"] != "feature" || d["color"] != "#dc2626" {
+			t.Errorf("patch result name %v colour %v, want feature and #dc2626", d["name"], d["color"])
+		}
+		if got := labelNames(labelList(t, e.do(e.projAdmin, "GET", labelProjectP1Path, ""))); got != "feature,bug" {
+			t.Errorf("labels after = %q, want feature,bug (one bug, in the namespace)", got)
+		}
+		if len(e.pub.msgs) != 0 {
+			t.Errorf("a colour edit published %v", e.pub.msgs)
+		}
+	})
+	t.Run("rename back is checked against the label as it is now", func(t *testing.T) {
+		e := newLabelEnv(t)
+		id := e.seedProject(e.p1, "bug")
+		e.store.beforeLock = func() {
+			e.store.rename(id, "feature")
+			e.seedNamespace(e.n1, "bug")
+		}
+		// The loaded label is named "bug", so a stale check would see no change.
+		key, _ := labelError(t, e.do(e.projAdmin, "PATCH", "/labels/"+id.String(), labelBody("bug")), http.StatusConflict)
+		if key != "label_name_taken_namespace" {
+			t.Errorf("error_key = %q, want label_name_taken_namespace", key)
+		}
+	})
+	t.Run("label deleted meanwhile", func(t *testing.T) {
+		e := newLabelEnv(t)
+		id := e.seedProject(e.p1, "bug")
+		e.store.beforeLock = func() { e.store.remove(id) }
+		if w := e.do(e.projAdmin, "PATCH", "/labels/"+id.String(), `{"color":"#dc2626"}`); w.Code != http.StatusNotFound {
+			t.Errorf("status %d, want 404: %s", w.Code, w.Body)
+		}
+	})
+	t.Run("read failure inside the lock", func(t *testing.T) {
+		e := newLabelEnv(t)
+		id := e.seedProject(e.p1, "bug")
+		e.store.fail = map[string]error{"TxGet": errors.New("connection reset")}
+		if w := e.do(e.projAdmin, "PATCH", "/labels/"+id.String(), `{"color":"#dc2626"}`); w.Code != http.StatusInternalServerError {
+			t.Errorf("status %d, want 500: %s", w.Code, w.Body)
+		}
+	})
+}
+
 func TestLabels_Update_Fields(t *testing.T) {
 	e := newLabelEnv(t)
 	id := e.seedProject(e.p1, "bug")

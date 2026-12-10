@@ -153,6 +153,10 @@ func (s *svcLabelStore) Insert(_ context.Context, l *model.Label) error {
 	return nil
 }
 
+func (s *svcLabelStore) Get(_ context.Context, id uuid.UUID) (*model.Label, error) {
+	return s.GetByID(context.Background(), id)
+}
+
 func (s *svcLabelStore) Update(_ context.Context, l *model.Label) error {
 	if s.insertEr != nil {
 		return s.insertEr

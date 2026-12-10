@@ -484,31 +484,48 @@ func (s *LabelService) Update(ctx context.Context, info *model.AuthInfo, id uuid
 	if err != nil {
 		return nil, err
 	}
-	next := *cur
+	// Validate the patch before taking the lock; it is applied to the label as
+	// the lock sees it, not to the copy loaded for the permission check.
+	var name, color, description string
 	if patch.Name != nil {
-		if next.Name, err = normalizeLabelName(*patch.Name); err != nil {
+		if name, err = normalizeLabelName(*patch.Name); err != nil {
 			return nil, err
 		}
 	}
 	if patch.Color != nil {
-		if next.Color, err = normalizeLabelColor(*patch.Color); err != nil {
+		if color, err = normalizeLabelColor(*patch.Color); err != nil {
 			return nil, err
 		}
 	}
 	if patch.Description != nil {
-		if next.Description, err = normalizeLabelDescription(*patch.Description); err != nil {
+		if description, err = normalizeLabelDescription(*patch.Description); err != nil {
 			return nil, err
 		}
 	}
-	renamed := next.Name != cur.Name
+	var next model.Label
+	renamed := false
 	err = s.store.WithRuleLock(ctx, func(tx model.LabelTx) error {
-		if renamed {
-			if err := checkLabelName(ctx, tx, targetOf(*cur), next.Name, &cur.ID); err != nil {
+		fresh, err := tx.Get(ctx, id)
+		if err != nil {
+			return mapLabelWriteError(err, "", *cur, "reading label")
+		}
+		next = *fresh
+		if patch.Name != nil {
+			next.Name = name
+		}
+		if patch.Color != nil {
+			next.Color = color
+		}
+		if patch.Description != nil {
+			next.Description = description
+		}
+		if renamed = next.Name != fresh.Name; renamed {
+			if err := checkLabelName(ctx, tx, targetOf(*fresh), next.Name, &fresh.ID); err != nil {
 				return err
 			}
 		}
 		if err := tx.Update(ctx, &next); err != nil {
-			return mapLabelWriteError(err, next.Name, *cur, "updating label")
+			return mapLabelWriteError(err, next.Name, *fresh, "updating label")
 		}
 		return nil
 	})

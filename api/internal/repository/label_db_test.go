@@ -469,6 +469,28 @@ func TestDB_LabelUniqueIndex_Backstop(t *testing.T) {
 		t.Errorf("Update of a missing label error = %v, want ErrNotFound", err)
 	}
 
+	// Get inside the lock reads the committed row with its owner names and
+	// item count, and a missing label is not found.
+	var inTx *model.Label
+	if err := r.WithRuleLock(ctx, func(tx model.LabelTx) error {
+		var err error
+		inTx, err = tx.Get(ctx, other.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("tx.Get: %v", err)
+	}
+	if inTx.Name != "Renamed" || inTx.Color != "#dc2626" || inTx.Description != "a description" ||
+		inTx.ProjectKey == "" || inTx.OwnerNamespaceID == nil || inTx.ItemCount != 0 {
+		t.Errorf("tx.Get = %+v", inTx)
+	}
+	err = r.WithRuleLock(ctx, func(tx model.LabelTx) error {
+		_, err := tx.Get(ctx, uuid.New())
+		return err
+	})
+	if !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("tx.Get of a missing label error = %v, want ErrNotFound", err)
+	}
+
 	// An error from fn rolls the lock's transaction back.
 	boom := errors.New("boom")
 	err = r.WithRuleLock(ctx, func(tx model.LabelTx) error {

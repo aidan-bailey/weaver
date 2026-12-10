@@ -48,6 +48,10 @@ type fakeLabelStore struct {
 	// fail makes the named method (GetByID, ListByOwner, ListReachingProject,
 	// WithRuleLock, Delete, ItemRefs, Peers, Insert, Update) return the error.
 	fail map[string]error
+	// beforeLock, when set, runs once as WithRuleLock starts, before it takes
+	// the lock: the moment another request can slip in between a caller's
+	// earlier read and its locked write.
+	beforeLock func()
 }
 
 var (
@@ -242,6 +246,10 @@ func (s *fakeLabelStore) ListReachingProject(_ context.Context, projectID uuid.U
 // WithRuleLock runs fn holding the rule lock. fn gets a tx, and any other
 // store method it calls panics.
 func (s *fakeLabelStore) WithRuleLock(_ context.Context, fn func(tx model.LabelTx) error) error {
+	if hook := s.beforeLock; hook != nil {
+		s.beforeLock = nil
+		hook()
+	}
 	if err := s.fail["WithRuleLock"]; err != nil {
 		return err
 	}
@@ -327,7 +335,38 @@ func (s *fakeLabelStore) put(l model.Label) uuid.UUID {
 	return l.ID
 }
 
+// rename changes a label's name directly, as another request would.
+func (s *fakeLabelStore) rename(id uuid.UUID, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.labels[id]
+	l.Name = name
+	s.labels[id] = l
+}
+
+// remove deletes a label directly, as another request would.
+func (s *fakeLabelStore) remove(id uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.labels, id)
+}
+
 type fakeLabelTx struct{ s *fakeLabelStore }
+
+func (t *fakeLabelTx) Get(_ context.Context, id uuid.UUID) (*model.Label, error) {
+	s := t.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fail["TxGet"]; err != nil {
+		return nil, err
+	}
+	l, ok := s.labels[id]
+	if !ok || !s.live(l) {
+		return nil, model.ErrNotFound
+	}
+	d := s.decorate(l)
+	return &d, nil
+}
 
 func (t *fakeLabelTx) Peers(_ context.Context, name string, excludeID *uuid.UUID) ([]model.LabelPeer, error) {
 	s := t.s

@@ -93,6 +93,21 @@ export function prependOlder(s: TranscriptState, v: AssistantConversationView): 
   return { ...s, items: [...older, ...s.items], olderCursor: v.next_cursor }
 }
 
+/**
+ * A reloaded newest page with the earlier messages `prev` had loaded put back before it, so a reload
+ * (the dock switching back to the assistant, a dropped stream) keeps what the user scrolled up to read.
+ * Only when the page starts on a message `prev` holds after earlier ones, so nothing is missing in
+ * between; otherwise (a new chat, more new messages than a page) the page as it is. Like
+ * `prependOlder`, a kept approval is never answerable.
+ */
+export function keepOlder(prev: TranscriptState | null, fresh: TranscriptState): TranscriptState {
+  const first = fresh.items[0]
+  const at = prev && first ? prev.items.findIndex((i) => i.key === first.key) : -1
+  if (!prev || at <= 0) return fresh
+  const older = prev.items.slice(0, at).map((i) => (i.role === 'approval' ? { ...i, pending: false } : i))
+  return { ...fresh, items: [...older, ...fresh.items], olderCursor: prev.olderCursor }
+}
+
 /** Applies one streamed event; events at or before lastSeq are ignored. */
 export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): TranscriptState {
   if (e.seq <= s.lastSeq) return s

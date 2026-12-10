@@ -81,6 +81,14 @@ const requestSyncQuery = `INSERT INTO repository_mirrors (source_repository_id, 
 	WHERE ` + mirrorWantedSQL + ` AND sr.id = $1
 	ON CONFLICT (source_repository_id) DO UPDATE SET sync_requested_at = now(), updated_at = now()`
 
+// listCodeIntelligenceQuery lists the repositories the code intelligence
+// switch is on for and whose mirror is wanted, in a stable order, named as the
+// provider names them when it has synced.
+const listCodeIntelligenceQuery = `SELECT sr.id, COALESCE(NULLIF(sr.full_name, ''), sr.name)
+	FROM source_repositories sr
+	WHERE sr.code_intelligence AND (` + mirrorWantedSQL + `)
+	ORDER BY sr.id`
+
 // RepoMirrorRepository persists repository mirror state (repository_mirrors).
 type RepoMirrorRepository struct {
 	db *sql.DB
@@ -138,6 +146,28 @@ func (r *RepoMirrorRepository) RecordResult(ctx context.Context, id, token uuid.
 // whose lease is free.
 func (r *RepoMirrorRepository) ListPrunable(ctx context.Context) ([]uuid.UUID, error) {
 	return r.queryIDs(ctx, listPrunableQuery, "listing prunable mirrors")
+}
+
+// ListCodeIntelligence returns the wanted repositories with code intelligence
+// switched on, ordered by ID.
+func (r *RepoMirrorRepository) ListCodeIntelligence(ctx context.Context) ([]model.CodeIntelligenceRepo, error) {
+	rows, err := r.db.QueryContext(ctx, listCodeIntelligenceQuery)
+	if err != nil {
+		return nil, fmt.Errorf("listing code intelligence repositories: %w", err)
+	}
+	defer rows.Close()
+	var repos []model.CodeIntelligenceRepo
+	for rows.Next() {
+		var repo model.CodeIntelligenceRepo
+		if err := rows.Scan(&repo.ID, &repo.Name); err != nil {
+			return nil, fmt.Errorf("scanning code intelligence repository: %w", err)
+		}
+		repos = append(repos, repo)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating code intelligence repositories: %w", err)
+	}
+	return repos, nil
 }
 
 // Delete removes a mirror's row, but only while it is still unwanted and

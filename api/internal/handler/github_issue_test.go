@@ -485,6 +485,26 @@ func TestGitHubIssueHandler_Summary_NoRepositoriesIsEmptyList(t *testing.T) {
 	}
 }
 
+func TestGitHubIssueHandler_Filters_NoRepositoriesIsEmptyLists(t *testing.T) {
+	e := newGHIHEnv(t)
+	h := NewGitHubIssueHandler(service.NewGitHubIssueService(service.GitHubIssueDeps{
+		Issues: e.store, Syncs: e.syncs, Repos: ghihRepos{}, Projects: mustProjects(t, e.project), Members: e.members,
+	}))
+	r := chi.NewRouter()
+	r.Get("/api/v1/{namespace}/projects/{projectKey}/issues/filters", h.Filters)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/acme/projects/TEST/issues/filters", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.user(model.ProjectRoleMember)))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"labels":[]`) || !strings.Contains(body, `"assignees":[]`) {
+		t.Errorf("body = %s, want empty labels and assignees", body)
+	}
+}
+
 func mustProjects(t *testing.T, p *model.Project) *mockProjectRepo {
 	t.Helper()
 	m := newMockProjectRepo()

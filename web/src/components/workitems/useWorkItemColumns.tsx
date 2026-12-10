@@ -126,10 +126,10 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
             <ParentChip parent={row.parent} isCompleted={done} namespaceSlug={namespaceOf?.(row)} />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
-            {row.label_details && row.label_details.length > 0 && (
-              // Capped and clipped so chips never take the title's width; the "+N" tooltip names the rest.
-              <span className={`min-w-0 max-w-[40%] shrink overflow-hidden ${done ? 'opacity-40' : ''}`}>
-                <LabelChips labels={row.label_details} maxVisible={2} className="flex-nowrap" />
+            {row.label_details.length > 0 && (
+              // Capped so chips never take the title's width: they shrink and ellipsise inside the cap.
+              <span className="flex min-w-0 max-w-[40%] shrink">
+                <LabelChips labels={row.label_details} maxVisible={2} nowrap isCompleted={done} />
               </span>
             )}
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>

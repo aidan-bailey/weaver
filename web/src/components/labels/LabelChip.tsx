@@ -7,12 +7,14 @@ import { labelChipColors, labelDisplayName } from '@/utils/labels'
 interface LabelChipProps {
   label: Pick<ItemLabel, 'name' | 'color' | 'scope' | 'repository_name'>
   className?: string
+  /** Lets the chip shrink and cut its text with an ellipsis, for a row that must stay one line. */
+  truncate?: boolean
   /** Shows a remove button when given. */
   onRemove?: () => void
 }
 
 /** A label as a coloured pill: `<repository> · <name>` for a repository label, the name otherwise. */
-export function LabelChip({ label, className = '', onRemove }: LabelChipProps) {
+export function LabelChip({ label, className = '', truncate = false, onRemove }: LabelChipProps) {
   const { t } = useTranslation()
   const theme = useResolvedTheme()
   const colors = labelChipColors(label.color, theme)
@@ -20,10 +22,10 @@ export function LabelChip({ label, className = '', onRemove }: LabelChipProps) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${className}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${truncate ? 'min-w-0 max-w-full' : ''} ${className}`}
       style={{ background: colors.background, color: colors.color, borderColor: colors.border }}
     >
-      <span>
+      <span className={truncate ? 'min-w-0 truncate' : undefined}>
         {repository && (
           <>
             <span className="opacity-70">{repository}</span>

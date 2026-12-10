@@ -85,18 +85,14 @@ export function WorkItemMobileCard({ item, namespaceSlug, idBadge, statuses, sho
       {item.description && (
         <p className={`mt-0.5 text-xs truncate ${isCompleted ? 'text-gray-300 dark:text-gray-600' : 'text-gray-500 dark:text-gray-400'}`}>{descriptionPreview(item.description)}</p>
       )}
-      {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0) || (item.label_details && item.label_details.length > 0)) && (
+      {(agentSession || isBlocked(item) || item.parent || (item.sub_item_summary && item.sub_item_summary.total > 0) || (item.repositories && item.repositories.length > 0) || item.label_details.length > 0) && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           <AgentIndicator session={agentSession} />
           <BlockedBadge summary={item.blocker_summary} />
           <ParentChip parent={item.parent} isCompleted={isCompleted} namespaceSlug={namespaceSlug} />
           <SubItemRollup summary={item.sub_item_summary} isCompleted={isCompleted} />
           <RepoTags repositories={item.repositories} maxVisible={3} isCompleted={isCompleted} className="flex-wrap" />
-          {item.label_details && item.label_details.length > 0 && (
-            <span className={isCompleted ? 'opacity-40' : ''}>
-              <LabelChips labels={item.label_details} maxVisible={3} />
-            </span>
-          )}
+          <LabelChips labels={item.label_details} maxVisible={3} isCompleted={isCompleted} />
         </div>
       )}
     </div>

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 item: ADEVT-565
 builds_on:
   - docs/superpowers/specs/2026-12-09-items-graph-view-design.md
@@ -347,7 +347,7 @@ The only piece that changes the API, the worker and the database.
   existing Sync hurries the mirror.
 - **What it won't recognise:** a squash or fast-forward merge, a merge commit whose subject was
   rewritten, and a merge into a branch other than the default.
-- **Work after the merge** (open question for the owner; the default below is my call). The mirror
+- **Work after the merge** (my call, approved with the design). The mirror
   never holds the session's branch, so Weaver can't tell whether the agent committed again after
   the merge it found. A branch merged part-way through a session reads "Merged" from then on, and
   the item turns ready to be done when the agent next finishes, even if its later commits are

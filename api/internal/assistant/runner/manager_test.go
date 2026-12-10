@@ -1000,3 +1000,44 @@ func TestManager_TurnOnOtherContext7RestartsProcess(t *testing.T) {
 		t.Fatalf("process starts %d, want 2", len(st))
 	}
 }
+
+// The safety direction: a process started with Context7 on never serves a turn
+// sent with it off. Switched off while the API's stop never reached the
+// runner, the old process restarts without the server on its next turn.
+func TestManager_TurnOffContext7RestartsProcess(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "one", SystemPrompt: "prompt", WeaverAPIKey: "wvk_1", Context7: true}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+
+	_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two"})
+	if !errors.Is(err, ErrKeyRequired) {
+		t.Fatalf("turn with Context7 off to a process with it, no Weaver key: %v, want ErrKeyRequired", err)
+	}
+	if st := h.starts(t); len(st) != 1 {
+		t.Fatalf("process starts %d, want 1", len(st))
+	}
+
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
+		Text: "two", SystemPrompt: "prompt", WeaverAPIKey: "wvk_2", ResumeSessionID: "fake-session",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	st := h.starts(t)
+	if len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+	a := st[1].Args
+	for _, arg := range a {
+		if strings.Contains(arg, "context7") {
+			t.Fatalf("second start still names Context7: %q", a)
+		}
+	}
+	if a[len(a)-2] != "--resume" || a[len(a)-1] != "fake-session" {
+		t.Fatalf("second start argv %q", a)
+	}
+}

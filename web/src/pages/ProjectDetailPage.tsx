@@ -4,6 +4,7 @@ import { useProject } from '@/hooks/useProjects'
 import { useAuth } from '@/contexts/AuthContext'
 import { Spinner } from '@/components/ui/Spinner'
 import { WorkItemListPage } from './WorkItemListPage'
+import { ProjectGraphPage } from './ProjectGraphPage'
 import { WorkItemDetailPage } from './WorkItemDetailPage'
 import { ProjectSettingsPage } from './ProjectSettingsPage'
 import { ProjectOverviewPage } from './ProjectOverviewPage'
@@ -72,6 +73,7 @@ export function ProjectDetailPage() {
     <Routes key={`${namespace ?? 'd'}/${projectKey}`}>
       <Route index element={<ProjectOverviewPage />} />
       <Route path="items" element={<WorkItemListPage />} />
+      <Route path="graph" element={<ProjectGraphPage />} />
       <Route path="items/:itemNumber" element={<WorkItemDetailPage />} />
       <Route path="queues" element={<QueuesPage />} />
       <Route path="queues/:queueId" element={<QueueSettingsPage />} />

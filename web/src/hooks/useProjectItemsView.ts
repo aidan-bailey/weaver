@@ -100,7 +100,9 @@ export function useProjectItemsView({ projectKey, settingsKey, legacySettingsKey
   // Capture initial URL state once (before any effects run)
   const initialUrlRef = useRef<{ hasParams: boolean; filter: SavedFilter; search: string; view: ItemsViewMode; sort: string; order: 'asc' | 'desc' } | null>(null)
   if (initialUrlRef.current === null) {
-    const hasParams = urlHasFilterParams(searchParams)
+    // A page pinned to one view ignores a stray `view`: a link with nothing else is no shared link,
+    // and the init sync below drops it from the URL.
+    const hasParams = urlHasFilterParams(searchParams, includeView)
     initialUrlRef.current = {
       hasParams,
       filter: parseUrlFilter(searchParams),

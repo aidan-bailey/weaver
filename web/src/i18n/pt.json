@@ -1816,6 +1816,7 @@
   "sidebar.repositories": "Repositórios",
   "sidebar.agents": "Agentes",
   "sidebar.overview": "Visão Geral",
+  "sidebar.graph": "Grafo",
   "sidebar.projects": "Projetos",
   "sidebar.pickProject": "Escolha um projeto para abrir esta página",
   "scope.global": "Global",

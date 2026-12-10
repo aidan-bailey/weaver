@@ -31,6 +31,11 @@ describe('parseUrlFilter and urlHasFilterParams', () => {
     expect(urlHasFilterParams(new URLSearchParams(''))).toBe(false)
     expect(urlHasFilterParams(new URLSearchParams('view=graph'))).toBe(true)
   })
+  it('ignores view when includeView is false, and nothing else', () => {
+    expect(urlHasFilterParams(new URLSearchParams('view=list'), false)).toBe(false)
+    expect(urlHasFilterParams(new URLSearchParams('view=list&type=bug'), false)).toBe(true)
+    expect(urlHasFilterParams(new URLSearchParams('q=x'), false)).toBe(true)
+  })
 })
 
 describe('savedSearchFilter', () => {

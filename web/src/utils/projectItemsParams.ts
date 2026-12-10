@@ -27,12 +27,15 @@ export function pickSavedFilter(f: WorkItemFilter): SavedFilter {
   return { type: f.type, status: f.status, priority: f.priority, assignee: f.assignee, milestone: f.milestone, repositories: f.repositories, hierarchy: f.hierarchy, labels_all: f.labels_all, labels_any: f.labels_any, labels_none: f.labels_none, dependency: f.dependency }
 }
 
-/** Check if URL has any filter/search/view params. */
-export function urlHasFilterParams(sp: URLSearchParams): boolean {
+/**
+ * Check if URL has any filter/search/view params. With `includeView` false a
+ * `view` param doesn't count, for a page that is its view.
+ */
+export function urlHasFilterParams(sp: URLSearchParams, includeView = true): boolean {
   for (const key of FILTER_PARAMS) {
     if (sp.has(key)) return true
   }
-  return sp.has('dependency') || sp.has('q') || sp.has('view') || sp.has('sort')
+  return sp.has('dependency') || sp.has('q') || (includeView && sp.has('view')) || sp.has('sort')
 }
 
 /** Parse filter state from URL search params. */

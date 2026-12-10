@@ -87,10 +87,11 @@ Routes, mounted beside the label and assistant-skill scope routes:
 
 A variable is addressed by its name within its owner, so no new top-level path segment is needed.
 
-- **Who.** Listing and writing both need the manager role: namespace owner or admin for a namespace's variables, project owner or admin for a project's; a global admin passes. Another member gets 403 and a non-member 404, as for labels. The bot user's keys get no special access here.
+- **Who.** Listing and writing both need the manager role: namespace owner or admin for a namespace's variables, project owner or admin for a project's; a global admin passes. Another member gets 403 and a non-member 404, as for labels. As for labels too, the project's role alone decides for a project's variables: a namespace owner or admin who is not a member of the project gets 404.
+- **Never the agent.** All eight routes refuse the agent bot user (`LOOM_AGENT_USER`, matched by email as the transition engine does) with 403 and a keyed error, whatever role the bot holds and whichever of its keys calls. An agent must not change what the next session receives. A person's own API key works as their sign-in does.
 - **The response** is a named struct, never the model: `name`, `secret`, `value` (present only when `secret` is false), `created_at`, `updated_at`. A secret's value is in no response of these routes, including the reply to the write that set it.
-- **A project's list** also carries `inherited`: the names of its namespace's variables, each with `secret` and `overridden` (the project defines the same name), and no values. A project admin sees what the `.env` will hold without being a namespace admin.
-- **PATCH.** An absent `value` keeps the stored one; a present one, the empty string included, replaces it. Changing `secret` from false to true is always allowed. Changing it from true to false needs a `value` in the same request, since it would otherwise reveal a hidden value (400, keyed). A `name` renames and keeps the value; a taken name is 409, keyed, as on create.
+- **A project's list** also carries `inherited`: the names of its namespace's variables, each with `secret` and `overridden` (the project defines the same name), and no values. A project admin sees what the `.env` will hold without being a namespace admin: the project's manager role is the only check on `inherited`, and no namespace role is asked for. A project without a namespace has an empty `inherited`.
+- **PATCH.** An absent `value` keeps the stored one; a present one, the empty string included, replaces it. Changing `secret` from false to true is always allowed and keeps the value, which no response shows from then on. Changing it from true to false needs a `value` in the same request, since it would otherwise reveal a hidden value (400, keyed). A `name` renames and keeps the value; a taken name is 409, keyed, as on create.
 
 ### What a session gets (the session route)
 
@@ -110,7 +111,7 @@ A variable is addressed by its name within its owner, so no new top-level path s
 - The `weaver` MCP server's `env` gains `WEAVER_ENV_FILE=.env`, on every start, whether or not variables exist yet. It is the switch that tells `weaver-mcp` it is in an agent session: without it `weaver-mcp` never asks for variables and never writes a file, so a person's own Claude Desktop or CLI is untouched.
 - When the session has at least one variable at start, the prompt (`agent_prompt.tmpl`) gains a short section naming the variables, names only, capped at 50 with "and N more". It says: Weaver's MCP server writes them to `.env` at the root of the worktree when it starts; never print their values, paste them into a comment or commit the file; if `.env` is missing or lacks them, call the weaver MCP tool `write_env_file` and report what it says. Names need no neutralizing: their pattern admits only letters, digits and `_`.
 
-A failure to list the names fails the start before anything is created, like the start's other early checks.
+The names are read inside the service with no role check on whoever starts the session: a member who may start an agent, or a workflow's start, gets the same section as an admin would. A failure of that read (a database error) fails the start before anything is created, like the start's other early checks.
 
 ### `weaver-mcp`: writing the file
 
@@ -141,7 +142,7 @@ FRED_BASE_URL='https://api.stlouisfed.org/fred?x=1&y=2'
 - Not inside a git work tree: write.
 - The path is tracked (`git ls-files --error-unmatch`): refuse. A tracked `.env` would carry the values into the next commit.
 - Ignored (`git check-ignore -q`): write.
-- Neither: add the path to the repository's exclude file (the one `git rev-parse --git-path info/exclude` names, which every worktree of the repository shares), then write.
+- Neither: add the path to the repository's exclude file (the one `git rev-parse --git-path info/exclude` names, which every worktree of the repository shares), then write. The line is the path anchored at the root (`/.env`), so no nested `.env` is affected; it is added only when absent and is never removed. That it outlives the session and reaches the main checkout is intended: the file it hides is one Weaver would write there again.
 - `git` missing or failing in a way that leaves the answer unknown: refuse.
 
 Loom's remote-job snapshot lists files with `git ls-files --others --exclude-standard`, so an ignored `.env` does not keep a build job off a remote worker.
@@ -152,7 +153,7 @@ Loom's remote-job snapshot lists files with `git ls-files --others --exclude-sta
 2. Otherwise, no single quote in it: wrapped in single quotes, unchanged.
 3. Otherwise: wrapped in double quotes, with `\`, `"`, `$` and `` ` `` each preceded by a backslash.
 
-**A refusal or failure** (the route's 404 or 500, an unreachable API, a refused path) leaves the file as it was and is reported in the tool's result, or on stderr at startup, in words that name the reason and no value.
+**A refusal or failure** (the route's 404 or 500, an unreachable API, a refused path) leaves the file as it was and is reported in the tool's result, or on stderr at startup, in words that name the reason and no value. There is no fallback path: in a repository that tracks `.env`, the agent gets no variables, `write_env_file` says why, and the agent reports that to the person. Untracking the file is the fix, and it is the person's to make.
 
 ### Web
 
@@ -189,7 +190,7 @@ BINANCE_API_KEY     Secret     Overridden by this project
 
 ### Tests
 
-- **API, at the handler:** each management route for both scopes with each role; a secret's value absent from every response; the PATCH rules (keep, replace, reveal needs a value, rename clash); the limits; the session route with a live session's key, an ended session's key, a JWT, another bot key, a project without a namespace, the override order, and an undecryptable value.
+- **API, at the handler:** each management route for both scopes with each role; a secret's value absent from every response; the PATCH rules (keep, replace, reveal needs a value, rename clash); the limits; the agent bot refused on every management route, as an owner too; the session route with a live session's key, an ended session's key, a JWT, another bot key, a project without a namespace, the override order, and an undecryptable value.
 - **Database:** the table's constraints and the lookup by `api_key_id`, as `TestDB_*`.
 - **Start:** `WEAVER_ENV_FILE` in the MCP env; the prompt section present with variables and absent without, and its cap.
 - **MCP:** the writer against the fake API in temporary directories: each file case, each git case in a real temporary repository and worktree, each quoting rule, a failure leaving the file untouched, no value in any tool result; startup with and without `WEAVER_ENV_FILE`.
@@ -214,6 +215,9 @@ BINANCE_API_KEY     Secret     Overridden by this project
 9. The prompt lists the variables' names and tells the agent not to print or commit the values.
 10. A project's tab shows the namespace's variable names, without values.
 11. No `.env` paste import, description field or value history in this version.
+12. The agent bot can never list or change variables through the management routes, whatever its role; a person's own API key can.
+13. A repository that tracks `.env` gets no variables, and the agent is told why; there is no fallback file.
+14. An unignored `.env` is hidden by one `/.env` line in the repository's shared exclude file, which stays after the session.
 
 ## Left to the builder
 

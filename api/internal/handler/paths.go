@@ -36,5 +36,6 @@ const (
 	PathAssistantSkills   = "assistant-skills"
 	PathLabels            = "labels"
 	PathAgentEnv          = "agent-env"
+	PathAgentEnvDefaults  = "agent-env-defaults"
 	PathIssues           = "issues"
 )

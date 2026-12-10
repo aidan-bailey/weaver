@@ -38,6 +38,13 @@ func (h *AgentEnvHandler) ScopeRoutes(scope string) func(chi.Router) {
 	}
 }
 
+// DefaultsRoutes returns the routes of a repository's default names, to mount
+// at .../repositories/{repoId}/agent-env-defaults.
+func (h *AgentEnvHandler) DefaultsRoutes(r chi.Router) {
+	r.Get("/", h.getDefaults)
+	r.Put("/", h.setDefaults)
+}
+
 // agentEnvRequest is a variable on the wire. Create takes a name, a value and
 // whether it is secret (default true); Update keeps a field that is omitted.
 type agentEnvRequest struct {
@@ -80,6 +87,64 @@ func (h *AgentEnvHandler) request(w http.ResponseWriter, r *http.Request, scope 
 		ref.RepositoryID = id
 	}
 	return info, ref, true
+}
+
+// agentEnvCandidateResponse is a variable a repository could preselect. Owner
+// is namespace or project; ProjectKey is set for a project.
+type agentEnvCandidateResponse struct {
+	Name       string `json:"name"`
+	Secret     bool   `json:"secret"`
+	Owner      string `json:"owner"`
+	ProjectKey string `json:"project_key,omitempty"`
+	Overridden bool   `json:"overridden"`
+}
+
+type agentEnvDefaultsResponse struct {
+	Names      []string                    `json:"names"`
+	Candidates []agentEnvCandidateResponse `json:"candidates"`
+}
+
+func toAgentEnvDefaultsResponse(d *service.AgentEnvDefaults) agentEnvDefaultsResponse {
+	out := agentEnvDefaultsResponse{Names: d.Names, Candidates: make([]agentEnvCandidateResponse, len(d.Candidates))}
+	for i, c := range d.Candidates {
+		out.Candidates[i] = agentEnvCandidateResponse{
+			Name: c.Name, Secret: c.Secret, Owner: c.Scope, ProjectKey: c.ProjectKey, Overridden: c.Overridden,
+		}
+	}
+	return out
+}
+
+func (h *AgentEnvHandler) getDefaults(w http.ResponseWriter, r *http.Request) {
+	info, ref, ok := h.request(w, r, model.AgentEnvScopeRepository)
+	if !ok {
+		return
+	}
+	d, err := h.env.Defaults(r.Context(), info, ref.Namespace, ref.RepositoryID)
+	if err != nil {
+		handleAgentEnvError(w, r, err, "failed to read agent env defaults")
+		return
+	}
+	writeData(w, http.StatusOK, toAgentEnvDefaultsResponse(d))
+}
+
+func (h *AgentEnvHandler) setDefaults(w http.ResponseWriter, r *http.Request) {
+	info, ref, ok := h.request(w, r, model.AgentEnvScopeRepository)
+	if !ok {
+		return
+	}
+	var req struct {
+		Names []string `json:"names"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Names == nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "names must be an array of variable names")
+		return
+	}
+	d, err := h.env.SetDefaults(r.Context(), info, ref.Namespace, ref.RepositoryID, req.Names)
+	if err != nil {
+		handleAgentEnvError(w, r, err, "failed to replace agent env defaults")
+		return
+	}
+	writeData(w, http.StatusOK, toAgentEnvDefaultsResponse(d))
 }
 
 func decodeAgentEnvRequest(w http.ResponseWriter, r *http.Request) (agentEnvRequest, bool) {

@@ -540,6 +540,7 @@
   "errors.agent_env_name_taken": "{{name}} はここですでに変数として使われています。",
   "errors.agent_env_not_found": "ここに変数 {{name}} はありません。",
   "errors.agent_env_reveal_needs_value": "シークレットを通常の値にするには新しい値を入力してください。現在の値は非表示のままです。",
+  "errors.agent_env_defaults_too_many": "リポジトリに設定できる既定の名前は最大 {{max}} 件です。",
   "errors.label_not_found": "{{names}} という名前のラベルは、この項目には適用できません。",
   "errors.label_ambiguous": "「{{name}}」は複数のラベルに一致します: {{candidates}}。ラベルのIDを指定してください。",
   "errors.label_not_applicable": "ラベル {{label}} はこの項目には適用できません。",

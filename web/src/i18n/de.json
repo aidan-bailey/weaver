@@ -540,6 +540,7 @@
   "errors.agent_env_name_taken": "{{name}} ist hier bereits eine Variable.",
   "errors.agent_env_not_found": "Hier gibt es keine Variable {{name}}.",
   "errors.agent_env_reveal_needs_value": "Um ein Geheimnis sichtbar zu machen, gib einen neuen Wert ein: Der aktuelle Wert bleibt verborgen.",
+  "errors.agent_env_defaults_too_many": "Ein Repository kann höchstens {{max}} Standardnamen haben.",
   "errors.label_not_found": "Für dieses Element gibt es kein Label mit dem Namen {{names}}.",
   "errors.label_ambiguous": "„{{name}}“ passt zu mehr als einem Label: {{candidates}}. Verwende die ID des Labels.",
   "errors.label_not_applicable": "Das Label {{label}} gilt nicht für dieses Element.",

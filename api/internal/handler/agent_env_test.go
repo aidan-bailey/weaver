@@ -26,12 +26,19 @@ import (
 // fakeAgentEnvStore is an in-memory service.AgentEnvStore. Its lists come back
 // in each query's ORDER BY. calls counts every method call.
 type fakeAgentEnvStore struct {
-	mu    sync.Mutex
-	vars  []model.AgentEnvVar
-	calls int
+	mu       sync.Mutex
+	vars     []model.AgentEnvVar
+	calls    int
+	projects map[uuid.UUID]string      // project id -> key
+	assigned map[uuid.UUID][]uuid.UUID // repository id -> the projects it is assigned to
+	defaults map[uuid.UUID][]string    // repository id -> default names
 }
 
-func newFakeAgentEnvStore() *fakeAgentEnvStore { return &fakeAgentEnvStore{} }
+func newFakeAgentEnvStore() *fakeAgentEnvStore {
+	return &fakeAgentEnvStore{
+		projects: map[uuid.UUID]string{}, assigned: map[uuid.UUID][]uuid.UUID{}, defaults: map[uuid.UUID][]string{},
+	}
+}
 
 func agentEnvOwnerOf(v model.AgentEnvVar) uuid.UUID {
 	switch v.Scope {
@@ -110,21 +117,61 @@ func (f *fakeAgentEnvStore) Delete(_ context.Context, scope string, owner uuid.U
 	return model.ErrNotFound
 }
 
-// The methods below belong to later tasks; they are stubs here.
-
+// ListInReach belongs to a later task; it is a stub here.
 func (f *fakeAgentEnvStore) ListInReach(context.Context, *uuid.UUID, uuid.UUID, *uuid.UUID) ([]model.AgentEnvVar, error) {
 	return nil, nil
 }
 
-func (f *fakeAgentEnvStore) Candidates(context.Context, uuid.UUID, uuid.UUID) ([]model.AgentEnvVar, error) {
-	return nil, nil
+// Candidates applies the real query's rules: the namespace's variables plus
+// those of the projects the repository is assigned to, ordered by name, scope
+// and project key.
+func (f *fakeAgentEnvStore) Candidates(_ context.Context, repositoryID, namespaceID uuid.UUID) ([]model.AgentEnvVar, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	var out []model.AgentEnvVar
+	for _, v := range f.vars {
+		switch v.Scope {
+		case model.AgentEnvScopeNamespace:
+			if *v.NamespaceID == namespaceID {
+				out = append(out, v)
+			}
+		case model.AgentEnvScopeProject:
+			for _, p := range f.assigned[repositoryID] {
+				if p == *v.ProjectID {
+					v.ProjectKey = f.projects[p]
+					out = append(out, v)
+				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		if a.Scope != b.Scope {
+			return a.Scope < b.Scope
+		}
+		return a.ProjectKey < b.ProjectKey
+	})
+	return out, nil
 }
 
-func (f *fakeAgentEnvStore) DefaultNames(context.Context, uuid.UUID) ([]string, error) {
-	return nil, nil
+func (f *fakeAgentEnvStore) DefaultNames(_ context.Context, repositoryID uuid.UUID) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	out := append([]string{}, f.defaults[repositoryID]...)
+	sort.Strings(out) // ORDER BY name
+	return out, nil
 }
 
-func (f *fakeAgentEnvStore) ReplaceDefaultNames(context.Context, uuid.UUID, []string) error {
+func (f *fakeAgentEnvStore) ReplaceDefaultNames(_ context.Context, repositoryID uuid.UUID, names []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.defaults[repositoryID] = append([]string{}, names...)
 	return nil
 }
 
@@ -201,7 +248,7 @@ type agentEnvEnv struct {
 	store  *fakeAgentEnvStore
 	cipher *crypto.Encryptor
 
-	n1, n2, p1, r1, r2 uuid.UUID
+	n1, n2, p1, fin, elseP, r1, r2 uuid.UUID
 
 	global    *model.AuthInfo // instance admin
 	nsOwner   *model.AuthInfo // owner of N1, in no project
@@ -223,8 +270,10 @@ func newAgentEnvEnv(t *testing.T) *agentEnvEnv {
 	}
 	e := &agentEnvEnv{
 		store: newFakeAgentEnvStore(), cipher: cipher,
-		n1: uuid.New(), n2: uuid.New(), p1: uuid.New(), r1: uuid.New(), r2: uuid.New(),
+		n1: uuid.New(), n2: uuid.New(), p1: uuid.New(), fin: uuid.New(), elseP: uuid.New(), r1: uuid.New(), r2: uuid.New(),
 	}
+	e.store.projects[e.p1], e.store.projects[e.fin], e.store.projects[e.elseP] = "P1", "FIN", "ELSE"
+	e.store.assigned[e.r1] = []uuid.UUID{e.fin}
 	user := func(role string) *model.AuthInfo { return &model.AuthInfo{UserID: uuid.New(), GlobalRole: role} }
 	e.global, e.nsOwner, e.nsAdmin, e.nsMember = user(model.RoleAdmin), user(model.RoleUser), user(model.RoleUser), user(model.RoleUser)
 	e.n2Owner, e.projOwner, e.projAdmin, e.projMem = user(model.RoleUser), user(model.RoleUser), user(model.RoleUser), user(model.RoleUser)
@@ -253,7 +302,11 @@ func newAgentEnvEnv(t *testing.T) *agentEnvEnv {
 	svc := service.NewAgentEnvService(service.AgentEnvDeps{
 		Store: e.store, Cipher: cipher,
 		Namespaces: namespaces, NamespaceMembers: nsMembers,
-		Projects:       agentEnvProjects{{ID: e.p1, Key: "P1", NamespaceID: &e.n1}},
+		Projects: agentEnvProjects{
+			{ID: e.p1, Key: "P1", NamespaceID: &e.n1},
+			{ID: e.fin, Key: "FIN", NamespaceID: &e.n1},
+			{ID: e.elseP, Key: "ELSE", NamespaceID: &e.n1},
+		},
 		ProjectMembers: projMembers,
 		Repos: agentEnvRepos{
 			e.r1: {ID: e.r1, NamespaceID: e.n1, Name: "R1"},
@@ -268,6 +321,7 @@ func newAgentEnvEnv(t *testing.T) *agentEnvEnv {
 		r.Route("/namespaces/{slug}", func(r chi.Router) {
 			r.Route("/"+PathAgentEnv, h.ScopeRoutes(model.AgentEnvScopeNamespace))
 			r.Route("/"+PathRepositories+"/{repoId}/"+PathAgentEnv, h.ScopeRoutes(model.AgentEnvScopeRepository))
+			r.Route("/"+PathRepositories+"/{repoId}/"+PathAgentEnvDefaults, h.DefaultsRoutes)
 		})
 		r.Route("/{namespace}/"+PathProjects, func(r chi.Router) {
 			r.Use(func(next http.Handler) http.Handler {
@@ -299,7 +353,13 @@ func (e *agentEnvEnv) do(info *model.AuthInfo, method, path, body string) *httpt
 
 func (e *agentEnvEnv) nsPath() string   { return "/namespaces/one/" + PathAgentEnv }
 func (e *agentEnvEnv) projPath() string { return "/one/projects/P1/" + PathAgentEnv }
+func (e *agentEnvEnv) projPathOf(key string) string {
+	return "/one/projects/" + key + "/" + PathAgentEnv
+}
 func (e *agentEnvEnv) repoPath() string { return e.repoPathOf("one", e.r1) }
+func (e *agentEnvEnv) defaultsPath() string {
+	return "/namespaces/one/" + PathRepositories + "/" + e.r1.String() + "/" + PathAgentEnvDefaults
+}
 func (e *agentEnvEnv) repoPathOf(ns string, id uuid.UUID) string {
 	return "/namespaces/" + ns + "/" + PathRepositories + "/" + id.String() + "/" + PathAgentEnv
 }
@@ -658,5 +718,178 @@ func TestAgentEnv_Delete(t *testing.T) {
 	}
 	if w := e.do(e.nsMember, "DELETE", e.nsPath()+"/GONE", ""); w.Code != http.StatusForbidden {
 		t.Errorf("member DELETE = %d, want 403", w.Code)
+	}
+}
+
+// --- a repository's default names ---
+
+func agentEnvNames(t *testing.T, d map[string]any) []string {
+	t.Helper()
+	raw, ok := d["names"].([]any)
+	if !ok {
+		t.Fatalf("names = %v, want an array", d["names"])
+	}
+	out := make([]string, len(raw))
+	for i, n := range raw {
+		out[i] = n.(string)
+	}
+	return out
+}
+
+func TestAgentEnvDefaults_Candidates(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	e.post(t, e.nsOwner, e.nsPath(), agentEnvBody("ANTHROPIC_API_KEY", "sk-ant-secret", true))
+	e.post(t, e.nsOwner, e.nsPath(), agentEnvBody("SHARED", "ns-plain", false))
+	e.post(t, e.global, e.projPathOf("FIN"), agentEnvBody("FRED_API_KEY", "fred-secret", true))
+	e.post(t, e.global, e.projPathOf("ELSE"), agentEnvBody("OTHER", "other-secret", true))
+	e.post(t, e.nsOwner, e.repoPath(), agentEnvBody("SHARED", "repo-plain", false))
+	if w := e.do(e.nsOwner, "PUT", e.defaultsPath(), `{"names":["OLD_TOKEN"]}`); w.Code != http.StatusOK {
+		t.Fatalf("PUT = %d: %s", w.Code, w.Body)
+	}
+
+	w := e.do(e.nsAdmin, "GET", e.defaultsPath(), "")
+	d := agentEnvData(t, w, http.StatusOK)
+	if got := agentEnvNames(t, d); len(got) != 1 || got[0] != "OLD_TOKEN" {
+		t.Errorf("names = %v, want [OLD_TOKEN]", got)
+	}
+	cands, _ := d["candidates"].([]any)
+	want := []map[string]any{
+		{"name": "ANTHROPIC_API_KEY", "secret": true, "owner": "namespace", "overridden": false},
+		{"name": "FRED_API_KEY", "secret": true, "owner": "project", "project_key": "FIN", "overridden": false},
+		{"name": "SHARED", "secret": false, "owner": "namespace", "overridden": true},
+	}
+	if len(cands) != len(want) {
+		t.Fatalf("candidates = %v, want %v", cands, want)
+	}
+	for i, c := range cands {
+		got := c.(map[string]any)
+		if len(got) != len(want[i]) {
+			t.Errorf("candidate %d = %v, want %v", i, got, want[i])
+			continue
+		}
+		for k, v := range want[i] {
+			if got[k] != v {
+				t.Errorf("candidate %d = %v, want %v", i, got, want[i])
+				break
+			}
+		}
+	}
+	for _, leak := range []string{"sk-ant-secret", "fred-secret", "other-secret", "ns-plain", "repo-plain", `"value"`, "OTHER"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Errorf("body holds %q: %s", leak, w.Body)
+		}
+	}
+}
+
+func TestAgentEnvDefaults_EmptyIsArrays(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	w := e.do(e.nsOwner, "GET", e.defaultsPath(), "")
+	d := agentEnvData(t, w, http.StatusOK)
+	if _, ok := d["names"].([]any); !ok {
+		t.Errorf("names = %v, want []", d["names"])
+	}
+	if _, ok := d["candidates"].([]any); !ok {
+		t.Errorf("candidates = %v, want []", d["candidates"])
+	}
+}
+
+func TestAgentEnvDefaults_Replace(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	d := agentEnvData(t, e.do(e.nsOwner, "PUT", e.defaultsPath(), `{"names":["B","A","B"]}`), http.StatusOK)
+	if got := agentEnvNames(t, d); strings.Join(got, ",") != "A,B" {
+		t.Errorf("reply names = %v, want [A B]", got)
+	}
+	if got := e.store.defaults[e.r1]; strings.Join(got, ",") != "A,B" {
+		t.Errorf("stored names = %v, want [A B]", got)
+	}
+	d = agentEnvData(t, e.do(e.nsOwner, "GET", e.defaultsPath(), ""), http.StatusOK)
+	if got := agentEnvNames(t, d); strings.Join(got, ",") != "A,B" {
+		t.Errorf("GET names = %v, want [A B]", got)
+	}
+	d = agentEnvData(t, e.do(e.nsOwner, "PUT", e.defaultsPath(), `{"names":[]}`), http.StatusOK)
+	if got := agentEnvNames(t, d); len(got) != 0 {
+		t.Errorf("reply names = %v, want none", got)
+	}
+	if got := e.store.defaults[e.r1]; len(got) != 0 {
+		t.Errorf("stored names = %v, want none", got)
+	}
+	// A repository of another namespace is not reachable through this one.
+	other := "/namespaces/one/" + PathRepositories + "/" + e.r2.String() + "/" + PathAgentEnvDefaults
+	if w := e.do(e.nsOwner, "PUT", other, `{"names":["A"]}`); w.Code != http.StatusNotFound {
+		t.Errorf("PUT to another namespace's repository = %d, want 404", w.Code)
+	}
+	if got := e.store.defaults[e.r2]; len(got) != 0 {
+		t.Errorf("another namespace's repository stored %v", got)
+	}
+}
+
+func TestAgentEnvDefaults_Invalid(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	put := func(body string) *httptest.ResponseRecorder { return e.do(e.nsOwner, "PUT", e.defaultsPath(), body) }
+
+	agentEnvError(t, put(`{"names":["1A"]}`), http.StatusBadRequest, "agent_env_name_invalid")
+	agentEnvError(t, put(`{"names":["OK",""]}`), http.StatusBadRequest, "agent_env_name_invalid")
+
+	names := make([]string, 301)
+	for i := range names {
+		names[i] = fmt.Sprintf("N_%d", i)
+	}
+	body, _ := json.Marshal(map[string]any{"names": names})
+	params := agentEnvError(t, put(string(body)), http.StatusBadRequest, "agent_env_defaults_too_many")
+	if params["max"] != "300" {
+		t.Errorf("max = %v, want 300", params["max"])
+	}
+	body, _ = json.Marshal(map[string]any{"names": names[:300]})
+	if w := put(string(body)); w.Code != http.StatusOK {
+		t.Errorf("300 names = %d, want 200: %s", w.Code, w.Body)
+	}
+	// 301 entries that de-duplicate to 300 or fewer are fine.
+	dup := append(append([]string{}, names[:300]...), names[0])
+	body, _ = json.Marshal(map[string]any{"names": dup})
+	if w := put(string(body)); w.Code != http.StatusOK {
+		t.Errorf("301 entries with a duplicate = %d, want 200: %s", w.Code, w.Body)
+	}
+
+	if err := e.store.defaults[e.r1]; len(err) != 300 {
+		t.Fatalf("setup: %d stored names, want 300", len(err))
+	}
+	for _, bad := range []string{`{}`, `{"names":null}`, `{"names":"A"}`, `not json`, ``} {
+		if w := put(bad); w.Code != http.StatusBadRequest {
+			t.Errorf("PUT %q = %d, want 400: %s", bad, w.Code, w.Body)
+		}
+	}
+	if got := e.store.defaults[e.r1]; len(got) != 300 {
+		t.Errorf("a refused request changed the stored names to %d", len(got))
+	}
+}
+
+func TestAgentEnvDefaults_Roles(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	for _, who := range []*model.AuthInfo{e.nsOwner, e.nsAdmin, e.global} {
+		if w := e.do(who, "GET", e.defaultsPath(), ""); w.Code != http.StatusOK {
+			t.Errorf("manager GET = %d, want 200: %s", w.Code, w.Body)
+		}
+		if w := e.do(who, "PUT", e.defaultsPath(), `{"names":["A"]}`); w.Code != http.StatusOK {
+			t.Errorf("manager PUT = %d, want 200: %s", w.Code, w.Body)
+		}
+	}
+	for _, method := range []string{"GET", "PUT"} {
+		body := ""
+		if method == "PUT" {
+			body = `{"names":["B"]}`
+		}
+		if w := e.do(e.nsMember, method, e.defaultsPath(), body); w.Code != http.StatusForbidden {
+			t.Errorf("member %s = %d, want 403", method, w.Code)
+		}
+		if w := e.do(e.outsider, method, e.defaultsPath(), body); w.Code != http.StatusNotFound {
+			t.Errorf("non-member %s = %d, want 404", method, w.Code)
+		}
+		agentEnvError(t, e.do(e.agent, method, e.defaultsPath(), body), http.StatusForbidden, "agent_env_agent_refused")
+	}
+	if got := e.store.defaults[e.r1]; strings.Join(got, ",") != "A" {
+		t.Errorf("a refused PUT changed the stored names to %v", got)
+	}
+	if w := e.do(e.nsOwner, "GET", "/namespaces/one/"+PathRepositories+"/not-a-uuid/"+PathAgentEnvDefaults, ""); w.Code != http.StatusBadRequest {
+		t.Errorf("malformed repository id = %d, want 400", w.Code)
 	}
 }

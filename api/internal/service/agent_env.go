@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -387,4 +388,96 @@ func (s *AgentEnvService) Delete(ctx context.Context, info *model.AuthInfo, ref 
 	}
 	log.Ctx(ctx).Info().Str("scope", o.Scope).Str("owner", o.ID.String()).Str("name", name).Msg("agent env variable deleted")
 	return nil
+}
+
+// --- a repository's default names ---
+
+// AgentEnvCandidate is a variable a repository could give its agents by
+// default: one of its namespace's, or one of an assigned project's. Scope is
+// namespace or project, ProjectKey is set for the latter, and Overridden says
+// the repository defines the same name itself, which wins.
+type AgentEnvCandidate struct {
+	Name       string
+	Secret     bool
+	Scope      string
+	ProjectKey string
+	Overridden bool
+}
+
+// AgentEnvDefaults is a repository's default names and the candidates they
+// are picked from.
+type AgentEnvDefaults struct {
+	Names      []string
+	Candidates []AgentEnvCandidate
+}
+
+// Defaults returns the names repoID gives its agents by default, with the
+// candidates a manager can pick from. It needs the role manage needs.
+func (s *AgentEnvService) Defaults(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID) (*AgentEnvDefaults, error) {
+	o, err := s.manage(ctx, info, AgentEnvScopeRef{Scope: model.AgentEnvScopeRepository, Namespace: slug, RepositoryID: repoID})
+	if err != nil {
+		return nil, err
+	}
+	return s.defaultsOf(ctx, o)
+}
+
+func (s *AgentEnvService) defaultsOf(ctx context.Context, o agentEnvOwner) (*AgentEnvDefaults, error) {
+	candidates, err := s.store.Candidates(ctx, o.ID, *o.NamespaceID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent env candidates: %w", err)
+	}
+	names, err := s.store.DefaultNames(ctx, o.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent env default names: %w", err)
+	}
+	own, err := s.store.ListByOwner(ctx, model.AgentEnvScopeRepository, o.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent env variables: %w", err)
+	}
+	overriding := make(map[string]bool, len(own))
+	for _, v := range own {
+		overriding[v.Name] = true
+	}
+	out := &AgentEnvDefaults{Names: names, Candidates: make([]AgentEnvCandidate, 0, len(candidates))}
+	if out.Names == nil {
+		out.Names = []string{}
+	}
+	for _, v := range candidates {
+		out.Candidates = append(out.Candidates, AgentEnvCandidate{
+			Name: v.Name, Secret: v.Secret, Scope: v.Scope, ProjectKey: v.ProjectKey, Overridden: overriding[v.Name],
+		})
+	}
+	return out, nil
+}
+
+// SetDefaults replaces repoID's default names with names, de-duplicated and
+// sorted, and returns the new state. Every name must be a legal variable name
+// and there are at most model.MaxAgentEnvNames of them.
+func (s *AgentEnvService) SetDefaults(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID, names []string) (*AgentEnvDefaults, error) {
+	o, err := s.manage(ctx, info, AgentEnvScopeRef{Scope: model.AgentEnvScopeRepository, Namespace: slug, RepositoryID: repoID})
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(names))
+	unique := make([]string, 0, len(names))
+	for _, n := range names {
+		if !model.ValidAgentEnvName(n) {
+			return nil, agentEnvNameInvalid()
+		}
+		if !seen[n] {
+			seen[n] = true
+			unique = append(unique, n)
+		}
+	}
+	if len(unique) > model.MaxAgentEnvNames {
+		return nil, model.NewKeyedError(model.ErrValidation, "agent_env_defaults_too_many",
+			fmt.Sprintf("a repository can have at most %d default names", model.MaxAgentEnvNames),
+			map[string]string{"max": strconv.Itoa(model.MaxAgentEnvNames)})
+	}
+	sort.Strings(unique)
+	if err := s.store.ReplaceDefaultNames(ctx, o.ID, unique); err != nil {
+		return nil, fmt.Errorf("replacing agent env default names: %w", err)
+	}
+	log.Ctx(ctx).Info().Str("repository", o.ID.String()).Int("names", len(unique)).Msg("agent env default names replaced")
+	return s.defaultsOf(ctx, o)
 }

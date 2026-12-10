@@ -540,6 +540,7 @@
   "errors.agent_env_name_taken": "{{name}} 在这里已是一个变量。",
   "errors.agent_env_not_found": "这里没有名为 {{name}} 的变量。",
   "errors.agent_env_reveal_needs_value": "要将机密改为明文，请输入新值：其当前值仍保持隐藏。",
+  "errors.agent_env_defaults_too_many": "每个仓库最多可有 {{max}} 个默认名称。",
   "errors.label_not_found": "没有名为 {{names}} 的标签适用于此条目。",
   "errors.label_ambiguous": "“{{name}}”匹配多个标签：{{candidates}}。请使用标签的 ID。",
   "errors.label_not_applicable": "标签 {{label}} 不适用于此条目。",

@@ -843,6 +843,7 @@ func main() {
 							r.Post("/sync", sourceRepos.SyncNamespace)
 							r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeRepository))
 							r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeRepository))
+							r.Route("/"+handler.PathAgentEnvDefaults, agentEnv.DefaultsRoutes)
 						})
 					})
 					r.Get("/loom/workspaces", agentSessions.LoomWorkspaces)

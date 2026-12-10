@@ -230,8 +230,10 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
   token must not be encoded.
 - E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
-  `issues-*` of `weaver-e2e`, and `test/e2e/tests/projects/github-issues.spec.ts` reads them
-  back through the API; today it is the only test that runs the sync's and the read API's SQL.
+  `issues-*` of `weaver-e2e`. `test/e2e/tests/projects/github-issues.spec.ts` reads them back
+  through the API, and `test/e2e/tests/projects/github-issues-page.spec.ts` drives the two pages
+  (and the issue-text rule's test) against the same sync; both run the sync's and the read API's
+  SQL, which no Go test does.
 - **Pages**: `GitHubIssuesPage` (the list, at `/issues`) and `GitHubIssuePage` (one issue and its
   thread, at `/issues/{repoId}/{number}`) are routes of `ProjectDetailPage`. The sidebar's and
   the command palette's Issues entry (`web/src/utils/sidebarNav.ts`) is project-only, greyed

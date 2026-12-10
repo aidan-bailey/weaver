@@ -26,6 +26,8 @@ import { TeamsPage } from './TeamsPage'
 import { ProjectRepositoriesTab } from '@/components/repositories/ProjectRepositoriesTab'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
 import { LabelManager } from '@/components/labels/LabelManager'
+import { AgentEnvManager } from '@/components/agentEnv/AgentEnvManager'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import type { UserSearchResult } from '@/api/users'
 
 function TruncatedName({ name, className }: { name: string; className?: string }) {
@@ -318,6 +320,8 @@ export function ProjectSettingsPage() {
     [invites],
   )
 
+  const { enabled: loomEnabled } = useLoomSettings()
+
   if (isLoading || !project) {
     return (
       <div className="flex items-center justify-center py-12">
@@ -348,6 +352,7 @@ export function ProjectSettingsPage() {
       { key: 'workItems', label: t('projects.settings.tab.workItems') },
       { key: 'repositories', label: t('projects.settings.tab.repositories') },
       { key: 'labels', label: t('labels.tab') },
+      ...(loomEnabled ? [{ key: 'agentEnv', label: t('agentEnv.tab') }] : []),
       { key: 'assistantSkills', label: t('assistantSkills.tab') },
     ] : []),
   ]
@@ -761,6 +766,15 @@ export function ProjectSettingsPage() {
           scopeRef={{ scope: 'project', namespace: activeNamespace?.slug ?? 'default', projectKey: project.key }}
           canManage={canManageMembers}
           title={t('labels.manager.titleProject', { name: project.key })}
+        />
+      )}
+
+      {/* ───── Agent environment tab ───── */}
+      {effectiveTab === 'agentEnv' && (
+        <AgentEnvManager
+          scopeRef={{ scope: 'project', namespace: activeNamespace?.slug ?? 'default', projectKey: project.key }}
+          title={t('agentEnv.manager.title', { name: project.key })}
+          name={project.key}
         />
       )}
 

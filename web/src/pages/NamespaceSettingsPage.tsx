@@ -30,6 +30,8 @@ import { getLocalizedError } from '@/utils/apiError'
 import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
 import { LabelManagerSwitch } from '@/components/labels/LabelManagerSwitch'
+import { AgentEnvOwnerSwitch } from '@/components/agentEnv/AgentEnvOwnerSwitch'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useNamespaceRepos } from '@/hooks/useRepositories'
 
 const ROLE_OPTIONS = ['admin', 'member'] as const
@@ -90,6 +92,8 @@ export function NamespaceSettingsPage() {
     }
     setSearchParams(params, { replace: true })
   }
+
+  const { enabled: loomEnabled } = useLoomSettings()
 
   if (isLoading || !namespace) {
     return (
@@ -225,6 +229,7 @@ export function NamespaceSettingsPage() {
     { key: 'users', label: t('namespaces.tab.users') },
     ...(canManage ? [{ key: 'repositories', label: t('namespaces.tab.repositories') }] : []),
     ...(canManage ? [{ key: 'labels', label: t('labels.tab') }] : []),
+    ...(canManage && loomEnabled ? [{ key: 'agentEnv', label: t('agentEnv.tab') }] : []),
     ...(canManage ? [{ key: 'assistantSkills', label: t('assistantSkills.tab') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
@@ -496,6 +501,9 @@ export function NamespaceSettingsPage() {
             <NamespaceLabelsTab slug={slug ?? ''} name={namespace.display_name} canManage={canManage} />
           )}
 
+          {/* ───── Agent environment tab ───── */}
+          {effectiveTab === 'agentEnv' && <NamespaceAgentEnvTab slug={slug ?? ''} name={namespace.display_name} />}
+
           {/* ───── Assistant skills tab ───── */}
           {effectiveTab === 'assistantSkills' && (
             <AssistantSkillsManager scopeRef={{ scope: 'namespace', namespace: slug ?? '' }} canManage={canManage} />
@@ -589,4 +597,20 @@ function NamespaceLabelsTab({ slug, name, canManage }: { slug: string; name: str
     })),
   ]
   return <LabelManagerSwitch options={options} canManage={canManage} />
+}
+
+/** The namespace's agent environment variables, with a switch to those of each of its repositories. */
+function NamespaceAgentEnvTab({ slug, name }: { slug: string; name: string }) {
+  const { t } = useTranslation()
+  const { data: repos } = useNamespaceRepos(slug)
+  const options = [
+    { key: 'namespace', label: t('agentEnv.owner.namespace'), name, scopeRef: { scope: 'namespace', namespace: slug } as const },
+    ...(repos ?? []).map((repo) => ({
+      key: `repository:${repo.id}`,
+      label: repo.name,
+      name: repo.name,
+      scopeRef: { scope: 'repository', namespace: slug, repositoryId: repo.id } as const,
+    })),
+  ]
+  return <AgentEnvOwnerSwitch options={options} />
 }

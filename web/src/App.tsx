@@ -19,6 +19,7 @@ import { SystemFeaturesPage } from '@/pages/SystemFeaturesPage'
 import { SystemAPIKeysPage } from '@/pages/SystemAPIKeysPage'
 import { SystemAssistantSkillsPage } from '@/pages/SystemAssistantSkillsPage'
 import { SystemLabelsPage } from '@/pages/SystemLabelsPage'
+import { SystemAgentEnvPage } from '@/pages/SystemAgentEnvPage'
 import { SystemDirectoryPage } from '@/pages/SystemDirectoryPage'
 import { SystemRepositoriesPage } from '@/pages/SystemRepositoriesPage'
 import { InviteAcceptPage } from '@/pages/InviteAcceptPage'
@@ -130,6 +131,7 @@ export default function App() {
             <Route path="features" element={<SystemFeaturesPage />} />
             <Route path="api-keys" element={<SystemAPIKeysPage />} />
             <Route path="labels" element={<SystemLabelsPage />} />
+            <Route path="agent-env" element={<SystemAgentEnvPage />} />
             <Route path="assistant-skills" element={<SystemAssistantSkillsPage />} />
           </Route>
         </Route>

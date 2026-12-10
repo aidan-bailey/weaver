@@ -42,6 +42,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'labels.manager.ownerGlobal', // de, es, fr, pt: "Global" is the word there too
   'labels.where.global', // de, es, fr, pt: "Global" is the word there too
   'labels.where.repository', // de: the loanword "Repository" before the owner's name
+  'agentEnv.owner.repository', // de: the loanword "Repository", as in labels.where.repository
+  'agentEnv.form.name', // de: "Name" is the word there too, as in labels.form.name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
   'agentDock.title', // "Agents" is the French word too

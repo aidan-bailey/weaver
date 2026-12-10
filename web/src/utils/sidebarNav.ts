@@ -38,6 +38,7 @@ import {
   Bot,
   Sparkles,
   Tags,
+  KeyRound,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { projectPath } from '@/utils/globalView'
@@ -192,8 +193,11 @@ export function preferencesNavItems(t: Translate, opts: { assistantSkills?: bool
   ]
 }
 
-/** System Settings sections. System admins only — see `isSystemAdmin`. */
-export function systemSettingsNavItems(t: Translate): SidebarNavItem[] {
+/**
+ * System Settings sections. System admins only — see `isSystemAdmin`. `agentEnv` adds the Agent
+ * environment page, which only means something while the loom integration is on.
+ */
+export function systemSettingsNavItems(t: Translate, opts: { agentEnv?: boolean } = {}): SidebarNavItem[] {
   const base = '/admin'
   return [
     { to: `${base}/general`, label: t('admin.sidebar.general'), icon: Settings, end: false },
@@ -205,6 +209,9 @@ export function systemSettingsNavItems(t: Translate): SidebarNavItem[] {
     { to: `${base}/repositories`, label: t('admin.sidebar.repositories'), icon: FolderGit2, end: false },
     { to: `${base}/features`, label: t('admin.sidebar.features'), icon: ToggleRight, end: false },
     { to: `${base}/labels`, label: t('admin.sidebar.labels'), icon: Tags, end: false },
+    ...(opts.agentEnv
+      ? [{ to: `${base}/agent-env`, label: t('admin.sidebar.agentEnv'), icon: KeyRound, end: false }]
+      : []),
     { to: `${base}/assistant-skills`, label: t('admin.sidebar.assistantSkills'), icon: Sparkles, end: false },
   ]
 }

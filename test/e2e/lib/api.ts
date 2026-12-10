@@ -2576,3 +2576,47 @@ export async function linkItemRepository(
   });
   if (!res.ok()) throw new Error(`Link repository failed (${res.status()}): ${await res.text()}`);
 }
+
+// --- Agent environment variables ---
+
+/** Creates a variable at `path`, the owner's route below /api/v1 (e.g. `/namespaces/x/agent-env`). */
+export async function createAgentEnvVar(
+  request: APIRequestContext,
+  token: string,
+  path: string,
+  data: { name: string; value: string; secret: boolean },
+): Promise<void> {
+  const res = await request.post(`${BASE_URL}/api/v1${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  if (!res.ok()) throw new Error(`Create agent env variable failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Deletes the variable `name` at `path`; one that is already gone is not an error. */
+export async function deleteAgentEnvVar(
+  request: APIRequestContext,
+  token: string,
+  path: string,
+  name: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1${path}/${encodeURIComponent(name)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok() && res.status() !== 404) throw new Error(`Delete agent env variable failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Replaces the default variable names of a repository. */
+export async function setAgentEnvDefaults(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  repoId: string,
+  names: string[],
+): Promise<void> {
+  const res = await request.put(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}/agent-env-defaults`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { names },
+  });
+  if (!res.ok()) throw new Error(`Set agent env defaults failed (${res.status()}): ${await res.text()}`);
+}

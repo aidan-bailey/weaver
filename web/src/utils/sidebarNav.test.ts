@@ -99,6 +99,12 @@ describe('systemSettingsNavItems', () => {
   it('links the assistant skills page', () => {
     expect(systemSettingsNavItems(t).map((i) => i.to)).toContain('/admin/assistant-skills')
   })
+
+  it('links the agent environment page only when asked to', () => {
+    expect(systemSettingsNavItems(t, { agentEnv: true }).map((i) => i.to)).toContain('/admin/agent-env')
+    expect(systemSettingsNavItems(t).map((i) => i.to)).not.toContain('/admin/agent-env')
+    expect(systemSettingsNavItems(t, { agentEnv: false }).map((i) => i.to)).not.toContain('/admin/agent-env')
+  })
 })
 
 describe('preferencesNavItems', () => {

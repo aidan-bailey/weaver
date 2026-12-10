@@ -864,10 +864,15 @@ func (s *AgentSessionService) ListMine(ctx context.Context, info *model.AuthInfo
 	return rows, nil
 }
 
-// CanAnswerAgent reports whether a project role may answer an agent's
-// question or send it a message (the roles that may write to a session).
-func CanAnswerAgent(role string) bool {
-	return hasRole(role, agentWriteRoles)
+// CanAnswerAgent reports whether the caller, holding role in the session's
+// project, may answer an agent's question or send it a message: the rule
+// Send and Answer apply through projectFor. A system admin may, whatever
+// their project role; a system key never may.
+func CanAnswerAgent(info *model.AuthInfo, role string) bool {
+	if info == nil || info.IsSystemKey() {
+		return false
+	}
+	return info.GlobalRole == model.RoleAdmin || hasRole(role, agentWriteRoles)
 }
 
 // Turns relays a page of the active session's turns, passing only the

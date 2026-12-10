@@ -101,8 +101,8 @@ func toActiveAgentSessionResponse(s *model.ActiveLoomSession) activeAgentSession
 }
 
 // needsYouAgentSessionResponse is a row of the Feed's Need yous: the active
-// row plus where the item lives and whether the user's project role may
-// answer the agent (a viewer sees the row but cannot reply).
+// row plus where the item lives and whether the caller may answer the agent
+// (a viewer sees the row but cannot reply, unless they are a system admin).
 type needsYouAgentSessionResponse struct {
 	activeAgentSessionResponse
 	ProjectKey    string `json:"project_key"`
@@ -112,12 +112,12 @@ type needsYouAgentSessionResponse struct {
 	CanAnswer     bool   `json:"can_answer"`
 }
 
-func toNeedsYouAgentSessionResponse(s *model.NeedsYouLoomSession) needsYouAgentSessionResponse {
+func toNeedsYouAgentSessionResponse(s *model.NeedsYouLoomSession, info *model.AuthInfo) needsYouAgentSessionResponse {
 	return needsYouAgentSessionResponse{
 		activeAgentSessionResponse: toActiveAgentSessionResponse(&s.ActiveLoomSession),
 		ProjectKey:                 s.ProjectKey, ProjectName: s.ProjectName,
 		NamespaceSlug: s.NamespaceSlug, NamespaceName: s.NamespaceName,
-		CanAnswer: service.CanAnswerAgent(s.Role),
+		CanAnswer: service.CanAnswerAgent(info, s.Role),
 	}
 }
 
@@ -277,7 +277,7 @@ func (h *AgentSessionHandler) listUserSessions(w http.ResponseWriter, r *http.Re
 	}
 	out := make([]needsYouAgentSessionResponse, 0, len(rows))
 	for i := range rows {
-		out = append(out, toNeedsYouAgentSessionResponse(&rows[i]))
+		out = append(out, toNeedsYouAgentSessionResponse(&rows[i], info))
 	}
 	writeData(w, http.StatusOK, out)
 }

@@ -118,83 +118,125 @@ Loom's `Session` object (the device API's and the integration listener's, which 
 usage: SessionUsage | null      // null: not Claude, no transcript yet, or loom could not read one
 
 SessionUsage {
-  usd: number                   // the priced part, at API list prices
+  account: string               // the account the plan figures belong to, as /launch-defaults'
+                                //   usage[].account names it ("default" for the default account)
+  usd: number                   // the priced part, at API list prices: agent_costs.py's `usd`
+  usd_thinking: number          // estimated retained thinking at the output rate: its `usd_thinking`
   unpriced: string[]            // models seen with no price; [] when every model is priced
-  tokens: {                     // summed over every model
+  tokens: {                     // summed over every model, counted as agent_costs.py counts them
     input: number
-    output: number
+    output: number              // logged output, floored at visible text / 4 as the script floors it
     cache_read: number
     cache_write: number         // 5-minute and 1-hour writes together
+    thinking: number            // estimated, not in `output`: the script's `thinking`
   }
-  by_model: [{ model: string, usd: number | null, input, output, cache_read, cache_write }]
-                                // most expensive first; usd null for an unpriced model
-  plan: {                       // B's estimate, in percentage points; null when loom has no samples
-    five_hour: number | null    // for this session's account
+  by_model: [{ model: string, usd: number | null, usd_thinking: number | null,
+               input, output, cache_read, cache_write, thinking }]
+                                // most expensive first; the usd fields null for an unpriced model
+  plan: {                       // B's estimate, in percentage points
+    five_hour: number | null    // null when loom has no samples of that window
     seven_day: number | null
-  } | null
+  } | null                      // null for an account with no plan limits (API key), or no samples yet
   at: string                    // RFC 3339: when loom last brought the figures up to date
 }
 ```
 
-`Session.account`, already sent, names the account the plan figures belong to.
+`Session.account` stays as it is (it can be `""` for the default account, `session/storage.go`); the
+block's own `account` is normalised by loom, so Weaver never guesses loom's default name.
+
+**The headline figure is `usd + usd_thinking`** (the script's `usd_incl_est`): retained thinking is
+billed as output and counts against the plan, and leaving it out understates the sessions that think
+most. The hover splits it into the logged part and the estimated thinking.
 
 ### Loom half
 
 - **What counts.** All of the session's transcripts: every conversation in its Claude project dir and
-  every subagent's, as the chats route indexes them. Each message ID counts once, at its largest values,
-  as `agent_costs.py` does. The figure for a session must agree with `loom flow costs session` on the
-  same transcripts, so the two never contradict each other. Whether the daemon ports the counting to Go
-  or runs the script is the loom builder's call. Either way it has to stay cheap with many long sessions
-  running: it reads only what a transcript appended since the last pass, rather than re-reading whole
-  files every 30 seconds.
+  every subagent's, as the chats route indexes them. A paused and resumed session keeps counting its
+  earlier conversations, which is intended: it is one session. Count exactly as `agent_costs.py`
+  `session` does, with no time window: each message ID once at its largest values, the output floor at
+  visible text divided by 4, and the thinking estimate (`thinking_estimate`). `usd`, `usd_thinking`
+  and every token field equal the script's figures of the same names on the same transcripts, so the
+  two never contradict each other. Whether the daemon ports the counting to Go or runs the script is
+  the loom builder's call. Either way it has to stay cheap with many long sessions running: it reads
+  only what a transcript appended since the last pass, rather than re-reading whole files every
+  30 seconds.
 - **One price table.** The daemon prices with `flow/lib/prices.toml`. How it reads the file is the loom
   builder's call.
-- **The plan estimate (B).** For each pair of consecutive usage samples of an account:
-  - The rise is the later percentage minus the earlier. If the window reset between them (its
-    `resets_at` moved forward), the rise is the later percentage, because the new window started from
-    zero. A negative rise counts as 0.
-  - The rise is split across the loom sessions on that account (`Session.account`), in proportion to
-    each one's dollars from assistant messages timestamped inside the interval.
-  - If no session spent anything in the interval, the rise is left unassigned.
+- **The plan estimate (B).** Each window (5-hour, 7-day) is estimated on its own. For each pair of
+  consecutive samples of an account that both report that window:
+  - The rise is the later percentage minus the earlier. The window reset between them if its
+    `resets_at` moved forward, or, when either sample has no `resets_at`, if the percentage fell. On a
+    reset the rise is the later percentage, because the new window started from zero. Otherwise a
+    negative rise counts as 0.
+  - A sample missing the window is skipped for that window, so the interval runs from the last sample
+    that had it to the next one that does.
+  - The rise is split across the loom sessions on that account, in proportion to each one's dollars
+    (`usd + usd_thinking`) from assistant messages timestamped inside the interval. Intervals are
+    the account's, not the session's, so a session that starts mid-interval is credited at the next
+    sample for what it spent.
+  - If no session spent anything in the interval, the rise is left unassigned. So is a rise before
+    the first sample. These are known holes in the estimate, along with use outside loom being charged
+    to loom's sessions.
   - A session's `plan.five_hour` and `plan.seven_day` are the sums of its shares over its whole life.
     They never reset, so they mean the same while it runs and after it ends. Over 100 means it used more
     than one window's worth.
-- **Samples have to exist.** The usage probe has to run whenever a Claude session runs, not only when an
-  extra account is registered. Loom keeps each account's samples, so an estimate survives a daemon
-  restart. Because transcripts carry timestamps, the rise across a gap in the samples can still be split
-  by cost inside the gap.
+- **Samples have to exist, and the estimate has to be recomputable.** The usage probe has to run
+  whenever a Claude session runs, not only when an extra account is registered. Loom persists each
+  account's samples. The estimate is a function of the stored samples and the transcripts'
+  timestamps; it may be cached, but it is never a running total kept only in memory. So a daemon
+  restart neither loses it nor makes it disagree with `usd`, and the rise across a gap in the samples
+  is still split by spend inside the gap.
 - **Docs.** The route docs in `internal/web/routes.go` and `docs/specs/web-api.md` describe the block,
   including that `usd` is at API list prices.
 
 ### Weaver half
 
-- **Read.** `loom.Client.Session` decodes `account` and `usage` into `loom.SessionState`. If the block
-  is missing or null, the result says so explicitly: "no figures", not zero.
-- **Store.** A migration adds the account and the usage to `loom_sessions`. The column shape is the
-  Weaver builder's call: typed totals with `by_model` as `jsonb`, or one `jsonb` block, plus the time
-  it was read. `applyState` (sync) and the close machine's read both store it. A read with no block
-  keeps the last stored figures, so a loom restart or an older loom never blanks a figure Weaver
-  already had. An ended row keeps its last figures for good: that is the final cost. Because the close
-  machine reads the session on the run that kills it, the final figure includes the wrap-up turn.
+- **Read.** `loom.Client.Session` decodes `usage` into `loom.SessionState`. If the block is missing or
+  null, the result says so explicitly: "no figures", not zero. The account Weaver stores and shows is
+  the block's `account`, never `Session.account`.
+- **Store.** A migration adds the usage to `loom_sessions`. The column shape is the Weaver builder's
+  call: typed totals with `by_model` as `jsonb`, or one `jsonb` block, plus the time it was read.
+  `applyState` (sync) and the close machine's read both store it. A read with no block keeps the last
+  stored figures, so a loom restart or an older loom never blanks a figure Weaver already had. An ended
+  row keeps its last figures for good: that is the final cost.
+  - The close machine reads the session on the run that kills it, so a session closed through Weaver
+    has a final figure that includes the wrap-up turn.
+  - A session that ends any other way (killed in loom, gone from loom: `endGone`, or a stale start)
+    keeps the last sync's reading, at most 30 seconds old. That is accepted as its final cost; no other
+    path takes a last reading.
 - **API.** `agentSessionResponse` (`api/internal/handler/agent_session.go`), which every session
-  listing and the archives embed, gains `account` and `usage` (null when none), in Weaver's own shape:
-  `usd`, `unpriced`, `tokens`, `by_model`, `plan`, `at`. The change is additive. `web/src/api/agentSessions.ts`
-  gains the matching types.
+  listing and the archives embed, gains `usage` (null when none), in Weaver's own shape: `account`,
+  `usd`, `usd_thinking`, `unpriced`, `tokens`, `by_model`, `plan`, `at`. The change is additive.
+  `web/src/api/agentSessions.ts` gains the matching types.
 - **Account usage on the Agents pages.** A Weaver endpoint returns each loom account's current usage
   (`account`, `plan`, `five_hour`, `seven_day`, `at`, and the staleness bound), read from loom's
-  `/launch-defaults`. Its `usage` lists every account whatever workspace is named. It is shown only to
-  users who may see the account usage in the Start dialog today; the builder confirms that rule from
-  `LaunchOptions`. Without loom configured, or with no accounts reported, the bar is hidden.
-- **Display.** Shown where sessions already appear:
+  `/launch-defaults`, whose `usage` lists every account whatever workspace is named.
+  - **Who sees it:** the same people who see it in the Start dialog today. `LaunchOptions` requires
+    a write role (`agentWriteRoles`) in the item's project. On the global page that means a write role
+    in at least one project that has a repository with a loom workspace; on a project's page, a write
+    role in that project and a repository there with a workspace. Anyone else gets no bar, and the
+    endpoint refuses them (403), with handler tests for both.
+  - **Which workspace it names:** a loom workspace of a repository in a project where the caller
+    qualifies. Any one will do, because the answer does not depend on it.
+  - **When the bar is hidden:** loom is not configured, the caller does not qualify, or loom reports
+    no accounts with plan limits.
+- **Display.** Shown where sessions already appear. The headline is `usd + usd_thinking`.
   - **Agents pages** (global and project): a Cost column, `$11.80 · ~31% 5h` (dollars to the cent,
-    the plan share rounded to a whole percent, `<1%` below one, `—` with no figures). Above the table,
-    an account bar: `default 5h 42% · 7d 18%`, dimmed with its age when stale, using
-    `agentAccountLabel`'s rules for a window that has reset.
+    the plan share rounded to a whole percent, `<1%` below one). `—` when there are no figures, and
+    `unpriced` (not `$0.00`) when every model seen is unpriced. Above the table, an account bar:
+    `default 5h 42% · 7d 18%`, dimmed with its age when stale, using `agentAccountLabel`'s rules for a
+    window that has reset.
   - **The item's agent pane header:** the same cost text beside the status badge.
   - **Archived sessions:** each archived session shows its final cost.
-  - **Hover on any cost:** "at API list prices, not a bill"; the plan share for both windows, marked
-    estimated; the account; tokens by kind; one line per model with its dollars; any unpriced models;
-    and when the figures were read.
+  - **Hover on any cost:**
+    - "at API list prices, not a bill"
+    - the headline split into logged and estimated thinking
+    - the plan share for both windows, marked estimated
+    - the account
+    - tokens by kind, thinking marked estimated
+    - one line per model with its dollars
+    - any unpriced models
+    - when the figures were read
 - **Live updates.** The pages and the pane already poll. A running session's figures are at most one
   sync (30 s) plus one poll old. No new polling is added.
 - **i18n.** Every new string is a key in `web/src/i18n/en.json` and every other locale file.
@@ -205,6 +247,10 @@ SessionUsage {
   IDs, subagents, an unpriced model, the long-prompt tier); the estimate on fixture samples (a split
   across two sessions, a window reset between samples, an interval with no spend, a gap); the block on
   the integration listener's session route.
+- **The contract.** Loom's test of the integration listener's session route pins the block's
+  field names on loom's side. Weaver's client test decodes a fixture copied from a real loom response
+  once loom ships the block (until then, from the contract above), and the E2E stub serves the same
+  fixture's shape. Before the Weaver half merges, one session on a real loom is checked by hand.
 - **Weaver:**
   - Client tests for decoding the block, a missing block and a null block.
   - Service tests: sync stores the figures; a read with no block keeps them; the close stores them on
@@ -214,6 +260,17 @@ SessionUsage {
   - An E2E spec against the loom stub (`test/e2e/stubs/loom/server.mjs`, which gains the block): an
     active session's cost on the Agents page and in the pane, its hover, and the final cost on its
     archive.
+
+## Calls made in writing this up (the owner may overturn any)
+
+- The headline includes estimated thinking (`usd + usd_thinking`), split in the hover.
+- What "~31% 5h" means: points of a window used over the session's whole life; it can pass 100.
+- How the estimate splits a rise, and its known holes (use outside loom, rises with no loom spend).
+- Sessions on an account with no plan limits get no plan share.
+- The account bar is shown to the people who see account usage in the Start dialog today.
+- A session that ends outside Weaver's close keeps the last 30-second reading as its final cost.
+- A session whose models are all unpriced shows `unpriced`.
+- Sessions that ended before this ships, and loom sessions Weaver did not start, show no cost.
 
 ## Left to the builders
 

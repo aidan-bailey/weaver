@@ -1425,6 +1425,7 @@
   "agent.noRepositories": "Liez d'abord à cet élément un dépôt qui a un espace de travail loom.",
   "agent.instructions": "Instructions supplémentaires (facultatif)",
   "agent.instructionsHint": "Ajoutées au prompt de l'agent sous leur propre titre.",
+  "agent.environment": "Environnement",
   "agent.starting": "Lancement…",
   "agent.startFailed": "Impossible de lancer l'agent.",
   "agent.status.starting": "Démarrage",

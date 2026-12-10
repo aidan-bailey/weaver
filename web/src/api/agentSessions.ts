@@ -1,6 +1,7 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
 import type { AnswerBody, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AgentEnvOption } from './agentEnvTypes'
 
 interface DataResponse<T> {
   data: T
@@ -120,6 +121,8 @@ export interface StartAgentInput {
   model?: string
   /** Loom's effort level; left out, loom uses the workspace's setting. */
   effort?: string
+  /** The variable names to give the session; left out, the repository's defaults. An empty list gives none. */
+  env?: string[]
 }
 
 /** One plan window: the share used, 0 to 100, and when it resets (RFC 3339, '' when loom gave none). */
@@ -151,6 +154,8 @@ export interface AgentLaunchOptions {
   usage: AgentAccountUsage[]
   /** The age in seconds past which a usage sample is stale. */
   usage_stale_after_s: number
+  /** The variables in reach of the repository, sorted by name. */
+  env: AgentEnvOption[]
 }
 
 const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>

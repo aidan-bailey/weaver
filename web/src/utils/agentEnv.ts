@@ -1,5 +1,5 @@
 // Pure rules of the agent environment forms. Kept free of `@/api/client` so a unit test can import it.
-import type { AgentEnvCandidate, AgentEnvPatch, AgentEnvVar } from '@/api/agentEnvTypes'
+import type { AgentEnvCandidate, AgentEnvOption, AgentEnvPatch, AgentEnvVar } from '@/api/agentEnvTypes'
 
 /** What the Add/Edit dialog holds. */
 export interface AgentEnvFormState {
@@ -103,4 +103,19 @@ export function defaultsRows(candidates: AgentEnvCandidate[], storedNames: strin
     })
   }
   return [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+/**
+ * The names a start sends: the user's picks, or the repository's defaults until there are picks (null).
+ * Kept in the options' order and limited to names that are options, so a pick left over from another
+ * repository never goes out.
+ */
+export function agentEnvSelection(options: AgentEnvOption[], picks: string[] | null): string[] {
+  return options.filter((o) => (picks ? picks.includes(o.name) : o.default)).map((o) => o.name)
+}
+
+/** `selection` with `name` added, or removed when it is there, in the options' order; a name that is not an option changes nothing. */
+export function toggleAgentEnvPick(selection: string[], name: string, options: AgentEnvOption[]): string[] {
+  const next = selection.includes(name) ? selection.filter((n) => n !== name) : [...selection, name]
+  return agentEnvSelection(options, next)
 }

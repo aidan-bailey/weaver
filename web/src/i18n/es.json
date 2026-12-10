@@ -1425,6 +1425,7 @@
   "agent.noRepositories": "Primero vincula a este elemento un repositorio que tenga un espacio de trabajo de loom.",
   "agent.instructions": "Instrucciones adicionales (opcional)",
   "agent.instructionsHint": "Se añaden al prompt del agente bajo su propio encabezado.",
+  "agent.environment": "Entorno",
   "agent.starting": "Iniciando…",
   "agent.startFailed": "No se pudo iniciar el agente.",
   "agent.status.starting": "Iniciando",

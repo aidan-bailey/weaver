@@ -1425,6 +1425,7 @@
   "agent.noRepositories": "اربط أولًا بهذا العنصر مستودعًا له مساحة عمل loom.",
   "agent.instructions": "تعليمات إضافية (اختياري)",
   "agent.instructionsHint": "تُضاف إلى موجّه الوكيل تحت عنوان خاص بها.",
+  "agent.environment": "البيئة",
   "agent.starting": "جارٍ البدء…",
   "agent.startFailed": "تعذّر بدء الوكيل.",
   "agent.status.starting": "قيد البدء",

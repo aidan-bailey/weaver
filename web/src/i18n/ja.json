@@ -1425,6 +1425,7 @@
   "agent.noRepositories": "まず、loom ワークスペースのあるリポジトリをこのアイテムにリンクしてください。",
   "agent.instructions": "追加の指示（任意）",
   "agent.instructionsHint": "エージェントのプロンプトに専用の見出し付きで追加されます。",
+  "agent.environment": "環境",
   "agent.starting": "開始しています…",
   "agent.startFailed": "エージェントを開始できませんでした。",
   "agent.status.starting": "開始中",

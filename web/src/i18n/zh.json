@@ -1425,6 +1425,7 @@
   "agent.noRepositories": "请先将一个有 loom 工作区的仓库关联到此事项。",
   "agent.instructions": "附加说明（可选）",
   "agent.instructionsHint": "以单独的标题添加到代理的提示中。",
+  "agent.environment": "环境",
   "agent.starting": "正在启动…",
   "agent.startFailed": "无法启动代理。",
   "agent.status.starting": "启动中",

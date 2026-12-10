@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentEnvCandidate, AgentEnvVar } from '@/api/agentEnvTypes'
-import { agentEnvFormError, agentEnvPatch, defaultsRows, sameNames, sortedToggle } from './agentEnv'
+import type { AgentEnvCandidate, AgentEnvOption, AgentEnvVar } from '@/api/agentEnvTypes'
+import { agentEnvFormError, agentEnvPatch, agentEnvSelection, defaultsRows, sameNames, sortedToggle, toggleAgentEnvPick } from './agentEnv'
 
 const plain: AgentEnvVar = { name: 'URL', secret: false, value: 'https://a', created_at: '', updated_at: '' }
 const secret: AgentEnvVar = { name: 'TOKEN', secret: true, created_at: '', updated_at: '' }
@@ -117,5 +117,37 @@ describe('defaultsRows', () => {
   it('does not call a stored name missing when the repository defines it itself', () => {
     const rows = defaultsRows([], ['OWN'], ['OWN'])
     expect(rows).toEqual([{ name: 'OWN', secret: false, owners: [{ owner: 'repository' }], overridden: false, missing: false }])
+  })
+})
+
+const opt = (name: string, def: boolean): AgentEnvOption => ({ name, secret: false, owner: 'project', default: def })
+const options = [opt('A', false), opt('B', true), opt('C', true)]
+
+describe('agentEnvSelection', () => {
+  it('is the default names, in the options order, until the user picks', () => {
+    expect(agentEnvSelection(options, null)).toEqual(['B', 'C'])
+  })
+
+  it('keeps the picks that are options, in the options order', () => {
+    expect(agentEnvSelection(options, ['Z', 'B'])).toEqual(['B'])
+    expect(agentEnvSelection(options, ['C', 'A'])).toEqual(['A', 'C'])
+  })
+
+  it('is empty for an empty pick list, which is not the defaults', () => {
+    expect(agentEnvSelection(options, [])).toEqual([])
+  })
+})
+
+describe('toggleAgentEnvPick', () => {
+  it('adds a name and keeps the options order', () => {
+    expect(toggleAgentEnvPick(['B'], 'A', options)).toEqual(['A', 'B'])
+  })
+
+  it('removes a name that is picked', () => {
+    expect(toggleAgentEnvPick(['B'], 'B', options)).toEqual([])
+  })
+
+  it('ignores a name that is not an option', () => {
+    expect(toggleAgentEnvPick(['B'], 'Z', options)).toEqual(['B'])
   })
 })

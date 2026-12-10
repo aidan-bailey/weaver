@@ -937,6 +937,7 @@
   "agent.noRepositories": "Link a repository that has a loom workspace to this item first.",
   "agent.instructions": "Extra instructions (optional)",
   "agent.instructionsHint": "Added to the agent's prompt under their own heading.",
+  "agent.environment": "Environment",
   "agent.starting": "Starting…",
   "agent.startFailed": "Couldn't start the agent.",
   "agent.status.starting": "Starting",

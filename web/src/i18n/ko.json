@@ -1425,6 +1425,7 @@
   "agent.noRepositories": "먼저 loom 작업 공간이 있는 저장소를 이 항목에 연결하세요.",
   "agent.instructions": "추가 지침 (선택)",
   "agent.instructionsHint": "에이전트 프롬프트에 별도 제목으로 추가됩니다.",
+  "agent.environment": "환경",
   "agent.starting": "시작하는 중…",
   "agent.startFailed": "에이전트를 시작할 수 없습니다.",
   "agent.status.starting": "시작 중",

@@ -211,8 +211,8 @@ func TestLabelNameTakenError(t *testing.T) {
 	if params["count"] != "6" || params["name"] != "x" {
 		t.Errorf("params = %v", params)
 	}
-	if params["places"] != "one,P1,P2" {
-		t.Errorf("places = %q, want one,P1,P2", params["places"])
+	if params["places"] != "one, P1, P2" {
+		t.Errorf("places = %q, want one, P1, P2", params["places"])
 	}
 
 	two := labelNameTakenError("x", []model.LabelPeer{f.peers["g"], f.peers["r2"]})

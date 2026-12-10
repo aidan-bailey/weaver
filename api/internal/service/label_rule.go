@@ -165,7 +165,7 @@ func labelNameTakenError(name string, clashes []model.LabelPeer) error {
 		}
 		places = append(places, labelOwner(c.Label))
 	}
-	joined := strings.Join(places, ",")
+	joined := strings.Join(places, ", ")
 	return model.NewKeyedError(model.ErrAlreadyExists, "label_name_taken_many",
 		fmt.Sprintf("%q is already a label in %d places (%s)", name, len(clashes), joined),
 		map[string]string{"name": name, "count": strconv.Itoa(len(clashes)), "places": joined})

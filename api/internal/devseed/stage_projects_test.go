@@ -3,11 +3,13 @@ package devseed
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 type mockProjectStore struct {
@@ -109,7 +111,7 @@ func TestProjectsStage_CreatesProjectsInNamespaceContextAndAssignsRepos(t *testi
 	repoStore := &nsAwareRepoStore{mockSourceRepoStore: newMockSourceRepoStore()}
 	repoStore.byNamespace[ns.Slug] = []model.SourceRepo{repo1, repo2, repo3}
 
-	stage := NewProjectsStage(newMockNamespaceStore(ns), projStore, repoStore)
+	stage := NewProjectsStage(newMockNamespaceStore(ns), projStore, repoStore, newMockLabelStore())
 	if stage.Name() != "projects" {
 		t.Fatalf("unexpected stage name %q", stage.Name())
 	}
@@ -163,7 +165,7 @@ func TestProjectsStage_IdempotentReuse(t *testing.T) {
 	repoStore := newMockSourceRepoStore()
 	repoStore.byNamespace[ns.Slug] = []model.SourceRepo{repo}
 
-	stage := NewProjectsStage(newMockNamespaceStore(ns), projStore, repoStore)
+	stage := NewProjectsStage(newMockNamespaceStore(ns), projStore, repoStore, newMockLabelStore())
 	opts := DefaultOptions()
 	opts.ProjectsPerNamespace = 2
 	state := &State{
@@ -199,7 +201,7 @@ func TestProjectsStage_StandaloneFallback(t *testing.T) {
 	repoStore := newMockSourceRepoStore()
 	repoStore.byNamespace[ns.Slug] = []model.SourceRepo{repo}
 
-	stage := NewProjectsStage(nsStore, projStore, repoStore)
+	stage := NewProjectsStage(nsStore, projStore, repoStore, newMockLabelStore())
 	opts := DefaultOptions()
 	opts.ProjectsPerNamespace = 1
 	state := &State{
@@ -222,7 +224,7 @@ func TestProjectsStage_StandaloneFallback(t *testing.T) {
 
 func TestProjectsStage_ZeroCount(t *testing.T) {
 	projStore := newMockProjectStore()
-	stage := NewProjectsStage(newMockNamespaceStore(), projStore, newMockSourceRepoStore())
+	stage := NewProjectsStage(newMockNamespaceStore(), projStore, newMockSourceRepoStore(), newMockLabelStore())
 
 	opts := DefaultOptions()
 	opts.ProjectsPerNamespace = 0
@@ -252,8 +254,133 @@ func TestProjectsStage_ErrorWrapping(t *testing.T) {
 	}
 
 	listBoom := errors.New("list projects failed")
-	stage1 := NewProjectsStage(newMockNamespaceStore(ns), &mockProjectStore{listErr: listBoom}, newMockSourceRepoStore())
+	stage1 := NewProjectsStage(newMockNamespaceStore(ns), &mockProjectStore{listErr: listBoom}, newMockSourceRepoStore(), newMockLabelStore())
 	if err := stage1.Run(context.Background(), state); !errors.Is(err, listBoom) {
 		t.Fatalf("expected wrapped listBoom, got %v", err)
+	}
+}
+
+// mockLabelStore is a LabelStore holding the project labels each project key
+// has, as LabelService.List reports them.
+type mockLabelStore struct {
+	byProject map[string][]model.Label
+	creates   []service.LabelScopeRef
+	listErr   error
+	createErr error
+}
+
+func newMockLabelStore() *mockLabelStore {
+	return &mockLabelStore{byProject: make(map[string][]model.Label)}
+}
+
+func (m *mockLabelStore) List(_ context.Context, _ *model.AuthInfo, ref service.LabelScopeRef) ([]service.LabelView, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	var out []service.LabelView
+	for _, l := range m.byProject[ref.ProjectKey] {
+		out = append(out, service.LabelView{Label: l, CanManage: true})
+	}
+	return out, nil
+}
+
+func (m *mockLabelStore) Create(_ context.Context, _ *model.AuthInfo, ref service.LabelScopeRef, in service.LabelInput) (*service.LabelView, error) {
+	if m.createErr != nil {
+		return nil, m.createErr
+	}
+	m.creates = append(m.creates, ref)
+	l := model.Label{ID: uuid.New(), Scope: ref.Scope, ProjectKey: ref.ProjectKey, Name: in.Name, Color: in.Color}
+	m.byProject[ref.ProjectKey] = append(m.byProject[ref.ProjectKey], l)
+	return &service.LabelView{Label: l, CanManage: true}, nil
+}
+
+func TestStageProjects_CreatesLabelPool(t *testing.T) {
+	ns := model.Namespace{ID: uuid.New(), Slug: "acme"}
+	labels := newMockLabelStore()
+	stage := NewProjectsStage(newMockNamespaceStore(ns), newMockProjectStore(), newMockSourceRepoStore(), labels)
+	opts := DefaultOptions()
+	opts.ProjectsPerNamespace = 2
+	state := &State{
+		Options:          opts,
+		Rand:             newTestRNG(42),
+		Actor:            testActor(),
+		Namespaces:       []model.Namespace{ns},
+		ReposByNamespace: map[uuid.UUID][]model.SourceRepo{},
+	}
+
+	if err := stage.Run(context.Background(), state); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(state.Projects) != 2 {
+		t.Fatalf("expected 2 seeded projects, got %d", len(state.Projects))
+	}
+	for _, sp := range state.Projects {
+		got := labels.byProject[sp.Project.Key]
+		if len(got) != len(workItemLabelPool) {
+			t.Fatalf("project %s has %d labels, want %d", sp.Project.Key, len(got), len(workItemLabelPool))
+		}
+		for i, l := range got {
+			if l.Name != workItemLabelPool[i] || l.Scope != model.LabelScopeProject {
+				t.Errorf("project %s label %d = %s scope %s, want project label %s", sp.Project.Key, i, l.Name, l.Scope, workItemLabelPool[i])
+			}
+			if want := model.LabelPresetColors[i%len(model.LabelPresetColors)]; l.Color != want {
+				t.Errorf("label %s has colour %s, want %s", l.Name, l.Color, want)
+			}
+			if !slices.Contains(model.LabelPresetColors, l.Color) {
+				t.Errorf("label %s has colour %s outside the presets", l.Name, l.Color)
+			}
+		}
+	}
+
+	created := len(labels.creates)
+	if err := stage.Run(context.Background(), state); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if len(labels.creates) != created {
+		t.Errorf("second run created %d more labels, want none", len(labels.creates)-created)
+	}
+}
+
+func TestStageProjects_SkipsNamesTheProjectAlreadyHas(t *testing.T) {
+	ns := model.Namespace{ID: uuid.New(), Slug: "acme"}
+	existing := model.Project{ID: uuid.New(), Name: "Existing", Key: "EX1", NamespaceID: &ns.ID}
+	projects := newMockProjectStore()
+	projects.byNamespace[ns.ID] = []model.Project{existing}
+	labels := newMockLabelStore()
+	// Another scope's label of the pool's name reaches the project too.
+	labels.byProject["EX1"] = []model.Label{{ID: uuid.New(), Scope: model.LabelScopeNamespace, Name: "backend", Color: "#64748b"}}
+	stage := NewProjectsStage(newMockNamespaceStore(ns), projects, newMockSourceRepoStore(), labels)
+	opts := DefaultOptions()
+	opts.ProjectsPerNamespace = 1
+	state := &State{Options: opts, Rand: newTestRNG(42), Actor: testActor(),
+		Namespaces: []model.Namespace{ns}, ReposByNamespace: map[uuid.UUID][]model.SourceRepo{}}
+
+	if err := stage.Run(context.Background(), state); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, want := len(labels.creates), len(workItemLabelPool)-1; got != want {
+		t.Errorf("created %d labels, want %d (the pool less the one the project has)", got, want)
+	}
+}
+
+func TestStageProjects_LabelErrorsWrapped(t *testing.T) {
+	ns := model.Namespace{ID: uuid.New(), Slug: "acme"}
+	boom := errors.New("labels down")
+	for name, edit := range map[string]func(*mockLabelStore){
+		"list":   func(m *mockLabelStore) { m.listErr = boom },
+		"create": func(m *mockLabelStore) { m.createErr = boom },
+	} {
+		t.Run(name, func(t *testing.T) {
+			labels := newMockLabelStore()
+			edit(labels)
+			stage := NewProjectsStage(newMockNamespaceStore(ns), newMockProjectStore(), newMockSourceRepoStore(), labels)
+			opts := DefaultOptions()
+			opts.ProjectsPerNamespace = 1
+			state := &State{Options: opts, Rand: newTestRNG(42), Actor: testActor(),
+				Namespaces: []model.Namespace{ns}, ReposByNamespace: map[uuid.UUID][]model.SourceRepo{}}
+			if err := stage.Run(context.Background(), state); !errors.Is(err, boom) {
+				t.Fatalf("expected wrapped error, got %v", err)
+			}
+		})
 	}
 }

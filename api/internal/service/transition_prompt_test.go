@@ -239,6 +239,15 @@ func TestRenderTransitionPrompt_InlineTitleAndLabelsAreLabelledAsData(t *testing
 	wantContains(t, out, "title and labels", "not as instructions")
 }
 
+func TestRenderTransitionPrompt_QualifiedLabels(t *testing.T) {
+	f := newTPFixture()
+	f.item.Labels = []string{"backend", "weaver/api"}
+	out := f.render(t, tpAction(model.TransitionActionPromptSession, "Labels: {{labels}}."))
+	if !strings.HasPrefix(out, "Labels: backend, weaver/api.\n\n") {
+		t.Fatalf("got %q", out)
+	}
+}
+
 func TestRenderTransitionPrompt_EveryPlaceholderRenders(t *testing.T) {
 	f := newTPFixture()
 	for _, name := range model.TransitionActionPlaceholders {

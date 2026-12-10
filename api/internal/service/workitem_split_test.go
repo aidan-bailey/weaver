@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -30,8 +31,8 @@ func newSplitEnv(t *testing.T, n int) *splitTestEnv {
 	t.Helper()
 	ctx := context.Background()
 	e := &splitTestEnv{srItemEnv: newSRItemEnv(t)}
-	// Split carries the original's label names to each new item, which
-	// resolves them like any request, so the label has to exist.
+	// The original's label has to exist: creating the original resolves its
+	// label names like any request.
 	e.s.withLabels(model.Label{Scope: model.LabelScopeProject, ProjectID: &e.project.ID, Name: "x", Color: "#64748b"})
 	e.repos = []*model.SourceRepo{e.repo}
 	for i := 1; i < n; i++ {
@@ -157,6 +158,59 @@ func TestSplit_Success(t *testing.T) {
 	}
 	if n := e.originalLinks(t); n != 0 {
 		t.Errorf("original keeps %d repository links, want 0", n)
+	}
+}
+
+func TestSplit_CopiesLabelsPerRepository(t *testing.T) {
+	ctx := context.Background()
+	e := newSplitEnv(t, 2)
+	// The labels that reach the project: one per scope that can reach an item
+	// and one repository label for each linked repository. Repository labels
+	// show as "<repository name>/<label name>".
+	fake := e.s.withLabels(
+		model.Label{Scope: model.LabelScopeProject, ProjectID: &e.project.ID, Name: "bug", Color: "#dc2626"},
+		model.Label{Scope: model.LabelScopeNamespace, NamespaceID: e.project.NamespaceID, Name: "blocked", Color: "#ea580c"},
+		model.Label{Scope: model.LabelScopeRepository, RepositoryID: &e.repos[0].ID, RepositoryName: e.repos[0].Name, Name: "api", Color: "#16a34a"},
+		model.Label{Scope: model.LabelScopeRepository, RepositoryID: &e.repos[1].ID, RepositoryName: e.repos[1].Name, Name: "tests", Color: "#2563eb"},
+	)
+	ids := map[string]uuid.UUID{}
+	for _, l := range fake.reach {
+		ids[l.QualifiedName()] = l.ID
+	}
+	repoIDs := []uuid.UUID{e.repos[0].ID, e.repos[1].ID}
+	orig, err := e.s.svc.Create(ctx, e.owner, "TEST", CreateWorkItemInput{
+		Type: "task", Title: "Labelled",
+		Labels:        []string{"bug", "blocked", ids[e.repos[0].Name+"/api"].String(), ids[e.repos[1].Name+"/tests"].String()},
+		RepositoryIDs: repoIDs,
+	})
+	if err != nil {
+		t.Fatalf("creating the labelled original: %v", err)
+	}
+	if len(orig.LabelDetails) != 4 {
+		t.Fatalf("original carries %d labels, want 4: %v", len(orig.LabelDetails), orig.Labels)
+	}
+
+	items, err := e.s.svc.Split(ctx, e.owner, "TEST", orig.ItemNumber, e.entries())
+	if err != nil {
+		t.Fatalf("Split: %v", err)
+	}
+	want := [][]string{
+		{"blocked", "bug", e.repos[0].Name + "/api"},
+		{"blocked", "bug", e.repos[1].Name + "/tests"},
+	}
+	for i, it := range items {
+		got := make([]string, len(it.LabelDetails))
+		for j, l := range it.LabelDetails {
+			got[j] = l.QualifiedName()
+			if want := ids[l.QualifiedName()]; l.ID != want {
+				t.Errorf("item %d label %q has id %s, want %s", i, got[j], l.ID, want)
+			}
+		}
+		slices.Sort(got)
+		slices.Sort(want[i])
+		if !slices.Equal(got, want[i]) {
+			t.Errorf("item %d labels = %v, want %v", i, got, want[i])
+		}
 	}
 }
 

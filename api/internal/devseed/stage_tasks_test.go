@@ -3,6 +3,7 @@ package devseed
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -167,6 +168,16 @@ func TestTasksStage_CreatesAndTransitionsItemsWithRepos(t *testing.T) {
 	}
 	if linkedRepos == 0 {
 		t.Fatal("expected at least one work item linked to a project repo")
+	}
+	for _, it := range state.WorkItems {
+		if len(it.Labels) == 0 {
+			t.Fatalf("item %d has no labels", it.ItemNumber)
+		}
+		for _, name := range it.Labels {
+			if !slices.Contains(workItemLabelPool, name) {
+				t.Fatalf("item %d label %q is not in the seeded pool", it.ItemNumber, name)
+			}
+		}
 	}
 	if assignedCount == 0 {
 		t.Fatal("expected at least one work item assigned to actor")

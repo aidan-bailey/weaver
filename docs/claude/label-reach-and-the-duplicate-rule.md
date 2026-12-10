@@ -38,6 +38,14 @@ A new write that assigns a repository, moves a project, or otherwise creates a l
 
 The service resolves what an item may be given before any transaction, so `LabelRepository.ChangeItemLabels` (`api/internal/repository/label.go`) checks reach again. It takes no rule lock; it takes `FOR KEY SHARE` locks, before its first write and in this order, on the item's project row, the item's repository links, the project's repository assignments and the labels it adds (`lockItemProjectQuery` and the queries after it in `api/internal/repository/label_sql.go`), then adds only labels that still reach the item, failing the change with `label_not_applicable` otherwise. Each stripping write locks one of those rows exclusively before it strips (`MoveProject` the project `FOR UPDATE`; `UnlinkRepo`, `UnassignRepo`, `DeleteRepo` and a label delete delete the row), so it either commits before the add's lock and the add sees it, or waits and strips the new rows after. A new write that shrinks reach must do the same: lock exclusively one of these rows before its strip, or add its row to that list.
 
+## Which tests pin the rules
+
+`make test-db` runs the `TestDB_*` ones; the rest run in `make test-api`.
+
+- Strips: `TestDB_UnassignRepo_StripsEveryItem` and `TestDB_UnlinkRepo_StripsOneItem`.
+- The lock: `TestDB_LabelRuleLock_SerialisesWriters`. A create racing a move: `TestDB_ProjectLabelCreate_SerialisedWithMove`.
+- The service reading what the check compares under the lock: `TestLabels_Update_StaleLoad` and `TestLabels_Create_ProjectMovedBeforeLock`.
+
 ## What each operation does
 
 All in `LabelRepository` (`api/internal/repository/label_reach.go`), each in one transaction:

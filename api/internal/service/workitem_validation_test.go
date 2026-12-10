@@ -48,7 +48,7 @@ func TestValidateWorkItemLabels_TooMany(t *testing.T) {
 }
 
 func TestValidateWorkItemLabels_LabelTooLong(t *testing.T) {
-	labels := []string{strings.Repeat("x", model.MaxWorkItemLabelLen+1)}
+	labels := []string{strings.Repeat("x", model.MaxLabelNameLen+1)}
 	if err := validateWorkItemLabels(labels); err == nil {
 		t.Fatal("expected error for oversize label")
 	}

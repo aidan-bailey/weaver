@@ -2922,8 +2922,8 @@ func validateWorkItemLabels(labels []string) error {
 		return fmt.Errorf("too many labels (max %d): %w", model.MaxWorkItemLabels, model.ErrValidation)
 	}
 	for _, l := range labels {
-		if len(l) > model.MaxWorkItemLabelLen {
-			return fmt.Errorf("label exceeds %d characters: %w", model.MaxWorkItemLabelLen, model.ErrValidation)
+		if len(l) > model.MaxLabelNameLen {
+			return fmt.Errorf("label exceeds %d characters: %w", model.MaxLabelNameLen, model.ErrValidation)
 		}
 	}
 	return nil

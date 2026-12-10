@@ -36,7 +36,6 @@ const (
 	MaxWorkItemTitleLen       = 500
 	MaxWorkItemDescriptionLen = 100_000
 	MaxWorkItemLabels         = 50
-	MaxWorkItemLabelLen       = 100
 	MaxWorkItemCustomFields   = 50
 	MaxWorkItemCustomFieldKey = 100
 	MaxSearchQueryLen         = 200

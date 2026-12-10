@@ -678,16 +678,21 @@ scopes: global, a namespace, a project or a source repository. Design:
   same item; two repositories may share one. The rule is the pure Go function `LabelClashes`
   (`api/internal/service/label_rule.go`); the peers come from a query in the same transaction as the write, and
   per-owner unique indexes back it up. The lock is `pg_advisory_xact_lock(606000001)` (`labelRuleLockSQL`,
-  `api/internal/repository/label_sql.go`), taken by label create and rename, `AssignRepo` and `MoveProject`.
+  `api/internal/repository/label_sql.go`), taken by label create and rename, `AssignRepo` and `MoveProject`; a project
+  label's create reads its project's namespace again under it, and `AssignRepo` re-checks there that the repository is
+  live and in the project's namespace.
 - **When reach changes.** `LabelRepository` (`api/internal/repository/label_reach.go`) owns the writes that change it,
   each in one transaction: `AssignRepo` refuses a repository whose label names clash with the project's, `UnassignRepo` and
   `UnlinkRepo` strip the repository's labels from the items that lose reach, `DeleteRepo` deletes a repository's labels,
   and `MoveProject` checks the target namespace's names, converts old-namespace labels the items carry into project
-  labels and strips repository labels. Stripping writes an `unlabeled` event per item; deleting writes none. Splitting an
+  labels and strips repository labels. Adding labels to an item (`ChangeItemLabels`) takes share locks on the rows
+  that make them reach it (project, repository links, assignments, the labels) and adds only those that still reach, so
+  a concurrent strip either is seen or strips the new rows after it. Stripping writes one `unlabeled` event per
+  stripped label per item; deleting writes none. Splitting an
   item gives each part the original's labels except repository labels of repositories that part is not linked to.
   Guide: [`docs/claude/label-reach-and-the-duplicate-rule.md`](claude/label-reach-and-the-duplicate-rule.md).
-- **On item reads.** Labels ride on every item read through `itemLabelsJSON` in `workItemSelectColumns`
-  (`api/internal/repository/label_sql.go`): `labels` stays a list of names (a repository label as
+- **On item reads.** Labels ride on every item read through `itemLabelsJSON` (`api/internal/repository/label_sql.go`)
+  in `workItemSelectColumns` (`api/internal/repository/workitem.go`): `labels` stays a list of names (a repository label as
   `<repository>/<name>`) and `label_details` carries id, name, colour, description, scope and repository. The fragment hides
   the labels of a soft-deleted repository. In a request, `labels` replaces the set and each entry is a label id or a name,
   resolved among the labels that reach the item (`api/internal/service/label_resolve.go`); a name that is not a label is

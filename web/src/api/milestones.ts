@@ -1,4 +1,5 @@
 import { api, nsPrefix } from './client'
+import type { ItemLabel } from './labelTypes'
 
 // --- Types ---
 
@@ -72,6 +73,8 @@ export interface MilestoneStats {
   by_type: Record<string, StatusCount>
   by_priority: Record<string, StatusCount>
   by_label: Record<string, number>
+  /** The same counts with each label's record, for drawing chips. Absent from older servers. */
+  label_counts?: { label: ItemLabel; count: number }[]
 }
 
 export async function getMilestoneStats(projectKey: string, milestoneId: string) {

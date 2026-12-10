@@ -123,6 +123,7 @@ func main() {
 	sourceRepoRepo := repository.NewSourceRepoRepository(db)
 	projectSourceRepoRepo := repository.NewProjectSourceRepoRepository(db)
 	workItemSourceRepoRepo := repository.NewWorkItemSourceRepoRepository(db)
+	labelRepo := repository.NewLabelRepository(db)
 
 	// Initialize storage
 	store, err := storage.NewMinIOStorage(
@@ -184,6 +185,7 @@ func main() {
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),
 		service.WithSourceRepos(workItemSourceRepoRepo, sourceRepoRepo, projectSourceRepoRepo),
+		service.WithLabels(labelRepo),
 	)
 	inboxService := service.NewInboxService(inboxRepo, projectMemberRepo)
 	userSettingService := service.NewUserSettingService(userSettingRepo, projectRepo, projectMemberRepo)
@@ -268,7 +270,7 @@ func main() {
 		Members:     projectMemberRepo,
 		Encryptor:   encryptor,
 	})
-	namespaceService.SetSourceRepoAssignments(projectSourceRepoRepo)
+	namespaceService.SetProjectMover(labelRepo, workItemService)
 	githubIssueService := service.NewGitHubIssueService(service.GitHubIssueDeps{
 		Issues:   repository.NewGitHubIssueRepository(db),
 		Syncs:    repository.NewGitHubIssueSyncRepository(db),
@@ -299,6 +301,7 @@ func main() {
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
 	sourceRepoService.SetAuthSources(githubAppService)
 	sourceRepoService.SetMirrors(repository.NewRepoMirrorRepository(db))
+	sourceRepoService.SetLabelOps(labelRepo, workItemService)
 
 	// Repository code reads (assistant and MCP) come from the worker's mirrors.
 	// With mirroring off the Reader stays unset: a nil interface, not a typed
@@ -463,6 +466,17 @@ func main() {
 		ProjectMembers:   projectMemberRepo,
 	})
 	assistantSkills := handler.NewAssistantSkillHandler(assistantSkillService)
+	labelService := service.NewLabelService(service.LabelDeps{
+		Store:            labelRepo,
+		Namespaces:       namespaceRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		Projects:         projectRepo,
+		ProjectMembers:   projectMemberRepo,
+		Repos:            sourceRepoRepo,
+		Items:            workItemRepo,
+		RepoLinks:        workItemSourceRepoRepo,
+	})
+	labels := handler.NewLabelHandler(labelService)
 	assistantDeps.Skills = assistantSkillService
 	assistantDeps.Tags = service.NewAssistantTagService(service.AssistantTagDeps{
 		Store:        repository.NewAssistantTagRepository(db),
@@ -521,6 +535,7 @@ func main() {
 	namespaceService.SetPublisher(publisher)
 	sourceRepoService.SetPublisher(publisher)
 	githubAppService.SetPublisher(publisher)
+	labelService.SetPublisher(publisher)
 
 	// Wire SLA notification repository for clearing notifications on status transitions
 	slaNotificationRepo := repository.NewSLANotificationRepository(db)
@@ -529,6 +544,8 @@ func main() {
 	// Set up embed feature flag cache (shared across services, 60s TTL)
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 	workItemService.SetEmbedCache(embedCache)
+	labelService.SetEmbedCache(embedCache)
+	sourceRepoService.SetEmbedCache(embedCache)
 	projectService.SetEmbedCache(embedCache)
 	milestoneService.SetEmbedCache(embedCache)
 	queueService.SetEmbedCache(embedCache)
@@ -711,6 +728,9 @@ func main() {
 			r.Route("/user/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeUser))
 			r.Route("/"+handler.PathAssistantSkills, assistantSkills.Routes)
 
+			// Labels: every label by ID (the service hides what the caller can't manage).
+			r.Route("/"+handler.PathLabels, labels.Routes)
+
 			// User inbox
 			r.Route("/user/inbox", func(r chi.Router) {
 				r.Get("/", inbox.List)
@@ -777,6 +797,7 @@ func main() {
 					r.Patch("/", namespaces.Update)
 					r.Delete("/", namespaces.Delete)
 					r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeNamespace))
+					r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeNamespace))
 					r.Route("/members", func(r chi.Router) {
 						r.Get("/", namespaces.ListMembers)
 						r.Post("/", namespaces.AddMember)
@@ -796,6 +817,7 @@ func main() {
 							r.Patch("/", sourceRepos.UpdateNamespace)
 							r.Delete("/", sourceRepos.DeleteNamespace)
 							r.Post("/sync", sourceRepos.SyncNamespace)
+							r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeRepository))
 						})
 					})
 					r.Get("/loom/workspaces", agentSessions.LoomWorkspaces)
@@ -847,6 +869,7 @@ func main() {
 						r.Patch("/", projects.Update)
 						r.Delete("/", projects.Delete)
 						r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeProject))
+						r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeProject))
 						r.Route("/"+handler.PathMembers, func(r chi.Router) {
 							r.Get("/", projects.ListMembers)
 							r.Post("/", projects.AddMember)
@@ -983,6 +1006,8 @@ func main() {
 								r.Get("/", items.Get)
 								r.Patch("/", items.Update)
 								r.Delete("/", items.Delete)
+								r.Get("/"+handler.PathLabels, labels.ListForItem)
+								r.Post("/"+handler.PathLabels, items.ChangeLabels)
 								r.Route("/"+handler.PathComments, func(r chi.Router) {
 									r.Get("/", items.ListComments)
 									r.Post("/", items.CreateComment)
@@ -1085,6 +1110,7 @@ func main() {
 			r.Route("/admin", func(r chi.Router) {
 				r.Use(middleware.RequireAdmin)
 				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
+				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
 				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {

@@ -20,40 +20,6 @@ func NewProjectSourceRepoRepository(db *sql.DB) *ProjectSourceRepoRepository {
 	return &ProjectSourceRepoRepository{db: db}
 }
 
-// Assign makes a repository available to a project. It reports false when
-// the assignment already existed.
-func (r *ProjectSourceRepoRepository) Assign(ctx context.Context, projectID, repoID uuid.UUID) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`INSERT INTO project_source_repositories (project_id, source_repository_id)
-		 VALUES ($1, $2) ON CONFLICT DO NOTHING`, projectID, repoID)
-	if err != nil {
-		return false, fmt.Errorf("assigning source repository to project: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("checking rows affected: %w", err)
-	}
-	return n > 0, nil
-}
-
-// Unassign removes an assignment. Existing item links are kept.
-func (r *ProjectSourceRepoRepository) Unassign(ctx context.Context, projectID, repoID uuid.UUID) error {
-	res, err := r.db.ExecContext(ctx,
-		`DELETE FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`,
-		projectID, repoID)
-	if err != nil {
-		return fmt.Errorf("unassigning source repository from project: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking rows affected: %w", err)
-	}
-	if n == 0 {
-		return model.ErrNotFound
-	}
-	return nil
-}
-
 // IsAssigned reports whether a non-deleted repository is assigned to a project.
 func (r *ProjectSourceRepoRepository) IsAssigned(ctx context.Context, projectID, repoID uuid.UUID) (bool, error) {
 	var ok bool
@@ -128,14 +94,4 @@ func (r *ProjectSourceRepoRepository) ListByProject(ctx context.Context, project
 		return nil, fmt.Errorf("listing project source repositories: %w", err)
 	}
 	return scanSourceRepoRows(rows)
-}
-
-// UnassignAllForProject removes every assignment of a project (used when the
-// project moves to another namespace).
-func (r *ProjectSourceRepoRepository) UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error {
-	if _, err := r.db.ExecContext(ctx,
-		`DELETE FROM project_source_repositories WHERE project_id = $1`, projectID); err != nil {
-		return fmt.Errorf("clearing project source repositories: %w", err)
-	}
-	return nil
 }

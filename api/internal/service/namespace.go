@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +26,7 @@ var reservedSlugs = map[string]bool{
 	"system":           true,
 	"repositories":     true,
 	"assistant-skills": true, // mounted at /assistant-skills, ahead of /{namespace}/...
+	"labels":           true, // mounted at /labels, ahead of /{namespace}/...
 }
 
 // NamespaceRepository defines persistence operations for namespaces.
@@ -53,10 +56,15 @@ type NamespaceMemberRepository interface {
 	CountOwnedByUser(ctx context.Context, userID uuid.UUID) (int, error)
 }
 
-// NamespaceRepoAssignmentCleaner clears a project's source repository
-// assignments when the project moves to another namespace.
-type NamespaceRepoAssignmentCleaner interface {
-	UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error
+// ProjectMover moves a project to another namespace together with everything
+// its labels depend on, in one transaction (repository.LabelRepository).
+type ProjectMover interface {
+	// MoveProject writes nothing and returns the names of the project's
+	// labels that clash with labels of the target namespace, or else moves the
+	// project, keeps the old namespace's labels its items carry as project
+	// labels, clears its repository assignments and removes repository labels
+	// from its items, returning what it removed from live items.
+	MoveProject(ctx context.Context, projectID, toNamespaceID uuid.UUID) ([]string, []model.StrippedLabel, error)
 }
 
 // NamespaceProjectRepository defines the project operations needed by the namespace service.
@@ -99,7 +107,8 @@ type NamespaceService struct {
 	userSettings    NamespaceUserSettingsRepository
 	invites         InviteRepository
 	publisher       EventPublisher
-	repoAssignments NamespaceRepoAssignmentCleaner
+	projectMover    ProjectMover
+	labelRec        LabelStripRecorder
 	subItemDetacher SubItemDetacher
 }
 
@@ -122,9 +131,12 @@ func (s *NamespaceService) SetPublisher(p EventPublisher) {
 	s.publisher = p
 }
 
-// SetSourceRepoAssignments configures clearing of repository assignments on project migration.
-func (s *NamespaceService) SetSourceRepoAssignments(a NamespaceRepoAssignmentCleaner) {
-	s.repoAssignments = a
+// SetProjectMover configures the write that moves a project to another
+// namespace, and the recorder of the unlabeled events the move causes. Without
+// them MigrateProject fails.
+func (s *NamespaceService) SetProjectMover(m ProjectMover, rec LabelStripRecorder) {
+	s.projectMover = m
+	s.labelRec = rec
 }
 
 // SetSubItemDetacher configures cleanup of cross-project sub-item links on project migration.
@@ -825,6 +837,15 @@ func (s *NamespaceService) AcceptNamespaceInvite(ctx context.Context, info *mode
 
 // --- Project Migration ---
 
+var errProjectMoverNotConfigured = errors.New("project moves are not configured")
+
+func errProjectLabelClash(names []string, namespaceSlug string) error {
+	joined := strings.Join(names, ", ")
+	return model.NewKeyedError(model.ErrConflict, "project_label_clash",
+		fmt.Sprintf("this project's labels clash with labels of namespace %s: %s. Rename one side first.", namespaceSlug, joined),
+		map[string]string{"names": joined, "namespace": namespaceSlug})
+}
+
 // MigrateProject moves a project from one namespace to another.
 func (s *NamespaceService) MigrateProject(ctx context.Context, info *model.AuthInfo, projectKey, fromSlug, toSlug string) error {
 	fromNs, err := s.namespaces.GetBySlug(ctx, fromSlug)
@@ -866,19 +887,22 @@ func (s *NamespaceService) MigrateProject(ctx context.Context, info *model.AuthI
 		return fmt.Errorf("checking target namespace: %w", err)
 	}
 
-	// Move the project
-	if err := s.projects.SetNamespaceID(ctx, project.ID, toNs.ID); err != nil {
+	// One transaction moves the project, keeps the old namespace's labels its
+	// items carry, clears the repository assignments (catalog repositories
+	// belong to the old namespace; existing item links stay, shown as
+	// unassigned) and removes repository labels, or writes nothing when the
+	// project's labels clash with the target's.
+	if s.projectMover == nil || s.labelRec == nil {
+		return errProjectMoverNotConfigured
+	}
+	clash, stripped, err := s.projectMover.MoveProject(ctx, project.ID, toNs.ID)
+	if err != nil {
 		return fmt.Errorf("migrating project: %w", err)
 	}
-
-	// Catalog repositories belong to the old namespace. Existing item links
-	// stay (shown as unassigned); the project re-assigns from its new catalog.
-	if s.repoAssignments != nil {
-		if err := s.repoAssignments.UnassignAllForProject(ctx, project.ID); err != nil {
-			log.Ctx(ctx).Error().Err(err).Str("project_key", projectKey).
-				Msg("failed to clear source repository assignments after namespace migration")
-		}
+	if len(clash) > 0 {
+		return errProjectLabelClash(clash, toNs.Slug)
 	}
+	s.labelRec.RecordLabelsStripped(ctx, info, stripped)
 
 	if s.subItemDetacher != nil {
 		if err := s.subItemDetacher.DetachCrossProjectSubItems(ctx, info, project.ID); err != nil {

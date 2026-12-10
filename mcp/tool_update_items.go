@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -156,6 +155,22 @@ func (r *updateRun) apply(ref string, u itemUpdate) (done []string, err error) {
 		}
 	}
 
+	// One request adds and removes labels atomically; the API resolves names
+	// (case-insensitively, a repository's label as <repository>/<label>).
+	if len(u.AddLabels) > 0 || len(u.RemoveLabels) > 0 {
+		item, err := nc.ChangeItemLabels(loc.Key, loc.Number, u.AddLabels, u.RemoveLabels)
+		if err != nil {
+			return done, err
+		}
+		itemID = item.ID
+		if len(u.AddLabels) > 0 {
+			done = append(done, "added labels "+strings.Join(u.AddLabels, ", "))
+		}
+		if len(u.RemoveLabels) > 0 {
+			done = append(done, "removed labels "+strings.Join(u.RemoveLabels, ", "))
+		}
+	}
+
 	for _, name := range u.AddRepositories {
 		repo, err := resolveProjectRepository(nc, loc.Key, name)
 		if err != nil {
@@ -234,22 +249,6 @@ func (r *updateRun) patchBody(nc *Client, loc itemLoc, u itemUpdate) (map[string
 	}
 	if u.Labels != nil {
 		set("labels", *u.Labels, "labels")
-	}
-	if len(u.AddLabels) > 0 || len(u.RemoveLabels) > 0 {
-		item, err := nc.GetWorkItem(loc.Key, loc.Number)
-		if err != nil {
-			return nil, nil, fmt.Errorf("reading current labels: %w", err)
-		}
-		labels := slices.DeleteFunc(slices.Clone(item.Labels), func(l string) bool { return slices.Contains(u.RemoveLabels, l) })
-		for _, l := range u.AddLabels {
-			if !slices.Contains(labels, l) {
-				labels = append(labels, l)
-			}
-		}
-		if labels == nil {
-			labels = []string{}
-		}
-		set("labels", labels, "labels")
 	}
 	if u.DueDate != nil {
 		if isNone(*u.DueDate) {

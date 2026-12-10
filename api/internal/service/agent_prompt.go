@@ -36,11 +36,17 @@ type agentPromptData struct {
 	DefaultBranch    string
 	Description      string
 	DescriptionCut   bool
+	Labels           []agentPromptLabel // names and descriptions already neutralised
 	Instructions     string
 	TransitionPrompt string // the task a workflow transition gives the agent
 	// PostOutput is set when Weaver posts the agent's reply as a comment, so
 	// the agent is told to reply in the session instead of commenting.
 	PostOutput bool
+}
+
+// agentPromptLabel is one label of the item, as the prompt lists it.
+type agentPromptLabel struct {
+	Name, Description string
 }
 
 // agentSessionTitle is "[<displayID>] <title>" with whitespace collapsed, cut

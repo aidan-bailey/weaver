@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useWorkItems, useBulkUpdateWorkItems, type BulkUpdateResult } from '@/hooks/useWorkItems'
 import { useQueue } from '@/hooks/useQueues'
 import { useMembers } from '@/hooks/useProjects'
+import { useProjectLabels } from '@/hooks/useLabels'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { usePreference } from '@/hooks/usePreferences'
@@ -20,12 +21,15 @@ import { Tooltip } from '@/components/ui/Tooltip'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
+import { BulkLabelControl } from '@/components/labels/BulkLabelControl'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { BoardView } from '@/components/workitems/BoardView'
 import { BOARD_PAGE_CLASS } from '@/components/workitems/WorkItemBoard'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { ArrowLeft, X, LayoutList, LayoutGrid } from 'lucide-react'
+import type { LabelChange } from '@/api/labelTypes'
+import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import { openInNewWindow } from '@/utils/middleClick'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
@@ -59,6 +63,7 @@ export function QueueWorkItemsPage() {
   const { statuses, transitionsMap } = useProjectWorkflow(projectKey)
   const { data: allStatuses } = useAvailableStatuses(projectKey)
   const { data: members } = useMembers(projectKey)
+  const { data: projectLabels } = useProjectLabels(projectKey)
 
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
@@ -121,6 +126,7 @@ export function QueueWorkItemsPage() {
     if (loadedPages.length === 0) return items
     return [...items, ...loadedPages.flat()]
   }, [items, loadedPages])
+  const selectedWorkItems = useMemo(() => allItems.filter((i) => selected.has(i.item_number)), [allItems, selected])
 
   const filterKey = JSON.stringify(activeFilter)
   const [prevFilterKey, setPrevFilterKey] = useState(filterKey)
@@ -160,11 +166,25 @@ export function QueueWorkItemsPage() {
       return
     }
     setSelected(new Set(result.failed.map((f) => f.itemNumber)))
-    const displayIds = result.failed.map((f) => {
-      const item = allItems.find((i) => i.item_number === f.itemNumber)
-      return item?.display_id ?? `#${f.itemNumber}`
-    })
-    setBulkError(t('workitems.bulk.transitionError', { items: displayIds.join(', ') }))
+    // A keyed API error (a label change past the item's limit, say) reads as itself; the rest as the transition error.
+    setBulkError(
+      formatBulkUpdateErrors(
+        result.failed,
+        (itemNumber) => allItems.find((i) => i.item_number === itemNumber)?.display_id ?? `#${itemNumber}`,
+        (key, params) => t(key, params),
+      ),
+    )
+  }
+
+  function handleBulkLabels(change: LabelChange) {
+    setBulkError(null)
+    setBulkWarnings([])
+    const updates = Array.from(selected).map((itemNumber) => ({
+      itemNumber,
+      displayId: allItems.find((i) => i.item_number === itemNumber)?.display_id,
+      labels: change,
+    }))
+    bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
 
   async function handleBulkStatus(status: string) {
@@ -439,6 +459,12 @@ export function QueueWorkItemsPage() {
               ))}
             </Select>
           </div>
+          <BulkLabelControl
+            labels={projectLabels ?? []}
+            selectedItems={selectedWorkItems}
+            disabled={bulkMutation.isPending}
+            onChange={handleBulkLabels}
+          />
           <Button variant="ghost" size="sm" onClick={() => { setSelected(new Set()); setBulkError(null); setBulkWarnings([]) }}>{t('common.clear')}</Button>
           {bulkMutation.isPending && <Spinner size="sm" />}
           {bulkError && (

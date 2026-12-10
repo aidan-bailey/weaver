@@ -29,6 +29,8 @@ import { Tabs } from '@/components/ui/Tabs'
 import { getLocalizedError } from '@/utils/apiError'
 import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
+import { LabelManagerSwitch } from '@/components/labels/LabelManagerSwitch'
+import { useNamespaceRepos } from '@/hooks/useRepositories'
 
 const ROLE_OPTIONS = ['admin', 'member'] as const
 const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | 'yellow'> = {
@@ -222,6 +224,7 @@ export function NamespaceSettingsPage() {
     { key: 'general', label: t('namespaces.tab.general') },
     { key: 'users', label: t('namespaces.tab.users') },
     ...(canManage ? [{ key: 'repositories', label: t('namespaces.tab.repositories') }] : []),
+    ...(canManage ? [{ key: 'labels', label: t('labels.tab') }] : []),
     ...(canManage ? [{ key: 'assistantSkills', label: t('assistantSkills.tab') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
@@ -488,6 +491,11 @@ export function NamespaceSettingsPage() {
             <RepositoryCatalog slug={slug ?? ''} canManage={canManage} description={t('repositories.catalogDescription')} />
           )}
 
+          {/* ───── Labels tab ───── */}
+          {effectiveTab === 'labels' && (
+            <NamespaceLabelsTab slug={slug ?? ''} name={namespace.display_name} canManage={canManage} />
+          )}
+
           {/* ───── Assistant skills tab ───── */}
           {effectiveTab === 'assistantSkills' && (
             <AssistantSkillsManager scopeRef={{ scope: 'namespace', namespace: slug ?? '' }} canManage={canManage} />
@@ -566,4 +574,19 @@ export function NamespaceSettingsPage() {
           </Modal>
           </div>
   )
+}
+
+/** The namespace's labels, with a switch to the labels of each of its repositories. */
+function NamespaceLabelsTab({ slug, name, canManage }: { slug: string; name: string; canManage: boolean }) {
+  const { t } = useTranslation()
+  const { data: repos } = useNamespaceRepos(slug)
+  const options = [
+    { key: 'namespace', label: t('labels.manager.ownerNamespace'), name, scopeRef: { scope: 'namespace', namespace: slug } as const },
+    ...(repos ?? []).map((repo) => ({
+      key: `repository:${repo.id}`,
+      label: repo.name,
+      scopeRef: { scope: 'repository', namespace: slug, repositoryId: repo.id } as const,
+    })),
+  ]
+  return <LabelManagerSwitch options={options} canManage={canManage} />
 }

@@ -24,16 +24,46 @@ type SourceRepoRepository interface {
 	// namespace or linked to a project, ordered by namespace slug, name, ID.
 	ListAcross(ctx context.Context, catalogNamespaceIDs, projectIDs []uuid.UUID, cursor *uuid.UUID, limit int) ([]model.ScopedSourceRepo, bool, error)
 	Update(ctx context.Context, repo *model.SourceRepo) error
-	SoftDelete(ctx context.Context, id uuid.UUID) error
 }
 
-// ProjectSourceRepoRepository defines persistence for project repository assignments.
+// RepoLabelOps are the writes that change which labels reach a project's
+// items. Each runs with its label checks or strips in one transaction, so a
+// repository is never assigned, unassigned or deleted past its labels.
+// SourceRepoService has no plain way to assign, unassign or soft-delete.
+type RepoLabelOps interface {
+	// AssignRepo assigns the repository to the project unless one of its
+	// labels has the name of a label of the project; then it writes nothing
+	// and returns those names. created is false when it was already assigned.
+	// model.ErrNotFound when, under its lock, the project or repository is
+	// gone or they are in different namespaces.
+	AssignRepo(ctx context.Context, projectID, repoID uuid.UUID) (created bool, clashNames []string, err error)
+	// UnassignRepo removes the assignment and the repository's labels from
+	// every item of the project. model.ErrNotFound when it is not assigned.
+	UnassignRepo(ctx context.Context, projectID, repoID uuid.UUID) ([]model.StrippedLabel, error)
+	// DeleteRepo soft-deletes the repository and deletes its labels. It
+	// returns the live items that carried one.
+	DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]model.ItemRef, error)
+}
+
+// ItemRepoLabelOps is the write that changes which labels reach one item.
+type ItemRepoLabelOps interface {
+	// UnlinkRepo removes the item's link to the repository and the
+	// repository's labels from the item. model.ErrNotFound when not linked.
+	UnlinkRepo(ctx context.Context, itemID, repoID uuid.UUID) ([]model.StrippedLabel, error)
+}
+
+// LabelStripRecorder writes the events of labels a change in reach took off
+// items (WorkItemService).
+type LabelStripRecorder interface {
+	RecordLabelsStripped(ctx context.Context, info *model.AuthInfo, stripped []model.StrippedLabel)
+}
+
+// ProjectSourceRepoRepository defines the reads of project repository
+// assignments. The writes that assign and unassign one are RepoLabelOps, which
+// keeps labels in step with them.
 type ProjectSourceRepoRepository interface {
-	Assign(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
-	Unassign(ctx context.Context, projectID, repoID uuid.UUID) error
 	IsAssigned(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
 	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error)
-	UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error
 }
 
 // SourceRepoNamespaceLookup resolves a namespace slug and lists every namespace.
@@ -107,6 +137,9 @@ type SourceRepoService struct {
 	publisher   EventPublisher
 	authSources SourceRepoAuthSources
 	mirrors     SourceRepoMirrors
+	labelOps    RepoLabelOps
+	labelRec    LabelStripRecorder
+	embedCache  *FeatureFlagCache
 }
 
 // NewSourceRepoService creates a SourceRepoService.
@@ -138,6 +171,29 @@ func (s *SourceRepoService) SetAuthSources(a SourceRepoAuthSources) {
 // status.
 func (s *SourceRepoService) SetMirrors(m SourceRepoMirrors) {
 	s.mirrors = m
+}
+
+// SetLabelOps configures the writes that assign, unassign and delete
+// repositories together with their labels, and the recorder of the unlabeled
+// events an unassign causes. Without them those operations fail.
+func (s *SourceRepoService) SetLabelOps(ops RepoLabelOps, rec LabelStripRecorder) {
+	s.labelOps = ops
+	s.labelRec = rec
+}
+
+// SetEmbedCache configures the semantic search flag cache, which gates the
+// re-indexing of items whose labels a repository delete removed.
+func (s *SourceRepoService) SetEmbedCache(c *FeatureFlagCache) {
+	s.embedCache = c
+}
+
+var errRepoLabelOpsNotConfigured = errors.New("repository label operations are not configured")
+
+func errRepoLabelClash(names []string) error {
+	joined := strings.Join(names, ", ")
+	return model.NewKeyedError(model.ErrConflict, "repo_label_clash",
+		fmt.Sprintf("this repository's labels clash with labels of this project: %s", joined),
+		map[string]string{"names": joined})
 }
 
 // CreateSourceRepoInput is the input for registering a repository.
@@ -416,7 +472,8 @@ func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model
 }
 
 // DeleteNamespaceRepo soft-deletes a repository, hiding its links
-// everywhere. Requires namespace owner/admin.
+// everywhere, and deletes its labels with it (no events: the labels are gone).
+// Requires namespace owner/admin.
 func (s *SourceRepoService) DeleteNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID) error {
 	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
 	if err != nil {
@@ -425,8 +482,18 @@ func (s *SourceRepoService) DeleteNamespaceRepo(ctx context.Context, info *model
 	if _, err := s.repoInNamespace(ctx, ns.ID, repoID); err != nil {
 		return err
 	}
-	if err := s.repos.SoftDelete(ctx, repoID); err != nil {
+	if s.labelOps == nil {
+		return errRepoLabelOpsNotConfigured
+	}
+	refs, err := s.labelOps.DeleteRepo(ctx, repoID)
+	if err != nil {
 		return fmt.Errorf("deleting source repository: %w", err)
+	}
+	// The repository's labels are gone from these items, with no events:
+	// the labels themselves no longer exist.
+	for _, ref := range refs {
+		projectID := ref.ProjectID
+		publishEmbedIndex(ctx, s.publisher, s.embedCache, model.EntityTypeWorkItem, ref.ID, &projectID)
 	}
 	log.Ctx(ctx).Info().Str("repository_id", repoID.String()).Msg("source repository deleted")
 	return nil
@@ -538,24 +605,41 @@ func (s *SourceRepoService) AssignProjectRepo(ctx context.Context, info *model.A
 	if project.NamespaceID == nil || *project.NamespaceID != repo.NamespaceID {
 		return nil, false, errRepoNotInNamespace()
 	}
-	created, err := s.assignments.Assign(ctx, project.ID, repo.ID)
+	if s.labelOps == nil {
+		return nil, false, errRepoLabelOpsNotConfigured
+	}
+	created, clashNames, err := s.labelOps.AssignRepo(ctx, project.ID, repo.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		// The check above, made again under the rule lock: a move or delete
+		// committed in between.
+		return nil, false, errRepoNotInNamespace()
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("assigning source repository: %w", err)
+	}
+	if len(clashNames) > 0 {
+		return nil, false, errRepoLabelClash(clashNames)
 	}
 	s.annotateRepo(ctx, repo)
 	return repo, created, nil
 }
 
-// UnassignProjectRepo stops a repository being linkable from a project.
+// UnassignProjectRepo stops a repository being linkable from a project and
+// takes its labels off the project's items, with an unlabeled event each.
 // Existing links stay. Requires project owner/admin.
 func (s *SourceRepoService) UnassignProjectRepo(ctx context.Context, info *model.AuthInfo, projectKey string, repoID uuid.UUID) error {
 	project, err := s.projectFor(ctx, info, projectKey, model.ProjectRoleOwner, model.ProjectRoleAdmin)
 	if err != nil {
 		return err
 	}
-	if err := s.assignments.Unassign(ctx, project.ID, repoID); err != nil {
+	if s.labelOps == nil || s.labelRec == nil {
+		return errRepoLabelOpsNotConfigured
+	}
+	stripped, err := s.labelOps.UnassignRepo(ctx, project.ID, repoID)
+	if err != nil {
 		return fmt.Errorf("unassigning source repository: %w", err)
 	}
+	s.labelRec.RecordLabelsStripped(ctx, info, stripped)
 	return nil
 }
 

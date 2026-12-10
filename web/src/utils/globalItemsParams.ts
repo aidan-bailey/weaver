@@ -24,7 +24,9 @@ export interface GlobalItemsParams {
   assignee: string[]
   milestone: string[]
   repositories: string[]
-  label: string
+  labels_all: string[]
+  labels_any: string[]
+  labels_none: string[]
   q: string
   sort: string
   order: SortOrder
@@ -44,6 +46,9 @@ const LIST_PARAMS = {
   assignee: 'assignees',
   milestone: 'milestones',
   repositories: 'repositories',
+  labels_all: 'labels_all',
+  labels_any: 'labels_any',
+  labels_none: 'labels_none',
 } as const
 
 type ListField = keyof typeof LIST_PARAMS
@@ -57,13 +62,15 @@ function splitList(value: string | null): string[] {
 export function parseGlobalItemsParams(sp: URLSearchParams): GlobalItemsParams {
   const params: GlobalItemsParams = {
     namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [],
-    label: sp.get('label') ?? '',
+    labels_all: [], labels_any: [], labels_none: [],
     q: sp.get('q') ?? '',
     sort: sp.get('sort') || DEFAULT_SORT,
     order: sp.get('order') === 'asc' ? 'asc' : sp.get('order') === 'desc' ? 'desc' : DEFAULT_ORDER,
     view: parseItemsView(sp.get('view')),
   }
   for (const field of LIST_FIELDS) params[field] = splitList(sp.get(LIST_PARAMS[field]))
+  // An old link carries `label`; it means labels_all. The API refuses both together, so labels_all wins.
+  if (!params.labels_all.length) params.labels_all = splitList(sp.get('label'))
   return params
 }
 
@@ -73,7 +80,6 @@ export function buildGlobalItemsParams(params: GlobalItemsParams): URLSearchPara
   for (const field of LIST_FIELDS) {
     if (params[field].length) sp.set(LIST_PARAMS[field], params[field].join(','))
   }
-  if (params.label) sp.set('label', params.label)
   if (params.q) sp.set('q', params.q)
   if (params.view !== 'list') sp.set('view', params.view)
   if (params.sort !== DEFAULT_SORT || params.order !== DEFAULT_ORDER) {
@@ -98,7 +104,9 @@ export function toGlobalItemFilter(params: GlobalItemsParams): GlobalItemFilter 
     assignee: list(params.assignee),
     milestone: list(params.milestone),
     repositories: list(params.repositories),
-    label: params.label || undefined,
+    labels_all: list(params.labels_all),
+    labels_any: list(params.labels_any),
+    labels_none: list(params.labels_none),
     status_category: categories.length ? categories : undefined,
     sort: params.sort,
     order: params.order,

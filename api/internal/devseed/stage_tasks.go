@@ -72,6 +72,7 @@ func (s *TasksStage) Run(ctx context.Context, state *State) error {
 		for i := existing.Total; i < target; i++ {
 			spec := PickWorkItemSpec(state.Rand, sp.Project.Key, i)
 			desc := spec.Description
+			// Label names resolve against the pool the projects stage creates.
 			input := service.CreateWorkItemInput{
 				Type:        spec.Type,
 				Title:       spec.Title,

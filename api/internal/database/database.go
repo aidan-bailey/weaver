@@ -55,21 +55,30 @@ func ConnectWithPool(_ context.Context, databaseURL string, maxOpen, maxIdle int
 	return db, nil
 }
 
-// Migrate runs all pending database migrations.
-func Migrate(ctx context.Context, db *sql.DB) error {
+// newMigrator builds a golang-migrate runner over the embedded migrations.
+func newMigrator(db *sql.DB) (*migrate.Migrate, error) {
 	source, err := iofs.New(migrationsFS, "migrations")
 	if err != nil {
-		return fmt.Errorf("creating migration source: %w", err)
+		return nil, fmt.Errorf("creating migration source: %w", err)
 	}
 
 	driver, err := postgres.WithInstance(db, &postgres.Config{})
 	if err != nil {
-		return fmt.Errorf("creating migration driver: %w", err)
+		return nil, fmt.Errorf("creating migration driver: %w", err)
 	}
 
 	m, err := migrate.NewWithInstance("iofs", source, "postgres", driver)
 	if err != nil {
-		return fmt.Errorf("creating migrator: %w", err)
+		return nil, fmt.Errorf("creating migrator: %w", err)
+	}
+	return m, nil
+}
+
+// Migrate runs all pending database migrations.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	m, err := newMigrator(db)
+	if err != nil {
+		return err
 	}
 
 	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
@@ -79,5 +88,21 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 	version, dirty, _ := m.Version()
 	log.Ctx(ctx).Info().Uint("version", version).Bool("dirty", dirty).Msg("database migrations applied")
 
+	return nil
+}
+
+// MigrateTo migrates the database up or down to exactly the given version. It
+// exists for tests that seed data against an older schema.
+func MigrateTo(ctx context.Context, db *sql.DB, version uint) error {
+	m, err := newMigrator(db)
+	if err != nil {
+		return err
+	}
+
+	if err := m.Migrate(version); err != nil && err != migrate.ErrNoChange {
+		return fmt.Errorf("migrating to version %d: %w", version, err)
+	}
+
+	log.Ctx(ctx).Info().Uint("version", version).Msg("database migrated to version")
 	return nil
 }

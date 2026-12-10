@@ -36,7 +36,6 @@ const (
 	MaxWorkItemTitleLen       = 500
 	MaxWorkItemDescriptionLen = 100_000
 	MaxWorkItemLabels         = 50
-	MaxWorkItemLabelLen       = 100
 	MaxWorkItemCustomFields   = 50
 	MaxWorkItemCustomFieldKey = 100
 	MaxSearchQueryLen         = 200
@@ -148,7 +147,8 @@ type WorkItem struct {
 	ReporterName    string                 `json:"reporter_name"`
 	PortalContactID *uuid.UUID             `json:"portal_contact_id,omitempty"`
 	Visibility      string                 `json:"visibility"`
-	Labels          []string               `json:"labels"`
+	Labels          []string               `json:"labels"`        // qualified names, derived from LabelDetails
+	LabelDetails    []ItemLabel            `json:"label_details"` // filled by every read; the label tables are the only store
 	Repositories    []WorkItemRepoSummary  `json:"repositories,omitempty"`
 	Complexity      *int                   `json:"complexity,omitempty"`
 	CustomFields    map[string]interface{} `json:"custom_fields"`
@@ -183,6 +183,20 @@ type WorkItemEvent struct {
 	CreatedAt  time.Time              `json:"created_at"`
 }
 
+// LabelFilterList is one of the label lists of a work item filter: label ids
+// and label names. A name is as the caller typed it (the query compares it
+// case-insensitively) and is either a label's own name or, for a repository
+// label, "<repository name>/<label name>".
+type LabelFilterList struct {
+	IDs   []uuid.UUID
+	Names []string // as typed, trimmed
+}
+
+// Empty reports whether the list names no label.
+func (l LabelFilterList) Empty() bool {
+	return len(l.IDs) == 0 && len(l.Names) == 0
+}
+
 // WorkItemFilter holds all possible filter criteria for listing work items.
 type WorkItemFilter struct {
 	Types      []string   // filter by type (multiple allowed)
@@ -198,13 +212,13 @@ type WorkItemFilter struct {
 	MilestoneNone bool        // true = WHERE milestone_id IS NULL
 	SourceRepoIDs  []uuid.UUID // filter by linked source repository (any of)
 	SourceRepoNone bool        // true = items with no linked (non-deleted) repository
-	Labels        []string   // filter items that contain ALL these labels
 	ParentID        *uuid.UUID // children of a specific parent
 	ParentDisplayID string     // filter children of parent by display ID (resolved in service layer)
 	ParentNone      bool       // true = top-level items only (parent_id IS NULL)
 	HasParent       *bool      // true = has parent; false = top-level only (parent_id IS NULL)
 	HasSubItems     *bool      // true = has non-deleted direct sub-items; false = has none
 	Dependency      string     // "", DependencyBlocked or DependencyReady
+	LabelsAll, LabelsAny, LabelsNone LabelFilterList // carries every label / at least one / none of them
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
 	ProjectIDs       []uuid.UUID // when non-empty, restrict to these projects (replaces the single project_id condition)

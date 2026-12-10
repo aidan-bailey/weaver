@@ -647,16 +647,11 @@ func (r *WorkItemRepository) CreateWithParentDescriptionUpdate(
 		return "", fmt.Errorf("marshaling custom fields: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO work_items (
-			id, project_id, queue_id, milestone_id, parent_id, parent_position, item_number, display_id, type, title, description,
-			status, priority, assignee_id, reporter_id, portal_contact_id, visibility,
-			labels, complexity, custom_fields, due_date, sla_target_at, estimated_seconds
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+	if _, err := tx.ExecContext(ctx, insertWorkItemQuery,
 		child.ID, child.ProjectID, child.QueueID, child.MilestoneID, child.ParentID, child.ParentPosition, child.ItemNumber, child.DisplayID,
 		child.Type, child.Title, child.Description, child.Status, child.Priority,
 		child.AssigneeID, child.ReporterID, child.PortalContactID, child.Visibility,
-		pq.Array(child.Labels), child.Complexity, customFieldsJSON, child.DueDate, child.SLATargetAt, child.EstimatedSeconds); err != nil {
+		child.Complexity, customFieldsJSON, child.DueDate, child.SLATargetAt, child.EstimatedSeconds); err != nil {
 		return "", fmt.Errorf("inserting sub-item: %w", err)
 	}
 

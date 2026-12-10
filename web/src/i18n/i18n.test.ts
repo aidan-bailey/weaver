@@ -29,6 +29,19 @@ const SAME_VALUE_ALLOWED = new Set([
   'workitems.view.graph', // de: "Graph" is the German word too
   'workitems.graph.links.parent', // fr: "Parent" is the French word too
   'memories.graph.summary', // "{{entities}} · {{facts}}": format only, the words are in the count keys
+  'labels.more', // "+{{count}}": format only, no words to translate
+  'labels.field', // de: the loanword "Labels", as in workitems.form.labels
+  'labels.form.name', // de: "Name" is the word there too
+  'labels.group.global', // de, es, fr, pt: "Global" is the word there too
+  'labels.group.repository', // de: the loanword "Repository" before the owner's name
+  'admin.sidebar.labels', // de: the loanword "Labels", as in labels.field
+  'labels.tab', // de: the loanword "Labels", as in labels.field
+  'workitems.filters.labels', // de: the loanword "Labels", as in labels.field
+  'labels.bulk.button', // de: the loanword "Labels", as in labels.field
+  'labels.manager.items_one', // pt: "{{count}} item" is the Portuguese word too
+  'labels.manager.ownerGlobal', // de, es, fr, pt: "Global" is the word there too
+  'labels.where.global', // de, es, fr, pt: "Global" is the word there too
+  'labels.where.repository', // de: the loanword "Repository" before the owner's name
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
   'agentDock.title', // "Agents" is the French word too

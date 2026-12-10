@@ -78,7 +78,8 @@ func (s *WorkItemService) LinkItemRepo(ctx context.Context, info *model.AuthInfo
 }
 
 // UnlinkItemRepo removes a link, also when the repository is no longer
-// assigned to the project. Requires project owner/admin/member.
+// assigned to the project, and takes the repository's labels off the item with
+// an unlabeled event each. Requires project owner/admin/member.
 func (s *WorkItemService) UnlinkItemRepo(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID uuid.UUID) error {
 	project, item, err := s.itemForRepoLinks(ctx, info, projectKey, itemNumber, true)
 	if err != nil {
@@ -88,10 +89,19 @@ func (s *WorkItemService) UnlinkItemRepo(ctx context.Context, info *model.AuthIn
 	if err != nil {
 		return err
 	}
-	if err := s.repoLinks.Unlink(ctx, item.ID, repoID); err != nil {
+	// With labels wired, the unlink takes the repository's labels off the
+	// item in the same transaction; without, no label can need taking off.
+	var stripped []model.StrippedLabel
+	if s.labels != nil {
+		stripped, err = s.labels.UnlinkRepo(ctx, item.ID, repoID)
+	} else {
+		err = s.repoLinks.Unlink(ctx, item.ID, repoID)
+	}
+	if err != nil {
 		return fmt.Errorf("unlinking repository: %w", err)
 	}
 	s.recordRepoLinkEvent(ctx, item.ID, info, model.WorkItemEventRepositoryUnlinked, &link.SourceRepo)
+	s.RecordLabelsStripped(ctx, info, stripped)
 	return nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +241,21 @@ type mockWorkItemRepo struct {
 	projectKeys      map[uuid.UUID]string
 	lastFilter       *model.WorkItemFilter
 	categories       map[uuid.UUID]string // returned by CategoriesFor
+	// labels, when set, fills each item's label fields on every read from the
+	// store's attachments, as the real select list does.
+	labels *fakeLabelStore
+}
+
+// fillLabels sets the item's LabelDetails and Labels from the label store.
+func (m *mockWorkItemRepo) fillLabels(item *model.WorkItem) {
+	if m.labels == nil {
+		return
+	}
+	item.LabelDetails = m.labels.itemLabels(item.ID)
+	item.Labels = make([]string, len(item.LabelDetails))
+	for i, l := range item.LabelDetails {
+		item.Labels[i] = l.QualifiedName()
+	}
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -299,6 +315,7 @@ func (m *mockWorkItemRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 		return nil, model.ErrNotFound
 	}
 	cp := *item
+	m.fillLabels(&cp)
 	return &cp, nil
 }
 
@@ -309,6 +326,7 @@ func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uu
 		return nil, model.ErrNotFound
 	}
 	cp := *item
+	m.fillLabels(&cp)
 	return &cp, nil
 }
 
@@ -338,7 +356,9 @@ func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *
 		if filter.ReporterID != nil && item.ReporterID != *filter.ReporterID {
 			continue
 		}
-		matched = append(matched, *item)
+		cp := *item
+		m.fillLabels(&cp)
+		matched = append(matched, cp)
 	}
 
 	total := len(matched)
@@ -1623,6 +1643,7 @@ type workItemTestEnv struct {
 	memberRepo   *mockProjectMemberRepo
 	workflowRepo *mockWorkflowRepo
 	watcherRepo  *mockWatcherRepo
+	eventRepo    *mockWorkItemEventRepo
 }
 
 // newWorkItemTestEnv builds a handler whose user owns project TEST.
@@ -1681,6 +1702,7 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 		memberRepo:   memberRepo,
 		workflowRepo: workflowRepo,
 		watcherRepo:  watcherRepo,
+		eventRepo:    eventRepo,
 	}
 }
 
@@ -1845,7 +1867,7 @@ func TestCreateWorkItem_Handler_RejectsClosedStatus(t *testing.T) {
 func TestCreateWorkItem_Handler_Success(t *testing.T) {
 	h, info, projectKey := workItemTestSetup(t)
 
-	body := `{"type":"task","title":"Upgrade PostgreSQL","priority":"high","labels":["database"]}`
+	body := `{"type":"task","title":"Upgrade PostgreSQL","priority":"high"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/default/projects/TEST/items", bytes.NewBufferString(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("projectKey", projectKey)
@@ -2048,6 +2070,50 @@ func TestGetWorkItem_Handler_Success(t *testing.T) {
 	data := resp["data"].(map[string]interface{})
 	if data["display_id"] != "TEST-1" {
 		t.Fatalf("expected display_id 'TEST-1', got %v", data["display_id"])
+	}
+}
+
+func TestGetWorkItem_Handler_LabelDetailsNeverNull(t *testing.T) {
+	h, info, projectKey := workItemTestSetup(t)
+	createTestWorkItem(t, h, info, projectKey)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/default/projects/TEST/items/1", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("projectKey", projectKey)
+	rctx.URLParams.Add("itemNumber", "1")
+	req = req.WithContext(model.ContextWithAuthInfo(context.WithValue(req.Context(), chi.RouteCtxKey, rctx), info))
+	w := httptest.NewRecorder()
+
+	h.Get(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"labels", "label_details"} {
+		if got := string(resp.Data[field]); got != "[]" {
+			t.Errorf("%s = %s, want []", field, got)
+		}
+	}
+}
+
+func TestToWorkItemResponse_CopiesLabelDetails(t *testing.T) {
+	repoID := uuid.New()
+	item := &model.WorkItem{
+		Labels: []string{"bug", "weaver/tests"},
+		LabelDetails: []model.ItemLabel{
+			{ID: uuid.New(), Name: "bug", Color: "#dc2626", Scope: model.LabelScopeGlobal},
+			{ID: uuid.New(), Name: "tests", Color: "#16a34a", Scope: model.LabelScopeRepository, RepositoryID: &repoID, RepositoryName: "weaver"},
+		},
+	}
+	resp := toWorkItemResponse(item, "TEST", "https://weaver.test", "default")
+	if len(resp.LabelDetails) != 2 || resp.LabelDetails[1].QualifiedName() != "weaver/tests" || resp.Labels[1] != "weaver/tests" {
+		t.Errorf("response labels = %v, details = %+v", resp.Labels, resp.LabelDetails)
 	}
 }
 
@@ -3108,5 +3174,148 @@ func TestDeleteTimeEntry_Handler_Success(t *testing.T) {
 
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// --- Label filters ---
+
+func listWithQuery(t *testing.T, query string) (*mockWorkItemRepo, *httptest.ResponseRecorder) {
+	t.Helper()
+	itemRepo := newMockWorkItemRepo()
+	h, info, projectKey := workItemTestSetupWithItemRepo(t, itemRepo)
+	w := httptest.NewRecorder()
+	h.List(w, srRequest(http.MethodGet, "/?"+query, "", info, map[string]string{"projectKey": projectKey}))
+	return itemRepo, w
+}
+
+func TestListWorkItems_LabelFilters(t *testing.T) {
+	id := uuid.New()
+	itemRepo, w := listWithQuery(t, "labels_all="+id.String()+",+Bug+,,&labels_any=Weaver/API&labels_none=wontfix,%20")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	f := itemRepo.lastFilter
+	if f == nil {
+		t.Fatal("repo List not called")
+	}
+	if got := f.LabelsAll; len(got.IDs) != 1 || got.IDs[0] != id || !slices.Equal(got.Names, []string{"Bug"}) {
+		t.Errorf("LabelsAll = %+v, want id %s and [Bug] (names as typed)", got, id)
+	}
+	if got := f.LabelsAny; len(got.IDs) != 0 || !slices.Equal(got.Names, []string{"Weaver/API"}) {
+		t.Errorf("LabelsAny = %+v, want [Weaver/API]", got)
+	}
+	if got := f.LabelsNone; len(got.IDs) != 0 || !slices.Equal(got.Names, []string{"wontfix"}) {
+		t.Errorf("LabelsNone = %+v, want [wontfix]", got)
+	}
+}
+
+func TestListWorkItems_NoLabelFiltersLeavesListsEmpty(t *testing.T) {
+	itemRepo, w := listWithQuery(t, "labels_all=,+,")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	f := itemRepo.lastFilter
+	if !f.LabelsAll.Empty() || !f.LabelsAny.Empty() || !f.LabelsNone.Empty() {
+		t.Errorf("filter = %+v, want empty label lists", f)
+	}
+}
+
+func TestListWorkItems_LabelAlias(t *testing.T) {
+	itemRepo, w := listWithQuery(t, "label=a,b")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if got := itemRepo.lastFilter.LabelsAll.Names; !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("LabelsAll.Names = %v, want [a b]", got)
+	}
+
+	_, w = listWithQuery(t, "label=a&labels_all=b")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("both params: status %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if !bytes.Contains(w.Body.Bytes(), []byte("cannot use both 'label' and 'labels_all' parameters")) {
+		t.Errorf("body = %s, want the both-params message", w.Body.String())
+	}
+}
+
+func TestListWorkItems_LabelFilterTooLong(t *testing.T) {
+	names := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = "l" + strconv.Itoa(i)
+		}
+		return strings.Join(parts, ",")
+	}
+	for _, param := range []string{"labels_all", "labels_any", "labels_none", "label"} {
+		_, w := listWithQuery(t, param+"="+names(maxLabelFilterEntries+1))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("%s with %d entries: status %d, want 400", param, maxLabelFilterEntries+1, w.Code)
+		} else if !bytes.Contains(w.Body.Bytes(), []byte("too many labels in filter (max 50)")) {
+			t.Errorf("%s: body = %s, want the cap message", param, w.Body.String())
+		}
+	}
+	itemRepo, w := listWithQuery(t, "labels_all="+names(maxLabelFilterEntries))
+	if w.Code != http.StatusOK {
+		t.Fatalf("exactly %d entries: status %d: %s", maxLabelFilterEntries, w.Code, w.Body.String())
+	}
+	if n := len(itemRepo.lastFilter.LabelsAll.Names); n != maxLabelFilterEntries {
+		t.Errorf("names = %d, want %d", n, maxLabelFilterEntries)
+	}
+}
+
+func TestParseLabelFilterList(t *testing.T) {
+	id := uuid.New()
+	got, msg := parseLabelFilterList(" Bug , " + id.String() + ",,ÜNÏ ,50%_off")
+	if msg != "" {
+		t.Fatalf("message = %q", msg)
+	}
+	if len(got.IDs) != 1 || got.IDs[0] != id {
+		t.Errorf("IDs = %v, want [%s]", got.IDs, id)
+	}
+	// Names go to the query as typed; Postgres lower-cases both sides.
+	if want := []string{"Bug", "ÜNÏ", "50%_off"}; !slices.Equal(got.Names, want) {
+		t.Errorf("Names = %v, want %v", got.Names, want)
+	}
+}
+
+// Only the canonical 36-character form is an id; any other spelling of a UUID
+// is a name, as the item write paths and the web app treat it.
+func TestParseLabelFilterList_OnlyCanonicalIDs(t *testing.T) {
+	id := uuid.New()
+	hex := strings.ReplaceAll(id.String(), "-", "")
+	got, msg := parseLabelFilterList(hex + ",{" + id.String() + "},urn:uuid:" + id.String() + "," + strings.ToUpper(id.String()))
+	if msg != "" {
+		t.Fatalf("message = %q", msg)
+	}
+	if len(got.IDs) != 1 || got.IDs[0] != id {
+		t.Errorf("IDs = %v, want only the upper-case canonical [%s]", got.IDs, id)
+	}
+	if want := []string{hex, "{" + id.String() + "}", "urn:uuid:" + id.String()}; !slices.Equal(got.Names, want) {
+		t.Errorf("Names = %v, want %v", got.Names, want)
+	}
+}
+
+func TestGlobalItems_LabelFilters(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	id := uuid.New()
+	w := e.get(t, "?labels_all="+id.String()+",Bug&labels_any=weaver/api&labels_none=wontfix", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	f := e.itemRepo.lastFilter
+	if len(f.LabelsAll.IDs) != 1 || f.LabelsAll.IDs[0] != id || !slices.Equal(f.LabelsAll.Names, []string{"Bug"}) ||
+		!slices.Equal(f.LabelsAny.Names, []string{"weaver/api"}) || !slices.Equal(f.LabelsNone.Names, []string{"wontfix"}) {
+		t.Errorf("filter = %+v / %+v / %+v", f.LabelsAll, f.LabelsAny, f.LabelsNone)
+	}
+
+	w = e.get(t, "?label=a,b", true)
+	if w.Code != http.StatusOK || !slices.Equal(e.itemRepo.lastFilter.LabelsAll.Names, []string{"a", "b"}) {
+		t.Errorf("alias: status %d, LabelsAll = %+v", w.Code, e.itemRepo.lastFilter.LabelsAll)
+	}
+	if w = e.get(t, "?label=a&labels_all=b", true); w.Code != http.StatusBadRequest {
+		t.Errorf("both params: status %d, want 400", w.Code)
+	}
+	if w = e.get(t, "?labels_none="+strings.Repeat("x,", maxLabelFilterEntries+1)+"y", true); w.Code != http.StatusBadRequest {
+		t.Errorf("too many: status %d, want 400", w.Code)
 	}
 }

@@ -14,6 +14,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Tabs } from '@/components/ui/Tabs'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { Avatar } from '@/components/ui/Avatar'
+import { LabelChip } from '@/components/labels/LabelChip'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
@@ -21,7 +22,7 @@ import { ScrollableRow } from '@/components/ui/ScrollableRow'
 import { MilestoneDueDate, MilestoneProgress } from '@/components/milestones/MilestoneProgress'
 import { progressPercent } from '@/utils/milestoneProgress'
 import { formatDuration } from '@/utils/duration'
-import type { Milestone, UpdateMilestoneInput } from '@/api/milestones'
+import type { Milestone, MilestoneStats, UpdateMilestoneInput } from '@/api/milestones'
 import type { WorkItem } from '@/api/workitems'
 import type { ProjectMember } from '@/api/projects'
 import { getLocalizedError } from '@/utils/apiError'
@@ -234,8 +235,8 @@ export function MilestoneDashboardPage() {
           )}
 
           {/* Label Breakdown */}
-          {stats && Object.keys(stats.by_label).length > 0 && (
-            <LabelBreakdown labels={stats.by_label} />
+          {stats && (Object.keys(stats.by_label).length > 0 || (stats.label_counts?.length ?? 0) > 0) && (
+            <LabelBreakdown stats={stats} />
           )}
 
           {/* Time Tracking */}
@@ -511,23 +512,34 @@ function BreakdownChart({
 
 // --- Label Breakdown ---
 
-function LabelBreakdown({ labels }: { labels: Record<string, number> }) {
+function LabelBreakdown({ stats }: { stats: MilestoneStats }) {
   const { t } = useTranslation()
-  const entries = Object.entries(labels).sort((a, b) => b[1] - a[1])
+  const counted = stats.label_counts ?? []
+  // Older servers send only `by_label`, keyed by qualified name: draw those as plain pills.
+  const fallback = Object.entries(stats.by_label).sort((a, b) => b[1] - a[1])
 
   return (
     <div>
       <h3 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-3">{t('milestone.dashboard.byLabel')}</h3>
       <div className="flex flex-wrap gap-2">
-        {entries.map(([label, count]) => (
-          <span
-            key={label}
-            className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 dark:border-gray-700 px-3 py-1 text-xs text-gray-700 dark:text-gray-300"
-          >
-            {label}
-            <span className="font-medium text-gray-900 dark:text-gray-100">{count}</span>
-          </span>
-        ))}
+        {counted.length > 0
+          ? [...counted]
+              .sort((a, b) => b.count - a.count)
+              .map(({ label, count }) => (
+                <span key={label.id} className="inline-flex items-center gap-1.5">
+                  <LabelChip label={label} />
+                  <span className="text-xs font-medium text-gray-900 dark:text-gray-100">{count}</span>
+                </span>
+              ))
+          : fallback.map(([label, count]) => (
+              <span
+                key={label}
+                className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 dark:border-gray-700 px-3 py-1 text-xs text-gray-700 dark:text-gray-300"
+              >
+                {label}
+                <span className="font-medium text-gray-900 dark:text-gray-100">{count}</span>
+              </span>
+            ))}
       </div>
     </div>
   )

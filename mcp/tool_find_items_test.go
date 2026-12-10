@@ -77,13 +77,16 @@ func TestFindItems_ProjectFiltersResolveNamesAndRowsPrintNames(t *testing.T) {
 	}
 	q := findItemsQuery(t, api, "/api/v1/default/projects/TF/items")
 	for k, want := range map[string]string{
-		"status": "in_progress", "assignees": "u1", "milestones": "m1", "repositories": "repo1", "label": "ui,api",
+		"status": "in_progress", "assignees": "u1", "milestones": "m1", "repositories": "repo1", "labels_all": "ui,api",
 		"queue": "q1", "parent": "uuid-TF-1", "has_parent": "true", "has_sub_items": "false", "dependency": "blocked",
 		"q": "login", "sort": "priority", "order": "asc", "limit": "2", "cursor": "c-1", "type": "bug,task", "priority": "high",
 	} {
 		if got := q.Get(k); got != want {
 			t.Errorf("query %s = %q, want %q", k, got, want)
 		}
+	}
+	if q.Has("label") {
+		t.Errorf("label sent as the deprecated ?label=: %v", q)
 	}
 	for _, want := range []string{
 		"2 of 120 matching", "- TF-7 [task] Item 7 · open · medium · Ann Lee · milestone v1 · labels ui · parent TF-1 · sub-items 1/4 done (1 blocked) · BLOCKED by 2 · repos weaver · due 2026-12-20",
@@ -145,6 +148,28 @@ func TestFindItems_ProjectWithStatusCategoryNarrowsTheGlobalRoute(t *testing.T) 
 	}
 	if !strings.Contains(text, "No work items match.") {
 		t.Errorf("want the empty message:\n%s", text)
+	}
+}
+
+// label means "carries all of these" on the global route too, sent as
+// labels_all (the API's ?label= is its deprecated alias; both together is a 400).
+func TestFindItems_LabelIsSentAsLabelsAllAcrossProjects(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.data("GET /api/v1/default/projects/TF/members", []map[string]any{})
+	api.on("GET /api/v1/items", findItemsPage([]map[string]any{
+		itemJSON("TF", 5, map[string]any{"namespace_slug": "default", "labels": []string{"bug", "weaver/api"}}),
+	}, 1, ""))
+	text, isErr := runTool(t, handleFindItems, map[string]any{"label": []string{"bug", "weaver/api"}})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	q := findItemsQuery(t, api, "/api/v1/items")
+	if q.Get("labels_all") != "bug,weaver/api" || q.Has("label") {
+		t.Errorf("want labels_all=bug,weaver/api and no label; got %v", q)
+	}
+	if !strings.Contains(text, "labels bug, weaver/api") {
+		t.Errorf("want the row's labels:\n%s", text)
 	}
 }
 

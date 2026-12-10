@@ -1,4 +1,5 @@
 import { api, nsPrefix } from './client'
+import type { ItemLabel } from './labelTypes'
 import { hierarchyToQueryParams, type SubItemSummary } from '@/utils/subItems'
 import type { BlockerSummary, Dependency, WorkItemWarning } from '@/utils/dependencies'
 
@@ -106,7 +107,10 @@ export interface WorkItem {
   sub_item_summary?: SubItemSummary | null
   blocker_summary?: BlockerSummary
   visibility: string
+  /** Qualified label names (`repo/name` for a repository label). */
   labels: string[]
+  /** The labels with their colours and scopes, for drawing chips. */
+  label_details: ItemLabel[]
   repositories?: WorkItemRepoSummary[]
   complexity: number | null
   custom_fields: Record<string, unknown>
@@ -155,7 +159,12 @@ export interface WorkItemFilter {
   queue?: string
   milestone?: string[]
   repositories?: string[]
-  label?: string
+  /** Label ids or names an item must all have. */
+  labels_all?: string[]
+  /** Label ids or names an item must have at least one of. */
+  labels_any?: string[]
+  /** Label ids or names an item must have none of. */
+  labels_none?: string[]
   hierarchy?: string[]
   parent?: string
   has_parent?: boolean
@@ -345,7 +354,9 @@ export function workItemFilterParams(filter: WorkItemFilter): URLSearchParams {
   if (filter.queue) params.set('queue', filter.queue)
   if (filter.milestone?.length) params.set('milestones', filter.milestone.join(','))
   if (filter.repositories?.length) params.set('repositories', filter.repositories.join(','))
-  if (filter.label) params.set('label', filter.label)
+  if (filter.labels_all?.length) params.set('labels_all', filter.labels_all.join(','))
+  if (filter.labels_any?.length) params.set('labels_any', filter.labels_any.join(','))
+  if (filter.labels_none?.length) params.set('labels_none', filter.labels_none.join(','))
   if (filter.dependency) params.set('dependency', filter.dependency)
   appendHierarchyFilterParams(params, filter)
   if (filter.cursor) params.set('cursor', filter.cursor)

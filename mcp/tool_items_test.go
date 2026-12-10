@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -252,19 +253,94 @@ func TestUpdateItems_ResolvesNamesAndClears(t *testing.T) {
 	}
 }
 
+// writeValidationError answers like the API's writeErrorKeyed
+// (api/internal/handler/response.go): a message with its error_key and params.
+func writeValidationError(w http.ResponseWriter, status int, key, message string, params map[string]string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+		"code": "VALIDATION_ERROR", "error_key": key, "message": message, "params": params,
+	}})
+}
+
+// add_labels and remove_labels go to the API's atomic label endpoint, one
+// POST per item with no read of the item first; labels (replace them all)
+// stays a PATCH of the item.
 func TestUpdateItems_LabelsAddAndRemove(t *testing.T) {
 	api := newFakeAPI(t)
 	api.projects("default/TF")
-	api.data("GET /api/v1/default/projects/TF/items/1", itemJSON("TF", 1, map[string]any{"labels": []string{"a", "b"}}))
-	api.data("PATCH /api/v1/default/projects/TF/items/1", itemJSON("TF", 1, nil))
-	if text, isErr := runTool(t, handleUpdateItems, map[string]any{
-		"updates": []map[string]any{{"items": []string{"TF-1"}, "add_labels": []string{"c", "a"}, "remove_labels": []string{"b"}}},
-	}); isErr {
+	api.onPrefix("POST", "/api/v1/default/projects/TF/items/", func(w http.ResponseWriter, r *http.Request) {
+		var n int
+		fmt.Sscanf(strings.TrimPrefix(r.URL.Path, "/api/v1/default/projects/TF/items/"), "%d", &n)
+		writeAPIData(w, itemJSON("TF", n, map[string]any{"labels": []string{"a", "weaver/api"}}), nil)
+	})
+	api.data("PATCH /api/v1/default/projects/TF/items/3", itemJSON("TF", 3, nil))
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{
+			{"items": []string{"TF-1", "TF-2"}, "add_labels": []string{"a", "weaver/api"}, "remove_labels": []string{"b"}},
+			{"items": []string{"TF-3"}, "labels": []string{"a"}},
+		},
+	})
+	if isErr {
 		t.Fatalf("error result: %s", text)
 	}
-	got := fmt.Sprint(bodyOf(t, api.sent("PATCH ")[0])["labels"])
-	if got != "[a c]" {
-		t.Errorf("labels = %s, want [a c]", got)
+	for _, n := range []int{1, 2} {
+		posts := callsTo(api, fmt.Sprintf("POST /api/v1/default/projects/TF/items/%d/labels", n))
+		if len(posts) != 1 {
+			t.Fatalf("TF-%d: made %d label requests, want 1; requests: %v", n, len(posts), api.requests())
+		}
+		body := bodyOf(t, posts[0])
+		if fmt.Sprint(body["add"]) != "[a weaver/api]" || fmt.Sprint(body["remove"]) != "[b]" {
+			t.Errorf("TF-%d: body = %v, want add [a weaver/api] and remove [b]", n, body)
+		}
+	}
+	if got := fmt.Sprint(bodyOf(t, callsTo(api, "PATCH /api/v1/default/projects/TF/items/3")[0])["labels"]); got != "[a]" {
+		t.Errorf("labels replace: PATCH labels = %s, want [a]", got)
+	}
+	for _, r := range api.requests() {
+		if strings.HasPrefix(r, "GET /api/v1/default/projects/TF/items") || strings.HasPrefix(r, "PATCH /api/v1/default/projects/TF/items/1") {
+			t.Errorf("add_labels must not read or PATCH the item: %s", r)
+		}
+	}
+	if !strings.Contains(text, "- TF-1: added labels a, weaver/api, removed labels b") || !strings.Contains(text, "Done: 3 of 3") {
+		t.Errorf("want one line per item naming the change:\n%s", text)
+	}
+}
+
+// An API refusal of one item's labels (an unknown name, an ambiguous one, the
+// 50-label limit) is reported for that item with the API's message, and the
+// batch goes on.
+func TestUpdateItems_LabelRefusalForOneItemDoesNotStopTheRest(t *testing.T) {
+	api := newFakeAPI(t)
+	api.projects("default/TF")
+	api.onPrefix("POST", "/api/v1/default/projects/TF/items/", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/default/projects/TF/items/2/labels":
+			writeValidationError(w, http.StatusBadRequest, "label_not_found", "no label named nope applies to this item", map[string]string{"names": "nope"})
+		case "/api/v1/default/projects/TF/items/3/labels":
+			writeValidationError(w, http.StatusBadRequest, "label_limit_exceeded", "a work item can have at most 50 labels", map[string]string{"max": "50"})
+		default:
+			writeAPIData(w, itemJSON("TF", 1, nil), nil)
+		}
+	})
+	text, isErr := runTool(t, handleUpdateItems, map[string]any{
+		"updates": []map[string]any{{"items": []string{"TF-1", "TF-2", "TF-3", "TF-4"}, "add_labels": []string{"nope"}}},
+	})
+	if isErr {
+		t.Fatalf("two of four succeeded: not an error result: %s", text)
+	}
+	for _, want := range []string{
+		"Done: 2 of 4",
+		"FAILED TF-2: no label named nope applies to this item (HTTP 400, error_key label_not_found, names=nope)",
+		"FAILED TF-3: a work item can have at most 50 labels (HTTP 400, error_key label_limit_exceeded, max=50)",
+		"- TF-4: added labels nope",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("result lacks %q:\n%s", want, text)
+		}
+	}
+	if n := len(api.sent("POST ")); n != 4 {
+		t.Errorf("made %d label requests, want 4", n)
 	}
 }
 

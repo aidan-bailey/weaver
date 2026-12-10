@@ -76,7 +76,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
         onScroll={() => {
           if (pane.current !== null) metrics.current = measure(pane.current)
         }}
-        className="min-h-0 flex-1 overflow-y-auto pr-1"
+        className="min-h-24 flex-1 overflow-y-auto overscroll-contain pr-1"
       >
         {held !== undefined && held.skipped > 0 && <p className={`text-xs ${MUTED}`}>{t('agent.turns.skipped')}</p>}
         {held !== undefined && held.earlier !== null && (
@@ -100,9 +100,14 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
           </p>
         )}
       </div>
-      {/* A disabled fieldset disables every button and field inside it. */}
-      <fieldset disabled={readOnly} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
-        {session.group === 'needs_you' && <NeedsYou projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} session={session} />}
+      {/* A disabled fieldset disables every button and field inside it. It shrinks before the turns above lose
+          their minimum height: the needs-you box scrolls inside itself, and the reply box always shows whole. */}
+      <fieldset disabled={readOnly} className="m-0 flex min-h-0 min-w-0 flex-col gap-3 border-0 p-0">
+        {session.group === 'needs_you' && (
+          <div className="min-h-0 overflow-y-auto overscroll-contain">
+            <NeedsYou projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} session={session} />
+          </div>
+        )}
         <ReplyBox
           projectKey={projectKey}
           itemNumber={itemNumber}

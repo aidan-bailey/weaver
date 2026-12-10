@@ -50,3 +50,6 @@ docker/data/
 
 # Git worktrees
 .worktrees/
+
+# A bare `go build` in mcp/ writes its binary here; the real builds write to build/.
+/mcp/mcp

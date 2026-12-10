@@ -17,8 +17,8 @@ Labels written `<repository>/<label>` name the areas of that repository this wor
 
 ## How to work
 
-- Before you start, read PROJ-23 and its latest comments with the weaver MCP tools get_work_item and list_comments.
-- When you start, comment on PROJ-23 with a short plan (add_comment).
+- Before you start, read PROJ-23 and its latest comments with one call to the weaver MCP tool get_items.
+- When you start, comment on PROJ-23 with a short plan (add_comments).
 - Ask your questions here, in this session: they appear in the item's agent chat in Weaver.
 - When you finish, comment on PROJ-23 with a summary, your branch and any pull request.
 - Prefix every commit message with [PROJ-23].

@@ -43,7 +43,7 @@ export function DockPin({ row, namespace }: DockPinProps): ReactElement | null {
     <section
       aria-label={t('dock.pin.label')}
       data-testid="dock-pin"
-      className="max-h-[40dvh] shrink-0 overflow-y-auto border-b border-gray-200 px-4 py-3 dark:border-gray-700"
+      className="max-h-[40dvh] shrink-0 overflow-y-auto overscroll-contain border-b border-gray-200 px-4 py-3 dark:border-gray-700"
     >
       {pinFolded ? (
         <div className="flex items-center gap-2 text-sm">

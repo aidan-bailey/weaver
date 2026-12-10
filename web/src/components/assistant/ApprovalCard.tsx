@@ -2,7 +2,9 @@ import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ShieldQuestion } from 'lucide-react'
 import type { TranscriptItem } from '@/utils/assistantTranscript'
-import { parseTransitionActionChange } from '@/utils/transitionActionApproval'
+import { parseApprovalBatch } from '@/utils/approvalBatch'
+import { parseTransitionActionsSave } from '@/utils/transitionActionApproval'
+import { BatchApproval } from './BatchApproval'
 import { TransitionActionApproval } from './TransitionActionApproval'
 
 interface ApprovalCardProps {
@@ -25,16 +27,22 @@ export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): React
       </div>
     )
   }
-  const change = parseTransitionActionChange(item.tool ?? '', item.input)
+  // An input the cards do not recognise, or none (the runner drops one past
+  // 128 KiB), leaves the summary line alone.
+  const save = parseTransitionActionsSave(item.tool ?? '', item.input)
+  const batch = save ? null : parseApprovalBatch(item.tool ?? '', item.input)
   return (
     <div
       className="rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-700/60 dark:bg-amber-900/20"
       data-testid="assistant-approval"
     >
-      {change ? (
-        <TransitionActionApproval change={change} />
+      {save ? (
+        <TransitionActionApproval save={save} />
       ) : (
-        <p className="font-mono text-sm text-gray-900 dark:text-gray-100 break-words">{item.summary || item.tool}</p>
+        <>
+          <p className="font-mono text-sm text-gray-900 dark:text-gray-100 break-words">{item.summary || item.tool}</p>
+          {batch && <BatchApproval batch={batch} />}
+        </>
       )}
       <div className="mt-2 flex flex-wrap gap-2">
         <button

@@ -20,6 +20,16 @@ import { descriptionPreview, groupIntoColumns, isClosedCategory, type BoardColum
 
 const COLUMN_WIDTH = 304 // 288px (w-72) + 16px gap (gap-4 = 1rem)
 
+/**
+ * The root of a page that shows a board. From lg up the page is as tall as the window allows and the
+ * board takes what the rows above it leave, so the cards scroll inside the board, under the column
+ * names, with the board's horizontal scrollbar at the foot of the window. Below lg the page scrolls
+ * as any other does. The board must be a direct child of this root.
+ */
+export const BOARD_PAGE_CLASS = 'space-y-4 lg:flex lg:h-(--app-fill-h) lg:flex-col'
+
+const BOARD_ROOT_CLASS = 'relative lg:flex lg:min-h-0 lg:flex-1 lg:flex-col'
+
 const categoryDot: Record<string, string> = {
   todo: 'bg-gray-400',
   in_progress: 'bg-blue-400',
@@ -168,7 +178,7 @@ export function WorkItemBoard<T extends WorkItem>({
   }, [])
 
   return (
-    <div className="relative">
+    <div className={BOARD_ROOT_CLASS}>
       {banner}
       {canScrollLeft && (
         <div className="absolute left-0 top-0 bottom-0 z-20 pointer-events-none" style={{ width: 0 }}>
@@ -194,66 +204,71 @@ export function WorkItemBoard<T extends WorkItem>({
           </button>
         </div>
       )}
-      <div ref={scrollContainerRef} className="flex gap-4 overflow-x-auto pb-4">
-        {columns.map((column, index) => {
-          const isValidTarget = draggedItem !== null && canDropOn(column.key)
-          const isHovered = hoveredColumn === column.key
-          const columnClasses = isHovered
-            ? 'border-2 border-dashed border-indigo-400 dark:border-indigo-500 bg-indigo-50/50 dark:bg-indigo-900/20 rounded-lg'
-            : isValidTarget
-              ? 'border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg'
-              : draggedItem !== null
-                ? 'border-2 border-transparent rounded-lg opacity-60'
-                : ''
-          const headingId = `${idPrefix}-column-${index}`
-          const columnItems = itemsByColumn.get(column.key) ?? []
-          const completed = strikethroughCompleted && isClosedCategory(column.category)
+      <div ref={scrollContainerRef} className="overflow-x-auto pb-4 lg:min-h-80 lg:flex-1">
+        {/* At least as tall as the scrolling box, so a short column is a drop target all the way down. */}
+        <div className="flex min-h-full gap-4">
+          {columns.map((column, index) => {
+            const isValidTarget = draggedItem !== null && canDropOn(column.key)
+            const isHovered = hoveredColumn === column.key
+            const columnClasses = isHovered
+              ? 'border-2 border-dashed border-indigo-400 dark:border-indigo-500 bg-indigo-50/50 dark:bg-indigo-900/20 rounded-lg'
+              : isValidTarget
+                ? 'border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg'
+                : draggedItem !== null
+                  ? 'border-2 border-transparent rounded-lg opacity-60'
+                  : ''
+            const headingId = `${idPrefix}-column-${index}`
+            const columnItems = itemsByColumn.get(column.key) ?? []
+            const completed = strikethroughCompleted && isClosedCategory(column.category)
 
-          return (
-            <section
-              key={column.key}
-              aria-labelledby={headingId}
-              className={`min-w-[280px] w-72 shrink-0 p-2 transition-colors ${columnClasses}`}
-              onDragOver={(e) => handleColumnDragOver(e, column.key)}
-              onDragEnter={(e) => handleColumnDragEnter(e, column.key)}
-              onDragLeave={(e) => handleColumnDragLeave(e, column.key)}
-              onDrop={(e) => handleColumnDrop(e, column.key)}
-            >
-              <div className="flex items-center gap-2 mb-3 px-1">
-                <span className={`w-2.5 h-2.5 rounded-full ${categoryDot[column.category] ?? 'bg-gray-400'}`} />
-                <h3 id={headingId} className="text-sm font-medium text-gray-700 dark:text-gray-300">{column.label}</h3>
-                <span className="text-xs text-gray-400 dark:text-gray-500">{columnItems.length}</span>
-              </div>
-              <ul className="space-y-2">
-                {columnItems.map((item) => (
-                  <li key={item.id}>
-                    <BoardCard
-                      item={item}
-                      href={hrefFor(item)}
-                      idBadge={idBadge}
-                      namespaceSlug={namespaceOf?.(item)}
-                      statuses={statusesFor?.(item)}
-                      showStatus={statusesFor !== undefined}
-                      agentSession={agentSessions?.get(item.id)}
-                      moves={moves}
-                      isDragging={draggedItem?.id === item.id}
-                      isPending={isPending?.(item) ?? false}
-                      isCompleted={completed}
-                      onOpen={() => onOpen(item)}
-                      onMiddleClick={() => openInNewWindow(hrefFor(item))}
-                      onDragStart={() => setDraggedItem(item)}
-                      onDragEnd={() => {
-                        setDraggedItem(null)
-                        setHoveredColumn(null)
-                        dragCounterRef.current.clear()
-                      }}
-                    />
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )
-        })}
+            return (
+              <section
+                key={column.key}
+                aria-labelledby={headingId}
+                className={`min-w-[280px] w-72 shrink-0 p-2 transition-colors ${columnClasses}`}
+                onDragOver={(e) => handleColumnDragOver(e, column.key)}
+                onDragEnter={(e) => handleColumnDragEnter(e, column.key)}
+                onDragLeave={(e) => handleColumnDragLeave(e, column.key)}
+                onDrop={(e) => handleColumnDrop(e, column.key)}
+              >
+                {/* Pinned to the top of the board while its cards scroll under it, on the page's background,
+                    out to the column's padding so no card shows beside or above it. */}
+                <div className="sticky top-0 z-10 -mx-2 -mt-2 mb-1 flex items-center gap-2 bg-gray-50 px-3 pt-2 pb-2 dark:bg-gray-900">
+                  <span className={`w-2.5 h-2.5 rounded-full ${categoryDot[column.category] ?? 'bg-gray-400'}`} />
+                  <h3 id={headingId} className="text-sm font-medium text-gray-700 dark:text-gray-300">{column.label}</h3>
+                  <span className="text-xs text-gray-400 dark:text-gray-500">{columnItems.length}</span>
+                </div>
+                <ul className="space-y-2">
+                  {columnItems.map((item) => (
+                    <li key={item.id}>
+                      <BoardCard
+                        item={item}
+                        href={hrefFor(item)}
+                        idBadge={idBadge}
+                        namespaceSlug={namespaceOf?.(item)}
+                        statuses={statusesFor?.(item)}
+                        showStatus={statusesFor !== undefined}
+                        agentSession={agentSessions?.get(item.id)}
+                        moves={moves}
+                        isDragging={draggedItem?.id === item.id}
+                        isPending={isPending?.(item) ?? false}
+                        isCompleted={completed}
+                        onOpen={() => onOpen(item)}
+                        onMiddleClick={() => openInNewWindow(hrefFor(item))}
+                        onDragStart={() => setDraggedItem(item)}
+                        onDragEnd={() => {
+                          setDraggedItem(null)
+                          setHoveredColumn(null)
+                          dragCounterRef.current.clear()
+                        }}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )
+          })}
+        </div>
       </div>
     </div>
   )

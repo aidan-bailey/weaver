@@ -1,11 +1,20 @@
 import type { AssistantEvent } from '@/api/assistantTypes'
 
-/** Weaver MCP tools that only read, by the prefix of their name. */
-const READ_PREFIXES = ['get_', 'list_', 'search_', 'download_', 'whoami', 'inbox_count']
+/**
+ * The name prefixes of the Weaver MCP tools that only read. The naming rule of
+ * `mcp/toolset.json` gives every read tool one of them and no other tool any.
+ */
+export const READ_PREFIXES: readonly string[] = ['get_', 'find_', 'read_', 'search_']
 
 /** A tool's bare name, without Claude Code's `mcp__<server>__` prefix. */
-function bareToolName(tool: string): string {
+export function bareToolName(tool: string): string {
   return tool.replace(/^mcp__.+?__/, '')
+}
+
+/** Whether a Weaver MCP tool only reads, by its name. */
+export function isReadTool(tool: string): boolean {
+  const name = bareToolName(tool)
+  return READ_PREFIXES.some((p) => name.startsWith(p))
 }
 
 /**
@@ -16,6 +25,5 @@ function bareToolName(tool: string): string {
 export function assistantEventChangesData(e: AssistantEvent): boolean {
   if (e.type === 'turn_done') return true
   if (e.type !== 'tool_finished' || e.is_error || !e.tool) return false
-  const name = bareToolName(e.tool)
-  return !READ_PREFIXES.some((p) => name.startsWith(p))
+  return !isReadTool(e.tool)
 }

@@ -55,7 +55,8 @@ export function ItemsPageHeader({ title, headingLevel, viewMode, onViewChange, s
   const Heading = headingLevel === 1 ? 'h1' : 'h2'
   return (
     <div className="sticky-page-header flex items-center gap-4">
-      <Heading className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">{title}</Heading>
+      {/* The one part that gives way on a narrow screen: the toggle and the New button stay whole. */}
+      <Heading className="min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-gray-100">{title}</Heading>
       <div className="grid grid-cols-3 rounded-md shadow-sm shrink-0">
         <button
           aria-pressed={viewMode === 'list'}

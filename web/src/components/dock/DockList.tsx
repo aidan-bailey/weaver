@@ -132,7 +132,7 @@ export function DockList({ id, model, label, filterLabel, emptyText, namespaceNa
           className="w-full rounded-md border border-gray-300 bg-white px-2.5 py-1.5 text-sm text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
         />
       </div>
-      <nav ref={listRef} aria-label={label} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 py-2">
+      <nav ref={listRef} aria-label={label} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-2 py-2">
         {shown.general && (
           <button
             type="button"

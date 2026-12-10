@@ -64,14 +64,13 @@ type Event struct {
 	Input json.RawMessage `json:"input,omitempty"`
 }
 
-// TurnRequest is one user turn sent to the runner. WeaverAPIKey, Namespace,
+// TurnRequest is one user turn sent to the runner. WeaverAPIKey,
 // SystemPrompt, Model and Effort are used only when the turn starts a new
 // claude process; an empty Model or Effort leaves the runner's default.
 type TurnRequest struct {
 	Text            string `json:"text"`
 	SystemPrompt    string `json:"system_prompt"`
 	WeaverAPIKey    string `json:"weaver_api_key"`
-	Namespace       string `json:"namespace"`
 	ResumeSessionID string `json:"resume_session_id,omitempty"`
 	Model           string `json:"model,omitempty"`
 	Effort          string `json:"effort,omitempty"`
@@ -116,20 +115,16 @@ type LiveList struct {
 }
 
 // ReadOnlyTools are the Weaver MCP tools (short names) that run without
-// approval. Every other Weaver tool asks the user first.
+// approval: the read tools of mcp/toolset.json's assistant set. Every other
+// Weaver tool asks the user first. The assistant's server registers that set
+// alone (WEAVER_TOOLSET=assistant), so the tools it must never have, which
+// handle credentials or the runner's own files, do not exist for it.
 var ReadOnlyTools = []string{
-	"whoami", "get_work_item", "list_work_items", "list_comments", "list_projects", "get_project",
-	"list_statuses", "list_events", "list_relations", "list_attachments", "list_time_entries",
-	"list_project_repositories", "list_members", "search_users", "list_milestones", "get_milestone",
-	"list_queues", "get_queue", "list_inbox", "inbox_count", "list_namespaces", "list_sub_items",
-	"set_namespace",
-	"list_repository_branches", "list_repository_files", "read_repository_file", "search_repository_code",
-	"search_memories", "read_memory", "semantic_search",
-	"list_workflows", "get_workflow", "list_transition_actions",
-	"list_labels",
+	"get_items", "find_items", "get_projects", "read_code", "search_code", "find_memories",
+	"get_workflows", "find_users",
 }
 
-// DisallowedTools are the Weaver MCP tools (short names) the assistant never
-// gets: credential handling, and tools that read or write the runner's own
-// filesystem.
-var DisallowedTools = []string{"login", "logout", "download_attachment", "upload_attachment"}
+// AlwaysAskTools are the Weaver MCP tools (short names) that ask the user
+// every time, even after "approve for this chat": what they destroy cannot be
+// put back.
+var AlwaysAskTools = []string{"delete"}

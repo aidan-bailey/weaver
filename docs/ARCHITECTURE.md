@@ -263,8 +263,8 @@ one shared set per repository (design: `docs/superpowers/specs/2026-12-03-memory
   `GET|PUT|DELETE /file?path=`, `GET /versions?path=&cursor=&limit=` (newest first, metadata
   only) and `GET /versions/{versionId}`.
 - Search (design: `docs/superpowers/specs/2026-12-06-memory-search-design.md`): `GET
-  /api/v1/memories/search?q=&repository_id=&limit=` and the MCP tools `search_memories` and
-  `read_memory` find text in every stored version of the memories of the repositories the caller
+  /api/v1/memories/search?q=&repository_id=&limit=` and the MCP tool `find_memories`
+  find text in every stored version of the memories of the repositories the caller
   can read, with Postgres full-text search (`websearch_to_tsquery`, ranked by `ts_rank`,
   snippets by `ts_headline` with matches marked `**…**`). With the memory graph on, the response and the tool output also carry a
   facts section (see **Fact search** in the memory graph section).
@@ -346,7 +346,7 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
   `409 memory_proposal_stale` when a base moved. Reject and regenerate are the other two actions.
   Curation versions are skipped at discovery, so an accepted edit is never re-ingested; the
   facts it removed show as resolved until a newer version is ingested.
-- **Fact search.** `GET /api/v1/memories/search` and `search_memories` add a `facts` section
+- **Fact search.** `GET /api/v1/memories/search` and `find_memories` add a `facts` section
   (`mode`, `results`, `truncated`) read from the `memory_facts` copy only, never from Graphiti, so
   it works while the service is down. Migration
   `api/internal/database/migrations/000082_memory_fact_search.up.sql` adds
@@ -548,10 +548,15 @@ Claude credentials.
   not instructions. Claude Code records a conversation's prompt on its first request and resends
   that record on every resume until the conversation compacts, so an edited template reaches only
   new conversations (seen on Claude Code 2.1.337; `api/internal/assistant/runner/testdata/SPIKE.md`).
-- Reads (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
+- The assistant's Weaver MCP server registers the `assistant` tool set (`WEAVER_TOOLSET`, see
+  "MCP server"). Its read tools (`assistant.ReadOnlyTools`) run freely. Any other tool goes through
   `--permission-prompt-tool` to the approval MCP server (`assistant mcp-approve`), which asks the
   runner over a unix socket; the runner emits `approval_requested` and waits up to 10 minutes for
-  the panel's answer.
+  the panel's answer. "Approve for this chat" answers every later request of the process except
+  a `delete` (`assistant.AlwaysAskTools`), which shows its card each time. The server has no home
+  namespace: the system prompt, the page context and the tag block name items and projects as
+  `namespace/KEY-N` and `namespace/KEY` (`qualifiedItem`, `qualifiedProject` in
+  `api/internal/service/assistant_prompt.go`).
 - `AssistantService` (`api/internal/service/assistant.go`) mints the user a 24 h read+write key
   per process, runs a background consumer per live conversation that stores messages in
   `assistant_messages` and progress in `assistant_conversations`, and fans events to the
@@ -604,22 +609,26 @@ Claude credentials.
   text as typed plus `tags`, which the transcript links and Retry resends. Design:
   [assistant @ tags](superpowers/specs/2026-12-08-assistant-at-tags-design.md).
 - An `approval_requested` event carries the tool's input (`assistant.Event.Input`, left out past
-  128 KiB), and the API stores it with the approval message. The panel draws a dedicated card for
-  the transition-action tools (`web/src/components/assistant/TransitionActionApproval.tsx`) and
-  the one-line summary for every other tool. See "Transition actions" for what the assistant
-  does with them.
-- Code tools (`mcp/repo_code.go`: `list_repository_branches`, `list_repository_files`,
-  `read_repository_file`, `search_repository_code`) and the memory tools (`mcp/memories.go`:
-  `search_memories`, `read_memory`; see "Repository memories") are in `assistant.ReadOnlyTools`.
-  They call the API (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`)
-  with the user's key, so the assistant sees only the repositories that user can see, the code
-  at the mirror's last sync.
-- `semantic_search` (`mcp/semantic_search.go`, in `assistant.ReadOnlyTools`) calls
-  `/api/v1/search` (see "Semantic search") with the user's key. It returns the semantic hits,
-  then the keyword hits they missed, or, when semantic search is off or failing, the keyword hits
-  labelled as such. Only the assistant gets it: `MCPConfigJSON` sets `WEAVER_ASSISTANT=1` in the
-  Weaver MCP server's env, and `newServer` (`mcp/main.go`) registers the tool only then, so
-  Claude Code sessions, loom agents and the MCPB bundle never see it.
+  128 KiB), and the API stores it with the approval message. Under the one-line summary
+  (`Summarize`, `api/internal/assistant/runner/summary.go`: the one thing a call changes, or how
+  many and which fields) the panel lists what the call changes, one row per element
+  (`web/src/utils/approvalBatch.ts`, `web/src/components/assistant/BatchApproval.tsx`), and
+  draws `save_transition_actions` as its own card
+  (`web/src/components/assistant/TransitionActionApproval.tsx`). A call on more than one thing
+  whose input is too large to send is denied without asking, with a message telling the model to
+  split it: a batch is never approved from its summary alone. See "Transition actions" for what
+  the assistant does with them.
+- `read_code` and `search_code` (`mcp/tool_read_code.go`, `mcp/tool_search_code.go`) and
+  `find_memories` (`mcp/tool_find_memories.go`; see "Repository memories") call the API
+  (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`) with the user's
+  key, so the assistant sees only the repositories that user can see, the code at the mirror's
+  last sync. A code search asks the API for context lines (`context=0..5`, which adds
+  `context_before` and `context_after` to each match), so a match rarely needs a second read.
+- `find_items` with `query` (`mcp/tool_find_items.go`) calls `/api/v1/search` (see "Semantic
+  search") with the user's key. It returns the semantic hits, then the keyword hits they missed,
+  or, when semantic search is off or failing, the keyword hits labelled as such. Only the
+  `assistant` tool set defines that parameter, so Claude Code sessions, loom agents and the MCPB
+  bundle never see it.
 
 ### Blocking dependencies
 
@@ -678,8 +687,8 @@ than one namespace is a 400. Every row carries `namespace_slug`, `namespace_name
 instead, one entry (`namespace_slug`, `project_key`, `project_name`) per in-scope project that
 links the repository, since a catalog repository may link none. The client builds links from
 these (`toUrlSegment(namespace_slug)`), since two namespaces can share a key. The MCP
-`list_work_items` calls `/items` when given no `project`, adding `namespace=` for the namespace its
-project routes use (`set_namespace`, else `WEAVER_NAMESPACE`, else the saved login's) unless that is `default`.
+`find_items` calls `/items` when given no `project`, adding `namespace=` only when the call names a
+namespace, and prints a key that exists in two namespaces as `namespace/KEY-N`.
 
 **Scope.** `ProjectService.ResolveScope` is the authorization boundary: the caller's projects
 where their `project_members` role is not `customer`. A global admin sees every non-deleted
@@ -772,9 +781,12 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - `GET /api/v1/admin/workflows/transition-action-options` serves the rules above (action types
   with their session policies, placeholders, context fields) to admins, so a client need not copy
   them.
-- The assistant builds actions through MCP tools in `mcp/workflow_actions.go`: `list_workflows`,
-  `get_workflow` and `list_transition_actions` run without approval, and `create_`, `update_`,
-  `delete_` and `reorder_transition_actions` ask for it, each approval card showing the change.
+- The assistant builds actions through three MCP tools: `get_workflows`
+  (`mcp/tool_get_workflows.go`) reads a workflow's transitions, their actions and the valid
+  types, policies, fields and placeholders in one call, without approval;
+  `save_transition_actions` (`mcp/tool_save_transition_actions.go`) creates, changes and reorders
+  the actions of one transition in one call, and `delete` with kind `transition_action` removes
+  them; both ask, and the approval card lists every action the call changes.
   The dock sends the actions page as the `workflow_actions` page context (the preamble's
   `Page: agentic actions for workflow "<name>" (<id>)` line). The global skill
   `/agentic-workflow` (migration `000079_seed_agentic_workflow_skill`) guides the model through
@@ -862,7 +874,36 @@ Path alias: `@/` → `src/`. Vite proxies `/api` to `:8080` in dev.
 
 `mcp/` is the separate module `github.com/aidan-bailey/weaver/mcp`: a stdio MCP server that
 calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVER_API_KEY`.
-`mcpb/` packages it as a Claude Desktop extension (`make build-mcpb`).
+`mcpb/` packages it as a Claude Desktop extension (`make build-mcpb`). Design:
+[MCP tool set redesign](superpowers/specs/2026-12-09-mcp-tool-set-redesign-design.md).
+
+- **One list of tools.** `mcp/toolset.json` names each tool, its kind (`read`, `write`,
+  `delete`, `local`) and the sets it belongs to; `newServer` (`mcp/main.go`) registers the set
+  `WEAVER_TOOLSET` names and annotates each tool from its kind (`mcp/toolset.go`). An unknown set
+  stops the server at start.
+
+  | Set | Who starts it | Tools |
+  |---|---|---|
+  | `full` (default) | Claude Code sessions, the Desktop bundle | all |
+  | `assistant` | the assistant runner (`MCPConfigJSON`, `api/internal/assistant/runner/args.go`) | no `login`, `logout`, `upload_attachment`, `download_attachment`; `find_items` gains `query` |
+  | `agent` | loom agent sessions (`AgentSessionService.Start`, `api/internal/service/agent_session.go`) | no `delete`, `update_project`, `save_transition_actions`, `get_workflows`, `login`, `logout` |
+
+- **Read tools** start `get_`, `find_`, `read_` or `search_`, and no other tool does. The
+  assistant's permission list, the prompts that name tools and the web app's refresh rule
+  (`web/src/utils/assistantRefresh.ts`) are tested against the file, since nothing compiles
+  across the modules.
+- **References are names.** A tool takes `KEY-N` or `namespace/KEY-N`, a user's email or name, a
+  milestone's, queue's or repository's name, and resolves them (`mcp/refs.go`) against lists it
+  caches for 60 seconds (`lookup`). A bare key resolves when one visible namespace has it;
+  `WEAVER_NAMESPACE` breaks a tie; otherwise the tool fails with the qualified candidates. The
+  server holds no other state between calls.
+- **Tools take lists.** One call reads or changes up to 200 things (`maxTargets`,
+  `mcp/batch.go`); reads fan out to the API eight at a time, and a write reports one line per
+  target and goes on after a failure (`report`).
+- **Results stay under 40,000 characters** (`maxResultChars`, `mcp/budget.go`) and end with
+  what was left out and the call that returns it: Claude Code saves a longer result to a file,
+  which the assistant has no tool to read.
+- **Every destructive call is `delete`**, one kind of target per call.
 
 ## Services and ports
 

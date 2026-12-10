@@ -55,7 +55,7 @@ export function OAuthCallbackPage() {
 
   if (error) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
+      <div className="min-h-dvh flex items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
         <div className="max-w-sm w-full text-center">
           <p className="text-sm text-red-600 dark:text-red-400 mb-4">{error}</p>
           <a href="/login" className="text-indigo-600 dark:text-indigo-400 hover:underline text-sm">
@@ -67,7 +67,7 @@ export function OAuthCallbackPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-dvh flex items-center justify-center bg-gray-50 dark:bg-gray-900">
       <div className="text-center">
         <Spinner size="lg" />
         <p className="mt-4 text-sm text-gray-500 dark:text-gray-400">

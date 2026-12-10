@@ -18,7 +18,7 @@ const (
 	tagTitleMax       = 200 // runes
 	tagRepoDescMax    = 500 // runes
 	tagShortSuffix    = " (details left out for size)"
-	tagIndexCutNote   = "(index cut: find the rest with search_memories and open files with read_memory)"
+	tagIndexCutNote   = "(index cut: find_memories searches the rest and reads files by path)"
 	tagActivityLayout = "2006-01-02 15:04 UTC"
 	tagDateLayout     = "2006-01-02"
 )
@@ -166,7 +166,7 @@ func (r *tagRenderer) workItem(ref model.AssistantTagRef) (tagSection, model.Ass
 	}
 
 	path := itemPath(p.NamespaceSlug, p.ProjectKey, ref.Number)
-	heading := fmt.Sprintf("### Work item %s-%d: %s", p.ProjectKey, ref.Number, cleanText(d.Title, tagTitleMax))
+	heading := fmt.Sprintf("### Work item %s: %s", qualifiedItem(p.NamespaceSlug, p.ProjectKey, ref.Number), cleanText(d.Title, tagTitleMax))
 	linkLine := "Link: " + r.link(path)
 	status := cleanText(d.Status, preambleMaxValueLen)
 	if d.StatusCategory != "" {
@@ -186,7 +186,7 @@ func (r *tagRenderer) workItem(ref model.AssistantTagRef) (tagSection, model.Ass
 	lines := []string{
 		heading,
 		linkLine,
-		"Namespace: " + p.NamespaceSlug + " · Project: " + p.ProjectKey,
+		"Namespace: " + p.NamespaceSlug + " · Project: " + qualifiedProject(p.NamespaceSlug, p.ProjectKey),
 		"Type: " + cleanText(d.Type, preambleMaxValueLen) + " · Status: " + status + " · Priority: " + cleanText(d.Priority, preambleMaxValueLen),
 		"Assignee: " + nameOr(d.AssigneeName, "unassigned") + " · Milestone: " + nameOr(d.MilestoneName, "none") +
 			" · Labels: " + joinOr(labels, "none") + " · Due: " + dateOr(d.DueDate),
@@ -236,7 +236,8 @@ func (r *tagRenderer) project(ref model.AssistantTagRef) (tagSection, model.Assi
 	}
 
 	path := projectPath(p.NamespaceSlug, p.ProjectKey)
-	heading := "### Project " + p.ProjectKey + ": " + cleanText(p.ProjectName, tagTitleMax)
+	projectRef := qualifiedProject(p.NamespaceSlug, p.ProjectKey)
+	heading := "### Project " + projectRef + ": " + cleanText(p.ProjectName, tagTitleMax)
 	linkLine := "Link: " + r.link(path)
 	desc, _ := cleanBlockText(deref(proj.Description), tagItemDescMax)
 	if desc = strings.TrimSpace(desc); desc == "" {
@@ -260,7 +261,7 @@ func (r *tagRenderer) project(ref model.AssistantTagRef) (tagSection, model.Assi
 	} else {
 		lines = append(lines, "In progress:")
 		for _, it := range progress {
-			lines = append(lines, fmt.Sprintf("- %s-%d %s (%s)", p.ProjectKey, it.Number,
+			lines = append(lines, fmt.Sprintf("- %s-%d %s (%s)", projectRef, it.Number,
 				cleanText(it.Title, tagTitleMax), nameOr(it.AssigneeName, "unassigned")))
 		}
 	}
@@ -279,7 +280,7 @@ func (r *tagRenderer) project(ref model.AssistantTagRef) (tagSection, model.Assi
 	} else {
 		lines = append(lines, "Recent activity (last 14 days, newest first):")
 		for _, a := range activity {
-			lines = append(lines, "- "+activityLine(a, p.ProjectKey))
+			lines = append(lines, "- "+activityLine(a, projectRef))
 		}
 	}
 	return tagSection{full: strings.Join(lines, "\n"), short: short(heading, linkLine)},
@@ -331,7 +332,7 @@ func (r *tagRenderer) namespace(ref model.AssistantTagRef) (tagSection, model.As
 		lines = append(lines, "Projects:")
 		for _, p := range projects {
 			c := counts[p.ProjectID]
-			lines = append(lines, fmt.Sprintf("- %s %s · to do %d · in progress %d", p.ProjectKey,
+			lines = append(lines, fmt.Sprintf("- %s %s · to do %d · in progress %d", qualifiedProject(p.NamespaceSlug, p.ProjectKey),
 				cleanText(p.ProjectName, tagTitleMax), c[model.CategoryTodo], c[model.CategoryInProgress]))
 		}
 	}
@@ -359,7 +360,8 @@ func (r *tagRenderer) milestone(ref model.AssistantTagRef) (tagSection, model.As
 
 	label := milestoneLabel(p.NamespaceSlug, p.ProjectKey, m.Name, r.qualifyKey(p.ProjectKey))
 	path := milestonePath(p.NamespaceSlug, p.ProjectKey, m.ID)
-	heading := "### Milestone " + p.ProjectKey + ":" + cleanText(m.Name, preambleMaxValueLen)
+	projectRef := qualifiedProject(p.NamespaceSlug, p.ProjectKey)
+	heading := "### Milestone " + projectRef + ":" + cleanText(m.Name, preambleMaxValueLen)
 	linkLine := "Link: " + r.link(path)
 	desc, _ := cleanBlockText(deref(m.Description), tagMilestoneDescMax)
 	if desc = strings.TrimSpace(desc); desc == "" {
@@ -368,8 +370,8 @@ func (r *tagRenderer) milestone(ref model.AssistantTagRef) (tagSection, model.As
 	lines := []string{
 		heading,
 		linkLine,
-		fmt.Sprintf("Project: %s (%s) · Status: %s · Due: %s · Progress: %d/%d done",
-			p.ProjectKey, p.NamespaceSlug, cleanText(m.Status, preambleMaxValueLen), dateOr(m.DueDate), m.ClosedCount, m.TotalCount),
+		fmt.Sprintf("Project: %s · Status: %s · Due: %s · Progress: %d/%d done",
+			projectRef, cleanText(m.Status, preambleMaxValueLen), dateOr(m.DueDate), m.ClosedCount, m.TotalCount),
 		"Description:",
 		desc,
 	}
@@ -391,7 +393,7 @@ func (r *tagRenderer) repository(ref model.AssistantTagRef) (tagSection, model.A
 	var keys []string
 	for _, id := range rp.LinkedProjectIDs {
 		if p, ok := r.byID[id]; ok {
-			keys = append(keys, p.ProjectKey)
+			keys = append(keys, qualifiedProject(p.NamespaceSlug, p.ProjectKey))
 		}
 	}
 	sort.Strings(keys)
@@ -402,7 +404,7 @@ func (r *tagRenderer) repository(ref model.AssistantTagRef) (tagSection, model.A
 		linkLines = append(linkLines, "Link: "+r.link(path))
 	}
 	urlLine := "URL: " + cleanText(rp.Repo.URL, tagTitleMax)
-	idLine := "repository_id: " + rp.Repo.ID.String() + " (for search_repository_code and read_repository_file)"
+	idLine := "Repository ID: " + rp.Repo.ID.String() + " (pass it as repository to read_code and search_code)"
 	branch := "unknown"
 	if b := cleanText(deref(rp.Repo.DefaultBranch), preambleMaxValueLen); b != "" {
 		branch = b
@@ -448,7 +450,7 @@ func (r *tagRenderer) memories(ref model.AssistantTagRef) (tagSection, model.Ass
 	if path != "" {
 		linkLines = append(linkLines, "Link: "+r.link(path))
 	}
-	idLine := "repository_id: " + rp.Repo.ID.String() + " (for search_memories and read_memory)"
+	idLine := "Repository ID: " + rp.Repo.ID.String() + " (pass it as repository to find_memories)"
 	index, cut := cutMemoryIndex(set.Index)
 	index, _ = cleanBlockText(index, len(index))
 	lines := append([]string{heading}, linkLines...)
@@ -515,14 +517,15 @@ func categoryLine(c map[string]int) string {
 		c[model.CategoryTodo], c[model.CategoryInProgress], c[model.CategoryDone], c[model.CategoryCancelled])
 }
 
-// activityLine renders one recent event: "<time> · <actor> · KEY-N · <phrase>".
-func activityLine(a model.TagActivity, projectKey string) string {
+// activityLine renders one recent event: "<time> · <actor> · namespace/KEY-N ·
+// <phrase>", given the project as qualifiedProject names it.
+func activityLine(a model.TagActivity, projectRef string) string {
 	actor := cleanText(a.Actor, preambleMaxValueLen)
 	if actor == "" {
 		actor = "someone"
 	}
 	return fmt.Sprintf("%s · %s · %s-%d · %s", a.At.UTC().Format(tagActivityLayout), actor,
-		projectKey, a.ItemNumber, activityPhrase(a))
+		projectRef, a.ItemNumber, activityPhrase(a))
 }
 
 func activityPhrase(a model.TagActivity) string {

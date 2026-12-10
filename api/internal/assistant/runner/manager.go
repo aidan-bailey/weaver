@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -185,7 +186,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 	cfgPath := filepath.Join(private, "mcp.json")
 	cfg, err := MCPConfigJSON(MCPConfigSpec{
 		WeaverMCPPath: m.cfg.WeaverMCPPath, WeaverURL: m.cfg.WeaverURL, WeaverAPIKey: req.WeaverAPIKey,
-		Namespace: req.Namespace, WeaverConfigDir: weaverDir, SelfPath: m.cfg.SelfPath,
+		WeaverConfigDir: weaverDir, SelfPath: m.cfg.SelfPath,
 		ApprovalSocket: m.cfg.ApprovalSocket, ConversationID: c.conv,
 	})
 	if err != nil {
@@ -356,6 +357,10 @@ func (m *Manager) Answer(_ context.Context, conv uuid.UUID, approvalID string, a
 // 20,000-rune prompt of four-byte runes is 80,000 bytes and fits.
 const approvalInputMaxBytes = 128 << 10
 
+// approvalTooLargeMessage is what the model reads when a call is denied
+// because its approval card could not list what it changes.
+const approvalTooLargeMessage = "this call is too large to show the user for approval, so it was not run: split it into smaller calls"
+
 // approvalInput returns input for an approval event, or nil when it is empty,
 // over approvalInputMaxBytes or not valid JSON: the card then shows the summary alone.
 func approvalInput(input json.RawMessage) json.RawMessage {
@@ -374,14 +379,21 @@ func (m *Manager) RequestApproval(ctx context.Context, conv uuid.UUID, tool stri
 		m.mu.Unlock()
 		return false, "no active conversation"
 	}
-	if c.approveAll {
+	short := shortTool(tool)
+	// "Approve for this chat" never covers a tool that destroys content.
+	if c.approveAll && !slices.Contains(assistant.AlwaysAskTools, short) {
 		m.mu.Unlock()
 		return true, ""
+	}
+	// A card with no input shows the summary alone, which names one target at
+	// most: a call that changes several things is never approved from it.
+	if len(input) > approvalInputMaxBytes && TargetCount(short, input) > 1 {
+		m.mu.Unlock()
+		return false, approvalTooLargeMessage
 	}
 	id := uuid.NewString()
 	p := &pendingApproval{result: make(chan approvalResult, 1)}
 	c.pending[id] = p
-	short := shortTool(tool)
 	m.emit(c, assistant.Event{Type: assistant.EventApprovalRequested, ApprovalID: id, Tool: short, Summary: Summarize(short, input), Input: approvalInput(input)})
 	m.mu.Unlock()
 

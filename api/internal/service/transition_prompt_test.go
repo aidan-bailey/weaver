@@ -429,7 +429,7 @@ func TestRenderTransitionPrompt_CommentCap(t *testing.T) {
 	if strings.Contains(out, "comment 002") || !strings.Contains(out, "comment 003") || !strings.Contains(out, "comment 052") {
 		t.Fatalf("only the latest %d comments belong in the prompt:\n%s", transitionPromptMaxComments, out)
 	}
-	wantContains(t, out, "The 3 oldest comments are not shown", "list_comments")
+	wantContains(t, out, "The 3 oldest comments are not shown", "get_items")
 }
 
 func TestRenderTransitionPrompt_SingularCommentNotes(t *testing.T) {
@@ -439,14 +439,14 @@ func TestRenderTransitionPrompt_SingularCommentNotes(t *testing.T) {
 		f.items.comments = append(f.items.comments, model.Comment{AuthorID: &f.alice, Body: "c", CreatedAt: tpEpoch.Add(time.Duration(i) * time.Minute)})
 	}
 	out := f.render(t, tpAction(model.TransitionActionPromptSession, "{{comments}}"))
-	wantContains(t, out, "(The oldest comment is not shown. Read it with the weaver MCP tool list_comments.)")
+	wantContains(t, out, "(The oldest comment is not shown. Read it with the weaver MCP tool get_items.)")
 
 	f = newTPFixture()
 	f.items.comments = f.items.comments[:1]
 	desc := strings.Repeat("d", 60<<10)
 	f.item.Description = &desc
 	out = f.render(t, tpAction(model.TransitionActionPromptSession, "{{comments}} {{description}}"))
-	wantContains(t, out, "(The item's comment is not shown. Read it with the weaver MCP tool list_comments.)")
+	wantContains(t, out, "(The item's comment is not shown. Read it with the weaver MCP tool get_items.)")
 }
 
 func TestRenderTransitionPrompt_RelationDirections(t *testing.T) {
@@ -569,7 +569,7 @@ func TestRenderTransitionPrompt_CutsOldestCommentsFirst(t *testing.T) {
 	if strings.Contains(out, "c00 ") || !strings.Contains(out, "c39 ") {
 		t.Fatal("the oldest comments go first, the newest stay")
 	}
-	wantContains(t, out, "Build the **API** side first.", "oldest comments are not shown", "list_comments")
+	wantContains(t, out, "Build the **API** side first.", "oldest comments are not shown", "get_items")
 	if strings.Contains(out, "description was cut") {
 		t.Fatal("the description is cut only once the comments are gone")
 	}
@@ -590,7 +590,7 @@ func TestRenderTransitionPrompt_CutsDescriptionAfterComments(t *testing.T) {
 			if strings.Contains(out, "First.") || strings.Contains(out, "Second, internal.") {
 				t.Fatal("every comment goes before the description is cut")
 			}
-			wantContains(t, out, "The item's 2 comments are not shown", "description was cut", "get_work_item", "界界")
+			wantContains(t, out, "The item's 2 comments are not shown", "description was cut", "get_items", "界界")
 			if !utf8.ValidString(out) {
 				t.Fatal("the cut must keep whole runes")
 			}

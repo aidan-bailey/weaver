@@ -25,7 +25,6 @@ func TestClaudeArgs_Fresh(t *testing.T) {
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--tools", "", "--strict-mcp-config", "--mcp-config", "/w/mcp.json",
 		"--allowedTools", prefixed(assistant.ReadOnlyTools),
-		"--disallowedTools", prefixed(assistant.DisallowedTools),
 		"--permission-prompt-tool", "mcp__assistant__approve",
 		"--system-prompt", "be helpful",
 	}
@@ -87,30 +86,11 @@ func TestModelSettings(t *testing.T) {
 	}
 }
 
-func TestReadOnlyAndDisallowedLists(t *testing.T) {
-	for _, d := range []string{"login", "logout", "download_attachment", "upload_attachment"} {
-		if !slices.Contains(assistant.DisallowedTools, d) {
-			t.Errorf("%s must be disallowed", d)
-		}
-		if slices.Contains(assistant.ReadOnlyTools, d) {
-			t.Errorf("%s must not be read-only", d)
-		}
-	}
-	for _, w := range []string{"update_work_item", "delete_project", "add_comment", "remove_member", "add_labels", "remove_labels"} {
-		if slices.Contains(assistant.ReadOnlyTools, w) {
-			t.Errorf("write tool %s in the read-only list", w)
-		}
-	}
-	if !slices.Contains(assistant.ReadOnlyTools, "get_work_item") || !slices.Contains(assistant.ReadOnlyTools, "set_namespace") {
-		t.Error("read-only list misses get_work_item or set_namespace")
-	}
-}
-
 func TestMCPConfigJSON(t *testing.T) {
 	conv := uuid.MustParse("11111111-2222-3333-4444-555555555555")
 	b, err := MCPConfigJSON(MCPConfigSpec{
 		WeaverMCPPath: "/usr/local/bin/weaver-mcp", WeaverURL: "http://api:8080", WeaverAPIKey: "wvk_secret",
-		Namespace: "acme", WeaverConfigDir: "/w/.assistant/weaver", SelfPath: "/usr/local/bin/assistant",
+		WeaverConfigDir: "/w/.assistant/weaver", SelfPath: "/usr/local/bin/assistant",
 		ApprovalSocket: "/tmp/a.sock", ConversationID: conv,
 	})
 	if err != nil {
@@ -128,17 +108,22 @@ func TestMCPConfigJSON(t *testing.T) {
 	}
 	w := cfg.MCPServers["weaver"]
 	if w.Command != "/usr/local/bin/weaver-mcp" || w.Env["WEAVER_URL"] != "http://api:8080" ||
-		w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_NAMESPACE"] != "acme" ||
-		w.Env["WEAVER_CONFIG_DIR"] != "/w/.assistant/weaver" || w.Env["WEAVER_ASSISTANT"] != "1" {
+		w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_TOOLSET"] != "assistant" ||
+		w.Env["WEAVER_CONFIG_DIR"] != "/w/.assistant/weaver" {
 		t.Fatalf("weaver server: %+v", w)
+	}
+	// No home namespace: the assistant is given qualified references, and a
+	// home would resolve a bare key in the wrong namespace without a word.
+	if _, ok := w.Env["WEAVER_NAMESPACE"]; ok {
+		t.Fatalf("the assistant's server must have no home namespace: %+v", w)
 	}
 	a := cfg.MCPServers["assistant"]
 	if a.Command != "/usr/local/bin/assistant" || !slices.Equal(a.Args, []string{"mcp-approve"}) ||
 		a.Env["ASSISTANT_APPROVAL_SOCKET"] != "/tmp/a.sock" || a.Env["ASSISTANT_CONVERSATION"] != conv.String() {
 		t.Fatalf("assistant server: %+v", a)
 	}
-	if _, ok := a.Env["WEAVER_ASSISTANT"]; ok {
-		t.Fatalf("WEAVER_ASSISTANT belongs to the weaver server only: %+v", a)
+	if _, ok := a.Env["WEAVER_TOOLSET"]; ok {
+		t.Fatalf("WEAVER_TOOLSET belongs to the weaver server only: %+v", a)
 	}
 	if len(cfg.MCPServers) != 2 {
 		t.Fatalf("want exactly two servers, got %d", len(cfg.MCPServers))
@@ -162,41 +147,5 @@ func TestUserLine(t *testing.T) {
 	}
 	if msg.Type != "user" || msg.Message.Role != "user" || msg.Message.Content != "hi \"there\"\nnext" {
 		t.Fatalf("got %+v", msg)
-	}
-}
-
-func TestReadOnlyTools_IncludeRepoCodeTools(t *testing.T) {
-	for _, name := range []string{"list_repository_branches", "list_repository_files", "read_repository_file", "search_repository_code"} {
-		if !slices.Contains(assistant.ReadOnlyTools, name) {
-			t.Errorf("ReadOnlyTools is missing %q", name)
-		}
-	}
-}
-
-func TestReadOnlyTools_IncludeWorkflowTools(t *testing.T) {
-	for _, name := range []string{"list_workflows", "get_workflow", "list_transition_actions"} {
-		if !slices.Contains(assistant.ReadOnlyTools, name) {
-			t.Errorf("ReadOnlyTools is missing %q", name)
-		}
-	}
-}
-
-func TestReadOnlyTools_IncludeLabelTools(t *testing.T) {
-	if !slices.Contains(assistant.ReadOnlyTools, "list_labels") {
-		t.Errorf("ReadOnlyTools is missing %q", "list_labels")
-	}
-}
-
-func TestReadOnlyTools_IncludeMemoryTools(t *testing.T) {
-	for _, name := range []string{"search_memories", "read_memory"} {
-		if !slices.Contains(assistant.ReadOnlyTools, name) {
-			t.Errorf("ReadOnlyTools is missing %q", name)
-		}
-	}
-}
-
-func TestReadOnlyTools_IncludeSemanticSearch(t *testing.T) {
-	if !slices.Contains(assistant.ReadOnlyTools, "semantic_search") {
-		t.Error("ReadOnlyTools is missing semantic_search")
 	}
 }

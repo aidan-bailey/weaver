@@ -25,8 +25,8 @@ func TestBuildPreamble(t *testing.T) {
 			pc:   &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "item", ItemNumber: 141},
 			want: "[Weaver page context: what the user is looking at]\n" +
 				"Namespace: acme\n" +
-				"Project: TF\n" +
-				"Page: work item TF-141 (https://weaver.example/acme/projects/TF/items/141)\n" +
+				"Project: acme/TF\n" +
+				"Page: work item acme/TF-141 (https://weaver.example/acme/projects/TF/items/141)\n" +
 				"[End page context]",
 		},
 		{
@@ -37,7 +37,7 @@ func TestBuildPreamble(t *testing.T) {
 				Filters: model.SavedSearchFilters{Status: []string{"open", "in_progress"}, Type: []string{"bug"}}}},
 			want: "[Weaver page context: what the user is looking at]\n" +
 				"Namespace: acme\n" +
-				"Project: TF\n" +
+				"Project: acme/TF\n" +
 				"Page: board\n" +
 				"Saved search: \"My open bugs\" (status=open,in_progress; type=bug)\n" +
 				"Filters: assignee=me; view=board\n" +
@@ -69,29 +69,29 @@ func TestBuildPreamble(t *testing.T) {
 		{
 			name: "list page in the default namespace",
 			pc:   &model.AssistantPageContext{Namespace: "default", ProjectKey: "TF", Page: "items"},
-			want: "[Weaver page context: what the user is looking at]\nNamespace: default\nProject: TF\nPage: work item list\n[End page context]",
+			want: "[Weaver page context: what the user is looking at]\nNamespace: default\nProject: default/TF\nPage: work item list\n[End page context]",
 		},
 		{
 			name: "milestone",
 			pc:   &model.AssistantPageContext{Namespace: "default", ProjectKey: "TF", Page: "milestone", MilestoneID: ms.String()},
-			want: "[Weaver page context: what the user is looking at]\nNamespace: default\nProject: TF\n" +
+			want: "[Weaver page context: what the user is looking at]\nNamespace: default\nProject: default/TF\n" +
 				"Page: milestone " + ms.String() + " (https://weaver.example/d/projects/TF/milestones/" + ms.String() + ")\n[End page context]",
 		},
 		{
 			name: "queue",
 			pc:   &model.AssistantPageContext{ProjectKey: "TF", Page: "queue", QueueID: ms.String()},
-			want: "[Weaver page context: what the user is looking at]\nProject: TF\n" +
+			want: "[Weaver page context: what the user is looking at]\nProject: default/TF\n" +
 				"Page: queue " + ms.String() + " (https://weaver.example/d/projects/TF/queues/" + ms.String() + "/items)\n[End page context]",
 		},
 		{
 			name: "settings",
 			pc:   &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "settings"},
-			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: TF\nPage: project settings\n[End page context]",
+			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: acme/TF\nPage: project settings\n[End page context]",
 		},
 		{
 			name: "overview",
 			pc:   &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "overview"},
-			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: TF\nPage: project overview\n[End page context]",
+			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: acme/TF\nPage: project overview\n[End page context]",
 		},
 		{
 			name: "other path",
@@ -126,7 +126,7 @@ func TestBuildPreamble(t *testing.T) {
 		{
 			name: "item page without a number names no page",
 			pc:   &model.AssistantPageContext{Namespace: "acme", ProjectKey: "TF", Page: "item"},
-			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: TF\n[End page context]",
+			want: "[Weaver page context: what the user is looking at]\nNamespace: acme\nProject: acme/TF\n[End page context]",
 		},
 	}
 	for _, c := range cases {

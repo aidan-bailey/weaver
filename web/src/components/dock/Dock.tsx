@@ -11,6 +11,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDock } from '@/hooks/useDock'
 import { useDockWidth } from '@/hooks/useDockWidth'
+import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
@@ -40,6 +42,8 @@ export function Dock(): ReactElement {
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)
+  // Below sm the dock covers the whole page, which must not scroll behind it.
+  usePageScrollLock(!useMediaQuery(SM_MEDIA_QUERY))
   const listId = useId()
   const topLineRef = useRef<HTMLButtonElement>(null)
   // A failed pick or close shows under the top line, whichever view is open.
@@ -202,7 +206,9 @@ export function Dock(): ReactElement {
         {halves.assistant && <AssistantChatPane active={display.view === 'assistant'} onLiveBusy={setLiveBusy} pin={pin} />}
 
         {display.view === 'agent' && (
-          <div className="flex min-h-0 flex-1 flex-col px-4 py-3" data-testid="agent-view">
+          // Its content shrinks to fit. It scrolls only when even the smallest layout is taller than the
+          // dock, so nothing ends up out of reach.
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3" data-testid="agent-view">
             {agentItem ? (
               <AgentSessionPane
                 key={`${agentItem.namespace}/${agentItem.projectKey}-${agentItem.itemNumber}`}

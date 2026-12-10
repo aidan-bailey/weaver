@@ -58,13 +58,17 @@ export function useGlobalItemsFilters(opts?: { defaultStatus?: StatusCategory[] 
   }
 
   // A first visit (no search params at all) starts on the default status: write it
-  // to the URL once, then let the page query. Emptying the filter later leaves it empty.
-  const [ready, setReady] = useState(() => !defaultStatus || searchParams.size > 0)
+  // to the URL once, and report `ready` only when the URL carries it, so a page
+  // never queries before the filter is in place. The router applies the write in a
+  // transition, so state set beside it could commit first. `settled` latches once
+  // the URL has params, so emptying the filter later leaves it empty.
+  const [settled, setSettled] = useState(() => !defaultStatus?.length || searchParams.size > 0)
+  const ready = settled || searchParams.size > 0
   useEffect(() => {
-    if (ready) return
-    setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [] }), { replace: true })
-    setReady(true)
-  }, [ready, defaultStatus, setSearchParams])
+    if (settled) return
+    if (searchParams.size > 0) setSettled(true)
+    else setSearchParams((prev) => buildGlobalItemsParams({ ...parseGlobalItemsParams(prev), status: defaultStatus ?? [] }), { replace: true })
+  }, [settled, searchParams, defaultStatus, setSearchParams])
 
   // The search box keeps its own text and writes it to the URL once typing pauses.
   // A `q` that changes any other way (a namespace switch, back or forward, Clear)

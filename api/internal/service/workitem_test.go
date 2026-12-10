@@ -244,6 +244,17 @@ type mockWorkItemRepo struct {
 	createErrOn        int    // when > 0, the createErrOn-th Create (from 1) fails
 	afterCreate        func() // when set, runs after each successful Create
 	honorCtx           bool   // when set, GetByProjectAndNumber fails on a cancelled context
+	labels             *itemLabelFake // when set, reads fill each item's label fields from it
+}
+
+// fillLabels sets an item's label fields from the label fake, as the real
+// select list does.
+func (m *mockWorkItemRepo) fillLabels(item *model.WorkItem) {
+	if m.labels == nil {
+		return
+	}
+	item.LabelDetails = m.labels.itemLabels(item.ID)
+	item.Labels = labelNames(item.LabelDetails)
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -330,7 +341,9 @@ func (m *mockWorkItemRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 	if !ok || item.DeletedAt != nil || m.isProjectDeleted(item.ProjectID) {
 		return nil, model.ErrNotFound
 	}
-	return cloneWorkItem(item), nil
+	cp := cloneWorkItem(item)
+	m.fillLabels(cp)
+	return cp, nil
 }
 
 func (m *mockWorkItemRepo) GetByProjectAndNumber(ctx context.Context, projectID uuid.UUID, itemNumber int) (*model.WorkItem, error) {
@@ -342,7 +355,9 @@ func (m *mockWorkItemRepo) GetByProjectAndNumber(ctx context.Context, projectID 
 	if !ok || item.DeletedAt != nil {
 		return nil, model.ErrNotFound
 	}
-	return cloneWorkItem(item), nil
+	cp := cloneWorkItem(item)
+	m.fillLabels(cp)
+	return cp, nil
 }
 
 func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *model.WorkItemFilter) (*model.WorkItemList, error) {
@@ -372,7 +387,9 @@ func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *
 		if filter.AssigneeID != nil && (item.AssigneeID == nil || *item.AssigneeID != *filter.AssigneeID) {
 			continue
 		}
-		matched = append(matched, *cloneWorkItem(item))
+		cp := cloneWorkItem(item)
+		m.fillLabels(cp)
+		matched = append(matched, *cp)
 	}
 
 	total := len(matched)
@@ -2983,9 +3000,14 @@ func TestUpdateWorkItem_AssignViewerDenied(t *testing.T) {
 }
 
 func TestUpdateWorkItem_Labels(t *testing.T) {
-	svc, _, _, projectRepo, memberRepo := newTestWorkItemService()
+	setup := newTestWorkItemSetup()
+	svc, projectRepo, memberRepo := setup.svc, setup.projectRepo, setup.memberRepo
 	info := userAuthInfo()
-	setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
+	project := setupProjectWithMember(t, projectRepo, memberRepo, info, model.ProjectRoleOwner)
+	setup.withLabels(
+		model.Label{Scope: model.LabelScopeProject, ProjectID: &project.ID, Name: "frontend"},
+		model.Label{Scope: model.LabelScopeProject, ProjectID: &project.ID, Name: "urgent"},
+	)
 
 	created, err := svc.Create(context.Background(), info, "TEST", validCreateInput())
 	if err != nil {

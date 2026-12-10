@@ -240,6 +240,21 @@ type mockWorkItemRepo struct {
 	projectKeys      map[uuid.UUID]string
 	lastFilter       *model.WorkItemFilter
 	categories       map[uuid.UUID]string // returned by CategoriesFor
+	// labels, when set, fills each item's label fields on every read from the
+	// store's attachments, as the real select list does.
+	labels *fakeLabelStore
+}
+
+// fillLabels sets the item's LabelDetails and Labels from the label store.
+func (m *mockWorkItemRepo) fillLabels(item *model.WorkItem) {
+	if m.labels == nil {
+		return
+	}
+	item.LabelDetails = m.labels.itemLabels(item.ID)
+	item.Labels = make([]string, len(item.LabelDetails))
+	for i, l := range item.LabelDetails {
+		item.Labels[i] = l.QualifiedName()
+	}
 }
 
 func newMockWorkItemRepo() *mockWorkItemRepo {
@@ -299,6 +314,7 @@ func (m *mockWorkItemRepo) GetByID(_ context.Context, id uuid.UUID) (*model.Work
 		return nil, model.ErrNotFound
 	}
 	cp := *item
+	m.fillLabels(&cp)
 	return &cp, nil
 }
 
@@ -309,6 +325,7 @@ func (m *mockWorkItemRepo) GetByProjectAndNumber(_ context.Context, projectID uu
 		return nil, model.ErrNotFound
 	}
 	cp := *item
+	m.fillLabels(&cp)
 	return &cp, nil
 }
 
@@ -338,7 +355,9 @@ func (m *mockWorkItemRepo) List(_ context.Context, projectID uuid.UUID, filter *
 		if filter.ReporterID != nil && item.ReporterID != *filter.ReporterID {
 			continue
 		}
-		matched = append(matched, *item)
+		cp := *item
+		m.fillLabels(&cp)
+		matched = append(matched, cp)
 	}
 
 	total := len(matched)
@@ -1594,6 +1613,7 @@ type workItemTestEnv struct {
 	memberRepo   *mockProjectMemberRepo
 	workflowRepo *mockWorkflowRepo
 	watcherRepo  *mockWatcherRepo
+	eventRepo    *mockWorkItemEventRepo
 }
 
 // newWorkItemTestEnv builds a handler whose user owns project TEST.
@@ -1652,6 +1672,7 @@ func newWorkItemTestEnv(t *testing.T, itemRepo *mockWorkItemRepo) *workItemTestE
 		memberRepo:   memberRepo,
 		workflowRepo: workflowRepo,
 		watcherRepo:  watcherRepo,
+		eventRepo:    eventRepo,
 	}
 }
 
@@ -1816,7 +1837,7 @@ func TestCreateWorkItem_Handler_RejectsClosedStatus(t *testing.T) {
 func TestCreateWorkItem_Handler_Success(t *testing.T) {
 	h, info, projectKey := workItemTestSetup(t)
 
-	body := `{"type":"task","title":"Upgrade PostgreSQL","priority":"high","labels":["database"]}`
+	body := `{"type":"task","title":"Upgrade PostgreSQL","priority":"high"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/default/projects/TEST/items", bytes.NewBufferString(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("projectKey", projectKey)

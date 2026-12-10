@@ -267,6 +267,45 @@ func (h *WorkItemHandler) Create(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusCreated, resp)
 }
 
+// changeLabelsRequest is the body of POST .../items/{itemNumber}/labels. Each
+// entry is a label id or a name; either list may be left out.
+type changeLabelsRequest struct {
+	Add    []string `json:"add"`
+	Remove []string `json:"remove"`
+}
+
+// ChangeLabels handles POST /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/labels
+// and returns the updated item.
+func (h *WorkItemHandler) ChangeLabels(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	itemNumber, ok := parseItemNumber(w, r)
+	if !ok {
+		return
+	}
+	var req changeLabelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+
+	projectKey := chi.URLParam(r, "projectKey")
+	item, err := h.items.ChangeLabels(r.Context(), info, projectKey, itemNumber, req.Add, req.Remove)
+	if err != nil {
+		handleWorkItemError(w, r, err, "failed to change work item labels")
+		return
+	}
+
+	resp := toWorkItemResponse(item, projectKey, h.baseURL, chi.URLParam(r, "namespace"))
+	if slaMap := h.sla.ComputeSLAForItems(r.Context(), projectKey, []model.WorkItem{*item}); slaMap != nil {
+		resp.SLA = slaMap[item.ID]
+	}
+	writeData(w, http.StatusOK, resp)
+}
+
 // parseWorkItemListFilter parses the work item list query parameters shared by
 // the per-project and the global list endpoints. It returns the filter, or a
 // non-empty message for a 400 response.

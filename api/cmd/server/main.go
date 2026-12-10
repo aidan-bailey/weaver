@@ -123,6 +123,7 @@ func main() {
 	sourceRepoRepo := repository.NewSourceRepoRepository(db)
 	projectSourceRepoRepo := repository.NewProjectSourceRepoRepository(db)
 	workItemSourceRepoRepo := repository.NewWorkItemSourceRepoRepository(db)
+	labelRepo := repository.NewLabelRepository(db)
 
 	// Initialize storage
 	store, err := storage.NewMinIOStorage(
@@ -184,6 +185,7 @@ func main() {
 		service.WithStorage(store, cfg.MaxUploadSize),
 		service.WithDescriptionRevisions(descriptionRevisionRepo),
 		service.WithSourceRepos(workItemSourceRepoRepo, sourceRepoRepo, projectSourceRepoRepo),
+		service.WithLabels(labelRepo),
 	)
 	inboxService := service.NewInboxService(inboxRepo, projectMemberRepo)
 	userSettingService := service.NewUserSettingService(userSettingRepo, projectRepo, projectMemberRepo)
@@ -457,7 +459,7 @@ func main() {
 	})
 	assistantSkills := handler.NewAssistantSkillHandler(assistantSkillService)
 	labelService := service.NewLabelService(service.LabelDeps{
-		Store:            repository.NewLabelRepository(db),
+		Store:            labelRepo,
 		Namespaces:       namespaceRepo,
 		NamespaceMembers: namespaceMemberRepo,
 		Projects:         projectRepo,
@@ -988,6 +990,7 @@ func main() {
 								r.Patch("/", items.Update)
 								r.Delete("/", items.Delete)
 								r.Get("/"+handler.PathLabels, labels.ListForItem)
+								r.Post("/"+handler.PathLabels, items.ChangeLabels)
 								r.Route("/"+handler.PathComments, func(r chi.Router) {
 									r.Get("/", items.ListComments)
 									r.Post("/", items.CreateComment)

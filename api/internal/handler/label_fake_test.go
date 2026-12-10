@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,8 +47,11 @@ type fakeLabelStore struct {
 	// blindPeers makes Peers report nothing, as a rule check that ran before a
 	// concurrent write committed would, so the unique name has to stop it.
 	blindPeers bool
+	// changes logs every ChangeItemLabels call that succeeded.
+	changes []fakeLabelChange
 	// fail makes the named method (GetByID, ListByOwner, ListReachingProject,
-	// WithRuleLock, Delete, ItemRefs, Peers, Insert, Update) return the error.
+	// WithRuleLock, Delete, ItemRefs, ChangeItemLabels, Peers, Insert, Update)
+	// return the error.
 	fail map[string]error
 	// beforeLock, when set, runs once as WithRuleLock starts, before it takes
 	// the lock: the moment another request can slip in between a caller's
@@ -54,9 +59,17 @@ type fakeLabelStore struct {
 	beforeLock func()
 }
 
+// fakeLabelChange is one ChangeItemLabels call.
+type fakeLabelChange struct {
+	Item        uuid.UUID
+	Add, Remove []uuid.UUID
+	By          *uuid.UUID
+}
+
 var (
-	_ service.LabelStore = (*fakeLabelStore)(nil)
-	_ model.LabelTx      = (*fakeLabelTx)(nil)
+	_ service.LabelStore     = (*fakeLabelStore)(nil)
+	_ service.ItemLabelStore = (*fakeLabelStore)(nil)
+	_ model.LabelTx          = (*fakeLabelTx)(nil)
 )
 
 func newFakeLabelStore() *fakeLabelStore {
@@ -307,6 +320,68 @@ func (s *fakeLabelStore) ItemRefs(_ context.Context, labelID uuid.UUID) ([]model
 		return nil, err
 	}
 	return s.itemRefs(labelID), nil
+}
+
+// ChangeItemLabels removes, then attaches, like repository.LabelRepository: an
+// attached label stays attached, and an unknown label fails the whole change.
+func (s *fakeLabelStore) ChangeItemLabels(_ context.Context, itemID uuid.UUID, add, remove []uuid.UUID, by *uuid.UUID) error {
+	defer s.lock()()
+	if err := s.fail["ChangeItemLabels"]; err != nil {
+		return err
+	}
+	for _, id := range add {
+		if _, ok := s.labels[id]; !ok {
+			return fmt.Errorf("attaching label %s: foreign key violation", id)
+		}
+	}
+	kept := []uuid.UUID{}
+	for _, id := range s.attached[itemID] {
+		if !slices.Contains(remove, id) {
+			kept = append(kept, id)
+		}
+	}
+	for _, id := range add {
+		if !slices.Contains(kept, id) {
+			kept = append(kept, id)
+		}
+	}
+	s.attached[itemID] = kept
+	s.changes = append(s.changes, fakeLabelChange{Item: itemID, Add: add, Remove: remove, By: by})
+	return nil
+}
+
+// itemLabels returns the labels an item carries as the item queries list them:
+// non-repository labels first, then by repository and label name, leaving out
+// a label whose repository is soft-deleted.
+func (s *fakeLabelStore) itemLabels(itemID uuid.UUID) []model.ItemLabel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var labels []model.Label
+	for _, id := range s.attached[itemID] {
+		l, ok := s.labels[id]
+		if !ok || (l.RepositoryID != nil && s.repos[*l.RepositoryID].Deleted) {
+			continue
+		}
+		labels = append(labels, s.decorate(l))
+	}
+	sort.Slice(labels, func(i, j int) bool {
+		a, b := labels[i], labels[j]
+		if ra, rb := a.Scope == model.LabelScopeRepository, b.Scope == model.LabelScopeRepository; ra != rb {
+			return rb
+		}
+		if x, y := strings.ToLower(a.RepositoryName), strings.ToLower(b.RepositoryName); x != y {
+			return x < y
+		}
+		if x, y := strings.ToLower(a.Name), strings.ToLower(b.Name); x != y {
+			return x < y
+		}
+		return a.ID.String() < b.ID.String()
+	})
+	out := make([]model.ItemLabel, len(labels))
+	for i, l := range labels {
+		out[i] = l.ItemLabel()
+	}
+	return out
 }
 
 // attach records that an item of the project carries the label.

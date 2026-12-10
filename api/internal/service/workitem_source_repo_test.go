@@ -19,6 +19,7 @@ type srFakeLinks struct {
 	linkErr     error // returned by Link (not by LinkMany)
 	unlinks     int   // calls to Unlink
 	unlinkErrOn int   // when > 0, the unlinkErrOn-th Unlink (from 1) fails
+	listErr     error // returned by ListByWorkItem
 }
 
 func newSRFakeLinks(c *srFakeCatalog, a *srFakeAssignments) *srFakeLinks {
@@ -65,6 +66,9 @@ func (f *srFakeLinks) Unlink(_ context.Context, itemID, repoID uuid.UUID) error 
 }
 
 func (f *srFakeLinks) ListByWorkItem(_ context.Context, itemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	var out []model.WorkItemSourceRepo
 	for key, l := range f.links {
 		repo, ok := f.catalog.repos[key[1]]

@@ -37,23 +37,6 @@ func TestValidateWorkItemDescription_TooLong(t *testing.T) {
 	}
 }
 
-func TestValidateWorkItemLabels_TooMany(t *testing.T) {
-	labels := make([]string, model.MaxWorkItemLabels+1)
-	for i := range labels {
-		labels[i] = "l"
-	}
-	if err := validateWorkItemLabels(labels); err == nil {
-		t.Fatal("expected error for too many labels")
-	}
-}
-
-func TestValidateWorkItemLabels_LabelTooLong(t *testing.T) {
-	labels := []string{strings.Repeat("x", model.MaxLabelNameLen+1)}
-	if err := validateWorkItemLabels(labels); err == nil {
-		t.Fatal("expected error for oversize label")
-	}
-}
-
 func TestValidateWorkItemCustomFields_TooMany(t *testing.T) {
 	cf := make(map[string]interface{}, model.MaxWorkItemCustomFields+1)
 	for i := 0; i <= model.MaxWorkItemCustomFields; i++ {

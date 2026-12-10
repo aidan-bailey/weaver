@@ -72,12 +72,14 @@ func (s *TasksStage) Run(ctx context.Context, state *State) error {
 		for i := existing.Total; i < target; i++ {
 			spec := PickWorkItemSpec(state.Rand, sp.Project.Key, i)
 			desc := spec.Description
+			// No Labels: an item's labels are label records now, and a name
+			// that is not one is refused. spec.Labels is not applied until the
+			// seed creates its own label pool.
 			input := service.CreateWorkItemInput{
 				Type:        spec.Type,
 				Title:       spec.Title,
 				Description: &desc,
 				Priority:    spec.Priority,
-				Labels:      spec.Labels,
 				Visibility:  model.VisibilityInternal,
 			}
 			if i%2 == 0 && assigneeID != nil {

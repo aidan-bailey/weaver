@@ -30,6 +30,9 @@ func newSplitEnv(t *testing.T, n int) *splitTestEnv {
 	t.Helper()
 	ctx := context.Background()
 	e := &splitTestEnv{srItemEnv: newSRItemEnv(t)}
+	// Split carries the original's label names to each new item, which
+	// resolves them like any request, so the label has to exist.
+	e.s.withLabels(model.Label{Scope: model.LabelScopeProject, ProjectID: &e.project.ID, Name: "x", Color: "#64748b"})
 	e.repos = []*model.SourceRepo{e.repo}
 	for i := 1; i < n; i++ {
 		full := fmt.Sprintf("acme/web%d", i)

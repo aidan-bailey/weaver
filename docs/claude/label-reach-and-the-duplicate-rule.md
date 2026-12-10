@@ -77,7 +77,7 @@ make test-db     # a throwaway pgvector Postgres in Docker, runs api/internal/da
 ## Traps when testing labels in E2E
 
 - **`getByRole('option')` also matches native `<option>` elements** (every `<select>` on the page). Scope label options to `page.getByRole('listbox')`, or to the popover that holds it.
-- **The item sidebar's label multi-select checkbox is controlled by the saved links.** The box changes only after the save returns, and `check()` verifies the new state straight after its click, so it fails with "did not change its state". Use `click()`, then poll the API (`expect.poll`) for the item's labels.
+- **The item sidebar's repository multi-select (`RepositorySelect`, opened from "Select repositories") has checkboxes controlled by the item's saved repository links.** A box changes only after the link is saved, and `check()` verifies the new state straight after its click, so it fails with "did not change its state". Use `click()`, then poll the API (`expect.poll` on `api.listWorkItemRepositories` in `test/e2e/lib/api.ts`) for the item's repositories, as `test/e2e/tests/workitems/labels.spec.ts` does.
 - **A repository label shows only for a repository that is linked to the item and assigned to the project.** A spec that expects one in the picker has to do both.
 
 ## What the gates won't tell you

@@ -1,37 +1,42 @@
-// What an approval card for a transition action write tool shows: the tool's
-// input parsed into a change, and the parts of an update that differ from the
-// current action. Pure: it imports only types, so a unit test can load it
-// without the API client. Prompt text is never altered or escaped here; the
-// card renders it as plain preformatted text.
-import type {
-  TransitionAction,
-  TransitionActionInput,
-  TransitionActionPatch,
-} from '@/api/transitionActionTypes'
+// What an approval card for save_transition_actions shows: the tool's input
+// parsed into the actions it creates or changes and the order it sets. Pure: it
+// imports only types and a pure helper, so a unit test can load it without the
+// API client. The card renders from the input alone and looks nothing up:
+// workflow and transition show as the model named them (names or IDs), and no
+// part of the input reaches a query or an API path. Prompt text is never
+// altered or escaped here; the card renders it as plain preformatted text.
+import type { TransitionActionInput, TransitionActionPatch } from '@/api/transitionActionTypes'
+import { bareToolName } from './assistantRefresh'
 
-export const TRANSITION_ACTION_TOOLS: readonly string[] = [
-  'create_transition_action',
-  'update_transition_action',
-  'delete_transition_action',
-  'reorder_transition_actions',
-]
+/** The one tool that writes a transition's actions. Deleting one is `delete`'s, drawn by the batch list. */
+export const SAVE_TRANSITION_ACTIONS = 'save_transition_actions'
 
-export type ActionRef = { workflowId: string; transitionId: string }
+export type ActionEdit =
+  | { kind: 'create'; fields: TransitionActionInput }
+  | { kind: 'update'; id: string; patch: TransitionActionPatch }
+  | { kind: 'enable' | 'disable'; id: string }
 
-export type TransitionActionChange =
-  | (ActionRef & { kind: 'create'; fields: TransitionActionInput })
-  | (ActionRef & { kind: 'update'; actionId: string; patch: TransitionActionPatch })
-  | (ActionRef & { kind: 'disable' | 'enable' | 'delete'; actionId: string })
-  | (ActionRef & { kind: 'reorder'; actionIds: string[] })
+export type TransitionActionsSave = {
+  workflow: string
+  transition: string
+  actions: ActionEdit[]
+  /** The transition's action IDs in their new order, when the call reorders. */
+  order?: string[]
+}
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-// The settable fields of an action, read from a tool input. Only keys the
-// input holds appear in the result. A field of the wrong type makes the whole
-// result null, never a partial one. Values are not checked against the rule
-// lists: the server judges them, and the card shows what the model sent.
+function isName(v: unknown): v is string {
+  return typeof v === 'string' && v.trim() !== ''
+}
+
+// The settable fields of an action, read from one element of `actions`. Only
+// keys the element holds appear in the result. A field of the wrong type makes
+// the whole result null, never a partial one. Values are not checked against
+// the rule lists: the server judges them, and the card shows what the model
+// sent.
 function parseFields(input: Record<string, unknown>): TransitionActionPatch | null {
   const out: Record<string, unknown> = {}
   if ('action_type' in input) {
@@ -62,106 +67,70 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
   return out as TransitionActionPatch
 }
 
-// The API parses every path ID as a UUID and answers 400 otherwise, so an ID
-// that is not one is never worth a request: the card would put it into a URL.
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-function isUuid(v: unknown): v is string {
-  return typeof v === 'string' && UUID_RE.test(v)
+// One element of `actions`: with an id it changes that action, without one it
+// creates an action and needs its type.
+function parseActionEdit(v: unknown): ActionEdit | null {
+  if (!isRecord(v)) return null
+  const fields = parseFields(v)
+  if (!fields) return null
+  if (!('id' in v)) {
+    if (fields.action_type === undefined) return null
+    return { kind: 'create', fields: fields as TransitionActionInput }
+  }
+  const id = v.id
+  if (!isName(id)) return null
+  const keys = Object.keys(fields)
+  if (keys.length === 1 && keys[0] === 'enabled') return { kind: fields.enabled ? 'enable' : 'disable', id }
+  return { kind: 'update', id, patch: fields }
 }
 
-export function parseTransitionActionChange(tool: string, input: unknown): TransitionActionChange | null {
-  if (!TRANSITION_ACTION_TOOLS.includes(tool) || !isRecord(input)) return null
-  const { workflow_id: workflowId, transition_id: transitionId } = input
-  if (!isUuid(workflowId) || !isUuid(transitionId)) return null
-  const ref: ActionRef = { workflowId, transitionId }
+/**
+ * The save_transition_actions call an approval asks for, or null when the tool
+ * is another one or its input is not of the tool's shape (the card then shows
+ * the summary line).
+ */
+export function parseTransitionActionsSave(tool: string, input: unknown): TransitionActionsSave | null {
+  if (bareToolName(tool) !== SAVE_TRANSITION_ACTIONS || !isRecord(input)) return null
+  const { workflow, transition } = input
+  if (!isName(workflow) || !isName(transition)) return null
 
-  if (tool === 'create_transition_action') {
-    const fields = parseFields(input)
-    if (!fields || fields.action_type === undefined) return null
-    return { ...ref, kind: 'create', fields: fields as TransitionActionInput }
+  const actions: ActionEdit[] = []
+  if ('actions' in input) {
+    if (!Array.isArray(input.actions)) return null
+    for (const raw of input.actions) {
+      const edit = parseActionEdit(raw)
+      if (!edit) return null
+      actions.push(edit)
+    }
   }
 
-  if (tool === 'reorder_transition_actions') {
-    const ids = input.action_ids
-    if (!Array.isArray(ids) || !ids.every(isUuid)) return null
-    return { ...ref, kind: 'reorder', actionIds: ids as string[] }
+  let order: string[] | undefined
+  if ('order' in input) {
+    const o = input.order
+    if (!Array.isArray(o) || o.length === 0 || !o.every(isName)) return null
+    order = o as string[]
   }
 
-  const actionId = input.action_id
-  if (!isUuid(actionId)) return null
-
-  if (tool === 'delete_transition_action') return { ...ref, kind: 'delete', actionId }
-
-  const patch = parseFields(input)
-  if (!patch) return null
-  const keys = Object.keys(patch)
-  if (keys.length === 1 && keys[0] === 'enabled') {
-    return { ...ref, kind: patch.enabled ? 'enable' : 'disable', actionId }
-  }
-  return { ...ref, kind: 'update', actionId, patch }
+  if (actions.length === 0 && !order) return null
+  return { workflow, transition, actions, ...(order && { order }) }
 }
 
-export type SettingChange = {
-  field: 'action_type' | 'session_policy' | 'context_fields' | 'enabled' | 'post_output_as_comment'
-  before: unknown
-  after: unknown
+export type SettingField = 'action_type' | 'session_policy' | 'context_fields' | 'enabled' | 'post_output_as_comment'
+
+const SETTING_FIELDS: SettingField[] = ['action_type', 'session_policy', 'context_fields', 'enabled', 'post_output_as_comment']
+
+/** The non-prompt fields a change sets, in the card's order, with their new value. */
+export function patchSettings(patch: TransitionActionPatch): { field: SettingField; value: unknown }[] {
+  return SETTING_FIELDS.filter((f) => f in patch).map((field) => ({ field, value: patch[field] }))
 }
 
-const SETTING_FIELDS: SettingChange['field'][] = [
-  'action_type',
-  'session_policy',
-  'context_fields',
-  'enabled',
-  'post_output_as_comment',
-]
+export type PromptChange = { kind: 'none' } | { kind: 'cleared' } | { kind: 'set'; text: string }
 
-function sameValue(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((v, i) => v === b[i])
-  }
-  return a === b
-}
-
-// The non-prompt fields the patch sets, with their current value, leaving out
-// those already at the patched value. With no current action every patched
-// field is listed and its before is undefined.
-export function settingChanges(current: TransitionAction | undefined, patch: TransitionActionPatch): SettingChange[] {
-  const out: SettingChange[] = []
-  for (const field of SETTING_FIELDS) {
-    if (!(field in patch)) continue
-    const before = current?.[field]
-    const after = patch[field]
-    if (current && sameValue(before, after)) continue
-    out.push({ field, before, after })
-  }
-  return out
-}
-
-export type PromptChange =
-  | { kind: 'none' }
-  | { kind: 'cleared' }
-  | { kind: 'diff'; before: string; after: string }
-  | { kind: 'set'; text: string }
-
-export function promptChange(current: TransitionAction | undefined, patch: TransitionActionPatch): PromptChange {
-  if (!('prompt' in patch)) return { kind: 'none' }
-  const next = patch.prompt
-  if (next === undefined) return { kind: 'none' }
-  if (next === null || next === '') return { kind: 'cleared' }
-  if (!current) return { kind: 'set', text: next }
-  if (current.prompt === next) return { kind: 'none' }
-  if (current.prompt === null || current.prompt === '') return { kind: 'set', text: next }
-  return { kind: 'diff', before: current.prompt, after: next }
-}
-
-// The first max characters (code points) of a prompt, with an ellipsis when
-// cut.
-export function promptStart(prompt: string | null | undefined, max = 300): string {
-  if (!prompt) return ''
-  const chars = Array.from(prompt)
-  if (chars.length <= max) return prompt
-  return chars.slice(0, max).join('') + '…'
+/** What a change does to the prompt: leaves it, clears it (null or empty), or sets it. */
+export function promptChange(patch: TransitionActionPatch): PromptChange {
+  if (!('prompt' in patch) || patch.prompt === undefined) return { kind: 'none' }
+  if (patch.prompt === null || patch.prompt === '') return { kind: 'cleared' }
+  return { kind: 'set', text: patch.prompt }
 }
 
 const LONG_PROMPT_LINES = 12

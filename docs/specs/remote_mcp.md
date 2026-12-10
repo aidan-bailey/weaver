@@ -45,7 +45,7 @@ sources:
 
 ## What exists
 
-As it stood on 2026-11-08, with [the OAuth authorization server](oauth.md) taken as built; kept as the record the design starts from.
+As it stood on 2026-11-08, with [the OAuth authorization server](oauth.md) taken as built; kept as the record the design starts from. Since then the tool set was replaced (ADEVT-479, [design](../superpowers/specs/2026-12-09-mcp-tool-set-redesign-design.md)): `mcp/tools.go`, `activeNamespace`, `set_namespace` and `whoami` are gone, tools take namespace-qualified references and hold no session state, and `mcp/toolset.json` with `WEAVER_TOOLSET` already gives one binary several tool sets, which is where a serve-mode set without the `file_path` tools would go. Re-read the namespace and tool-table sections below against that before building.
 
 - **`mcp/` is one `package main`**: `main.go` registers every tool and calls `server.ServeStdio` (`mark3labs/mcp-go` v0.44.0). Tool handlers ignore their `context.Context` and call `getClient()`, which reads credentials from the environment or the user's config directory (`mcp/auth.go`).
 - **Namespace state is a process global**: `activeNamespace` in `mcp/tools.go`, set by `set_namespace` and read by `getClient` and `getClientForDisplayID`. That is fine for a one-user stdio process and wrong for a server shared by many users.

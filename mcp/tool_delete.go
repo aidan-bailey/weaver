@@ -1,0 +1,177 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// delete: the one tool that destroys content. One kind per call, so an
+// approval card reads plainly.
+
+func deleteTool(string) mcp.Tool {
+	return rawTool("delete",
+		"Delete things permanently: one kind per call, many targets. Deleting an item cannot be undone, and deleting a project deletes all its work items. Target fields by kind: item {item}; comment, attachment, time_entry {item, id}; milestone {project, milestone}; queue {project, queue}; project {project}; transition_action {workflow, transition, id}. To keep a transition action, switch it off with save_transition_actions (enabled: false) instead. Runs in order; a failure does not stop the rest and nothing is rolled back.",
+		`{"type":"object","required":["kind","targets"],"properties":{
+"kind":{"type":"string","enum":["item","comment","attachment","time_entry","milestone","queue","project","transition_action"]},
+"targets":{"type":"array","items":{"type":"object","properties":{
+"item":{"type":"string","description":"KEY-N or namespace/KEY-N"},
+"id":{"type":"string","description":"Comment, attachment, time entry or action ID"},
+"project":{"type":"string","description":"KEY or namespace/KEY"},
+"milestone":{"type":"string","description":"Name or ID"},
+"queue":{"type":"string","description":"Name or ID"},
+"workflow":{"type":"string","description":"Name or ID"},
+"transition":{"type":"string","description":"ID, or 'from_status -> to_status'"}}}}}}`)
+}
+
+const deleteKindList = "item, comment, attachment, time_entry, milestone, queue, project, transition_action"
+
+// deleteFields returns the fields a target of kind has, in order.
+func deleteFields(kind string) ([]string, bool) {
+	switch kind {
+	case "item":
+		return []string{"item"}, true
+	case "comment", "attachment", "time_entry":
+		return []string{"item", "id"}, true
+	case "milestone":
+		return []string{"project", "milestone"}, true
+	case "queue":
+		return []string{"project", "queue"}, true
+	case "project":
+		return []string{"project"}, true
+	case "transition_action":
+		return []string{"workflow", "transition", "id"}, true
+	}
+	return nil, false
+}
+
+func handleDelete(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var args struct {
+		Kind    string           `json:"kind"`
+		Targets []map[string]any `json:"targets"`
+	}
+	if err := request.BindArguments(&args); err != nil {
+		return mcp.NewToolResultError("invalid arguments: " + err.Error()), nil
+	}
+	fields, ok := deleteFields(args.Kind)
+	if !ok {
+		return mcp.NewToolResultError(fmt.Sprintf("kind %q is not one of %s", args.Kind, deleteKindList)), nil
+	}
+	if err := checkTargets(len(args.Targets), "targets"); err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+	targets := make([]map[string]string, len(args.Targets))
+	for i, raw := range args.Targets {
+		t, err := deleteTarget(args.Kind, fields, raw)
+		if err != nil {
+			return mcp.NewToolResultError(fmt.Sprintf("targets[%d]: %v", i, err)), nil
+		}
+		targets[i] = t
+	}
+	c, err := apiClient()
+	if err != nil {
+		return mcp.NewToolResultError(err.Error()), nil
+	}
+
+	var rep report
+	for _, t := range targets {
+		line, err := deleteOne(c, args.Kind, t)
+		if err != nil {
+			rep.fail(describeDeleteTarget(args.Kind, t), err)
+			continue
+		}
+		rep.ok("%s", line)
+	}
+	if rep.done > 0 {
+		resetLookups() // cached names may list what is gone
+	}
+	return rep.result(), nil
+}
+
+// deleteTarget checks one target against its kind's fields: each present as
+// a non-empty string, and nothing else.
+func deleteTarget(kind string, fields []string, raw map[string]any) (map[string]string, error) {
+	shape := fmt.Sprintf("a %s target is {%s}", kind, strings.Join(fields, ", "))
+	t := make(map[string]string, len(fields))
+	for _, f := range fields {
+		v, ok := raw[f].(string)
+		if !ok || strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("%s; %s is missing, empty or not a string", shape, f)
+		}
+		t[f] = strings.TrimSpace(v)
+	}
+	for k := range raw {
+		if _, ok := t[k]; !ok {
+			return nil, fmt.Errorf("%s; it does not take %s", shape, k)
+		}
+	}
+	return t, nil
+}
+
+// describeDeleteTarget names a target in a failure line.
+func describeDeleteTarget(kind string, t map[string]string) string {
+	switch kind {
+	case "item":
+		return t["item"]
+	case "comment", "attachment", "time_entry":
+		return fmt.Sprintf("%s %s on %s", strings.ReplaceAll(kind, "_", " "), t["id"], t["item"])
+	case "milestone", "queue":
+		return fmt.Sprintf("%s %s in %s", kind, t[kind], t["project"])
+	case "project":
+		return "project " + t["project"]
+	}
+	return fmt.Sprintf("action %s on %s, %s", t["id"], t["workflow"], t["transition"])
+}
+
+// deleteOne resolves and deletes one target and says what it deleted.
+func deleteOne(c *Client, kind string, t map[string]string) (string, error) {
+	switch kind {
+	case "item", "comment", "attachment", "time_entry":
+		loc, err := resolveItem(c, t["item"])
+		if err != nil {
+			return "", err
+		}
+		nc, ref := c.in(loc.Namespace), showItem(c, loc)
+		switch kind {
+		case "item":
+			return "deleted item " + ref, nc.DeleteWorkItem(loc.Key, loc.Number)
+		case "comment":
+			return fmt.Sprintf("deleted comment %s on %s", t["id"], ref), nc.DeleteComment(loc.Key, loc.Number, t["id"])
+		case "attachment":
+			return fmt.Sprintf("deleted attachment %s from %s", t["id"], ref), nc.DeleteAttachment(loc.Key, loc.Number, t["id"])
+		default:
+			return fmt.Sprintf("deleted time entry %s from %s", t["id"], ref), nc.DeleteTimeEntry(loc.Key, loc.Number, t["id"])
+		}
+
+	case "milestone", "queue", "project":
+		p, err := resolveProject(c, t["project"])
+		if err != nil {
+			return "", err
+		}
+		nc, ref := c.in(p.Namespace), showProject(c, p)
+		switch kind {
+		case "project":
+			return fmt.Sprintf("deleted project %s with all its work items", ref), nc.DeleteProject(p.Key)
+		case "milestone":
+			m, err := resolveMilestone(nc, p.Key, t["milestone"])
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("deleted milestone %s (id %s) from %s", m.Label, m.ID, ref), nc.DeleteMilestone(p.Key, m.ID)
+		default:
+			q, err := resolveQueue(nc, p.Key, t["queue"])
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("deleted queue %s (id %s) from %s", q.Label, q.ID, ref), nc.DeleteQueue(p.Key, q.ID)
+		}
+	}
+
+	tr, err := resolveTransitionByRef(c, t["workflow"], t["transition"])
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("deleted action %s from %s", t["id"], tr.Label), needsSystemAdmin(c.DeleteTransitionAction(tr.WorkflowID, tr.TransitionID, t["id"]))
+}

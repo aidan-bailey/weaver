@@ -1,0 +1,51 @@
+// Holds the web app's tool-name rules to mcp/toolset.json, the one list of the
+// MCP server's tools (each with its kind and the sets it belongs to). mcp/ is
+// its own Go module, outside this package.
+import { describe, expect, it } from 'vitest'
+import { isReadTool } from './assistantRefresh'
+import { BATCH_TOOLS } from './approvalBatch'
+import { SAVE_TRANSITION_ACTIONS } from './transitionActionApproval'
+
+type Tool = { name: string; kind: string; sets: string[] }
+
+// Read with import.meta.glob, never an import statement: the web image build
+// (docker/Dockerfile.web) type-checks this file with only web/ in its build
+// context, where an import of a file outside web/ does not resolve and fails
+// the build. A glob that matches nothing gives no tools, which the first test
+// catches.
+const files = import.meta.glob<{ tools: Tool[] }>('../../../mcp/toolset.json', {
+  eager: true,
+  import: 'default',
+})
+const tools: Tool[] = Object.values(files)[0]?.tools ?? []
+const names = tools.map((t) => t.name)
+
+describe('mcp/toolset.json against the web app', () => {
+  it('lists tools of the four known kinds', () => {
+    expect(tools.length).toBeGreaterThan(0)
+    for (const tool of tools) {
+      expect(['read', 'write', 'delete', 'local'], tool.name).toContain(tool.kind)
+    }
+  })
+
+  it('the read prefixes classify every tool as its kind says', () => {
+    for (const tool of tools) {
+      expect(isReadTool(tool.name), `${tool.name} is ${tool.kind}`).toBe(tool.kind === 'read')
+      expect(isReadTool(`mcp__weaver__${tool.name}`), tool.name).toBe(tool.kind === 'read')
+    }
+  })
+
+  it('every tool name an approval card keys on exists', () => {
+    for (const name of [SAVE_TRANSITION_ACTIONS, ...BATCH_TOOLS]) {
+      expect(names, name).toContain(name)
+    }
+  })
+
+  it('every write and delete tool the assistant can call has an approval card, and no other tool does', () => {
+    const asks = tools
+      .filter((t) => t.sets.includes('assistant') && (t.kind === 'write' || t.kind === 'delete'))
+      .map((t) => t.name)
+      .sort()
+    expect([SAVE_TRANSITION_ACTIONS, ...BATCH_TOOLS].sort()).toEqual(asks)
+  })
+})

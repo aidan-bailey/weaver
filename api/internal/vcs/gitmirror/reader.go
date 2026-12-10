@@ -538,7 +538,14 @@ func (r *Reader) sliceLines(file *model.CodeFile, data []byte, rng model.CodeFil
 // under opts.Path. The query is a fixed string unless opts.Regex (POSIX
 // extended). Binary files are skipped. Each file yields at most the per-file
 // limit of matches and the result at most the total limit, with Truncated set
-// when either, or the output limit, cut it short.
+// when either, or the output limit, cut it short. opts.Context > 0 gives each
+// match the lines around it (see searchWithContext).
+//
+// The output limit (maxSearchOut) caps the bytes read from git whatever the
+// context, so it keeps bounding a search's memory: context lines spend the
+// same budget as matches, and a search with context can stop at fewer matches,
+// reported through Truncated. The match and per-file limits count matches
+// only, never context lines.
 func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query string, opts model.CodeSearchOptions) (model.CodeSearchResult, error) {
 	dir, path, err := r.readTarget(repoID, commit, opts.Path)
 	if err != nil {
@@ -546,6 +553,9 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 	}
 	if query == "" || len(query) > maxQueryLen || strings.IndexByte(query, 0) >= 0 {
 		return model.CodeSearchResult{}, NewInvalidQueryError(fmt.Sprintf("length must be 1 to %d bytes, without NUL", maxQueryLen))
+	}
+	if opts.Context < 0 || opts.Context > model.MaxCodeSearchContext {
+		return model.CodeSearchResult{}, NewInvalidQueryError(fmt.Sprintf("context must be 0 to %d lines", model.MaxCodeSearchContext))
 	}
 	if path != "" {
 		// Without this a path that names nothing is a search with no matches.
@@ -557,9 +567,17 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 	if opts.Regex {
 		mode = "-E"
 	}
+	// --null keeps a path verbatim, but it also writes NUL for the ':' or '-'
+	// that tells a match from a context line, so a search with context uses
+	// --heading instead (see searchWithContext).
+	format := []string{"--null"}
+	if opts.Context > 0 {
+		format = []string{"--heading", "--context=" + strconv.Itoa(opts.Context)}
+	}
 	// One more than the per-file limit, so a file with more matches than that
-	// shows as cut.
-	args := []string{"grep", "-n", "-I", "--no-color", "--null", "--max-count=" + strconv.Itoa(r.maxPerFile+1), mode}
+	// shows as cut. After that many matches git still writes the last one's
+	// trailing context, showing any further match in it as a context line.
+	args := append(append([]string{"grep", "-n", "-I", "--no-color"}, format...), "--max-count="+strconv.Itoa(r.maxPerFile+1), mode)
 	// One thread: git grep otherwise starts one per core, and a search must
 	// not take every core from the API on a repository's say-so.
 	args = slices.Insert(args, 1, "--threads=1")
@@ -585,6 +603,9 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 	if cut {
 		// Drop the line the cut left half-written.
 		out = out[:bytes.LastIndexByte(out, '\n')+1]
+	}
+	if opts.Context > 0 {
+		return r.searchWithContext(out, commit, opts.Context, cut), nil
 	}
 	res := model.CodeSearchResult{Matches: []model.CodeMatch{}, Truncated: cut}
 	perFile := map[string]int{}
@@ -615,6 +636,137 @@ func (r *Reader) Search(ctx context.Context, repoID uuid.UUID, commit, query str
 		res.Matches = append(res.Matches, model.CodeMatch{Path: file, Line: lineNo, Text: cutText(string(parts[2]), maxMatchText)})
 	}
 	return res, nil
+}
+
+// grepLine is one line of a file in `git grep --heading -n` output.
+type grepLine struct {
+	no    int
+	text  string
+	match bool
+}
+
+// searchWithContext parses the output of `git grep --heading -n --context=n`,
+// which out holds cut after its last whole line, into matches that carry up
+// to n lines on each side. The output is
+//
+//	<commit>:<path>   before each file's lines; the path C-quoted if it has
+//	                  a special character
+//	<line>:<text>     a match
+//	<line>-<text>     a context line
+//	--                between hunks that do not touch
+//
+// No line is ambiguous: a line number is digits ended by ':' or '-', a heading
+// starts with the full commit and a colon (no line number is 40 digits long),
+// and the quoting keeps every path on its own line. When matches are closer
+// than 2n lines git writes their context once, in one hunk; each match takes
+// its own lines from the file's lines, so one line can serve two matches, and
+// a match line can be another match's context.
+//
+// A file whose path holds a newline is skipped, as the --null parse of a
+// search without context must skip it, so context never changes which matches
+// a search returns.
+func (r *Reader) searchWithContext(out []byte, commit string, n int, cut bool) model.CodeSearchResult {
+	res := model.CodeSearchResult{Matches: []model.CodeMatch{}, Truncated: cut}
+	file := "" // "" while the current file is skipped, or before the first heading
+	var lines []grepLine
+	for _, rec := range strings.Split(string(out), "\n") {
+		if name, ok := strings.CutPrefix(rec, commit+":"); ok {
+			r.takeMatches(&res, file, lines, n, true)
+			file, lines = headingPath(name), lines[:0]
+			continue
+		}
+		digits := 0
+		for digits < len(rec) && rec[digits] >= '0' && rec[digits] <= '9' {
+			digits++
+		}
+		// "--", and anything else that is no line record, is passed over.
+		if file == "" || digits == 0 || digits == len(rec) || (rec[digits] != ':' && rec[digits] != '-') {
+			continue
+		}
+		no, err := strconv.Atoi(rec[:digits])
+		if err != nil {
+			continue
+		}
+		lines = append(lines, grepLine{no: no, text: rec[digits+1:], match: rec[digits] == ':'})
+	}
+	// When the output was cut, the last file's lines may stop mid-hunk.
+	r.takeMatches(&res, file, lines, n, !cut)
+	return res
+}
+
+// headingPath returns the path a `git grep --heading` heading names, after the
+// commit and colon, or "" for one to skip: a path git quoted in a way that
+// does not parse, or one with a newline (see searchWithContext).
+func headingPath(name string) string {
+	// git quotes a path holding '"', so an unquoted one never starts with it.
+	if strings.HasPrefix(name, `"`) {
+		unquoted, err := strconv.Unquote(name)
+		if err != nil {
+			return ""
+		}
+		name = unquoted
+	}
+	if strings.Contains(name, "\n") {
+		return ""
+	}
+	return name
+}
+
+// takeMatches adds the matches among one file's lines, in order, to res, each
+// with the lines around it, under the per-file and total limits. complete is
+// false for the file the output limit cut off: a match there whose trailing
+// context could run past the last line read is dropped with the rest of the
+// cut (res is already Truncated), so no match comes back with a short tail
+// that would read as the end of the file.
+func (r *Reader) takeMatches(res *model.CodeSearchResult, file string, lines []grepLine, n int, complete bool) {
+	if file == "" || len(lines) == 0 {
+		return
+	}
+	text := make(map[int]string, len(lines))
+	for _, l := range lines {
+		text[l.no] = l.text
+	}
+	last := lines[len(lines)-1].no
+	taken := 0
+	for _, l := range lines {
+		if !l.match {
+			continue
+		}
+		if taken++; taken > r.maxPerFile {
+			res.Truncated = true
+			return
+		}
+		if len(res.Matches) >= r.maxMatches {
+			res.Truncated = true
+			return
+		}
+		if !complete && l.no+n > last {
+			return
+		}
+		// Walk outwards only while the lines are there, so a gap could never
+		// shift a line into the wrong place.
+		before := make([]string, 0, n)
+		for k := l.no - 1; k >= l.no-n; k-- {
+			t, ok := text[k]
+			if !ok {
+				break
+			}
+			before = append(before, cutText(t, maxMatchText))
+		}
+		slices.Reverse(before)
+		after := make([]string, 0, n)
+		for k := l.no + 1; k <= l.no+n; k++ {
+			t, ok := text[k]
+			if !ok {
+				break
+			}
+			after = append(after, cutText(t, maxMatchText))
+		}
+		res.Matches = append(res.Matches, model.CodeMatch{
+			Path: file, Line: l.no, Text: cutText(l.text, maxMatchText),
+			Before: before, After: after,
+		})
+	}
 }
 
 // cutText returns s cut to at most n characters, as valid UTF-8.

@@ -3,6 +3,7 @@ package gitmirror
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1203,5 +1204,195 @@ func TestReader_Search_InvalidRegexCarriesGitsReason(t *testing.T) {
 	}
 	if got := QueryReason(ErrInvalidQuery); got != "" {
 		t.Errorf("QueryReason of the bare sentinel = %q, want empty", got)
+	}
+}
+
+// matchView is a match's place and lines, for comparing in tests.
+type matchView struct {
+	Path          string
+	Line          int
+	Text          string
+	Before, After []string
+}
+
+func viewMatches(ms []model.CodeMatch) []matchView {
+	out := make([]matchView, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, matchView{m.Path, m.Line, m.Text, m.Before, m.After})
+	}
+	return out
+}
+
+func TestReader_Search_Context_FileStartAndEnd(t *testing.T) {
+	root, id := newMirrorWith(t, map[string]string{
+		"edge.txt": "needle 1\nb\nc\nd\nneedle 5\n",
+		"one.txt":  "needle alone",
+	})
+	r, id, commit := readerFor(t, root, id)
+	res, err := r.Search(context.Background(), id, commit, "needle", model.CodeSearchOptions{Context: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []matchView{
+		{"edge.txt", 1, "needle 1", []string{}, []string{"b", "c"}},
+		{"edge.txt", 5, "needle 5", []string{"c", "d"}, []string{}},
+		{"one.txt", 1, "needle alone", []string{}, []string{}},
+	}
+	if got := viewMatches(res.Matches); !reflect.DeepEqual(got, want) || res.Truncated {
+		t.Errorf("matches = %#v (truncated %v), want %#v", got, res.Truncated, want)
+	}
+}
+
+func TestReader_Search_Context_AdjacentMatchesShareLines(t *testing.T) {
+	var far strings.Builder
+	far.WriteString("a\nneedle 2\nb\nneedle 4\nc\nd\ne\n")
+	for i := 8; i < 20; i++ {
+		fmt.Fprintf(&far, "f%d\n", i)
+	}
+	far.WriteString("needle 20\nz\n")
+	root, id := newMirrorWith(t, map[string]string{"near.txt": far.String()})
+	r, id, commit := readerFor(t, root, id)
+	res, err := r.Search(context.Background(), id, commit, "needle", model.CodeSearchOptions{Context: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lines 2 and 4 share one hunk: "b" is context for both, and each match
+	// line is context for the other. Line 20 is a hunk of its own, after "--".
+	want := []matchView{
+		{"near.txt", 2, "needle 2", []string{"a"}, []string{"b", "needle 4"}},
+		{"near.txt", 4, "needle 4", []string{"needle 2", "b"}, []string{"c", "d"}},
+		{"near.txt", 20, "needle 20", []string{"f18", "f19"}, []string{"z"}},
+	}
+	if got := viewMatches(res.Matches); !reflect.DeepEqual(got, want) || res.Truncated {
+		t.Errorf("matches = %#v (truncated %v), want %#v", got, res.Truncated, want)
+	}
+}
+
+func TestReader_Search_Context_ZeroIsUnchanged(t *testing.T) {
+	root, id := newMirrorWith(t, map[string]string{"near.txt": "a\nneedle 2\nb\nneedle 4\n", "x-1-y.txt": "needle\n"})
+	r, id, commit := readerFor(t, root, id)
+	ctx := context.Background()
+	res, err := r.Search(ctx, id, commit, "hello", model.CodeSearchOptions{})
+	if err != nil || !reflect.DeepEqual(res.Matches, []model.CodeMatch{{Path: "README.md", Line: 1, Text: "hello"}}) {
+		t.Errorf("no context = %#v, %v; want the bare match, no context slices", res.Matches, err)
+	}
+	plain, err := r.Search(ctx, id, commit, "needle", model.CodeSearchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withContext, err := r.Search(ctx, id, commit, "needle", model.CodeSearchOptions{Context: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.Matches) != 3 || len(withContext.Matches) != len(plain.Matches) {
+		t.Fatalf("plain %d matches, with context %d; want 3 each", len(plain.Matches), len(withContext.Matches))
+	}
+	for i, m := range plain.Matches {
+		c := withContext.Matches[i]
+		if m.Before != nil || m.After != nil {
+			t.Errorf("plain match %+v carries context", m)
+		}
+		if m.Path != c.Path || m.Line != c.Line || m.Text != c.Text || c.Before == nil || c.After == nil {
+			t.Errorf("match %d: plain %+v, with context %+v; want the same match, with context", i, m, c)
+		}
+	}
+}
+
+// Paths with '-' and ':' (git's own separators), a quote and a non-ASCII
+// character (both of which git quotes) come back whole; a path with a newline
+// is skipped with context as it is without.
+func TestReader_Search_Context_OddPaths(t *testing.T) {
+	root, id := newMirrorWith(t, map[string]string{
+		"a-1-b:2:c.txt": "x-1-y\nneedle\n3:z\n",
+		"q\"é.txt":      "needle\nafter\n",
+		"dir/a\nb.txt":  "needle\n",
+	})
+	r, id, commit := readerFor(t, root, id)
+	res, err := r.Search(context.Background(), id, commit, "needle", model.CodeSearchOptions{Context: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []matchView{
+		{"a-1-b:2:c.txt", 2, "needle", []string{"x-1-y"}, []string{"3:z"}},
+		{"q\"é.txt", 1, "needle", []string{}, []string{"after"}},
+	}
+	if got := viewMatches(res.Matches); !reflect.DeepEqual(got, want) || res.Truncated {
+		t.Errorf("matches = %#v (truncated %v), want %#v", got, res.Truncated, want)
+	}
+}
+
+func TestReader_Search_Context_CapsCountMatches(t *testing.T) {
+	root, id := newMirrorWith(t, map[string]string{
+		"many.txt": strings.Repeat("needle\n", 30),
+		"wide.txt": "wide\n" + strings.Repeat("x", 600) + "\n",
+	})
+	r, id, commit := readerFor(t, root, id)
+	ctx := context.Background()
+	res, err := r.Search(ctx, id, commit, "needle", model.CodeSearchOptions{Context: 2})
+	if err != nil || len(res.Matches) != 20 || !res.Truncated {
+		t.Fatalf("per-file cap: %d matches, truncated %v, %v; want 20, true", len(res.Matches), res.Truncated, err)
+	}
+	// Line 21 is the extra match git reports and line 22 a match it shows as
+	// context: the 20th match still gets both lines after it.
+	if last := res.Matches[19]; last.Line != 20 || !reflect.DeepEqual(last.After, []string{"needle", "needle"}) {
+		t.Errorf("20th match = %+v, want line 20 with two lines after", last)
+	}
+	r.maxMatches = 5
+	res, err = r.Search(ctx, id, commit, "needle", model.CodeSearchOptions{Context: 2})
+	if err != nil || len(res.Matches) != 5 || !res.Truncated || len(res.Matches[4].After) != 2 {
+		t.Errorf("total cap: %+v, %v; want 5 matches, truncated, the last with two lines after", res, err)
+	}
+	r.maxMatches = 200
+	res, err = r.Search(ctx, id, commit, "wide", model.CodeSearchOptions{Context: 1})
+	if err != nil || len(res.Matches) != 1 || len(res.Matches[0].After) != 1 || utf8.RuneCountInString(res.Matches[0].After[0]) != maxMatchText {
+		t.Errorf("long context line: %+v, %v; want it cut to %d characters", res, err, maxMatchText)
+	}
+}
+
+// Wherever the output cap cuts, every match returned has all of its context,
+// each line in its place, and the cut is reported.
+func TestReader_Search_Context_OutputCapKeepsWholeContext(t *testing.T) {
+	var body strings.Builder
+	for i := 1; i <= 40; i++ {
+		if i%4 == 0 {
+			fmt.Fprintf(&body, "needle %d\n", i)
+		} else {
+			fmt.Fprintf(&body, "line %d\n", i)
+		}
+	}
+	root, id := newMirrorWith(t, map[string]string{"many.txt": body.String()})
+	r, id, commit := readerFor(t, root, id)
+	text := func(no int) string {
+		if no%4 == 0 {
+			return fmt.Sprintf("needle %d", no)
+		}
+		return fmt.Sprintf("line %d", no)
+	}
+	for limit := 60; limit <= 400; limit += 7 {
+		r.maxSearchOut = limit
+		res, err := r.Search(context.Background(), id, commit, "needle", model.CodeSearchOptions{Context: 2})
+		if err != nil || !res.Truncated || len(res.Matches) >= 10 {
+			t.Fatalf("limit %d: %d matches, truncated %v, %v", limit, len(res.Matches), res.Truncated, err)
+		}
+		for _, m := range res.Matches {
+			want := matchView{"many.txt", m.Line, text(m.Line),
+				[]string{text(m.Line - 2), text(m.Line - 1)}, []string{text(m.Line + 1), text(m.Line + 2)}}
+			if got := viewMatches([]model.CodeMatch{m})[0]; !reflect.DeepEqual(got, want) {
+				t.Errorf("limit %d: match %#v, want %#v", limit, got, want)
+			}
+		}
+	}
+}
+
+func TestReader_Search_Context_OutOfRange(t *testing.T) {
+	r, id, commit := readerAt(t)
+	for _, n := range []int{-1, model.MaxCodeSearchContext + 1} {
+		if _, err := r.Search(context.Background(), id, commit, "hello", model.CodeSearchOptions{Context: n}); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("context %d: %v, want ErrInvalidQuery", n, err)
+		}
+	}
+	res, err := r.Search(context.Background(), id, commit, "hello", model.CodeSearchOptions{Context: model.MaxCodeSearchContext})
+	if err != nil || len(res.Matches) != 1 {
+		t.Errorf("context %d = %+v, %v", model.MaxCodeSearchContext, res, err)
 	}
 }

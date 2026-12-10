@@ -55,7 +55,7 @@ func errorBody(t *testing.T, resp *http.Response) string {
 }
 
 func turnBody(text, key string) string {
-	b, _ := json.Marshal(assistant.TurnRequest{Text: text, SystemPrompt: "p", WeaverAPIKey: key, Namespace: "acme"})
+	b, _ := json.Marshal(assistant.TurnRequest{Text: text, SystemPrompt: "p", WeaverAPIKey: key})
 	return string(b)
 }
 

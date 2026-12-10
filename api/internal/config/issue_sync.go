@@ -1,0 +1,44 @@
+package config
+
+import (
+	"strconv"
+	"time"
+)
+
+// IssueSync configures the worker's read-only copy of GitHub issues.
+type IssueSync struct {
+	Interval     time.Duration // ISSUE_SYNC_INTERVAL: age of the last attempt before a repository's issues are synced again; 0 turns issue sync off
+	AnonInterval time.Duration // ISSUE_SYNC_ANON_INTERVAL: the same for repositories synced without a credential
+	Timeout      time.Duration // ISSUE_SYNC_TIMEOUT: limit on one repository's sync
+	PollInterval time.Duration // ISSUE_SYNC_POLL_INTERVAL: how often the worker looks for due repositories
+	Concurrency  int           // ISSUE_SYNC_CONCURRENCY: concurrent syncs per worker
+}
+
+// Enabled reports whether issue sync is on.
+func (c IssueSync) Enabled() bool { return c.Interval > 0 }
+
+// LoadIssueSync reads the ISSUE_SYNC_* variables. An invalid or negative value
+// keeps its default; only ISSUE_SYNC_INTERVAL accepts zero, which disables
+// issue sync.
+func LoadIssueSync(getenv func(string) string) IssueSync {
+	c := IssueSync{
+		Interval:     5 * time.Minute,
+		AnonInterval: 30 * time.Minute,
+		Timeout:      2 * time.Minute,
+		PollInterval: time.Minute,
+		Concurrency:  2,
+	}
+	duration := func(key string, dst *time.Duration, allowZero bool) {
+		if d, err := time.ParseDuration(getenv(key)); err == nil && (d > 0 || (allowZero && d == 0)) {
+			*dst = d
+		}
+	}
+	duration("ISSUE_SYNC_INTERVAL", &c.Interval, true)
+	duration("ISSUE_SYNC_ANON_INTERVAL", &c.AnonInterval, false)
+	duration("ISSUE_SYNC_TIMEOUT", &c.Timeout, false)
+	duration("ISSUE_SYNC_POLL_INTERVAL", &c.PollInterval, false)
+	if n, err := strconv.Atoi(getenv("ISSUE_SYNC_CONCURRENCY")); err == nil && n > 0 {
+		c.Concurrency = n
+	}
+	return c
+}

@@ -30,6 +30,7 @@ import {
   focusAnchors,
   focusSet,
   graphModel,
+  nodeRadius,
   placeNear,
   placementScales,
   seedPosition,
@@ -657,7 +658,7 @@ export default function MemoryGraphCanvas({
       const request: LayoutRequest = {
         id: nextRequestRef.current++,
         input: {
-          nodes: [...next.nodes.keys()].map((id) => ({ id, ...seedPosition(id, scale), facts: next.nodes.get(id)!.facts })),
+          nodes: [...next.nodes.keys()].map((id) => ({ id, ...seedPosition(id, scale), radius: nodeRadius(next.nodes.get(id)!.facts) })),
           edges: [...next.edges.values()].map((e): [string, string] => [e.source, e.target]),
           view: { width: containerRef.current?.clientWidth ?? 0, height: containerRef.current?.clientHeight ?? 0 },
         },

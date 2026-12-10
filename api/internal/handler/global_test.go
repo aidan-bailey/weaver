@@ -21,18 +21,20 @@ import (
 // globalTestEnv is the global handler over in-memory repos with two projects in
 // different namespaces: personal/ADEVT and team/TF.
 type globalTestEnv struct {
-	router   chi.Router
-	handler  *GlobalHandler
-	sessions *ashSessions
-	info     *model.AuthInfo
-	itemRepo *mockWorkItemRepo
-	msRepo   *mockMilestoneRepo
-	catalog  *srFakeCatalog
-	nsMember *srFakeNSMembers
-	scope    *mockProjectRepo
-	slaRepo  *mockSLARepo
-	adevt    model.ScopedProject
-	tf       model.ScopedProject
+	router       chi.Router
+	handler      *GlobalHandler
+	sessions     *ashSessions
+	info         *model.AuthInfo
+	itemRepo     *mockWorkItemRepo
+	relationRepo *mockRelationRepo
+	memberRepo   *mockProjectMemberRepo
+	msRepo       *mockMilestoneRepo
+	catalog      *srFakeCatalog
+	nsMember     *srFakeNSMembers
+	scope        *mockProjectRepo
+	slaRepo      *mockSLARepo
+	adevt        model.ScopedProject
+	tf           model.ScopedProject
 }
 
 func newGlobalTestEnv(t *testing.T) *globalTestEnv {
@@ -47,8 +49,9 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 		newMockSystemSettingRepo(), newMockProjectInviteRepo(), noopInboxRepo{}, noopWatcherRepo{}, noopUserSettingRepo{})
 	msRepo := newMockMilestoneRepo()
 	milestoneSvc := service.NewMilestoneService(msRepo, projectRepo, memberRepo)
+	relationRepo := newMockRelationRepo()
 	itemSvc := service.NewWorkItemService(
-		service.WithWorkItemRepos(itemRepo, newMockWorkItemEventRepo(), newMockCommentRepo(), newMockRelationRepo(),
+		service.WithWorkItemRepos(itemRepo, newMockWorkItemEventRepo(), newMockCommentRepo(), relationRepo,
 			newMockAttachmentRepo(), newMockTimeEntryRepo(), newMockWatcherRepo()),
 		service.WithProjectContext(projectRepo, memberRepo, workflowRepo, typeWorkflowRepo, newMockQueueRepo(), msRepo),
 	)
@@ -91,18 +94,20 @@ func newGlobalTestEnv(t *testing.T) *globalTestEnv {
 	r.Get("/api/v1/agent-sessions", h.AgentSessions)
 
 	return &globalTestEnv{
-		router:   r,
-		handler:  h,
-		sessions: sessions,
-		info:     &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser},
-		itemRepo: itemRepo,
-		msRepo:   msRepo,
-		catalog:  catalog,
-		nsMember: nsMembers,
-		scope:    projectRepo,
-		slaRepo:  slaRepo,
-		adevt:    adevt,
-		tf:       tf,
+		router:       r,
+		handler:      h,
+		sessions:     sessions,
+		info:         &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser},
+		itemRepo:     itemRepo,
+		relationRepo: relationRepo,
+		memberRepo:   memberRepo,
+		msRepo:       msRepo,
+		catalog:      catalog,
+		nsMember:     nsMembers,
+		scope:        projectRepo,
+		slaRepo:      slaRepo,
+		adevt:        adevt,
+		tf:           tf,
 	}
 }
 
@@ -990,5 +995,141 @@ func TestGlobalAgentSessions_Unauthenticated401(t *testing.T) {
 	e := newGlobalTestEnv(t)
 	if w := e.getPath(t, "/api/v1/agent-sessions", "", false); w.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", w.Code)
+	}
+}
+
+// relate relates two items, recording both ends for the relation lookup.
+func (e *globalTestEnv) relate(source, target *model.WorkItem, relType string) *model.WorkItemRelation {
+	if e.relationRepo.ends == nil {
+		e.relationRepo.ends = map[uuid.UUID]model.RelationItem{}
+	}
+	for _, item := range []*model.WorkItem{source, target} {
+		var p model.ScopedProject
+		for _, sp := range []model.ScopedProject{e.adevt, e.tf} {
+			if sp.ProjectID == item.ProjectID {
+				p = sp
+			}
+		}
+		e.relationRepo.ends[item.ID] = model.RelationItem{
+			ID: item.ID, ProjectID: p.ProjectID, ProjectKey: p.ProjectKey, NamespaceSlug: p.NamespaceSlug,
+			ItemNumber: item.ItemNumber, Type: item.Type, Title: item.Title, Status: item.Status,
+			StatusCategory: model.CategoryTodo,
+		}
+	}
+	rel := &model.WorkItemRelation{ID: uuid.New(), SourceID: source.ID, TargetID: target.ID, RelationType: relType}
+	e.relationRepo.relations[rel.ID] = rel
+	return rel
+}
+
+func decodeRawKeys(t *testing.T, w *httptest.ResponseRecorder) map[string]json.RawMessage {
+	t.Helper()
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decoding %q: %v", w.Body.String(), err)
+	}
+	return raw
+}
+
+func TestGlobalItems_IncludeRelations(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := e.addItem(e.adevt, 1, "open")
+	b := e.addItem(e.tf, 2, "open")
+	rel := e.relate(a, b, model.RelationBlocks)
+
+	w := e.get(t, "?include=relations", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Relations []map[string]interface{} `json:"relations"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Relations) != 1 || body.Relations[0]["id"] != rel.ID.String() ||
+		body.Relations[0]["source_id"] != a.ID.String() || body.Relations[0]["target_id"] != b.ID.String() ||
+		body.Relations[0]["relation_type"] != "blocks" {
+		t.Errorf("relations = %v, want the one blocks edge", body.Relations)
+	}
+	raw := decodeRawKeys(t, w)
+	if got := string(raw["related_items"]); got != "[]" {
+		t.Errorf("related_items = %s, want []", got)
+	}
+
+	plain := decodeRawKeys(t, e.get(t, "", true))
+	for _, k := range []string{"relations", "related_items"} {
+		if _, ok := plain[k]; ok {
+			t.Errorf("response has %q without include", k)
+		}
+	}
+}
+
+func TestGlobalItems_IncludeRelations_EndOutsideNarrowedScope(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := e.addItem(e.adevt, 1, "open")
+	b := e.addItem(e.tf, 1, "open")
+	e.relate(a, b, model.RelationRelatesTo)
+	_ = e.memberRepo.Add(context.Background(), &model.ProjectMember{
+		ID: uuid.New(), ProjectID: e.tf.ProjectID, UserID: e.info.UserID, Role: model.ProjectRoleMember,
+	})
+
+	w := e.get(t, "?namespace=personal&include=relations", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Data         []map[string]interface{} `json:"data"`
+		Relations    []map[string]interface{} `json:"relations"`
+		RelatedItems []map[string]interface{} `json:"related_items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Data) != 1 {
+		t.Fatalf("rows = %d, want only the personal item", len(body.Data))
+	}
+	if len(body.Relations) != 1 {
+		t.Fatalf("relations = %v, want one edge", body.Relations)
+	}
+	if len(body.RelatedItems) != 1 {
+		t.Fatalf("related_items = %v, want the TF item", body.RelatedItems)
+	}
+	got := body.RelatedItems[0]
+	for k, want := range map[string]interface{}{
+		"id": b.ID.String(), "display_id": "TF-1", "project_key": "TF", "namespace_slug": "team",
+	} {
+		if got[k] != want {
+			t.Errorf("related_items[0][%q] = %v, want %v", k, got[k], want)
+		}
+	}
+}
+
+func TestGlobalItems_IncludeRelations_EndInUnjoinedProjectLeftOut(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	a := e.addItem(e.adevt, 1, "open")
+	b := e.addItem(e.tf, 1, "open")
+	e.relate(a, b, model.RelationRelatesTo)
+
+	// Narrowed to personal, with no membership in TF: the end is unreadable.
+	w := e.get(t, "?namespace=personal&include=relations", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	raw := decodeRawKeys(t, w)
+	for _, k := range []string{"relations", "related_items"} {
+		if got := string(raw[k]); got != "[]" {
+			t.Errorf("%s = %s, want []", k, got)
+		}
+	}
+}
+
+func TestGlobalItems_InvalidInclude400(t *testing.T) {
+	e := newGlobalTestEnv(t)
+	w := e.get(t, "?include=children", true)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	if got := decodeGlobalItems(t, w).Error.Message; got != "invalid include parameter: use relations" {
+		t.Errorf("message = %q", got)
 	}
 }

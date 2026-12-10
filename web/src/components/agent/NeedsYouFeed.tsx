@@ -1,23 +1,18 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
-import { Check } from 'lucide-react'
 import type { NeedsYouSession } from '@/api/agentSessions'
-import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
-import { NEEDS_YOU_KEY, useAgentSession, useLoomSettings, useNeedsYou, useSendAgentReply } from '@/hooks/useAgentSession'
+import { NEEDS_YOU_KEY, useAgentSession, useLoomSettings, useNeedsYou } from '@/hooks/useAgentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatDuration } from '@/utils/duration'
 import { AGENT_POLL_OPEN_MS } from '@/utils/agentSession'
-import { APPROVE_TEXT, entryBody, entryReason, itemAgentTabPath, stillWaiting } from '@/utils/needsYou'
+import { itemAgentTabPath, stillWaiting } from '@/utils/needsYou'
 import { AgentStatusBadge } from './AgentStatusBadge'
-import { NeedsYou } from './NeedsYou'
-import { ReplyBox } from './ReplyBox'
+import { NeedsYouAnswer } from './NeedsYouAnswer'
 
 const MUTED_TEXT = 'text-xs text-gray-500 dark:text-gray-400'
-
-const SAVED_MS = 2000
 
 /** waitedFor is how long the session has waited, as a bare duration ("5m", "1h 30m"), "< 1m" under a minute. */
 function waitedFor(since: string): string {
@@ -39,33 +34,16 @@ export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactEleme
     // Poll even before a first read lands, so an entry whose first read failed recovers.
     refetchMs: AGENT_POLL_OPEN_MS,
   })
-  const send = useSendAgentReply(row.project_key, row.item_number, row.namespace_slug)
-  const [approved, setApproved] = useState(false)
-  const approvedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const waiting = stillWaiting(view)
 
   useEffect(() => {
     if (!waiting) void queryClient.invalidateQueries({ queryKey: NEEDS_YOU_KEY })
   }, [waiting, queryClient])
 
-  useEffect(() => () => clearTimeout(approvedTimer.current), [])
-
   if (!waiting) return null
 
   const path = itemAgentTabPath(row.namespace_slug, row.project_key, row.item_number)
   const since = view?.loom?.since
-  const body = entryBody(view, row.can_answer, readFailed)
-  const reason = entryReason(row, view?.loom ?? null)
-
-  function approve() {
-    send.mutate(APPROVE_TEXT, {
-      onSuccess: () => {
-        setApproved(true)
-        clearTimeout(approvedTimer.current)
-        approvedTimer.current = setTimeout(() => setApproved(false), SAVED_MS)
-      },
-    })
-  }
 
   return (
     <article
@@ -100,51 +78,7 @@ export function NeedsYouFeedEntry({ row }: { row: NeedsYouSession }): ReactEleme
         </div>
       </div>
 
-      {body === 'loading' && reason !== '' && <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>}
-      {body === 'unreachable' && (
-        <>
-          {reason !== '' && <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>}
-          <p className={MUTED_TEXT}>{t('feed.needsYou.unreachable')}</p>
-        </>
-      )}
-      {body === 'readOnly' && (
-        <>
-          {reason !== '' && <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>}
-          <p className={MUTED_TEXT}>{t('feed.needsYou.readOnly')}</p>
-        </>
-      )}
-      {body === 'asks' && view?.loom && (
-        <NeedsYou
-          projectKey={row.project_key}
-          itemNumber={row.item_number}
-          session={view.loom}
-          namespace={row.namespace_slug}
-        />
-      )}
-      {body === 'reply' && view?.loom && (
-        <>
-          {reason !== '' && <p className="text-sm text-gray-700 dark:text-gray-300">{reason}</p>}
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <Button size="sm" disabled={send.isPending || approved} onClick={approve}>
-                {t('feed.needsYou.approve')}
-              </Button>
-              {approved && <Check className="h-4 w-4 text-green-600 dark:text-green-400" aria-hidden="true" />}
-            </div>
-            {send.isError && (
-              <p className="text-sm text-red-600 dark:text-red-400">
-                {getLocalizedError(send.error, t, 'agent.reply.failed')}
-              </p>
-            )}
-          </div>
-          <ReplyBox
-            projectKey={row.project_key}
-            itemNumber={row.item_number}
-            session={view.loom}
-            namespace={row.namespace_slug}
-          />
-        </>
-      )}
+      <NeedsYouAnswer row={row} view={view} readFailed={readFailed} namespace={row.namespace_slug} />
 
       <Link to={path} className="text-sm text-indigo-600 hover:underline dark:text-indigo-400">
         {t('feed.needsYou.openSession')}

@@ -1,5 +1,5 @@
 import { api } from './client'
-import { workItemFilterParams, type WorkItem, type WorkItemFilter, type WorkItemListMeta } from './workitems'
+import { workItemFilterParams, type RelatedItem, type RelationEdge, type WorkItem, type WorkItemFilter, type WorkItemListMeta } from './workitems'
 import type { Milestone } from './milestones'
 import type { SourceRepo } from './repositories'
 import type { ActiveAgentSession } from './agentSessions'
@@ -54,6 +54,9 @@ export type GlobalAgentSession = ActiveAgentSession & GlobalLabels & {
 export interface GlobalItemsResponse {
   data: GlobalWorkItem[]
   meta: WorkItemListMeta
+  /** Present only with `include=relations`. */
+  relations?: RelationEdge[]
+  related_items?: RelatedItem[]
 }
 
 export interface GlobalPageMeta {
@@ -80,9 +83,10 @@ function pageParams(scope: GlobalScope, cursor?: string): URLSearchParams {
   return params
 }
 
-export async function listGlobalItems(scope: GlobalScope, filter: GlobalItemFilter = {}) {
+export async function listGlobalItems(scope: GlobalScope, filter: GlobalItemFilter = {}, opts: { include?: 'relations' } = {}) {
   const { status_category, ...rest } = filter
   const params = scopeParams(scope, workItemFilterParams(rest))
+  if (opts.include) params.set('include', opts.include)
   if (status_category?.length) params.set('status_category', status_category.join(','))
   const res = await api.get<GlobalItemsResponse>('/items', { params })
   return res.data

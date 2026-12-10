@@ -6,7 +6,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentArchives, useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
-import { useAgentDock } from '@/hooks/useAgentDock'
+import { useDock } from '@/hooks/useDock'
 import { useMembers } from '@/hooks/useProjects'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
@@ -35,7 +35,7 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
-  const { getDraft, saveDraft } = useAgentDock()
+  const { getDraft, saveDraft } = useDock()
   // The active namespace's requests share the item page's cache entries, so they pass no namespace.
   const ns = paneNamespace(namespace, activeNamespace?.slug)
   const { enabled: loomEnabled, webUrl } = useLoomSettings()

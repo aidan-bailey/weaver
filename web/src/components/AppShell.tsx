@@ -1,4 +1,4 @@
-import { Outlet, useNavigate, useMatch, useLocation } from 'react-router-dom'
+import { Outlet, useNavigate, useMatch } from 'react-router-dom'
 
 import { useTranslation } from 'react-i18next'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
@@ -24,22 +24,16 @@ import { useLayout } from '@/contexts/LayoutContext'
 import { useInboxCount } from '@/hooks/useInbox'
 import { PoweredByFooter } from '@/components/PoweredByFooter'
 import { AppSidebar } from '@/components/AppSidebar'
-import { AssistantProvider } from '@/contexts/AssistantContext'
-import { AgentDockProvider } from '@/contexts/AgentDockContext'
-import { useAssistantPanel } from '@/hooks/useAssistantPanel'
-import { useAgentDock } from '@/hooks/useAgentDock'
+import { DockProvider } from '@/contexts/DockContext'
+import { useDock } from '@/hooks/useDock'
 import { useNeedsYouCount } from '@/hooks/useAgentSession'
-import { AgentDock } from '@/components/agent/AgentDock'
-import { isWorkspacePath } from '@/utils/agentWorkspace'
-import { AssistantPanel } from '@/components/assistant/AssistantPanel'
+import { Dock } from '@/components/dock/Dock'
 
 export function AppShell() {
   return (
-    <AssistantProvider>
-      <AgentDockProvider>
-        <AppShellContent />
-      </AgentDockProvider>
-    </AssistantProvider>
+    <DockProvider>
+      <AppShellContent />
+    </DockProvider>
   )
 }
 
@@ -161,15 +155,16 @@ function AppShellContent() {
   useKeyboardShortcut({ key: '?' }, () => setShortcutsOpen(true))
   useKeyboardShortcut({ key: ',', ctrlKey: true }, () => guardedNavigate('/preferences'))
 
-  const { open: assistantOpen, toggle: toggleAssistant, available: assistantAvailable } = useAssistantPanel()
-  // Works from the assistant's own input too, so Ctrl+. also closes it.
-  useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, toggleAssistant, assistantAvailable)
-
-  const agentDock = useAgentDock()
-  const { pathname } = useLocation()
+  // The one dock: Ctrl+. shows (or closes) its assistant view, Ctrl+; its agent view, Ctrl+/ its
+  // list of chats and agents, opening the dock first when it is closed. Each works from the dock's own
+  // inputs too, so the same key closes it.
+  const dock = useDock()
+  const assistantPressed = dock.open && dock.display.view === 'assistant'
+  const agentPressed = dock.open && dock.display.view === 'agent'
   const needsYouCount = useNeedsYouCount()
-  // Works from the dock's own reply box too, so Ctrl+; also closes it.
-  useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, agentDock.toggle, agentDock.available)
+  useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, dock.toggleAssistant, dock.halves.assistant)
+  useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, dock.toggleAgents, dock.halves.agents)
+  useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, dock.toggleList, dock.halves.assistant || dock.halves.agents)
 
   const handleLogout = () => {
     logout()
@@ -246,12 +241,12 @@ function AppShellContent() {
                   )}
                 </button>
               )}
-              {agentDock.available && (
+              {dock.halves.agents && (
                 <button
-                  onClick={agentDock.toggle}
-                  className={`relative p-2 rounded-md ${agentDock.open ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
+                  onClick={dock.toggleAgents}
+                  className={`relative p-2 rounded-md ${agentPressed ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
                   aria-label={t('agentDock.toggle')}
-                  aria-pressed={agentDock.open}
+                  aria-pressed={agentPressed}
                   data-testid="agent-dock-toggle"
                 >
                   <Bot className="h-5 w-5" />
@@ -262,12 +257,12 @@ function AppShellContent() {
                   )}
                 </button>
               )}
-              {assistantAvailable && (
+              {dock.halves.assistant && (
                 <button
-                  onClick={toggleAssistant}
-                  className={`p-2 rounded-md ${assistantOpen ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
+                  onClick={dock.toggleAssistant}
+                  className={`p-2 rounded-md ${assistantPressed ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
                   aria-label={t('assistant.open')}
-                  aria-pressed={assistantOpen}
+                  aria-pressed={assistantPressed}
                   data-testid="assistant-toggle"
                 >
                   <Sparkles className="h-5 w-5" />
@@ -331,8 +326,8 @@ function AppShellContent() {
         </div>
       </nav>
       <AppSidebar mobileOnly />
-      {/* The footer ends the page's own column, so the dock beside it (the
-          assistant panel or the Agents dock) can fill the screen below the nav without pushing it off. */}
+      {/* The footer ends the page's own column, so the dock beside it can fill the screen below the
+          nav without pushing it off. */}
       <div className="flex flex-1 min-w-0">
         <div className="flex flex-1 min-w-0 flex-col">
           <main className="flex-1 min-w-0">
@@ -340,7 +335,7 @@ function AppShellContent() {
           </main>
           <PoweredByFooter />
         </div>
-        {agentDock.open ? !isWorkspacePath(pathname) && <AgentDock /> : assistantAvailable && assistantOpen && <AssistantPanel />}
+        {dock.rendered && <Dock />}
       </div>
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} projectKey={activeProjectKey} />
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

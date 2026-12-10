@@ -1,0 +1,104 @@
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Check } from 'lucide-react'
+import type { AgentSessionView, NeedsYouSession } from '@/api/agentSessions'
+import { Button } from '@/components/ui/Button'
+import { useSendAgentReply } from '@/hooks/useAgentSession'
+import { getLocalizedError } from '@/utils/apiError'
+import { APPROVE_TEXT, entryBody, entryReason } from '@/utils/needsYou'
+import { NeedsYou } from './NeedsYou'
+import { ReplyBox } from './ReplyBox'
+
+const MUTED_TEXT = 'text-xs text-gray-500 dark:text-gray-400'
+const REASON_TEXT = 'text-sm text-gray-700 dark:text-gray-300'
+
+const SAVED_MS = 2000
+
+interface NeedsYouAnswerProps {
+  /** The waiting session's row: the Inbox's, or the dock's agent row (the same type). */
+  row: NeedsYouSession
+  /** The live session view; undefined while it loads. */
+  view: AgentSessionView | null | undefined
+  /** The live read failed, so a missing view means loom can't be reached rather than still loading. */
+  readFailed: boolean
+  /** The namespace every request passes: the Inbox passes the row's slug, the dock `paneNamespace`'s value. */
+  namespace: string | undefined
+  /** The dock's kept reply draft, shared with the agent view; the Inbox keeps none. */
+  replyDraft?: { initialText: string; onTextChange: (text: string) => void }
+}
+
+/**
+ * NeedsYouAnswer is what a waiting session shows under its header, in the Inbox and in the dock's pin:
+ * why it waits and the way to answer, as `entryBody` picks. The asks with their controls; or the
+ * reason, Approve and a reply box; or the reason with the read-only or can't-reach-loom line.
+ */
+export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }: NeedsYouAnswerProps): ReactElement {
+  const { t } = useTranslation()
+  const send = useSendAgentReply(row.project_key, row.item_number, namespace)
+  const [approved, setApproved] = useState(false)
+  const approvedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => () => clearTimeout(approvedTimer.current), [])
+
+  const body = entryBody(view, row.can_answer, readFailed)
+  const reason = entryReason(row, view?.loom ?? null)
+  const reasonLine = reason !== '' && <p className={REASON_TEXT}>{reason}</p>
+
+  function approve() {
+    send.mutate(APPROVE_TEXT, {
+      onSuccess: () => {
+        setApproved(true)
+        clearTimeout(approvedTimer.current)
+        approvedTimer.current = setTimeout(() => setApproved(false), SAVED_MS)
+      },
+    })
+  }
+
+  return (
+    <>
+      {body === 'loading' && reasonLine}
+      {body === 'unreachable' && (
+        <>
+          {reasonLine}
+          <p className={MUTED_TEXT}>{t('feed.needsYou.unreachable')}</p>
+        </>
+      )}
+      {body === 'readOnly' && (
+        <>
+          {reasonLine}
+          <p className={MUTED_TEXT}>{t('feed.needsYou.readOnly')}</p>
+        </>
+      )}
+      {body === 'asks' && view?.loom && (
+        <NeedsYou projectKey={row.project_key} itemNumber={row.item_number} session={view.loom} namespace={namespace} />
+      )}
+      {body === 'reply' && view?.loom && (
+        <>
+          {reasonLine}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <Button size="sm" disabled={send.isPending || approved} onClick={approve}>
+                {t('feed.needsYou.approve')}
+              </Button>
+              {approved && <Check className="h-4 w-4 text-green-600 dark:text-green-400" aria-hidden="true" />}
+            </div>
+            {send.isError && (
+              <p className="text-sm text-red-600 dark:text-red-400">
+                {getLocalizedError(send.error, t, 'agent.reply.failed')}
+              </p>
+            )}
+          </div>
+          <ReplyBox
+            key={view.session.id}
+            projectKey={row.project_key}
+            itemNumber={row.item_number}
+            session={view.loom}
+            namespace={namespace}
+            initialText={replyDraft?.initialText}
+            onTextChange={replyDraft?.onTextChange}
+          />
+        </>
+      )}
+    </>
+  )
+}

@@ -1,0 +1,147 @@
+import { describe, expect, it } from 'vitest'
+import type { EdgeKind, GraphNode } from './workItemGraph'
+import {
+  edgePaint,
+  fadeColor,
+  GAP_PX,
+  HALO_PX,
+  nodePaint,
+  nodeSize,
+  RING_PX,
+  workItemGraphColors,
+} from './workItemGraphPaint'
+
+const colors = workItemGraphColors('light')
+
+const node = (over: Partial<GraphNode> = {}): GraphNode => ({
+  id: 'i1',
+  displayId: 'P-1',
+  title: 'Item 1',
+  status: 'Open',
+  category: 'todo',
+  type: 'task',
+  subItems: null,
+  namespaceSlug: 'ns',
+  projectKey: 'P',
+  itemNumber: 1,
+  standIn: false,
+  canStart: false,
+  blocked: false,
+  readyToClose: false,
+  ...over,
+})
+
+describe('nodePaint', () => {
+  it('fills by status category, and an unknown category is to-do gray', () => {
+    // done and cancelled are faded, so those two are checked against the faded fill.
+    expect(nodePaint(colors, node({ category: 'todo' })).color).toBe(colors.todo)
+    expect(nodePaint(colors, node({ category: 'in_progress' })).color).toBe(colors.inProgress)
+    expect(nodePaint(colors, node({ category: 'done' })).color).toBe(fadeColor(colors, colors.done))
+    expect(nodePaint(colors, node({ category: 'cancelled' })).color).toBe(fadeColor(colors, colors.cancelled))
+    // An unknown category: to-do gray, no ring, no halo, nothing throws.
+    const unknown = nodePaint(colors, node({ category: '' }))
+    expect(unknown.color).toBe(colors.todo)
+    expect(unknown.ringColor).toBe('transparent')
+    expect(unknown.haloColor).toBe('transparent')
+    // The four fills are four different colours.
+    expect(new Set([colors.todo, colors.inProgress, colors.done, colors.cancelled]).size).toBe(4)
+  })
+
+  it('fades done, cancelled and stand-in nodes, and leaves open ones as they are', () => {
+    expect(nodePaint(colors, node({ category: 'done' })).color).not.toBe(colors.done)
+    expect(nodePaint(colors, node({ category: 'cancelled' })).color).not.toBe(colors.cancelled)
+    expect(nodePaint(colors, node({ category: 'todo', standIn: true })).color).toBe(fadeColor(colors, colors.todo))
+    expect(nodePaint(colors, node({ category: 'in_progress', standIn: true })).color).toBe(
+      fadeColor(colors, colors.inProgress),
+    )
+    expect(nodePaint(colors, node({ category: 'todo' })).color).toBe(colors.todo)
+    expect(nodePaint(colors, node({ category: 'in_progress' })).color).toBe(colors.inProgress)
+    // Faded once: a done stand-in is no fainter than a done item.
+    expect(nodePaint(colors, node({ category: 'done', standIn: true })).color).toBe(
+      nodePaint(colors, node({ category: 'done' })).color,
+    )
+  })
+
+  it('rings can-start green and blocked red, and leaves the others bare', () => {
+    expect(nodePaint(colors, node({ canStart: true })).ringColor).toBe(colors.canStart)
+    expect(nodePaint(colors, node({ blocked: true })).ringColor).toBe(colors.blocked)
+    expect(nodePaint(colors, node()).ringColor).toBe('transparent')
+    expect(nodePaint(colors, node({ readyToClose: true })).ringColor).toBe('transparent')
+    expect(colors.canStart).not.toBe(colors.blocked)
+  })
+
+  it('halos a ready-to-close node with a gap in the canvas colour', () => {
+    const ready = nodePaint(colors, node({ readyToClose: true }))
+    expect(ready.haloColor).toBe(colors.halo)
+    expect(ready.gapColor).toBe(colors.background)
+    const other = nodePaint(colors, node())
+    expect(other.haloColor).toBe('transparent')
+    expect(other.gapColor).toBe('transparent')
+  })
+
+  it('labels a node with its display id', () => {
+    const paint = nodePaint(colors, node({ displayId: 'PROJ-23' }))
+    expect(paint.label).toBe('PROJ-23')
+    expect(paint.labelColor).toBe(colors.label)
+  })
+
+  it('grows with sub-items, up to a cap', () => {
+    expect(nodePaint(colors, node({ subItems: { total: 16, completed: 0 } })).size).toBeGreaterThan(
+      nodePaint(colors, node()).size,
+    )
+    expect(nodePaint(colors, node()).size).toBe(nodeSize(0))
+  })
+})
+
+describe('nodeSize', () => {
+  it('grows with sub-items, up to a cap', () => {
+    expect(nodeSize(0)).toBeLessThan(nodeSize(4))
+    expect(nodeSize(4)).toBeLessThan(nodeSize(16))
+    expect(nodeSize(400)).toBe(nodeSize(4000))
+    expect(nodeSize(0)).toBeGreaterThan(HALO_PX + GAP_PX + RING_PX)
+  })
+})
+
+describe('edgePaint', () => {
+  it('draws each line kind as the legend says', () => {
+    const table: { kind: EdgeKind; color: string; dashed: boolean; head: 'arrow' | 'none' }[] = [
+      { kind: 'subItem', color: colors.subItemEdge, dashed: false, head: 'none' },
+      { kind: 'blocks', color: colors.blocksEdge, dashed: false, head: 'arrow' },
+      { kind: 'relatesTo', color: colors.relatedEdge, dashed: true, head: 'none' },
+      { kind: 'duplicates', color: colors.relatedEdge, dashed: true, head: 'arrow' },
+      { kind: 'causedBy', color: colors.relatedEdge, dashed: true, head: 'arrow' },
+    ]
+    for (const row of table) {
+      const paint = edgePaint(colors, row.kind)
+      expect(paint.color, row.kind).toBe(row.color)
+      expect(paint.dashSize > 0, row.kind).toBe(row.dashed)
+      expect(paint.head, row.kind).toBe(row.head)
+    }
+    // A sub-item line is thinner than a blocks line.
+    expect(edgePaint(colors, 'subItem').size).toBeLessThan(edgePaint(colors, 'blocks').size)
+  })
+})
+
+describe('workItemGraphColors', () => {
+  it('has dark colours of its own', () => {
+    const dark = workItemGraphColors('dark')
+    expect(dark.background).not.toBe(colors.background)
+    expect(dark.label).not.toBe(colors.label)
+    expect(dark.todo).not.toBe(colors.todo)
+  })
+
+  it('draws related lines in a gray of their own, apart from sub-item lines', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const c = workItemGraphColors(theme)
+      expect(c.relatedEdge).not.toBe(c.subItemEdge)
+      expect(c.relatedEdge).toMatch(/^#(6b7280|9ca3af)$/)
+    }
+  })
+})
+
+describe('fadeColor', () => {
+  it('mixes toward the background', () => {
+    expect(fadeColor({ ...colors, background: '#ffffff' }, '#000000')).toBe('#8c8c8c')
+    expect(fadeColor(colors, colors.background)).toBe(colors.background)
+  })
+})

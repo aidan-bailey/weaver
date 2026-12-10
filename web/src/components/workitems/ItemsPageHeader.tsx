@@ -1,11 +1,11 @@
 import { useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { X, LayoutList, LayoutGrid } from 'lucide-react'
+import { X, LayoutList, LayoutGrid, Network } from 'lucide-react'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 
-type ViewMode = 'list' | 'board'
+type ViewMode = 'list' | 'board' | 'graph'
 
 function WorkItemSearchBar({ search, onSearchChange }: { search: string; onSearchChange: (v: string) => void }) {
   const { t } = useTranslation()
@@ -57,24 +57,30 @@ export function ItemsPageHeader({ title, headingLevel, viewMode, onViewChange, s
     <div className="sticky-page-header flex items-center gap-4">
       {/* The one part that gives way on a narrow screen: the toggle and the New button stay whole. */}
       <Heading className="min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-gray-100">{title}</Heading>
-      <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
+      <div className="grid grid-cols-3 rounded-md shadow-sm shrink-0">
         <button
           aria-pressed={viewMode === 'list'}
           className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-l-md border ${viewMode === 'list' ? activeToggle : idleToggle}`}
           onClick={() => onViewChange('list')}
-          aria-label={t('workitems.view.list')}
         >
           <LayoutList className="h-4 w-4" />
-          <span className="hidden sm:inline">{t('workitems.view.list')}</span>
+          <span className="sr-only sm:not-sr-only">{t('workitems.view.list')}</span>
         </button>
         <button
           aria-pressed={viewMode === 'board'}
-          className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${viewMode === 'board' ? activeToggle : idleToggle}`}
+          className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium border-t border-r border-b ${viewMode === 'board' ? activeToggle : idleToggle}`}
           onClick={() => onViewChange('board')}
-          aria-label={t('workitems.view.board')}
         >
           <LayoutGrid className="h-4 w-4" />
-          <span className="hidden sm:inline">{t('workitems.view.board')}</span>
+          <span className="sr-only sm:not-sr-only">{t('workitems.view.board')}</span>
+        </button>
+        <button
+          aria-pressed={viewMode === 'graph'}
+          className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${viewMode === 'graph' ? activeToggle : idleToggle}`}
+          onClick={() => onViewChange('graph')}
+        >
+          <Network className="h-4 w-4" />
+          <span className="sr-only sm:not-sr-only">{t('workitems.view.graph')}</span>
         </button>
       </div>
       <div className="flex items-center gap-2 flex-1 justify-end">

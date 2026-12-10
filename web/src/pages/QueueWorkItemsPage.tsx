@@ -360,20 +360,18 @@ export function QueueWorkItemsPage() {
               viewMode === 'list' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
             onClick={() => setViewMode('list')}
-            aria-label={t('workitems.view.list')}
           >
             <LayoutList className="h-4 w-4" />
-            <span className="hidden sm:inline">{t('workitems.view.list')}</span>
+            <span className="sr-only sm:not-sr-only">{t('workitems.view.list')}</span>
           </button>
           <button
             className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${
               viewMode === 'board' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
             onClick={() => setViewMode('board')}
-            aria-label={t('workitems.view.board')}
           >
             <LayoutGrid className="h-4 w-4" />
-            <span className="hidden sm:inline">{t('workitems.view.board')}</span>
+            <span className="sr-only sm:not-sr-only">{t('workitems.view.board')}</span>
           </button>
         </div>
         <div className="flex items-center gap-2 flex-1 justify-end">

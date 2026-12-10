@@ -1,0 +1,199 @@
+import type { MyAgentSession } from '@/api/agentSessions'
+import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import { agentBadge, type AgentBadge } from '@/utils/agentSession'
+import { itemKey, shownRef, type TabState } from '@/utils/assistantTabs'
+import { isWaitingOnUser } from '@/utils/needsYou'
+
+// The dock's list of chats and agents, pure so Vitest can run it
+// without a DOM (design: docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md,
+// "The list"). Keep this module free of `@/api/client`: type imports only from `@/api/*`.
+
+/** The list's groups, in the order they show. */
+export type ListGroup = 'waiting' | 'agents' | 'chats'
+
+/** A chat's ✦ marker: waiting for an approval, replying, or a reply not seen yet. */
+export type ChatMarker = 'approval' | 'busy' | 'unread'
+
+/** What the open transcript knows about one chat, fresher than the polled chat list. */
+export interface LiveTabState {
+  id: string
+  turnInFlight: boolean
+  awaitingApproval: boolean
+}
+
+/** One item of the list: its open chat, its active agent, or both. */
+export interface ListRow {
+  /** itemKey: namespace slug, project key and number. */
+  key: string
+  item: AssistantItemRef
+  displayId: string
+  title: string
+  /** The agent row's namespace name; null for a row with no agent, whose caller names it from the slug. */
+  namespaceName: string | null
+  /** The item's open chat; null for an agent with none. */
+  chatId: string | null
+  marker: ChatMarker | null
+  /** The agent's status; null with no active agent. */
+  badge: AgentBadge | null
+  /** The dock shows this item. */
+  active: boolean
+}
+
+export interface GeneralRow {
+  /** General's conversation id; null before the chat list has loaded. */
+  id: string | null
+  active: boolean
+  marker: ChatMarker | null
+}
+
+export interface ListModel {
+  /** Null without the assistant, or when a filter leaves it out. */
+  general: GeneralRow | null
+  /** Only the groups that have rows, in ListGroup order. */
+  groups: { group: ListGroup; rows: ListRow[] }[]
+  /** The rows span more than one namespace, so each names its own. */
+  labelled: boolean
+}
+
+function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): ChatMarker | null {
+  if (tab.awaiting_approval) return 'approval'
+  if (tab.turn_in_flight) return 'busy'
+  return unread.has(tab.id) ? 'unread' : null
+}
+
+function agentItem(a: MyAgentSession): AssistantItemRef {
+  return { namespace: a.namespace_slug, project_key: a.project_key, number: a.item_number }
+}
+
+export interface ListOptions {
+  /** What the open transcript knows about its own chat. */
+  live?: LiveTabState | null
+  /** General's row: none for a user without the assistant, else listed, and marked when the dock shows it. */
+  general: 'none' | 'listed' | 'shown'
+}
+
+/**
+ * listModel merges the open chats (GET /assistant/conversations) and the user's active agents
+ * (GET /user/agent-sessions) into one row per item, keyed by namespace slug, project key and number.
+ * Rows whose agent waits on the user (isWaitingOnUser) come first, then the other agents, then chats
+ * with no agent. Each group keeps its list's order: the agents list's inside the agent groups, the
+ * chat list's inside Chats. An ended agent counts as none. `opts.live` overrides the busy flags of
+ * the chat whose transcript is open.
+ */
+export function listModel(
+  tabs: AssistantTab[],
+  agents: MyAgentSession[] | undefined,
+  s: TabState,
+  unread: ReadonlySet<string>,
+  opts: ListOptions,
+): ListModel {
+  const live = opts.live ?? null
+  if (live) {
+    tabs = tabs.map((t) =>
+      t.id === live.id ? { ...t, turn_in_flight: live.turnInFlight, awaiting_approval: live.awaitingApproval } : t,
+    )
+  }
+  const shownItemRef = shownRef(s, tabs)
+  const shown = shownItemRef ? itemKey(shownItemRef) : null
+  const chats = new Map<string, AssistantTab>()
+  for (const t of tabs) if (t.kind === 'item' && t.item) chats.set(itemKey(t.item), t)
+
+  const waiting: ListRow[] = []
+  const others: ListRow[] = []
+  const withAgent = new Set<string>()
+  for (const a of agents ?? []) {
+    if (a.ended_at) continue
+    const item = agentItem(a)
+    const key = itemKey(item)
+    if (withAgent.has(key)) continue
+    withAgent.add(key)
+    const tab = chats.get(key)
+    const row: ListRow = {
+      key,
+      item,
+      displayId: `${a.project_key}-${a.item_number}`,
+      title: a.item_title,
+      namespaceName: a.namespace_name,
+      chatId: tab?.id ?? null,
+      marker: tab ? markerOf(tab, unread) : null,
+      badge: agentBadge(a),
+      active: key === shown,
+    }
+    ;(isWaitingOnUser(a) ? waiting : others).push(row)
+  }
+
+  const chatRows: ListRow[] = []
+  for (const [key, tab] of chats) {
+    if (withAgent.has(key) || !tab.item) continue
+    const { display_id, title, namespace, project_key, number } = tab.item
+    chatRows.push({
+      key,
+      item: { namespace, project_key, number },
+      displayId: display_id,
+      title,
+      namespaceName: null,
+      chatId: tab.id,
+      marker: markerOf(tab, unread),
+      badge: null,
+      active: key === shown,
+    })
+  }
+
+  const generalTab = tabs.find((t) => t.kind === 'general')
+  const groups = (
+    [
+      { group: 'waiting', rows: waiting },
+      { group: 'agents', rows: others },
+      { group: 'chats', rows: chatRows },
+    ] as const
+  ).filter((g) => g.rows.length > 0)
+  const namespaces = new Set(groups.flatMap((g) => g.rows.map((r) => r.item.namespace)))
+  return {
+    general:
+      opts.general === 'none'
+        ? null
+        : { id: generalTab?.id ?? null, active: opts.general === 'shown', marker: generalTab ? markerOf(generalTab, unread) : null },
+    groups: groups.map((g) => ({ group: g.group, rows: g.rows })),
+    labelled: namespaces.size > 1,
+  }
+}
+
+/** filterList keeps the rows whose display ID or title holds the query (any case), and General when its label does. */
+export function filterList(model: ListModel, query: string, generalLabel: string): ListModel {
+  const q = query.trim().toLowerCase()
+  if (q === '') return model
+  const matches = (text: string) => text.toLowerCase().includes(q)
+  return {
+    ...model,
+    general: model.general && matches(generalLabel) ? model.general : null,
+    groups: model.groups
+      .map((g) => ({ group: g.group, rows: g.rows.filter((r) => matches(r.displayId) || matches(r.title)) }))
+      .filter((g) => g.rows.length > 0),
+  }
+}
+
+/** What the dock's top line names: the shown item, or null with none. */
+export interface ShownItem {
+  item: AssistantItemRef
+  displayId: string
+  /** Null for a draft with no agent row: the caller reads the page's item. */
+  title: string | null
+}
+
+/**
+ * shownItem names the item the dock shows: an item chat by its chat's item, a draft, an asked-for
+ * or a bare item by its active agent row when it has one. Null on General, and while the active
+ * chat is missing from the list.
+ */
+export function shownItem(s: TabState, tabs: AssistantTab[], agents: MyAgentSession[] | undefined): ShownItem | null {
+  const ref = s.want ?? s.draft ?? s.bare
+  if (ref) {
+    const key = itemKey(ref)
+    const a = agents?.find((x) => !x.ended_at && itemKey(agentItem(x)) === key)
+    return { item: ref, displayId: `${ref.project_key}-${ref.number}`, title: a?.item_title ?? null }
+  }
+  const tab = s.activeId === null ? undefined : tabs.find((t) => t.id === s.activeId)
+  if (tab?.kind !== 'item' || !tab.item) return null
+  const { display_id, title, namespace, project_key, number } = tab.item
+  return { item: { namespace, project_key, number }, displayId: display_id, title }
+}

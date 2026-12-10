@@ -162,7 +162,8 @@ type WorkItem struct {
 	BlockerSummary *BlockerSummary   `json:"blocker_summary,omitempty"`
 	Warnings       []WorkItemWarning `json:"warnings,omitempty"` // PATCH responses only
 	Visibility     string            `json:"visibility"`
-	Labels         []string          `json:"labels"`
+	Labels         []string          `json:"labels"` // qualified names
+	LabelDetails   []ItemLabel       `json:"label_details"`
 	Complexity     *int              `json:"complexity,omitempty"`
 	DueDate        *string           `json:"due_date,omitempty"`
 	ResolvedAt     *string           `json:"resolved_at,omitempty"`
@@ -174,6 +175,27 @@ type WorkItem struct {
 	NamespaceName  string `json:"namespace_name,omitempty"`
 	ProjectName    string `json:"project_name,omitempty"`
 	StatusCategory string `json:"status_category,omitempty"`
+}
+
+// ItemLabel is a label record as the API returns it for a work item or a
+// project.
+type ItemLabel struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Color          string `json:"color"`
+	Description    string `json:"description"`
+	Scope          string `json:"scope"`
+	RepositoryID   string `json:"repository_id,omitempty"`
+	RepositoryName string `json:"repository_name,omitempty"`
+}
+
+// QualifiedName is the name a request accepts and a work item lists: a
+// repository's label is written <repository>/<label>, any other label by name.
+func (l ItemLabel) QualifiedName() string {
+	if l.RepositoryName != "" {
+		return l.RepositoryName + "/" + l.Name
+	}
+	return l.Name
 }
 
 type WorkItemList struct {
@@ -427,6 +449,9 @@ type ListWorkItemsParams struct {
 	Assignee         string
 	Milestones       []string
 	Repositories     []string
+	LabelsAll        []string // items carrying every one of these labels (names or ids)
+	LabelsAny        []string // items carrying at least one
+	LabelsNone       []string // items carrying none
 	Parent           string
 	HasParent        *bool
 	HasSubItems      *bool
@@ -457,6 +482,15 @@ func (c *Client) ListWorkItems(params ListWorkItemsParams) (*WorkItemList, error
 	}
 	if len(params.Repositories) > 0 {
 		q.Set("repositories", strings.Join(params.Repositories, ","))
+	}
+	if len(params.LabelsAll) > 0 {
+		q.Set("labels_all", strings.Join(params.LabelsAll, ","))
+	}
+	if len(params.LabelsAny) > 0 {
+		q.Set("labels_any", strings.Join(params.LabelsAny, ","))
+	}
+	if len(params.LabelsNone) > 0 {
+		q.Set("labels_none", strings.Join(params.LabelsNone, ","))
 	}
 	if params.Parent != "" {
 		q.Set("parent", params.Parent)
@@ -860,6 +894,55 @@ func (c *Client) ListItemRepos(projectKey string, itemNumber int) ([]SourceRepo,
 		return nil, fmt.Errorf("decode repositories: %w", err)
 	}
 	return repos, nil
+}
+
+// ListProjectLabels lists every label that reaches a project.
+func (c *Client) ListProjectLabels(projectKey string) ([]ItemLabel, error) {
+	return c.listLabels(fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/labels", url.PathEscape(projectKey)))
+}
+
+// ListItemLabels lists the labels that reach a work item.
+func (c *Client) ListItemLabels(projectKey string, itemNumber int) ([]ItemLabel, error) {
+	return c.listLabels(fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/labels", url.PathEscape(projectKey), itemNumber))
+}
+
+func (c *Client) listLabels(path string) ([]ItemLabel, error) {
+	data, err := c.doRequest("GET", path, nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var labels []ItemLabel
+	if err := json.Unmarshal(resp.Data, &labels); err != nil {
+		return nil, fmt.Errorf("decode labels: %w", err)
+	}
+	return labels, nil
+}
+
+// ChangeItemLabels adds and removes labels (names or ids) on a work item in
+// one request and returns the updated item.
+func (c *Client) ChangeItemLabels(projectKey string, itemNumber int, add, remove []string) (*WorkItem, error) {
+	path := fmt.Sprintf("/api/v1"+c.nsPrefix()+"/projects/%s/items/%d/labels", url.PathEscape(projectKey), itemNumber)
+	body := struct {
+		Add    []string `json:"add,omitempty"`
+		Remove []string `json:"remove,omitempty"`
+	}{add, remove}
+	data, err := c.doRequest("POST", path, body)
+	if err != nil {
+		return nil, err
+	}
+	var resp apiResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+	var item WorkItem
+	if err := json.Unmarshal(resp.Data, &item); err != nil {
+		return nil, fmt.Errorf("decode work item: %w", err)
+	}
+	return &item, nil
 }
 
 // SplitItemInput is one item of a split: the linked repository it takes and an

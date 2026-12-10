@@ -64,6 +64,11 @@ func newServer(getenv func(string) string) *server.MCPServer {
 	s.AddTool(searchMemoriesTool(), handleSearchMemories)
 	s.AddTool(readMemoryTool(), handleReadMemory)
 
+	// Label tools
+	s.AddTool(listLabelsTool(), handleListLabels)
+	s.AddTool(addLabelsTool(), handleAddLabels)
+	s.AddTool(removeLabelsTool(), handleRemoveLabels)
+
 	// Attachment tools
 	s.AddTool(listAttachmentsTool(), handleListAttachments)
 	s.AddTool(uploadAttachmentTool(), handleUploadAttachment)

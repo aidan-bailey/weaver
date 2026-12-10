@@ -135,6 +135,9 @@ func listWorkItemsTool() mcp.Tool {
 		mcp.WithString("assignee", mcp.Description("Filter by assignee: 'me', 'unassigned', or user email")),
 		mcp.WithArray("milestone", mcp.WithStringItems(), mcp.Description("Filter by milestone UUIDs (from list_milestones). Use ['none'] for items with no milestone.")),
 		mcp.WithArray("repositories", mcp.WithStringItems(), mcp.Description("Filter by linked repository UUIDs (from list_project_repositories). Use ['none'] for items with no linked repository.")),
+		mcp.WithArray("labels_all", mcp.WithStringItems(), mcp.Description("Only items carrying every one of these labels, by name or id (see list_labels); a repository's label is written <repository>/<label>")),
+		mcp.WithArray("labels_any", mcp.WithStringItems(), mcp.Description("Only items carrying at least one of these labels, by name or id")),
+		mcp.WithArray("labels_none", mcp.WithStringItems(), mcp.Description("Only items carrying none of these labels, by name or id")),
 		mcp.WithString("parent", mcp.Description("Filter by parent work item display ID (e.g. TF-1), parent UUID, or 'none' for top-level items with no parent")),
 		mcp.WithBoolean("has_parent", mcp.Description("Filter by whether items have a parent (true = sub-items only, false = top-level items only)")),
 		mcp.WithBoolean("has_sub_items", mcp.Description("Filter by whether items have sub-items (true/false)")),
@@ -152,7 +155,7 @@ func createWorkItemTool() mcp.Tool {
 		mcp.WithString("type", mcp.Description("Work item type: task, ticket, bug, feedback, epic (default: task)")),
 		mcp.WithString("priority", mcp.Description("Priority: critical, high, medium, low (default: medium)")),
 		mcp.WithString("description", mcp.Description("Work item description (markdown supported)")),
-		mcp.WithArray("labels", mcp.WithStringItems(), mcp.Description("Labels to attach")),
+		mcp.WithArray("labels", mcp.WithStringItems(), mcp.Description("Labels to attach, by name or id. Each must already exist (see list_labels); a repository's label is written <repository>/<label>.")),
 		mcp.WithString("due_date", mcp.Description("Due date in YYYY-MM-DD format")),
 		mcp.WithArray("repository_ids", mcp.WithStringItems(), mcp.Description("Repository UUIDs to link (from list_project_repositories); each must be assigned to the project")),
 	)
@@ -168,7 +171,7 @@ func updateWorkItemTool() mcp.Tool {
 		mcp.WithString("priority", mcp.Description("New priority: critical, high, medium, low")),
 		mcp.WithString("description", mcp.Description("New description (markdown supported)")),
 		mcp.WithString("assignee", mcp.Description("Assignee user ID, or 'none' to unassign")),
-		mcp.WithArray("labels", mcp.WithStringItems(), mcp.Description("New labels (replaces existing)")),
+		mcp.WithArray("labels", mcp.WithStringItems(), mcp.Description("Labels to attach, by name or id. Each must already exist (see list_labels); a repository's label is written <repository>/<label>. Replaces the existing set.")),
 		mcp.WithString("due_date", mcp.Description("Due date YYYY-MM-DD, or 'none' to clear")),
 		mcp.WithString("milestone_id", mcp.Description("Milestone UUID, or 'none' to clear")),
 		mcp.WithNumber("estimated_seconds", mcp.Description("Time estimate in seconds, or 0 to clear")),
@@ -386,6 +389,9 @@ func handleListWorkItems(_ context.Context, request mcp.CallToolRequest) (*mcp.C
 		Assignee:         request.GetString("assignee", ""),
 		Milestones:       request.GetStringSlice("milestone", nil),
 		Repositories:     request.GetStringSlice("repositories", nil),
+		LabelsAll:        request.GetStringSlice("labels_all", nil),
+		LabelsAny:        request.GetStringSlice("labels_any", nil),
+		LabelsNone:       request.GetStringSlice("labels_none", nil),
 		Parent:           parent,
 		Search:           request.GetString("search", ""),
 		Dependency:       request.GetString("dependency", ""),
@@ -2478,7 +2484,9 @@ func formatWorkItemWithClient(item *WorkItem, client *Client) string {
 		}
 		fmt.Fprintf(&sb, "- **Milestone**: %s\n", name)
 	}
-	if len(item.Labels) > 0 {
+	if len(item.LabelDetails) > 0 {
+		fmt.Fprintf(&sb, "- **Labels**: %s\n", formatItemLabels(item.LabelDetails))
+	} else if len(item.Labels) > 0 {
 		fmt.Fprintf(&sb, "- **Labels**: %s\n", strings.Join(item.Labels, ", "))
 	}
 	if item.DueDate != nil {

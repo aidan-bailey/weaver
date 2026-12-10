@@ -165,9 +165,15 @@ The worker keeps a read-only copy of the issues and comments of every GitHub rep
 to a project, and the API serves it to the project's members. It needs neither `git` nor
 `MIRROR_DIR`. Weaver never writes to GitHub. `ISSUE_SYNC_INTERVAL=0` turns the copy off, and
 `ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL` are only the defaults: once an administrator
-saves the issue sync card under Admin → Integrations, the saved switch and intervals win (`0`
-included), take effect within a minute, and need no restart; resetting the card returns to these
-variables.
+saves the issue sync card under Admin → Integrations, the saved switch and intervals win, even
+when `ISSUE_SYNC_INTERVAL=0`, take effect within a minute, and need no restart; resetting the card
+returns to these variables.
+The card works in whole minutes from 1 to 1440. An environment value outside that range shows in
+the card as the nearest of the two, and is saved as such when an administrator saves the card.
+The API server reads `ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL` too, for the card's
+defaults and the Issues page's "sync is off" line, so give the API server and the worker the same
+values: otherwise the card shows the built-in defaults while the worker follows its own, and saving
+the card applies what the card showed.
 Without a credential GitHub allows 60 requests an hour per IP address, so a public repository's
 first sync is slow; a repository token or a GitHub App (below) lifts that.
 

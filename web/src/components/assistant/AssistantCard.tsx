@@ -23,6 +23,7 @@ import {
   modelSave,
   type EffortDefaultLabel,
 } from '@/utils/assistantModel'
+import { ASSISTANT_API_KEY_VAR, apiKeyToggleEnabled, authNotice, selectedAuth } from '@/utils/assistantAuth'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
 
@@ -150,8 +151,64 @@ function AssistantModelSettings({ st, cfg }: { st: AssistantStatusView; cfg: Mod
 }
 
 /**
- * System Settings → Features: switch the AI assistant on, see its runner and
- * Claude Code login, and set the effort and model new chats and temp chats start with. The
+ * The switch between the Claude subscription and the Anthropic API key set on
+ * the assistant container (the assistant_auth setting). It can be turned on
+ * only while the container has a key, and off at any time. Saving it stops
+ * running chats on the server; each picks up on its next message.
+ */
+function AssistantAuthSetting({ st }: { st: AssistantStatusView }): ReactElement {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const setSetting = useSetSystemSetting()
+  const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<unknown>(null)
+  const useKey = selectedAuth(st) === 'api_key'
+
+  // The status cache is updated up front so the switch doesn't flash back
+  // while the status refetches.
+  const save = (on: boolean) => {
+    const value = on ? 'api_key' : 'subscription'
+    qc.setQueryData<AssistantStatusView>(STATUS_KEY, (old) => old && { ...old, auth_setting: value })
+    setSetting.mutate(
+      { key: 'assistant_auth', value },
+      {
+        onSuccess: () => {
+          setSaveError(null)
+          setSaved(true)
+          setTimeout(() => setSaved(false), 2000)
+        },
+        onError: (err: unknown) => setSaveError(err),
+        onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }),
+      },
+    )
+  }
+
+  return (
+    <div className="space-y-1 pt-2">
+      <div className="flex items-center gap-3">
+        <Toggle enabled={useKey} onChange={save} disabled={!apiKeyToggleEnabled(st) || setSetting.isPending} label={t('assistant.useApiKey')} />
+        <span className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.useApiKey')}</span>
+        {saved && <Check className="h-4 w-4 text-green-500" />}
+      </div>
+      <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.authHint')}</p>
+      {!st.api_key_set ? (
+        <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.apiKeyMissingHint', { name: ASSISTANT_API_KEY_VAR })}</p>
+      ) : (
+        useKey && <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.apiKeyUnchecked')}</p>
+      )}
+      {saveError != null && (
+        <p className="text-xs text-red-600 dark:text-red-400" data-testid="assistant-auth-error">
+          {getLocalizedError(saveError, t, 'assistant.settingSaveFailed')}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/**
+ * System Settings → Features: switch the AI assistant on, see its runner,
+ * Claude Code login and API key, switch chats between the subscription and the
+ * key, and set the effort and model new chats and temp chats start with. The
  * toggle stays disabled until ASSISTANT_URL is set, like Semantic Search
  * without Ollama.
  */
@@ -164,6 +221,7 @@ export function AssistantCard(): ReactElement {
   const setEnabled = (on: boolean) =>
     setSetting.mutate({ key: 'assistant_enabled', value: on }, { onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }) })
   const effective = st ? effectiveModelSettings(st) : null
+  const notice = st ? authNotice(st) : null
   const effortDefault = (l: EffortDefaultLabel) => ('params' in l ? t(l.key, l.params) : t(l.key))
   const mainSettings: ModelSettingsConfig = {
     modelField: 'model_setting',
@@ -212,6 +270,8 @@ export function AssistantCard(): ReactElement {
                 {st.reachable ? <Badge color="green">{t('assistant.runnerReachable')}</Badge> : <Badge color="red">{t('assistant.runnerUnreachable')}</Badge>}
                 {st.reachable &&
                   (st.signed_in ? <Badge color="green">{t('assistant.signedIn')}</Badge> : <Badge color="yellow">{t('assistant.signedOut')}</Badge>)}
+                {st.reachable &&
+                  (st.api_key_set ? <Badge color="green">{t('assistant.apiKeySet')}</Badge> : <Badge>{t('assistant.apiKeyNotSet')}</Badge>)}
                 {st.version && <span className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.version', { version: st.version })}</span>}
                 {effective?.model && (
                   <span className="text-xs text-gray-500 dark:text-gray-400" data-testid="assistant-model">
@@ -222,9 +282,15 @@ export function AssistantCard(): ReactElement {
                   {t('assistant.tempModelLine', effectiveTempModelSettings(st))}
                 </span>
               </div>
-              {st.reachable && !st.signed_in && (
+              {notice === 'sign_in' && (
                 <code className="block select-all rounded bg-gray-100 px-2 py-1 font-mono text-xs text-gray-800 dark:bg-gray-800 dark:text-gray-200">{SIGN_IN_COMMAND}</code>
               )}
+              {notice === 'key_missing' && (
+                <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="assistant-key-missing">
+                  {t('assistant.apiKeySelectedMissing')}
+                </p>
+              )}
+              <AssistantAuthSetting st={st} />
               <AssistantModelSettings st={st} cfg={mainSettings} />
               <AssistantModelSettings st={st} cfg={tempSettings} />
             </>

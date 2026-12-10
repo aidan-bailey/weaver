@@ -15,6 +15,7 @@ const closed: DockContextValue = {
   toggleAgents: () => {},
   chooseView: () => {},
   showAgent: () => {},
+  showItem: () => {},
   listOpen: false,
   setListOpen: () => {},
   toggleList: () => {},

@@ -35,6 +35,8 @@ export interface DockContextValue {
   chooseView: (view: DockView) => void
   /** A way in naming an item's agent (?tab=agent, the header's badge, Start agent): the dock opens on its agent view; null keeps the item shown. */
   showAgent: (item: DockItem | null) => void
+  /** A selection naming an item (the graph): the dock shows it on the view it shows now and opens from `lg` up; never asks for, creates or reopens the item's chat. */
+  showItem: (item: DockItem) => void
   /** Whether the list of chats and agents is open over the item view. */
   listOpen: boolean
   setListOpen: (open: boolean) => void

@@ -24,6 +24,7 @@ import {
   onLookupFailed,
   onPick,
   onRouteChange,
+  onSelect,
   onViewChosen,
   type DockView,
   type TabState,
@@ -336,6 +337,20 @@ export function DockProvider({ children }: { children: ReactNode }) {
     [chooseView, commit, chatIdFor, setOpen],
   )
 
+  // A selection (the graph) shows the item on the view the dock shows now. It never calls chooseView,
+  // lookUp or openItemConversation: the lookup endpoint reopens a closed chat. A closed dock opens
+  // only from lg up, where it does not cover the page the selection came from.
+  const showItem = useCallback(
+    (item: DockItem) => {
+      const h = halvesRef.current
+      if (!h.assistant && !h.agents) return
+      const ref = refOfDockItem(item)
+      commit(onSelect(stateRef.current, ref, chatIdFor(ref), displayRef.current.view))
+      if (!openRef.current && window.matchMedia('(min-width: 1024px)').matches) setOpen(true)
+    },
+    [commit, chatIdFor, setOpen],
+  )
+
   const setListOpen = useCallback((v: boolean) => setListOpenLocal(v), [])
   const toggleList = useCallback(() => {
     if (!openRef.current) setOpen(true)
@@ -419,13 +434,13 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const savedWidth = prefs.width
   const value = useMemo<DockContextValue>(
     () => ({
-      halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent,
+      halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem,
       listOpen, setListOpen, toggleList, pickGeneral, pickRow, closeChat, adoptDraft,
       extras, setExtras, tabs, tabState, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill,
       agents, agentsError, getDraft, saveDraft, pinFolded, setPinFolded,
     }),
     [
-      halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent,
+      halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem,
       listOpen, setListOpen, toggleList, pickGeneral, pickRow, closeChat, adoptDraft,
       extras, tabs, tabState, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill,
       agents, agentsError, getDraft, saveDraft, pinFolded, setPinFolded,

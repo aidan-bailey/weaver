@@ -379,6 +379,70 @@ func TestManager_ProcessEnvFollowsAuth(t *testing.T) {
 	}
 }
 
+// A running process keeps the credential it started with, so a turn asking
+// for the other one never reaches it: without a Weaver key the runner asks for
+// one (the API mints and retries), and with one it stops the old process and
+// resumes the session in a new one on the asked-for credential. This holds
+// whatever happened to the API's stop on a settings change.
+func TestManager_TurnOnOtherAuthRestartsProcess(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.APIKey = "sk-config" })
+	ctx := context.Background()
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "one", SystemPrompt: "prompt", WeaverAPIKey: "wvk_1"}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+
+	_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", Auth: assistant.AuthAPIKey})
+	if !errors.Is(err, ErrKeyRequired) {
+		t.Fatalf("turn on the key to a subscription process without a Weaver key: %v, want ErrKeyRequired", err)
+	}
+	if st := h.starts(t); len(st) != 1 {
+		t.Fatalf("process starts %d, want 1", len(st))
+	}
+
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
+		Text: "two", SystemPrompt: "prompt", WeaverAPIKey: "wvk_2", ResumeSessionID: "fake-session", Auth: assistant.AuthAPIKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	st := h.starts(t)
+	if len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+	if a := st[1].Args; st[1].AnthropicAPIKey != "sk-config" || a[len(a)-2] != "--resume" || a[len(a)-1] != "fake-session" {
+		t.Fatalf("second start: ANTHROPIC_API_KEY %q, argv %q", st[1].AnthropicAPIKey, a)
+	}
+	if live := h.m.Live(); len(live.Conversations) != 1 {
+		t.Fatalf("live %+v, want only the new process", live)
+	}
+
+	// The same credential again goes to the running process.
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "three", Auth: assistant.AuthAPIKey}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 3)
+	if st := h.starts(t); len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+}
+
+// A turn asking for the key on a runner with none is refused before the
+// running subscription process is stopped, so that chat keeps working.
+func TestManager_TurnOnKeyWithoutKeyKeepsProcess(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "one", "")
+	h.record(t, 0).waitFor(t, assistant.EventTurnDone, 1)
+	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{Text: "two", WeaverAPIKey: "wvk_2", Auth: assistant.AuthAPIKey})
+	if !errors.Is(err, ErrAPIKeyMissing) {
+		t.Fatalf("err %v, want ErrAPIKeyMissing", err)
+	}
+	if live := h.m.Live(); len(live.Conversations) != 1 {
+		t.Fatalf("live %+v: the subscription process was stopped", live)
+	}
+}
+
 func TestManager_APIKeyMissing(t *testing.T) {
 	h := newHarness(t, nil)
 	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{

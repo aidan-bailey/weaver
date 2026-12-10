@@ -68,6 +68,16 @@ type process struct {
 	stdin   io.WriteCloser
 	cfgPath string
 	done    chan struct{}
+	// auth is the credential the process started on (normAuth of the turn's).
+	auth string
+}
+
+// normAuth is a turn's credential, the subscription when it names none.
+func normAuth(auth string) string {
+	if auth == "" {
+		return assistant.AuthSubscription
+	}
+	return auth
 }
 
 type conversation struct {
@@ -145,8 +155,12 @@ func (m *Manager) startTurn(c *conversation) {
 	}
 }
 
-// Send delivers one user turn, starting the conversation's process when none runs.
+// Send delivers one user turn, starting the conversation's process when none
+// runs, or when the running one is on the other credential.
 func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
+	if err := m.retireOtherAuth(ctx, conv, req); err != nil {
+		return 0, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.conv(conv)
@@ -176,6 +190,31 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 		return 0, fmt.Errorf("writing the turn to claude: %w", err)
 	}
 	return after, nil
+}
+
+// retireOtherAuth stops conv's idle process when the turn asks for the other
+// credential, so the turn starts a new process on the one it names, resuming
+// the session: a process never serves a turn on the credential it didn't
+// start with, whatever became of the API's stop on a settings change. Without
+// a Weaver key to start one with it is ErrKeyRequired, which the API answers
+// by minting a key and sending again; key mode with no key leaves the process
+// running and refuses the turn.
+func (m *Manager) retireOtherAuth(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) error {
+	want := normAuth(req.Auth)
+	m.mu.Lock()
+	c := m.convs[conv]
+	if c == nil || c.proc == nil || c.inFlight || c.proc.auth == want {
+		m.mu.Unlock()
+		return nil
+	}
+	m.mu.Unlock()
+	if want == assistant.AuthAPIKey && m.cfg.APIKey == "" {
+		return ErrAPIKeyMissing
+	}
+	if req.WeaverAPIKey == "" {
+		return ErrKeyRequired
+	}
+	return m.Stop(ctx, conv)
 }
 
 // start launches claude for c. Caller holds m.mu.
@@ -226,7 +265,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		_ = os.Remove(cfgPath)
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
-	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{})}
+	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth)}
 	go m.read(c, p, stdout)
 	return p, nil
 }

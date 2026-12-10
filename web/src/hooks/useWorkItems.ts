@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { labelsApi } from '@/api/labels'
 import type { LabelChange } from '@/api/labelTypes'
 import { LABELS_KEY } from '@/hooks/useLabels'
@@ -86,18 +86,31 @@ export function useCreateWorkItem(projectKey: string, namespaceSlug?: string) {
   })
 }
 
+/**
+ * Refetches an item after an update: its own queries, and unless `itemOnly`
+ * its project's lists and the cross-project lists. Pass the item's namespace
+ * when it isn't the active one.
+ */
+export function invalidateWorkItemQueries(
+  qc: QueryClient,
+  projectKey: string,
+  itemNumber: number,
+  namespace?: string,
+  opts?: { itemOnly?: boolean },
+): void {
+  qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber], namespace) })
+  if (opts?.itemOnly) return
+  qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) })
+  qc.invalidateQueries({ queryKey: ['global', 'items'] })
+}
+
 export function useUpdateWorkItem(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ itemNumber, input }: { itemNumber: number; input: UpdateWorkItemInput }) =>
       updateWorkItem(projectKey, itemNumber, input),
-    onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', vars.itemNumber] })
-    },
-    onError: (_err, vars) => {
-      qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items', vars.itemNumber] })
-    },
+    onSuccess: (_data, vars) => invalidateWorkItemQueries(qc, projectKey, vars.itemNumber),
+    onError: (_err, vars) => invalidateWorkItemQueries(qc, projectKey, vars.itemNumber, undefined, { itemOnly: true }),
   })
 }
 

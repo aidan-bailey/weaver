@@ -1,0 +1,101 @@
+import { useCallback, useRef, useState, type JSX } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { updateWorkItem } from '@/api/workitems'
+import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
+import { invalidateWorkItemQueries } from '@/hooks/useWorkItems'
+import { paneNamespace } from '@/utils/agentDock'
+import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
+import type { GraphNode } from '@/utils/workItemGraph'
+import { moveNeedsStartConfirm, type CardMove } from '@/utils/workItemGraphActions'
+
+export interface GraphItemMove {
+  /** The status a node is moving to, by node id. */
+  pending: ReadonlyMap<string, string>
+  /** Transition-action warnings of finished moves, formatted; cleared when a move starts with none in flight. */
+  warnings: string[]
+  dismissWarnings: () => void
+  /** The last failed move's error, until dismissed or the next move starts. */
+  error: unknown
+  dismissError: () => void
+  /** Asks the start-blocked confirm when it applies, then saves. Resolves when the move settles or is cancelled; never rejects. */
+  move: (node: GraphNode, to: CardMove) => Promise<void>
+  /** The start-blocked dialog; render once. */
+  dialog: JSX.Element | null
+}
+
+interface MoveVars {
+  node: GraphNode
+  to: CardMove
+}
+
+/**
+ * Moves graph nodes to another status. A node can belong to a namespace other
+ * than the active one (the All-namespaces level), so every request, confirm and
+ * invalidation carries the node's namespace through `paneNamespace`.
+ */
+export function useGraphItemMove(): GraphItemMove {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const { activeNamespace } = useNamespaceContext()
+  const { confirm, dialog } = useStartBlockedConfirm()
+  const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [warnings, setWarnings] = useState<string[]>([])
+  const [error, setError] = useState<unknown>(undefined)
+  // Mirrors `pending` for the guard in `move`, which must see a move started this tick.
+  const movingIds = useRef(new Set<string>())
+  const movesInFlight = useRef(0)
+
+  const nsOf = useCallback(
+    (node: GraphNode) => paneNamespace(node.namespaceSlug, activeNamespace?.slug),
+    [activeNamespace?.slug],
+  )
+
+  const mutation = useMutation({
+    mutationFn: ({ node, to }: MoveVars) => updateWorkItem(node.projectKey, node.itemNumber, { status: to.status }, nsOf(node)),
+    onSuccess: (_data, { node }) => invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node)),
+    onError: (_err, { node }) => invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node), { itemOnly: true }),
+  })
+  const { mutateAsync } = mutation
+
+  const move = useCallback(
+    async (node: GraphNode, to: CardMove): Promise<void> => {
+      if (movingIds.current.has(node.id)) return
+      // The id stays claimed through the question, so a second click on the card is ignored.
+      movingIds.current.add(node.id)
+      if (moveNeedsStartConfirm(node, to)) {
+        const ok = await confirm({ projectKey: node.projectKey, itemNumber: node.itemNumber, namespace: nsOf(node) })
+        if (!ok) {
+          movingIds.current.delete(node.id)
+          return
+        }
+      }
+      if (movesInFlight.current === 0) setWarnings([])
+      setError(undefined)
+      movesInFlight.current++
+      setPending((prev) => new Map(prev).set(node.id, to.status))
+      try {
+        const data = await mutateAsync({ node, to })
+        const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, node.displayId))
+        if (added.length > 0) setWarnings((prev) => [...prev, ...added])
+      } catch (err) {
+        setError(err)
+      } finally {
+        movesInFlight.current--
+        movingIds.current.delete(node.id)
+        setPending((prev) => {
+          const next = new Map(prev)
+          next.delete(node.id)
+          return next
+        })
+      }
+    },
+    [confirm, mutateAsync, nsOf, t],
+  )
+
+  const dismissWarnings = useCallback(() => setWarnings([]), [])
+  const dismissError = useCallback(() => setError(undefined), [])
+
+  return { pending, warnings, dismissWarnings, error, dismissError, move, dialog }
+}

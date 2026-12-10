@@ -117,8 +117,16 @@ function fillFor(colors: WorkItemGraphColors, category: string): string {
   }
 }
 
+/** The mark before a node's label: '‼' for a critical item, '!' for a high one, none otherwise. */
+export function priorityMark(priority: string | null): string {
+  if (priority === 'critical') return '‼'
+  if (priority === 'high') return '!'
+  return ''
+}
+
 export function nodePaint(colors: WorkItemGraphColors, node: GraphNode): NodePaint {
   const fill = fillFor(colors, node.category)
+  const mark = priorityMark(node.priority)
   const faded = node.standIn || node.category === 'done' || node.category === 'cancelled'
   return {
     color: faded ? fadeColor(colors, fill) : fill,
@@ -126,7 +134,7 @@ export function nodePaint(colors: WorkItemGraphColors, node: GraphNode): NodePai
     gapColor: node.readyToClose ? colors.background : NONE,
     haloColor: node.readyToClose ? colors.halo : NONE,
     size: nodeSize(node.subItems?.total ?? 0),
-    label: node.displayId,
+    label: mark ? `${mark} ${node.displayId}` : node.displayId,
     labelColor: colors.label,
   }
 }

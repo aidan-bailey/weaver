@@ -56,7 +56,7 @@ func TestWorkItemSelectColumns_LabelsFromJoinTable(t *testing.T) {
 	}
 }
 
-// The work_items.labels column is gone (migration 85): Create, the sub-item
+// The work_items.labels column is gone (migration 86): Create, the sub-item
 // insert (CreateWithParentDescriptionUpdate) and Update must not name it.
 func TestWorkItemInsertQueries_NoLabelsColumn(t *testing.T) {
 	if strings.Contains(insertWorkItemQuery, "labels") {

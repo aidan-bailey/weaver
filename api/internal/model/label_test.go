@@ -63,7 +63,7 @@ func TestLabelItemLabel(t *testing.T) {
 }
 
 func TestLabelPresetColors_MatchMigration(t *testing.T) {
-	sql, err := os.ReadFile("../database/migrations/000085_labels.up.sql")
+	sql, err := os.ReadFile("../database/migrations/000086_labels.up.sql")
 	if err != nil {
 		t.Fatalf("reading migration: %v", err)
 	}

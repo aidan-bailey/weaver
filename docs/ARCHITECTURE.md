@@ -789,7 +789,7 @@ scopes: global, a namespace, a project or a source repository. Design:
 [labels](superpowers/specs/2026-12-09-labels-design.md).
 
 - **Two tables.** `labels` has one owner foreign key set per scope (a check enforces it, and the owner's delete cascades), and
-  `work_item_labels` joins items to labels. Migration `000085_labels` turned each old free-text label into a
+  `work_item_labels` joins items to labels. Migration `000086_labels` turned each old free-text label into a
   project label and dropped `work_items.labels`.
 - **Reach.** A label reaches an item when it is global, or of the item's project's namespace, or of the item's project,
   or of a repository both linked to the item and assigned to the item's project. An item can be given only labels that

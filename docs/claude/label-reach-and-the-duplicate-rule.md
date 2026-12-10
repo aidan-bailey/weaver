@@ -52,7 +52,7 @@ All in `LabelRepository` (`api/internal/repository/label_reach.go`), each in one
 
 The services write one `unlabeled` event per stripped label from what the repository returns (`RecordLabelsStripped`). Assigning or linking again does not bring labels back.
 
-**The one unchecked namespace write is `NamespaceService.backfillProjects`.** At startup it gives each namespace-less project the default namespace, without the lock or a clash check. That is not a reachable gap: HTTP project creation always carries a namespace id (`middleware.Namespace` resolves an empty slug to the default namespace), so namespace-less rows are legacy, and they are backfilled in the same startup that runs migration `000085`, before a namespace label can exist. Do not copy that shortcut for a write that can run later.
+**The one unchecked namespace write is `NamespaceService.backfillProjects`.** At startup it gives each namespace-less project the default namespace, without the lock or a clash check. That is not a reachable gap: HTTP project creation always carries a namespace id (`middleware.Namespace` resolves an empty slug to the default namespace), so namespace-less rows are legacy, and they are backfilled in the same startup that runs migration `000086`, before a namespace label can exist. Do not copy that shortcut for a write that can run later.
 
 ## Procedure: a new write that changes reach
 

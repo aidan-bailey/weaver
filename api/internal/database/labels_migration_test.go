@@ -84,8 +84,8 @@ func TestDB_LabelsMigration(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Open(t)
 
-	if err := database.MigrateTo(ctx, db, 84); err != nil {
-		t.Fatalf("migrating to 84: %v", err)
+	if err := database.MigrateTo(ctx, db, 85); err != nil {
+		t.Fatalf("migrating to 85: %v", err)
 	}
 
 	scan := func(query string, args ...any) string {
@@ -129,8 +129,8 @@ func TestDB_LabelsMigration(t *testing.T) {
 		t.Fatalf("appending a NULL label: %v", err)
 	}
 
-	if err := database.MigrateTo(ctx, db, 85); err != nil {
-		t.Fatalf("migrating to 85: %v", err)
+	if err := database.MigrateTo(ctx, db, 86); err != nil {
+		t.Fatalf("migrating to 86: %v", err)
 	}
 
 	// Names are compared in C (byte) order, so an uppercase name sorts first.
@@ -175,8 +175,8 @@ func TestDB_LabelsMigration(t *testing.T) {
 	}
 
 	// Down: labels flatten back to names.
-	if err := database.MigrateTo(ctx, db, 84); err != nil {
-		t.Fatalf("migrating back to 84: %v", err)
+	if err := database.MigrateTo(ctx, db, 85); err != nil {
+		t.Fatalf("migrating back to 85: %v", err)
 	}
 	downLabels := func(id string) []string {
 		var l []string

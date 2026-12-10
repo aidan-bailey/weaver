@@ -771,7 +771,7 @@ export function WorkItemDetailPage() {
             clips anything past its right edge (the scrollbar). */}
         <aside
           aria-label={t('workitems.detail.properties')}
-          className="hidden lg:block sticky-below-header shrink-0 w-54 -ml-1 p-1 max-h-[calc(100dvh-var(--app-header-h)-3rem)] overflow-y-auto"
+          className="hidden lg:block sticky-below-header shrink-0 w-54 -ml-1 p-1 max-h-(--app-fill-h) overflow-y-auto overscroll-contain"
         >
           <DetailSidebar
             item={item}

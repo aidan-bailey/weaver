@@ -62,7 +62,8 @@ test.describe('Unified sidebar', () => {
     // Sidebar should still be visible on the project list page
     await expect(sidebar).toBeVisible();
     await expect(sidebar.getByText('Inbox')).toBeVisible();
-    await expect(sidebar.getByText('Projects')).toBeVisible();
+    // By role and exact name: the Project dropdown above it reads "All projects" here.
+    await expect(sidebar.getByRole('link', { name: 'Projects', exact: true })).toBeVisible();
   });
 
   test('the project list shows the All scope', async ({ page, testProject }) => {

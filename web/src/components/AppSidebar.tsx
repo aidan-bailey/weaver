@@ -9,6 +9,10 @@ import { useScope } from '@/hooks/useScope'
 import { ScopeSwitcher } from '@/components/ScopeSwitcher'
 import { useInboxCount } from '@/hooks/useInbox'
 import { useLoomSettings, useNeedsYouCount } from '@/hooks/useAgentSession'
+import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePageScrollLock } from '@/hooks/usePageScrollLock'
+import { useRevealActiveNavRow } from '@/hooks/useRevealActiveNavRow'
+import { placeSidebarTooltip, SIDEBAR_COLUMN_CLASS, SIDEBAR_SCROLL_CLASS, SIDEBAR_TOOLTIP_CLASS } from '@/components/ui/sidebarFrame'
 import { isScopeSwitch } from '@/utils/scope'
 import { isCustomerOnly as isCustomerOnlyUser, scopedNavItems, userNavItems } from '@/utils/sidebarNav'
 import type { ScopedNavItem, SidebarNavItem } from '@/utils/sidebarNav'
@@ -44,6 +48,7 @@ function DisabledNavItem({ item, showLabels }: { item: ScopedNavItem; showLabels
         role="link"
         aria-disabled="true"
         aria-describedby={hintId}
+        onMouseEnter={placeSidebarTooltip}
         className={`group/nav relative flex items-center gap-3 rounded-md text-sm font-medium min-w-0 cursor-not-allowed text-gray-400 dark:text-gray-600 ${
           !showLabels ? 'justify-center px-0 py-2' : 'px-3 py-2'
         }`}
@@ -56,7 +61,7 @@ function DisabledNavItem({ item, showLabels }: { item: ScopedNavItem; showLabels
         )}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50"
+          className={SIDEBAR_TOOLTIP_CLASS}
         >
           {!showLabels && <span className="block">{item.label}</span>}
           <span id={hintId}>{t('sidebar.pickProject')}</span>
@@ -88,6 +93,12 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
   const scopeSwitchRef = useRef<boolean>(false)
   scopeSwitchRef.current = isScopeSwitch(location.state)
 
+  // The mobile menu covers the page, which must not scroll behind it. Only the instance that renders
+  // the menu holds the lock, and only while the menu can show (it is sm:hidden).
+  const belowSm = !useMediaQuery(SM_MEDIA_QUERY)
+  usePageScrollLock(!!mobileOnly && mobileOpen && belowSm)
+  const navListRef = useRevealActiveNavRow()
+
   // Close the mobile sidebar on route change
   useEffect(() => {
     if (scopeSwitchRef.current) return
@@ -116,6 +127,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
         <NavLink
           to={item.to}
           end={item.end}
+          onMouseEnter={placeSidebarTooltip}
           onClick={(e) => {
             if (guardRef.current?.()) {
               e.preventDefault()
@@ -151,7 +163,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
             </>
           )}
           {!showLabels && (
-            <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50">
+            <span className={SIDEBAR_TOOLTIP_CLASS}>
               {item.label}
             </span>
           )}
@@ -170,6 +182,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
             <NavLink
               to={p('/projects')}
               end
+              onMouseEnter={placeSidebarTooltip}
               onClick={(e) => {
                 if (guardRef.current?.()) {
                   e.preventDefault()
@@ -185,7 +198,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
               }
             >
               {scope.projectKey}
-              <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50">
+              <span className={SIDEBAR_TOOLTIP_CLASS}>
                 {t('sidebar.projects')}
               </span>
             </NavLink>
@@ -228,6 +241,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
         <NavLink
           to={p('/projects')}
           end
+          onMouseEnter={placeSidebarTooltip}
           onClick={(e) => {
             if (guardRef.current?.()) {
               e.preventDefault()
@@ -247,7 +261,7 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
           <FolderKanban className="h-5 w-5 shrink-0" />
           {showLabels && <span className="truncate">{t('sidebar.projects')}</span>}
           {!showLabels && (
-            <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/nav:opacity-100 dark:bg-gray-700 z-50">
+            <span className={SIDEBAR_TOOLTIP_CLASS}>
               {t('sidebar.projects')}
             </span>
           )}
@@ -256,11 +270,10 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
     )
   }
 
-  function renderContent(showLabels: boolean) {
+  /** The pages below the scope switcher: the part of the sidebar that scrolls when the window is short. */
+  function renderNav(showLabels: boolean) {
     return (
       <>
-        <ScopeSwitcher showLabels={showLabels} />
-
         {/* User section — hidden when user is customer in all projects */}
         {!isCustomerOnly && (
           <>
@@ -301,11 +314,14 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
       <>
         {mobileOpen && (
           <div className="fixed inset-0 z-40 sm:hidden" onClick={closeMobile}>
+            {/* No taller than the screen below the top bar: the list of pages scrolls inside it, under the
+                scope dropdowns, which a scrolling box would clip. */}
             <nav
-              className="absolute right-4 top-14 w-72 max-w-[calc(100vw-2rem)] bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
+              className="absolute right-4 top-14 flex max-h-[calc(100dvh-4.5rem)] w-72 max-w-[calc(100vw-2rem)] flex-col bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700 p-2"
               onClick={(e) => e.stopPropagation()}
             >
-              {renderContent(true)}
+              <ScopeSwitcher showLabels />
+              <div className={SIDEBAR_SCROLL_CLASS}>{renderNav(true)}</div>
             </nav>
           </div>
         )}
@@ -322,34 +338,39 @@ export function AppSidebar({ mobileOnly }: AppSidebarProps) {
           collapsed ? 'w-14' : 'w-48'
         }`}
       >
-        {renderContent(!collapsed)}
+        <div className={SIDEBAR_COLUMN_CLASS}>
+          <ScopeSwitcher showLabels={!collapsed} />
+          <div ref={navListRef} className={SIDEBAR_SCROLL_CLASS}>
+            {renderNav(!collapsed)}
+          </div>
 
-        <div
-          className={`mt-4 border-t border-gray-200 pt-4 dark:border-gray-700 ${
-            collapsed ? 'flex justify-center' : ''
-          }`}
-        >
-          <button
-            onClick={toggleCollapsed}
-            className={`group/toggle relative flex items-center gap-3 rounded-md text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-300 min-w-0 ${
-              collapsed ? 'justify-center px-0 py-2 w-full' : 'px-3 py-2 w-full'
+          <div
+            className={`mt-4 shrink-0 border-t border-gray-200 pt-4 dark:border-gray-700 ${
+              collapsed ? 'flex justify-center' : ''
             }`}
-            aria-label={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
           >
-            {collapsed ? (
-              <PanelLeftOpen className="h-5 w-5 shrink-0" />
-            ) : (
-              <>
-                <PanelLeftClose className="h-5 w-5 shrink-0" />
-                <span className="truncate">{t('sidebar.collapse')}</span>
-              </>
-            )}
-            {collapsed && (
-              <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/toggle:opacity-100 dark:bg-gray-700 z-50">
-                {t('sidebar.expand')}
-              </span>
-            )}
-          </button>
+            <button
+              onClick={toggleCollapsed}
+              className={`group/toggle relative flex items-center gap-3 rounded-md text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-300 min-w-0 ${
+                collapsed ? 'justify-center px-0 py-2 w-full' : 'px-3 py-2 w-full'
+              }`}
+              aria-label={collapsed ? t('sidebar.expand') : t('sidebar.collapse')}
+            >
+              {collapsed ? (
+                <PanelLeftOpen className="h-5 w-5 shrink-0" />
+              ) : (
+                <>
+                  <PanelLeftClose className="h-5 w-5 shrink-0" />
+                  <span className="truncate">{t('sidebar.collapse')}</span>
+                </>
+              )}
+              {collapsed && (
+                <span className="pointer-events-none absolute left-full ml-2 rounded bg-gray-900 px-2 py-1 text-xs whitespace-nowrap text-white opacity-0 transition-opacity group-hover/toggle:opacity-100 dark:bg-gray-700 z-50">
+                  {t('sidebar.expand')}
+                </span>
+              )}
+            </button>
+          </div>
         </div>
       </nav>
     </>

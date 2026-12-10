@@ -172,7 +172,7 @@ function AppShellContent() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
+    <div className="min-h-dvh flex flex-col bg-gray-50 dark:bg-gray-900">
       <nav className="sticky top-0 z-40 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700">
         <div className={containerClass(true)}>
           <div className="flex justify-between h-14 relative">

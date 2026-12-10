@@ -25,6 +25,7 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`lazy-chunk-load-failure.md`](lazy-chunk-load-failure.md) | Adding a `React.lazy` view; a white page when a chunk fails to load, or a Retry that never recovers |
 | [`adding-an-enforce-test.md`](adding-an-enforce-test.md) | A rule a `CLAUDE.md` states was broken a second time |
 | [`datatable-column-widths.md`](datatable-column-widths.md) | Adding a column to a `DataTable`; a Title column squeezed to a few characters at 1280px |
+| [`window-fit-and-pinned-regions.md`](window-fit-and-pinned-regions.md) | Adding a page that fills the window, a pinned panel, a dock or an overlay; a short page that scrolls anyway; a wheel over a sidebar, panel or dock that moves the page; a control below a dock's edge that nothing scrolls to; a tooltip or dropdown clipped by a scrolling sidebar |
 | [`unsaved-changes-guard.md`](unsaved-changes-guard.md) | Adding an editor or form page that must ask before a link, reload or tab close discards a draft; `useBlocker` throwing about a data router |
 | [`board-workflow-resolution.md`](board-workflow-resolution.md) | A board card with no "Move to" targets that the item page can move; an E2E spec that maps a type to a custom workflow and can't move its item on the board |
 | [`other-namespace-components.md`](other-namespace-components.md) | A component that can show an item from a namespace other than the active one (the dock's agent view); a pane that reads or changes the wrong namespace's item, or goes stale after a page action |

@@ -4,9 +4,17 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* The app shell's top bar is sticky: h-14 plus its 1px bottom border. Anchor
-   jumps and scrollIntoView stop below it rather than under it. */
+   jumps and scrollIntoView stop below it rather than under it.
+   --app-footer-h is the height of the footer under every page.
+   --app-fill-h is the room a page has when it must not scroll the window: the
+   window less the top bar, the page container's py-6 and the footer. Size
+   anything that fills the window, or is pinned and capped to it, with this,
+   never with a calc of its own that leaves the footer out: the footer then
+   adds its height to the page and the window scrolls by it. */
 :root {
   --app-header-h: calc(3.5rem + 1px);
+  --app-footer-h: 2.5rem;
+  --app-fill-h: calc(100dvh - var(--app-header-h) - var(--app-footer-h) - 3rem);
 }
 
 /* A desktop sidebar that stays in view while the page scrolls: it sticks

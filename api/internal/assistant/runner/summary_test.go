@@ -13,6 +13,7 @@ func TestSummarize(t *testing.T) {
 		{"update_work_item", `{"status":"Done","display_id":"TF-1","priority":"high"}`, "update_work_item TF-1: priority → high, status → Done"},
 		{"create_project", `{"name":"Alpha","key":"AL"}`, "create_project: key → AL, name → Alpha"},
 		{"log_time", `{"display_id":"TF-2","minutes":30}`, "log_time TF-2: minutes → 30"},
+		{"add_labels", `{"display_id":"TF-1","labels":["bug"]}`, `add_labels TF-1: labels → ["bug"]`},
 		{"whoami", `{}`, "whoami"},
 		{"whoami", ``, "whoami"},
 		{"weird", `not json`, "weird"},

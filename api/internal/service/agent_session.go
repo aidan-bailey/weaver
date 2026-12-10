@@ -522,6 +522,12 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	if item.Description != nil {
 		data.Description = strings.TrimSpace(*item.Description)
 	}
+	for _, l := range item.LabelDetails {
+		data.Labels = append(data.Labels, agentPromptLabel{
+			Name:        neutralizeDataTags(oneLine(l.QualifiedName())),
+			Description: neutralizeDataTags(oneLine(l.Description)),
+		})
+	}
 	prompt, err := renderAgentPrompt(data)
 	if err != nil {
 		return nil, err

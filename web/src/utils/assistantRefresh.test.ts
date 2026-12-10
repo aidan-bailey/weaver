@@ -19,6 +19,13 @@ describe('assistantEventChangesData', () => {
     }
   })
 
+  it('classifies the label tools: list_labels does not change data, add_labels and remove_labels do', () => {
+    expect(assistantEventChangesData(ev({ tool: 'list_labels' }))).toBe(false)
+    for (const tool of ['add_labels', 'remove_labels']) {
+      expect(assistantEventChangesData(ev({ tool }))).toBe(true)
+    }
+  })
+
   it('strips the mcp server prefix', () => {
     expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__update_work_item' }))).toBe(true)
     expect(assistantEventChangesData(ev({ tool: 'mcp__weaver__get_work_item' }))).toBe(false)

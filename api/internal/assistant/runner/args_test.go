@@ -96,7 +96,7 @@ func TestReadOnlyAndDisallowedLists(t *testing.T) {
 			t.Errorf("%s must not be read-only", d)
 		}
 	}
-	for _, w := range []string{"update_work_item", "delete_project", "add_comment", "remove_member"} {
+	for _, w := range []string{"update_work_item", "delete_project", "add_comment", "remove_member", "add_labels", "remove_labels"} {
 		if slices.Contains(assistant.ReadOnlyTools, w) {
 			t.Errorf("write tool %s in the read-only list", w)
 		}
@@ -178,6 +178,12 @@ func TestReadOnlyTools_IncludeWorkflowTools(t *testing.T) {
 		if !slices.Contains(assistant.ReadOnlyTools, name) {
 			t.Errorf("ReadOnlyTools is missing %q", name)
 		}
+	}
+}
+
+func TestReadOnlyTools_IncludeLabelTools(t *testing.T) {
+	if !slices.Contains(assistant.ReadOnlyTools, "list_labels") {
+		t.Errorf("ReadOnlyTools is missing %q", "list_labels")
 	}
 }
 

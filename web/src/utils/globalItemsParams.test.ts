@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   buildGlobalItemsParams,
   categoryStatus,
+  OPEN_CATEGORIES,
   parseGlobalItemsParams,
   parseItemsView,
   toGlobalItemFilter,
@@ -112,6 +113,14 @@ describe('toGlobalItemFilter', () => {
     const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('labels_all=a,b&labels_none=c')))
     expect(f).toMatchObject({ labels_all: ['a', 'b'], labels_none: ['c'], labels_any: undefined })
     expect(f).not.toHaveProperty('label')
+  })
+})
+
+describe('OPEN_CATEGORIES', () => {
+  it('filters to work that is not finished', () => {
+    const params = { ...parseGlobalItemsParams(new URLSearchParams('')), status: OPEN_CATEGORIES }
+    expect(toGlobalItemFilter(params).status_category).toEqual(['todo', 'in_progress'])
+    expect(buildGlobalItemsParams(params).get('status_category')).toBe('todo,in_progress')
   })
 })
 

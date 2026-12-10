@@ -36,6 +36,9 @@ export interface GlobalItemsParams {
 export const DEFAULT_SORT = 'created_at'
 export const DEFAULT_ORDER: SortOrder = 'desc'
 
+/** The categories of work that is not finished: the Graph page's first-visit filter. */
+export const OPEN_CATEGORIES: StatusCategory[] = ['todo', 'in_progress']
+
 // URL parameter for each list-valued field. The names match the API's, so a
 // copied URL reads like the request it makes.
 const LIST_PARAMS = {

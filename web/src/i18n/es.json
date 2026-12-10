@@ -543,6 +543,8 @@
   "errors.agent_env_not_found": "Aquí no hay ninguna variable {{name}}.",
   "errors.agent_env_reveal_needs_value": "Para hacer visible un secreto, introduce un valor nuevo: su valor actual permanece oculto.",
   "errors.agent_env_defaults_too_many": "Un repositorio puede tener como máximo {{max}} nombres predeterminados.",
+  "errors.agent_env_picks_too_many": "A una sesión se le pueden dar como máximo {{max}} variables.",
+  "errors.agent_env_pick_unknown": "{{name}} no es una variable que se pueda dar a esta sesión.",
   "errors.label_not_found": "Ninguna etiqueta llamada {{names}} se aplica a este elemento.",
   "errors.label_ambiguous": "“{{name}}” coincide con más de una etiqueta: {{candidates}}. Usa el id de la etiqueta.",
   "errors.label_not_applicable": "La etiqueta {{label}} no se aplica a este elemento.",

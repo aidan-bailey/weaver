@@ -33,6 +33,8 @@ type fakeAgentEnvStore struct {
 	assigned map[uuid.UUID][]uuid.UUID            // repository id -> the projects it is assigned to
 	defaults map[uuid.UUID][]string               // repository id -> default names
 	sessions map[uuid.UUID]*model.AgentEnvSession // API key id -> its running session
+
+	listInReachErr error // returned by ListInReach when set
 }
 
 func newFakeAgentEnvStore() *fakeAgentEnvStore {
@@ -127,6 +129,9 @@ func (f *fakeAgentEnvStore) ListInReach(_ context.Context, namespaceID *uuid.UUI
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.listInReachErr != nil {
+		return nil, f.listInReachErr
+	}
 	var out []model.AgentEnvVar
 	for _, v := range f.vars {
 		owner := agentEnvOwnerOf(v)

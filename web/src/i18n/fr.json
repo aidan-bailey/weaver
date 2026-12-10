@@ -543,6 +543,8 @@
   "errors.agent_env_not_found": "Il n'y a pas de variable {{name}} ici.",
   "errors.agent_env_reveal_needs_value": "Pour rendre un secret visible, saisissez une nouvelle valeur : sa valeur actuelle reste masquée.",
   "errors.agent_env_defaults_too_many": "Un dépôt peut avoir au plus {{max}} noms par défaut.",
+  "errors.agent_env_picks_too_many": "Une session peut recevoir au plus {{max}} variables.",
+  "errors.agent_env_pick_unknown": "{{name}} n'est pas une variable que cette session peut recevoir.",
   "errors.label_not_found": "Aucune étiquette nommée {{names}} ne s'applique à cet élément.",
   "errors.label_ambiguous": "« {{name}} » correspond à plusieurs étiquettes : {{candidates}}. Utilisez l'identifiant de l'étiquette.",
   "errors.label_not_applicable": "L'étiquette {{label}} ne s'applique pas à cet élément.",

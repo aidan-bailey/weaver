@@ -543,6 +543,8 @@
   "errors.agent_env_not_found": "لا يوجد متغير باسم {{name}} هنا.",
   "errors.agent_env_reveal_needs_value": "لجعل السر عاديًا، أدخل قيمة جديدة: تبقى قيمته الحالية مخفية.",
   "errors.agent_env_defaults_too_many": "يمكن أن يحتوي المستودع على {{max}} اسمًا افتراضيًا كحد أقصى.",
+  "errors.agent_env_picks_too_many": "يمكن منح الجلسة {{max}} متغيرًا كحد أقصى.",
+  "errors.agent_env_pick_unknown": "{{name}} ليس متغيرًا يمكن منحه لهذه الجلسة.",
   "errors.label_not_found": "لا ينطبق على هذا العنصر أي تصنيف باسم {{names}}.",
   "errors.label_ambiguous": "“{{name}}” يطابق أكثر من تصنيف واحد: {{candidates}}. استخدم معرّف التصنيف.",
   "errors.label_not_applicable": "التصنيف {{label}} لا ينطبق على هذا العنصر.",

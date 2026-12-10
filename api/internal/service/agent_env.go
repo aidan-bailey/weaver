@@ -595,3 +595,88 @@ func (s *AgentEnvService) SessionEnv(ctx context.Context, info *model.AuthInfo) 
 	log.Ctx(ctx).Info().Str("loom_session_row", sess.RowID.String()).Int("variables", len(out.Variables)).Msg("agent env served")
 	return out, nil
 }
+
+// --- launch options ---
+
+// AgentEnvOption is a variable a session can be given: the effective variable
+// of its name in reach of the repository, never its value. Default says the
+// Start dialog preselects it.
+type AgentEnvOption struct {
+	Name    string
+	Secret  bool
+	Scope   string
+	Default bool
+}
+
+// Options returns the variables in reach of a session in repositoryID, one
+// per name (repository over project over namespace), sorted by name. A
+// variable is a default when it is the repository's own or its name is among
+// the repository's default names. It does no RBAC: its callers have checked
+// the caller's role on the work item.
+func (s *AgentEnvService) Options(ctx context.Context, namespaceID *uuid.UUID, projectID, repositoryID uuid.UUID) ([]AgentEnvOption, error) {
+	vars, err := s.store.ListInReach(ctx, namespaceID, projectID, &repositoryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent env variables in reach: %w", err)
+	}
+	names, err := s.store.DefaultNames(ctx, repositoryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing agent env default names: %w", err)
+	}
+	isDefault := make(map[string]bool, len(names))
+	for _, n := range names {
+		isDefault[n] = true
+	}
+	effective := effectiveAgentEnv(vars)
+	out := make([]AgentEnvOption, 0, len(effective))
+	for _, v := range effective {
+		out = append(out, AgentEnvOption{
+			Name: v.Name, Secret: v.Secret, Scope: v.Scope,
+			Default: v.Scope == model.AgentEnvScopeRepository || isDefault[v.Name],
+		})
+	}
+	return out, nil
+}
+
+// resolveAgentEnvPicks turns a start's picks into the names the session is
+// given, sorted, without duplicates, never nil. When picked is false it is
+// the options that are defaults. Otherwise the limit counts the request's
+// list before duplicates are dropped, then every name must match the name
+// pattern, then be one of options.
+func resolveAgentEnvPicks(options []AgentEnvOption, picks []string, picked bool) ([]string, error) {
+	out := []string{}
+	if !picked {
+		for _, o := range options {
+			if o.Default {
+				out = append(out, o.Name)
+			}
+		}
+		return out, nil
+	}
+	if len(picks) > model.MaxAgentEnvNames {
+		return nil, model.NewKeyedError(model.ErrValidation, "agent_env_picks_too_many",
+			fmt.Sprintf("a session can be given at most %d variables", model.MaxAgentEnvNames),
+			map[string]string{"max": strconv.Itoa(model.MaxAgentEnvNames)})
+	}
+	for _, n := range picks {
+		if !model.ValidAgentEnvName(n) {
+			return nil, agentEnvNameInvalid()
+		}
+	}
+	inReach := make(map[string]bool, len(options))
+	for _, o := range options {
+		inReach[o.Name] = true
+	}
+	seen := make(map[string]bool, len(picks))
+	for _, n := range picks {
+		if !inReach[n] {
+			return nil, model.NewKeyedError(model.ErrValidation, "agent_env_pick_unknown",
+				n+" is not a variable this session can be given", map[string]string{"name": n})
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}

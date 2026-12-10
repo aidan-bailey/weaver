@@ -344,7 +344,8 @@ func main() {
 	if loomCfg != nil {
 		agentEnvDeps.AgentUserEmail = loomCfg.AgentUser
 	}
-	agentEnv := handler.NewAgentEnvHandler(service.NewAgentEnvService(agentEnvDeps))
+	agentEnvService := service.NewAgentEnvService(agentEnvDeps)
+	agentEnv := handler.NewAgentEnvHandler(agentEnvService)
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
@@ -360,6 +361,7 @@ func main() {
 		Users:             userRepo,
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
+		Env:               agentEnvService,
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
 		WrapUpProjects:    projectRepo,

@@ -185,7 +185,7 @@ export function LabelPicker({
             ref={popoverRef}
             onKeyDown={keepTabOrder}
             style={placement ?? { top: 0, left: 0 }}
-            className="fixed z-[60] overflow-y-auto rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800"
+            className="fixed z-[60] overflow-y-auto overscroll-contain rounded-md border border-gray-200 bg-white shadow-lg dark:border-gray-600 dark:bg-gray-800"
           >
             {creatingName !== null ? (
               <LabelForm

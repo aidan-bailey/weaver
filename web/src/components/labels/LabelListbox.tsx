@@ -125,7 +125,7 @@ export function LabelListbox({
         role="listbox"
         aria-multiselectable="true"
         aria-label={t('labels.field')}
-        className="mt-2 max-h-[40dvh] overflow-y-auto"
+        className="mt-2 max-h-[40dvh] overflow-y-auto overscroll-contain"
       >
         {rows.length === 0 && (
           <li role="presentation" className="px-2 py-2 text-sm text-gray-400 dark:text-gray-500">

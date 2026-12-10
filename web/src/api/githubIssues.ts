@@ -71,6 +71,8 @@ export interface IssueSummaryRepo extends IssueRepo {
 }
 
 export interface IssueSummary {
+  /** False while an administrator has turned issue sync off. */
+  sync_enabled: boolean
   counts: { open: number; closed: number }
   repositories: IssueSummaryRepo[]
 }

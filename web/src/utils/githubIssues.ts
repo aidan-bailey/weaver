@@ -94,8 +94,9 @@ export function issueSyncLine(repos: IssueSummaryRepo[]): IssueSyncLine {
   return { syncing, firstSync, lastSyncedAt: oldest, errors }
 }
 
-/** How often to refetch the summary: 5000 while syncing, 15000 during a first sync, else 60000. */
-export function issueSummaryPollMs(repos: IssueSummaryRepo[]): number {
+/** How often to refetch the summary: 5000 while syncing, 15000 during a first sync, else 60000; always 60000 when `syncEnabled` is false, since nothing will change fast. */
+export function issueSummaryPollMs(repos: IssueSummaryRepo[], syncEnabled = true): number {
+  if (!syncEnabled) return 60000
   const line = issueSyncLine(repos)
   if (line.syncing) return 5000
   if (line.firstSync) return 15000

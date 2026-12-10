@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { isAxiosError } from 'axios'
 import {
   getIssue,
   getIssueFilterOptions,
@@ -10,6 +9,7 @@ import {
   type IssueFilter,
   type IssueSummaryRepo,
 } from '@/api/githubIssues'
+import { isNotFound } from '@/utils/apiError'
 import { issueSummaryPollMs, latestIssueSync } from '@/utils/githubIssues'
 
 export const issueKeys = {
@@ -20,11 +20,6 @@ export const issueKeys = {
   filters: (projectKey: string, repository?: string) => [...issueKeys.all(projectKey), 'filters', repository ?? ''] as const,
   detail: (projectKey: string, repoId: string, number: number) =>
     [...issueKeys.all(projectKey), 'detail', repoId, number] as const,
-}
-
-/** True for an Axios error with status 404. */
-export function isNotFound(err: unknown): boolean {
-  return isAxiosError(err) && err.response?.status === 404
 }
 
 /** Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `enabled` (default true) holds the request back. */
@@ -50,7 +45,7 @@ export function useIssueSummary(projectKey: string, filter: IssueFilter, opts: {
     enabled: !!projectKey,
     placeholderData: keepPreviousData,
     retry: (count, err) => !isNotFound(err) && count < 1,
-    refetchInterval: (query) => (poll && query.state.data ? issueSummaryPollMs(query.state.data.repositories) : false),
+    refetchInterval: (query) => (poll && query.state.data ? issueSummaryPollMs(query.state.data.repositories, query.state.data.sync_enabled) : false),
   })
 }
 

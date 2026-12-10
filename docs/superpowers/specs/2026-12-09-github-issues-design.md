@@ -415,6 +415,33 @@ Extending `docs/superpowers/specs/2026-12-08-assistant-at-tags-design.md`:
 | `ISSUE_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories (added while planning; the E2E stack shortens it, as it does `MIRROR_POLL_INTERVAL`) |
 
+**Admin setting (added after story 2, at the owner's request).** An administrator turns issue
+sync on or off and sets the two intervals under Admin → Integrations, on a **GitHub issues**
+card beside SMTP, the GitHub App and Loom, without touching the environment or restarting.
+
+- The system setting `github_issue_sync` holds
+  `{"enabled": bool, "interval_seconds": int, "anon_interval_seconds": int}`; both intervals are
+  60 to 86400. Until an administrator saves one, the environment gives the values:
+  `enabled` is `ISSUE_SYNC_INTERVAL > 0`, the intervals are `ISSUE_SYNC_INTERVAL` (5 minutes when
+  it is `0`) and `ISSUE_SYNC_ANON_INTERVAL`. A saved setting wins over the environment.
+  `ISSUE_SYNC_TIMEOUT`, `ISSUE_SYNC_POLL_INTERVAL` and `ISSUE_SYNC_CONCURRENCY` stay
+  environment-only: they are operator tuning.
+- `GET` and `PUT /admin/settings/github_issue_sync` (administrators) read and save the values in
+  effect. The API server reads the same `ISSUE_SYNC_*` variables as the worker for the defaults.
+- The worker always schedules `repository.issues` and reads the values in effect before every
+  claim, so a change applies within one poll. Off stops new syncs; one already running
+  finishes. Pruning deleted repositories' copies runs either way. If the setting can't be read,
+  the run claims nothing.
+- `GET /issues/summary` gains `sync_enabled`. While it is false the Issues page says
+  "Issue sync is turned off.", shows neither "Syncing…" nor the first-sync line, disables
+  "Sync now" and refetches the summary once a minute. `POST /issues/sync` is unchanged: a
+  request made while sync is off is served when it is turned on.
+
+Approaches: (picked) one stored setting read at run time by the worker and the API, the
+environment as its default; (rejected) a read-only card showing the environment's values, which
+leaves the restart and doesn't let an administrator do anything; (rejected) all five variables on
+the card, which puts pool size and timeouts, whose wrong values stall the worker, one click away.
+
 ### 12. Tests
 
 - **GitHub client:** against `httptest`: pull requests filtered, `since` and `ETag` sent, 304
@@ -498,6 +525,9 @@ without the board, whose toggle, `work` filter and work items column arrive with
 
 - The Issues page is project-only; namespace and All-projects level is a follow-up.
 - Issue sync is on after upgrading, as mirroring was, and `ISSUE_SYNC_INTERVAL=0` turns it off.
+- The sync card's intervals are whole minutes from 1 to 1440 for both kinds of repository; the
+  anonymous quota reserve, not a higher floor, protects a credential-less repository polled often.
+- A saved sync setting wins over `ISSUE_SYNC_INTERVAL`, `0` included: the variable is only the default.
 - The App's missing permission is explained when a sync fails, not checked beforehand.
 - Credential-less sync keeps a reserve of the anonymous quota for metadata sync.
 - Two repositories with one name are told apart by GitHub's full name.

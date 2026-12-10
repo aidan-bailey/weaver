@@ -357,6 +357,60 @@ func TestGitHubIssueService_Summary_PendingWithoutRow(t *testing.T) {
 	}
 }
 
+type ghiSettings struct {
+	s     model.IssueSyncSettings
+	err   error
+	calls int
+}
+
+func (g *ghiSettings) Effective(context.Context) (model.IssueSyncSettings, error) {
+	g.calls++
+	return g.s, g.err
+}
+
+func TestGitHubIssueService_Summary_SyncEnabled(t *testing.T) {
+	fx := newGHIFixture(t)
+	settings := &ghiSettings{}
+	deps := GitHubIssueDeps{
+		Issues: fx.store, Syncs: fx.syncs, Repos: ghiRepos{repos: []model.SourceRepo{fx.gh}},
+		Projects: ghiProjects{project: fx.project}, Members: ghiMembers{},
+	}
+	deps.Settings = settings
+	svc := NewGitHubIssueService(deps)
+	for _, on := range []bool{true, false} {
+		settings.s.Enabled = on
+		s, err := svc.Summary(context.Background(), fx.adm, "PROJ", model.GitHubIssueFilter{})
+		if err != nil || s.SyncEnabled != on || len(s.Repositories) != 1 {
+			t.Fatalf("enabled=%v: SyncEnabled = %v, repositories %d, err %v", on, s.SyncEnabled, len(s.Repositories), err)
+		}
+	}
+
+	// Without Settings, sync reads as enabled.
+	deps.Settings = nil
+	if s, err := NewGitHubIssueService(deps).Summary(context.Background(), fx.adm, "PROJ", model.GitHubIssueFilter{}); err != nil || !s.SyncEnabled {
+		t.Errorf("without settings: SyncEnabled = %v, err %v; want true", s.SyncEnabled, err)
+	}
+
+	// A caller the service refuses never reaches the settings.
+	settings.calls = 0
+	deps.Settings = settings
+	if _, err := NewGitHubIssueService(deps).Summary(context.Background(), fx.nonMember, "PROJ", model.GitHubIssueFilter{}); !errors.Is(err, model.ErrNotFound) || settings.calls != 0 {
+		t.Errorf("non-member: err = %v, settings read %d times; want ErrNotFound and none", err, settings.calls)
+	}
+}
+
+func TestGitHubIssueService_Summary_SettingsError(t *testing.T) {
+	fx := newGHIFixture(t)
+	boom := errors.New("boom")
+	svc := NewGitHubIssueService(GitHubIssueDeps{
+		Issues: fx.store, Syncs: fx.syncs, Repos: ghiRepos{repos: []model.SourceRepo{fx.gh}},
+		Projects: ghiProjects{project: fx.project}, Members: ghiMembers{}, Settings: &ghiSettings{err: boom},
+	})
+	if _, err := svc.Summary(context.Background(), fx.adm, "PROJ", model.GitHubIssueFilter{}); !errors.Is(err, boom) {
+		t.Errorf("err = %v, want the settings error wrapped", err)
+	}
+}
+
 func TestGitHubIssueService_Summary_StatesError(t *testing.T) {
 	fx := newGHIFixture(t)
 	boom := errors.New("boom")

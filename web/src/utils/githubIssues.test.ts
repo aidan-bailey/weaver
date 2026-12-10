@@ -108,6 +108,12 @@ describe('issueSummaryPollMs and latestIssueSync', () => {
     expect(issueSummaryPollMs([repo({})])).toBe(60000)
     expect(issueSummaryPollMs([repo({ status: 'error', caught_up: false })])).toBe(60000)
   })
+  it('polls slowly while sync is off, though a repository is pending', () => {
+    const pending = [repo({ status: 'pending', caught_up: false })]
+    expect(issueSummaryPollMs(pending, false)).toBe(60000)
+    expect(issueSummaryPollMs(pending)).toBe(5000)
+    expect(issueSummaryPollMs(pending, true)).toBe(5000)
+  })
   it('returns the newest sync, or an empty string', () => {
     expect(latestIssueSync([repo({ last_synced_at: '2026-12-10T09:00:00Z' }), repo({ last_synced_at: '2026-12-10T10:00:00Z' })])).toBe('2026-12-10T10:00:00Z')
     expect(latestIssueSync([repo({ last_synced_at: null })])).toBe('')

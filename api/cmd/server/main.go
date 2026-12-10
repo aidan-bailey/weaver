@@ -190,6 +190,12 @@ func main() {
 	inboxService := service.NewInboxService(inboxRepo, projectMemberRepo)
 	userSettingService := service.NewUserSettingService(userSettingRepo, projectRepo, projectMemberRepo)
 	systemSettingService := service.NewSystemSettingService(systemSettingRepo)
+	// Issue sync's switch and intervals: the saved setting, else the ISSUE_SYNC_*
+	// variables. The worker builds its own reader the same way.
+	issueSyncEnabled, issueSyncInterval, issueSyncAnonInterval := config.LoadIssueSync(os.Getenv).Defaults()
+	issueSyncSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
+		Enabled: issueSyncEnabled, Interval: issueSyncInterval, AnonInterval: issueSyncAnonInterval,
+	}, log.Logger)
 	namespaceService := service.NewNamespaceService(namespaceRepo, namespaceMemberRepo, projectRepo, projectMemberRepo, userRepo, systemSettingRepo, userSettingRepo, inviteRepo)
 	projectService.SetSubItemDetacher(workItemService)
 	namespaceService.SetSubItemDetacher(workItemService)
@@ -241,6 +247,7 @@ func main() {
 	// Sync default namespace display name when brand changes
 	systemSettingService.SetBrandChangeHandler(namespaceService.UpdateDefaultNamespaceDisplayName)
 	systemSettingService.SetSignInGuard(authService.CheckSignInKept)
+	systemSettingService.SetIssueSyncReader(issueSyncSettings)
 
 	// Initialize encryption
 	var encKey []byte
@@ -277,6 +284,7 @@ func main() {
 		Repos:    projectSourceRepoRepo,
 		Projects: projectRepo,
 		Members:  projectMemberRepo,
+		Settings: issueSyncSettings,
 	})
 
 	// GitHub App (optional): lets namespaces sync repositories through
@@ -1163,6 +1171,11 @@ func main() {
 						r.Get("/", systemSettings.GetSMTP)
 						r.Put("/", systemSettings.SetSMTP)
 						r.Post("/test", systemSettings.TestSMTP)
+					})
+					r.Route("/github_issue_sync", func(r chi.Router) {
+						r.Get("/", systemSettings.GetIssueSync)
+						r.Put("/", systemSettings.SetIssueSync)
+						r.Delete("/", systemSettings.ResetIssueSync)
 					})
 					r.Route("/oauth_config/{provider}", func(r chi.Router) {
 						r.Get("/", systemSettings.GetOAuthConfig)

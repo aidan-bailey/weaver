@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -283,6 +284,66 @@ func (h *SystemSettingHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeData(w, http.StatusOK, map[string]string{"message": "test email sent successfully"})
+}
+
+// GetIssueSync handles GET /api/v1/admin/settings/github_issue_sync: the issue
+// sync settings in force, saved or from the environment.
+func (h *SystemSettingHandler) GetIssueSync(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	settings, err := h.settings.GetIssueSync(r.Context(), info)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to get issue sync settings")
+		return
+	}
+	writeData(w, http.StatusOK, settings)
+}
+
+// SetIssueSync handles PUT /api/v1/admin/settings/github_issue_sync
+func (h *SystemSettingHandler) SetIssueSync(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	req, err := model.ParseIssueSyncSettings(body)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "invalid issue sync settings")
+		return
+	}
+
+	saved, err := h.settings.SetIssueSync(r.Context(), info, req)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to save issue sync settings")
+		return
+	}
+	writeData(w, http.StatusOK, saved)
+}
+
+// ResetIssueSync handles DELETE /api/v1/admin/settings/github_issue_sync: the
+// environment's values apply again. It answers 204 whether or not anything was saved.
+func (h *SystemSettingHandler) ResetIssueSync(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	if err := h.settings.ResetIssueSync(r.Context(), info); err != nil {
+		handleSystemSettingError(w, r, err, "failed to reset issue sync settings")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // validOAuthProviders is the set of allowed OAuth provider names.

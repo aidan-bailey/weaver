@@ -68,10 +68,19 @@ type issueClient interface {
 	ListIssueComments(ctx context.Context, repoURL, token string, number, page int) (github.CommentPage, error)
 }
 
-// IssueSyncConfig configures IssueSyncTask.
+// issueSyncSettings tells the task, before every claim, whether issue sync is
+// on and how old a repository's last attempt may be before it is due again
+// (service.IssueSyncSettingsReader).
+type issueSyncSettings interface {
+	Effective(ctx context.Context) (model.IssueSyncSettings, error)
+}
+
+// IssueSyncConfig is what the environment fixes for the worker's lifetime. The
+// switch and the intervals are not here: an administrator changes them at run
+// time, so the task asks issueSyncSettings.
 type IssueSyncConfig struct {
-	Interval, AnonInterval, Timeout time.Duration
-	Concurrency                     int
+	Timeout     time.Duration
+	Concurrency int
 }
 
 // IssueSyncTask is the repository.issues periodic task: it keeps a read-only
@@ -80,12 +89,13 @@ type IssueSyncConfig struct {
 // goroutines, each under a database lease so that other worker replicas skip
 // the repository.
 type IssueSyncTask struct {
-	store  issueSyncStore
-	client issueClient
-	creds  credentialResolver
-	cfg    IssueSyncConfig
-	logger zerolog.Logger
-	now    func() time.Time
+	store    issueSyncStore
+	client   issueClient
+	creds    credentialResolver
+	settings issueSyncSettings
+	cfg      IssueSyncConfig
+	logger   zerolog.Logger
+	now      func() time.Time
 
 	slots   chan struct{}
 	wg      sync.WaitGroup
@@ -97,13 +107,13 @@ type IssueSyncTask struct {
 }
 
 // NewIssueSyncTask creates an IssueSyncTask. Call Shutdown when the worker stops.
-func NewIssueSyncTask(store issueSyncStore, client issueClient, creds credentialResolver, cfg IssueSyncConfig, logger zerolog.Logger) *IssueSyncTask {
+func NewIssueSyncTask(store issueSyncStore, client issueClient, creds credentialResolver, settings issueSyncSettings, cfg IssueSyncConfig, logger zerolog.Logger) *IssueSyncTask {
 	if cfg.Concurrency < 1 {
 		cfg.Concurrency = 1
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &IssueSyncTask{
-		store: store, client: client, creds: creds, cfg: cfg, logger: logger, now: time.Now,
+		store: store, client: client, creds: creds, settings: settings, cfg: cfg, logger: logger, now: time.Now,
 		slots:   make(chan struct{}, cfg.Concurrency),
 		baseCtx: ctx, cancel: cancel,
 	}
@@ -112,6 +122,7 @@ func NewIssueSyncTask(store issueSyncStore, client issueClient, creds credential
 // Run removes the copy of deleted repositories, then claims due repositories
 // for every free pool slot and starts their syncs. It returns without waiting
 // for them; each pool goroutine goes on claiming due repositories (see start).
+// With issue sync switched off it still prunes, and claims nothing.
 func (t *IssueSyncTask) Run(ctx context.Context) error {
 	if t.baseCtx.Err() != nil {
 		return nil // shut down
@@ -150,9 +161,18 @@ func (t *IssueSyncTask) Shutdown() {
 
 func (t *IssueSyncTask) wait() { t.wg.Wait() }
 
+// claim reads the settings, so a change applies to the very next claim: sync
+// switched off claims nothing (nil, nil), and a sync under way is left to finish.
 func (t *IssueSyncTask) claim(ctx context.Context) (*model.IssueSyncClaim, error) {
+	settings, err := t.settings.Effective(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading issue sync settings: %w", err)
+	}
+	if !settings.Enabled {
+		return nil, nil
+	}
 	now := t.now().UTC()
-	return t.store.ClaimDue(ctx, now.Add(-t.cfg.Interval), now.Add(-t.cfg.AnonInterval), !t.anonGateClosed(), t.cfg.Timeout+time.Minute)
+	return t.store.ClaimDue(ctx, now.Add(-settings.Interval), now.Add(-settings.AnonInterval), !t.anonGateClosed(), t.cfg.Timeout+time.Minute)
 }
 
 // start runs claim's sync in a pool goroutine that holds one slot. When the

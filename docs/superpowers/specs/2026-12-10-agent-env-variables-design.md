@@ -1,6 +1,6 @@
 # Agent environment variables
 
-Work item: ADEVT-562 (Secret store for agents). Status: design, awaiting approval.
+Work item: ADEVT-562 (Secret store for agents). Status: approved 2026-12-10; amended while planning (the default namespace's admin page, and E2E coverage of the Start dialog). Plan: `docs/superpowers/plans/2026-12-10-agent-env-variables.md`.
 
 ## Intent
 
@@ -228,6 +228,7 @@ Also given by default to agents on aidan-bailey/finab
 - **Add and Edit** open a Modal: Name, Value, a Secret switch (on by default). While Secret is on the value field is masked, with a show toggle for what is being typed now. Editing a secret shows an empty value field that says leaving it empty keeps the current value. Turning Secret off on an existing secret requires a new value, and the form says so before the save.
 - **Delete** confirms in a Modal. Saves show the inline check, not a toast; unsaved edits, the defaults checklist included, use `useDirtyGuard`.
 - A note on the tab says what the feature cannot promise: anyone who can talk to an agent that was given a variable can have it read the file.
+- The default namespace has no settings page (its labels live on System Settings → Labels), so a System Settings page, **Agent environment**, manages the default namespace's variables and its repositories' with the same switch, for system admins, listed in the admin sidebar and the command palette only while loom is on (amended while planning).
 
 **The Start dialog** gains an Environment section, built from the launch options' `env` and hidden when it is empty:
 
@@ -254,7 +255,7 @@ The ticks start at the defaults, follow the repository when the dialog's reposit
 - **The session route:** a live session's key, an ended session's key, a JWT, another bot key; only picked names returned; a name defined at two owners; a picked name deleted since (`missing`); a project without a namespace; a session without a repository; an undecryptable value.
 - **Database:** the tables' constraints, the delete of an owner's variables with its soft delete, and the lookup by `api_key_id`, as `TestDB_*`.
 - **MCP:** the writer against the fake API in temporary directories: each file case, each git case in a real temporary repository and worktree, each quoting rule, a failure leaving the file untouched, no value in any tool result; startup with and without `WEAVER_ENV_FILE`.
-- **E2E:** the settings tabs for a namespace, a project and a repository: add a secret and a plain variable, reload, see the secret masked and its value in no response, edit, delete; a repository's defaults ticked and saved. The Start dialog's Environment section needs loom, which the E2E stack lacks: its logic is covered by the launch tests above and by unit tests of the dialog's pure selection code.
+- **E2E:** the settings tabs for a namespace, a project and a repository, and the admin page for the default namespace: add a secret and a plain variable, reload, see the secret masked and its value in no response, edit, delete; a repository's defaults ticked and saved. The E2E stack runs a loom stub (`loom-stub`), so the Start dialog's Environment section is tested end to end too: the defaults ticked, the picks sent, `WEAVER_ENV_FILE` in what loom received, and the minted key reading exactly the picked variables from the session route (amended while planning; the first version said the stack had no loom).
 
 ## Decided by the owner
 

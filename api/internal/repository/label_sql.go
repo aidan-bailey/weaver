@@ -126,3 +126,20 @@ const removeItemLabelsQuery = `DELETE FROM work_item_labels WHERE work_item_id =
 const addItemLabelsQuery = `INSERT INTO work_item_labels (work_item_id, label_id, created_by)
 	SELECT $1, unnest($2::uuid[]), $3
 	ON CONFLICT DO NOTHING`
+
+// itemLabelExists opens an EXISTS over the labels of work item wi that the item
+// shows: a label of a soft-deleted repository is hidden, as in itemLabelsJSON.
+// The caller appends a condition on fl / fsr and the closing parenthesis.
+const itemLabelExists = `EXISTS (SELECT 1 FROM work_item_labels fwl
+	JOIN labels fl ON fl.id = fwl.label_id
+	LEFT JOIN source_repositories fsr ON fsr.id = fl.repository_id AND fsr.deleted_at IS NULL
+	WHERE fwl.work_item_id = wi.id AND (fl.repository_id IS NULL OR fsr.id IS NOT NULL) AND `
+
+// labelNameIs matches a label by its own name or its qualified name (two
+// arguments, both lower-cased). Names compare with =, never LIKE, so % and _ are
+// literal.
+const labelNameIs = `(lower(fl.name) = ? OR lower(fsr.name || '/' || fl.name) = ?)`
+
+// labelIsAnyOf matches a label by id, name or qualified name (three array
+// arguments: ids, names, names).
+const labelIsAnyOf = `(fl.id = ANY(?) OR lower(fl.name) = ANY(?) OR lower(fsr.name || '/' || fl.name) = ANY(?))`

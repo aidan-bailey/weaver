@@ -278,3 +278,38 @@ func TestSavedSearchHandler_Unauthorized(t *testing.T) {
 		t.Fatalf("expected 401, got %d", w.Code)
 	}
 }
+
+func TestSavedSearchHandler_KeepsLabelFilters(t *testing.T) {
+	h, info, pk := savedSearchTestSetup(t)
+	id := uuid.New().String()
+
+	body := `{"name":"Labelled","filters":{"labels_all":["` + id + `"],"labels_any":["weaver/api"],"labels_none":["x"]},"view_mode":"list"}`
+	req, w := ssRequest(http.MethodPost, "/api/v1/default/projects/"+pk+"/saved-searches", body, pk, info)
+	h.Create(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+
+	req, w = ssRequest(http.MethodGet, "/api/v1/default/projects/"+pk+"/saved-searches", "", pk, info)
+	h.List(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data []struct {
+			Filters struct {
+				LabelsAll  []string `json:"labels_all"`
+				LabelsAny  []string `json:"labels_any"`
+				LabelsNone []string `json:"labels_none"`
+			} `json:"filters"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || len(resp.Data) != 1 {
+		t.Fatalf("decoding %s: %v", w.Body.String(), err)
+	}
+	f := resp.Data[0].Filters
+	if len(f.LabelsAll) != 1 || f.LabelsAll[0] != id || len(f.LabelsAny) != 1 || f.LabelsAny[0] != "weaver/api" ||
+		len(f.LabelsNone) != 1 || f.LabelsNone[0] != "x" {
+		t.Errorf("filters read back = %+v, want the three lists intact", f)
+	}
+}

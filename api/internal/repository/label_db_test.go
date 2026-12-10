@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1468,4 +1469,145 @@ func TestDB_MoveProject_SerialisedWithNamespaceLabelCreate(t *testing.T) {
 			t.Errorf("round %d: the project is in N2, which has a label named like one of its own", i)
 		}
 	}
+}
+
+// labelFilterWorld seeds the items of the TestDB_LabelFilter_* tests, all in P1:
+// A {bug, weaver/tests}, B {bug, loom/tests}, C {wontfix}, D {}.
+type labelFilterWorld struct {
+	labelWorld
+	db                      *sql.DB
+	A, B, C, D              uuid.UUID
+	bug, weaverTests, wontf uuid.UUID
+}
+
+func seedLabelFilterWorld(t *testing.T) labelFilterWorld {
+	t.Helper()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	if _, err := db.Exec(`UPDATE source_repositories SET name = 'weaver' WHERE id = $1`, w.R1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE source_repositories SET name = 'loom' WHERE id = $1`, w.R2); err != nil {
+		t.Fatal(err)
+	}
+	f := labelFilterWorld{labelWorld: w, db: db}
+	f.A = w.I1
+	f.B, f.C, f.D = extraItem(t, db, w, w.P1, 11), extraItem(t, db, w, w.P1, 12), extraItem(t, db, w, w.P1, 13)
+	f.bug = w.label(t, db, model.LabelScopeGlobal, nil, "bug")
+	f.weaverTests = w.label(t, db, model.LabelScopeRepository, &w.R1, "tests")
+	loomTests := w.label(t, db, model.LabelScopeRepository, &w.R2, "tests")
+	f.wontf = w.label(t, db, model.LabelScopeProject, &w.P1, "wontfix")
+	attach(t, db, f.A, f.bug)
+	attach(t, db, f.A, f.weaverTests)
+	attach(t, db, f.B, f.bug)
+	attach(t, db, f.B, loomTests)
+	attach(t, db, f.C, f.wontf)
+	return f
+}
+
+// list returns the items of P1 matching the filter, as a set of ids.
+func (f labelFilterWorld) list(t *testing.T, filter model.WorkItemFilter) []uuid.UUID {
+	t.Helper()
+	out, err := NewWorkItemRepository(f.db).List(context.Background(), f.P1, &filter)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	ids := make([]uuid.UUID, len(out.Items))
+	for i, it := range out.Items {
+		ids[i] = it.ID
+	}
+	if out.Total != len(ids) {
+		t.Errorf("Total = %d for %d items", out.Total, len(ids))
+	}
+	return ids
+}
+
+func TestDB_LabelFilter_All(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	requireIDSet(t, "all bug+tests", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"bug", "tests"}}}), []uuid.UUID{f.A, f.B})
+	requireIDSet(t, "all weaver/tests", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"weaver/tests"}}}), []uuid.UUID{f.A})
+	// Names compare case-insensitively on both sides.
+	requireIDSet(t, "all BUG (as the handler sends it lower-cased)", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"bug"}}}), []uuid.UUID{f.A, f.B})
+	if _, err := f.db.Exec(`UPDATE labels SET name = 'BUG' WHERE id = $1`, f.bug); err != nil {
+		t.Fatal(err)
+	}
+	requireIDSet(t, "all bug against a stored BUG", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"bug"}}}), []uuid.UUID{f.A, f.B})
+}
+
+func TestDB_LabelFilter_Any(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	requireIDSet(t, "any wontfix, loom/tests", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{Names: []string{"wontfix", "loom/tests"}}}), []uuid.UUID{f.B, f.C})
+	requireIDSet(t, "any by id and by name", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{IDs: []uuid.UUID{f.wontf}, Names: []string{"weaver/tests"}}}), []uuid.UUID{f.A, f.C})
+}
+
+func TestDB_LabelFilter_None(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	requireIDSet(t, "none bug", f.list(t, model.WorkItemFilter{LabelsNone: model.LabelFilterList{Names: []string{"bug"}}}), []uuid.UUID{f.C, f.D})
+	requireIDSet(t, "none by id", f.list(t, model.WorkItemFilter{LabelsNone: model.LabelFilterList{IDs: []uuid.UUID{f.bug}}}), []uuid.UUID{f.C, f.D})
+}
+
+func TestDB_LabelFilter_Combined(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	got := f.list(t, model.WorkItemFilter{
+		LabelsAll:  model.LabelFilterList{Names: []string{"bug"}},
+		LabelsNone: model.LabelFilterList{Names: []string{"loom/tests"}},
+	})
+	requireIDSet(t, "all bug, none loom/tests", got, []uuid.UUID{f.A})
+}
+
+func TestDB_LabelFilter_ByID(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	requireIDSet(t, "all weaver tests by id", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{IDs: []uuid.UUID{f.weaverTests}}}), []uuid.UUID{f.A})
+}
+
+func TestDB_LabelFilter_UnknownNameMatchesNothing(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	requireIDSet(t, "all nope", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"nope"}}}), nil)
+	requireIDSet(t, "any nope", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{Names: []string{"nope"}}}), nil)
+	requireIDSet(t, "none nope keeps everything", f.list(t, model.WorkItemFilter{LabelsNone: model.LabelFilterList{Names: []string{"nope"}}}), []uuid.UUID{f.A, f.B, f.C, f.D})
+	requireIDSet(t, "any unknown id", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{IDs: []uuid.UUID{uuid.New()}}}), nil)
+}
+
+// A name is compared as a whole string: % and _ are not wildcards.
+func TestDB_LabelFilter_LiteralNames(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	pct := f.label(t, f.db, model.LabelScopeProject, &f.P1, "50%_off")
+	other := f.label(t, f.db, model.LabelScopeProject, &f.P1, "50x_off")
+	attach(t, f.db, f.C, pct)
+	attach(t, f.db, f.D, other)
+	requireIDSet(t, "any 50%_off", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{Names: []string{"50%_off"}}}), []uuid.UUID{f.C})
+	requireIDSet(t, "all 50%_off", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"50%_off"}}}), []uuid.UUID{f.C})
+	requireIDSet(t, "none 50%_off", f.list(t, model.WorkItemFilter{LabelsNone: model.LabelFilterList{Names: []string{"50%_off"}}}), []uuid.UUID{f.A, f.B, f.D})
+	requireIDSet(t, "all %", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"%"}}}), nil)
+}
+
+// A label of a soft-deleted repository is hidden on the item, so a filter agrees:
+// it neither matches an include nor excludes the item.
+func TestDB_LabelFilter_SoftDeletedRepositoryLabelIsHidden(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	ghost := f.label(t, f.db, model.LabelScopeRepository, &f.R3, "ghost")
+	attach(t, f.db, f.D, ghost)
+	for name, list := range map[string]model.LabelFilterList{
+		"by name":      {Names: []string{"ghost"}},
+		"by qualified": {Names: []string{"r3/ghost"}},
+		"by id":        {IDs: []uuid.UUID{ghost}},
+	} {
+		requireIDSet(t, "all ghost "+name, f.list(t, model.WorkItemFilter{LabelsAll: list}), nil)
+		requireIDSet(t, "any ghost "+name, f.list(t, model.WorkItemFilter{LabelsAny: list}), nil)
+		requireIDSet(t, "none ghost "+name, f.list(t, model.WorkItemFilter{LabelsNone: list}), []uuid.UUID{f.A, f.B, f.C, f.D})
+	}
+}
+
+// The handler lower-cases with Go and the query with Postgres; for a non-ASCII
+// name the two must agree under the test database's collation.
+func TestDB_LabelFilter_NonASCIIName(t *testing.T) {
+	f := seedLabelFilterWorld(t)
+	attach(t, f.db, f.D, f.label(t, f.db, model.LabelScopeProject, &f.P1, "Ünïcode"))
+	var pgLower, collate string
+	if err := f.db.QueryRow(`SELECT lower('Ünïcode'), datcollate FROM pg_database WHERE datname = current_database()`).Scan(&pgLower, &collate); err != nil {
+		t.Fatal(err)
+	}
+	goLower := strings.ToLower("Ünïcode")
+	t.Logf("Go lower = %q, Postgres lower = %q, datcollate = %q", goLower, pgLower, collate)
+	requireIDSet(t, "all "+goLower, f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{goLower}}}), []uuid.UUID{f.D})
 }

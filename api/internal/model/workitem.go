@@ -184,6 +184,19 @@ type WorkItemEvent struct {
 }
 
 // WorkItemFilter holds all possible filter criteria for listing work items.
+// LabelFilterList is one of the label lists of a work item filter: label ids
+// and label names. A name is lower-cased and is either a label's own name or,
+// for a repository label, "<repository name>/<label name>".
+type LabelFilterList struct {
+	IDs   []uuid.UUID
+	Names []string // lower-cased
+}
+
+// Empty reports whether the list names no label.
+func (l LabelFilterList) Empty() bool {
+	return len(l.IDs) == 0 && len(l.Names) == 0
+}
+
 type WorkItemFilter struct {
 	Types      []string   // filter by type (multiple allowed)
 	Statuses   []string   // filter by status (multiple allowed)
@@ -204,6 +217,7 @@ type WorkItemFilter struct {
 	HasParent       *bool      // true = has parent; false = top-level only (parent_id IS NULL)
 	HasSubItems     *bool      // true = has non-deleted direct sub-items; false = has none
 	Dependency      string     // "", DependencyBlocked or DependencyReady
+	LabelsAll, LabelsAny, LabelsNone LabelFilterList // carries every label / at least one / none of them
 	ItemIDs          []uuid.UUID // filter to specific item IDs (used by watchlist)
 	SkipProjectFilter bool       // when true, do not add project_id condition (cross-project queries)
 	ProjectIDs       []uuid.UUID // when non-empty, restrict to these projects (replaces the single project_id condition)

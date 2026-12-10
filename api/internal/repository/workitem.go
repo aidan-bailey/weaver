@@ -111,6 +111,18 @@ func (r *WorkItemRepository) GetByProjectAndNumber(ctx context.Context, projectI
 	return scanWorkItem(row)
 }
 
+// labelListArgs returns the id and name arrays of a label list, never NULL.
+func labelListArgs(l model.LabelFilterList) (ids, names any) {
+	i, n := l.IDs, l.Names
+	if i == nil {
+		i = []uuid.UUID{}
+	}
+	if n == nil {
+		n = []string{}
+	}
+	return pq.Array(i), pq.Array(n)
+}
+
 // buildWorkItemListFilter translates a WorkItemFilter into a parameterized queryBuilder.
 func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) *queryBuilder {
 	qb := &queryBuilder{argIndex: 0}
@@ -249,6 +261,23 @@ func buildWorkItemListFilter(projectID uuid.UUID, filter *model.WorkItemFilter) 
 		qb.addRaw(`EXISTS (SELECT 1 FROM work_item_categories sc
 			WHERE sc.work_item_id = wi.id AND sc.category = 'todo')`)
 		qb.addRaw("NOT " + openBlockerExistsSQL)
+	}
+
+	// Label filters: every label of LabelsAll, at least one of LabelsAny, none of
+	// LabelsNone. An unknown name or id matches no item.
+	for _, id := range filter.LabelsAll.IDs {
+		qb.add(itemLabelExists+"fl.id = ?)", id)
+	}
+	for _, name := range filter.LabelsAll.Names {
+		qb.add(itemLabelExists+labelNameIs+")", name, name)
+	}
+	if !filter.LabelsAny.Empty() {
+		ids, names := labelListArgs(filter.LabelsAny)
+		qb.add(itemLabelExists+labelIsAnyOf+")", ids, names, names)
+	}
+	if !filter.LabelsNone.Empty() {
+		ids, names := labelListArgs(filter.LabelsNone)
+		qb.add("NOT "+itemLabelExists+labelIsAnyOf+")", ids, names, names)
 	}
 
 	// Item IDs filter (for watchlist). Qualified because the outer query joins

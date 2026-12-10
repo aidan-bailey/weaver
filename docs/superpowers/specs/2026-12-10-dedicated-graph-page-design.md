@@ -145,7 +145,8 @@ would break saved searches whose `view_mode` is `graph`.
 
 ## Design
 
-The epic is five pieces, built and merged in this order. Each gets its own plan.
+The epic is five pieces, built and merged in this order. Each is a sub-item of ADEVT-565
+(ADEVT-586 to ADEVT-590, each blocked by the one before), and is planned when it is picked up.
 
 ### Piece 1: the page
 
@@ -347,7 +348,7 @@ The only piece that changes the API, the worker and the database.
   existing Sync hurries the mirror.
 - **What it won't recognise:** a squash or fast-forward merge, a merge commit whose subject was
   rewritten, and a merge into a branch other than the default.
-- **Work after the merge** (my call, approved with the design). The mirror
+- **Work after the merge** (accepted: the owner merges when the work is done). The mirror
   never holds the session's branch, so Weaver can't tell whether the agent committed again after
   the merge it found. A branch merged part-way through a session reads "Merged" from then on, and
   the item turns ready to be done when the agent next finishes, even if its later commits are

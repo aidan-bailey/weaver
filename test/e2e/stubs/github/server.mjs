@@ -106,7 +106,25 @@ const ISSUE_REPO = /^issues-/
 const issueURL = (repo, n) => `https://api.github.com/repos/${OWNER}/${repo}/issues/${n}`
 const ghUser = { login: 'octo', avatar_url: 'https://avatars.example/octo.png' }
 const ISSUES = [
-  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }], assignees: [ghUser] },
+  { number: 1, title: 'Login returns 500 on expired token', state: 'open', comments: 2, updated_at: '2026-12-01T10:00:00Z', labels: [{ name: 'bug', color: 'd73a4a' }], assignees: [ghUser],
+    // Third-party text the issue page must render safely: only the docs link may become a link,
+    // and no image or HTML tag may make the browser fetch /api/v1/issue-body-probe.
+    body: [
+      'Steps to reproduce:',
+      '',
+      '1. Sign in',
+      '2. Wait for the token to expire',
+      '',
+      '**Expected:** a redirect to the login page.',
+      '',
+      'See [the docs](https://example.com/docs) and [a local path](/api/v1/issue-body-probe?kind=link).',
+      '',
+      '![probe image](/api/v1/issue-body-probe?kind=image)',
+      '',
+      '<img src="/api/v1/issue-body-probe?kind=html" alt="html probe">',
+      '',
+      '[click me](javascript:alert(1))',
+    ].join('\n') },
   { number: 2, title: 'Dark mode toggle', state: 'closed', comments: 1, updated_at: '2026-12-02T10:00:00Z', labels: [] },
   { number: 3, title: 'Fix login', state: 'open', comments: 1, updated_at: '2026-12-03T10:00:00Z', labels: [], pull_request: { url: 'https://api.github.com/pulls/3' } },
 ]
@@ -124,7 +142,7 @@ function issueJSON(repo, i) {
     id: 7000 + i.number,
     number: i.number,
     title: i.title,
-    body: `Body of #${i.number}`,
+    body: i.body ?? `Body of #${i.number}`,
     state: i.state,
     state_reason: i.state === 'closed' ? 'completed' : null,
     user: ghUser,

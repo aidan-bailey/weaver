@@ -194,4 +194,75 @@ test.describe('GitHub issues page', () => {
       await api.deactivateUser(request, getAdminToken(), stranger.user.id).catch(() => {});
     }
   });
+
+  test('an issue page shows the issue, its thread and a link to GitHub', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      await page.goto(`/d/projects/${testProject.key}/issues`);
+      await waitForPageReady(page);
+      await page.getByRole('link', { name: 'Login returns 500 on expired token', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/issues/${repo.id}/1$`));
+      await expect(page.getByRole('heading', { level: 1, name: 'Login returns 500 on expired token' })).toBeVisible();
+      await expect(page.getByText(`${repo.name}#1`, { exact: true })).toBeVisible();
+      await expect(page.getByText('Open', { exact: true })).toBeVisible();
+      const gh = page.getByRole('link', { name: 'Open on GitHub', exact: true });
+      await expect(gh).toHaveAttribute('href', `https://github.com/weaver-e2e/${repo.name}/issues/1`);
+      await expect(gh).toHaveAttribute('target', '_blank');
+      await expect(page.getByRole('listitem').filter({ hasText: 'Wait for the token to expire' })).toBeVisible();
+      await expect(page.locator('strong', { hasText: 'Expected:' })).toBeVisible();
+      await expect(page.getByText('A read-only copy. Reply or edit on GitHub.')).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: '2 comments' })).toBeVisible();
+      await expect(page.getByRole('article')).toHaveText([/First/, /Second/]);
+
+      await page.getByRole('link', { name: 'Back to issues', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/issues$`));
+
+      await page.goto(`/d/projects/${testProject.key}/issues/${repo.id}/2`);
+      await expect(page.getByRole('heading', { level: 1, name: 'Dark mode toggle' })).toBeVisible();
+      await expect(page.getByText('Closed', { exact: true })).toBeVisible();
+      await expect(page.getByRole('heading', { level: 2, name: '1 comment', exact: true })).toBeVisible();
+      await expect(page.getByRole('article')).toHaveText([/Late/]);
+    });
+  });
+
+  test("issue text can't use the reader's login or run script", async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      const probes: string[] = [];
+      page.on('request', (r) => { if (r.url().includes('issue-body-probe')) probes.push(r.url()); });
+      page.on('dialog', (d) => { probes.push(`dialog: ${d.message()}`); void d.dismiss(); });
+      await page.goto(`/d/projects/${testProject.key}/issues/${repo.id}/1`);
+      await expect(page.getByRole('listitem').filter({ hasText: 'Wait for the token to expire' })).toBeVisible();
+
+      const docs = page.getByRole('link', { name: 'the docs', exact: true });
+      await expect(docs).toHaveAttribute('href', 'https://example.com/docs');
+      await expect(docs).toHaveAttribute('rel', /noopener/);
+      await expect(docs).toHaveAttribute('target', '_blank');
+      await expect(page.getByText('a local path')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'a local path' })).toHaveCount(0);
+      await expect(page.getByText('probe image')).toBeVisible();
+      await expect(page.getByText('click me')).toBeVisible();
+      await page.getByText('click me').click();
+
+      await page.waitForTimeout(2000); // a stray fetch starts just after the body shows
+      await expect(page.locator('img[alt="probe image"], img[alt="html probe"]')).toHaveCount(0);
+      await expect(page.locator('a[href^="javascript:"], a[href^="/api/"]')).toHaveCount(0);
+      expect(probes).toEqual([]);
+    });
+  });
+
+  test('an unknown issue and a malformed address show not found', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+      const missing = page.waitForResponse((r) => r.url().includes('/api/v1/') && r.url().endsWith(`/issues/${repo.id}/999`));
+      await page.goto(`/d/projects/${testProject.key}/issues/${repo.id}/999`);
+      expect((await missing).status()).toBe(404);
+      await expect(page.getByText('Issue not found.')).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Back to issues', exact: true })).toBeVisible();
+
+      const asked: string[] = [];
+      page.on('request', (r) => { if (r.url().includes('/issues/not-a-uuid')) asked.push(r.url()); });
+      await page.goto(`/d/projects/${testProject.key}/issues/not-a-uuid/1`);
+      await expect(page.getByText('Issue not found.')).toBeVisible();
+      await page.waitForTimeout(2000);
+      expect(asked.filter((u) => u.includes('/api/'))).toEqual([]);
+    });
+  });
 });

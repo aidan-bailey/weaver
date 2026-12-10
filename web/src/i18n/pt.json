@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "Este projeto não tem nenhum repositório do GitHub, então não há problemas para mostrar.",
   "issues.empty.manage": "Gerenciar repositórios",
   "issues.empty.noMatch": "Nenhum problema corresponde a estes filtros.",
-  "issues.loadFailed": "Não foi possível carregar os problemas."
+  "issues.loadFailed": "Não foi possível carregar os problemas.",
+  "issues.back": "Voltar aos problemas",
+  "issues.notFound": "Problema não encontrado.",
+  "issues.openOnGitHub": "Abrir no GitHub",
+  "issues.readOnly": "Uma cópia somente leitura. Responda ou edite no GitHub.",
+  "issues.opened": "Aberto {{time}} por {{author}}",
+  "issues.updated": "Atualizado {{time}}",
+  "issues.deletedUser": "Usuário excluído",
+  "issues.labels": "Etiquetas",
+  "issues.assignees": "Responsáveis",
+  "issues.noAssignees": "Ninguém atribuído",
+  "issues.milestone": "Marco",
+  "issues.noBody": "Sem descrição.",
+  "issues.commentCount_one": "{{count}} comentário",
+  "issues.commentCount_other": "{{count}} comentários",
+  "issues.noComments": "Sem comentários."
 }

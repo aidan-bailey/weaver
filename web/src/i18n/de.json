@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "Dieses Projekt hat kein GitHub-Repository, daher gibt es keine Vorgänge anzuzeigen.",
   "issues.empty.manage": "Repositories verwalten",
   "issues.empty.noMatch": "Keine Vorgänge entsprechen diesen Filtern.",
-  "issues.loadFailed": "Die Vorgänge konnten nicht geladen werden."
+  "issues.loadFailed": "Die Vorgänge konnten nicht geladen werden.",
+  "issues.back": "Zurück zu den Vorgängen",
+  "issues.notFound": "Vorgang nicht gefunden.",
+  "issues.openOnGitHub": "Auf GitHub öffnen",
+  "issues.readOnly": "Eine schreibgeschützte Kopie. Antworten oder bearbeiten Sie auf GitHub.",
+  "issues.opened": "Geöffnet {{time}} von {{author}}",
+  "issues.updated": "Aktualisiert {{time}}",
+  "issues.deletedUser": "Gelöschter Benutzer",
+  "issues.labels": "Labels",
+  "issues.assignees": "Zugewiesen",
+  "issues.noAssignees": "Niemand zugewiesen",
+  "issues.milestone": "Meilenstein",
+  "issues.noBody": "Keine Beschreibung.",
+  "issues.commentCount_one": "{{count}} Kommentar",
+  "issues.commentCount_other": "{{count}} Kommentare",
+  "issues.noComments": "Keine Kommentare."
 }

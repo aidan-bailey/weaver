@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "Este proyecto no tiene ningún repositorio de GitHub, así que no hay incidencias que mostrar.",
   "issues.empty.manage": "Gestionar repositorios",
   "issues.empty.noMatch": "Ninguna incidencia coincide con estos filtros.",
-  "issues.loadFailed": "No se pudieron cargar las incidencias."
+  "issues.loadFailed": "No se pudieron cargar las incidencias.",
+  "issues.back": "Volver a las incidencias",
+  "issues.notFound": "Incidencia no encontrada.",
+  "issues.openOnGitHub": "Abrir en GitHub",
+  "issues.readOnly": "Una copia de solo lectura. Responde o edita en GitHub.",
+  "issues.opened": "Abierta {{time}} por {{author}}",
+  "issues.updated": "Actualizada {{time}}",
+  "issues.deletedUser": "Usuario eliminado",
+  "issues.labels": "Etiquetas",
+  "issues.assignees": "Asignados",
+  "issues.noAssignees": "Nadie asignado",
+  "issues.milestone": "Hito",
+  "issues.noBody": "Sin descripción.",
+  "issues.commentCount_one": "{{count}} comentario",
+  "issues.commentCount_other": "{{count}} comentarios",
+  "issues.noComments": "Sin comentarios."
 }

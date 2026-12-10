@@ -37,7 +37,20 @@ export function IssueLabelChips({ labels }: { labels: IssueLabel[] }) {
   )
 }
 
-export function IssueUsers({ users }: { users: IssueUser[] }) {
+/** The assignees' avatars; with `withLogins`, each avatar is followed by the login as text. */
+export function IssueUsers({ users, withLogins = false }: { users: IssueUser[]; withLogins?: boolean }) {
+  if (withLogins) {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+        {users.map((user) => (
+          <span key={user.login} className="inline-flex items-center gap-1.5">
+            <Avatar name={user.login} avatarUrl={safeImageSrc(user.avatar_url) ?? undefined} size="xs" />
+            {user.login}
+          </span>
+        ))}
+      </span>
+    )
+  }
   return (
     <span className="inline-flex items-center -space-x-1">
       {users.map((user) => (

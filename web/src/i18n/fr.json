@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "Ce projet n'a aucun dépôt GitHub, il n'y a donc aucun ticket à afficher.",
   "issues.empty.manage": "Gérer les dépôts",
   "issues.empty.noMatch": "Aucun ticket ne correspond à ces filtres.",
-  "issues.loadFailed": "Impossible de charger les tickets."
+  "issues.loadFailed": "Impossible de charger les tickets.",
+  "issues.back": "Retour aux tickets",
+  "issues.notFound": "Ticket introuvable.",
+  "issues.openOnGitHub": "Ouvrir sur GitHub",
+  "issues.readOnly": "Une copie en lecture seule. Répondez ou modifiez sur GitHub.",
+  "issues.opened": "Ouvert {{time}} par {{author}}",
+  "issues.updated": "Mis à jour {{time}}",
+  "issues.deletedUser": "Utilisateur supprimé",
+  "issues.labels": "Étiquettes",
+  "issues.assignees": "Assignés",
+  "issues.noAssignees": "Personne d'assigné",
+  "issues.milestone": "Jalon",
+  "issues.noBody": "Aucune description.",
+  "issues.commentCount_one": "{{count}} commentaire",
+  "issues.commentCount_other": "{{count}} commentaires",
+  "issues.noComments": "Aucun commentaire."
 }

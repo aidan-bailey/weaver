@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "このプロジェクトには GitHub リポジトリがないため、表示する課題はありません。",
   "issues.empty.manage": "リポジトリを管理",
   "issues.empty.noMatch": "これらの条件に一致する課題はありません。",
-  "issues.loadFailed": "課題を読み込めませんでした。"
+  "issues.loadFailed": "課題を読み込めませんでした。",
+  "issues.back": "課題に戻る",
+  "issues.notFound": "課題が見つかりません。",
+  "issues.openOnGitHub": "GitHub で開く",
+  "issues.readOnly": "読み取り専用のコピーです。返信や編集は GitHub で行ってください。",
+  "issues.opened": "{{author}} が {{time}}に作成",
+  "issues.updated": "{{time}}に更新",
+  "issues.deletedUser": "削除されたユーザー",
+  "issues.labels": "ラベル",
+  "issues.assignees": "担当者",
+  "issues.noAssignees": "担当者なし",
+  "issues.milestone": "マイルストーン",
+  "issues.noBody": "説明はありません。",
+  "issues.commentCount_one": "コメント {{count}} 件",
+  "issues.commentCount_other": "コメント {{count}} 件",
+  "issues.noComments": "コメントはありません。"
 }

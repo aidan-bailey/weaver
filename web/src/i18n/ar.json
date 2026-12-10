@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "لا يحتوي هذا المشروع على مستودع GitHub، لذا لا توجد مشكلات لعرضها.",
   "issues.empty.manage": "إدارة المستودعات",
   "issues.empty.noMatch": "لا توجد مشكلات تطابق هذه المرشحات.",
-  "issues.loadFailed": "تعذّر تحميل المشكلات."
+  "issues.loadFailed": "تعذّر تحميل المشكلات.",
+  "issues.back": "العودة إلى المشكلات",
+  "issues.notFound": "لم يتم العثور على المشكلة.",
+  "issues.openOnGitHub": "فتح على GitHub",
+  "issues.readOnly": "نسخة للقراءة فقط. للرد أو التعديل، استخدم GitHub.",
+  "issues.opened": "فُتحت {{time}} بواسطة {{author}}",
+  "issues.updated": "حُدّثت {{time}}",
+  "issues.deletedUser": "مستخدم محذوف",
+  "issues.labels": "التصنيفات",
+  "issues.assignees": "المكلّفون",
+  "issues.noAssignees": "لا أحد مكلّف",
+  "issues.milestone": "المرحلة",
+  "issues.noBody": "لا يوجد وصف.",
+  "issues.commentCount_one": "{{count}} تعليق",
+  "issues.commentCount_other": "{{count}} تعليقات",
+  "issues.noComments": "لا توجد تعليقات."
 }

@@ -2563,5 +2563,20 @@
   "issues.empty.noRepository": "此项目没有 GitHub 仓库，因此没有可显示的议题。",
   "issues.empty.manage": "管理仓库",
   "issues.empty.noMatch": "没有议题符合这些筛选条件。",
-  "issues.loadFailed": "无法加载议题。"
+  "issues.loadFailed": "无法加载议题。",
+  "issues.back": "返回议题列表",
+  "issues.notFound": "未找到该议题。",
+  "issues.openOnGitHub": "在 GitHub 上打开",
+  "issues.readOnly": "这是只读副本。请在 GitHub 上回复或编辑。",
+  "issues.opened": "{{author}} 于{{time}}打开",
+  "issues.updated": "{{time}}更新",
+  "issues.deletedUser": "已删除的用户",
+  "issues.labels": "标签",
+  "issues.assignees": "负责人",
+  "issues.noAssignees": "无人负责",
+  "issues.milestone": "里程碑",
+  "issues.noBody": "暂无描述。",
+  "issues.commentCount_one": "{{count}} 条评论",
+  "issues.commentCount_other": "{{count}} 条评论",
+  "issues.noComments": "暂无评论。"
 }

@@ -2668,5 +2668,20 @@
   "issues.empty.noRepository": "This project has no GitHub repository, so there are no issues to show.",
   "issues.empty.manage": "Manage repositories",
   "issues.empty.noMatch": "No issues match these filters.",
-  "issues.loadFailed": "Could not load the issues."
+  "issues.loadFailed": "Could not load the issues.",
+  "issues.back": "Back to issues",
+  "issues.notFound": "Issue not found.",
+  "issues.openOnGitHub": "Open on GitHub",
+  "issues.readOnly": "A read-only copy. Reply or edit on GitHub.",
+  "issues.opened": "Opened {{time}} by {{author}}",
+  "issues.updated": "Updated {{time}}",
+  "issues.deletedUser": "Deleted user",
+  "issues.labels": "Labels",
+  "issues.assignees": "Assignees",
+  "issues.noAssignees": "No one assigned",
+  "issues.milestone": "Milestone",
+  "issues.noBody": "No description.",
+  "issues.commentCount_one": "{{count}} comment",
+  "issues.commentCount_other": "{{count}} comments",
+  "issues.noComments": "No comments."
 }

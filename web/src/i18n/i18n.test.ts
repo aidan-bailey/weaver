@@ -116,6 +116,7 @@ const SAME_VALUE_ALLOWED = new Set([
   'issues.sync.repoError', // "{{repo}}: {{error}}": format only, the words are in the error
   'issues.filter.repository', // de: "Repository" is the German loanword, as in repositories.url
   'issues.filter.label', // de: "Label" is the German loanword, as in workitems.form.labels
+  'issues.labels', // de: the loanword "Labels", as in workitems.form.labels
   'common.description',
   'common.experimental',
   'escalation.name',

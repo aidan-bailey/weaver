@@ -94,8 +94,7 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
             itemNumber={row.item_number}
             session={view.loom}
             namespace={namespace}
-            initialText={replyDraft?.initialText}
-            onTextChange={replyDraft?.onTextChange}
+            draft={replyDraft}
           />
         </>
       )}

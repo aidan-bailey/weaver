@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { LOOM_LEGACY_WORKSPACE, LOOM_WORKSPACE, createLoggedInUser, setUpAgentItem as setUp, stubSessions } from '../../lib/loom';
+import { LOOM_LEGACY_WORKSPACE, LOOM_WORKSPACE, createLoggedInUser, setUpAgentItem as setUp, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -299,6 +299,37 @@ test.describe('Agent sessions', () => {
       const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
       await expect(dock.getByText('No agent has worked on this item yet.')).toBeVisible({ timeout: 10000 });
       await expect(page.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+    } finally {
+      await context.close();
+      await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a viewer sees a waiting agent read-only: no asks to answer and no reply box', async ({ browser, request, testUser, testProject }) => {
+    const { repo, item } = await setUp(request, testUser, testProject);
+    await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+    const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
+    await api.addMember(request, testUser.token, testProject.key, viewer.id, 'viewer');
+    const context = await browser.newContext({
+      storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: viewer.token }] }] },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}?tab=agent`);
+      const dock = page.getByRole('complementary', { name: 'Agents', exact: true });
+
+      // The viewer reads the conversation and why the agent waits.
+      await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
+      const needsYou = dock.getByRole('region', { name: 'Needs you', exact: true });
+      await expect(needsYou.getByText('Claude asked a question', { exact: true })).toBeVisible();
+
+      // The read-only line shows once the viewer's role is known, in place of the asks' controls and the reply box.
+      await expect(dock.getByText('You can view this session but not answer it.', { exact: true })).toBeVisible();
+      await expect(needsYou.getByRole('radio', { name: 'Small fix' })).toHaveCount(0);
+      await expect(dock.getByRole('button', { name: 'Answer', exact: true })).toHaveCount(0);
+      await expect(dock.getByLabel('Reply', { exact: true })).toHaveCount(0);
+      await expect(dock.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0);
     } finally {
       await context.close();
       await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});

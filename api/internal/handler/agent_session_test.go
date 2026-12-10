@@ -498,6 +498,11 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 		t.Fatalf("invalid body: %d", w.Code)
 	}
 
+	// A role CanAnswerAgent rejects may read the session but not answer it.
+	w = e.serve(http.MethodPost, ashBase+"/asks/q1/answer", `{"allow":true}`, viewer)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer answer: %d %s", w.Code, w.Body.String())
+	}
 	w = e.serve(http.MethodPost, ashBase+"/asks/q1/answer", `{"allow":true}`, member)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("answer: %d %s", w.Code, w.Body.String())
@@ -829,6 +834,14 @@ func TestAgentSessionHandler_ListNeedsYou(t *testing.T) {
 		t.Fatalf("viewer row: want null repository_name, got %v (present %v)", v, ok)
 	}
 
+	// A system admin may answer on a project they only view, as Send and Answer let them.
+	w = e.serve(http.MethodGet, path, "", &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin})
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 2 || rows[1]["project_key"] != "OTHER" || rows[1]["can_answer"] != true {
+		t.Fatalf("system admin's viewer row: %d %s", w.Code, w.Body.String())
+	}
+
 	off := newASHEnv(t, false)
 	off.sessions.needsYou = e.sessions.needsYou
 	w = off.serve(http.MethodGet, path, "", off.user(""))
@@ -891,6 +904,14 @@ func TestAgentSessionHandler_ListMine(t *testing.T) {
 	r = rows[1]
 	if r["id"] != second.ID.String() || r["can_answer"] != false || r["session_group"] != "needs_you" {
 		t.Fatalf("viewer row: %v", r)
+	}
+
+	// A system admin may answer on a project they only view, as Send and Answer let them.
+	w = e.serve(http.MethodGet, path, "", &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin})
+	rows = nil
+	srData(t, w, &rows)
+	if w.Code != http.StatusOK || len(rows) != 2 || rows[1]["id"] != second.ID.String() || rows[1]["can_answer"] != true {
+		t.Fatalf("system admin's viewer row: %d %s", w.Code, w.Body.String())
 	}
 
 	off := newASHEnv(t, false)

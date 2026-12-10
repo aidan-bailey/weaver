@@ -1670,13 +1670,28 @@ func TestAgentSessionService_ListMine(t *testing.T) {
 }
 
 func TestCanAnswerAgent(t *testing.T) {
+	user := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser}
 	for role, want := range map[string]bool{
 		model.ProjectRoleOwner: true, model.ProjectRoleAdmin: true, model.ProjectRoleMember: true,
 		model.ProjectRoleViewer: false, "customer": false, "": false,
 	} {
-		if got := CanAnswerAgent(role); got != want {
-			t.Errorf("CanAnswerAgent(%q) = %v, want %v", role, got, want)
+		if got := CanAnswerAgent(user, role); got != want {
+			t.Errorf("CanAnswerAgent(user, %q) = %v, want %v", role, got, want)
 		}
+	}
+
+	// A system admin answers whatever their project role, as Send and Answer let them.
+	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	for _, role := range []string{model.ProjectRoleViewer, "customer", ""} {
+		if !CanAnswerAgent(admin, role) {
+			t.Errorf("CanAnswerAgent(admin, %q) = false, want true", role)
+		}
+	}
+
+	// No caller, or a system key, never answers.
+	system := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin, KeyType: model.KeyTypeSystem}
+	if CanAnswerAgent(nil, model.ProjectRoleOwner) || CanAnswerAgent(system, model.ProjectRoleOwner) {
+		t.Error("CanAnswerAgent: a missing caller or a system key must not answer")
 	}
 }
 

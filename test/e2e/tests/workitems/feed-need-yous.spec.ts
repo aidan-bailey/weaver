@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { LOOM_WORKSPACE, ensureLoomAgent, stubSessions } from '../../lib/loom';
+import { createAssistantAdmin } from '../../lib/assistant';
+import { LOOM_WORKSPACE, ensureLoomAgent, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -108,6 +109,43 @@ test.describe('Feed Need yous', () => {
       await expect(dock.getByText('I read the item and have a question before I start.')).toBeVisible({ timeout: 15000 });
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+    }
+  });
+
+  test('a system admin who only views the project answers from the Inbox, as the API lets them', async ({ browser, request, testUser, testProject }) => {
+    // Its own admin: the Inbox is per user, and other specs drive the setup admin in parallel.
+    const suffix = randomUUID().slice(0, 8);
+    const admin = await createAssistantAdmin(request, getAdminToken(), `e2e-inbox-viewer-admin-${suffix}@test.local`, `Viewer Admin ${suffix}`);
+    const asAdmin: TestUser = { id: admin.id, email: admin.email, displayName: `Viewer Admin ${suffix}`, password: '', token: admin.token };
+    // A viewer can't be assigned an item: assign it as a member, start the agent, then make them a viewer.
+    await api.addMember(request, testUser.token, testProject.key, admin.id, 'member');
+    const { repo, item } = await setUpAgentItem(request, asAdmin, testProject);
+    const context = await browser.newContext({
+      storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: admin.token }] }] },
+    });
+    try {
+      await startAgentAndWait(request, asAdmin, testProject.key, item.item_number);
+      await api.updateMemberRole(request, testUser.token, testProject.key, admin.id, 'viewer');
+
+      const page = await context.newPage();
+      await page.goto('/user/feed');
+      const entries = page.getByTestId('needs-you-entry');
+      await expect(entries).toHaveCount(1, { timeout: 45000 });
+      const entry = entries.first();
+
+      // The asks show with their controls, not the read-only line a viewer who isn't a system admin gets.
+      await expect(entry).toContainText('Which approach should I take?', { timeout: 15000 });
+      await expect(entry.getByRole('button', { name: 'Answer', exact: true })).toBeVisible();
+      await expect(entry).not.toContainText('You can view this session but not answer it.');
+
+      // And the API takes the answer.
+      await entry.getByText('Small fix').click();
+      await entry.getByRole('button', { name: 'Answer', exact: true }).click();
+      await expect(entries).toHaveCount(0, { timeout: 20000 });
+    } finally {
+      await context.close();
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id).catch(() => {});
+      await api.deactivateUser(request, getAdminToken(), admin.id).catch(() => {});
     }
   });
 });

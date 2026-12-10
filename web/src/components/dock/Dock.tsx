@@ -9,7 +9,7 @@ import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockFrame, useDockHalves, useDockLists } from '@/hooks/useDock'
 import { useDockWidth } from '@/hooks/useDockWidth'
 import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { usePageScrollLock } from '@/hooks/usePageScrollLock'
@@ -32,13 +32,14 @@ import { DockTopLine, type DockTopLineShown } from './DockTopLine'
  * a column at lg and up, an overlay below. Its top line names what it shows and opens the list of
  * chats and agents; under it, for an item, the Assistant/Agent switch; then the assistant view (the
  * item's chat, or General) or the agent view (`AgentSessionPane`). Mount it only while it shows
- * (`useDock().rendered`), so a closed dock polls nothing.
+ * (`useDockFrame().rendered`), so a closed dock polls nothing.
  */
 export function Dock(): ReactElement {
   const { t } = useTranslation()
-  const {
-    halves, display, setOpen, chooseView, listOpen, setListOpen, pickGeneral, pickRow, closeChat, savedWidth, tabs, tabState, unread, agents, agentsError,
-  } = useDock()
+  const halves = useDockHalves()
+  const { listOpen, savedWidth } = useDockFrame()
+  const { display, tabs, tabState, unread, agents, agentsError } = useDockLists()
+  const { setOpen, chooseView, setListOpen, pickGeneral, pickRow, closeChat } = useDockActions()
   const { activeNamespace, namespaces } = useNamespaceContext()
   const labels = dockLabelKeys(halves)
   const { width, onResize, onCommit, onReset } = useDockWidth(DOCK_WIDTH_PREF, savedWidth)

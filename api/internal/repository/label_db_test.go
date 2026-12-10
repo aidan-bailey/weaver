@@ -574,6 +574,8 @@ func TestDB_ItemLabelsJSON(t *testing.T) {
 	for _, l := range []uuid.UUID{bug, zeta, alpha} {
 		attach(t, db, w.I1, l)
 	}
+	// A label of the soft-deleted repository R3 stays attached but is not shown.
+	attach(t, db, w.I1, w.label(t, db, model.LabelScopeRepository, &w.R3, "ghost"))
 
 	var raw []byte
 	if err := db.QueryRow(`SELECT `+itemLabelsJSON+` FROM work_items wi WHERE wi.id = $1`, w.I1).Scan(&raw); err != nil {
@@ -633,6 +635,8 @@ func TestDB_WorkItemGet_CarriesLabels(t *testing.T) {
 	// Order: non-repository labels first by name, then repository labels by
 	// repository name and label name.
 	rb := w.label(t, db, model.LabelScopeRepository, &w.R1, "b")
+	// A label of the soft-deleted repository R3 stays attached but is not shown.
+	attach(t, db, w.I1, w.label(t, db, model.LabelScopeRepository, &w.R3, "ghost"))
 	pz := w.label(t, db, model.LabelScopeProject, &w.P1, "zeta")
 	ga := w.label(t, db, model.LabelScopeGlobal, nil, "Alpha")
 	for _, id := range []uuid.UUID{rb, pz, ga} {

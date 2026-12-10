@@ -4,23 +4,24 @@ package repository
 const labelRuleLockSQL = `SELECT pg_advisory_xact_lock(606000001)`
 
 // itemLabelsJSON is a select-list expression: the labels of work item wi as a
-// JSON array of model.ItemLabel, non-repository labels first.
+// JSON array of model.ItemLabel, non-repository labels first. A repository
+// label whose repository is soft-deleted is left out.
 const itemLabelsJSON = `COALESCE((SELECT json_agg(json_build_object(
 	'id', l.id, 'name', l.name, 'color', l.color, 'description', l.description, 'scope', l.scope,
 	'repository_id', l.repository_id, 'repository_name', lsr.name)
 	ORDER BY (l.scope = 'repository'), lower(COALESCE(lsr.name, '')), lower(l.name))
 	FROM work_item_labels wil
 	JOIN labels l ON l.id = wil.label_id
-	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id
-	WHERE wil.work_item_id = wi.id), '[]'::json)`
+	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id AND lsr.deleted_at IS NULL
+	WHERE wil.work_item_id = wi.id AND (l.repository_id IS NULL OR lsr.id IS NOT NULL)), '[]'::json)`
 
 // itemLabelNames is a select-list expression: the qualified names of work item
 // wi's labels as text[], in the same order.
 const itemLabelNames = `ARRAY(SELECT CASE WHEN l.scope = 'repository' THEN lsr.name || '/' || l.name ELSE l.name END
 	FROM work_item_labels wil
 	JOIN labels l ON l.id = wil.label_id
-	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id
-	WHERE wil.work_item_id = wi.id
+	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id AND lsr.deleted_at IS NULL
+	WHERE wil.work_item_id = wi.id AND (l.repository_id IS NULL OR lsr.id IS NOT NULL)
 	ORDER BY (l.scope = 'repository'), lower(COALESCE(lsr.name, '')), lower(l.name))`
 
 // labelColumns selects a label with the names of its owner and the namespace

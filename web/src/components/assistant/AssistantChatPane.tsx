@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router-dom'
-import { MessageSquareDashed, Plus, Sparkles, X } from 'lucide-react'
+import { MessageSquareDashed, Plus } from 'lucide-react'
 import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
-import { DOCK_ASIDE_CLASS, dockWidthStyle } from '@/components/ui/dockFrame'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
-import { useAssistantPanel } from '@/hooks/useAssistantPanel'
+import { useDock } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
-import { useDockWidth } from '@/hooks/useDockWidth'
 import {
   useAnswerAssistantApproval,
   useAssistantConversation,
@@ -20,41 +18,53 @@ import {
   useSendAssistantMessage,
 } from '@/hooks/useAssistant'
 import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
-import { itemKey, stripModel, type StripTab } from '@/utils/assistantTabs'
+import type { LiveTabState } from '@/utils/assistantList'
+import { itemKey } from '@/utils/assistantTabs'
 import { skillContextFor } from '@/utils/assistantSkills'
 import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
 import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
-import { AssistantResizeHandle } from './AssistantResizeHandle'
-import { AssistantTabs } from './AssistantTabs'
 import { ContextChip } from './ContextChip'
 import { TempChatModal } from './TempChatModal'
 
 const SIGN_IN_COMMAND = 'docker compose exec assistant claude auth login'
-const WIDTH_PREF = 'assistant_width'
 
-/** The docked assistant chat: a column at lg and up, an overlay below. */
-export function AssistantPanel(): ReactElement {
+interface AssistantChatPaneProps {
+  /** The dock shows the assistant view. Hidden, the pane stays mounted, so a half-typed message survives a switch, but streams nothing. */
+  active: boolean
+  /** What the open transcript knows about its chat being busy, for the list's markers and the close confirm; null while hidden. */
+  onLiveBusy: (live: LiveTabState | null) => void
+  /** The item's agent's waiting question, pinned at the top of the view; null when none shows. */
+  pin?: ReactNode
+}
+
+/** The dock's assistant view: the chat for the item it shows, or General, with its input. */
+export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPaneProps): ReactElement {
   const { t } = useTranslation()
-  const { setOpen, extras, tabs, tabState, selectTab, closeTab, adoptDraft, unread, generalId, tabsError, retryTabs, prefill, clearPrefill } = useAssistantPanel()
+  const { extras, tabs, tabState, adoptDraft, generalId, tabsError, retryTabs, prefill, clearPrefill } = useDock()
   const location = useLocation()
-  const status = useAssistantStatus(true)
+  const status = useAssistantStatus(active)
 
   // The conversation on screen: the active tab's, or none for a draft (the
-  // item's page is open but nothing was said about it yet). General's id is
-  // the user's, so only a missing user leaves nothing to load.
-  const draft = tabState.draft
-  const conversationId = draft ? null : (tabState.activeId ?? generalId)
+  // item's page is open but nothing was said about it yet), for an item
+  // whose chat is being asked for, or for a bare item (the agent view's,
+  // until this view asks for it). General's id is the user's, so only a
+  // missing user leaves nothing to load.
+  const want = tabState.want
+  const draft = want ? null : tabState.draft
+  const bare = tabState.bare
+  const conversationId = draft || want || bare ? null : (tabState.activeId ?? generalId)
   const waitingForTabs = !draft && conversationId === null
   const shownTab = tabs.find((tab) => tab.id === conversationId)
-  const pinnedItem = draft
-    ? `${draft.project_key}-${draft.number}`
+  const shownRef = want ?? draft ?? bare
+  const pinnedItem = shownRef
+    ? `${shownRef.project_key}-${shownRef.number}`
     : shownTab?.kind === 'item'
       ? shownTab.item?.display_id
       : undefined
-  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
+  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(active, conversationId)
   // The draft's first message is on screen from the send until its real tab
   // takes over, and only on the draft of the item it was sent from.
   const [draftPending, setDraftPending] = useState<{ item: string; text: string; tags: AssistantStoredTag[] } | null>(null)
@@ -76,9 +86,24 @@ export function AssistantPanel(): ReactElement {
   const [actionError, setActionError] = useState<string | null>(null)
   // An unknown /skill shows under the input, where the text it is about stays.
   const [skillError, setSkillError] = useState<string | null>(null)
+  // Both errors belong to the chat they came from: the pane stays mounted across picks, so showing
+  // another chat drops them. A chat is its item (a draft and the chat its first send creates are one),
+  // or General; null while the shown chat is not listed yet, which keeps them as they are.
+  const errorsFor = shownRef
+    ? itemKey(shownRef)
+    : shownTab
+      ? shownTab.kind === 'item' && shownTab.item
+        ? itemKey(shownTab.item)
+        : shownTab.id
+      : null
+  const [errorsShownFor, setErrorsShownFor] = useState(errorsFor)
+  if (errorsFor !== null && errorsShownFor !== errorsFor) {
+    setErrorsShownFor(errorsFor)
+    setActionError(null)
+    setSkillError(null)
+  }
   const [confirmNew, setConfirmNew] = useState(false)
   const [tempOpen, setTempOpen] = useState(false)
-  const [closing, setClosing] = useState<AssistantTab | null>(null)
   // The open transcript knows whether its chat is busy sooner than the polled
   // tab list does: a reply that just ended must not look busy.
   const transcriptLoaded = state !== null
@@ -91,12 +116,7 @@ export function AssistantPanel(): ReactElement {
         : null,
     [conversationId, transcriptLoaded, liveInFlight, pendingApproval],
   )
-  const strip = useMemo(
-    () => stripModel(tabs, tabState, unread, t('assistant.tabs.general'), liveBusy),
-    [tabs, tabState, unread, t, liveBusy],
-  )
-
-  const { width, onResize, onCommit, onReset } = useDockWidth(WIDTH_PREF)
+  useEffect(() => onLiveBusy(active ? liveBusy : null), [active, liveBusy, onLiveBusy])
 
   const pc = useMemo(
     () => pageContextFromLocation(location.pathname, location.search, extras),
@@ -121,7 +141,7 @@ export function AssistantPanel(): ReactElement {
   const turnInFlight = state?.turnInFlight ?? false
 
   const skillContext = skillContextFor(shownTab, draft, pc, dropped)
-  const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, true)
+  const { data: skills } = useSkillsInEffect(skillContext.namespace, skillContext.projectKey, active)
 
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
@@ -203,144 +223,100 @@ export function AssistantPanel(): ReactElement {
     reload()
   }
 
-  const onSelectTab = (tab: StripTab) => {
-    if (tab.kind === 'draft') return
-    setActionError(null)
-    setSkillError(null)
-    selectTab(tab.kind === 'general' ? null : tab.id)
-  }
-
-  const closeNow = async (id: string) => {
-    setClosing(null)
-    setActionError(null)
-    try {
-      await closeTab(id)
-    } catch (err) {
-      setActionError(getLocalizedError(err, t, 'assistant.loadFailed'))
-    }
-  }
-
-  // An idle chat closes at once; one still replying (or waiting for an
-  // approval) asks first, since closing stops it.
-  const onCloseTab = (tab: StripTab) => {
-    const open = tabs.find((x) => x.id === tab.id)
-    if (!open) return
-    const busy =
-      liveBusy?.id === open.id ? liveBusy.turnInFlight || liveBusy.awaitingApproval : open.turn_in_flight || open.awaiting_approval
-    if (busy) setClosing(open)
-    else void closeNow(open.id)
-  }
-
   const onNewChat = () => {
     if (state && state.items.length > 0 && state.turnInFlight) setConfirmNew(true)
     else void startNewChat()
   }
 
   return (
-    <aside
-      aria-label={t('assistant.title')}
-      className={DOCK_ASIDE_CLASS}
-      style={dockWidthStyle(width)}
-      data-testid="assistant-panel"
-    >
-      <AssistantResizeHandle width={width} onResize={onResize} onCommit={onCommit} onReset={onReset} />
-      <header className="flex items-center gap-2 border-b border-gray-200 px-4 py-2.5 dark:border-gray-700">
-        <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden />
-        <h2 className="flex-1 text-sm font-semibold text-gray-900 dark:text-gray-100">{t('assistant.title')}</h2>
-        <button
-          type="button"
-          onClick={onNewChat}
-          disabled={newChat.isPending || conversationId === null}
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden />
-          {t('assistant.newChat')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setTempOpen(true)}
-          disabled={signedOut || unreachable}
-          className="flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800"
-        >
-          <MessageSquareDashed className="h-3.5 w-3.5" aria-hidden />
-          {t('assistant.tempChat')}
-        </button>
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          aria-label={t('assistant.close')}
-          className="rounded-md p-1 text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </header>
+    <div className={active ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} data-testid="assistant-view">
+        {pin}
+        {signedOut && (
+          <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200" role="status">
+            <p>{t('assistant.notSignedIn')}</p>
+            <code className="mt-1 block select-all rounded bg-white/70 px-2 py-1 font-mono text-xs dark:bg-black/30">{SIGN_IN_COMMAND}</code>
+          </div>
+        )}
+        {unreachable && (
+          <div className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
+            <span className="flex-1">{t('assistant.unreachable')}</span>
+            <button type="button" onClick={() => void status.refetch()} className="font-medium underline hover:no-underline">
+              {t('assistant.retry')}
+            </button>
+          </div>
+        )}
 
-      <AssistantTabs tabs={strip} onSelect={onSelectTab} onClose={onCloseTab} />
+        {tabsError !== null && (
+          <div className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
+            <span className="flex-1">{getLocalizedError(tabsError, t, 'assistant.loadFailed')}</span>
+            <button type="button" onClick={retryTabs} className="font-medium underline hover:no-underline">
+              {t('assistant.retry')}
+            </button>
+          </div>
+        )}
 
-      {signedOut && (
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-200" role="status">
-          <p>{t('assistant.notSignedIn')}</p>
-          <code className="mt-1 block select-all rounded bg-white/70 px-2 py-1 font-mono text-xs dark:bg-black/30">{SIGN_IN_COMMAND}</code>
-        </div>
-      )}
-      {unreachable && (
-        <div className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
-          <span className="flex-1">{t('assistant.unreachable')}</span>
-          <button type="button" onClick={() => void status.refetch()} className="font-medium underline hover:no-underline">
-            {t('assistant.retry')}
-          </button>
-        </div>
-      )}
+        {state && !waitingForTabs ? (
+          <AssistantMessageList
+            items={state.items}
+            partial={state.partial}
+            turnInFlight={turnInFlight}
+            answering={answer.isPending}
+            onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
+            onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
+            onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
+            olderStatus={olderStatus}
+            webUrl={status.data?.web_url}
+          />
+        ) : loadError ? (
+          <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
+        ) : (
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner />
+          </div>
+        )}
 
-      {tabsError !== null && (
-        <div className="flex items-center gap-2 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800/60 dark:bg-red-900/20 dark:text-red-300" role="alert">
-          <span className="flex-1">{getLocalizedError(tabsError, t, 'assistant.loadFailed')}</span>
-          <button type="button" onClick={retryTabs} className="font-medium underline hover:no-underline">
-            {t('assistant.retry')}
-          </button>
-        </div>
-      )}
-
-      {state && !waitingForTabs ? (
-        <AssistantMessageList
-          items={state.items}
-          partial={state.partial}
-          turnInFlight={turnInFlight}
-          answering={answer.isPending}
-          onAnswer={(approvalId, allow, forChat) => void doAnswer(approvalId, allow, forChat)}
-          onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
-          onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
-          olderStatus={olderStatus}
-          webUrl={status.data?.web_url}
-        />
-      ) : loadError ? (
-        <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
-      ) : (
-        <div className="flex flex-1 items-center justify-center">
-          <Spinner />
-        </div>
-      )}
-
-      <footer className="space-y-2 border-t border-gray-200 px-4 py-3 dark:border-gray-700">
-        {actionError && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{actionError}</p>}
-        <ContextChip
-          label={pinnedItem ?? pageLabel}
-          dropped={dropped}
-          onDrop={() => setDroppedFor(pcKey)}
-          pinned={pinnedItem !== undefined}
-        />
-        <AssistantInput
-          busy={turnInFlight}
-          disabled={!state || waitingForTabs || signedOut || unreachable}
-          onSend={doSend}
-          error={skillError}
-          onEdit={() => setSkillError(null)}
-          skills={skills}
-          prefill={prefill}
-          onPrefillApplied={clearPrefill}
-          tagContext={skillContext}
-        />
-      </footer>
+        <footer className="space-y-2 border-t border-gray-200 px-4 py-3 dark:border-gray-700">
+          {actionError && <p className="text-xs text-red-600 dark:text-red-400" role="alert">{actionError}</p>}
+          <div className="flex items-center gap-1">
+            <div className="min-w-0 flex-1">
+              <ContextChip
+                label={pinnedItem ?? pageLabel}
+                dropped={dropped}
+                onDrop={() => setDroppedFor(pcKey)}
+                pinned={pinnedItem !== undefined}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onNewChat}
+              disabled={newChat.isPending || conversationId === null}
+              className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+              {t('assistant.newChat')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTempOpen(true)}
+              disabled={signedOut || unreachable}
+              className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-300 dark:hover:bg-gray-800"
+            >
+              <MessageSquareDashed className="h-3.5 w-3.5" aria-hidden />
+              {t('assistant.tempChat')}
+            </button>
+          </div>
+          <AssistantInput
+            busy={turnInFlight}
+            disabled={!state || waitingForTabs || signedOut || unreachable}
+            onSend={doSend}
+            error={skillError}
+            onEdit={() => setSkillError(null)}
+            skills={skills}
+            prefill={prefill}
+            onPrefillApplied={clearPrefill}
+            tagContext={skillContext}
+          />
+        </footer>
 
       {/* Mounted only while open, so each open is a fresh chat and closing deletes it. */}
       {tempOpen && <TempChatModal onClose={() => setTempOpen(false)} />}
@@ -365,25 +341,6 @@ export function AssistantPanel(): ReactElement {
         </div>
       </Modal>
 
-      <Modal open={closing !== null} onClose={() => setClosing(null)} title={t('assistant.closeBusyTitle')}>
-        <p className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.closeBusyConfirm')}</p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setClosing(null)}
-            className="rounded-md border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-800"
-          >
-            {t('common.cancel')}
-          </button>
-          <button
-            type="button"
-            onClick={() => closing && void closeNow(closing.id)}
-            className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700"
-          >
-            {t('assistant.closeAndStop')}
-          </button>
-        </div>
-      </Modal>
-    </aside>
+    </div>
   )
 }

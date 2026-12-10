@@ -46,8 +46,9 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, and `memory.ingest` and `memory.curate` when Graphiti is configured, plus
-  `memory.embed` when `OLLAMA_URL` is also set).
+  `MIRROR_DIR` is set, `repository.issues` unless `ISSUE_SYNC_INTERVAL=0`, and
+  `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
+  `OLLAMA_URL` is also set).
 
 ### Semantic search
 
@@ -155,6 +156,80 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
+
+#### GitHub issues
+
+The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
+(the same "wanted" test as the mirrors; design:
+`docs/superpowers/specs/2026-12-09-github-issues-design.md`). Weaver never writes to GitHub:
+`api/internal/vcs/github/issues.go` sends only `GET`.
+
+- **Tables** (migration `000085_create_github_issues`): `github_issues` (one row per repository
+  and issue number, with a generated `search_vector`), `github_issue_comments` and
+  `github_issue_syncs` (one row per repository: status, error key, the issue and comment cursors
+  and ETags, `caught_up`, whether the last sync ran without a credential, `sync_requested_at`,
+  and a lease). The copy belongs to the catalog repository, so unassigning the repository from a
+  project keeps it. Pull requests are never copied.
+- `repository.issues` (`workers.IssueSyncTask`, `api/internal/workers/issue_sync.go`) is a
+  `PeriodicTask` that runs every `ISSUE_SYNC_POLL_INTERVAL` and, like the mirror task, claims due
+  repositories into a pool of `ISSUE_SYNC_CONCURRENCY` and returns without waiting. It needs
+  neither `MIRROR_DIR` nor NATS. A claim is a lease on the sync row; the result is written only
+  while the token still holds. A repository is due when it has never been tried, a sync was
+  requested since its last attempt, it has not caught up and its last sync did not fail, or its
+  last attempt is older than `ISSUE_SYNC_INTERVAL` (`ISSUE_SYNC_ANON_INTERVAL` without a
+  credential). A repository whose last sync failed therefore waits out its interval even when it
+  has not caught up. `ISSUE_SYNC_INTERVAL=0` turns the task off.
+- **One sync** reads issues, then repository-wide comments, then reconciles threads, with the
+  credential `workers.RepoCredentials` resolves. The two listings page by the `updated`
+  timestamp (`sort=updated`, `direction=asc`, `since` one second before the saved cursor), never
+  by page number across syncs: a resumed page number skips rows when the listing changed in
+  between. Within one run a full page whose newest row does not move the cursor is followed by
+  page 2, 3, and so on. If the rows sharing one `updated_at` second outnumber what the request
+  budget can read, the sync ends with `repo_fetch_failed` and a warning in the worker log, so
+  the stall is visible; progress already saved stays. That counts as a stall only when the
+  listing spent the budget, never moved its cursor and made at least the whole budget less two
+  requests (28 with a credential, 8 without); a listing that started with less is only
+  unfinished, and the next sync gives it more. Each sync makes at most 30 requests with a
+  credential and 10 without (`issueSyncRequestBudget`, `issueSyncAnonRequestBudget`) and stops at
+  `ISSUE_SYNC_TIMEOUT`; a repository that has not caught up is due again on a later poll.
+  `caught_up` is set as soon as both listings reach their end, before the reconcile. With a
+  credential, the saved ETags make a poll that finds nothing new free of rate limit.
+- **Thread reconcile**: after both listings catch up, up to 20 issues whose stored comment count
+  differs from GitHub's `comments` get their whole thread fetched and replaced: comments GitHub
+  no longer lists are deleted and the rest upserted, so a surviving comment keeps its ID. Each
+  thread is sized from GitHub's count first. One longer than a whole sync can read (more pages
+  of 100 than the budget less two) is marked checked with its stored comments kept, and a
+  warning is logged, so it cannot take every sync's budget. One longer than the budget left is
+  skipped until the next sync, and a smaller one behind it is still fetched. A thread read only
+  in part is never replaced. A 404 or 410 for one issue's comments means the issue is gone on
+  GitHub: its thread is marked checked, its stored comments stay, and the sync goes on.
+- **Anonymous reserve**: requests without a credential share GitHub's per-IP quota with
+  repository metadata sync. The task reads the rate headers; while fewer than 20 requests remain
+  (or for an hour after a rate-limit response), no credential-less request is sent until the
+  reset. The state is in memory, per worker process.
+- **Credential reserve** (`issueSyncTokenReserve`): a credential's quota is shared too (an App
+  installation's with metadata sync and every repository under it, a personal token's with its
+  owner). Once a response to a request with a credential reports fewer than 500 requests left,
+  that sync sends nothing more. A 304 never counts: GitHub does not charge a 304 to a request
+  with a credential, so the next conditional poll is free when nothing changed. If work was
+  left, the progress is saved, a warning logged and `repo_rate_limited` recorded; a sync that had
+  finished anyway records `ok`. Nothing is remembered across syncs, so the next sync sends one
+  request and looks again.
+- **Pruning**: each run deletes the issues, comments and sync row of soft-deleted repositories
+  whose lease is free.
+- **API** (`api/internal/handler/github_issue.go`, under
+  `/api/v1/{namespace}/projects/{projectKey}/issues`): `GET /` (filters `state`, `repository`,
+  `label`, `assignee`, `q`; newest update first, cursor-paged), `GET /summary` (open and closed
+  counts, and each repository's sync state), `GET /{repoId}/{number}` (one issue with its
+  thread; a number above 2147483647 is a 400) and `POST /sync` (202 with the number of
+  repositories queued; one attempted under a minute ago is left alone; it answers 202 but
+  nothing syncs while `ISSUE_SYNC_INTERVAL=0`). A system admin or a
+  project member with a role other than `customer` can read; anyone else gets 404. Responses
+  carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
+  token must not be encoded.
+- E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
+  `issues-*` of `weaver-e2e`, and `test/e2e/tests/projects/github-issues.spec.ts` reads them
+  back through the API; today it is the only test that runs the sync's and the read API's SQL.
 
 #### Repository memories
 
@@ -303,8 +378,8 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 ### Loom agent sessions
 
 Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
-session from a work item, and the Agents dock (`web/src/components/agent/AgentDock.tsx`) shows it
-beside any page; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
+session from a work item, and the dock (`web/src/components/dock/Dock.tsx`) shows it beside any
+page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
 your agents in a rail beside the chosen one's chat. Loom runs on the same machine; the API and worker reach its integration listener
 at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.internal` in Compose.
 
@@ -361,9 +436,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   namespaces are re-enabled.
 - `GET /user/agent-sessions` (`AgentSessionService.ListMine`) returns the caller's active sessions
   on items assigned to them, closing ones included, in projects where they hold a read role,
-  across namespaces, in the dock strip's order. The order is waiting on you first, then oldest
-  first. The dock (while open) and the workspace poll it every 30 s, and refresh it and the needs-you list when the
-  shown session's live read disagrees with its row.
+  across namespaces, in the order the dock's list keeps. The order is waiting on you first, then
+  oldest first. The dock (while open) and the workspace poll it every 30 s, and refresh it and the
+  needs-you list when the shown session's live read disagrees with its row.
 - Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
   `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
   through the `close_step` machine (`wrapping_up`, `pausing`, `waiting_jobs`, `copying`,
@@ -419,22 +494,40 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `transition_action_failed` warning in the PATCH response, and each action leaves a
   `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
-- The frontend polls: 5 s for the session the Agents dock or the workspace shows, 30 s otherwise
-  (the item header's badge, the dock's strip, the Feed's list). The conversation components in
+- The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
+  shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
+  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
   `web/src/components/agent/` are ported from loom's web app.
 
 ### AI assistant
 
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
-setting): a right-hand chat panel for system admins only, backed by headless Claude Code with
+setting): the right-hand dock's assistant view, for system admins only, backed by headless Claude Code with
 Weaver's MCP server. It runs in the `assistant` container (Compose profile `assistant`,
 `docker/Dockerfile.assistant`), signed in to the operator's Claude account; Weaver never holds
 Claude credentials.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item. A chat is a tab in the panel; the panel opens or drafts the tab for the item on
-  the current route, and a draft becomes a conversation on its first message. Design:
-  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`.
+  per work item. The dock's top line names what it shows and opens its list: General, then one row
+  per item, merged in the browser from the open chats and the user's active agents
+  (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
+  (`web/src/utils/assistantList.ts`). The dock opens or drafts the chat for the item on the current
+  route, or for a row picked in the list without navigating, and a draft becomes a conversation on
+  its first message.
+- One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
+  assistant and the agents. Under an item's top line an Assistant/Agent switch chooses the item's
+  chat or its agent (`AgentSessionPane`); the chosen view is kept across items in the `dock_view`
+  preference, while a Chats row or General shows the assistant without changing it. An admin with
+  loom gets both views, an admin without it the assistant alone, and anyone else with loom their
+  agents alone, with no switch (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`). ✦ and
+  Ctrl+. open the assistant view, the agent button and Ctrl+; the agent view; `?tab=agent` links,
+  the item header's agent badge and Start agent open the item's agent view. The open state and width
+  (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
+  (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
+  assistant view (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
+  (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing the
+  agent view's draft. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
+  and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -471,7 +564,7 @@ Claude credentials.
   processes the runner no longer has.
 - The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
   fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a tab
+  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
@@ -480,7 +573,7 @@ Claude credentials.
   `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
   from the one-General-and-one-per-item unique index, which is therefore partial, so an
   `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
-  creates one; it is never listed as a tab, sends no page context (so only global and personal
+  creates one; it is never listed, sends no page context (so only global and personal
   skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
@@ -624,6 +717,34 @@ an admin, one query for the page's GitHub App installations
 (`GitHubAppService.AuthSourcesFor`, `namespace_id = ANY($1)`) and one for mirror statuses;
 `TestListAcross_AuthSourcesBatched` pins the installation lookup.
 
+### Work item graph
+
+Both item lists, `GET /api/v1/projects/{projectKey}/items` and the global `GET /api/v1/items`,
+take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
+`relations` holds each relation with an end on the page and both ends readable (`id`, `source_id`,
+`target_id`, `relation_type`). `related_items` holds the readable ends that are not on the page,
+with `display_id`, `project_key`, `item_number`, `type`, `title`, `status`, `status_category` and
+`namespace_slug` (for links, since two namespaces can share a key). The project list also fills
+`status_category` on its rows under `include`, as the global list always does. *Readable* is the
+parent-summary rule in `api/internal/service/sub_item.go` (a global admin, a system key, or a
+non-`customer` membership in the end's project), and a relation with an unreadable end is left
+out entirely, so no relation reveals an item the caller cannot read. The lookup
+(`WorkItemService.RelationsForItems`, `api/internal/service/item_relations.go`) is one
+`ListTouchingItems` query per page, `= ANY($1)` over the page's item IDs, plus one membership
+lookup when a related end lies outside the page; without `include` nothing extra runs and the
+response is unchanged. Saved searches accept `view_mode` `graph` beside `list` and `board`;
+`include` is not a filter and is never stored in one.
+
+On the web, both items pages (`web/src/pages/WorkItemListPage.tsx` and `web/src/pages/GlobalItemsPage.tsx`) offer a Graph view
+beside List and Board (`?view=graph`). `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
+loads the filtered items page by page with `include=relations`, `limit=100`, up to 1,000 items,
+and says so when it stops short. The pure model, which turns the items and relations into nodes,
+edges, states (can start, blocked, ready to close) and stand-ins for parents a filter hides, is
+`web/src/utils/workItemGraph.ts`, with its paint rules in `web/src/utils/workItemGraphPaint.ts`.
+The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
+lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
+one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per
@@ -666,11 +787,11 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   `save_transition_actions` (`mcp/tool_save_transition_actions.go`) creates, changes and reorders
   the actions of one transition in one call, and `delete` with kind `transition_action` removes
   them; both ask, and the approval card lists every action the call changes.
-  The panel sends the actions page as the `workflow_actions` page context (the preamble's
+  The dock sends the actions page as the `workflow_actions` page context (the preamble's
   `Page: agentic actions for workflow "<name>" (<id>)` line). The global skill
   `/agentic-workflow` (migration `000079_seed_agentic_workflow_skill`) guides the model through
   drafting, and the actions page's **Suggest a workflow**, **Draft with assistant** and **Ask
-  assistant** buttons open the panel with a request typed in for it, unsent. Design:
+  assistant** buttons open the dock on General with a request typed in for it, unsent. Design:
   [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
 
 ### Identity and data patterns
@@ -776,7 +897,7 @@ The Makefile puts the pinned tools on `PATH` for every target, and `make check-t
 ## E2E stack
 
 `make test-e2e` runs the whole stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker,
-web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs`, and a loom stub, `test/e2e/stubs/loom/server.mjs`, whose `/__stub/sessions` shows what Weaver sent it), with the frontend served by the API. Playwright's projects run in order:
+web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, repositories, a git fixture and issue fixtures), and a loom stub, `test/e2e/stubs/loom/server.mjs`, whose `/__stub/sessions` shows what Weaver sent it), with the frontend served by the API. Playwright's projects run in order:
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →

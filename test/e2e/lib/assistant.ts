@@ -56,3 +56,14 @@ export async function createAssistantAdmin(request: APIRequestContext, adminToke
   await api.setPreference(request, final.token, 'welcome_dismissed', true);
   return { id: final.user.id, email, token: final.token };
 }
+
+/**
+ * Closes the user's dock and forgets its view and width: deletes the dock's own preferences and saves
+ * the two old docks' keys closed, so nothing carries over (web/src/utils/dock.ts `dockPrefs`). The dock
+ * then opens on the view of whichever button opens it, at the default width.
+ */
+export async function resetDock(request: APIRequestContext, token: string): Promise<void> {
+  for (const key of ['dock_open', 'dock_view', 'dock_width', 'dock_pin_folded']) await api.deletePreference(request, token, key);
+  await api.setPreference(request, token, 'assistant_open', false);
+  await api.setPreference(request, token, 'agent_dock_open', false);
+}

@@ -1,0 +1,390 @@
+import { describe, expect, it } from 'vitest'
+import type { AgentSessionView, MyAgentSession } from '@/api/agentSessions'
+import type { AssistantItemRef, AssistantTab } from '@/api/assistantTypes'
+import type { Session } from '@/api/loomTypes'
+import { initialTabState, type TabState } from './assistantTabs'
+import {
+  activeAgentRow,
+  agentFallback,
+  agentFallbackDue,
+  dockDisplay,
+  dockHalves,
+  dockItemOf,
+  dockLabelKeys,
+  dockPrefs,
+  dockRendered,
+  pinFoldedLabelKey,
+  pinQuestion,
+  pinShown,
+  refOfAgentRow,
+  refOfDockItem,
+  type DockDisplay,
+  type DockHalves,
+  type SavedDockPrefs,
+} from './dock'
+
+function ref(number: number, namespace = 'acme'): AssistantItemRef {
+  return { namespace, project_key: 'PROJ', number }
+}
+
+function chat(id: string, r: AssistantItemRef): AssistantTab {
+  return {
+    id,
+    kind: 'item',
+    item: { ...r, display_id: `${r.project_key}-${r.number}`, title: `Chat ${r.number}` },
+    turn_in_flight: false,
+    awaiting_approval: false,
+    last_active_at: '2026-01-01T00:00:00Z',
+  }
+}
+
+function agent(r: AssistantItemRef, group: MyAgentSession['session_group'], extra: Partial<MyAgentSession> = {}): MyAgentSession {
+  return {
+    id: `s${r.number}`,
+    namespace_slug: r.namespace,
+    project_key: r.project_key,
+    item_number: r.number,
+    item_title: `Agent ${r.number}`,
+    status: 'running',
+    session_group: group,
+    verdict: group === 'needs_you' ? 'needs_you' : null,
+    ended_at: null,
+    ...extra,
+  } as unknown as MyAgentSession
+}
+
+function st(over: Partial<TabState> = {}): TabState {
+  return { ...initialTabState, ...over }
+}
+
+const BOTH: DockHalves = { assistant: true, agents: true }
+const ASSISTANT: DockHalves = { assistant: true, agents: false }
+const AGENTS: DockHalves = { assistant: false, agents: true }
+const tabs = [chat('c1', ref(1))]
+
+describe('dockHalves: who gets what', () => {
+  const admin = { global_role: 'admin', total_project_count: 3 }
+  const member = { global_role: 'user', portal_projects: [], total_project_count: 2 }
+  const customer = { global_role: 'user', portal_projects: [{ project_key: 'A' }], total_project_count: 1 }
+
+  it('gives an admin with the assistant on and loom on both halves', () => {
+    expect(dockHalves(admin, true, true)).toEqual({ assistant: true, agents: true })
+  })
+  it('gives an admin with loom off the assistant alone', () => {
+    expect(dockHalves(admin, true, false)).toEqual({ assistant: true, agents: false })
+  })
+  it('gives an admin with the assistant setting off the agents alone', () => {
+    expect(dockHalves(admin, false, true)).toEqual({ assistant: false, agents: true })
+  })
+  it('gives a member the agents alone, whatever the assistant setting', () => {
+    expect(dockHalves(member, true, true)).toEqual({ assistant: false, agents: true })
+    expect(dockHalves(member, false, true)).toEqual({ assistant: false, agents: true })
+  })
+  it('gives a customer-only user nothing', () => {
+    expect(dockHalves(customer, true, true)).toEqual({ assistant: false, agents: false })
+  })
+  it('gives anyone nothing with both off, and no user nothing at all', () => {
+    expect(dockHalves(admin, false, false)).toEqual({ assistant: false, agents: false })
+    expect(dockHalves(null, true, true)).toEqual({ assistant: false, agents: false })
+  })
+})
+
+describe('dockDisplay: which view, and what it shows', () => {
+  it('shows an item on the kept view, with the switch', () => {
+    expect(dockDisplay(BOTH, 'agent', st({ activeId: 'c1' }), tabs, false)).toEqual({
+      view: 'agent',
+      shown: { kind: 'item', item: ref(1) },
+      switchShown: true,
+    })
+    expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(2) }), tabs, false).view).toBe('assistant')
+  })
+
+  it('lets an override win over the kept view: a Chats row, or a closed chat moving to its agent', () => {
+    expect(dockDisplay(BOTH, 'agent', st({ activeId: 'c1', override: 'assistant' }), tabs, false).view).toBe('assistant')
+    expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(1), override: 'agent' }), tabs, false).view).toBe('agent')
+  })
+
+  it('shows General on the assistant view when no item is shown and the kept view or an override says so', () => {
+    const general = { view: 'assistant', shown: { kind: 'general' }, switchShown: false }
+    expect(dockDisplay(BOTH, 'assistant', st(), tabs, false)).toEqual(general)
+    expect(dockDisplay(BOTH, 'agent', st({ override: 'assistant' }), tabs, false)).toEqual(general)
+  })
+
+  it('shows the agent view with no item (the fallback, or the empty text) when the kept view is the agent', () => {
+    expect(dockDisplay(BOTH, 'agent', st(), tabs, false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, switchShown: false })
+  })
+
+  it('hides the switch on the Agents workspace, where the page shows the agent', () => {
+    expect(dockDisplay(BOTH, 'assistant', st({ bare: ref(2) }), tabs, true).switchShown).toBe(false)
+  })
+
+  it('gives a user with agents alone the agent view whatever was saved', () => {
+    expect(dockDisplay(AGENTS, 'assistant', st({ bare: ref(2), override: 'assistant' }), [], false)).toEqual({
+      view: 'agent',
+      shown: { kind: 'item', item: ref(2) },
+      switchShown: false,
+    })
+    expect(dockDisplay(AGENTS, 'assistant', st(), [], false)).toEqual({ view: 'agent', shown: { kind: 'agents' }, switchShown: false })
+  })
+
+  it('gives a user with the assistant alone the assistant view whatever was saved', () => {
+    expect(dockDisplay(ASSISTANT, 'agent', st({ activeId: 'c1', override: 'agent' }), tabs, false)).toEqual({
+      view: 'assistant',
+      shown: { kind: 'item', item: ref(1) },
+      switchShown: false,
+    })
+    expect(dockDisplay(ASSISTANT, 'agent', st(), tabs, false).shown).toEqual({ kind: 'general' })
+  })
+
+  it('keeps showing a bare item whose agent has ended: the pane shows the ended session, no fallback', () => {
+    // dockDisplay reads no agent rows: what shows is the state's item, agent or not.
+    expect(dockDisplay(BOTH, 'agent', st({ bare: ref(5) }), [], false).shown).toEqual({ kind: 'item', item: ref(5) })
+  })
+})
+
+describe('dockRendered', () => {
+  it('renders an open dock with a half', () => {
+    expect(dockRendered(BOTH, true, 'assistant', false)).toBe(true)
+    expect(dockRendered(AGENTS, true, 'agent', false)).toBe(true)
+  })
+  it('renders nothing closed, or with no half', () => {
+    expect(dockRendered(BOTH, false, 'assistant', false)).toBe(false)
+    expect(dockRendered({ assistant: false, agents: false }, true, 'assistant', false)).toBe(false)
+  })
+  it('renders the assistant view on the Agents workspace, never the agent view', () => {
+    expect(dockRendered(BOTH, true, 'assistant', true)).toBe(true)
+    expect(dockRendered(BOTH, true, 'agent', true)).toBe(false)
+    expect(dockRendered(AGENTS, true, 'agent', true)).toBe(false)
+  })
+})
+
+describe('agentFallbackDue: when the agent view picks an agent itself', () => {
+  const generalTab: AssistantTab = { id: 'g', kind: 'general', turn_in_flight: false, awaiting_approval: false, last_active_at: '2026-01-01T00:00:00Z' }
+
+  it('is due when the dock holds no item: nothing yet, or General', () => {
+    expect(agentFallbackDue(initialTabState, [])).toBe(true)
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'g' }, [generalTab])).toBe(true)
+  })
+
+  it('waits while the active chat is not listed yet, as when a lookup answers before the first chat list', () => {
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'c1' }, [])).toBe(false)
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'c1' }, [generalTab])).toBe(false)
+  })
+
+  it('is not due while an item shows', () => {
+    expect(agentFallbackDue({ ...initialTabState, bare: ref(1) }, [])).toBe(false)
+    expect(agentFallbackDue({ ...initialTabState, want: ref(1) }, [])).toBe(false)
+    expect(agentFallbackDue({ ...initialTabState, activeId: 'c1' }, [chat('c1', ref(1))])).toBe(false)
+  })
+})
+
+describe('agentFallback', () => {
+  const rows = [agent(ref(1), 'working'), agent(ref(2), 'needs_you'), agent(ref(3), 'working')]
+
+  it('keeps the last item shown while it still has an active agent', () => {
+    expect(agentFallback(ref(3), rows)).toEqual(ref(3))
+  })
+  it('moves past a last item whose agent ended, or that never had one', () => {
+    const ended = [agent(ref(3), 'working', { ended_at: '2026-12-09T10:00:00Z' }), ...rows.slice(0, 2)]
+    expect(agentFallback(ref(3), ended)).toEqual(ref(2))
+    expect(agentFallback(ref(9), rows)).toEqual(ref(2))
+  })
+  it('takes the first agent waiting on the user, else the first agent', () => {
+    expect(agentFallback(null, rows)).toEqual(ref(2))
+    expect(agentFallback(null, [agent(ref(4), 'paused'), agent(ref(5), 'working')])).toEqual(ref(4))
+  })
+  it('is null with no active agent, and while the list has not loaded', () => {
+    expect(agentFallback(null, [])).toBeNull()
+    expect(agentFallback(null, [agent(ref(1), 'working', { ended_at: '2026-12-09T10:00:00Z' })])).toBeNull()
+    expect(agentFallback(ref(1), undefined)).toBeNull()
+  })
+  it('tells the same key in two namespaces apart', () => {
+    expect(agentFallback(ref(1, 'other'), [agent(ref(1), 'working')])).toEqual(ref(1))
+  })
+})
+
+describe('activeAgentRow and the item conversions', () => {
+  it("finds an item's active row, never an ended one", () => {
+    const rows = [agent(ref(1), 'working', { ended_at: '2026-12-09T10:00:00Z' }), agent(ref(2), 'working')]
+    expect(activeAgentRow(rows, ref(2))?.id).toBe('s2')
+    expect(activeAgentRow(rows, ref(1))).toBeUndefined()
+    expect(activeAgentRow(undefined, ref(2))).toBeUndefined()
+    expect(activeAgentRow(rows, null)).toBeUndefined()
+  })
+  it('converts between a row, a ref and a dock item', () => {
+    expect(refOfAgentRow(agent(ref(7), 'working'))).toEqual(ref(7))
+    expect(dockItemOf(ref(7))).toEqual({ namespace: 'acme', projectKey: 'PROJ', itemNumber: 7 })
+    expect(refOfDockItem({ namespace: 'acme', projectKey: 'PROJ', itemNumber: 7 })).toEqual(ref(7))
+  })
+})
+
+describe('dockPrefs: the carry-over from the two old docks', () => {
+  const nothing: SavedDockPrefs = {
+    open: null,
+    view: null,
+    width: null,
+    assistantOpen: null,
+    agentsOpen: null,
+    assistantWidth: null,
+    agentsWidth: null,
+  }
+
+  it('is closed, on the assistant view, at the default width with nothing saved', () => {
+    expect(dockPrefs(nothing)).toEqual({ open: false, view: 'assistant', width: null })
+  })
+  it('opens on the assistant view at its width for a user who had the assistant open', () => {
+    expect(dockPrefs({ ...nothing, assistantOpen: true, assistantWidth: 600, agentsWidth: 500 })).toEqual({
+      open: true,
+      view: 'assistant',
+      width: 600,
+    })
+  })
+  it('opens on the agent view at its width for a user who had the Agents dock open', () => {
+    expect(dockPrefs({ ...nothing, agentsOpen: true, agentsWidth: 520 })).toEqual({ open: true, view: 'agent', width: 520 })
+  })
+  it('lets the agent view win, with its width, when both were saved open', () => {
+    expect(dockPrefs({ ...nothing, assistantOpen: true, agentsOpen: true, assistantWidth: 600, agentsWidth: 500 })).toEqual({
+      open: true,
+      view: 'agent',
+      width: 500,
+    })
+  })
+  it("falls back to the other dock's width when the open one has none", () => {
+    expect(dockPrefs({ ...nothing, agentsOpen: true, assistantWidth: 600 }).width).toBe(600)
+  })
+  it("reads the dock's own keys over the old ones, each on its own", () => {
+    expect(dockPrefs({ ...nothing, open: false, view: 'assistant', width: 700, agentsOpen: true, agentsWidth: 500 })).toEqual({
+      open: false,
+      view: 'assistant',
+      width: 700,
+    })
+    expect(dockPrefs({ ...nothing, open: true, agentsOpen: false, assistantOpen: true, assistantWidth: 610 })).toEqual({
+      open: true,
+      view: 'assistant',
+      width: 610,
+    })
+  })
+  it('ignores values of the wrong type', () => {
+    expect(dockPrefs({ ...nothing, open: 'yes', view: 'sideways', width: 'wide', agentsOpen: 1, assistantWidth: Number.NaN })).toEqual({
+      open: false,
+      view: 'assistant',
+      width: null,
+    })
+  })
+})
+
+describe('dockLabelKeys', () => {
+  it('names the dock for what the user has', () => {
+    expect(dockLabelKeys(BOTH)).toEqual({
+      title: 'dock.title',
+      close: 'dock.close',
+      resize: 'dock.resize',
+      list: 'assistant.list.label',
+      filter: 'assistant.list.filter',
+    })
+    expect(dockLabelKeys(ASSISTANT)).toEqual({
+      title: 'assistant.title',
+      close: 'assistant.close',
+      resize: 'assistant.resize',
+      list: 'assistant.list.label',
+      filter: 'assistant.list.filter',
+    })
+    expect(dockLabelKeys(AGENTS)).toEqual({
+      title: 'agentDock.title',
+      close: 'agentDock.close',
+      resize: 'agentDock.resize',
+      list: 'agentDock.yourAgents',
+      filter: 'dock.list.filterAgents',
+    })
+  })
+})
+
+/** A live session view: loom's state for the session, and the stored row's ended_at. */
+function liveView(loom: Record<string, unknown> | null, ended_at: string | null = null): AgentSessionView {
+  return {
+    session: { id: 's1', ended_at },
+    loom: loom === null ? null : { wait: { reason: '', detail: '' }, gist: '', last_message: '', asks: null, ...loom },
+  } as unknown as AgentSessionView
+}
+
+function loomOf(over: Record<string, unknown>): Session {
+  return { wait: { reason: '', detail: '' }, gist: '', last_message: '', asks: null, ...over } as unknown as Session
+}
+
+describe('pinShown: the pin shows while the Inbox would list the agent', () => {
+  const ITEM: DockDisplay = { view: 'assistant', shown: { kind: 'item', item: ref(1) }, switchShown: true }
+  const waiting = agent(ref(1), 'needs_you')
+  const done = agent(ref(1), 'your_turn', { verdict: 'done' })
+
+  it('shows when the row and the live view both wait on the user', () => {
+    expect(pinShown(ITEM, waiting, liveView({ group: 'needs_you', verdict: 'needs_you' }))).toBe(true)
+    expect(pinShown(ITEM, done, liveView({ group: 'your_turn', verdict: 'done' }))).toBe(true)
+  })
+
+  it('hides when the live view has stopped waiting, though the row still waits', () => {
+    expect(pinShown(ITEM, waiting, liveView({ group: 'working', verdict: null }))).toBe(false)
+  })
+
+  it('hides when only the live view waits: the row decides until the list refetches', () => {
+    expect(pinShown(ITEM, agent(ref(1), 'working'), liveView({ group: 'needs_you', verdict: 'needs_you' }))).toBe(false)
+  })
+
+  it('hides once the live view shows the session ended', () => {
+    expect(pinShown(ITEM, waiting, liveView({ group: 'needs_you' }, '2026-12-09T10:00:00Z'))).toBe(false)
+  })
+
+  it('shows while the live view loads, and while loom cannot be reached', () => {
+    expect(pinShown(ITEM, waiting, undefined)).toBe(true)
+    expect(pinShown(ITEM, waiting, liveView(null))).toBe(true)
+  })
+
+  it('never shows for an item with no agent, though a missing view counts as waiting', () => {
+    expect(pinShown(ITEM, undefined, undefined)).toBe(false)
+  })
+
+  it('hides for an ended row', () => {
+    expect(pinShown(ITEM, agent(ref(1), 'needs_you', { ended_at: '2026-12-09T10:00:00Z' }), undefined)).toBe(false)
+  })
+
+  it('never shows in the agent view, on General, or where the switch is hidden (the Agents workspace)', () => {
+    const view = liveView({ group: 'needs_you', verdict: 'needs_you' })
+    expect(pinShown({ ...ITEM, view: 'agent' }, waiting, view)).toBe(false)
+    expect(pinShown({ view: 'assistant', shown: { kind: 'general' }, switchShown: false }, waiting, view)).toBe(false)
+    expect(pinShown({ ...ITEM, switchShown: false }, waiting, view)).toBe(false)
+  })
+})
+
+describe('pinQuestion: the folded pin\'s text', () => {
+  const row = agent(ref(1), 'needs_you')
+
+  it("is the first line of the first ask's first question", () => {
+    const loom = loomOf({
+      wait: { reason: 'Claude asked a question', detail: '' },
+      asks: [{ id: 'a1', kind: 'question', questions: [{ question: 'Which approach?\nDetails', header: '', multi: false, options: null }] }],
+    })
+    expect(pinQuestion(row, loom)).toBe('Which approach?')
+  })
+
+  it("is a permission ask's summary when it has no questions", () => {
+    expect(pinQuestion(row, loomOf({ asks: [{ id: 'a1', kind: 'permission', summary: 'Run make test' }] }))).toBe('Run make test')
+  })
+
+  it("falls back to the entry's reason with no asks", () => {
+    expect(pinQuestion(row, loomOf({ wait: { reason: 'Claude asked a question', detail: '' } }))).toBe('Claude asked a question')
+  })
+
+  it("skips blank lines of the stored reason when loom is out of reach", () => {
+    expect(pinQuestion({ ...row, wait_reason: '  \nStored reason\nmore' }, null)).toBe('Stored reason')
+  })
+
+  it('is empty with nothing to say', () => {
+    expect(pinQuestion(row, null)).toBe('')
+  })
+})
+
+describe('pinFoldedLabelKey', () => {
+  it('names a finished agent apart from one that needs you', () => {
+    expect(pinFoldedLabelKey(agent(ref(1), 'your_turn', { verdict: 'done' }))).toBe('dock.pin.foldedDone')
+    expect(pinFoldedLabelKey(agent(ref(1), 'needs_you'))).toBe('dock.pin.foldedNeedsYou')
+  })
+})

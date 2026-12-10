@@ -1,8 +1,8 @@
--- Undo 000085 as far as it can be undone.
+-- Undo 000086 as far as it can be undone.
 
 -- 1. Put the seeded /agentic-workflow skill back to 000079's text, but only while it is still at the
---    version 000085 wrote: its body is the rewritten text, and its current version row is that text
---    with no editor and no restore. The version row 000085 appended is removed and the version
+--    version 000086 wrote: its body is the rewritten text, and its current version row is that text
+--    with no editor and no restore. The version row 000086 appended is removed and the version
 --    number goes back by one, so the history reads as it did before. A skill edited or restored
 --    since keeps its later versions and is left alone. The versions go first, since the skill's
 --    current version must still identify the row.
@@ -119,5 +119,5 @@ $new$
         WHERE v.skill_id = s.id AND v.version = s.current_version
     );
 
--- 2. The Claude session IDs 000085 cleared are gone and can't be restored. Each chat whose ID was
+-- 2. The Claude session IDs 000086 cleared are gone and can't be restored. Each chat whose ID was
 --    cleared starts a new Claude session on its next message, under either version: nothing to do.

@@ -903,6 +903,8 @@ type mockRelationRepo struct {
 	relations         map[uuid.UUID]*model.WorkItemRelation
 	pathExists        bool
 	pathDepthExceeded bool
+	ends              map[uuid.UUID]model.RelationItem // item ID -> its end, for ListTouchingItems
+	listTouchingErr   error
 	openBlockers      map[uuid.UUID][]model.BlockerRef
 	unblockedBy       map[uuid.UUID][]model.UnblockedItem
 }
@@ -948,6 +950,33 @@ func (m *mockRelationRepo) ListByWorkItemWithDetails(_ context.Context, workItem
 			result = append(result, model.WorkItemRelationWithDetails{WorkItemRelation: *rel})
 		}
 	}
+	return result, nil
+}
+
+// ListTouchingItems mirrors the real query's ORDER BY created_at, id, and its
+// joins: a relation with an end missing from m.ends is left out.
+func (m *mockRelationRepo) ListTouchingItems(_ context.Context, itemIDs []uuid.UUID) ([]model.RelationWithEnds, error) {
+	if m.listTouchingErr != nil {
+		return nil, m.listTouchingErr
+	}
+	result := []model.RelationWithEnds{}
+	for _, rel := range m.relations {
+		if !slices.Contains(itemIDs, rel.SourceID) && !slices.Contains(itemIDs, rel.TargetID) {
+			continue
+		}
+		src, srcOK := m.ends[rel.SourceID]
+		tgt, tgtOK := m.ends[rel.TargetID]
+		if !srcOK || !tgtOK {
+			continue
+		}
+		result = append(result, model.RelationWithEnds{WorkItemRelation: *rel, Source: src, Target: tgt})
+	}
+	slices.SortFunc(result, func(a, b model.RelationWithEnds) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
 	return result, nil
 }
 

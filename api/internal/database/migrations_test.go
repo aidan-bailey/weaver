@@ -31,13 +31,13 @@ func quoted(t *testing.T, file, text, tag string) []string {
 	return out
 }
 
-// 000085 rewrites the /agentic-workflow skill only where its body is still the
+// 000086 rewrites the /agentic-workflow skill only where its body is still the
 // text 000079 seeded, and its down puts that text back. A comparison against a
 // text that differs by one byte would match no install and leave every seeded
 // skill naming tools that no longer exist, with no error.
 func TestToolSetSwitch_SkillTextsMatchTheSeed(t *testing.T) {
 	const seedFile, upFile, downFile = "000079_seed_agentic_workflow_skill.up.sql",
-		"000085_mcp_tool_set_switch.up.sql", "000085_mcp_tool_set_switch.down.sql"
+		"000086_mcp_tool_set_switch.up.sql", "000086_mcp_tool_set_switch.down.sql"
 	seed := quoted(t, seedFile, readMigration(t, seedFile), "$body$")
 	if len(seed) != 1 {
 		t.Fatalf("%s seeds %d bodies, want 1", seedFile, len(seed))

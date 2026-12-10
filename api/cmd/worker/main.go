@@ -352,6 +352,28 @@ func main() {
 		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")
 	}
 
+	// Read-only copy of GitHub issues (optional): poll every wanted GitHub
+	// repository's issues and comments into the database.
+	var issueTask *workers.IssueSyncTask
+	if issueCfg := config.LoadIssueSync(os.Getenv); issueCfg.Enabled() {
+		issueTask = workers.NewIssueSyncTask(
+			repository.NewGitHubIssueSyncRepository(db),
+			vcsgithub.NewIssueClient(cfg.GitHubAPIURL, &http.Client{Timeout: 15 * time.Second}),
+			repoSyncer.Credentials(),
+			workers.IssueSyncConfig{
+				Interval: issueCfg.Interval, AnonInterval: issueCfg.AnonInterval,
+				Timeout: issueCfg.Timeout, Concurrency: issueCfg.Concurrency,
+			}, log.Logger)
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "repository.issues",
+			Interval: issueCfg.PollInterval,
+			Fn:       issueTask.Run,
+		})
+		log.Info().Msg("GitHub issue sync enabled")
+	} else {
+		log.Info().Msg("GitHub issue sync disabled: ISSUE_SYNC_INTERVAL is 0")
+	}
+
 	// Loom agent sessions (optional): refresh their state, end gone ones, revoke
 	// their keys, and advance the closes.
 	loomCfg, err := config.LoadLoom(os.Getenv, os.ReadFile)
@@ -527,6 +549,9 @@ func main() {
 	scheduler.Shutdown()
 	if mirrorTask != nil {
 		mirrorTask.Shutdown()
+	}
+	if issueTask != nil {
+		issueTask.Shutdown()
 	}
 
 	log.Info().Msg("worker stopped")

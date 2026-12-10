@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { computeLayout, detectClusters, layoutIterations, type LayoutInput } from './memoryGraphLayout'
-import { seedPosition } from './memoryGraphModel'
+import { nodeRadius, seedPosition } from './memoryGraphModel'
 
 // Two groups of 20 densely linked inside, one bridge between them.
 function twoGroups(): LayoutInput {
@@ -10,7 +10,7 @@ function twoGroups(): LayoutInput {
   const edges: [string, string][] = []
   for (const g of [a, b]) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j += 3) edges.push([g[i], g[j]])
   edges.push([a[0], b[0]])
-  const nodes = [...a, ...b].map((id) => ({ id, ...seedPosition(id, 100), facts: 3 }))
+  const nodes = [...a, ...b].map((id) => ({ id, ...seedPosition(id, 100), radius: nodeRadius(3) }))
   return { nodes, edges, view: { width: 1300, height: 620 } }
 }
 
@@ -69,7 +69,7 @@ describe('computeLayout', () => {
     const base = twoGroups()
     const input: LayoutInput = {
       ...base,
-      nodes: [...base.nodes, ...['p1', 'p2'].map((id) => ({ id, ...seedPosition(id, 100), facts: 1 }))],
+      nodes: [...base.nodes, ...['p1', 'p2'].map((id) => ({ id, ...seedPosition(id, 100), radius: nodeRadius(1) }))],
       edges: [...base.edges, ['p1', 'p2']],
     }
     const { positions } = computeLayout(input, 200)
@@ -82,7 +82,7 @@ describe('computeLayout', () => {
     const ids = ['n0', 'n1', 'n2', 'n3', 'n4']
     const edges: [string, string][] = ids.slice(1).map((id, i) => [ids[i], id])
     const input: LayoutInput = {
-      nodes: ids.map((id) => ({ id, ...seedPosition(id, 10), facts: 2 })),
+      nodes: ids.map((id) => ({ id, ...seedPosition(id, 10), radius: nodeRadius(2) })),
       edges,
       view: { width: 1000, height: 600 },
     }

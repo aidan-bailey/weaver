@@ -23,7 +23,7 @@ const toolsetPath = "../../../mcp/toolset.json"
 
 // toolSetSwitchMigration rewrites the seeded /agentic-workflow skill, which
 // the assistant reads, to the new tools.
-const toolSetSwitchMigration = "../database/migrations/000085_mcp_tool_set_switch.up.sql"
+const toolSetSwitchMigration = "../database/migrations/000086_mcp_tool_set_switch.up.sql"
 
 // oldToolNames are the 76 tools the 21 of toolset.json replaced (ADEVT-479).
 // Six names (login, logout, log_time, update_project, upload_attachment,

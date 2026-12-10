@@ -10,6 +10,7 @@ import { useInboxItems } from '@/hooks/useInbox'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
+import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Button } from '@/components/ui/Button'
 import { DataTable } from '@/components/ui/DataTable'
@@ -19,6 +20,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
 import { WorkItemBoard } from '@/components/workitems/WorkItemBoard'
+import { WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
@@ -94,7 +96,11 @@ export function GlobalItemsPage() {
   const { columnWidths, onColumnResize, resetColumnWidth } = useColumnWidths('globalItems')
 
   const itemFilter = useMemo(() => toGlobalItemFilter(params), [params])
-  const itemsQuery = useGlobalItems(scope, itemFilter, { refetchInterval: refreshInterval })
+  const isGraph = params.view === 'graph'
+  const itemsQuery = useGlobalItems(scope, itemFilter, { refetchInterval: refreshInterval, enabled: !isGraph })
+  const graphSource = useMemo<GraphSource>(() => ({ kind: 'global', scope, filter: itemFilter }), [scope, itemFilter])
+  const graphQuery = useWorkItemGraph(graphSource, { enabled: isGraph, refetchInterval: refreshInterval })
+  const activeQuery = isGraph ? graphQuery : itemsQuery
   const items = useMemo(() => itemsQuery.data?.pages.flatMap((page) => page.data) ?? [], [itemsQuery.data])
 
   // The filter dropdowns list every milestone and repository in scope, so read all their pages.
@@ -254,8 +260,8 @@ export function GlobalItemsPage() {
         setRefreshInterval(val)
         setPreferenceMutation.mutate({ key: 'workitems_refresh_interval', value: val })
       }}
-      onRefresh={() => void itemsQuery.refetch()}
-      isRefreshing={itemsQuery.isFetching}
+      onRefresh={() => void activeQuery.refetch()}
+      isRefreshing={activeQuery.isFetching}
     />
   )
 
@@ -297,7 +303,18 @@ export function GlobalItemsPage() {
         trailingContentMobileButton={refreshButton}
       />
 
-      {itemsQuery.isLoading ? (
+      {isGraph ? (
+        <WorkItemGraphView
+          query={graphQuery}
+          layoutKey={graphLayoutKey(graphSource)}
+          namespaceSlug={activeSlug ?? 'default'}
+          onOpen={(node, newTab) => {
+            const href = itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+            if (newTab) openInNewWindow(href)
+            else navigate(href)
+          }}
+        />
+      ) : itemsQuery.isLoading ? (
         <div className="flex justify-center py-12">
           <Spinner size="lg" />
         </div>

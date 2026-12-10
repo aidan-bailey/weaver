@@ -19,7 +19,7 @@
 9. **The docs**: `docs/ARCHITECTURE.md` ("MCP server" and the feature's own section), `README.md` if the count changes, `RELEASE_NOTES.md`.
 10. **Run `make test`**, then `make test-e2e` when the web side changed.
 
-Renaming or removing a tool is the same walk, plus two things a rename leaves behind in the database: a seeded skill that names the tool (rewrite it in a migration, as `000085_mcp_tool_set_switch` does, only where the body is still the seeded text), and every chat's stored Claude session, whose first system prompt Claude Code resends on each resume (the same migration clears `assistant_conversations.claude_session_id`).
+Renaming or removing a tool is the same walk, plus two things a rename leaves behind in the database: a seeded skill that names the tool (rewrite it in a migration, as `000086_mcp_tool_set_switch` does, only where the body is still the seeded text), and every chat's stored Claude session, whose first system prompt Claude Code resends on each resume (the same migration clears `assistant_conversations.claude_session_id`).
 
 ## Traps
 

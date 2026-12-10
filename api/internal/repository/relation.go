@@ -131,6 +131,61 @@ func scanRelationsWithDetails(rows *sql.Rows) ([]model.WorkItemRelationWithDetai
 	return relations, rows.Err()
 }
 
+// ListTouchingItems returns every relation with an end in itemIDs, with both
+// ends' items, leaving out any whose end, or its project, is soft-deleted.
+func (r *WorkItemRelationRepository) ListTouchingItems(ctx context.Context, itemIDs []uuid.UUID) ([]model.RelationWithEnds, error) {
+	if len(itemIDs) == 0 {
+		return []model.RelationWithEnds{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx, relationsTouchingItemsQuery, pq.Array(itemIDs))
+	if err != nil {
+		return nil, fmt.Errorf("querying relations touching items: %w", err)
+	}
+	defer rows.Close()
+
+	relations := []model.RelationWithEnds{}
+	for rows.Next() {
+		var rel model.RelationWithEnds
+		if err := rows.Scan(
+			&rel.ID, &rel.SourceID, &rel.TargetID, &rel.RelationType,
+			&rel.CreatedBy, &rel.CreatedAt,
+			&rel.Source.ProjectID, &rel.Source.ProjectKey, &rel.Source.NamespaceSlug,
+			&rel.Source.ItemNumber, &rel.Source.Type, &rel.Source.Title,
+			&rel.Source.Status, &rel.Source.StatusCategory,
+			&rel.Target.ProjectID, &rel.Target.ProjectKey, &rel.Target.NamespaceSlug,
+			&rel.Target.ItemNumber, &rel.Target.Type, &rel.Target.Title,
+			&rel.Target.Status, &rel.Target.StatusCategory,
+		); err != nil {
+			return nil, fmt.Errorf("scanning relation with ends: %w", err)
+		}
+		rel.Source.ID, rel.Target.ID = rel.SourceID, rel.TargetID
+		relations = append(relations, rel)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("querying relations touching items: %w", err)
+	}
+	return relations, nil
+}
+
+// relationsTouchingItemsQuery reads each end's status category from the
+// work_item_categories view, the same source the blocking queries use.
+const relationsTouchingItemsQuery = `SELECT r.id, r.source_id, r.target_id, r.relation_type, r.created_by, r.created_at,
+		        sw.project_id, sp.key, COALESCE(sn.slug, 'default'), sw.item_number, sw.type, sw.title, sw.status, COALESCE(sc.category, ''),
+		        tw.project_id, tp.key, COALESCE(tn.slug, 'default'), tw.item_number, tw.type, tw.title, tw.status, COALESCE(tc.category, '')
+		 FROM work_item_relations r
+		 JOIN work_items sw ON sw.id = r.source_id
+		 JOIN projects sp ON sp.id = sw.project_id
+		 LEFT JOIN namespaces sn ON sn.id = sp.namespace_id
+		 LEFT JOIN work_item_categories sc ON sc.work_item_id = sw.id
+		 JOIN work_items tw ON tw.id = r.target_id
+		 JOIN projects tp ON tp.id = tw.project_id
+		 LEFT JOIN namespaces tn ON tn.id = tp.namespace_id
+		 LEFT JOIN work_item_categories tc ON tc.work_item_id = tw.id
+		 WHERE (r.source_id = ANY($1) OR r.target_id = ANY($1))
+		   AND sw.deleted_at IS NULL AND tw.deleted_at IS NULL
+		   AND sp.deleted_at IS NULL AND tp.deleted_at IS NULL
+		 ORDER BY r.created_at ASC, r.id ASC`
+
 // Delete hard-deletes a relation.
 func (r *WorkItemRelationRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	result, err := r.db.ExecContext(ctx,

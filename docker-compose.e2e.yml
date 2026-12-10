@@ -276,6 +276,7 @@ services:
       GRAPHITI_CURATION_DEBOUNCE: "1s"
       MIRROR_DIR: "/var/lib/weaver/mirrors"
       MIRROR_POLL_INTERVAL: "2s"
+      ISSUE_SYNC_POLL_INTERVAL: "2s"
     volumes:
       - github-app-key:/keys:ro
       # Shared with the API, which mounts it read-only.

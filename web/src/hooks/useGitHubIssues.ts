@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import {
   getIssue,
@@ -22,33 +22,44 @@ export const issueKeys = {
     [...issueKeys.all(projectKey), 'detail', repoId, number] as const,
 }
 
-/** Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. */
-export function useIssueList(projectKey: string, filter: IssueFilter) {
+/** True for an Axios error with status 404. */
+export function isNotFound(err: unknown): boolean {
+  return isAxiosError(err) && err.response?.status === 404
+}
+
+/** Pages by cursor: read `data.pages`, call `fetchNextPage` while `hasNextPage`. `enabled` (default true) holds the request back. */
+export function useIssueList(projectKey: string, filter: IssueFilter, opts: { enabled?: boolean } = {}) {
   return useInfiniteQuery({
     queryKey: issueKeys.list(projectKey, filter),
     queryFn: ({ pageParam }) => listIssues(projectKey, filter, pageParam || undefined),
     initialPageParam: '',
     getNextPageParam: (last) => (last.meta.has_more ? last.meta.cursor : undefined),
-    enabled: !!projectKey,
+    enabled: !!projectKey && (opts.enabled ?? true),
   })
 }
 
-/** `poll` (default true) refetches at issueSummaryPollMs of the latest data. */
+/**
+ * `poll` (default true) refetches at issueSummaryPollMs of the latest data. The previous filter's summary
+ * stays as `data` while a changed filter loads, so the filter row and the sync line don't flicker. A 404 is not retried.
+ */
 export function useIssueSummary(projectKey: string, filter: IssueFilter, opts: { poll?: boolean } = {}) {
   const poll = opts.poll ?? true
   return useQuery({
     queryKey: issueKeys.summary(projectKey, filter),
     queryFn: () => getIssueSummary(projectKey, filter),
     enabled: !!projectKey,
+    placeholderData: keepPreviousData,
+    retry: (count, err) => !isNotFound(err) && count < 1,
     refetchInterval: (query) => (poll && query.state.data ? issueSummaryPollMs(query.state.data.repositories) : false),
   })
 }
 
-export function useIssueFilterOptions(projectKey: string, repository?: string) {
+/** `enabled` (default true) holds the request back. */
+export function useIssueFilterOptions(projectKey: string, repository?: string, opts: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: issueKeys.filters(projectKey, repository),
     queryFn: () => getIssueFilterOptions(projectKey, repository),
-    enabled: !!projectKey,
+    enabled: !!projectKey && (opts.enabled ?? true),
   })
 }
 
@@ -58,7 +69,7 @@ export function useIssue(projectKey: string, route: { repoId: string; number: nu
     queryKey: issueKeys.detail(projectKey, route?.repoId ?? '', route?.number ?? 0),
     queryFn: () => getIssue(projectKey, route!.repoId, route!.number),
     enabled: !!projectKey && !!route,
-    retry: (count, err) => !(isAxiosError(err) && err.response?.status === 404) && count < 1,
+    retry: (count, err) => !isNotFound(err) && count < 1,
   })
 }
 

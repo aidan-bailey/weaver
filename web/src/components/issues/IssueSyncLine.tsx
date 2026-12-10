@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/Button'
 import type { IssueSummaryRepo } from '@/api/githubIssues'
 import { useRequestIssueSync } from '@/hooks/useGitHubIssues'
 import { formatRelativeTime } from '@/utils/duration'
-import { issueSyncLine } from '@/utils/githubIssues'
+import { issueSyncLine, repoLabel } from '@/utils/githubIssues'
 import { getLocalizedError } from '@/utils/apiError'
 
 /** When the project's issues were last copied, what is failing, and a button to ask for a sync. */
@@ -30,7 +30,7 @@ export function IssueSyncLine({ projectKey, repositories }: { projectKey: string
       {line.firstSync && <span>{t('issues.sync.firstSync')}</span>}
       {line.errors.map(({ repo, key }) => (
         <span key={repo.id} role="alert" className="text-red-600 dark:text-red-400">
-          {t('issues.sync.repoError', { repo: repo.name, error: t(key) })}
+          {t('issues.sync.repoError', { repo: repoLabel(repo, repositories), error: t(key) })}
         </span>
       ))}
       <Button variant="secondary" size="sm" disabled={sync.isPending || line.syncing} onClick={requestSync}>

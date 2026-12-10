@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/Button'
 import { DataTable, type Column } from '@/components/ui/DataTable'
@@ -11,7 +11,7 @@ import { IssueSyncLine } from '@/components/issues/IssueSyncLine'
 import type { GitHubIssue, IssueFilter } from '@/api/githubIssues'
 import { useAuth } from '@/contexts/AuthContext'
 import { useDebounce } from '@/hooks/useDebounce'
-import { useIssueList, useIssueSummary, useRefreshIssuesOnSync } from '@/hooks/useGitHubIssues'
+import { isNotFound, useIssueList, useIssueSummary, useRefreshIssuesOnSync } from '@/hooks/useGitHubIssues'
 import { useMembers } from '@/hooks/useProjects'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getLocalizedError } from '@/utils/apiError'
@@ -31,6 +31,7 @@ export function GitHubIssuesPage() {
   const { projectKey = '' } = useParams<{ projectKey: string }>()
   const { p } = useNamespacePath()
   const navigate = useNavigate()
+  const location = useLocation()
   const { user } = useAuth()
   const { data: members } = useMembers(projectKey)
   const [params, setParams] = useSearchParams()
@@ -61,9 +62,19 @@ export function GitHubIssuesPage() {
 
   // The counts and the repositories ignore the state, so they stay put when it toggles.
   const summaryFilter = useMemo<IssueFilter>(() => ({ ...filter, state: undefined }), [filter])
-  const { data: summary } = useIssueSummary(projectKey, summaryFilter)
+  const { data: summary, error: summaryError } = useIssueSummary(projectKey, summaryFilter)
   useRefreshIssuesOnSync(projectKey, summary?.repositories)
-  const list = useIssueList(projectKey, filter)
+
+  // A repository in the address that is not one of the project's makes the summary answer 404: drop it.
+  const unknownRepository = isNotFound(summaryError) && !!filter.repository
+  useEffect(() => {
+    if (!unknownRepository) return
+    setParams((prev) => issueFilterToParams({ ...issueFilterFromParams(prev), repository: undefined }), { replace: true })
+  }, [unknownRepository, setParams])
+
+  // Nothing to list until the summary says the project has a repository.
+  const hasRepository = (summary?.repositories.length ?? 0) > 0
+  const list = useIssueList(projectKey, filter, { enabled: hasRepository })
 
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canManage = currentUserRole === 'owner' || currentUserRole === 'admin' || user?.global_role === 'admin'
@@ -73,6 +84,8 @@ export function GitHubIssuesPage() {
   const issues = list.data?.pages.flatMap((page) => page.data) ?? []
   const projectBase = p(`/projects/${projectKey}`)
   const pagePath = (issue: GitHubIssue) => issuePagePath(projectBase, issue.repository.id, issue.number)
+  // The issue page's back link restores the filters from this.
+  const linkState = { issuesSearch: location.search }
 
   const columns: Column<GitHubIssue>[] = [
     {
@@ -83,6 +96,7 @@ export function GitHubIssuesPage() {
           <span className="shrink-0 text-gray-500 dark:text-gray-400">{issueRef(issue, repositories)}</span>
           <Link
             to={pagePath(issue)}
+            state={linkState}
             onClick={(e) => e.stopPropagation()}
             className="truncate font-medium text-gray-900 hover:text-indigo-600 dark:text-gray-100 dark:hover:text-indigo-400"
           >
@@ -120,6 +134,15 @@ export function GitHubIssuesPage() {
   ]
 
   function renderBody() {
+    // The summary decides what the page is: no body until it has data, and none when it failed (its alert shows above).
+    if (summary === undefined) {
+      if (summaryError) return null
+      return (
+        <div className="flex justify-center py-12">
+          <Spinner size="lg" />
+        </div>
+      )
+    }
     if (noRepository) {
       return (
         <EmptyBox>
@@ -132,30 +155,30 @@ export function GitHubIssuesPage() {
         </EmptyBox>
       )
     }
-    if (list.isLoading) {
+    if (list.isPending) {
       return (
         <div className="flex justify-center py-12">
           <Spinner size="lg" />
         </div>
       )
     }
-    if (list.error) {
-      return (
-        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-          {getLocalizedError(list.error, t, 'issues.loadFailed')}
-        </p>
-      )
-    }
+    const listError = list.error ? (
+      <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+        {getLocalizedError(list.error, t, 'issues.loadFailed')}
+      </p>
+    ) : null
     if (issues.length === 0) {
-      return (
+      return listError ?? (
         <EmptyBox>
           <p className="text-sm text-gray-500 dark:text-gray-400">{t('issues.empty.noMatch')}</p>
         </EmptyBox>
       )
     }
+    // A failed "Load more" or refetch keeps the loaded rows, and the button to try again.
     return (
       <>
-        <DataTable columns={columns} data={issues} onRowClick={(issue) => navigate(pagePath(issue))} />
+        {listError}
+        <DataTable columns={columns} data={issues} onRowClick={(issue) => navigate(pagePath(issue), { state: linkState })} />
         {list.hasNextPage && (
           <div className="flex justify-center pt-2">
             <Button variant="secondary" disabled={list.isFetchingNextPage} onClick={() => list.fetchNextPage()}>
@@ -181,8 +204,16 @@ export function GitHubIssuesPage() {
           />
         </div>
       </div>
-      <IssueFilters projectKey={projectKey} filter={filter} summary={summary} onChange={updateFilter} />
-      {repositories.length > 0 && <IssueSyncLine projectKey={projectKey} repositories={repositories} />}
+      {summary === undefined && summaryError ? (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {getLocalizedError(summaryError, t, 'issues.loadFailed')}
+        </p>
+      ) : (
+        <>
+          <IssueFilters projectKey={projectKey} filter={filter} summary={summary} onChange={updateFilter} />
+          {repositories.length > 0 && <IssueSyncLine projectKey={projectKey} repositories={repositories} />}
+        </>
+      )}
       {renderBody()}
     </div>
   )

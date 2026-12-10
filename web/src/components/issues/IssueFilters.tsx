@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Select } from '@/components/ui/Select'
 import type { IssueFilter, IssueStateFilter, IssueSummary } from '@/api/githubIssues'
 import { useIssueFilterOptions } from '@/hooks/useGitHubIssues'
+import { repoLabel } from '@/utils/githubIssues'
 
 interface IssueFiltersProps {
   projectKey: string
@@ -18,8 +19,9 @@ function withSelected(names: string[], selected: string | undefined): string[] {
 
 export function IssueFilters({ projectKey, filter, summary, onChange }: IssueFiltersProps) {
   const { t } = useTranslation()
-  const { data: options } = useIssueFilterOptions(projectKey, filter.repository)
   const repositories = summary?.repositories ?? []
+  // Nothing to filter until the project has a repository.
+  const { data: options } = useIssueFilterOptions(projectKey, filter.repository, { enabled: repositories.length > 0 })
   const state: IssueStateFilter = filter.state ?? 'open'
   const stateButtons: { value: IssueStateFilter; label: string; count?: number }[] = [
     { value: 'open', label: t('issues.state.open'), count: summary?.counts.open },
@@ -59,7 +61,7 @@ export function IssueFilters({ projectKey, filter, summary, onChange }: IssueFil
             <option value="">{t('issues.filter.anyRepository')}</option>
             {repositories.map((repo) => (
               <option key={repo.id} value={repo.id}>
-                {repo.name}
+                {repoLabel(repo, repositories)}
               </option>
             ))}
           </Select>

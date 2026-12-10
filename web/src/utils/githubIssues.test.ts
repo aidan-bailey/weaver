@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import type { IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
 import {
+  repoLabel,
+  issuesBackSearch,
   issueRef,
   issuePagePath,
   parseIssueRoute,
@@ -32,6 +34,24 @@ describe('issueRef', () => {
     expect(issueRef({ repository: W, number: 1 }, [W, { ...W, id: 'x' }])).toBe('web#1'))
   it('does not count the repository itself as a clash', () =>
     expect(issueRef({ repository: A, number: 1 }, [A, { ...A }])).toBe('api#1'))
+})
+
+describe('repoLabel', () => {
+  it('is the catalog name when the name is unique', () => expect(repoLabel(A, [A, W])).toBe('api'))
+  it('is the full name when another repository shares the name, whatever the case', () => {
+    expect(repoLabel(A, [A, B])).toBe('acme/api')
+    expect(repoLabel(B, [A, B])).toBe('other/API')
+  })
+  it('falls back to the name when there is no full name', () => expect(repoLabel(W, [W, { ...W, id: 'x' }])).toBe('web'))
+  it('does not count the repository itself as a clash', () => expect(repoLabel(A, [A, { ...A }])).toBe('api'))
+})
+
+describe('issuesBackSearch', () => {
+  it('passes the query string the list left', () =>
+    expect(issuesBackSearch({ issuesSearch: '?state=all&label=bug' })).toBe('?state=all&label=bug'))
+  it.each([[null], [undefined], [{}], [{ issuesSearch: 5 }], [{ issuesSearch: 'state=all' }], [{ issuesSearch: '?a#b' }],
+    [{ issuesSearch: '//evil.example' }], ['?state=all'], [5]])('gives an empty string for %j', (state) =>
+    expect(issuesBackSearch(state)).toBe(''))
 })
 
 describe('parseIssueRoute', () => {

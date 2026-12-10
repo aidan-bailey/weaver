@@ -3,12 +3,22 @@ import type { GitHubIssue, IssueFilter, IssueRepo, IssueSummaryRepo } from '@/ap
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_ISSUE_NUMBER = 2147483647
 
-/** `weaver#214`, or `acme/weaver#214` when another repository in `repos` has the same name (compared without case). */
+/** The repository's catalog name, or its `full_name` (else the name) when another repository in `repos` has the same name, compared without case. */
+export function repoLabel(repo: IssueRepo, repos: IssueRepo[]): string {
+  const name = repo.name.toLowerCase()
+  const clash = repos.some((r) => r.id !== repo.id && r.name.toLowerCase() === name)
+  return clash ? (repo.full_name ?? repo.name) : repo.name
+}
+
+/** `weaver#214`, or `acme/weaver#214` when another repository in `repos` has the same name (see `repoLabel`). */
 export function issueRef(issue: { repository: IssueRepo; number: number }, repos: IssueRepo[]): string {
-  const { repository } = issue
-  const name = repository.name.toLowerCase()
-  const clash = repos.some((r) => r.id !== repository.id && r.name.toLowerCase() === name)
-  return `${clash ? (repository.full_name ?? repository.name) : repository.name}#${issue.number}`
+  return `${repoLabel(issue.repository, repos)}#${issue.number}`
+}
+
+/** The query string (`?state=all&label=bug`) the list page left in router state for the back link; `''` unless `state` is `{ issuesSearch }` holding a string that starts with `?` and has no `#`. */
+export function issuesBackSearch(state: unknown): string {
+  const search = (state as { issuesSearch?: unknown } | null)?.issuesSearch
+  return typeof search === 'string' && search.startsWith('?') && !search.includes('#') ? search : ''
 }
 
 /** `<projectBase>/issues/<repoId>/<number>`; `projectBase` is the project's path with no trailing slash. */

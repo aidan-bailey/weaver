@@ -1,4 +1,4 @@
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { isAxiosError } from 'axios'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
@@ -10,12 +10,13 @@ import { useIssue, useIssueSummary } from '@/hooks/useGitHubIssues'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 import { getLocalizedError } from '@/utils/apiError'
 import { formatRelativeTime } from '@/utils/duration'
-import { issueRef, parseIssueRoute, safeImageSrc, safeLinkHref } from '@/utils/githubIssues'
+import { issueRef, issuesBackSearch, parseIssueRoute, safeImageSrc, safeLinkHref } from '@/utils/githubIssues'
 
 export function GitHubIssuePage() {
   const { t } = useTranslation()
   const { projectKey = '', repoId, number } = useParams<{ projectKey: string; repoId: string; number: string }>()
   const { p } = useNamespacePath()
+  const location = useLocation()
   const route = parseIssueRoute(repoId, number)
   const { data: issue, error, isLoading } = useIssue(projectKey, route)
   // Only for the reference: two repositories of one name show as owner/name.
@@ -137,7 +138,7 @@ export function GitHubIssuePage() {
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       <Link
-        to={p(`/projects/${projectKey}/issues`)}
+        to={`${p(`/projects/${projectKey}/issues`)}${issuesBackSearch(location.state)}`}
         className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-100"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />

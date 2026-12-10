@@ -128,6 +128,109 @@ func TestMCPConfigJSON(t *testing.T) {
 	if len(cfg.MCPServers) != 2 {
 		t.Fatalf("want exactly two servers, got %d", len(cfg.MCPServers))
 	}
+	// With the switch off Context7 is not in the config at all.
+	if strings.Contains(string(b), "context7") {
+		t.Fatalf("Context7 off, but the config names it: %s", b)
+	}
+}
+
+// With the switch on the assistant may call Context7's two lookup tools
+// without asking, named one by one so a tool Context7 adds later still asks;
+// with it off nothing names Context7.
+func TestClaudeArgs_Context7(t *testing.T) {
+	on := ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json", Context7: true})
+	want := prefixed(assistant.ReadOnlyTools) + ",mcp__context7__resolve-library-id,mcp__context7__query-docs"
+	if got := argValue(on, "--allowedTools"); got != want {
+		t.Fatalf("--allowedTools\n got %q\nwant %q", got, want)
+	}
+	for _, a := range ClaudeArgs(ProcessSpec{MCPConfigPath: "/w/mcp.json"}) {
+		if strings.Contains(a, "context7") {
+			t.Fatalf("Context7 off, but an argument names it: %q", a)
+		}
+	}
+}
+
+func argValue(args []string, flag string) string {
+	if i := slices.Index(args, flag); i >= 0 && i+1 < len(args) {
+		return args[i+1]
+	}
+	return ""
+}
+
+func TestMCPConfigJSON_Context7(t *testing.T) {
+	spec := MCPConfigSpec{
+		WeaverMCPPath: "/usr/local/bin/weaver-mcp", WeaverURL: "http://api:8080", WeaverAPIKey: "wvk_secret",
+		WeaverConfigDir: "/w/.assistant/weaver", SelfPath: "/usr/local/bin/assistant",
+		ApprovalSocket: "/tmp/a.sock", ConversationID: uuid.New(), Context7: true,
+	}
+	decode := func(t *testing.T, b []byte) (map[string]map[string]json.RawMessage, map[string]struct {
+		Command string            `json:"command"`
+		Type    string            `json:"type"`
+		URL     string            `json:"url"`
+		Headers map[string]string `json:"headers"`
+		Env     map[string]string `json:"env"`
+	}) {
+		t.Helper()
+		var raw struct {
+			MCPServers map[string]map[string]json.RawMessage `json:"mcpServers"`
+		}
+		var typed struct {
+			MCPServers map[string]struct {
+				Command string            `json:"command"`
+				Type    string            `json:"type"`
+				URL     string            `json:"url"`
+				Headers map[string]string `json:"headers"`
+				Env     map[string]string `json:"env"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(b, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(b, &typed); err != nil {
+			t.Fatal(err)
+		}
+		return raw.MCPServers, typed.MCPServers
+	}
+
+	t.Run("with a key", func(t *testing.T) {
+		spec := spec
+		spec.Context7Key = "ctx7sk-test"
+		b, err := MCPConfigJSON(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, typed := decode(t, b)
+		if len(typed) != 3 {
+			t.Fatalf("want three servers, got %d: %s", len(typed), b)
+		}
+		c := typed["context7"]
+		if c.Type != "http" || c.URL != "https://mcp.context7.com/mcp" || c.Headers["Authorization"] != "Bearer ctx7sk-test" {
+			t.Fatalf("context7 server: %+v", c)
+		}
+		if _, ok := raw["context7"]["command"]; ok {
+			t.Fatalf("an HTTP server must have no command: %s", b)
+		}
+		if w := typed["weaver"]; w.Command != "/usr/local/bin/weaver-mcp" || w.Env["WEAVER_API_KEY"] != "wvk_secret" || w.Env["WEAVER_TOOLSET"] != "assistant" {
+			t.Fatalf("weaver server: %+v", w)
+		}
+		if a := typed["assistant"]; a.Command != "/usr/local/bin/assistant" || a.Env["ASSISTANT_APPROVAL_SOCKET"] != "/tmp/a.sock" {
+			t.Fatalf("assistant server: %+v", a)
+		}
+	})
+
+	t.Run("without a key", func(t *testing.T) {
+		b, err := MCPConfigJSON(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, typed := decode(t, b)
+		if c := typed["context7"]; c.Type != "http" || c.URL != "https://mcp.context7.com/mcp" {
+			t.Fatalf("context7 server: %+v", c)
+		}
+		if _, ok := raw["context7"]["headers"]; ok {
+			t.Fatalf("no key, but the server has headers: %s", b)
+		}
+	})
 }
 
 func TestUserLine(t *testing.T) {

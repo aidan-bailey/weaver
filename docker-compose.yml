@@ -287,6 +287,10 @@ services:
       # Read by the runner only; a claude process gets it as ANTHROPIC_API_KEY
       # while the card's switch is on the API key.
       - ASSISTANT_ANTHROPIC_API_KEY=${ASSISTANT_ANTHROPIC_API_KEY:-}
+      # Optional; read by the runner only, for the AI assistant card's Context7
+      # switch (library docs lookups). Without it lookups use Context7's
+      # anonymous rate limit.
+      - ASSISTANT_CONTEXT7_API_KEY=${ASSISTANT_CONTEXT7_API_KEY:-}
       - WEAVER_URL=http://api:8080
       # Empty means the runner's defaults: opus at medium effort.
       - ASSISTANT_MODEL=${ASSISTANT_MODEL:-}

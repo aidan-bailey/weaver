@@ -65,6 +65,7 @@ func fakeClaude() {
 			"args": args, "cwd": cwd,
 			"anthropic_api_key": os.Getenv("ANTHROPIC_API_KEY"),
 			"has_config_var":    os.Getenv("ASSISTANT_ANTHROPIC_API_KEY") != "",
+			"has_context7_var":  os.Getenv("ASSISTANT_CONTEXT7_API_KEY") != "",
 		})
 		f, _ := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		_, _ = f.Write(append(b, '\n'))
@@ -191,6 +192,7 @@ type fakeStart struct {
 	Cwd             string   `json:"cwd"`
 	AnthropicAPIKey string   `json:"anthropic_api_key"`
 	HasConfigVar    bool     `json:"has_config_var"`
+	HasContext7Var  bool     `json:"has_context7_var"`
 }
 
 func (h *harness) starts(t *testing.T) []fakeStart {
@@ -909,5 +911,92 @@ func TestManager_TwoConversationsRunAtOnce(t *testing.T) {
 		if got := lastOf(evs, assistant.EventSession).SessionID; got != want {
 			t.Fatalf("subscriber for %s saw session %q", want, got)
 		}
+	}
+}
+
+// A turn with Context7 on gives its process the server, with the runner's key,
+// and the two lookup tools; the key itself never reaches the process's env.
+func TestManager_Context7ReachesConfigAndArgs(t *testing.T) {
+	t.Setenv("ASSISTANT_CONTEXT7_API_KEY", "ctx7sk-env")
+	h := newHarness(t, func(c *Config) { c.Context7Key = "ctx7sk-test" })
+	if _, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{
+		Text: "hello", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Context7: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.record(t, 0).waitFor(t, assistant.EventTurnDone, 1)
+	cfgPath := filepath.Join(h.cfg.WorkRoot, h.conv.String(), ".assistant", "mcp.json")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		MCPServers map[string]struct {
+			Type    string            `json:"type"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if c := cfg.MCPServers["context7"]; c.Type != "http" || c.URL != Context7URL || c.Headers["Authorization"] != "Bearer ctx7sk-test" {
+		t.Fatalf("context7 server: %+v", c)
+	}
+	st := h.starts(t)
+	if len(st) != 1 {
+		t.Fatalf("want one process start, got %d", len(st))
+	}
+	wantArgs := ClaudeArgs(ProcessSpec{MCPConfigPath: cfgPath, SystemPrompt: "prompt", Model: "opus", Effort: "medium", Context7: true})
+	if !slices.Equal(st[0].Args, wantArgs) {
+		t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
+	}
+	if st[0].HasContext7Var {
+		t.Fatal("the claude process saw ASSISTANT_CONTEXT7_API_KEY")
+	}
+}
+
+// The switch alone decides whether a process can reach Context7: a turn on the
+// other value restarts the idle process, resuming its session, whatever became
+// of the API's stop when the switch flipped.
+func TestManager_TurnOnOtherContext7RestartsProcess(t *testing.T) {
+	h := newHarness(t, nil)
+	ctx := context.Background()
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "one", SystemPrompt: "prompt", WeaverAPIKey: "wvk_1"}); err != nil {
+		t.Fatal(err)
+	}
+	r := h.record(t, 0)
+	r.waitFor(t, assistant.EventTurnDone, 1)
+
+	_, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "two", Context7: true})
+	if !errors.Is(err, ErrKeyRequired) {
+		t.Fatalf("turn with Context7 on to a process without it, no Weaver key: %v, want ErrKeyRequired", err)
+	}
+	if st := h.starts(t); len(st) != 1 {
+		t.Fatalf("process starts %d, want 1", len(st))
+	}
+
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{
+		Text: "two", SystemPrompt: "prompt", WeaverAPIKey: "wvk_2", ResumeSessionID: "fake-session", Context7: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	st := h.starts(t)
+	if len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
+	}
+	a := st[1].Args
+	if !strings.HasSuffix(argAfter(a, "--allowedTools"), ",mcp__context7__query-docs") || a[len(a)-2] != "--resume" || a[len(a)-1] != "fake-session" {
+		t.Fatalf("second start argv %q", a)
+	}
+
+	// The same value again goes to the running process.
+	if _, err := h.m.Send(ctx, h.conv, assistant.TurnRequest{Text: "three", Context7: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 3)
+	if st := h.starts(t); len(st) != 2 {
+		t.Fatalf("process starts %d, want 2", len(st))
 	}
 }

@@ -1,0 +1,198 @@
+// Command fakeserena stands in for `serena start-mcp-server` in the
+// supervisor's tests. It reads fake.json beside its own executable:
+//
+//	{"tools": [...], "broken_languages": [...], "env_dump": "<path>",
+//	 "start_log": "<path>", "spawn_child": true, "hang": true}
+//
+// It appends the project's languages, comma-separated, as a line to start_log,
+// exits 1 when the project's .serena/project.yml lists a broken language,
+// optionally starts a child that ignores SIGTERM in a session of its own,
+// writes its environment to env_dump, and serves initialize and tools/list at
+// /mcp on the given port. With hang it does none of the serving and just
+// sleeps. It imports nothing outside the standard library.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type config struct {
+	Tools           []string `json:"tools"`
+	BrokenLanguages []string `json:"broken_languages"`
+	EnvDump         string   `json:"env_dump"`
+	StartLog        string   `json:"start_log"`
+	SpawnChild      bool     `json:"spawn_child"`
+	Hang            bool     `json:"hang"`
+}
+
+const sessionID = "fake-session"
+
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "child" {
+		signal.Ignore(syscall.SIGTERM)
+		sleepForever()
+	}
+	if len(os.Args) < 2 || os.Args[1] != "start-mcp-server" {
+		fatalf("usage: fakeserena start-mcp-server --transport T --host H --port P --project D --context C")
+	}
+	flags := map[string]string{}
+	for i := 2; i+1 < len(os.Args); i += 2 {
+		flags[strings.TrimPrefix(os.Args[i], "--")] = os.Args[i+1]
+	}
+	for _, k := range []string{"transport", "host", "port", "project", "context"} {
+		if flags[k] == "" {
+			fatalf("missing --%s", k)
+		}
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		fatalf("%v", err)
+	}
+	var cfg config
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "fake.json"))
+	if err != nil {
+		fatalf("%v", err)
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		fatalf("fake.json: %v", err)
+	}
+
+	langs := projectLanguages(filepath.Join(flags["project"], ".serena", "project.yml"))
+	if cfg.StartLog != "" {
+		f, err := os.OpenFile(cfg.StartLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		fmt.Fprintln(f, strings.Join(langs, ","))
+		f.Close()
+	}
+	for _, lang := range langs {
+		for _, broken := range cfg.BrokenLanguages {
+			if lang == broken {
+				fatalf("language server %s failed to start", lang)
+			}
+		}
+	}
+	if cfg.EnvDump != "" {
+		if err := os.WriteFile(cfg.EnvDump, []byte(strings.Join(os.Environ(), "\n")), 0o644); err != nil {
+			fatalf("%v", err)
+		}
+	}
+	if cfg.SpawnChild {
+		child := exec.Command(exe, "child")
+		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := child.Start(); err != nil {
+			fatalf("%v", err)
+		}
+	}
+	if cfg.Hang {
+		sleepForever()
+	}
+
+	ln, err := net.Listen("tcp", net.JoinHostPort(flags["host"], flags["port"]))
+	if err != nil {
+		fatalf("%v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) { serveMCP(w, r, cfg) })
+	fatalf("%v", http.Serve(ln, mux))
+}
+
+// sleepForever blocks without tripping the runtime's deadlock detector.
+func sleepForever() {
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+func fatalf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
+}
+
+// projectLanguages reads the language_servers list of a project.yml without a
+// YAML library: the "- name" lines that follow the key.
+func projectLanguages(path string) []string {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var langs []string
+	in := false
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "language_servers:"):
+			in = true
+		case in && strings.HasPrefix(trimmed, "- "):
+			langs = append(langs, strings.Trim(strings.TrimPrefix(trimmed, "- "), `"'`))
+		case in && trimmed != "":
+			in = false
+		}
+	}
+	return langs
+}
+
+type rpcRequest struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+}
+
+func serveMCP(w http.ResponseWriter, r *http.Request, cfg config) {
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req rpcRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != sessionID {
+		http.Error(w, "missing session", http.StatusBadRequest)
+		return
+	}
+	var result any
+	switch req.Method {
+	case "initialize":
+		w.Header().Set("Mcp-Session-Id", sessionID)
+		result = map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "fakeserena", "version": "1"},
+		}
+	case "notifications/initialized":
+		w.WriteHeader(http.StatusAccepted)
+		return
+	case "tools/list":
+		tools := []map[string]any{}
+		for _, name := range cfg.Tools {
+			tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]any{"type": "object"}})
+		}
+		result = map[string]any{"tools": tools}
+	default:
+		http.Error(w, "unknown method", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+}

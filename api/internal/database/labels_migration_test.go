@@ -1,5 +1,9 @@
 package database_test
 
+// Coverage: this package's migration path is exercised only by TestDB_* tests
+// such as this one, which `make test-api` skips without a database; run them
+// with `make test-db`, which CI does not.
+
 import (
 	"context"
 	"database/sql"

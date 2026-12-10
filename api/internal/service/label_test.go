@@ -1,5 +1,11 @@
 package service
 
+// Coverage: these tests run the label service against fake stores, so
+// the transaction bodies behind it (the rule lock, the clash check, the strips
+// on unassign, unlink and move in repository/label.go and label_reach.go) are
+// not exercised here. TestDB_* in api/internal/repository covers them, and
+// only `make test-db` runs those.
+
 import (
 	"context"
 	"errors"

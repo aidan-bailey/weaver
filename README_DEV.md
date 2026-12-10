@@ -72,6 +72,8 @@ make dev-seed SEED_ARGS="-namespaces 3 -projects 3"
 make dev-seed SEED_ARGS="-only projects,tasks -projects 3"
 ```
 
+The seed's `tasks` stage needs the `projects` stage to have run first: it names labels from the label pool the `projects` stage creates, so `-only tasks` on a database seeded before labels existed fails with a `label_not_found` error until you run `projects` too.
+
 `make setup` runs `./install.sh --manual-setup -y` automatically when `.env` is
 missing. To regenerate `.env` from scratch, delete it and re-run `make setup`
 (or run `./install.sh --manual-setup -y` directly).

@@ -661,6 +661,51 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   assistant** buttons open the panel with a request typed in for it, unsent. Design:
   [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
 
+### Labels
+
+Labels are records with a name, a colour (`#rrggbb`) and an optional description, owned at one of four
+scopes: global, a namespace, a project or a source repository. Design:
+[labels](superpowers/specs/2026-12-09-labels-design.md).
+
+- **Two tables.** `labels` has one owner foreign key set per scope (a check enforces it, and the owner's delete cascades), and
+  `work_item_labels` joins items to labels. Migration `000085_labels` turned each old free-text label into a
+  project label and dropped `work_items.labels`.
+- **Reach.** A label reaches an item when it is global, or of the item's project's namespace, or of the item's project,
+  or of a repository both linked to the item and assigned to the item's project. An item can be given only labels that
+  reach it, but a label already on it can always be removed or kept. Labels of a soft-deleted project or repository
+  are left out of every read.
+- **The duplicate rule.** A name (compared without case) may not be taken twice where the two labels would reach the
+  same item; two repositories may share one. The rule is the pure Go function `LabelClashes`
+  (`api/internal/service/label_rule.go`); the peers come from a query in the same transaction as the write, and
+  per-owner unique indexes back it up. The lock is `pg_advisory_xact_lock(606000001)` (`labelRuleLockSQL`,
+  `api/internal/repository/label_sql.go`), taken by label create and rename, `AssignRepo` and `MoveProject`.
+- **When reach changes.** `LabelRepository` (`api/internal/repository/label_reach.go`) owns the writes that change it,
+  each in one transaction: `AssignRepo` refuses a repository whose label names clash with the project's, `UnassignRepo` and
+  `UnlinkRepo` strip the repository's labels from the items that lose reach, `DeleteRepo` deletes a repository's labels,
+  and `MoveProject` checks the target namespace's names, converts old-namespace labels the items carry into project
+  labels and strips repository labels. Stripping writes an `unlabeled` event per item; deleting writes none. Splitting an
+  item gives each part the original's labels except repository labels of repositories that part is not linked to.
+  Guide: [`docs/claude/label-reach-and-the-duplicate-rule.md`](claude/label-reach-and-the-duplicate-rule.md).
+- **On item reads.** Labels ride on every item read through `itemLabelsJSON` in `workItemSelectColumns`
+  (`api/internal/repository/label_sql.go`): `labels` stays a list of names (a repository label as
+  `<repository>/<name>`) and `label_details` carries id, name, colour, description, scope and repository. The fragment hides
+  the labels of a soft-deleted repository. In a request, `labels` replaces the set and each entry is a label id or a name,
+  resolved among the labels that reach the item (`api/internal/service/label_resolve.go`); a name that is not a label is
+  rejected. `POST …/items/{n}/labels` adds and removes without a read-modify-write.
+- **Events.** Each label added to or removed from an item writes a `labeled` or `unlabeled` event with the label's
+  snapshot in `metadata`; `labels_updated` is no longer written, and old ones still render.
+- **Filters.** `labels_all`, `labels_any` and `labels_none` take comma-separated ids or names and combine with AND.
+  `?label=` is a deprecated alias of `labels_all`; sending both is a 400. Saved searches keep the three lists as ids.
+- **Managing.** Routes by scope (`labels.ScopeRoutes` in `api/cmd/server/main.go`) plus `/labels/{id}`; owners and
+  admins of a level manage its labels, any member who can edit an item applies them. `/labels` is a reserved
+  top-level segment, so a namespace whose slug is `labels` is shadowed.
+- **MCP.** `list_labels`, `add_labels` and `remove_labels` (`mcp/tools_labels.go`); `list_labels` is in the assistant's
+  read-only tool set (`assistant.ReadOnlyTools`) and the two writes ask for approval.
+- **Web.** `web/src/components/labels/`: `LabelChip` draws every label, `LabelListbox` is the keyboard-driven list under
+  the picker, the filter and the bulk control, and `LabelManager` is the settings view at the three levels.
+- **Tests.** The lock, the strips and the migration run SQL, so they are `TestDB_*` tests, which `make test-api` skips
+  without a database; `make test-db` runs them against a throwaway Postgres container (`scripts/db-test.sh`), and CI does not.
+
 ### Identity and data patterns
 
 - URL identifiers are project keys, not UUIDs: `/projects/:projectKey/items/:itemNumber`.

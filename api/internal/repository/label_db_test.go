@@ -3,6 +3,11 @@ package repository
 // The tests in this file need Postgres: they are TestDB_* tests, which
 // `go test` skips without WEAVER_TEST_DATABASE_URL and `make test-db` runs.
 // They cover the paths of label.go that no other test reaches.
+//
+// Coverage: the transaction bodies in label.go and label_reach.go (the rule
+// lock, the clash check, the strips on unassign, unlink and move) need a real
+// database, so `make test-api` skips them and its figure for this package
+// understates what is tested. Only `make test-db` runs them, and CI does not.
 
 import (
 	"context"

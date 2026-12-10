@@ -252,10 +252,12 @@ All under `/api/v1/{namespace}/projects/{projectKey}`, in the non-customer proje
   `todo`, `in_progress`, `done`), `q` (full text, or an issue number). Sorted by
   `github_updated_at` descending, cursor-paged. Each row carries the repository (ID, name, full
   name), number, title, state, labels, assignees, author, comment count, timestamps, `html_url`,
-  `work`, and `items`: the linked work items of **this project** (display ID, title, status and
-  its category).
-- `GET /issues/summary`: counts per `work` column for the same filters, and each repository's
-  sync state (`pending`, `syncing`, `ok`, `error` with its key, `last_synced_at`, `caught_up`).
+  `work`, and `items`: the linked work items of **this project** (display ID, item number, title,
+  status and its category), cancelled ones included.
+- `GET /issues/summary`: the open and closed totals (`counts`), the totals per `work` column
+  (`work_counts`), and each repository's sync state (`pending`, `syncing`, `ok`, `error` with its
+  key, `last_synced_at`, `caught_up`). Each set of totals follows every filter but its own:
+  `counts` ignores `state`, `work_counts` ignores `work`. (Settled while planning story 3.)
 - `GET /issues/{repoId}/{number}`: one issue with its body, its comments oldest first, and its
   linked items.
 - `GET /issues/filters`: the labels and assignees the project's copied issues carry, most used
@@ -268,13 +270,23 @@ All under `/api/v1/{namespace}/projects/{projectKey}`, in the non-customer proje
   needs the role that linking a repository to an item needs. The issue's repository must be
   assigned to the item's project, else 400 `issue_repo_not_in_project`; an unknown issue is 404.
   Linking twice is not an error. Each change records an item activity event
-  (`github_issue_linked`, `github_issue_unlinked`), as repository links do.
-- `POST /items` (create) gains optional `github_issues: [{repository_id, number}]`, linked in the
-  same transaction as the insert, checked like `repository_ids`.
+  (`github_issue_linked`, `github_issue_unlinked`), as repository links do. The event names the
+  repository and the issue number and never the title: event text reaches agents through tools
+  that carry no third-party notice. Reading follows section 5 (a customer and a non-member get
+  404); a viewer reads and gets 403 on a change. Unlinking also works after the repository was
+  unassigned from the project. (Settled while planning story 3.)
+- `POST /items` (create) gains optional `github_issues: [{repository_id, number}]`, at most 20,
+  checked before the insert and linked right after it, as `repository_ids` are: a repository not
+  assigned to the project is 400 `issue_repo_not_in_project`, an unknown issue 400
+  `issue_not_found`. (Changed while planning story 3: this said "in the same transaction as the
+  insert", which is not how `repository_ids` are linked; a link that fails after the insert is
+  logged and the item stands.)
 
 **`work`** is derived per issue from its linked items in this project that are not deleted and
 whose status category is not `cancelled`: none gives `none`; any in `todo` gives `todo`; else any
-in `in_progress` gives `in_progress`; else `done`. Categories, never status names.
+in `in_progress` gives `in_progress`; else `done`. Categories, never status names. An item whose
+status is missing from its workflow counts as `todo`. One SQL expression over the link table and
+the `work_item_categories` view decides it for the row, the filter and the counts.
 
 **Search.** `GET /api/v1/search` gains the entity type `github_issue` in its `fts` section, over
 `github_issues.search_vector`, limited to repositories assigned to projects the caller can see as
@@ -299,7 +311,7 @@ needs issue read access.
 - **List:** a `DataTable` with its own columns: issue (`weaver#214`, title, labels), state,
   assignees, work items (display IDs, each a link), comments, updated. A row opens the issue's
   page in Weaver. Its width budget follows `docs/claude/datatable-column-widths.md`.
-- **Board:** four read-only columns, each paged ("Load more"), with counts from the summary:
+- **Board:** `?view=board`; four read-only columns, each paged ("Load more"), with counts from the summary:
 
   ```
   No item (7)      To do (2)        In progress (1)   Done (3)
@@ -317,8 +329,8 @@ needs issue read access.
 
 **Issue page.** `weaver#214`, title, state, an "Open on GitHub" link, author, dates, labels,
 assignees and milestone; the body and then the comment thread, each rendered as markdown with raw
-HTML not rendered; and a **Work items** section listing linked items, with "Link to an item" (a picker
-over this project's items) and "Create item".
+HTML not rendered; and a **Work items** section listing linked items, each with an unlink button,
+with "Link to an item" (a picker over this project's items) and "Create item".
 
 (Changed while planning the pages: issue text does not go through the shared components
 (`web/src/components/ui/markdownComponents.tsx`). Those fetch any `/api/v1/…` image or link with
@@ -492,7 +504,10 @@ Plans (one per step, written in order): the first covers story 1 and the endpoin
 without `work` and `items`, so the sync is proven end to end through the API
 (`docs/superpowers/plans/2026-12-09-github-issues-1-sync-and-read-api.md`); the second covers
 story 2's pages (`docs/superpowers/plans/2026-12-10-github-issues-2-issues-page.md`): the list
-without the board, whose toggle, `work` filter and work items column arrive with story 3.
+without the board, whose toggle, `work` filter and work items column arrive with story 3; the
+third covers story 3 and the API half of story 5, `github_issues` on create
+(`docs/superpowers/plans/2026-12-10-github-issues-3-links-and-board.md`). "Create item" itself
+stays with story 5.
 
 ## Known limits
 
@@ -541,6 +556,11 @@ without the board, whose toggle, `work` filter and work items column arrive with
   `get_github_issue` with the third-party notice.
 - The create form copies the issue body into the description, for the owner to edit.
 - The board is a new component beside `WorkItemBoard`, not a generalisation of it.
+- An item whose status is missing from its workflow counts as `To do` on the board.
+- The item page's Issues tab shows no count in its name, as no other tab does.
+- An issue link's activity entry shows the repository and number (`weaver#214`), not the title.
+- On the board the Work filter is hidden and ignored; the state filter still applies.
+- A new item can be created linked to at most 20 issues.
 
 ## Left to the builder
 

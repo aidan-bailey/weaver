@@ -28,7 +28,7 @@ export function CliAuthorizePage() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
+      <div className="min-h-dvh flex items-center justify-center bg-gray-50 dark:bg-gray-900">
         <Spinner />
       </div>
     )
@@ -41,7 +41,7 @@ export function CliAuthorizePage() {
 
   if (!callbackPort || callbackPort < 1024 || callbackPort > 65535) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
         <div className="max-w-md w-full text-center">
           <p className="text-gray-600 dark:text-gray-400">{t('cliAuth.missingParams')}</p>
         </div>
@@ -69,7 +69,7 @@ export function CliAuthorizePage() {
 
   if (status === 'success') {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
         <div className="max-w-md w-full text-center">
           <p className="text-lg text-green-600 dark:text-green-400">{t('cliAuth.success')}</p>
         </div>
@@ -79,7 +79,7 @@ export function CliAuthorizePage() {
 
   if (status === 'denied') {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
+      <div className="min-h-dvh flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 px-4">
         <div className="max-w-md w-full text-center">
           <p className="text-lg text-gray-600 dark:text-gray-400">{t('cliAuth.denied')}</p>
         </div>
@@ -88,7 +88,7 @@ export function CliAuthorizePage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900 px-4">
+    <div className="min-h-dvh flex flex-col bg-gray-50 dark:bg-gray-900 px-4">
       <div className="flex-1 flex items-center justify-center">
         <div className="max-w-md w-full">
           <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-8">

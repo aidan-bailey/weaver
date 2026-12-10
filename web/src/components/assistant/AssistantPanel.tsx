@@ -11,6 +11,8 @@ import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useAssistantPanel } from '@/hooks/useAssistantPanel'
 import { useWorkflow } from '@/hooks/useWorkflows'
 import { useDockWidth } from '@/hooks/useDockWidth'
+import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import {
   useAnswerAssistantApproval,
   useAssistantConversation,
@@ -97,6 +99,8 @@ export function AssistantPanel(): ReactElement {
   )
 
   const { width, onResize, onCommit, onReset } = useDockWidth(WIDTH_PREF)
+  // Below sm the panel covers the whole page, which must not scroll behind it.
+  usePageScrollLock(!useMediaQuery(SM_MEDIA_QUERY))
 
   const pc = useMemo(
     () => pageContextFromLocation(location.pathname, location.search, extras),

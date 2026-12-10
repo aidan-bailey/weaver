@@ -51,7 +51,7 @@ export function RegisterPage() {
 
   if (success) {
     return (
-      <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900 px-4">
+      <div className="min-h-dvh flex flex-col bg-gray-50 dark:bg-gray-900 px-4">
         <div className="flex-1 flex items-center justify-center">
           <div className="max-w-sm w-full text-center">
             <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100 mb-4">
@@ -74,7 +74,7 @@ export function RegisterPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-gray-50 dark:bg-gray-900 px-4">
+    <div className="min-h-dvh flex flex-col bg-gray-50 dark:bg-gray-900 px-4">
       <div className="flex-1 flex items-center justify-center">
         <div className="max-w-sm w-full">
           <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-gray-100 mb-8">

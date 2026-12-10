@@ -7,6 +7,8 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { useAgentDock } from '@/hooks/useAgentDock'
 import { useDockWidth } from '@/hooks/useDockWidth'
+import { SM_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { usePageScrollLock } from '@/hooks/usePageScrollLock'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { AGENT_DOCK_WIDTH_PREF } from '@/utils/agentDock'
 import { getLocalizedError } from '@/utils/apiError'
@@ -26,6 +28,8 @@ export function AgentDock(): ReactElement {
   const { width, onResize, onCommit, onReset } = useDockWidth(AGENT_DOCK_WIDTH_PREF)
 
   useRefreshStaleAgentRows(item, mine)
+  // Below sm the dock covers the whole page, which must not scroll behind it.
+  usePageScrollLock(!useMediaQuery(SM_MEDIA_QUERY))
 
   return (
     <aside aria-label={t('agentDock.title')} className={DOCK_ASIDE_CLASS} style={dockWidthStyle(width)} data-testid="agent-dock">
@@ -67,7 +71,9 @@ export function AgentDock(): ReactElement {
         />
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col px-4 py-3">
+      {/* Its content shrinks to fit. It scrolls only when even the smallest layout is taller than the dock,
+          so nothing ends up out of reach. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 py-3">
         {item ? (
           <AgentSessionPane
             key={`${item.namespace}/${item.projectKey}-${item.itemNumber}`}

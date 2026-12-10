@@ -18,7 +18,7 @@ import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButt
 import { Spinner } from '@/components/ui/Spinner'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
-import { WorkItemBoard } from '@/components/workitems/WorkItemBoard'
+import { BOARD_PAGE_CLASS, WorkItemBoard } from '@/components/workitems/WorkItemBoard'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
@@ -260,7 +260,7 @@ export function GlobalItemsPage() {
   )
 
   return (
-    <div className="space-y-4">
+    <div className={params.view === 'board' ? BOARD_PAGE_CLASS : 'space-y-4'}>
       <ItemsPageHeader
         title={
           <>

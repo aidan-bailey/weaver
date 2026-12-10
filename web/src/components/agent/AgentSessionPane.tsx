@@ -92,7 +92,7 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
   if (!view) {
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-3">
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto py-6 text-center">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain py-6 text-center">
           <p className={`text-sm ${MUTED}`}>{t('agent.empty')}</p>
           {startControl(t('agent.start'))}
         </div>
@@ -142,7 +142,7 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
         <AgentClosing projectKey={projectKey} itemNumber={itemNumber} namespace={ns} session={session} loom={loom} canManage={canManage} />
       )}
       {!live ? (
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
           {session.close_step === 'failed' && session.close_error && (
             // A close_error's key may carry a {{message}} placeholder (loom_rejected) it has no value for.
             <p className={`text-sm ${ERROR_TEXT}`}>
@@ -171,7 +171,7 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
               !view.loom_error && <p className={`text-sm ${MUTED}`}>{t('agent.waitingForLoom')}</p>
             )}
           </div>
-          {earlierOpen && <div className="min-h-0 flex-1 overflow-y-auto">{archiveList}</div>}
+          {earlierOpen && <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{archiveList}</div>}
         </>
       )}
       {startModal}

@@ -1,5 +1,8 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
+/** Tailwind's `sm` breakpoint (v4 defaults: 40rem). Keep it in step with the `sm:` classes it stands beside. */
+export const SM_MEDIA_QUERY = '(min-width: 40rem)'
+
 /** Tailwind's `lg` breakpoint (v4 defaults: 64rem). Keep it in step with the `lg:` classes it stands beside. */
 export const LG_MEDIA_QUERY = '(min-width: 64rem)'
 

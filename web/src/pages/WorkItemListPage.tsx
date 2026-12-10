@@ -19,6 +19,7 @@ import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { BoardView } from '@/components/workitems/BoardView'
+import { BOARD_PAGE_CLASS } from '@/components/workitems/WorkItemBoard'
 import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { formatBulkUpdateErrors } from '@/utils/subItems'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
@@ -641,7 +642,7 @@ export function WorkItemListPage() {
   })
 
   return (
-    <div className="space-y-4">
+    <div className={viewMode === 'board' ? BOARD_PAGE_CLASS : 'space-y-4'}>
       {startBlockedDialog}
       <ItemsPageHeader
         title={

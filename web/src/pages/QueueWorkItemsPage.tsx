@@ -22,6 +22,7 @@ import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { BoardView } from '@/components/workitems/BoardView'
+import { BOARD_PAGE_CLASS } from '@/components/workitems/WorkItemBoard'
 import { SLAIndicator } from '@/components/SLAIndicator'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { ArrowLeft, X, LayoutList, LayoutGrid } from 'lucide-react'
@@ -335,7 +336,7 @@ export function QueueWorkItemsPage() {
   }
 
   return (
-    <div className="space-y-4">
+    <div className={viewMode === 'board' ? BOARD_PAGE_CLASS : 'space-y-4'}>
       {startBlockedDialog}
       {/* Header: back link + title + view toggle + search */}
       <div className="sticky-page-header flex items-center gap-4">
@@ -345,8 +346,8 @@ export function QueueWorkItemsPage() {
         >
           <ArrowLeft className="h-5 w-5" />
         </Link>
-        <div className="flex items-center gap-2 shrink-0">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-lg font-semibold text-gray-900 dark:text-gray-100">
             {queue?.name ?? t('queues.workItems')}
           </h2>
           {queue && (
@@ -359,18 +360,20 @@ export function QueueWorkItemsPage() {
               viewMode === 'list' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
             onClick={() => setViewMode('list')}
+            aria-label={t('workitems.view.list')}
           >
             <LayoutList className="h-4 w-4" />
-            {t('workitems.view.list')}
+            <span className="hidden sm:inline">{t('workitems.view.list')}</span>
           </button>
           <button
             className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${
               viewMode === 'board' ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-900/30 dark:text-indigo-300 dark:border-indigo-700' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-600 dark:hover:bg-gray-700'
             }`}
             onClick={() => setViewMode('board')}
+            aria-label={t('workitems.view.board')}
           >
             <LayoutGrid className="h-4 w-4" />
-            {t('workitems.view.board')}
+            <span className="hidden sm:inline">{t('workitems.view.board')}</span>
           </button>
         </div>
         <div className="flex items-center gap-2 flex-1 justify-end">

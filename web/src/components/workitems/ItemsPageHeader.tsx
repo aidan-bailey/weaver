@@ -55,23 +55,26 @@ export function ItemsPageHeader({ title, headingLevel, viewMode, onViewChange, s
   const Heading = headingLevel === 1 ? 'h1' : 'h2'
   return (
     <div className="sticky-page-header flex items-center gap-4">
-      <Heading className="text-lg font-semibold text-gray-900 dark:text-gray-100 shrink-0">{title}</Heading>
+      {/* The one part that gives way on a narrow screen: the toggle and the New button stay whole. */}
+      <Heading className="min-w-0 truncate text-lg font-semibold text-gray-900 dark:text-gray-100">{title}</Heading>
       <div className="grid grid-cols-2 rounded-md shadow-sm shrink-0">
         <button
           aria-pressed={viewMode === 'list'}
           className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-l-md border ${viewMode === 'list' ? activeToggle : idleToggle}`}
           onClick={() => onViewChange('list')}
+          aria-label={t('workitems.view.list')}
         >
           <LayoutList className="h-4 w-4" />
-          {t('workitems.view.list')}
+          <span className="hidden sm:inline">{t('workitems.view.list')}</span>
         </button>
         <button
           aria-pressed={viewMode === 'board'}
           className={`flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium rounded-r-md border-t border-r border-b ${viewMode === 'board' ? activeToggle : idleToggle}`}
           onClick={() => onViewChange('board')}
+          aria-label={t('workitems.view.board')}
         >
           <LayoutGrid className="h-4 w-4" />
-          {t('workitems.view.board')}
+          <span className="hidden sm:inline">{t('workitems.view.board')}</span>
         </button>
       </div>
       <div className="flex items-center gap-2 flex-1 justify-end">

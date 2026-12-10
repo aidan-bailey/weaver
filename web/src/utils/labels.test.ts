@@ -11,6 +11,7 @@ import {
   groupLabels,
   isHexColor,
   labelChipColors,
+  labelFromEvent,
   labelDisplayName,
   qualifiedLabelName,
   splitVisible,
@@ -248,5 +249,50 @@ describe('sameLabelIds', () => {
     expect(sameLabelIds([a, b], [b, a])).toBe(true)
     expect(sameLabelIds([a], [a, b])).toBe(false)
     expect(sameLabelIds([], [])).toBe(true)
+  })
+})
+
+describe('labelFromEvent', () => {
+  const event = (event_type: string, metadata: Record<string, unknown>) => ({ event_type, metadata })
+
+  it('returns null for another event type or a snapshot without a string name', () => {
+    expect(labelFromEvent(event('repository_linked', { label_name: 'bug' }))).toBeNull()
+    expect(labelFromEvent(event('labeled', {}))).toBeNull()
+    expect(labelFromEvent(event('labeled', { label_name: 7 }))).toBeNull()
+  })
+
+  it('reads the snapshot of a labeled or unlabeled event', () => {
+    const meta = { label_id: 'l1', label_name: 'api', label_color: '#2563eb', label_scope: 'repository', repository_name: 'weaver' }
+    const expected = { name: 'api', color: '#2563eb', scope: 'repository', repository_name: 'weaver' }
+    expect(labelFromEvent(event('labeled', meta))).toEqual(expected)
+    expect(labelFromEvent(event('unlabeled', meta))).toEqual(expected)
+  })
+
+  it('takes the live name and colour when the label still exists, so a rename shows', () => {
+    const meta = { label_id: 'l1', label_name: 'old', label_color: '#2563eb', label_scope: 'project' }
+    const live = [
+      label({ id: 'other', name: 'x', scope: 'project' }),
+      label({ id: 'l1', name: 'new', color: '#dc2626', scope: 'project' }),
+    ]
+    expect(labelFromEvent(event('labeled', meta), live)).toMatchObject({ name: 'new', color: '#dc2626', scope: 'project' })
+  })
+
+  it('keeps the snapshot when the live list lacks the label (deleted)', () => {
+    const meta = { label_id: 'gone', label_name: 'old', label_color: '#2563eb', label_scope: 'project' }
+    expect(labelFromEvent(event('unlabeled', meta), [label({ id: 'l1', name: 'x', scope: 'project' })])).toMatchObject({
+      name: 'old',
+      color: '#2563eb',
+    })
+  })
+
+  it('falls back to slate for a colour that is not #rrggbb', () => {
+    expect(labelFromEvent(event('labeled', { label_name: 'x', label_color: 'red', label_scope: 'project' }))?.color).toBe('#64748b')
+    expect(labelFromEvent(event('labeled', { label_name: 'x', label_scope: 'project' }))?.color).toBe('#64748b')
+  })
+
+  it('treats an unknown scope as project and drops a repository name that is not a string', () => {
+    const l = labelFromEvent(event('labeled', { label_name: 'x', label_scope: 'weird', repository_name: 3 }))
+    expect(l?.scope).toBe('project')
+    expect(l?.repository_name).toBeUndefined()
   })
 })

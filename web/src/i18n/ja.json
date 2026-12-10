@@ -9,6 +9,8 @@
   "activity.deletedComment": "削除",
   "activity.linkedRepository": "がリポジトリをリンク",
   "activity.unlinkedRepository": "がリポジトリのリンクを解除",
+  "activity.labeled": "がラベルを追加",
+  "activity.unlabeled": "がラベルを削除",
   "activity.diff.added": "追加",
   "activity.diff.commentTitle": "コメント編集の差分",
   "activity.diff.removed": "削除",

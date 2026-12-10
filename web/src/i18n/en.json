@@ -661,6 +661,8 @@
   "activity.deletedComment": "deleted",
   "activity.linkedRepository": "linked repository",
   "activity.unlinkedRepository": "unlinked repository",
+  "activity.labeled": "added label",
+  "activity.unlabeled": "removed label",
   "activity.subItemAdded": "added sub-item",
   "activity.subItemRemoved": "removed sub-item",
   "activity.parentSet": "set parent",

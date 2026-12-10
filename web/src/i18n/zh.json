@@ -9,6 +9,8 @@
   "activity.deletedComment": "删除了",
   "activity.linkedRepository": "关联了仓库",
   "activity.unlinkedRepository": "取消关联了仓库",
+  "activity.labeled": "添加了标签",
+  "activity.unlabeled": "移除了标签",
   "activity.diff.added": "新增",
   "activity.diff.commentTitle": "评论编辑差异",
   "activity.diff.removed": "删除",

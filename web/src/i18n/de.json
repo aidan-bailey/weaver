@@ -9,6 +9,8 @@
   "activity.deletedComment": "hat gelöscht",
   "activity.linkedRepository": "verknüpfte das Repository",
   "activity.unlinkedRepository": "entfernte die Verknüpfung zum Repository",
+  "activity.labeled": "fügte das Label hinzu",
+  "activity.unlabeled": "entfernte das Label",
   "activity.diff.added": "Hinzugefügt",
   "activity.diff.commentTitle": "Kommentarbearbeitungs-Diff",
   "activity.diff.removed": "Entfernt",

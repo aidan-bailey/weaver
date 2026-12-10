@@ -9,6 +9,8 @@
   "activity.deletedComment": "a supprimé",
   "activity.linkedRepository": "a lié le dépôt",
   "activity.unlinkedRepository": "a délié le dépôt",
+  "activity.labeled": "a ajouté l'étiquette",
+  "activity.unlabeled": "a retiré l'étiquette",
   "activity.diff.added": "Ajouté",
   "activity.diff.commentTitle": "Différences de modification du commentaire",
   "activity.diff.removed": "Supprimé",

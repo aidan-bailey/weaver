@@ -9,6 +9,8 @@
   "activity.deletedComment": "حذف",
   "activity.linkedRepository": "ربط المستودع",
   "activity.unlinkedRepository": "ألغى ربط المستودع",
+  "activity.labeled": "أضاف التصنيف",
+  "activity.unlabeled": "أزال التصنيف",
   "activity.diff.added": "تمت الإضافة",
   "activity.diff.commentTitle": "فرق تعديل التعليق",
   "activity.diff.removed": "تمت الإزالة",

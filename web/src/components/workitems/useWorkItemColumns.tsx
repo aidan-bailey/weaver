@@ -5,6 +5,7 @@ import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { TypeBadge } from '@/components/workitems/TypeBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { RepoTags } from '@/components/workitems/RepoTags'
+import { LabelChips } from '@/components/labels/LabelChips'
 import { ParentChip, SubItemRollup } from '@/components/workitems/SubItemBadges'
 import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { InboxButton } from '@/components/workitems/InboxButton'
@@ -125,6 +126,12 @@ export function useWorkItemColumns<T extends WorkItem>(opts: WorkItemColumnOptio
             <ParentChip parent={row.parent} isCompleted={done} namespaceSlug={namespaceOf?.(row)} />
             <SubItemRollup summary={row.sub_item_summary} isCompleted={done} />
             <RepoTags repositories={row.repositories} maxVisible={2} isCompleted={done} className="shrink-0" />
+            {row.label_details && row.label_details.length > 0 && (
+              // Capped and clipped so chips never take the title's width; the "+N" tooltip names the rest.
+              <span className={`min-w-0 max-w-[40%] shrink overflow-hidden ${done ? 'opacity-40' : ''}`}>
+                <LabelChips labels={row.label_details} maxVisible={2} className="flex-nowrap" />
+              </span>
+            )}
             <span className="shrink-0 ml-auto flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
               <span className={`${watching ? 'opacity-100' : 'lg:opacity-0 lg:group-hover:opacity-100'} transition-opacity`}>
                 <WatchButton projectKey={row.project_key} itemNumber={row.item_number} namespaceSlug={namespaceOf?.(row)} isWatching={watching} />

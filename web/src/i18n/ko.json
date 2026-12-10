@@ -9,6 +9,8 @@
   "activity.deletedComment": "삭제함",
   "activity.linkedRepository": "저장소를 연결함",
   "activity.unlinkedRepository": "저장소 연결을 해제함",
+  "activity.labeled": "레이블을 추가함",
+  "activity.unlabeled": "레이블을 제거함",
   "activity.diff.added": "추가됨",
   "activity.diff.commentTitle": "댓글 편집 비교",
   "activity.diff.removed": "삭제됨",

@@ -1,4 +1,5 @@
 import type { ItemLabel, Label, LabelScope } from '@/api/labelTypes'
+import type { WorkItemEvent } from '@/api/workitems'
 
 /** The palette the label colour picker offers; the first is the default. Kept equal to the one in migration 000085. */
 export const LABEL_PRESET_COLORS: readonly string[] = [
@@ -190,4 +191,31 @@ export function sameLabelIds(a: ItemLabel[], b: ItemLabel[]): boolean {
   if (a.length !== b.length) return false
   const ids = new Set(a.map((l) => l.id))
   return b.every((l) => ids.has(l.id))
+}
+
+const DEFAULT_LABEL_COLOR = LABEL_PRESET_COLORS[0]
+const LABEL_SCOPES: readonly string[] = ['global', 'namespace', 'project', 'repository']
+
+/**
+ * The label a `labeled` or `unlabeled` event names, for drawing a chip. The event's snapshot
+ * carries everything, so the timeline needs no label list; with `live` (the labels that reach
+ * the project) a label that still exists shows under its current name and colour, so a rename
+ * reaches old events. Null for another event type or a snapshot with no name.
+ */
+export function labelFromEvent(
+  event: Pick<WorkItemEvent, 'event_type' | 'metadata'>,
+  live?: Label[],
+): Pick<ItemLabel, 'name' | 'color' | 'scope' | 'repository_name'> | null {
+  if (event.event_type !== 'labeled' && event.event_type !== 'unlabeled') return null
+  const meta = event.metadata ?? {}
+  if (typeof meta.label_name !== 'string') return null
+
+  const current = typeof meta.label_id === 'string' ? live?.find((l) => l.id === meta.label_id) : undefined
+  if (current) {
+    return { name: current.name, color: current.color, scope: current.scope, repository_name: current.repository_name }
+  }
+  const color = typeof meta.label_color === 'string' && isHexColor(meta.label_color) ? meta.label_color : DEFAULT_LABEL_COLOR
+  const scope = typeof meta.label_scope === 'string' && LABEL_SCOPES.includes(meta.label_scope) ? (meta.label_scope as LabelScope) : 'project'
+  const repository_name = typeof meta.repository_name === 'string' ? meta.repository_name : undefined
+  return { name: meta.label_name, color, scope, repository_name }
 }

@@ -98,6 +98,12 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	if _, _, err := assistantModelSetting(key, value); err != nil {
 		return nil, err
 	}
+	// The assistant's credential picks which one claude processes bill.
+	if key == model.SettingAssistantAuth {
+		if _, err := assistantAuthSetting(value); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
 		return nil, err

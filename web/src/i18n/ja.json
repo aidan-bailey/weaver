@@ -501,6 +501,8 @@
   "errors.assistant_model_invalid": "opus や claude-opus-5-5 などのモデルのエイリアスまたは ID を入力してください。",
   "errors.assistant_temp_effort_invalid": "一時チャットの推論レベルは {{allowed}} のいずれかにしてください。",
   "errors.assistant_temp_model_invalid": "一時チャット用に sonnet や claude-sonnet-5-5 などのモデルのエイリアスまたは ID を入力してください。",
+  "errors.assistant_auth_invalid": "サブスクリプションか API キーを選択してください。",
+  "errors.assistant_api_key_missing": "アシスタントは API キーを使うよう設定されていますが、アシスタントのコンテナーにキーがありません。ASSISTANT_ANTHROPIC_API_KEY を設定するか、サブスクリプションに戻してください。",
   "errors.assistant_skill_unknown": "不明なスキル {{name}}",
   "errors.assistant_skill_name_invalid": "1〜64 文字の小文字、数字、ハイフンで、先頭は文字か数字にしてください。",
   "errors.assistant_skill_name_reserved": "「me」は予約されているため使えません。",

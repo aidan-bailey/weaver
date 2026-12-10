@@ -267,6 +267,58 @@ func TestSystemSettingSetHandler_AssistantModelSettings(t *testing.T) {
 	}
 }
 
+// assistant_auth picks the credential a claude process starts with, so only
+// its two values are stored.
+func TestSystemSettingSetHandler_AssistantAuth(t *testing.T) {
+	cases := []struct {
+		body   string
+		status int
+	}{
+		{`{"value":"subscription"}`, http.StatusOK},
+		{`{"value":"api_key"}`, http.StatusOK},
+		{`{"value":"API_KEY"}`, http.StatusBadRequest},
+		{`{"value":""}`, http.StatusBadRequest},
+		{`{"value":1}`, http.StatusBadRequest},
+		{`{"value":null}`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.body, func(t *testing.T) {
+			h, repo := systemSettingTestSetup(t)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/assistant_auth", bytes.NewBufferString(tc.body))
+			req = req.WithContext(withChiParam(sysAdminCtx(), "key", "assistant_auth"))
+			w := httptest.NewRecorder()
+
+			h.Set(w, req)
+
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			stored, ok := repo.settings["assistant_auth"]
+			if tc.status == http.StatusOK {
+				var sent struct {
+					Value json.RawMessage `json:"value"`
+				}
+				_ = json.Unmarshal([]byte(tc.body), &sent)
+				if !ok || string(stored.Value) != string(sent.Value) {
+					t.Fatalf("stored %v, want %s", stored, sent.Value)
+				}
+				return
+			}
+			var resp struct {
+				Error struct {
+					ErrorKey string `json:"error_key"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.ErrorKey != "assistant_auth_invalid" {
+				t.Fatalf("error_key %q, want assistant_auth_invalid (%v): %s", resp.Error.ErrorKey, err, w.Body.String())
+			}
+			if ok {
+				t.Fatalf("a refused value was stored: %s", stored.Value)
+			}
+		})
+	}
+}
+
 func TestSystemSettingSetHandler_Forbidden(t *testing.T) {
 	h, _ := systemSettingTestSetup(t)
 

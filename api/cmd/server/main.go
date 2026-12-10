@@ -492,11 +492,11 @@ func main() {
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
-		var on bool
-		if key != model.SettingAssistantEnabled || (json.Unmarshal(value, &on) == nil && on) {
+		if !service.AssistantSettingStopsChats(key, value) {
 			return
 		}
-		// Switched off: stop every process and revoke its key, off the request.
+		// Switched off, or the credential changed: stop every process and
+		// revoke its key, off the request. A chat picks up on its next message.
 		go func() {
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()

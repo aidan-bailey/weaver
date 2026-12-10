@@ -327,6 +327,7 @@ type asvRunner struct {
 	streamErr error
 	after     int64 // TurnAccepted.After for the next turns
 	statusErr error
+	apiKeySet bool // what Status reports as APIKeySet
 }
 
 func newAsvRunner() *asvRunner {
@@ -340,7 +341,7 @@ func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
 	if r.statusErr != nil {
 		return assistant.Status{}, r.statusErr
 	}
-	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium"}, nil
+	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium", APIKeySet: r.apiKeySet}, nil
 }
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
@@ -2828,5 +2829,116 @@ func TestAssistant_SweepDeletesStaleTemp(t *testing.T) {
 	}
 	if !exists(liveStale) || !exists(recent) || !exists(e.admin.UserID) {
 		t.Fatalf("kept: live %v recent %v general %v", exists(liveStale), exists(recent), exists(e.admin.UserID))
+	}
+}
+
+// Every turn carries the assistant_auth setting, subscription when unset, in
+// a General chat and a temp chat alike.
+func TestAssistant_SendCarriesAuthSetting(t *testing.T) {
+	cases := map[string]struct {
+		stored json.RawMessage
+		want   string
+	}{
+		"unset":        {nil, "subscription"},
+		"api key":      {json.RawMessage(`"api_key"`), "api_key"},
+		"subscription": {json.RawMessage(`"subscription"`), "subscription"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			if tc.stored != nil {
+				e.settings.values[model.SettingAssistantAuth] = tc.stored
+			}
+			ctx := context.Background()
+			if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "general", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.svc.Send(ctx, e.admin, e.tempConv(t, e.admin), "temp", nil); err != nil {
+				t.Fatal(err)
+			}
+			turns := e.runner.turnsCopy()
+			if len(turns) != 2 || turns[0].Auth != tc.want || turns[1].Auth != tc.want {
+				t.Fatalf("turns sent auth %+v, want %q", turns, tc.want)
+			}
+		})
+	}
+}
+
+// No silent fallback: an assistant_auth that can't be read, or holds a value
+// no longer valid, refuses the turn before a key is minted, never sending it
+// as the subscription.
+func TestAssistant_SendRefusesUnreadableAuth(t *testing.T) {
+	cases := map[string]func(e *asvEnv){
+		"read error":    func(e *asvEnv) { e.settings.errs[model.SettingAssistantAuth] = errors.New("db down") },
+		"invalid value": func(e *asvEnv) { e.settings.values[model.SettingAssistantAuth] = json.RawMessage(`"key"`) },
+	}
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			set(e)
+			if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err == nil {
+				t.Fatal("the turn was sent")
+			}
+			if turns := e.runner.turnsCopy(); len(turns) != 0 {
+				t.Fatalf("the runner got %+v", turns)
+			}
+			if minted, _ := e.keys.counts(); minted != 0 {
+				t.Fatalf("minted %d keys", minted)
+			}
+		})
+	}
+}
+
+func TestAssistant_SendAPIKeyMissing(t *testing.T) {
+	e := newAsvEnv(t)
+	e.settings.values[model.SettingAssistantAuth] = json.RawMessage(`"api_key"`)
+	e.runner.sendErrs = []error{assistant.ErrAPIKeyMissing}
+	_, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil)
+	if errKey(err) != "assistant_api_key_missing" || !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("got %v", err)
+	}
+	if minted, revoked := e.keys.counts(); minted != 1 || revoked != 1 {
+		t.Fatalf("minted %d revoked %d", minted, revoked)
+	}
+}
+
+func TestAssistant_StatusReportsAuth(t *testing.T) {
+	e := newAsvEnv(t)
+	st, err := e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.AuthSetting != "subscription" || st.APIKeySet {
+		t.Fatalf("unset: %+v %v", st, err)
+	}
+	e.settings.values[model.SettingAssistantAuth] = json.RawMessage(`"api_key"`)
+	e.runner.mu.Lock()
+	e.runner.apiKeySet = true
+	e.runner.mu.Unlock()
+	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.AuthSetting != "api_key" || !st.APIKeySet {
+		t.Fatalf("set: %+v %v", st, err)
+	}
+	// The setting still shows while the runner is down.
+	e.runner.mu.Lock()
+	e.runner.statusErr = assistant.ErrRunnerUnreachable
+	e.runner.mu.Unlock()
+	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.Reachable || st.AuthSetting != "api_key" {
+		t.Fatalf("unreachable: %+v %v", st, err)
+	}
+}
+
+func TestAssistantSettingStopsChats(t *testing.T) {
+	cases := []struct {
+		key   string
+		value string
+		want  bool
+	}{
+		{model.SettingAssistantAuth, `"api_key"`, true},
+		{model.SettingAssistantAuth, `"subscription"`, true},
+		{model.SettingAssistantEnabled, `false`, true},
+		{model.SettingAssistantEnabled, `true`, false},
+		{model.SettingAssistantModel, `"opus"`, false},
+	}
+	for _, tc := range cases {
+		if got := AssistantSettingStopsChats(tc.key, json.RawMessage(tc.value)); got != tc.want {
+			t.Errorf("%s=%s: %t, want %t", tc.key, tc.value, got, tc.want)
+		}
 	}
 }

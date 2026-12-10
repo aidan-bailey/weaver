@@ -501,6 +501,8 @@
   "errors.assistant_model_invalid": "أدخل اسمًا مستعارًا للنموذج أو معرّفه، مثل opus أو claude-opus-5-5.",
   "errors.assistant_temp_effort_invalid": "يجب أن يكون جهد المحادثة المؤقتة إحدى القيم التالية: {{allowed}}.",
   "errors.assistant_temp_model_invalid": "أدخل اسمًا مستعارًا للنموذج أو معرّفه للمحادثات المؤقتة، مثل sonnet أو claude-sonnet-5-5.",
+  "errors.assistant_auth_invalid": "اختر الاشتراك أو مفتاح API.",
+  "errors.assistant_api_key_missing": "تم ضبط المساعد لاستخدام مفتاح API، لكن حاوية المساعد لا تحتوي على أي مفتاح. عيّن ASSISTANT_ANTHROPIC_API_KEY أو عُد إلى الاشتراك.",
   "errors.assistant_skill_unknown": "مهارة غير معروفة {{name}}",
   "errors.assistant_skill_name_invalid": "استخدم من 1 إلى 64 حرفًا صغيرًا أو رقمًا أو شرطة، على أن يبدأ بحرف أو رقم.",
   "errors.assistant_skill_name_reserved": "الاسم «me» محجوز.",

@@ -501,6 +501,8 @@
   "errors.assistant_model_invalid": "Introduzca un alias o ID de modelo, como opus o claude-opus-5-5.",
   "errors.assistant_temp_effort_invalid": "El esfuerzo de los chats temporales debe ser uno de estos valores: {{allowed}}.",
   "errors.assistant_temp_model_invalid": "Introduzca un alias o ID de modelo para los chats temporales, como sonnet o claude-sonnet-5-5.",
+  "errors.assistant_auth_invalid": "Elija la suscripción o la clave de API.",
+  "errors.assistant_api_key_missing": "El asistente está configurado para usar una clave de API, pero el contenedor del asistente no tiene ninguna. Defina ASSISTANT_ANTHROPIC_API_KEY o vuelva a la suscripción.",
   "errors.assistant_skill_unknown": "Habilidad desconocida {{name}}",
   "errors.assistant_skill_name_invalid": "Usa de 1 a 64 letras minúsculas, dígitos o guiones, empezando por una letra o un dígito.",
   "errors.assistant_skill_name_reserved": "El nombre «me» está reservado.",

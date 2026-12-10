@@ -501,6 +501,8 @@
   "errors.assistant_model_invalid": "Saisissez un alias ou un identifiant de modèle, par exemple opus ou claude-opus-5-5.",
   "errors.assistant_temp_effort_invalid": "L'effort des conversations temporaires doit être l'une des valeurs suivantes : {{allowed}}.",
   "errors.assistant_temp_model_invalid": "Saisissez un alias ou un identifiant de modèle pour les conversations temporaires, par exemple sonnet ou claude-sonnet-5-5.",
+  "errors.assistant_auth_invalid": "Choisissez l'abonnement ou la clé API.",
+  "errors.assistant_api_key_missing": "L'assistant est configuré pour utiliser une clé API, mais le conteneur de l'assistant n'en a aucune. Définissez ASSISTANT_ANTHROPIC_API_KEY ou revenez à l'abonnement.",
   "errors.assistant_skill_unknown": "Compétence inconnue {{name}}",
   "errors.assistant_skill_name_invalid": "Utilisez de 1 à 64 lettres minuscules, chiffres ou tirets, en commençant par une lettre ou un chiffre.",
   "errors.assistant_skill_name_reserved": "Le nom « me » est réservé.",

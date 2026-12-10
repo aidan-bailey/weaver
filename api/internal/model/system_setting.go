@@ -59,6 +59,10 @@ const (
 	// whatever the main settings and the runner's defaults say.
 	SettingAssistantTempModel  = "assistant_temp_model"
 	SettingAssistantTempEffort = "assistant_temp_effort"
+	// SettingAssistantAuth (a JSON string) chooses the credential new claude
+	// processes use: "subscription" (the default, and what unset means) or
+	// "api_key" (ASSISTANT_ANTHROPIC_API_KEY on the assistant container).
+	SettingAssistantAuth = "assistant_auth"
 )
 
 // SMTPEncryption constants for the Encryption field of SMTPConfig.

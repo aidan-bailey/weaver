@@ -1,0 +1,127 @@
+import { describe, it, expect } from 'vitest'
+import type { IssueFilter, IssueRepo, IssueSummaryRepo } from '@/api/githubIssues'
+import {
+  issueRef,
+  issuePagePath,
+  parseIssueRoute,
+  issueFilterFromParams,
+  issueFilterToParams,
+  issueSyncLine,
+  issueSummaryPollMs,
+  latestIssueSync,
+  labelChipStyle,
+  safeLinkHref,
+  safeImageSrc,
+  issueStateKey,
+} from './githubIssues'
+
+const A: IssueRepo = { id: 'a', name: 'api', full_name: 'acme/api' }
+const B: IssueRepo = { id: 'b', name: 'API', full_name: 'other/API' }
+const W: IssueRepo = { id: 'w', name: 'web', full_name: null }
+const repo = (over: Partial<IssueSummaryRepo['sync']>, base = A): IssueSummaryRepo =>
+  ({ ...base, sync: { status: 'ok', error: null, last_synced_at: '2026-12-10T10:00:00Z', caught_up: true, ...over } })
+const UUID = '0193b3a0-0000-7000-8000-000000000001'
+
+describe('issueRef', () => {
+  it('uses the catalog name', () => expect(issueRef({ repository: A, number: 214 }, [A, W])).toBe('api#214'))
+  it('uses the full name when another repository shares the name, whatever the case', () => {
+    expect(issueRef({ repository: A, number: 214 }, [A, B])).toBe('acme/api#214')
+    expect(issueRef({ repository: B, number: 3 }, [A, B])).toBe('other/API#3')
+  })
+  it('falls back to the name when there is no full name', () =>
+    expect(issueRef({ repository: W, number: 1 }, [W, { ...W, id: 'x' }])).toBe('web#1'))
+  it('does not count the repository itself as a clash', () =>
+    expect(issueRef({ repository: A, number: 1 }, [A, { ...A }])).toBe('api#1'))
+})
+
+describe('parseIssueRoute', () => {
+  it('accepts a UUID and a positive number', () => expect(parseIssueRoute(UUID, '214')).toEqual({ repoId: UUID, number: 214 }))
+  it.each([[undefined, '1'], ['#', '1'], ['not-a-uuid', '1'], [UUID, undefined], [UUID, '0'], [UUID, '-1'], [UUID, '1.5'],
+    [UUID, '1e3'], [UUID, ' 1'], [UUID, '2147483648'], [UUID, '99999999999999999999']])('rejects %s / %s', (r, n) =>
+    expect(parseIssueRoute(r, n)).toBeNull())
+  it('accepts the largest number', () => expect(parseIssueRoute(UUID, '2147483647')?.number).toBe(2147483647))
+})
+
+describe('issue filter params', () => {
+  it('reads the known params and drops the rest', () => {
+    const f = issueFilterFromParams(new URLSearchParams(`state=closed&repository=${UUID}&label=bug&assignee=octo&q=%20login%20&x=1`))
+    expect(f).toEqual({ state: 'closed', repository: UUID, label: 'bug', assignee: 'octo', q: 'login' })
+  })
+  it('treats open, an unknown state and a repository that is not a UUID as unset', () => {
+    expect(issueFilterFromParams(new URLSearchParams('state=open&repository=1'))).toEqual({})
+    expect(issueFilterFromParams(new URLSearchParams('state=bogus'))).toEqual({})
+  })
+  it('round-trips, omitting defaults', () => {
+    expect(issueFilterToParams({ state: 'open', q: '' }).toString()).toBe('')
+    const f: IssueFilter = { state: 'all', label: 'good first issue', q: '#12' }
+    expect(issueFilterFromParams(issueFilterToParams(f))).toEqual(f)
+  })
+})
+
+describe('issueSyncLine', () => {
+  it('is quiet when every repository is synced', () =>
+    expect(issueSyncLine([repo({})])).toEqual({ syncing: false, firstSync: false, lastSyncedAt: '2026-12-10T10:00:00Z', errors: [] }))
+  it('reports the oldest sync among healthy repositories', () => {
+    const line = issueSyncLine([repo({ last_synced_at: '2026-12-10T10:00:00Z' }), repo({ last_synced_at: '2026-12-10T09:00:00Z' }, W)])
+    expect(line.lastSyncedAt).toBe('2026-12-10T09:00:00Z')
+  })
+  it('marks syncing and a first sync', () => {
+    expect(issueSyncLine([repo({ status: 'syncing' })]).syncing).toBe(true)
+    expect(issueSyncLine([repo({ status: 'pending', caught_up: false, last_synced_at: null })])).toMatchObject({ syncing: true, firstSync: true, lastSyncedAt: null })
+    expect(issueSyncLine([repo({ status: 'ok', caught_up: false })]).firstSync).toBe(true)
+  })
+  it('lists failing repositories with their error key, and does not call a failed backfill a first sync', () => {
+    const line = issueSyncLine([repo({ status: 'error', error: 'repo_issues_forbidden', caught_up: false, last_synced_at: null })])
+    expect(line.errors.map((e) => e.key)).toEqual(['errors.repo_issues_forbidden'])
+    expect(line.firstSync).toBe(false)
+    expect(line.lastSyncedAt).toBeNull()
+    expect(issueSyncLine([repo({ status: 'error', error: null })]).errors[0].key).toBe('issues.sync.failed')
+  })
+  it('is empty for no repositories', () =>
+    expect(issueSyncLine([])).toEqual({ syncing: false, firstSync: false, lastSyncedAt: null, errors: [] }))
+})
+
+describe('issueSummaryPollMs and latestIssueSync', () => {
+  it('polls fast while syncing, slower during a first sync, slowly otherwise', () => {
+    expect(issueSummaryPollMs([repo({ status: 'pending' })])).toBe(5000)
+    expect(issueSummaryPollMs([repo({ caught_up: false })])).toBe(15000)
+    expect(issueSummaryPollMs([repo({})])).toBe(60000)
+    expect(issueSummaryPollMs([repo({ status: 'error', caught_up: false })])).toBe(60000)
+  })
+  it('returns the newest sync, or an empty string', () => {
+    expect(latestIssueSync([repo({ last_synced_at: '2026-12-10T09:00:00Z' }), repo({ last_synced_at: '2026-12-10T10:00:00Z' })])).toBe('2026-12-10T10:00:00Z')
+    expect(latestIssueSync([repo({ last_synced_at: null })])).toBe('')
+  })
+})
+
+describe('labelChipStyle', () => {
+  it('picks white text on a dark colour and black on a light one', () => {
+    expect(labelChipStyle('d73a4a')).toEqual({ backgroundColor: '#d73a4a', color: '#ffffff' })
+    expect(labelChipStyle('FFFFFF')).toEqual({ backgroundColor: '#FFFFFF', color: '#000000' })
+  })
+  it.each(['', 'red', 'd73a4', 'd73a4a0', '#d73a4a', 'd73a4a;background:url(x)', 'zzzzzz'])('refuses %s', (c) =>
+    expect(labelChipStyle(c)).toBeNull())
+})
+
+describe('safeLinkHref and safeImageSrc', () => {
+  it('pass absolute web URLs', () => {
+    expect(safeLinkHref('https://example.com/a')).toBe('https://example.com/a')
+    expect(safeLinkHref('HTTP://example.com')).toBe('HTTP://example.com')
+    expect(safeImageSrc('https://example.com/a.png')).toBe('https://example.com/a.png')
+  })
+  it.each([undefined, '', '/api/v1/auth/me', 'api/v1/x', '//evil.example/x', 'javascript:alert(1)', 'data:text/html,x',
+    ' https://example.com', 'mailto:a@b.c', '#anchor'])('refuse %s', (u) => {
+    expect(safeLinkHref(u)).toBeNull()
+    expect(safeImageSrc(u)).toBeNull()
+  })
+  it('refuses a plain-http image', () => expect(safeImageSrc('http://example.com/a.png')).toBeNull())
+})
+
+describe('issuePagePath and issueStateKey', () => {
+  it('builds the page path', () => expect(issuePagePath('/d/projects/TF', UUID, 7)).toBe(`/d/projects/TF/issues/${UUID}/7`))
+  it('names the state', () => {
+    expect(issueStateKey({ state: 'open', state_reason: null })).toBe('issues.state.open')
+    expect(issueStateKey({ state: 'closed', state_reason: 'completed' })).toBe('issues.state.closed')
+    expect(issueStateKey({ state: 'closed', state_reason: 'not_planned' })).toBe('issues.state.notPlanned')
+  })
+})

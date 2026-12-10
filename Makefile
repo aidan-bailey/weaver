@@ -1,4 +1,4 @@
-.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
+.PHONY: build push help setup setup-shell dev dev-stop dev-db dev-api dev-web dev-worker dev-seed up down logs logs-api migrate migrate-new test test-api test-db test-mcp test-graphiti test-web test-e2e test-e2e-dev test-e2e-report test-storage-migration check-env check-tools check-tools-api check-tools-web check-toolchain check-air release build-mcp build-mcp-linux build-mcp-darwin build-mcp-windows build-mcpb build-worker lint-ci lint-docs
 
 # Required environment variables (checked by sourcing .env)
 REQUIRED_VARS := POSTGRES_USER POSTGRES_PASSWORD MINIO_ROOT_USER MINIO_ROOT_PASSWORD JWT_SECRET DATABASE_URL STORAGE_ACCESS_KEY STORAGE_SECRET_KEY
@@ -393,6 +393,9 @@ test-api: check-tools-api ## Run Go API tests
 	@total=$$(sed -n 's/.*coverage: \([0-9.]*\)%.*/\1/p' /tmp/weaver-test-output.txt | awk '{s+=$$1; n++} END {if(n>0) printf "%.1f", s/n; else print "0"}'); \
 	printf "$(LIGHT_BLUE)   %-40s %s%%$(RESET)\n" "TOTAL (avg)" "$$total"
 	@printf "$(GREEN)## Go tests passed$(RESET)\n"
+
+test-db: check-tools-api ## Run the DB-backed Go tests (TestDB_*) against a throwaway Postgres container (Docker)
+	bash scripts/db-test.sh
 
 test-mcp: check-tools-api ## Run Go MCP server tests
 	@echo ""

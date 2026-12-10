@@ -130,6 +130,10 @@ export interface AssistantStatusView {
   auth_setting?: 'subscription' | 'api_key'
   /** Whether the runner has an Anthropic API key (ASSISTANT_ANTHROPIC_API_KEY); says nothing about whether it works. */
   api_key_set?: boolean
+  /** The admin's assistant_context7 setting: whether new chats get Context7's library docs lookups. */
+  context7_setting?: boolean
+  /** Whether the runner has a Context7 key (ASSISTANT_CONTEXT7_API_KEY); says nothing about whether it works. */
+  context7_key_set?: boolean
   /** Weaver's configured BASE_URL, which the assistant's links are built from. */
   web_url?: string
 }

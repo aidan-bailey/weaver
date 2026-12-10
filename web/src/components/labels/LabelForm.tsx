@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { useSuppressShortcuts } from '@/hooks/useSuppressShortcuts'
 import type { LabelInput } from '@/api/labelTypes'
-import { LABEL_PRESET_COLORS, isHexColor } from '@/utils/labels'
+import { LABEL_PRESET_COLORS, isHexColor, labelNameHasComma, normalizeHexInput } from '@/utils/labels'
 import { LabelChip } from './LabelChip'
 
 interface LabelFormProps {
@@ -15,13 +15,15 @@ interface LabelFormProps {
   pending?: boolean
   onSubmit: (input: LabelInput) => void
   onCancel: () => void
+  /** Padding of the form's own box; a form that sits in a dialog passes `p-0`. */
+  className?: string
 }
 
 /**
  * Name, description and colour of a label, with a live chip. Not a `<form>` element: it sits inside
  * popovers that may themselves be inside a form, so Enter submits it by key handling instead.
  */
-export function LabelForm({ initial, submitLabel, error, pending = false, onSubmit, onCancel }: LabelFormProps) {
+export function LabelForm({ initial, submitLabel, error, pending = false, onSubmit, onCancel, className = 'p-3' }: LabelFormProps) {
   const { t } = useTranslation()
   const id = useId()
   const [name, setName] = useState(initial?.name ?? '')
@@ -29,8 +31,10 @@ export function LabelForm({ initial, submitLabel, error, pending = false, onSubm
   const [color, setColor] = useState(initial?.color ?? LABEL_PRESET_COLORS[0])
   useSuppressShortcuts()
 
-  const valid = name.trim() !== '' && isHexColor(color)
-  const previewColor = isHexColor(color) ? color : LABEL_PRESET_COLORS[0]
+  const nameHasComma = labelNameHasComma(name)
+  const hexValid = isHexColor(color)
+  const valid = name.trim() !== '' && !nameHasComma && hexValid
+  const previewColor = hexValid ? color : LABEL_PRESET_COLORS[0]
 
   function submit() {
     if (!valid || pending) return
@@ -52,7 +56,7 @@ export function LabelForm({ initial, submitLabel, error, pending = false, onSubm
   }
 
   return (
-    <div className="space-y-3 p-3" onKeyDown={handleKeyDown}>
+    <div className={`space-y-3 ${className}`} onKeyDown={handleKeyDown}>
       <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
         <span>{t('labels.form.preview')}</span>
         <LabelChip label={{ name: name.trim() || t('labels.form.name'), color: previewColor, scope: 'project' }} />
@@ -65,6 +69,8 @@ export function LabelForm({ initial, submitLabel, error, pending = false, onSubm
         value={name}
         maxLength={100}
         onChange={(e) => setName(e.target.value)}
+        error={nameHasComma ? t('errors.label_name_has_comma') : undefined}
+        aria-invalid={nameHasComma}
         disabled={pending}
       />
       <Input
@@ -102,9 +108,9 @@ export function LabelForm({ initial, submitLabel, error, pending = false, onSubm
         value={color}
         maxLength={7}
         spellCheck={false}
-        onChange={(e) => setColor(e.target.value)}
-        aria-invalid={!isHexColor(color)}
-        className={isHexColor(color) ? '' : 'border-red-400!'}
+        onChange={(e) => setColor(normalizeHexInput(e.target.value))}
+        error={hexValid ? undefined : t('errors.label_color_invalid')}
+        aria-invalid={!hexValid}
         disabled={pending}
       />
       {error && (

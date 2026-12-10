@@ -1,4 +1,4 @@
-import type { ItemLabel, Label, LabelScope } from '@/api/labelTypes'
+import type { ItemLabel, Label, LabelScope, LabelScopeRef } from '@/api/labelTypes'
 import type { WorkItemEvent } from '@/api/workitems'
 
 /** The palette the label colour picker offers; the first is the default. Kept equal to the one in migration 000085. */
@@ -18,6 +18,17 @@ export const LABEL_PRESET_COLORS: readonly string[] = [
 /** True for `#rrggbb`, in either case. */
 export function isHexColor(value: string): boolean {
   return /^#[0-9a-fA-F]{6}$/.test(value)
+}
+
+/** A colour typed or pasted as six hex digits without the `#` gets one; anything else is returned as typed, minus surrounding spaces. */
+export function normalizeHexInput(value: string): string {
+  const trimmed = value.trim()
+  return /^[0-9a-fA-F]{6}$/.test(trimmed) ? `#${trimmed}` : trimmed
+}
+
+/** True when the name has a comma, which the API rejects because a list of names is comma-separated. */
+export function labelNameHasComma(name: string): boolean {
+  return name.includes(',')
 }
 
 type RGB = [number, number, number]
@@ -218,4 +229,28 @@ export function labelFromEvent(
   const scope = typeof meta.label_scope === 'string' && LABEL_SCOPES.includes(meta.label_scope) ? (meta.label_scope as LabelScope) : 'project'
   const repository_name = typeof meta.repository_name === 'string' ? meta.repository_name : undefined
   return { name: meta.label_name, color, scope, repository_name }
+}
+
+/** True when the label lives at exactly the scope `ref` names: the same namespace slug, project key or repository id. */
+export function isOwnLabel(label: Label, ref: LabelScopeRef): boolean {
+  if (label.scope !== ref.scope) return false
+  switch (ref.scope) {
+    case 'global':
+      return true
+    case 'namespace':
+      return label.namespace === ref.namespace
+    case 'repository':
+      return label.repository_id === ref.repositoryId
+    case 'project':
+      // A project label carries its key but not its namespace; the list is one project's, so the key is enough.
+      return label.project_key === ref.projectKey
+  }
+}
+
+/** Splits a collection into the labels managed at `ref` and those that reach it from elsewhere, each in list order. */
+export function splitOwnLabels(labels: Label[], ref: LabelScopeRef): { own: Label[]; inherited: Label[] } {
+  const own: Label[] = []
+  const inherited: Label[] = []
+  for (const l of labels) (isOwnLabel(l, ref) ? own : inherited).push(l)
+  return { own, inherited }
 }

@@ -261,9 +261,11 @@ describe('buildNavigationCatalog — system admin gate', () => {
       'admin.sidebar.integrations',
       'admin.sidebar.repositories',
       'admin.sidebar.features',
+      'admin.sidebar.labels',
       'admin.sidebar.assistantSkills',
     ])
     expect(admin[4].target).toEqual({ kind: 'route', to: '/admin/api-keys' })
+    expect(admin[8].target).toEqual({ kind: 'route', to: '/admin/labels' })
   })
 
   it('omits System Settings for a non-admin, and for no user at all', () => {

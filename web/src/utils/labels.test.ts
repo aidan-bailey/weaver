@@ -10,10 +10,14 @@ import {
   filterLabels,
   groupLabels,
   isHexColor,
+  isOwnLabel,
   labelChipColors,
   labelFromEvent,
   labelDisplayName,
+  labelNameHasComma,
+  normalizeHexInput,
   qualifiedLabelName,
+  splitOwnLabels,
   splitVisible,
 } from './labels'
 import type { Label } from '@/api/labelTypes'
@@ -294,5 +298,70 @@ describe('labelFromEvent', () => {
     const l = labelFromEvent(event('labeled', { label_name: 'x', label_scope: 'weird', repository_name: 3 }))
     expect(l?.scope).toBe('project')
     expect(l?.repository_name).toBeUndefined()
+  })
+})
+
+describe('isOwnLabel and splitOwnLabels', () => {
+  const global = label({ name: 'security', scope: 'global' })
+  const ns = label({ name: 'blocked', scope: 'namespace', namespace: 'personal' })
+  const otherNs = label({ name: 'blocked', scope: 'namespace', namespace: 'work' })
+  const bug = label({ name: 'bug', scope: 'project', project_key: 'ADEVT' })
+  const apiRepoA = label({ id: 'a', name: 'api', scope: 'repository', repository_id: 'repo-a', repository_name: 'weaver' })
+  const apiRepoB = label({ id: 'b', name: 'api', scope: 'repository', repository_id: 'repo-b', repository_name: 'weaver' })
+  const all = [bug, ns, global, apiRepoA, apiRepoB]
+
+  it('splits a project list into the project labels and what reaches it from elsewhere', () => {
+    const { own, inherited } = splitOwnLabels(all, { scope: 'project', namespace: 'personal', projectKey: 'ADEVT' })
+    expect(own).toEqual([bug])
+    expect(inherited).toEqual([ns, global, apiRepoA, apiRepoB])
+  })
+
+  it('does not take another project\'s label for the project\'s own', () => {
+    const other = label({ name: 'bug', scope: 'project', project_key: 'OTHER' })
+    expect(isOwnLabel(other, { scope: 'project', projectKey: 'ADEVT' })).toBe(false)
+  })
+
+  it('splits a namespace list: the namespace\'s labels are own, global ones inherited', () => {
+    const { own, inherited } = splitOwnLabels([ns, global], { scope: 'namespace', namespace: 'personal' })
+    expect(own).toEqual([ns])
+    expect(inherited).toEqual([global])
+    expect(isOwnLabel(otherNs, { scope: 'namespace', namespace: 'personal' })).toBe(false)
+  })
+
+  it('treats a repository\'s labels as own by repository id, not by name', () => {
+    const ref = { scope: 'repository', namespace: 'personal', repositoryId: 'repo-a' } as const
+    const { own, inherited } = splitOwnLabels([apiRepoA, apiRepoB, ns, global], ref)
+    expect(own).toEqual([apiRepoA])
+    expect(inherited).toEqual([apiRepoB, ns, global])
+  })
+
+  it('treats every global label as own in a global list', () => {
+    const { own, inherited } = splitOwnLabels([global], { scope: 'global' })
+    expect(own).toEqual([global])
+    expect(inherited).toEqual([])
+  })
+})
+
+describe('normalizeHexInput', () => {
+  it('adds the # to six hex digits typed or pasted without it', () => {
+    expect(normalizeHexInput('2563EB')).toBe('#2563EB')
+    expect(normalizeHexInput('  2563eb ')).toBe('#2563eb')
+  })
+
+  it('leaves anything else as typed, apart from surrounding spaces', () => {
+    expect(normalizeHexInput('#2563eb')).toBe('#2563eb')
+    expect(normalizeHexInput('2563e')).toBe('2563e')
+    expect(normalizeHexInput('#25')).toBe('#25')
+    expect(normalizeHexInput('blue12')).toBe('blue12')
+    expect(normalizeHexInput('')).toBe('')
+  })
+})
+
+describe('labelNameHasComma', () => {
+  it('flags a comma anywhere in the name', () => {
+    expect(labelNameHasComma('a,b')).toBe(true)
+    expect(labelNameHasComma(',')).toBe(true)
+    expect(labelNameHasComma('plain name')).toBe(false)
+    expect(labelNameHasComma('')).toBe(false)
   })
 })

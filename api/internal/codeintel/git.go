@@ -72,17 +72,21 @@ func (g *Git) env(gitDir, workTree string) []string {
 }
 
 // lookPath finds git on g's own PATH, not the supervisor's.
-func (g *Git) lookPath() (string, error) {
-	for _, dir := range filepath.SplitList(g.pathEnv) {
+func (g *Git) lookPath() (string, error) { return lookPathIn(g.pathEnv, "git") }
+
+// lookPathIn finds the executable name in the directories of pathEnv, never
+// on the supervisor's own PATH, and returns its absolute path.
+func lookPathIn(pathEnv, name string) (string, error) {
+	for _, dir := range filepath.SplitList(pathEnv) {
 		if dir == "" {
 			continue
 		}
-		p := filepath.Join(dir, "git")
+		p := filepath.Join(dir, name)
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
 			return filepath.Abs(p)
 		}
 	}
-	return "", fmt.Errorf("git not found on PATH %q", g.pathEnv)
+	return "", fmt.Errorf("%s not found on PATH %q", name, pathEnv)
 }
 
 // gitExitError is a git call that ran and exited non-zero.

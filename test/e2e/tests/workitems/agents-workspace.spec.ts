@@ -108,7 +108,8 @@ test.describe('Agents workspace', () => {
         const key = testProject.key;
         const a = item.item_number;
         const b = await startTwoAgents(request, testUser, testProject, repo.id, a);
-        await api.setPreference(request, testUser.token, 'agent_dock_open', true);
+        await api.setPreference(request, testUser.token, 'dock_open', true);
+        await api.setPreference(request, testUser.token, 'dock_view', 'agent');
         const rowA = rowOf(page, idA);
         const rowB = rowOf(page, `${key}-${b}`);
 
@@ -142,12 +143,13 @@ test.describe('Agents workspace', () => {
         const key = testProject.key;
         const b = await startTwoAgents(request, testUser, testProject, repo.id, item.item_number);
         const idB = `${key}-${b}`;
-        await api.setPreference(request, testUser.token, 'agent_dock_open', true);
+        await api.setPreference(request, testUser.token, 'dock_open', true);
+        await api.setPreference(request, testUser.token, 'dock_view', 'agent');
 
         await page.goto(`/d/projects/${key}/items/${b}`);
         const dock = dockOf(page);
-        const chipB = dock.getByRole('link', { name: idB, exact: true });
-        await expect(chipB).toHaveAttribute('aria-current', 'true', { timeout: 15000 });
+        const namesB = new RegExp(`^${idB}( |$)`);
+        await expect(dock.getByTestId('dock-top-line')).toHaveText(namesB, { timeout: 15000 });
 
         await dock.getByRole('button', { name: 'Open in the agent workspace', exact: true }).click();
         await expect(page).toHaveURL(workspaceUrl(key, b));
@@ -161,7 +163,7 @@ test.describe('Agents workspace', () => {
         await page.getByRole('link', { name: 'Inbox', exact: true }).click();
         await expect(page).toHaveURL(/\/user\/inbox$/);
         await expect(dock).toBeVisible();
-        await expect(chipB).toHaveAttribute('aria-current', 'true', { timeout: 15000 });
+        await expect(dock.getByTestId('dock-top-line')).toHaveText(namesB, { timeout: 15000 });
       } finally {
         await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
       }

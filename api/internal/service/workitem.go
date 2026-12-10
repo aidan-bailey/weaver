@@ -74,6 +74,10 @@ type WorkItemRelationRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItemRelation, error)
 	ListByWorkItem(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelation, error)
 	ListByWorkItemWithDetails(ctx context.Context, workItemID uuid.UUID) ([]model.WorkItemRelationWithDetails, error)
+	// ListTouchingItems returns the relations with an end in itemIDs, with both
+	// ends' items, in (created_at, id) order. A relation whose end, or its
+	// project, is soft-deleted is left out.
+	ListTouchingItems(ctx context.Context, itemIDs []uuid.UUID) ([]model.RelationWithEnds, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	// BlockingEdgeExists reports whether blockerID blocks blockedID, in either spelling.
 	BlockingEdgeExists(ctx context.Context, blockerID, blockedID uuid.UUID) (bool, error)
@@ -768,16 +772,8 @@ func (s *WorkItemService) ListAcross(ctx context.Context, info *model.AuthInfo, 
 		return nil, err
 	}
 
-	ids := make([]uuid.UUID, len(result.Items))
-	for i := range result.Items {
-		ids[i] = result.Items[i].ID
-	}
-	categories, err := s.items.CategoriesFor(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("loading status categories: %w", err)
-	}
-	for i := range result.Items {
-		result.Items[i].StatusCategory = categories[result.Items[i].ID]
+	if err := s.FillStatusCategories(ctx, result.Items); err != nil {
+		return nil, err
 	}
 
 	s.attachRepoSummaries(ctx, result.Items)

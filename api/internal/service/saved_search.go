@@ -246,7 +246,7 @@ func (s *SavedSearchService) requireRole(ctx context.Context, info *model.AuthIn
 
 func isValidViewMode(vm string) bool {
 	switch vm {
-	case "list", "board":
+	case "list", "board", "graph":
 		return true
 	}
 	return false

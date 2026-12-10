@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createAssistantAdmin, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -59,14 +59,13 @@ function transitionId(from: string, to: string): string {
   return t.id;
 }
 
-/** Starts the spec's admin on an empty conversation with the panel closed. */
+/** Starts the spec's admin on an empty conversation with the dock closed. */
 async function freshChat(request: APIRequestContext): Promise<void> {
   await setAssistantEnabled(request, getAdminToken(), true);
   const headers = { Authorization: `Bearer ${specAdmin().token}` };
   const res = await request.delete(`${BASE_URL}/api/v1/assistant/conversation`, { headers });
   if (!res.ok()) throw new Error(`New chat failed (${res.status()}): ${await res.text()}`);
-  await api.setPreference(request, specAdmin().token, 'assistant_open', false);
-  await api.setPreference(request, specAdmin().token, 'assistant_width', 420);
+  await resetDock(request, specAdmin().token);
 }
 
 async function adminTurns(request: APIRequestContext): Promise<StubTurn[]> {
@@ -132,7 +131,7 @@ test.describe('AI assistant: agentic workflow actions', () => {
     await freshChat(request);
     await openActionsPage(page);
     await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await expect(panel).toBeVisible();
     await expect(panel.getByTestId('assistant-input')).toHaveValue(
       `${SKILL_PREFIX}suggest agentic actions for the transitions of this workflow`,
@@ -145,7 +144,7 @@ test.describe('AI assistant: agentic workflow actions', () => {
     const before = (await adminTurns(request)).length;
     await openActionsPage(page);
     await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await send(panel, `${SKILL_PREFIX}draft action`);
 
     const approval = panel.getByTestId('assistant-approval');
@@ -172,7 +171,7 @@ test.describe('AI assistant: agentic workflow actions', () => {
     await openActionsPage(page);
     await expect(section(page, 'Open → Doing')).toContainText('0 actions');
     await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await send(panel, `${SKILL_PREFIX}draft action`);
 
     const approval = panel.getByTestId('assistant-approval');
@@ -188,7 +187,7 @@ test.describe('AI assistant: agentic workflow actions', () => {
     await freshChat(request);
     await openActionsPage(page);
     await page.getByRole('button', { name: 'Suggest a workflow', exact: true }).click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await send(panel, `${SKILL_PREFIX}improve prompt`);
 
     const approval = panel.getByTestId('assistant-approval');
@@ -214,7 +213,7 @@ test.describe('AI assistant: agentic workflow actions', () => {
     const open = section(page, 'Open → Doing');
     await open.getByRole('button').first().click();
     await open.getByRole('button', { name: 'Ask assistant', exact: true }).click();
-    const panel = page.getByTestId('assistant-panel');
+    const panel = page.getByTestId('dock');
     await expect(panel.getByTestId('assistant-input')).toHaveValue(
       `${SKILL_PREFIX}improve the prompt of the Start session action on Open → Doing (action ${action.id})`,
     );

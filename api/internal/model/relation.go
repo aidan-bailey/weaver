@@ -33,6 +33,35 @@ type WorkItemRelationWithDetails struct {
 	TargetPriority        string
 }
 
+// RelationItem is one end of a relation: the item's display fields, its
+// project and namespace, and its status category ("" when its status is missing
+// from the workflow). It has no JSON tags; the handler shapes the response.
+type RelationItem struct {
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	ProjectKey     string
+	NamespaceSlug  string
+	ItemNumber     int
+	Type           string
+	Title          string
+	Status         string
+	StatusCategory string
+}
+
+// RelationWithEnds is a relation with both of its ends' items.
+type RelationWithEnds struct {
+	WorkItemRelation
+	Source RelationItem
+	Target RelationItem
+}
+
+// ItemRelations is the relations that touch a page of work items, with the
+// items at their ends.
+type ItemRelations struct {
+	Relations    []WorkItemRelation
+	RelatedItems []RelationItem
+}
+
 // Relation type constants.
 const (
 	RelationBlocks     = "blocks"

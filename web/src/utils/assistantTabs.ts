@@ -1,23 +1,64 @@
 import type { AssistantItemRef, AssistantPageContext, AssistantTab } from '@/api/assistantTypes'
 
-// Pure state of the assistant panel's tab strip. The provider owns the React
-// state and the network calls; every decision about which tab is active lives
-// here so it can be unit-tested (design: docs/superpowers/specs/
-// 2026-12-03-item-bound-assistant-chats-design.md, "Which tab is active").
+// Pure state of the dock: which item (or General) it shows, and how its chat
+// stands. The provider owns the React state and the network calls; every
+// decision about what shows lives here so it can be unit-tested (designs:
+// docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md,
+// "Which tab is active", and 2026-12-09-assistant-and-agents-dock-design.md,
+// "The list" and "Which item the dock shows").
+
+/** How the dock came to an item: a visit to its page, or a pick in the list. */
+export type Origin = 'route' | 'pick'
+
+/** The dock's two views of an item: its assistant chat, or its agent. */
+export type DockView = 'assistant' | 'agent'
 
 export interface TabState {
   /** Conversation id of the active tab; null = General. */
   activeId: string | null
-  /** An item whose page is open but that has no conversation yet. */
+  /** An item with no conversation yet, shown with an empty chat. */
   draft: AssistantItemRef | null
-  /** The activeId to return to when the draft goes away. */
+  /** A visit's draft goes when the user leaves the page; a pick's stays until the panel shows something else. */
+  draftFrom: Origin
+  /** The activeId to return to when a visit's draft goes away. */
   beforeDraft: string | null
+  /**
+   * The item whose chat is being asked for (POST …/items/open); the panel shows it loading, and an
+   * answer for any other item is dropped. Never set together with a draft.
+   */
+  want: AssistantItemRef | null
+  wantFrom: Origin
+  /**
+   * An item the dock shows without its chat asked for: the agent view asks for nothing, so a pick
+   * or a visit there shows the item bare until the assistant view shows it. Never set together
+   * with a draft or a want.
+   */
+  bare: AssistantItemRef | null
+  /**
+   * The view this state shows whatever the kept view: 'assistant' after a Chats row or General,
+   * 'agent' after closing the shown chat of an item with an active agent. Null follows the kept
+   * view; the switch, the buttons, the shortcuts, the ways in and a move to another item clear it.
+   */
+  override: DockView | null
 }
 
-export const initialTabState: TabState = { activeId: null, draft: null, beforeDraft: null }
+export const initialTabState: TabState = {
+  activeId: null,
+  draft: null,
+  draftFrom: 'route',
+  beforeDraft: null,
+  want: null,
+  wantFrom: 'route',
+  bare: null,
+  override: null,
+}
 
 export function itemKey(ref: AssistantItemRef): string {
   return `${ref.namespace}/${ref.project_key}-${ref.number}`
+}
+
+function sameItem(a: AssistantItemRef | null, b: AssistantItemRef | null): boolean {
+  return !!a && !!b && itemKey(a) === itemKey(b)
 }
 
 /** The item the route shows, or null off an item page. */
@@ -26,46 +67,132 @@ export function routeItem(pc: AssistantPageContext | null): AssistantItemRef | n
   return { namespace: pc.namespace, project_key: pc.project_key, number: pc.item_number }
 }
 
+/** shownRef: the item the state shows (a want, a draft, a bare item, else the active chat's item); null for none. */
+export function shownRef(s: TabState, tabs: AssistantTab[]): AssistantItemRef | null {
+  const ref = s.want ?? s.draft ?? s.bare
+  if (ref) return ref
+  const tab = s.activeId === null ? undefined : tabs.find((t) => t.id === s.activeId)
+  return tab?.kind === 'item' && tab.item ? { namespace: tab.item.namespace, project_key: tab.item.project_key, number: tab.item.number } : null
+}
+
+/** A state change, and the item whose chat the caller should ask for, if any. */
 export type RouteStep = { state: TabState; lookup: AssistantItemRef | null }
+
+/** Shows `id` (null = General), dropping any draft, pending lookup, bare item and override. */
+function showing(id: string | null): TabState {
+  return { ...initialTabState, activeId: id }
+}
+
+/** Shows `item` bare: its chat isn't asked for. */
+function bareItem(item: AssistantItemRef, override: DockView | null = null): TabState {
+  return { ...initialTabState, bare: item, override }
+}
+
+/** Asks for `item`'s chat, dropping a draft: a visit's back to the tab before it, a pick's leaving the active tab as it is. */
+function wanting(s: TabState, item: AssistantItemRef, from: Origin): TabState {
+  const activeId = s.draft && s.draftFrom === 'route' ? s.beforeDraft : s.activeId
+  return { ...initialTabState, activeId, want: item, wantFrom: from }
+}
 
 /**
  * The route's item changed (the provider calls this only when its key changes).
  * An item with an open tab activates it; one without asks the caller to look
- * its chat up; leaving item pages drops a draft and returns to the prior tab.
+ * its chat up when `ask` holds (an item page while the user has the assistant),
+ * else shows it bare. Either way the kept view applies again.
+ *
+ * Leaving item pages on the assistant view drops a visit's draft and pending
+ * lookup and returns to the prior tab; a pick's stay. On the agent view the
+ * visit's item stays shown, bare, as "the item last shown".
  */
-export function onRouteChange(s: TabState, item: AssistantItemRef | null, tabs: AssistantTab[]): RouteStep {
+export function onRouteChange(
+  s: TabState,
+  item: AssistantItemRef | null,
+  tabs: AssistantTab[],
+  opts: { ask: boolean; view: DockView },
+): RouteStep {
   if (!item) {
-    if (!s.draft) return { state: s, lookup: null }
-    return { state: { activeId: s.beforeDraft, draft: null, beforeDraft: null }, lookup: null }
+    const visit = s.want && s.wantFrom === 'route' ? s.want : s.draft && s.draftFrom === 'route' ? s.draft : null
+    if (!visit) return { state: s, lookup: null }
+    if (opts.view === 'agent') return { state: bareItem(visit, s.override), lookup: null }
+    if (s.want) return { state: { ...s, want: null, wantFrom: 'route' }, lookup: null }
+    return { state: showing(s.beforeDraft), lookup: null }
   }
   const key = itemKey(item)
   const open = tabs.find((t) => t.kind === 'item' && t.item && itemKey(t.item) === key)
-  if (open) return { state: { activeId: open.id, draft: null, beforeDraft: null }, lookup: null }
-  return { state: s, lookup: item }
+  if (open) return { state: showing(open.id), lookup: null }
+  if (!opts.ask) return { state: bareItem(item), lookup: null }
+  return { state: wanting(s, item, 'route'), lookup: item }
 }
 
 /**
- * The lookup for `requested` answered. Ignored when the route has moved on
- * (`current` is no longer `requested`); a found chat activates, none makes a draft.
+ * The user picked a row of the list, or a way in named an item: `chatId` is
+ * its open chat, null for an agent's item with none. An open chat shows at
+ * once; otherwise, with `ask`, the caller asks for the item's chat, which
+ * reopens a closed one or answers with a draft, and without it the item shows
+ * bare. The result carries `override`.
  */
-export function onLookup(
+export function onPick(
   s: TabState,
-  requested: AssistantItemRef,
-  current: AssistantItemRef | null,
-  found: AssistantTab | null,
-): TabState {
-  if (!current || itemKey(current) !== itemKey(requested)) return s
-  if (found) return { activeId: found.id, draft: null, beforeDraft: null }
-  return { activeId: s.activeId, draft: requested, beforeDraft: s.draft ? s.beforeDraft : s.activeId }
+  item: AssistantItemRef,
+  chatId: string | null,
+  opts: { ask: boolean; override: DockView | null },
+): RouteStep {
+  const { override } = opts
+  if (chatId !== null) return { state: { ...showing(chatId), override }, lookup: null }
+  if (sameItem(s.draft, item)) return { state: { ...s, draftFrom: 'pick', beforeDraft: null, override }, lookup: null }
+  if (sameItem(s.want, item)) return { state: { ...s, wantFrom: 'pick', override }, lookup: null }
+  if (!opts.ask) return { state: bareItem(item, override), lookup: null }
+  return { state: { ...wanting(s, item, 'pick'), override }, lookup: item }
+}
+
+/** The assistant view shows a bare item: ask for its chat, as a pick does. Any other state is left alone. */
+export function onAsk(s: TabState): RouteStep {
+  if (!s.bare) return { state: s, lookup: null }
+  return { state: { ...wanting(s, s.bare, 'pick'), override: s.override }, lookup: s.bare }
+}
+
+/**
+ * The lookup for `requested` answered. Ignored unless the panel still wants
+ * that item; a found chat activates, none makes a draft of the same origin.
+ */
+export function onLookup(s: TabState, requested: AssistantItemRef, found: AssistantTab | null): TabState {
+  if (!sameItem(s.want, requested)) return s
+  if (found) return { ...showing(found.id), override: s.override }
+  const from = s.wantFrom
+  return {
+    ...initialTabState,
+    activeId: s.activeId,
+    draft: requested,
+    draftFrom: from,
+    beforeDraft: from === 'route' ? s.activeId : null,
+    override: s.override,
+  }
+}
+
+/**
+ * The lookup for `requested` failed: stop waiting. On the assistant view the active tab shows again;
+ * the agent view (`view`, the one showing) needs no chat, so it keeps the item, bare, and never falls
+ * back to another agent.
+ */
+export function onLookupFailed(s: TabState, requested: AssistantItemRef, view: DockView): TabState {
+  if (!sameItem(s.want, requested)) return s
+  return view === 'agent' ? bareItem(requested, s.override) : { ...s, want: null, wantFrom: 'route' }
 }
 
 /** The draft's first send created its conversation: swap the real tab in. */
-export function onDraftCreated(_s: TabState, tab: AssistantTab): TabState {
-  return { activeId: tab.id, draft: null, beforeDraft: null }
+export function onDraftCreated(s: TabState, tab: AssistantTab): TabState {
+  return { ...showing(tab.id), override: s.override }
 }
 
-/** A tab was closed: closing the active one falls back to General. */
-export function onClose(s: TabState, id: string): TabState {
+/**
+ * A chat was closed (here or elsewhere). Closing the one shown moves the dock to
+ * its item's agent view when `agentItem` (the item, while it has an active agent)
+ * is given, without asking for the chat, else to General; a chat underneath only
+ * stops being the one to return to.
+ */
+export function onClose(s: TabState, id: string, agentItem: AssistantItemRef | null): TabState {
+  const shown = s.activeId === id && !s.draft && !s.want && !s.bare
+  if (shown) return agentItem ? bareItem(agentItem, 'agent') : { ...showing(null), override: 'assistant' }
   return {
     ...s,
     activeId: s.activeId === id ? null : s.activeId,
@@ -73,90 +200,17 @@ export function onClose(s: TabState, id: string): TabState {
   }
 }
 
-/** The user picked a tab (null = General); this also drops a draft. */
-export function onSelect(_s: TabState, id: string | null): TabState {
-  return { activeId: id, draft: null, beforeDraft: null }
-}
-
-export interface StripTab {
-  key: string
-  /** Conversation id; null for a draft, and for General before the list has loaded. */
-  id: string | null
-  label: string
-  title?: string
-  kind: 'general' | 'item' | 'draft'
-  active: boolean
-  closable: boolean
-  marker: 'approval' | 'busy' | 'unread' | null
-}
-
-function markerOf(tab: AssistantTab, unread: ReadonlySet<string>): StripTab['marker'] {
-  if (tab.awaiting_approval) return 'approval'
-  if (tab.turn_in_flight) return 'busy'
-  return unread.has(tab.id) ? 'unread' : null
-}
-
-/** What the open transcript knows about one chat, fresher than the tab list. */
-export interface LiveTabState {
-  id: string
-  turnInFlight: boolean
-  awaitingApproval: boolean
-}
-
 /**
- * The strip to render: General, the open item chats in list order, then the
- * draft. `live` overrides the busy flags of the chat whose transcript is open:
- * its stream knows a reply ended before the polled list does.
+ * The user picked General: whatever the state, it shows General on the assistant view, with no draft,
+ * pending lookup or bare item left over, and leaves the kept view alone.
  */
-export function stripModel(
-  tabs: AssistantTab[],
-  s: TabState,
-  unread: ReadonlySet<string>,
-  generalLabel: string,
-  live: LiveTabState | null = null,
-): StripTab[] {
-  if (live) {
-    tabs = tabs.map((t) =>
-      t.id === live.id ? { ...t, turn_in_flight: live.turnInFlight, awaiting_approval: live.awaitingApproval } : t,
-    )
-  }
-  const generalTab = tabs.find((t) => t.kind === 'general')
-  const out: StripTab[] = [
-    {
-      key: 'general',
-      id: generalTab?.id ?? null,
-      label: generalLabel,
-      kind: 'general',
-      active: s.draft === null && (s.activeId === null || s.activeId === generalTab?.id),
-      closable: false,
-      marker: generalTab ? markerOf(generalTab, unread) : null,
-    },
-  ]
-  for (const t of tabs) {
-    if (t.kind !== 'item' || !t.item) continue
-    out.push({
-      key: t.id,
-      id: t.id,
-      label: t.item.display_id,
-      title: t.item.title,
-      kind: 'item',
-      active: s.draft === null && s.activeId === t.id,
-      closable: true,
-      marker: markerOf(t, unread),
-    })
-  }
-  if (s.draft) {
-    out.push({
-      key: `draft:${itemKey(s.draft)}`,
-      id: null,
-      label: `+${s.draft.project_key}-${s.draft.number}`,
-      kind: 'draft',
-      active: true,
-      closable: false,
-      marker: null,
-    })
-  }
-  return out
+export function onGeneral(): TabState {
+  return { ...showing(null), override: 'assistant' }
+}
+
+/** The user chose a view (the switch, a button, a shortcut, a way in): the kept view applies again. */
+export function onViewChosen(s: TabState): TabState {
+  return s.override === null ? s : { ...s, override: null }
 }
 
 /** Ids of the tabs whose turn went from in flight to done between two lists. */

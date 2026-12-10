@@ -378,8 +378,8 @@ calls the service, and MEMORY.md and `curation` versions are never fed back in.
 ### Loom agent sessions
 
 Optional (`LOOM_*`, `api/internal/config/loom.go`): a member starts a [loom](https://github.com/aidan-bailey/loom)
-session from a work item, and the Agents dock (`web/src/components/agent/AgentDock.tsx`) shows it
-beside any page; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
+session from a work item, and the dock (`web/src/components/dock/Dock.tsx`) shows it beside any
+page, in its agent view; the Agents workspace (`web/src/pages/AgentWorkspacePage.tsx`, `/user/agents`) shows
 your agents in a rail beside the chosen one's chat. Loom runs on the same machine; the API and worker reach its integration listener
 at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.internal` in Compose.
 
@@ -436,9 +436,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   namespaces are re-enabled.
 - `GET /user/agent-sessions` (`AgentSessionService.ListMine`) returns the caller's active sessions
   on items assigned to them, closing ones included, in projects where they hold a read role,
-  across namespaces, in the dock strip's order. The order is waiting on you first, then oldest
-  first. The dock (while open) and the workspace poll it every 30 s, and refresh it and the needs-you list when the
-  shown session's live read disagrees with its row.
+  across namespaces, in the order the dock's list keeps. The order is waiting on you first, then
+  oldest first. The dock (while open) and the workspace poll it every 30 s, and refresh it and the
+  needs-you list when the shown session's live read disagrees with its row.
 - Closing a session (`POST …/agent-session/close`, `AgentSessionService` in
   `api/internal/service/agent_session_close.go`) only marks the row; the worker's `loom.close` periodic task (30 s, its own task so a slow copy never delays `loom.sync`) then moves it
   through the `close_step` machine (`wrapping_up`, `pausing`, `waiting_jobs`, `copying`,
@@ -494,22 +494,36 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `transition_action_failed` warning in the PATCH response, and each action leaves a
   `transition_action_run` or `transition_action_failed` item event.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
-- The frontend polls: 5 s for the session the Agents dock or the workspace shows, 30 s otherwise
-  (the item header's badge, the dock's strip, the Feed's list). The conversation components in
+- The frontend polls: 5 s for the session the dock's agent view or the workspace shows, 30 s
+  otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
   `web/src/components/agent/` are ported from loom's web app.
 
 ### AI assistant
 
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
-setting): a right-hand chat panel for system admins only, backed by headless Claude Code with
+setting): the right-hand dock's assistant view, for system admins only, backed by headless Claude Code with
 Weaver's MCP server. It runs in the `assistant` container (Compose profile `assistant`,
 `docker/Dockerfile.assistant`), signed in to the operator's Claude account; Weaver never holds
 Claude credentials.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
-  per work item. A chat is a tab in the panel; the panel opens or drafts the tab for the item on
-  the current route, and a draft becomes a conversation on its first message. Design:
-  `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`.
+  per work item. The dock's top line names what it shows and opens its list: General, then one row
+  per item, merged in the browser from the open chats and the user's active agents
+  (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
+  (`web/src/utils/assistantList.ts`). The dock opens or drafts the chat for the item on the current
+  route, or for a row picked in the list without navigating, and a draft becomes a conversation on
+  its first message.
+- One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
+  assistant and the agents. Under an item's top line an Assistant/Agent switch chooses the item's
+  chat or its agent (`AgentSessionPane`); the chosen view is kept across items in the `dock_view`
+  preference, while a Chats row or General shows the assistant without changing it. An admin with
+  loom gets both views, an admin without it the assistant alone, and anyone else with loom their
+  agents alone, with no switch (`dockHalves` and `dockDisplay`, `web/src/utils/dock.ts`). ✦ and
+  Ctrl+. open the assistant view, the agent button and Ctrl+; the agent view; `?tab=agent` links,
+  the item header's agent badge and Start agent open the item's agent view. The open state and width
+  (`dock_open`, `dock_width`) carry over from the two old docks' keys until first saved
+  (`dockPrefs`). Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
+  and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md` (its first two steps).
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
   after 15 idle minutes) and is the only code that parses Claude's `stream-json`. Everything above
@@ -541,7 +555,7 @@ Claude credentials.
   processes the runner no longer has.
 - The API caps a user at 4 live chats (`assistantMaxChatsPerUser`); a Send that would start a
   fifth process stops the user's least recently active idle chat first, and answers
-  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a tab
+  `assistant_too_many_chats` when it can't stop enough idle chats. Closing a chat
   (`POST /assistant/conversations/{conversationId}/close`) stops its process and revokes its key
   but keeps the transcript; sending to a closed chat reopens it, and General cannot be closed.
   The per-conversation routes are under `/assistant/conversations`; the General routes under
@@ -550,7 +564,7 @@ Claude credentials.
   `temporary` set and no item: migration `000083_assistant_temp_conversations` exempts such rows
   from the one-General-and-one-per-item unique index, which is therefore partial, so an
   `ON CONFLICT` on it must repeat `WHERE NOT temporary`. `POST /assistant/conversations/temp`
-  creates one; it is never listed as a tab, sends no page context (so only global and personal
+  creates one; it is never listed, sends no page context (so only global and personal
   skills resolve), and counts toward `assistantMaxChatsPerUser`. Its messages, stream and
   approvals use the per-conversation routes, and closing it stops the process, revokes the key and
   deletes the row and its transcript. The worker's `assistant.sweep` deletes a temp chat idle for
@@ -690,6 +704,34 @@ an admin, one query for the page's GitHub App installations
 (`GitHubAppService.AuthSourcesFor`, `namespace_id = ANY($1)`) and one for mirror statuses;
 `TestListAcross_AuthSourcesBatched` pins the installation lookup.
 
+### Work item graph
+
+Both item lists, `GET /api/v1/projects/{projectKey}/items` and the global `GET /api/v1/items`,
+take an opt-in `include=relations`; any other value is a 400. The response then gains two arrays.
+`relations` holds each relation with an end on the page and both ends readable (`id`, `source_id`,
+`target_id`, `relation_type`). `related_items` holds the readable ends that are not on the page,
+with `display_id`, `project_key`, `item_number`, `type`, `title`, `status`, `status_category` and
+`namespace_slug` (for links, since two namespaces can share a key). The project list also fills
+`status_category` on its rows under `include`, as the global list always does. *Readable* is the
+parent-summary rule in `api/internal/service/sub_item.go` (a global admin, a system key, or a
+non-`customer` membership in the end's project), and a relation with an unreadable end is left
+out entirely, so no relation reveals an item the caller cannot read. The lookup
+(`WorkItemService.RelationsForItems`, `api/internal/service/item_relations.go`) is one
+`ListTouchingItems` query per page, `= ANY($1)` over the page's item IDs, plus one membership
+lookup when a related end lies outside the page; without `include` nothing extra runs and the
+response is unchanged. Saved searches accept `view_mode` `graph` beside `list` and `board`;
+`include` is not a filter and is never stored in one.
+
+On the web, both items pages (`web/src/pages/WorkItemListPage.tsx` and `web/src/pages/GlobalItemsPage.tsx`) offer a Graph view
+beside List and Board (`?view=graph`). `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
+loads the filtered items page by page with `include=relations`, `limit=100`, up to 1,000 items,
+and says so when it stops short. The pure model, which turns the items and relations into nodes,
+edges, states (can start, blocked, ready to close) and stand-ins for parents a filter hides, is
+`web/src/utils/workItemGraph.ts`, with its paint rules in `web/src/utils/workItemGraphPaint.ts`.
+The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
+lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
+one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per
@@ -729,11 +771,11 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - The assistant builds actions through MCP tools in `mcp/workflow_actions.go`: `list_workflows`,
   `get_workflow` and `list_transition_actions` run without approval, and `create_`, `update_`,
   `delete_` and `reorder_transition_actions` ask for it, each approval card showing the change.
-  The panel sends the actions page as the `workflow_actions` page context (the preamble's
+  The dock sends the actions page as the `workflow_actions` page context (the preamble's
   `Page: agentic actions for workflow "<name>" (<id>)` line). The global skill
   `/agentic-workflow` (migration `000079_seed_agentic_workflow_skill`) guides the model through
   drafting, and the actions page's **Suggest a workflow**, **Draft with assistant** and **Ask
-  assistant** buttons open the panel with a request typed in for it, unsent. Design:
+  assistant** buttons open the dock on General with a request typed in for it, unsent. Design:
   [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
 
 ### Identity and data patterns

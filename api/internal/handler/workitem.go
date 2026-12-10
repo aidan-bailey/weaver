@@ -424,6 +424,59 @@ func parseWorkItemListFilter(ctx context.Context, q url.Values) (*model.WorkItem
 	return filter, ""
 }
 
+// parseListInclude reads the include query parameter of the work item lists.
+// relations is true for include=relations; an absent or empty include is no
+// include, and any other value returns a message for a 400 response.
+func parseListInclude(q url.Values) (relations bool, msg string) {
+	switch q.Get("include") {
+	case "":
+		return false, ""
+	case "relations":
+		return true, ""
+	}
+	return false, "invalid include parameter: use relations"
+}
+
+// relationEdgeResponse is one relation in a list's include=relations payload.
+type relationEdgeResponse struct {
+	ID           uuid.UUID `json:"id"`
+	SourceID     uuid.UUID `json:"source_id"`
+	TargetID     uuid.UUID `json:"target_id"`
+	RelationType string    `json:"relation_type"`
+}
+
+// relatedItemResponse is a relation's end that is not on the listed page.
+type relatedItemResponse struct {
+	ID             uuid.UUID `json:"id"`
+	DisplayID      string    `json:"display_id"`
+	ProjectKey     string    `json:"project_key"`
+	ItemNumber     int       `json:"item_number"`
+	NamespaceSlug  string    `json:"namespace_slug"`
+	Type           string    `json:"type"`
+	Title          string    `json:"title"`
+	Status         string    `json:"status"`
+	StatusCategory string    `json:"status_category"`
+}
+
+// addRelations sets the relations and related_items keys of a list body. Both
+// are JSON arrays, never null.
+func addRelations(body map[string]interface{}, rel *model.ItemRelations) {
+	edges := make([]relationEdgeResponse, len(rel.Relations))
+	for i, r := range rel.Relations {
+		edges[i] = relationEdgeResponse{ID: r.ID, SourceID: r.SourceID, TargetID: r.TargetID, RelationType: r.RelationType}
+	}
+	related := make([]relatedItemResponse, len(rel.RelatedItems))
+	for i, it := range rel.RelatedItems {
+		related[i] = relatedItemResponse{
+			ID: it.ID, DisplayID: fmt.Sprintf("%s-%d", it.ProjectKey, it.ItemNumber),
+			ProjectKey: it.ProjectKey, ItemNumber: it.ItemNumber, NamespaceSlug: it.NamespaceSlug,
+			Type: it.Type, Title: it.Title, Status: it.Status, StatusCategory: it.StatusCategory,
+		}
+	}
+	body["relations"] = edges
+	body["related_items"] = related
+}
+
 // List handles GET /api/v1/projects/{projectKey}/items
 func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 	info := model.AuthInfoFromContext(r.Context())
@@ -439,10 +492,28 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	withRelations, msg := parseListInclude(r.URL.Query())
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
+		return
+	}
+
 	result, err := h.items.List(r.Context(), info, projectKey, filter)
 	if err != nil {
 		handleWorkItemError(w, r, err, "failed to list work items")
 		return
+	}
+
+	var relations *model.ItemRelations
+	if withRelations {
+		if err := h.items.FillStatusCategories(r.Context(), result.Items); err != nil {
+			handleWorkItemError(w, r, err, "failed to list work items")
+			return
+		}
+		if relations, err = h.items.RelationsForItems(r.Context(), info, result.Items); err != nil {
+			handleWorkItemError(w, r, err, "failed to list work items")
+			return
+		}
 	}
 
 	slaMap := h.sla.ComputeSLAForItems(r.Context(), projectKey, result.Items)
@@ -454,14 +525,18 @@ func (h *WorkItemHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	body := map[string]interface{}{
 		"data": items,
 		"meta": map[string]interface{}{
 			"cursor":   result.Cursor,
 			"has_more": result.HasMore,
 			"total":    result.Total,
 		},
-	})
+	}
+	if relations != nil {
+		addRelations(body, relations)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // Get handles GET /api/v1/projects/{projectKey}/items/{itemNumber}

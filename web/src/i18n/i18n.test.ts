@@ -26,6 +26,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'memories.actor.claude', // the product name
   'memories.author.curation', // fr: "Curation" is the French word too
   'memories.graph.title', // de: "Graph" is the German word too
+  'workitems.view.graph', // de: "Graph" is the German word too
+  'workitems.graph.links.parent', // fr: "Parent" is the French word too
   'memories.graph.summary', // "{{entities}} · {{facts}}": format only, the words are in the count keys
   'agent.indicator.label', // "Agent: {{status}}": "Agent" is the German word too
   'sidebar.agents', // "Agents" is the French word too
@@ -202,6 +204,9 @@ const SAME_VALUE_ALLOWED = new Set([
 
   // Directory column headers: "Status" is a cognate in German and Portuguese
   'admin.directory.col.status',
+
+  // The dock's switch: "Agent" is the word in German and French too
+  'dock.switch.agent',
 ])
 
 describe('i18n completeness', () => {

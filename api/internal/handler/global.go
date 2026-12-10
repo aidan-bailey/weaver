@@ -103,6 +103,11 @@ func (h *GlobalHandler) Items(w http.ResponseWriter, r *http.Request) {
 			"parent must be an item ID or none across projects")
 		return
 	}
+	withRelations, msg := parseListInclude(q)
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, CodeValidationError, msg)
+		return
+	}
 	for _, c := range splitCSV(q.Get("status_category")) {
 		if !validStatusCategories[c] {
 			writeError(w, http.StatusBadRequest, CodeValidationError, "invalid status_category parameter")
@@ -123,6 +128,15 @@ func (h *GlobalHandler) Items(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// ListAcross has filled the rows' status categories already.
+	var relations *model.ItemRelations
+	if withRelations {
+		if relations, err = h.items.RelationsForItems(r.Context(), info, result.Items); err != nil {
+			handleWorkItemError(w, r, err, "failed to list work items")
+			return
+		}
+	}
+
 	// A failed SLA lookup leaves the rows without sla rather than failing the list.
 	slaMap := h.sla.ComputeSLAAcross(r.Context(), result.Items)
 
@@ -140,14 +154,18 @@ func (h *GlobalHandler) Items(w http.ResponseWriter, r *http.Request) {
 		items[i] = resp
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
+	body := map[string]interface{}{
 		"data": items,
 		"meta": map[string]interface{}{
 			"cursor":   result.Cursor,
 			"has_more": result.HasMore,
 			"total":    result.Total,
 		},
-	})
+	}
+	if relations != nil {
+		addRelations(body, relations)
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // globalMilestoneResponse is a milestone row labelled with its namespace and

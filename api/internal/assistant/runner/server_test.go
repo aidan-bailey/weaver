@@ -19,7 +19,12 @@ const testToken = "runner-token"
 
 func newServerHarness(t *testing.T, heartbeat time.Duration, writeTimeout time.Duration) (*harness, *httptest.Server) {
 	t.Helper()
-	h := newHarness(t, nil)
+	return newServerHarnessWith(t, heartbeat, writeTimeout, nil)
+}
+
+func newServerHarnessWith(t *testing.T, heartbeat time.Duration, writeTimeout time.Duration, mut func(*Config)) (*harness, *httptest.Server) {
+	t.Helper()
+	h := newHarness(t, mut)
 	status := func(context.Context) assistant.Status { return assistant.Status{SignedIn: true, Version: "9.9.9"} }
 	srv := httptest.NewUnstartedServer(NewServer(h.m, testToken, heartbeat, status))
 	srv.Config.WriteTimeout = writeTimeout
@@ -225,6 +230,52 @@ func TestServer_TurnRejectsBadModelSettings(t *testing.T) {
 	}
 	if st := h.starts(t); len(st) != 0 {
 		t.Fatalf("a refused turn started claude: %v", st)
+	}
+}
+
+// The auth value picks the credential, so the turn route refuses anything but
+// the two values itself.
+func TestServer_TurnRejectsBadAuth(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	path := "/v1/conversations/" + h.conv.String() + "/turns"
+	for _, auth := range []string{"key", "API_KEY", " subscription"} {
+		b, _ := json.Marshal(assistant.TurnRequest{Text: "x", WeaverAPIKey: "k", Auth: auth})
+		resp := do(t, srv, "POST", path, testToken, string(b))
+		if resp.StatusCode != http.StatusBadRequest || errorBody(t, resp) != "bad_auth" {
+			t.Fatalf("auth %q: %d, want 400 bad_auth", auth, resp.StatusCode)
+		}
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("a refused turn started claude: %v", st)
+	}
+}
+
+func TestServer_TurnAPIKeyMissing(t *testing.T) {
+	h, srv := newServerHarness(t, time.Second, 0)
+	b, _ := json.Marshal(assistant.TurnRequest{Text: "x", WeaverAPIKey: "k", Auth: assistant.AuthAPIKey})
+	resp := do(t, srv, "POST", "/v1/conversations/"+h.conv.String()+"/turns", testToken, string(b))
+	if resp.StatusCode != http.StatusConflict || errorBody(t, resp) != "api_key_missing" {
+		t.Fatalf("%d, want 409 api_key_missing", resp.StatusCode)
+	}
+}
+
+func TestServer_StatusReportsAPIKeySet(t *testing.T) {
+	for _, key := range []string{"", "sk-ant-secret"} {
+		_, srv := newServerHarnessWith(t, time.Second, 0, func(c *Config) { c.APIKey = key })
+		b, err := io.ReadAll(do(t, srv, "GET", "/v1/status", testToken, "").Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st assistant.Status
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.APIKeySet != (key != "") || !strings.Contains(string(b), `"api_key_set"`) {
+			t.Fatalf("key %q: status %s", key, b)
+		}
+		if key != "" && strings.Contains(string(b), key) {
+			t.Fatalf("the status carries the key: %s", b)
+		}
 	}
 }
 

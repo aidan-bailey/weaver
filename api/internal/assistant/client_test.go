@@ -179,3 +179,12 @@ func TestClient_Events(t *testing.T) {
 		t.Fatalf("fn error should end the stream: %v, %d events", err, len(got))
 	}
 }
+
+func TestClient_SendTurnAPIKeyMissing(t *testing.T) {
+	c := fakeRunner(t, func(w http.ResponseWriter, _ *http.Request) {
+		jsonError(w, http.StatusConflict, "api_key_missing")
+	})
+	if _, err := c.SendTurn(context.Background(), uuid.New(), TurnRequest{Text: "x", Auth: AuthAPIKey}); !errors.Is(err, ErrAPIKeyMissing) {
+		t.Fatalf("err %v, want ErrAPIKeyMissing", err)
+	}
+}

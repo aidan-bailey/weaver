@@ -78,6 +78,7 @@ func convParam(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
 	st := s.status(r.Context())
 	st.Model, st.Effort = s.m.cfg.Model, s.m.cfg.Effort
+	st.APIKeySet = s.m.cfg.APIKey != ""
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -104,12 +105,18 @@ func (s *runnerServer) turn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "bad_effort")
 		return
 	}
+	if req.Auth != "" && !assistant.ValidAuth(req.Auth) {
+		writeJSONError(w, http.StatusBadRequest, "bad_auth")
+		return
+	}
 	after, err := s.m.Send(r.Context(), conv, req)
 	switch {
 	case errors.Is(err, ErrTurnInFlight):
 		writeJSONError(w, http.StatusConflict, "turn_in_flight")
 	case errors.Is(err, ErrKeyRequired):
 		writeJSONError(w, http.StatusConflict, "key_required")
+	case errors.Is(err, ErrAPIKeyMissing):
+		writeJSONError(w, http.StatusConflict, "api_key_missing")
 	case err != nil:
 		log.Ctx(r.Context()).Error().Err(err).Msg("starting an assistant turn")
 		writeJSONError(w, http.StatusInternalServerError, "internal")

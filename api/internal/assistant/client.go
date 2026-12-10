@@ -30,6 +30,9 @@ var (
 	ErrTurnInFlight = errors.New("a turn is already in flight")
 	// ErrKeyRequired is a turn that needs a Weaver key to start a process.
 	ErrKeyRequired = errors.New("a weaver key is required to start the conversation")
+	// ErrAPIKeyMissing is a turn that would start a process in key mode on a
+	// runner with no API key.
+	ErrAPIKeyMissing = errors.New("the assistant is set to use an API key but the runner has none")
 	// ErrNoConversation is a conversation the runner has nothing for.
 	ErrNoConversation = errors.New("the runner has no such conversation")
 	// ErrApprovalGone is an answer to an approval that is no longer pending.
@@ -95,6 +98,8 @@ func statusError(resp *http.Response) error {
 		return ErrTurnInFlight
 	case "key_required":
 		return ErrKeyRequired
+	case "api_key_missing":
+		return ErrAPIKeyMissing
 	case "no_conversation":
 		return ErrNoConversation
 	case "approval_gone":

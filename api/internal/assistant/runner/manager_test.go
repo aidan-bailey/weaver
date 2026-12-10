@@ -47,6 +47,11 @@ func fakeClaude() {
 		os.Exit(0)
 	}
 	if len(args) == 2 && args[0] == "auth" && args[1] == "status" {
+		// Like Claude Code: any ANTHROPIC_API_KEY reads as signed in, valid or not.
+		if os.Getenv("ANTHROPIC_API_KEY") != "" {
+			fmt.Println(`{"loggedIn": true, "authMethod": "api_key"}`)
+			os.Exit(0)
+		}
 		b, _ := os.ReadFile(os.Getenv("FAKE_AUTH_FILE"))
 		_, _ = os.Stdout.Write(b)
 		if strings.Contains(string(b), `"loggedIn": true`) {
@@ -56,7 +61,11 @@ func fakeClaude() {
 	}
 	cwd, _ := os.Getwd()
 	if p := os.Getenv("FAKE_CLAUDE_LOG"); p != "" {
-		b, _ := json.Marshal(map[string]any{"args": args, "cwd": cwd})
+		b, _ := json.Marshal(map[string]any{
+			"args": args, "cwd": cwd,
+			"anthropic_api_key": os.Getenv("ANTHROPIC_API_KEY"),
+			"has_config_var":    os.Getenv("ASSISTANT_ANTHROPIC_API_KEY") != "",
+		})
 		f, _ := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		_, _ = f.Write(append(b, '\n'))
 		_ = f.Close()
@@ -175,24 +184,24 @@ func (h *harness) send(t *testing.T, text, resume string) {
 	}
 }
 
-func (h *harness) starts(t *testing.T) []struct {
-	Args []string `json:"args"`
-	Cwd  string   `json:"cwd"`
-} {
+// fakeStart is one claude process the fake logged: its argv, cwd and what it
+// saw of the two API key variables.
+type fakeStart struct {
+	Args            []string `json:"args"`
+	Cwd             string   `json:"cwd"`
+	AnthropicAPIKey string   `json:"anthropic_api_key"`
+	HasConfigVar    bool     `json:"has_config_var"`
+}
+
+func (h *harness) starts(t *testing.T) []fakeStart {
 	t.Helper()
-	var out []struct {
-		Args []string `json:"args"`
-		Cwd  string   `json:"cwd"`
-	}
+	var out []fakeStart
 	b, _ := os.ReadFile(h.log)
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		if l == "" {
 			continue
 		}
-		var s struct {
-			Args []string `json:"args"`
-			Cwd  string   `json:"cwd"`
-		}
+		var s fakeStart
 		if err := json.Unmarshal([]byte(l), &s); err != nil {
 			t.Fatal(err)
 		}
@@ -334,6 +343,52 @@ func TestManager_RequestModelSettingsOverrideConfig(t *testing.T) {
 				t.Fatalf("argv\n got %q\nwant %q", st[0].Args, wantArgs)
 			}
 		})
+	}
+}
+
+// The switch alone decides the credential: an ANTHROPIC_API_KEY the runner
+// inherited never reaches a subscription process, and the runner's own
+// ASSISTANT_ANTHROPIC_API_KEY never reaches any process under that name.
+func TestManager_ProcessEnvFollowsAuth(t *testing.T) {
+	cases := map[string]struct {
+		auth, wantKey string
+	}{
+		"empty":        {"", ""},
+		"subscription": {"subscription", ""},
+		"api key":      {"api_key", "sk-config"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("ANTHROPIC_API_KEY", "sk-inherited")
+			t.Setenv("ASSISTANT_ANTHROPIC_API_KEY", "sk-config")
+			h := newHarness(t, func(c *Config) { c.APIKey = "sk-config" })
+			if _, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{
+				Text: "hello", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Auth: tc.auth,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			h.record(t, 0).waitFor(t, assistant.EventTurnDone, 1)
+			st := h.starts(t)
+			if len(st) != 1 {
+				t.Fatalf("want one process start, got %d", len(st))
+			}
+			if st[0].AnthropicAPIKey != tc.wantKey || st[0].HasConfigVar {
+				t.Fatalf("ANTHROPIC_API_KEY %q (want %q), ASSISTANT_ANTHROPIC_API_KEY seen %t", st[0].AnthropicAPIKey, tc.wantKey, st[0].HasConfigVar)
+			}
+		})
+	}
+}
+
+func TestManager_APIKeyMissing(t *testing.T) {
+	h := newHarness(t, nil)
+	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{
+		Text: "hello", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Auth: "api_key",
+	})
+	if !errors.Is(err, ErrAPIKeyMissing) {
+		t.Fatalf("err %v, want ErrAPIKeyMissing", err)
+	}
+	if st := h.starts(t); len(st) != 0 {
+		t.Fatalf("claude started without a key: %v", st)
 	}
 }
 

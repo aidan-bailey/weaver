@@ -40,6 +40,9 @@ type Config struct {
 	// Model and Effort go to a claude process as --model and --effort unless
 	// the turn that starts it names its own.
 	Model, Effort string
+	// APIKey is the Anthropic API key (ASSISTANT_ANTHROPIC_API_KEY), empty when
+	// none. A process started in key mode gets it as ANTHROPIC_API_KEY.
+	APIKey string
 	// WorkRoot holds one directory per conversation, the claude process's cwd; it is
 	// stable so a process resumed later finds its session.
 	WorkRoot        string
@@ -177,6 +180,10 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 
 // start launches claude for c. Caller holds m.mu.
 func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRequest) (*process, error) {
+	env, err := ProcessEnv(os.Environ(), req.Auth, m.cfg.APIKey)
+	if err != nil {
+		return nil, fmt.Errorf("building claude's environment: %w", err)
+	}
 	dir := filepath.Join(m.cfg.WorkRoot, c.conv.String())
 	private := filepath.Join(dir, ".assistant")
 	weaverDir := filepath.Join(private, "weaver")
@@ -204,7 +211,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		Model: cmp.Or(req.Model, m.cfg.Model), Effort: cmp.Or(req.Effort, m.cfg.Effort),
 	})...)
 	cmd.Dir = dir
-	cmd.Env = os.Environ()
+	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		_ = os.Remove(cfgPath)

@@ -8,8 +8,11 @@ import {
   labelFilterCount,
   labelFilterMode,
   labelRowState,
+  labelMatchMode,
   pruneLabelFilter,
+  rememberedLabelMode,
   setLabelFilterMode,
+  showLabelFilterSummary,
   setLabelLists,
 } from './labelFilter'
 
@@ -153,5 +156,47 @@ describe('findFilterLabel', () => {
   it('is undefined for an entry no label answers to', () => {
     expect(findFilterLabel(labels, C)).toBeUndefined()
     expect(findFilterLabel(labels, 'nope')).toBeUndefined()
+  })
+})
+
+describe('showLabelFilterSummary', () => {
+  it('shows an active filter whenever the page passes labels, even an empty or still-loading list', () => {
+    expect(showLabelFilterSummary(true, { labels_all: [A] })).toBe(true)
+    expect(showLabelFilterSummary(true, { labels_none: ['wontfix'] })).toBe(true)
+  })
+
+  it('shows nothing for an empty filter', () => {
+    expect(showLabelFilterSummary(true, {})).toBe(false)
+    expect(showLabelFilterSummary(true, { labels_all: [] })).toBe(false)
+  })
+
+  it('shows nothing on a page that passes no labels, as the queue and the watchlist', () => {
+    expect(showLabelFilterSummary(false, { labels_all: [A] })).toBe(false)
+  })
+})
+
+describe('rememberedLabelMode', () => {
+  it('follows the lists while something is included', () => {
+    expect(rememberedLabelMode({ labels_any: [A] }, 'all')).toBe('any')
+    expect(rememberedLabelMode({ labels_all: [A] }, 'any')).toBe('all')
+  })
+
+  it('keeps the last mode once the last included entry is gone', () => {
+    expect(rememberedLabelMode({}, 'any')).toBe('any')
+    expect(rememberedLabelMode({ labels_none: [A] }, 'any')).toBe('any')
+    expect(rememberedLabelMode({}, 'all')).toBe('all')
+  })
+
+  it('files a mixed filter under all, which is where its next include goes', () => {
+    expect(rememberedLabelMode({ labels_all: [A], labels_any: [B] }, 'any')).toBe('all')
+  })
+})
+
+describe('labelMatchMode', () => {
+  it('is the lists mode while something is included and the remembered one otherwise', () => {
+    expect(labelMatchMode({ labels_any: [A] }, 'all')).toBe('any')
+    expect(labelMatchMode({ labels_all: [A], labels_any: [B] }, 'all')).toBe('mixed')
+    expect(labelMatchMode({}, 'any')).toBe('any')
+    expect(labelMatchMode({ labels_none: [A] }, 'any')).toBe('any')
   })
 })

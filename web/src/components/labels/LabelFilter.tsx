@@ -10,7 +10,7 @@ import {
   findFilterLabel,
   isUuidShaped,
   labelFilterCount,
-  labelFilterMode,
+  labelMatchMode,
   labelRowState,
   setLabelFilterMode,
 } from '@/utils/labelFilter'
@@ -19,16 +19,19 @@ import { LabelChip } from './LabelChip'
 import { LabelListbox } from './LabelListbox'
 import type { LabelRowMark } from './LabelListbox'
 
-interface LabelFilterProps {
-  /** Every label that reaches the project. */
+interface LabelFilterSummaryProps {
+  /** Every label that reaches the project; may be empty or still loading, entries with no label show as unknown. */
   labels: Label[]
   value: LabelFilterLists
   onChange: (next: LabelFilterLists) => void
-}
-
-interface LabelFilterSummaryProps extends LabelFilterProps {
   /** Extra classes, e.g. `hidden lg:flex` to show the summary on wide screens only. */
   className?: string
+}
+
+interface LabelFilterProps extends Omit<LabelFilterSummaryProps, 'className'> {
+  /** The all/any mode to use for the next include while nothing is included; kept by the parent so the desktop and mobile controls agree. */
+  rememberedMode: 'all' | 'any'
+  onRememberedModeChange: (mode: 'all' | 'any') => void
 }
 
 const MARK_OF: Record<LabelRowState, LabelRowMark> = { off: 'none', include: 'checked', exclude: 'excluded' }
@@ -44,13 +47,11 @@ function hasIncludes(lists: LabelFilterLists): boolean {
  * The Labels button of the filter bar and its popover. Each row cycles off, include, exclude; the
  * Match switch says whether the included labels must all be present or any one of them.
  */
-export function LabelFilter({ labels, value, onChange }: LabelFilterProps) {
+export function LabelFilter({ labels, value, onChange, rememberedMode, onRememberedModeChange }: LabelFilterProps) {
   const { t } = useTranslation()
   const switchId = useId()
   const [open, setOpen] = useState(false)
   const [alignRight, setAlignRight] = useState(false)
-  /** The mode chosen while nothing is included yet, so the next include lands in that list. */
-  const [pendingMode, setPendingMode] = useState<'all' | 'any'>('all')
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
@@ -65,7 +66,7 @@ export function LabelFilter({ labels, value, onChange }: LabelFilterProps) {
 
   const count = labelFilterCount(value)
   // In mixed mode neither radio is checked: the control can't produce it, so it names neither.
-  const mode = hasIncludes(value) ? labelFilterMode(value) : pendingMode
+  const mode = labelMatchMode(value, rememberedMode)
 
   function close() {
     setOpen(false)
@@ -83,12 +84,12 @@ export function LabelFilter({ labels, value, onChange }: LabelFilterProps) {
   function toggle(label: Label) {
     let next = cycleLabel(value, label.id)
     // With nothing included, cycleLabel can't know the mode the user picked first.
-    if (!hasIncludes(value) && pendingMode === 'any' && hasIncludes(next)) next = setLabelFilterMode(next, 'any')
+    if (!hasIncludes(value) && rememberedMode === 'any' && hasIncludes(next)) next = setLabelFilterMode(next, 'any')
     onChange(next)
   }
 
   function chooseMode(next: 'all' | 'any') {
-    setPendingMode(next)
+    onRememberedModeChange(next)
     onChange(setLabelFilterMode(value, next))
   }
 

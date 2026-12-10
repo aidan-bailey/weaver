@@ -38,6 +38,10 @@ export function labelRowState(lists: LabelFilterLists, id: string): LabelRowStat
   return 'off'
 }
 
+function hasIncludes(lists: LabelFilterLists): boolean {
+  return !!(lists.labels_all?.length || lists.labels_any?.length)
+}
+
 /** `all` when no label is included. */
 export function labelFilterMode(lists: LabelFilterLists): LabelFilterMode {
   const all = !!lists.labels_all?.length
@@ -99,4 +103,28 @@ export function findFilterLabel(labels: Label[], entry: string): Label | undefin
   if (byId) return byId
   const wanted = entry.toLowerCase()
   return labels.find((l) => qualifiedLabelName(l).toLowerCase() === wanted)
+}
+
+/**
+ * Whether the active filter's summary is drawn: on a page that passes the project's labels (the list
+ * and board), whenever an entry is active, even with no label to match it, so a stale id from a URL
+ * can always be seen and removed. A page that passes none (queue, watchlist) never shows one.
+ */
+export function showLabelFilterSummary(pageHasLabels: boolean, lists: LabelFilterLists): boolean {
+  return pageHasLabels && labelFilterCount(lists) > 0
+}
+
+/**
+ * The all/any mode to keep for the next include: the lists' own while something is included (a mixed
+ * filter counts as `all`, where the next include goes), else `previous`, so removing the last included
+ * label does not reset a user who chose `any`.
+ */
+export function rememberedLabelMode(lists: LabelFilterLists, previous: 'all' | 'any'): 'all' | 'any' {
+  if (!hasIncludes(lists)) return previous
+  return labelFilterMode(lists) === 'any' ? 'any' : 'all'
+}
+
+/** The mode the Match switch shows: the lists' while something is included (`mixed` checks neither radio), else the remembered one. */
+export function labelMatchMode(lists: LabelFilterLists, remembered: 'all' | 'any'): LabelFilterMode {
+  return hasIncludes(lists) ? labelFilterMode(lists) : remembered
 }

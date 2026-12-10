@@ -126,6 +126,23 @@ func scanStrippedLabels(rows *sql.Rows) ([]model.StrippedLabel, error) {
 	return out, nil
 }
 
+// scanNames reads a result of one text column, the names of clashing labels.
+func scanNames(rows *sql.Rows) ([]string, error) {
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scanning clashing label name: %w", err)
+		}
+		out = append(out, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating clashing label names: %w", err)
+	}
+	return out, nil
+}
+
 // stripRepoLabels runs a strip query inside tx.
 func stripRepoLabels(ctx context.Context, tx *sql.Tx, query string, ownerID, repoID uuid.UUID) ([]model.StrippedLabel, error) {
 	rows, err := tx.QueryContext(ctx, query, ownerID, repoID)
@@ -153,19 +170,9 @@ func (r *LabelRepository) AssignRepo(ctx context.Context, projectID, repoID uuid
 	if err != nil {
 		return false, nil, fmt.Errorf("checking repository label names: %w", err)
 	}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return false, nil, fmt.Errorf("scanning clashing label name: %w", err)
-		}
-		clashNames = append(clashNames, name)
+	if clashNames, err = scanNames(rows); err != nil {
+		return false, nil, err
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return false, nil, fmt.Errorf("iterating clashing label names: %w", err)
-	}
-	rows.Close()
 	if len(clashNames) > 0 {
 		return false, clashNames, nil
 	}
@@ -321,19 +328,9 @@ func (r *LabelRepository) MoveProject(ctx context.Context, projectID, toNamespac
 	if err != nil {
 		return nil, nil, fmt.Errorf("checking project label names: %w", err)
 	}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return nil, nil, fmt.Errorf("scanning clashing label name: %w", err)
-		}
-		clashNames = append(clashNames, name)
+	if clashNames, err = scanNames(rows); err != nil {
+		return nil, nil, err
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, nil, fmt.Errorf("iterating clashing label names: %w", err)
-	}
-	rows.Close()
 	if len(clashNames) > 0 {
 		return clashNames, nil, nil
 	}

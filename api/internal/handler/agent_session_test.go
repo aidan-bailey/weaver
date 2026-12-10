@@ -498,6 +498,11 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 		t.Fatalf("invalid body: %d", w.Code)
 	}
 
+	// A role CanAnswerAgent rejects may read the session but not answer it.
+	w = e.serve(http.MethodPost, ashBase+"/asks/q1/answer", `{"allow":true}`, viewer)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("viewer answer: %d %s", w.Code, w.Body.String())
+	}
 	w = e.serve(http.MethodPost, ashBase+"/asks/q1/answer", `{"allow":true}`, member)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("answer: %d %s", w.Code, w.Body.String())

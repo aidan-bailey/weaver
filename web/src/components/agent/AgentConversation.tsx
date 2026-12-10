@@ -28,7 +28,8 @@ function measure(el: HTMLElement): Metrics {
 
 /**
  * The conversation of a live session: its turns, the needs-you box and the reply box. Key it by the
- * loom session ID. `readOnly` (a close is under way) disables the asks and the reply box.
+ * loom session ID. `readOnly` (a close is under way) disables the asks and the reply box; `canAnswer`
+ * false (the user's role can't answer the agent) drops them for the Inbox's read-only line.
  */
 interface AgentConversationProps {
   projectKey: string
@@ -36,11 +37,12 @@ interface AgentConversationProps {
   namespace?: string
   session: Session
   readOnly?: boolean
+  canAnswer?: boolean
   /** The reply box's kept draft, when the host stores one. */
   replyDraft?: { initialText: string; onTextChange: (text: string) => void }
 }
 
-export function AgentConversation({ projectKey, itemNumber, namespace, session, readOnly = false, replyDraft }: AgentConversationProps): ReactElement {
+export function AgentConversation({ projectKey, itemNumber, namespace, session, readOnly = false, canAnswer = true, replyDraft }: AgentConversationProps): ReactElement {
   const { t } = useTranslation()
   const working = session.status === 'Running'
   const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
@@ -105,17 +107,21 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
       <fieldset disabled={readOnly} className="m-0 flex min-h-0 min-w-0 flex-col gap-3 border-0 p-0">
         {session.group === 'needs_you' && (
           <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <NeedsYou projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} session={session} />
+            <NeedsYou projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} session={session} answerable={canAnswer} />
           </div>
         )}
-        <ReplyBox
-          projectKey={projectKey}
-          itemNumber={itemNumber}
-          namespace={namespace}
-          session={session}
-          initialText={replyDraft?.initialText}
-          onTextChange={replyDraft?.onTextChange}
-        />
+        {canAnswer ? (
+          <ReplyBox
+            projectKey={projectKey}
+            itemNumber={itemNumber}
+            namespace={namespace}
+            session={session}
+            initialText={replyDraft?.initialText}
+            onTextChange={replyDraft?.onTextChange}
+          />
+        ) : (
+          <p className={`text-xs ${MUTED}`}>{t('feed.needsYou.readOnly')}</p>
+        )}
       </fieldset>
     </section>
   )

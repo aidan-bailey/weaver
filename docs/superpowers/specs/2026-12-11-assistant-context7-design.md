@@ -69,7 +69,10 @@ switch that is off by default.
   still asks for approval. **Switch off:** neither the server nor the tool names appear.
 - **Flipping the switch.** Saving `assistant_context7` stops every running conversation, the way
   `assistant_auth` does (`AssistantSettingStopsChats`). No process keeps a server the admin turned
-  off, and none misses one the admin turned on. Each chat resumes on its next message.
+  off, and none misses one the admin turned on. Each chat resumes on its next message. As for
+  `assistant_auth`, the runner also restarts (resuming the session) an idle process that a turn
+  finds on the other `context7` value. `StopAll` skips a runner it can't reach, so this second
+  check is what makes the off switch hold even when the stop never arrived.
 - **The prompt.** `assistant_prompt.tmpl` takes a flag. When it's on, the "you cannot … browse the
   web" line names the doc lookup as the one exception, and a short paragraph says:
   - use the lookup to check a claim about an outside library or tool rather than answer from memory

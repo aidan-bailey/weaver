@@ -267,9 +267,11 @@ services:
 
   # AI assistant (optional, profile "assistant"): Claude Code with Weaver's MCP
   # server, driven by the assistant runner. Sign Claude Code in once with
-  # `docker compose exec assistant claude auth login`; the login stays in the
-  # assistant_claude volume. No Claude credential goes in .env: the api and
-  # worker load all of .env. No published port: only the API talks to it.
+  # `docker compose exec assistant claude auth login` (the login stays in the
+  # assistant_claude volume), or set ASSISTANT_ANTHROPIC_API_KEY, or both; the
+  # AI assistant card's "Use the API key" switch picks which one chats use. No
+  # claude.ai credential goes in .env: the api and worker load all of .env.
+  # No published port: only the API talks to it.
   assistant:
     image: ghcr.io/aidan-bailey/weaver/assistant:${IMAGE_TAG:-latest}
     profiles: ["assistant"]
@@ -282,6 +284,9 @@ services:
         - GOPROXY
     environment:
       - ASSISTANT_TOKEN=${ASSISTANT_TOKEN:-}
+      # Read by the runner only; a claude process gets it as ANTHROPIC_API_KEY
+      # while the card's switch is on the API key.
+      - ASSISTANT_ANTHROPIC_API_KEY=${ASSISTANT_ANTHROPIC_API_KEY:-}
       - WEAVER_URL=http://api:8080
       # Empty means the runner's defaults: opus at medium effort.
       - ASSISTANT_MODEL=${ASSISTANT_MODEL:-}

@@ -19,7 +19,9 @@
 //                     first action of the first transition, naming workflow and transition by
 //                     ID, applies it with PATCH if allowed and replies "Updated it.", else
 //                     "Left it.".
-// GET /__stub/turns (no auth) returns what Weaver sent; POST /__stub/reset forgets it.
+// GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
+// a process; POST /__stub/reset forgets it; GET /__stub/live lists the conversations with a
+// running process. /v1/status reports an API key set, so the card's switch can be turned on.
 import http from 'node:http'
 
 const PORT = Number(process.env.PORT || 7431)
@@ -224,6 +226,7 @@ async function turn(res, id, body) {
   if (!body || typeof body.text !== 'string') return send(res, 400, { error: 'bad_body' })
   const c = conv(id)
   if (c.inFlight) return send(res, 409, { error: 'turn_in_flight' })
+  const started = !c.proc
   if (!c.proc) {
     if (!body.weaver_api_key) return send(res, 409, { error: 'key_required' })
     c.proc = { key: body.weaver_api_key, email: '', approveAll: false, gone: false }
@@ -235,6 +238,8 @@ async function turn(res, id, body) {
     resume_session_id: body.resume_session_id ?? '',
     model: body.model ?? '',
     effort: body.effort ?? '',
+    auth: body.auth ?? '',
+    started,
     key_email: '',
   }
   turns.push(record)
@@ -294,6 +299,9 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true })
     if (req.method === 'GET' && path === '/__stub/turns') return send(res, 200, turns)
+    if (req.method === 'GET' && path === '/__stub/live') {
+      return send(res, 200, [...convs.entries()].filter(([, c]) => c.proc).map(([id]) => id))
+    }
     if (req.method === 'POST' && path === '/__stub/reset') {
       turns = []
       return send(res, 200, { ok: true })
@@ -302,7 +310,13 @@ const server = http.createServer(async (req, res) => {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unauthorized' })
 
     if (req.method === 'GET' && path === '/v1/status') {
-      return send(res, 200, { signed_in: true, version: 'stub', model: process.env.ASSISTANT_MODEL || 'opus', effort: process.env.ASSISTANT_EFFORT || 'medium' })
+      return send(res, 200, {
+        signed_in: true,
+        version: 'stub',
+        model: process.env.ASSISTANT_MODEL || 'opus',
+        effort: process.env.ASSISTANT_EFFORT || 'medium',
+        api_key_set: true,
+      })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {
       const live = [...convs.entries()]

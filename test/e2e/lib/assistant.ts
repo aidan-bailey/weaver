@@ -15,6 +15,10 @@ export interface StubTurn {
   /** The assistant_model and assistant_effort settings sent with the turn; '' when unset. */
   model: string;
   effort: string;
+  /** The assistant_auth setting sent with the turn ('subscription' or 'api_key'); '' from an older API. */
+  auth: string;
+  /** Whether this turn started a process (none was running for the conversation). */
+  started: boolean;
   key_email: string;
 }
 
@@ -22,6 +26,13 @@ export interface StubTurn {
 export async function stubTurns(request: APIRequestContext): Promise<StubTurn[]> {
   const res = await request.get(`${ASSISTANT_STUB_URL}/__stub/turns`);
   if (!res.ok()) throw new Error(`Assistant stub turns failed (${res.status()})`);
+  return res.json();
+}
+
+/** The IDs of the conversations the stub has a running process for. */
+export async function stubLive(request: APIRequestContext): Promise<string[]> {
+  const res = await request.get(`${ASSISTANT_STUB_URL}/__stub/live`);
+  if (!res.ok()) throw new Error(`Assistant stub live failed (${res.status()})`);
   return res.json();
 }
 

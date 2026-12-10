@@ -3,7 +3,7 @@ import type { APIRequestContext, Page } from '@playwright/test';
 import { test as base, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
-import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns, type StubTurn } from '../../lib/assistant';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -67,6 +67,11 @@ async function adminTurns(request: APIRequestContext, skip = 0): Promise<StubTur
 async function clearModelSettings(request: APIRequestContext): Promise<void> {
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_model');
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_effort');
+}
+
+/** Deletes the assistant_auth setting, so chats run on the subscription. */
+async function clearAuthSetting(request: APIRequestContext): Promise<void> {
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_auth');
 }
 
 /** Deletes the assistant_temp_model and assistant_temp_effort settings, so temp chats start on sonnet at high. */
@@ -261,6 +266,7 @@ test.describe('AI assistant (admin)', () => {
     await setAssistantEnabled(request, getAdminToken(), false);
     await clearModelSettings(request);
     await clearTempModelSettings(request);
+    await clearAuthSetting(request);
   });
 
   test('the admin turns the assistant on under Features and sees Claude Code signed in', async ({ page, request }) => {
@@ -329,6 +335,35 @@ test.describe('AI assistant (admin)', () => {
     await card.getByTestId('assistant-effort').selectOption('');
     await expect(line).toHaveText('Model: opus · effort medium');
     await expect(card.getByTestId('assistant-setting-error')).toHaveCount(0);
+  });
+
+  test('the admin switches chats to the API key and back; each switch starts a fresh process on the new credential', async ({ page, request }) => {
+    await clearAuthSetting(request);
+    const seen = await freshChat(request);
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    await expect(card.getByText('API key set', { exact: true })).toBeVisible({ timeout: 10000 });
+    const useKey = card.getByRole('switch', { name: 'Use the API key', exact: true });
+    await expect(useKey).toHaveAttribute('aria-checked', 'false');
+    await useKey.click();
+    await expect(useKey).toHaveAttribute('aria-checked', 'true');
+
+    let panel = await openPanel(page);
+    await say(panel, 'on the key', 1);
+    let turns = await adminTurns(request, seen);
+    expect(turns[0]).toMatchObject({ auth: 'api_key', started: true });
+    await page.getByTestId('assistant-toggle').click();
+    await expect(panel).toBeHidden();
+
+    // Switching back stops the running chat, off the request: wait for the stub to see it go.
+    await useKey.click();
+    await expect(useKey).toHaveAttribute('aria-checked', 'false');
+    await expect.poll(() => stubLive(request), { timeout: 10000 }).not.toContain(turns[0].conversation_id);
+
+    panel = await openPanel(page);
+    await say(panel, 'on the subscription', 2);
+    turns = await adminTurns(request, seen);
+    expect(turns[1]).toMatchObject({ auth: 'subscription', started: true });
   });
 
   test('chat on a work item: the agent gets the page and acts as the admin after approval', async ({ page, request }) => {

@@ -268,7 +268,7 @@ Each session gets its own key for the agent user, revoked when the session ends 
 
 ## 10. AI assistant (optional)
 
-A chat panel for **system admins** that reads and changes Weaver through its MCP tools. It runs Claude Code in its own `assistant` container, signed in to the operator's Claude account; Weaver never sees or stores Claude credentials. Subscription sign-in is for the admin's own use, so the panel is admin-only. Reads run freely; every change shows an **Approve / Deny** card first.
+A chat panel for **system admins** that reads and changes Weaver through its MCP tools. It runs Claude Code in its own `assistant` container, on the operator's Claude subscription, an Anthropic API key, or both with a switch between them; Weaver's database never holds either credential. Subscription sign-in is for the admin's own use, so the panel is admin-only. Reads run freely; every change shows an **Approve / Deny** card first.
 
 1. **Start the container** with the Compose profile: add `COMPOSE_PROFILES=assistant` to `.env` (or run `docker compose --profile assistant up -d`).
 2. **Give the API and the container the same token** in `.env`:
@@ -283,8 +283,10 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
    Use `ASSISTANT_TOKEN`, not `ASSISTANT_TOKEN_FILE`: Compose passes the same value to the API and the container, and the container reads only `ASSISTANT_TOKEN`.
 
    With the API outside Compose, run the container with host networking (as `docker-compose.override.yml` does for development), set `ASSISTANT_URL=http://localhost:7431`, and set the container's `WEAVER_URL` to `http://localhost:<API port>`. Over a Docker bridge instead, a host firewall that drops bridge traffic to the host's ports makes every Weaver call from the assistant time out.
-3. **Sign Claude Code in** once: `docker compose exec assistant claude auth login`. The login lives in the `assistant_claude` volume. Don't put a Claude credential (such as `CLAUDE_CODE_OAUTH_TOKEN`) in `.env`: the API and worker load all of `.env`, and Weaver must never hold one.
-4. **Turn it on** in **System Settings → Features → AI assistant**: the card shows the runner reachable, Claude Code signed in, and the model and effort in use. The ✦ button (or **Ctrl+.**) then opens the panel.
+3. **Give Claude Code a credential**, one or both of:
+   - **Your subscription:** sign Claude Code in once with `docker compose exec assistant claude auth login`. The login lives in the `assistant_claude` volume. Don't put a claude.ai credential (such as `CLAUDE_CODE_OAUTH_TOKEN`) in `.env`: the API and worker load all of `.env`, and Weaver must never hold one.
+   - **An Anthropic API key** from the Claude Console: set `ASSISTANT_ANTHROPIC_API_KEY` in `.env`, then `docker compose up -d assistant`. Compose passes it to the assistant container alone; the API and worker load it with the rest of `.env` but never use it. An API key isn't a claude.ai login, so Anthropic's terms let a third-party app use it where they forbid one handling a login.
+4. **Turn it on** in **System Settings → Features → AI assistant**: the card shows the runner reachable, whether Claude Code is signed in and whether a key is set, and the model and effort in use. With a key set, **Use the API key** switches chats from the subscription to the key and back. Switching stops running chats, and each picks up on its next message. Claude Code doesn't check a key until a chat uses it, so a wrong key shows up on the first message. The ✦ button (or **Ctrl+.**) then opens the panel.
 
 Each conversation's Claude Code process gets its own Weaver API key for the admin, revoked when the process stops (and expiring after 24 hours at the latest). Turning the setting off stops every running conversation.
 

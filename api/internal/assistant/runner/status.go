@@ -15,11 +15,19 @@ import (
 const statusTimeout = 10 * time.Second
 
 // ProbeStatus asks the claude CLI for its version and sign-in state
-// (`claude --version`, `claude auth status`; shapes in testdata/SPIKE.md).
-func ProbeStatus(ctx context.Context, claudePath string) assistant.Status {
+// (`claude --version`, `claude auth status`; shapes in testdata/SPIKE.md),
+// running both with env. With an API key in env, auth status reads as signed
+// in for any key, so the caller passes SubscriptionEnv(...) and SignedIn
+// describes the subscription alone.
+func ProbeStatus(ctx context.Context, claudePath string, env []string) assistant.Status {
 	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, claudePath, "--version").Output()
+	command := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, claudePath, args...)
+		cmd.Env = env
+		return cmd
+	}
+	out, err := command("--version").Output()
 	if err != nil {
 		return assistant.Status{Error: fmt.Sprintf("running claude --version: %v", err)}
 	}
@@ -28,7 +36,7 @@ func ProbeStatus(ctx context.Context, claudePath string) assistant.Status {
 		st.Version = f[0]
 	}
 	// `auth status` exits 1 when signed out but still prints its JSON.
-	out, err = exec.CommandContext(ctx, claudePath, "auth", "status").Output()
+	out, err = command("auth", "status").Output()
 	var exitErr *exec.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
 		st.Error = fmt.Sprintf("running claude auth status: %v", err)

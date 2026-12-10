@@ -536,8 +536,12 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
 setting): the right-hand dock's assistant view, for system admins only, backed by headless Claude Code with
 Weaver's MCP server. It runs in the `assistant` container (Compose profile `assistant`,
-`docker/Dockerfile.assistant`), signed in to the operator's Claude account; Weaver never holds
-Claude credentials.
+`docker/Dockerfile.assistant`), signed in to the operator's Claude account. The `assistant_auth` system
+setting (`subscription`, the default, or `api_key`) can switch new processes to the Anthropic API key in
+`ASSISTANT_ANTHROPIC_API_KEY`, which only the assistant container is given: the API sends the setting with
+each turn, and the runner puts the key in a `claude` process's environment as `ANTHROPIC_API_KEY` in key
+mode only, stripping it otherwise (`api/internal/assistant/runner/auth.go`). Changing the setting stops
+every running process. Weaver's database never holds either credential.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
   per work item. The dock's top line names what it shows and opens its list: General, then one row

@@ -481,3 +481,117 @@ func (s *AgentEnvService) SetDefaults(ctx context.Context, info *model.AuthInfo,
 	log.Ctx(ctx).Info().Str("repository", o.ID.String()).Int("names", len(unique)).Msg("agent env default names replaced")
 	return s.defaultsOf(ctx, o)
 }
+
+// --- a session's own environment ---
+
+// ErrAgentEnvUndecryptable marks a stored value that the cipher can't open
+// (the encryption key changed, or the row is damaged).
+var ErrAgentEnvUndecryptable = errors.New("agent env value undecryptable")
+
+// AgentEnvValue is a picked variable with its plain value.
+type AgentEnvValue struct {
+	Name, Value string
+}
+
+// AgentSessionEnv is what a running session fetches: the values of the names
+// it picked, by name, and the picked names no variable answers to any more.
+type AgentSessionEnv struct {
+	Variables []AgentEnvValue
+	Missing   []string
+}
+
+// agentEnvRank orders the scopes of a name clash: the repository wins over
+// the project, which wins over the namespace.
+func agentEnvRank(scope string) int {
+	switch scope {
+	case model.AgentEnvScopeRepository:
+		return 3
+	case model.AgentEnvScopeProject:
+		return 2
+	}
+	return 1
+}
+
+// effectiveAgentEnv keeps one variable per exact name, the one of the most
+// specific scope, sorted by name. Names are case-sensitive.
+func effectiveAgentEnv(vars []model.AgentEnvVar) []model.AgentEnvVar {
+	best := make(map[string]model.AgentEnvVar, len(vars))
+	for _, v := range vars {
+		if cur, ok := best[v.Name]; !ok || agentEnvRank(v.Scope) > agentEnvRank(cur.Scope) {
+			best[v.Name] = v
+		}
+	}
+	out := make([]model.AgentEnvVar, 0, len(best))
+	for _, v := range best {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func agentEnvSessionNotFound() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_env_session_not_found",
+		"this key doesn't belong to a running agent session", nil)
+}
+
+func agentEnvOwnerID(v model.AgentEnvVar) uuid.UUID {
+	switch {
+	case v.Scope == model.AgentEnvScopeNamespace && v.NamespaceID != nil:
+		return *v.NamespaceID
+	case v.Scope == model.AgentEnvScopeProject && v.ProjectID != nil:
+		return *v.ProjectID
+	case v.Scope == model.AgentEnvScopeRepository && v.RepositoryID != nil:
+		return *v.RepositoryID
+	}
+	return uuid.Nil
+}
+
+// SessionEnv returns the values of the names the caller's session picked at
+// launch. Only a user API key held by a running session may ask: a login, a
+// system key and a key whose session has ended are all told there is no such
+// session. A picked name that no variable in reach answers to is reported in
+// Missing, in the order the session picked, rather than failing the call.
+func (s *AgentEnvService) SessionEnv(ctx context.Context, info *model.AuthInfo) (*AgentSessionEnv, error) {
+	if info == nil || info.KeyType != model.KeyTypeUser || info.KeyID == uuid.Nil {
+		return nil, agentEnvSessionNotFound()
+	}
+	sess, err := s.store.SessionByAPIKey(ctx, info.KeyID)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, agentEnvSessionNotFound()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding the agent session of an API key: %w", err)
+	}
+	vars, err := s.store.ListInReach(ctx, sess.NamespaceID, sess.ProjectID, sess.RepositoryID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the agent env variables in reach: %w", err)
+	}
+	byName := make(map[string]model.AgentEnvVar, len(vars))
+	for _, v := range effectiveAgentEnv(vars) {
+		byName[v.Name] = v
+	}
+	out := &AgentSessionEnv{Variables: []AgentEnvValue{}, Missing: []string{}}
+	seen := make(map[string]bool, len(sess.EnvNames))
+	for _, name := range sess.EnvNames {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		v, ok := byName[name]
+		if !ok {
+			out.Missing = append(out.Missing, name)
+			continue
+		}
+		plain, err := s.cipher.Decrypt(v.ValueEnc)
+		if err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("variable", v.Name).Str("owner_scope", v.Scope).
+				Str("owner_id", agentEnvOwnerID(v).String()).Msg("agent env value could not be decrypted")
+			return nil, model.NewKeyedError(ErrAgentEnvUndecryptable, "agent_env_decrypt_failed",
+				"a stored value of "+v.Name+" could not be decrypted; replace it in Weaver", map[string]string{"name": v.Name})
+		}
+		out.Variables = append(out.Variables, AgentEnvValue{Name: v.Name, Value: plain})
+	}
+	sort.Slice(out.Variables, func(i, j int) bool { return out.Variables[i].Name < out.Variables[j].Name })
+	log.Ctx(ctx).Info().Str("loom_session_row", sess.RowID.String()).Int("variables", len(out.Variables)).Msg("agent env served")
+	return out, nil
+}

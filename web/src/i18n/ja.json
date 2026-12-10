@@ -533,6 +533,8 @@
   "errors.label_name_taken_repository": "「{{name}}」は既にリポジトリ {{owner}} のラベルとして使われています。",
   "errors.label_name_taken_many": "「{{name}}」は既に{{count}}件のラベルで使われています。使用先: {{places}} など。",
   "errors.agent_env_agent_refused": "エージェントはエージェント環境変数を読み取ることも変更することもできません。",
+  "errors.agent_env_session_not_found": "このキーは実行中のエージェントセッションに属していません。",
+  "errors.agent_env_decrypt_failed": "{{name}} の保存された値を復号できませんでした。Weaver で置き換えてください。",
   "errors.agent_env_name_invalid": "変数名には英字、数字、_ を使え、数字では始められず、128バイト以内です。",
   "errors.agent_env_value_too_long": "値は {{max}} バイト以内です。",
   "errors.agent_env_value_invalid": "値に改行やその他の制御文字を含めることはできません。",

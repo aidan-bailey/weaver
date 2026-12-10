@@ -234,6 +234,42 @@ func (h *AgentEnvHandler) delete(scope string) http.HandlerFunc {
 	}
 }
 
+// agentSessionEnvResponse is what a session's weaver-mcp process reads.
+type agentSessionEnvResponse struct {
+	Variables []agentSessionEnvValue `json:"variables"`
+	Missing   []string               `json:"missing"`
+}
+
+type agentSessionEnvValue struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Session answers GET /user/agent-env: the values a running agent session
+// picked at launch, for the session's own bot API key. The response is never
+// cached.
+func (h *AgentEnvHandler) Session(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	env, err := h.env.SessionEnv(r.Context(), info)
+	if err != nil {
+		handleAgentEnvError(w, r, err, "failed to read the agent session environment")
+		return
+	}
+	resp := agentSessionEnvResponse{Variables: make([]agentSessionEnvValue, 0, len(env.Variables)), Missing: env.Missing}
+	if resp.Missing == nil {
+		resp.Missing = []string{}
+	}
+	for _, v := range env.Variables {
+		resp.Variables = append(resp.Variables, agentSessionEnvValue{Name: v.Name, Value: v.Value})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeData(w, http.StatusOK, resp)
+}
+
 // handleAgentEnvError maps an agent environment service error to a response.
 func handleAgentEnvError(w http.ResponseWriter, r *http.Request, err error, logMsg string) {
 	switch {
@@ -245,6 +281,9 @@ func handleAgentEnvError(w http.ResponseWriter, r *http.Request, err error, logM
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 	case errors.Is(err, model.ErrConflict):
 		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
+	case errors.Is(err, service.ErrAgentEnvUndecryptable):
+		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
+		writeErrorFromService(w, http.StatusInternalServerError, CodeInternalError, err)
 	default:
 		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")

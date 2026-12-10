@@ -533,6 +533,8 @@
   "errors.label_name_taken_repository": "“{{name}}” ya es una etiqueta del repositorio {{owner}}.",
   "errors.label_name_taken_many": "“{{name}}” ya lo usan {{count}} etiquetas, entre ellas las de: {{places}}.",
   "errors.agent_env_agent_refused": "Un agente no puede leer ni cambiar las variables de entorno del agente.",
+  "errors.agent_env_session_not_found": "Esta clave no pertenece a una sesión de agente en ejecución.",
+  "errors.agent_env_decrypt_failed": "No se pudo descifrar un valor almacenado de {{name}}; reemplázalo en Weaver.",
   "errors.agent_env_name_invalid": "El nombre de una variable usa letras, dígitos y _, no empieza por un dígito y tiene como máximo 128 bytes.",
   "errors.agent_env_value_too_long": "Un valor tiene como máximo {{max}} bytes.",
   "errors.agent_env_value_invalid": "Un valor no puede contener un salto de línea ni otro carácter de control.",

@@ -109,6 +109,8 @@
   "errors.label_name_taken_repository": "“{{name}}” is already a label on repository {{owner}}.",
   "errors.label_name_taken_many": "“{{name}}” is already used by {{count}} labels, including those in: {{places}}.",
   "errors.agent_env_agent_refused": "An agent can't read or change agent environment variables.",
+  "errors.agent_env_session_not_found": "This key doesn't belong to a running agent session.",
+  "errors.agent_env_decrypt_failed": "A stored value of {{name}} could not be decrypted; replace it in Weaver.",
   "errors.agent_env_name_invalid": "A variable name uses letters, digits and _, doesn't start with a digit, and is at most 128 bytes.",
   "errors.agent_env_value_too_long": "A value is at most {{max}} bytes.",
   "errors.agent_env_value_invalid": "A value can't contain a line break or another control character.",

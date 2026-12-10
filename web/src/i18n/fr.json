@@ -533,6 +533,8 @@
   "errors.label_name_taken_repository": "« {{name}} » est déjà une étiquette du dépôt {{owner}}.",
   "errors.label_name_taken_many": "« {{name}} » est déjà utilisé par {{count}} étiquettes, dont celles de : {{places}}.",
   "errors.agent_env_agent_refused": "Un agent ne peut ni lire ni modifier les variables d'environnement de l'agent.",
+  "errors.agent_env_session_not_found": "Cette clé n'appartient à aucune session d'agent en cours.",
+  "errors.agent_env_decrypt_failed": "Une valeur stockée de {{name}} n'a pas pu être déchiffrée ; remplacez-la dans Weaver.",
   "errors.agent_env_name_invalid": "Un nom de variable utilise des lettres, des chiffres et _, ne commence pas par un chiffre et fait au plus 128 octets.",
   "errors.agent_env_value_too_long": "Une valeur fait au plus {{max}} octets.",
   "errors.agent_env_value_invalid": "Une valeur ne peut pas contenir de saut de ligne ni d'autre caractère de contrôle.",

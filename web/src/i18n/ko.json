@@ -533,6 +533,8 @@
   "errors.label_name_taken_repository": "“{{name}}”은(는) 이미 저장소 {{owner}}의 레이블입니다.",
   "errors.label_name_taken_many": "“{{name}}”은(는) 이미 {{count}}개의 레이블에서 사용 중이며, 다음 위치의 레이블이 포함됩니다: {{places}}.",
   "errors.agent_env_agent_refused": "에이전트는 에이전트 환경 변수를 읽거나 변경할 수 없습니다.",
+  "errors.agent_env_session_not_found": "이 키는 실행 중인 에이전트 세션에 속하지 않습니다.",
+  "errors.agent_env_decrypt_failed": "{{name}}의 저장된 값을 복호화할 수 없습니다. Weaver에서 값을 교체하세요.",
   "errors.agent_env_name_invalid": "변수 이름은 영문자, 숫자, _ 를 사용하며 숫자로 시작할 수 없고 최대 128바이트입니다.",
   "errors.agent_env_value_too_long": "값은 최대 {{max}}바이트입니다.",
   "errors.agent_env_value_invalid": "값에는 줄 바꿈이나 다른 제어 문자를 넣을 수 없습니다.",

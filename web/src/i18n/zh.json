@@ -533,6 +533,8 @@
   "errors.label_name_taken_repository": "“{{name}}”已是仓库 {{owner}} 上的标签。",
   "errors.label_name_taken_many": "“{{name}}”已被 {{count}} 个标签使用，包括以下位置的标签：{{places}}。",
   "errors.agent_env_agent_refused": "代理不能读取或更改代理环境变量。",
+  "errors.agent_env_session_not_found": "此密钥不属于正在运行的代理会话。",
+  "errors.agent_env_decrypt_failed": "无法解密 {{name}} 的已存储值；请在 Weaver 中替换它。",
   "errors.agent_env_name_invalid": "变量名由字母、数字和 _ 组成，不能以数字开头，最多 128 字节。",
   "errors.agent_env_value_too_long": "值最多 {{max}} 字节。",
   "errors.agent_env_value_invalid": "值不能包含换行符或其他控制字符。",

@@ -2,8 +2,11 @@ package service
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -40,5 +43,29 @@ func TestCheckAgentEnvValue(t *testing.T) {
 				t.Errorf("max = %q, want 8192", params["max"])
 			}
 		})
+	}
+}
+
+func TestEffectiveAgentEnv_Precedence(t *testing.T) {
+	ns, pr, rp := uuid.New(), uuid.New(), uuid.New()
+	v := func(scope, name, enc string) model.AgentEnvVar {
+		return model.AgentEnvVar{Scope: scope, Name: name, ValueEnc: enc, NamespaceID: &ns, ProjectID: &pr, RepositoryID: &rp}
+	}
+	in := []model.AgentEnvVar{
+		v(model.AgentEnvScopeRepository, "K", "k-repo"),
+		v(model.AgentEnvScopeNamespace, "K", "k-ns"),
+		v(model.AgentEnvScopeProject, "K", "k-proj"),
+		v(model.AgentEnvScopeProject, "P", "p-proj"),
+		v(model.AgentEnvScopeNamespace, "P", "p-ns"),
+		v(model.AgentEnvScopeNamespace, "api_key", "lower"),
+		v(model.AgentEnvScopeRepository, "API_KEY", "upper"),
+	}
+	var got []string
+	for _, e := range effectiveAgentEnv(in) {
+		got = append(got, e.Name+"="+e.ValueEnc)
+	}
+	want := "[API_KEY=upper K=k-repo P=p-proj api_key=lower]"
+	if fmt.Sprint(got) != want {
+		t.Errorf("got %v, want %s", got, want)
 	}
 }

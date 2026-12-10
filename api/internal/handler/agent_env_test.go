@@ -29,14 +29,16 @@ type fakeAgentEnvStore struct {
 	mu       sync.Mutex
 	vars     []model.AgentEnvVar
 	calls    int
-	projects map[uuid.UUID]string      // project id -> key
-	assigned map[uuid.UUID][]uuid.UUID // repository id -> the projects it is assigned to
-	defaults map[uuid.UUID][]string    // repository id -> default names
+	projects map[uuid.UUID]string                 // project id -> key
+	assigned map[uuid.UUID][]uuid.UUID            // repository id -> the projects it is assigned to
+	defaults map[uuid.UUID][]string               // repository id -> default names
+	sessions map[uuid.UUID]*model.AgentEnvSession // API key id -> its running session
 }
 
 func newFakeAgentEnvStore() *fakeAgentEnvStore {
 	return &fakeAgentEnvStore{
 		projects: map[uuid.UUID]string{}, assigned: map[uuid.UUID][]uuid.UUID{}, defaults: map[uuid.UUID][]string{},
+		sessions: map[uuid.UUID]*model.AgentEnvSession{},
 	}
 }
 
@@ -117,9 +119,31 @@ func (f *fakeAgentEnvStore) Delete(_ context.Context, scope string, owner uuid.U
 	return model.ErrNotFound
 }
 
-// ListInReach belongs to a later task; it is a stub here.
-func (f *fakeAgentEnvStore) ListInReach(context.Context, *uuid.UUID, uuid.UUID, *uuid.UUID) ([]model.AgentEnvVar, error) {
-	return nil, nil
+// ListInReach returns the variables of the namespace (when given), the project
+// and the repository (when given), ordered by name and scope as the real query
+// does. A repository that was soft-deleted is simply not passed in by the
+// caller's store, so its variables are dropped by removing them from vars.
+func (f *fakeAgentEnvStore) ListInReach(_ context.Context, namespaceID *uuid.UUID, projectID uuid.UUID, repositoryID *uuid.UUID) ([]model.AgentEnvVar, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	var out []model.AgentEnvVar
+	for _, v := range f.vars {
+		owner := agentEnvOwnerOf(v)
+		switch {
+		case v.Scope == model.AgentEnvScopeNamespace && namespaceID != nil && owner == *namespaceID,
+			v.Scope == model.AgentEnvScopeProject && owner == projectID,
+			v.Scope == model.AgentEnvScopeRepository && repositoryID != nil && owner == *repositoryID:
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { // ORDER BY name, scope
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Scope < out[j].Scope
+	})
+	return out, nil
 }
 
 // Candidates applies the real query's rules: the namespace's variables plus
@@ -175,7 +199,15 @@ func (f *fakeAgentEnvStore) ReplaceDefaultNames(_ context.Context, repositoryID 
 	return nil
 }
 
-func (f *fakeAgentEnvStore) SessionByAPIKey(context.Context, uuid.UUID) (*model.AgentEnvSession, error) {
+// SessionByAPIKey knows the running sessions only: an ended session's key is
+// unknown, as in the real query.
+func (f *fakeAgentEnvStore) SessionByAPIKey(_ context.Context, keyID uuid.UUID) (*model.AgentEnvSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if sess, ok := f.sessions[keyID]; ok {
+		return sess, nil
+	}
 	return nil, model.ErrNotFound
 }
 
@@ -318,6 +350,7 @@ func newAgentEnvEnv(t *testing.T) *agentEnvEnv {
 
 	r := chi.NewRouter()
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Get("/user/"+PathAgentEnv, h.Session)
 		r.Route("/namespaces/{slug}", func(r chi.Router) {
 			r.Route("/"+PathAgentEnv, h.ScopeRoutes(model.AgentEnvScopeNamespace))
 			r.Route("/"+PathRepositories+"/{repoId}/"+PathAgentEnv, h.ScopeRoutes(model.AgentEnvScopeRepository))
@@ -891,5 +924,192 @@ func TestAgentEnvDefaults_Roles(t *testing.T) {
 	}
 	if w := e.do(e.nsOwner, "GET", "/namespaces/one/"+PathRepositories+"/not-a-uuid/"+PathAgentEnvDefaults, ""); w.Code != http.StatusBadRequest {
 		t.Errorf("malformed repository id = %d, want 400", w.Code)
+	}
+}
+
+// --- the session route ---
+
+// sessionPut stores a variable of the given scope and owner, its value
+// encrypted with the harness cipher.
+func (e *agentEnvEnv) sessionPut(t *testing.T, scope string, owner uuid.UUID, name, value string) {
+	t.Helper()
+	enc, err := e.cipher.Encrypt(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := model.AgentEnvVar{ID: uuid.New(), Scope: scope, Name: name, Secret: true, ValueEnc: enc}
+	switch scope {
+	case model.AgentEnvScopeNamespace:
+		v.NamespaceID = &owner
+	case model.AgentEnvScopeProject:
+		v.ProjectID = &owner
+	default:
+		v.RepositoryID = &owner
+	}
+	e.store.vars = append(e.store.vars, v)
+}
+
+// session starts a session picking names and returns the info of its bot key.
+func (e *agentEnvEnv) session(ns, repo *uuid.UUID, names ...string) *model.AuthInfo {
+	key := uuid.New()
+	e.store.sessions[key] = &model.AgentEnvSession{
+		RowID: uuid.New(), ProjectID: e.p1, NamespaceID: ns, RepositoryID: repo, EnvNames: names,
+	}
+	return &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser, KeyID: key}
+}
+
+type sessionBody struct {
+	Variables []map[string]string `json:"variables"`
+	Missing   []string            `json:"missing"`
+}
+
+func sessionData(t *testing.T, w *httptest.ResponseRecorder) sessionBody {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", w.Code, w.Body)
+	}
+	var resp struct {
+		Data sessionBody `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad json %q: %v", w.Body, err)
+	}
+	return resp.Data
+}
+
+func TestAgentEnvSession_ReturnsPickedOnly(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "A", "a-val")
+	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "K", "ns-val")
+	e.sessionPut(t, model.AgentEnvScopeRepository, e.r1, "K", "repo-val")
+	e.sessionPut(t, model.AgentEnvScopeProject, e.p1, "Z", "z-val")
+	info := e.session(&e.n1, &e.r1, "A", "GONE", "K")
+
+	w := e.do(info, "GET", "/user/"+PathAgentEnv, "")
+	got := sessionData(t, w)
+	want := []map[string]string{{"name": "A", "value": "a-val"}, {"name": "K", "value": "repo-val"}}
+	if fmt.Sprint(got.Variables) != fmt.Sprint(want) {
+		t.Errorf("variables = %v, want %v", got.Variables, want)
+	}
+	if fmt.Sprint(got.Missing) != "[GONE]" {
+		t.Errorf("missing = %v, want [GONE]", got.Missing)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	if strings.Contains(w.Body.String(), "z-val") || strings.Contains(w.Body.String(), "ns-val") {
+		t.Errorf("body holds an unpicked or overridden value: %s", w.Body)
+	}
+}
+
+func TestAgentEnvSession_AlwaysArrays(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	info := e.session(&e.n1, &e.r1)
+	w := e.do(info, "GET", "/user/"+PathAgentEnv, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"variables":[]`) || !strings.Contains(w.Body.String(), `"missing":[]`) {
+		t.Fatalf("got %d %s, want 200 with two empty arrays", w.Code, w.Body)
+	}
+}
+
+func TestAgentEnvSession_OrderAndDuplicates(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	e.sessionPut(t, model.AgentEnvScopeProject, e.p1, "B", "b")
+	e.sessionPut(t, model.AgentEnvScopeProject, e.p1, "api_key", "lower")
+	info := e.session(&e.n1, &e.r1, "B", "ZZ", "API_KEY", "ZZ", "api_key", "AA", "B")
+	got := sessionData(t, e.do(info, "GET", "/user/"+PathAgentEnv, ""))
+	want := []map[string]string{{"name": "B", "value": "b"}, {"name": "api_key", "value": "lower"}}
+	if fmt.Sprint(got.Variables) != fmt.Sprint(want) {
+		t.Errorf("variables = %v, want sorted by name %v", got.Variables, want)
+	}
+	if fmt.Sprint(got.Missing) != "[ZZ API_KEY AA]" {
+		t.Errorf("missing = %v, want [ZZ API_KEY AA] (picked order, no duplicates, exact case)", got.Missing)
+	}
+}
+
+func TestAgentEnvSession_Refusals(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "A", "a-val")
+	live := e.session(&e.n1, &e.r1, "A")
+	cases := []struct {
+		name      string
+		info      *model.AuthInfo
+		wantCalls int
+	}{
+		{"a login", &model.AuthInfo{UserID: uuid.New()}, 0},
+		{"a system key", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem, KeyID: live.KeyID}, 0},
+		{"a user key without an id", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser}, 0},
+		{"an ended session's key", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser, KeyID: uuid.New()}, 1},
+		{"a user key without a session", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser, KeyID: uuid.New()}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := e.store.callCount()
+			w := e.do(tc.info, "GET", "/user/"+PathAgentEnv, "")
+			agentEnvError(t, w, http.StatusNotFound, "agent_env_session_not_found")
+			if got := e.store.callCount() - before; got != tc.wantCalls {
+				t.Errorf("store saw %d calls, want %d", got, tc.wantCalls)
+			}
+			if strings.Contains(w.Body.String(), "a-val") {
+				t.Errorf("body holds a value: %s", w.Body)
+			}
+		})
+	}
+	t.Run("no auth info", func(t *testing.T) {
+		if w := e.do(nil, "GET", "/user/"+PathAgentEnv, ""); w.Code != http.StatusUnauthorized {
+			t.Errorf("status %d, want 401", w.Code)
+		}
+	})
+}
+
+func TestAgentEnvSession_NoNamespaceNoRepository(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "NS", "ns")
+	e.sessionPut(t, model.AgentEnvScopeProject, e.p1, "PR", "pr")
+	e.sessionPut(t, model.AgentEnvScopeRepository, e.r1, "RP", "rp")
+
+	t.Run("no namespace", func(t *testing.T) {
+		got := sessionData(t, e.do(e.session(nil, &e.r1, "NS", "PR", "RP"), "GET", "/user/"+PathAgentEnv, ""))
+		if fmt.Sprint(got.Variables) != "[map[name:PR value:pr] map[name:RP value:rp]]" || fmt.Sprint(got.Missing) != "[NS]" {
+			t.Errorf("got %v missing %v", got.Variables, got.Missing)
+		}
+	})
+	t.Run("no repository", func(t *testing.T) {
+		got := sessionData(t, e.do(e.session(&e.n1, nil, "NS", "PR", "RP"), "GET", "/user/"+PathAgentEnv, ""))
+		if fmt.Sprint(got.Variables) != "[map[name:NS value:ns] map[name:PR value:pr]]" || fmt.Sprint(got.Missing) != "[RP]" {
+			t.Errorf("got %v missing %v", got.Variables, got.Missing)
+		}
+	})
+	t.Run("a deleted repository's variable is missing", func(t *testing.T) {
+		info := e.session(&e.n1, &e.r1, "RP")
+		e.store.mu.Lock()
+		kept := e.store.vars[:0]
+		for _, v := range e.store.vars {
+			if v.Scope != model.AgentEnvScopeRepository {
+				kept = append(kept, v)
+			}
+		}
+		e.store.vars = kept
+		e.store.mu.Unlock()
+		got := sessionData(t, e.do(info, "GET", "/user/"+PathAgentEnv, ""))
+		if len(got.Variables) != 0 || fmt.Sprint(got.Missing) != "[RP]" {
+			t.Errorf("got %v missing %v, want RP missing", got.Variables, got.Missing)
+		}
+	})
+}
+
+func TestAgentEnvSession_Undecryptable(t *testing.T) {
+	e := newAgentEnvEnv(t)
+	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "GOOD", "good-secret")
+	e.sessionPut(t, model.AgentEnvScopeProject, e.p1, "BAD", "x")
+	e.store.vars[len(e.store.vars)-1].ValueEnc = "garbage"
+	info := e.session(&e.n1, &e.r1, "BAD", "GOOD")
+
+	w := e.do(info, "GET", "/user/"+PathAgentEnv, "")
+	params := agentEnvError(t, w, http.StatusInternalServerError, "agent_env_decrypt_failed")
+	if params["name"] != "BAD" {
+		t.Errorf("params = %v, want name BAD", params)
+	}
+	if strings.Contains(w.Body.String(), "good-secret") || strings.Contains(w.Body.String(), "garbage") {
+		t.Errorf("body holds a value: %s", w.Body)
 	}
 }

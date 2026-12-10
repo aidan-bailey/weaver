@@ -769,6 +769,8 @@ func main() {
 			// User's agent sessions (the Agents dock) and the ones waiting on them (Feed)
 			r.Get("/user/agent-sessions", agentSessions.ListMine)
 			r.Get("/user/agent-sessions/needs-you", agentSessions.ListNeedsYou)
+			// The running session's own picked environment variables (its bot API key)
+			r.Get("/user/"+handler.PathAgentEnv, agentEnv.Session)
 
 			// User watchlist
 			r.Get("/user/watchlist", items.ListWatchedItemIDs)

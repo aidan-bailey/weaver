@@ -533,6 +533,8 @@
   "errors.label_name_taken_repository": "„{{name}}“ ist bereits ein Label im Repository {{owner}}.",
   "errors.label_name_taken_many": "„{{name}}“ wird bereits von {{count}} Labels verwendet, darunter die in: {{places}}.",
   "errors.agent_env_agent_refused": "Ein Agent kann Umgebungsvariablen des Agenten weder lesen noch ändern.",
+  "errors.agent_env_session_not_found": "Dieser Schlüssel gehört zu keiner laufenden Agentensitzung.",
+  "errors.agent_env_decrypt_failed": "Ein gespeicherter Wert von {{name}} konnte nicht entschlüsselt werden; ersetze ihn in Weaver.",
   "errors.agent_env_name_invalid": "Ein Variablenname besteht aus Buchstaben, Ziffern und _, beginnt nicht mit einer Ziffer und ist höchstens 128 Bytes lang.",
   "errors.agent_env_value_too_long": "Ein Wert ist höchstens {{max}} Bytes lang.",
   "errors.agent_env_value_invalid": "Ein Wert darf keinen Zeilenumbruch und kein anderes Steuerzeichen enthalten.",

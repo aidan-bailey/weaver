@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   answerAssistantApproval,
@@ -11,9 +11,19 @@ import {
   sendAssistantMessage,
   streamAssistantEvents,
 } from '@/api/assistant'
-import type { AssistantItemRef, AssistantPageContext, AssistantTagRef } from '@/api/assistantTypes'
+import type { AssistantItemRef, AssistantPageContext, AssistantStoredTag, AssistantTagRef } from '@/api/assistantTypes'
 import { assistantEventChangesData } from '@/utils/assistantRefresh'
-import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
+import {
+  applyAssistantEvent,
+  drawSend,
+  dropConfirmed,
+  newSendKey,
+  prependOlder,
+  transcriptFromView,
+  withUnconfirmed,
+  type PendingSend,
+  type TranscriptState,
+} from '@/utils/assistantTranscript'
 
 /** Pause before reconnecting after a failed load or stream. */
 const RETRY_MS = 2000
@@ -68,6 +78,12 @@ const EMPTY_TRANSCRIPT: TranscriptState = { items: [], partial: '', turnInFlight
  * transcript (the server ends it on a new chat or a runner restart, when
  * sequence numbers start again) and reconnects. A null id (a draft tab) has
  * an empty transcript and no load or stream; a new id aborts the old loop.
+ *
+ * Sends go through beginSend, then confirmSend or dropSend. The server stores
+ * a message only after its turn starts, and each reload replaces the whole
+ * transcript, so the sends no load holds yet are kept apart, for every chat,
+ * and drawn back into each load; a chat still loading shows its sends instead
+ * of nothing.
  */
 export function useAssistantConversation(open: boolean, conversationId: string | null) {
   // Both are tagged with the conversation they belong to, so switching tabs
@@ -75,6 +91,14 @@ export function useAssistantConversation(open: boolean, conversationId: string |
   const [loaded, setLoaded] = useState<{ id: string; state: TranscriptState } | null>(null)
   const [failed, setFailed] = useState<{ id: string; err: unknown } | null>(null)
   const [generation, setGeneration] = useState(0)
+  // The ref is the truth, so a load that finishes between a send and the next
+  // render still sees it; the state renders it.
+  const sendsRef = useRef<PendingSend[]>([])
+  const [sends, setSends] = useState<PendingSend[]>([])
+  const updateSends = useCallback((update: (l: PendingSend[]) => PendingSend[]) => {
+    sendsRef.current = update(sendsRef.current)
+    setSends(sendsRef.current)
+  }, [])
   const qc = useQueryClient()
 
   useEffect(() => {
@@ -87,14 +111,17 @@ export function useAssistantConversation(open: boolean, conversationId: string |
         try {
           const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
-          const initial = transcriptFromView(view)
+          const mine = sendsRef.current.filter((x) => x.chat === id)
+          const { state: initial, held } = withUnconfirmed(transcriptFromView(view), mine)
           setLoaded({ id, state: initial })
+          if (held.length > 0) updateSends((l) => l.filter((x) => !held.includes(x.key)))
           setFailed(null)
           await streamAssistantEvents(
             id,
             initial.lastSeq,
             (e) => {
               setLoaded((l) => (l && l.id === id ? { id, state: applyAssistantEvent(l.state, e) } : l))
+              if (e.type === 'turn_done' || e.type === 'process_exited') updateSends((l) => dropConfirmed(l, id))
               // The strip's busy and approval markers follow the stream.
               if (e.type === 'turn_done' || e.type === 'approval_requested' || e.type === 'approval_resolved') {
                 void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
@@ -116,20 +143,48 @@ export function useAssistantConversation(open: boolean, conversationId: string |
       }
     })()
     return () => ctrl.abort()
-  }, [open, conversationId, generation, qc])
+  }, [open, conversationId, generation, qc, updateSends])
 
   /** Reloads the transcript and reconnects (after a new chat). */
   const reload = useCallback(() => setGeneration((g) => g + 1), [])
 
-  const state =
-    conversationId === null ? EMPTY_TRANSCRIPT : loaded?.id === conversationId ? loaded.state : null
+  const state = useMemo(() => {
+    if (conversationId === null) return EMPTY_TRANSCRIPT
+    if (loaded?.id === conversationId) return loaded.state
+    // Still loading: a chat with sends out shows them, not the spinner (a draft's takeover, a switch back mid-send).
+    const mine = sends.filter((x) => x.chat === conversationId)
+    return mine.length > 0 ? mine.reduce<TranscriptState>((s, x) => drawSend(s, x), EMPTY_TRANSCRIPT) : null
+  }, [conversationId, loaded, sends])
   const error = failed?.id === conversationId ? failed.err : null
 
-  /** Applies `update` to this conversation's transcript, if it is loaded. */
-  const setState = useCallback(
-    (update: (s: TranscriptState) => TranscriptState) =>
-      setLoaded((l) => (l && l.id === conversationId ? { id: l.id, state: update(l.state) } : l)),
-    [conversationId],
+  /** Records a send to `chat` and draws it at once if that chat's transcript is loaded; returns its key. */
+  const beginSend = useCallback(
+    (chat: string, text: string, tags: AssistantStoredTag[]) => {
+      const send: PendingSend = { key: newSendKey(), chat, text, tags }
+      updateSends((l) => [...l, send])
+      setLoaded((l) => (l && l.id === chat ? { id: chat, state: drawSend(l.state, send) } : l))
+      return send.key
+    },
+    [updateSends],
+  )
+
+  /** The send was stored as `messageId`: the first load that holds it lets it go. */
+  const confirmSend = useCallback(
+    (key: string, messageId: string) => updateSends((l) => l.map((x) => (x.key === key ? { ...x, id: messageId } : x))),
+    [updateSends],
+  )
+
+  /** The send failed: it goes, and so does its drawn message. */
+  const dropSend = useCallback(
+    (key: string) => {
+      updateSends((l) => l.filter((x) => x.key !== key))
+      setLoaded((l) =>
+        l && l.state.items.some((i) => i.key === key)
+          ? { id: l.id, state: { ...l.state, items: l.state.items.filter((i) => i.key !== key) } }
+          : l,
+      )
+    },
+    [updateSends],
   )
 
   // Tagged with the conversation it belongs to, like `loaded` and `failed`.
@@ -154,7 +209,7 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     }
   }, [conversationId, olderCursor])
 
-  return { state, setState, error, reload, loadOlder, olderStatus }
+  return { state, error, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend }
 }
 
 /** Sends a message, then refreshes the tab list so the chat shows as working. */

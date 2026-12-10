@@ -14,8 +14,7 @@ import {
   useCreateTempConversation,
   useSendAssistantMessage,
 } from '@/hooks/useAssistant'
-import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
-import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
+import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
@@ -40,14 +39,16 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
   const status = useAssistantStatus(true)
   // null until the first message creates the conversation.
   const [conversationId, setConversationId] = useState<string | null>(null)
-  // The first message, on screen while its conversation is created and it is stored.
-  const [pending, setPending] = useState<{ text: string; tags: AssistantStoredTag[] } | null>(null)
+  // The first message, on screen while its conversation is created; from then on it is a send of that chat.
+  const [pending, setPending] = useState<{ key: string; text: string; tags: AssistantStoredTag[] } | null>(null)
   const [ended, setEnded] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [skillError, setSkillError] = useState<string | null>(null)
-  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(true, conversationId)
+  // A failed send shows under the box, where its text is put back.
+  const [sendError, setSendError] = useState<string | null>(null)
+  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend } =
+    useAssistantConversation(true, conversationId)
   const state = useMemo(
-    () => (loadedState && pending !== null ? addOptimisticUser(loadedState, pending.text, pending.tags) : loadedState),
+    () => (loadedState && pending !== null ? drawSend(loadedState, pending) : loadedState),
     [loadedState, pending],
   )
   const createTemp = useCreateTempConversation()
@@ -86,25 +87,22 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
     setEnded(true)
   }, [gone])
 
+  // Shown under the box, where the failed message's text is back. A turn already running says nothing: the
+  // reload shows it.
   const reportSendError = (err: unknown) => {
-    const key = getErrorKey(err)
-    if (key && SEND_ERRORS_UNDER_BOX.includes(key)) {
-      setSkillError(getLocalizedError(err, t, 'assistant.sendFailed'))
-    } else if (key !== 'assistant_turn_in_flight') {
-      setActionError(getLocalizedError(err, t, 'assistant.sendFailed'))
-    }
+    if (getErrorKey(err) !== 'assistant_turn_in_flight') setSendError(getLocalizedError(err, t, 'assistant.sendFailed'))
   }
 
-  /** Resolves true when the message was accepted, so the input can clear. */
+  /** Resolves true when the message was accepted; on false the box puts the text back. */
   const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
     setActionError(null)
-    setSkillError(null)
+    setSendError(null)
     const tags = tagged.map((tag) => tag.ref)
     if (conversationId === null) {
-      // The first message creates the chat; it takes over once the message is
-      // stored, so its load shows it. After a failed send it still exists, so
+      // The first message creates the chat, then is a send of it, so the chat
+      // shows it while it loads. After a failed send the chat still exists, so
       // it takes over then too.
-      setPending({ text, tags: tagged })
+      setPending({ key: newSendKey(), text, tags: tagged })
       let id: string
       try {
         id = (await createTemp.mutateAsync()).id
@@ -120,11 +118,14 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
       // Known to the unmount cleanup from here on: a modal closed while the send
       // is still in flight must delete the chat too.
       idRef.current = id
+      const key = beginSend(id, text, tagged)
       let sent = true
       try {
-        await send.mutateAsync({ conversationId: id, text, context: null, tags })
+        const m = await send.mutateAsync({ conversationId: id, text, context: null, tags })
+        confirmSend(key, m.id)
       } catch (err) {
         sent = false
+        dropSend(key)
         reportSendError(err)
       }
       if (!mountedRef.current) return false // closed meanwhile: the cleanup deleted it
@@ -133,17 +134,19 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
       adopt(id)
       return sent
     }
-    setState((s) => addOptimisticUser(s, text, tagged))
+    const key = beginSend(conversationId, text, tagged)
     try {
-      await send.mutateAsync({ conversationId, text, context: null, tags })
+      const m = await send.mutateAsync({ conversationId, text, context: null, tags })
+      confirmSend(key, m.id)
       return true
     } catch (err) {
+      dropSend(key)
       if (isGone(err)) {
         markEnded()
         return false
       }
       reportSendError(err)
-      reload() // drops the optimistic message, or shows the turn already running
+      reload() // shows the real turn state, or the turn already running
       return false
     }
   }
@@ -204,7 +207,7 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
         ) : loadError && !gone ? (
           <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
         ) : (
-          <div className="flex flex-1 items-center justify-center">
+          <div className="flex flex-1 items-center justify-center" data-testid="assistant-loading">
             <Spinner />
           </div>
         )}
@@ -215,8 +218,8 @@ export function TempChatModal({ onClose }: { onClose: () => void }): ReactElemen
             busy={turnInFlight || createTemp.isPending}
             disabled={!state}
             onSend={doSend}
-            error={skillError}
-            onEdit={() => setSkillError(null)}
+            error={sendError}
+            onEdit={() => setSendError(null)}
             skills={skills}
             tagContext={NO_TAG_CONTEXT}
           />

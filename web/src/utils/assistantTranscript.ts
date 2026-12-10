@@ -138,15 +138,6 @@ export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): Tran
   return next
 }
 
-let optimisticId = 0
-
-/** Shows the user's message at once and marks the turn in flight. */
-export function addOptimisticUser(s: TranscriptState, text: string, tags: AssistantStoredTag[] = []): TranscriptState {
-  optimisticId += 1
-  const item: TranscriptItem = { key: `local-${optimisticId}`, role: 'user', text, ...(tags.length ? { tags } : {}) }
-  return { ...s, turnInFlight: true, items: [...s.items, item] }
-}
-
 /**
  * A message this browser sent that no loaded transcript holds yet. The server
  * stores a message only after its turn starts, and a reload replaces the whole
@@ -192,6 +183,16 @@ export function withUnconfirmed(loaded: TranscriptState, sends: PendingSend[]): 
     else state = drawSend(state, send)
   }
   return { state, held }
+}
+
+/**
+ * A turn of `chat` ended: its confirmed sends were stored before the turn
+ * started, so any later load holds them, and they can go. The list comes back
+ * as it was when there is nothing to drop.
+ */
+export function dropConfirmed(sends: PendingSend[], chat: string): PendingSend[] {
+  const done = (s: PendingSend) => s.chat === chat && s.id !== undefined
+  return sends.some(done) ? sends.filter((s) => !done(s)) : sends
 }
 
 /** The last user message with its tags, which Retry sends again; null when there is none. */

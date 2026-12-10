@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantConversationView, AssistantEvent, AssistantStoredTag } from '@/api/assistantTypes'
 import {
-  addOptimisticUser,
   applyAssistantEvent,
   drawSend,
+  dropConfirmed,
   lastUserTurn,
   newSendKey,
   prependOlder,
@@ -107,12 +107,6 @@ describe('transcript', () => {
     const s = transcriptFromView(view)
     expect(applyAssistantEvent(s, ev({ seq: 4, type: 'text_delta', text: 'again' }))).toBe(s)
   })
-
-  it('adds the optimistic user message and marks the turn in flight', () => {
-    const s = addOptimisticUser(transcriptFromView({ ...view, turn_in_flight: false }), 'close this')
-    expect(s.turnInFlight).toBe(true)
-    expect(s.items.at(-1)).toMatchObject({ role: 'user', text: 'close this' })
-  })
 })
 
 describe('older pages', () => {
@@ -181,7 +175,7 @@ describe('lastUserTurn', () => {
 })
 
 describe('transcript tags', () => {
-  it('reads stored tags from a user message and puts them on the optimistic item', () => {
+  it('reads stored tags from a user message and puts them on a drawn send', () => {
     const s = transcriptFromView({
       ...view,
       pending_approvals: [],
@@ -195,9 +189,9 @@ describe('transcript tags', () => {
     expect(s.items[1].tags).toBeUndefined()
     expect(s.items[2].tags).toBeUndefined()
 
-    const next = addOptimisticUser(s, '@ADEVT-22 again', [tag])
+    const next = drawSend(s, { key: 'send-a', text: '@ADEVT-22 again', tags: [tag] })
     expect(next.items.at(-1)?.tags).toEqual([tag])
-    expect(addOptimisticUser(s, 'x').items.at(-1)?.tags).toBeUndefined()
+    expect(drawSend(s, { key: 'send-b', text: 'x', tags: [] }).items.at(-1)?.tags).toBeUndefined()
   })
 })
 
@@ -250,6 +244,13 @@ describe('unconfirmed sends', () => {
   it('older messages go in above a drawn send', () => {
     const s = drawSend(transcriptFromView(page(['m3'], 'c1')), { key: 'send-1', text: 'x', tags: [] })
     expect(keys(prependOlder(s, page(['m1', 'm2'])))).toEqual(['m1', 'm2', 'm3', 'send-1'])
+  })
+
+  it("a finished turn lets the chat's confirmed sends go, and keeps the rest", () => {
+    const sends = [send({ key: 'a', id: 'm1' }), send({ key: 'b' }), send({ key: 'd', chat: 'other', id: 'm2' })]
+    expect(dropConfirmed(sends, 'c').map((s) => s.key)).toEqual(['b', 'd'])
+    const none = [send({ key: 'b' })]
+    expect(dropConfirmed(none, 'c')).toBe(none)
   })
 
   it('send keys are unique', () => {

@@ -73,7 +73,8 @@ export function IssueSyncSettingsCard() {
   }
 
   function body() {
-    if (loadFailed) {
+    // A failed refetch keeps the form while there is data to show.
+    if (loadFailed && !settings) {
       return (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {t('admin.integrations.issueSync.loadError')}
@@ -95,6 +96,7 @@ export function IssueSyncSettingsCard() {
             type="text"
             inputMode="numeric"
             value={intervalText}
+            disabled={save.isPending}
             onChange={(e) => edit({ interval: e.target.value })}
             error={draft.interval !== undefined && intervalMinutes === null ? t('admin.integrations.issueSync.range') : undefined}
           />
@@ -106,6 +108,7 @@ export function IssueSyncSettingsCard() {
             type="text"
             inputMode="numeric"
             value={anonText}
+            disabled={save.isPending}
             onChange={(e) => edit({ anonInterval: e.target.value })}
             error={draft.anonInterval !== undefined && anonMinutes === null ? t('admin.integrations.issueSync.range') : undefined}
           />
@@ -126,7 +129,7 @@ export function IssueSyncSettingsCard() {
           edit({ enabled: value })
           setExpanded(true)
         }}
-        toggleDisabled={!settings}
+        toggleDisabled={!settings || save.isPending}
         expanded={expanded}
         onToggleExpand={() => setExpanded((prev) => !prev)}
         onSave={handleSave}

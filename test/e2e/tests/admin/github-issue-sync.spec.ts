@@ -49,6 +49,27 @@ test.describe('GitHub issue sync settings', () => {
     await expect(card(page).getByRole('textbox', { name: 'Sync every (minutes)', exact: true })).toHaveValue('10');
   });
 
+  test('the switch turns sync off after Save', async ({ page, request }) => {
+    await page.goto('/admin/integrations');
+    const toggle = card(page).getByRole('switch');
+    await expect(toggle).toBeEnabled();
+    await toggle.click();
+    // Switching opens the card, so Save is in view.
+    await expect(card(page).getByRole('textbox', { name: 'Sync every (minutes)', exact: true })).toBeVisible();
+    await card(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(card(page).getByText('Issue sync settings saved.', { exact: true })).toBeVisible();
+    expect(await api.getIssueSyncSettings(request, getAdminToken())).toEqual({
+      enabled: false,
+      interval_seconds: 300,
+      anon_interval_seconds: 1800,
+    });
+
+    await toggle.click();
+    await card(page).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect((await api.getIssueSyncSettings(request, getAdminToken())).enabled).toBe(false);
+  });
+
   test("an interval outside 1 to 1440 can't be saved", async ({ page }) => {
     // Registered before the first fill: a stray save request must not slip past.
     const saves: string[] = [];

@@ -122,6 +122,11 @@ const clearProjectRepoAssignmentsQuery = `DELETE FROM project_source_repositorie
 
 const deleteRepoLabelsQuery = `DELETE FROM labels WHERE repository_id = $1`
 
+// The repository's environment variables and default names go with it, as its
+// labels do: a soft-deleted repository keeps no secrets.
+const deleteRepoEnvVarsQuery = `DELETE FROM agent_env_vars WHERE repository_id = $1`
+const deleteRepoEnvDefaultsQuery = `DELETE FROM agent_env_defaults WHERE repository_id = $1`
+
 func scanStrippedLabels(rows *sql.Rows) ([]model.StrippedLabel, error) {
 	defer rows.Close()
 	out := []model.StrippedLabel{}
@@ -256,7 +261,7 @@ func (r *LabelRepository) UnlinkRepo(ctx context.Context, itemID, repoID uuid.UU
 }
 
 // DeleteRepo soft-deletes the repository and hard-deletes its labels, with
-// their attachments, in one transaction. It returns the live items that
+// their attachments, and its environment variables and default names, in one transaction. It returns the live items that
 // carried one of the labels, and model.ErrNotFound when the repository is
 // unknown or already deleted (its labels are then kept).
 func (r *LabelRepository) DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]model.ItemRef, error) {
@@ -276,6 +281,12 @@ func (r *LabelRepository) DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]m
 	}
 	if _, err := tx.ExecContext(ctx, deleteRepoLabelsQuery, repoID); err != nil {
 		return nil, fmt.Errorf("deleting repository labels: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, deleteRepoEnvVarsQuery, repoID); err != nil {
+		return nil, fmt.Errorf("deleting repository environment variables: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, deleteRepoEnvDefaultsQuery, repoID); err != nil {
+		return nil, fmt.Errorf("deleting repository environment defaults: %w", err)
 	}
 	if err := execExactlyOne(ctx, tx, softDeleteSourceRepoQuery, repoID); err != nil {
 		return nil, fmt.Errorf("deleting source repository: %w", err)

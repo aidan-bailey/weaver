@@ -212,6 +212,9 @@ services:
       GRAPHITI_INGEST_INTERVAL: "1s"
       GRAPHITI_CURATE_INTERVAL: "1s"
       GRAPHITI_CURATION_DEBOUNCE: "1s"
+      # No serena-stub service runs: the API only reports the service as configured.
+      SERENA_URL: "http://serena-stub:9140"
+      SERENA_TOKEN: "e2e-serena-token"
       MIRROR_DIR: "/var/lib/weaver/mirrors"
     volumes:
       - github-app-key:/keys:ro

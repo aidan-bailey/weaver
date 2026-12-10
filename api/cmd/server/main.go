@@ -615,6 +615,13 @@ func main() {
 		}()
 	}
 
+	// Code intelligence is available only while the Serena service is
+	// configured; the API makes no request to it here.
+	serenaCfg, err := config.LoadSerena(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid serena configuration")
+	}
+
 	// Initialize handlers
 	health := handler.NewHealthHandler(db, commitSHA)
 	auth := handler.NewAuthHandler(authService, projectService, projectMemberRepo, namespaceMemberRepo, cfg.BaseURL)
@@ -635,6 +642,7 @@ func main() {
 		systemSettings.SetLoomWebURL(loomCfg.WebURL)
 	}
 	systemSettings.SetAssistantAvailable(assistantService.Available)
+	systemSettings.SetCodeIntelligenceAvailable(serenaCfg != nil)
 	agentSessions := handler.NewAgentSessionHandler(agentSessionService)
 	assistantHandler := handler.NewAssistantHandler(assistantService, 15*time.Second)
 	admin := handler.NewAdminHandler(adminService)

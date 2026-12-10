@@ -21,13 +21,16 @@ const states = (page: import('@playwright/test').Page) => page.getByRole('group'
 // Creates weaver-e2e/issues-<id> (the GitHub stub serves #1 open with label bug, assignee octo and
 // comments First and Second; #2 closed with comment Late; #3 a pull request), assigns it to the
 // project, and waits until the copy has caught up and #2's thread has been reconciled.
+// With `many` it creates issues-many-<id> instead, which the stub fills with 60 open issues
+// ("Bulk issue 1" to "Bulk issue 60") and no comments, so there is no thread to wait for.
 async function withSyncedIssues(
   request: APIRequestContext,
   token: string,
   projectKey: string,
   run: (repo: { id: string; name: string }) => Promise<void>,
+  opts: { many?: boolean } = {},
 ): Promise<void> {
-  const name = `issues-${randomUUID().slice(0, 8)}`;
+  const name = `${opts.many ? 'issues-many' : 'issues'}-${randomUUID().slice(0, 8)}`;
   const repo = await api.createNamespaceRepository(request, getAdminToken(), 'default', {
     url: `weaver-e2e/${name}`,
     name,
@@ -46,15 +49,17 @@ async function withSyncedIssues(
         { timeout: 30000 },
       )
       .toBe('ok');
-    await expect
-      .poll(
-        async () => {
-          const two = await (await get(`/${repo.id}/2`)).json();
-          return (two.data?.comments ?? []).map((c: { body: string }) => c.body);
-        },
-        { timeout: 30000 },
-      )
-      .toEqual(['Late']);
+    if (!opts.many) {
+      await expect
+        .poll(
+          async () => {
+            const two = await (await get(`/${repo.id}/2`)).json();
+            return (two.data?.comments ?? []).map((c: { body: string }) => c.body);
+          },
+          { timeout: 30000 },
+        )
+        .toEqual(['Late']);
+    }
     await run({ id: repo.id, name });
   } finally {
     await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
@@ -102,9 +107,27 @@ test.describe('GitHub issues page', () => {
 
       await page.getByRole('textbox', { name: 'Search issues', exact: true }).fill('');
       await expect(page.getByRole('link', { name: 'Dark mode toggle', exact: true })).toBeVisible();
+      await expect(page.getByText(/^Synced /)).toBeVisible();
+
+      // A filter change must not take the counts and the sync line away while the summary reloads:
+      // record, after every DOM change, whether either was missing.
+      await page.evaluate(() => {
+        const w = window as unknown as { __filterRowGaps: string[] };
+        w.__filterRowGaps = [];
+        new MutationObserver(() => {
+          const synced = [...document.querySelectorAll('span')].some((el) => /^Synced /.test(el.textContent ?? ''));
+          const counts = document.querySelector('[role="group"][aria-label="State"] .tabular-nums');
+          if (!synced) w.__filterRowGaps.push('sync line');
+          if (!counts) w.__filterRowGaps.push('counts');
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      });
+      await page.getByRole('combobox', { name: 'Label', exact: true }).focus();
       await page.getByRole('combobox', { name: 'Label', exact: true }).selectOption('bug');
       await expect(page).toHaveURL(/label=bug/);
       await expect(page.getByRole('link', { name: 'Dark mode toggle', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('combobox', { name: 'Label', exact: true })).toBeFocused();
+      await expect(page.getByText(/^Synced /)).toBeVisible();
+      expect(await page.evaluate(() => (window as unknown as { __filterRowGaps: string[] }).__filterRowGaps)).toEqual([]);
 
       await page.reload();
       await waitForPageReady(page);
@@ -131,16 +154,84 @@ test.describe('GitHub issues page', () => {
   });
 
   test('a project with no GitHub repository gets the empty state and a way to add one', async ({ page, testProject }) => {
+    // The list and the filter options have nothing to ask for: collect them before the page loads.
+    const stray: string[] = [];
+    page.on('request', (r) => {
+      const path = new URL(r.url()).pathname;
+      // Not the page's own document, whose path ends the same way.
+      if (!path.startsWith('/api/')) return;
+      if (path.endsWith(`/projects/${testProject.key}/issues`) || path.endsWith(`/projects/${testProject.key}/issues/filters`)) {
+        stray.push(path);
+      }
+    });
     const summary = page.waitForResponse((r) => r.url().includes(`/projects/${testProject.key}/issues/summary`));
     await page.goto(`/d/projects/${testProject.key}/issues`);
     await waitForPageReady(page);
     await summary;
     await expect(page.getByText('This project has no GitHub repository, so there are no issues to show.')).toBeVisible();
+    await expect(page.getByText('No issues match these filters.')).toHaveCount(0);
+    await page.waitForTimeout(2000); // a stray query starts just after the empty state shows
+    expect(stray).toEqual([]);
     await expect(page.getByRole('link', { name: 'Manage repositories', exact: true })).toHaveAttribute(
       'href',
       `/d/projects/${testProject.key}/settings?tab=repositories`,
     );
     await expect(page.getByRole('button', { name: 'Sync now', exact: true })).toHaveCount(0);
+  });
+
+  test('a repository in the address that is not the project\'s is dropped, and the issues show', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async () => {
+      await page.goto(`/d/projects/${testProject.key}/issues?repository=${randomUUID()}`);
+      await waitForPageReady(page);
+      await expect(page).not.toHaveURL(/repository=/);
+      await expect(page.getByRole('link', { name: 'Login returns 500 on expired token', exact: true })).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+    });
+  });
+
+  test('Back to issues keeps the filters', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(request, testUser.token, testProject.key, async () => {
+      await page.goto(`/d/projects/${testProject.key}/issues?state=all&label=bug`);
+      await waitForPageReady(page);
+      await page.getByRole('link', { name: 'Login returns 500 on expired token', exact: true }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Login returns 500 on expired token' })).toBeVisible();
+      await page.getByRole('link', { name: 'Back to issues', exact: true }).click();
+      await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/issues\\?state=all&label=bug$`));
+      await expect(page.getByRole('combobox', { name: 'Label', exact: true })).toHaveValue('bug');
+      await expect(page.getByRole('link', { name: 'Login returns 500 on expired token', exact: true })).toBeVisible();
+    });
+  });
+
+  test('Load more shows the next page, and a failed one keeps the table and can be retried', async ({ page, request, testUser, testProject }) => {
+    await withSyncedIssues(
+      request,
+      testUser.token,
+      testProject.key,
+      async () => {
+        await page.goto(`/d/projects/${testProject.key}/issues`);
+        await waitForPageReady(page);
+        const titles = page.getByRole('link', { name: /^Bulk issue / });
+        await expect(titles).toHaveCount(50);
+
+        // The second page fails once: the loaded rows and the button stay, with the error above them.
+        let failing = true;
+        await page.route(
+          (url) => url.pathname.endsWith(`/projects/${testProject.key}/issues`) && url.searchParams.has('cursor'),
+          (route) =>
+            failing ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"boom"}' }) : route.continue(),
+        );
+        await page.getByRole('button', { name: 'Load more', exact: true }).click();
+        await expect(page.getByRole('alert')).toBeVisible();
+        await expect(titles).toHaveCount(50);
+        await expect(page.getByRole('button', { name: 'Load more', exact: true })).toBeVisible();
+
+        failing = false;
+        await page.getByRole('button', { name: 'Load more', exact: true }).click();
+        await expect(titles).toHaveCount(60);
+        await expect(page.getByRole('button', { name: 'Load more', exact: true })).toHaveCount(0);
+      },
+      { many: true },
+    );
   });
 
   test('at 1280px the title is not cut', async ({ page, request, testUser, testProject }) => {
@@ -227,25 +318,30 @@ test.describe('GitHub issues page', () => {
   test("issue text can't use the reader's login or run script", async ({ page, request, testUser, testProject }) => {
     await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
       const probes: string[] = [];
-      page.on('request', (r) => { if (r.url().includes('issue-body-probe')) probes.push(r.url()); });
+      page.on('request', (r) => {
+        if (r.url().includes('issue-body-probe') || r.url().includes('evil.example')) probes.push(r.url());
+      });
       page.on('dialog', (d) => { probes.push(`dialog: ${d.message()}`); void d.dismiss(); });
       await page.goto(`/d/projects/${testProject.key}/issues/${repo.id}/1`);
       await expect(page.getByRole('listitem').filter({ hasText: 'Wait for the token to expire' })).toBeVisible();
+      await expect(page.getByText('a local path')).toBeVisible();
+      await expect(page.getByText('a protocol-relative link')).toBeVisible();
+      await expect(page.getByText('probe image')).toBeVisible();
+      await expect(page.getByText('click me')).toBeVisible();
+      await page.getByText('click me').click();
+
+      // Nothing was fetched, and nothing but the docs link is a link.
+      await page.waitForTimeout(2000); // a stray fetch starts just after the body shows
+      expect(probes).toEqual([]);
+      await expect(page.locator('img[alt="probe image"], img[alt="html probe"]')).toHaveCount(0);
+      await expect(page.locator('a[href^="javascript:"], a[href^="/api/"], a[href^="//"]')).toHaveCount(0);
 
       const docs = page.getByRole('link', { name: 'the docs', exact: true });
       await expect(docs).toHaveAttribute('href', 'https://example.com/docs');
       await expect(docs).toHaveAttribute('rel', /noopener/);
       await expect(docs).toHaveAttribute('target', '_blank');
-      await expect(page.getByText('a local path')).toBeVisible();
       await expect(page.getByRole('link', { name: 'a local path' })).toHaveCount(0);
-      await expect(page.getByText('probe image')).toBeVisible();
-      await expect(page.getByText('click me')).toBeVisible();
-      await page.getByText('click me').click();
-
-      await page.waitForTimeout(2000); // a stray fetch starts just after the body shows
-      await expect(page.locator('img[alt="probe image"], img[alt="html probe"]')).toHaveCount(0);
-      await expect(page.locator('a[href^="javascript:"], a[href^="/api/"]')).toHaveCount(0);
-      expect(probes).toEqual([]);
+      await expect(page.getByRole('link', { name: 'a protocol-relative link' })).toHaveCount(0);
     });
   });
 

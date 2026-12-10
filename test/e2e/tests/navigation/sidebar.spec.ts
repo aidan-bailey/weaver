@@ -73,7 +73,7 @@ test.describe('Unified sidebar', () => {
 
     // Navigate to project list
     const sidebar = page.locator('nav.hidden.sm\\:block');
-    await sidebar.getByText('Projects').click();
+    await sidebar.getByRole('link', { name: /^Projects\b/ }).click();
     await expect(page).toHaveURL(/\/d\/projects$/, { timeout: 5000 });
 
     // The project list is Project = All: no project badge, no project links
@@ -94,7 +94,7 @@ test.describe('Unified sidebar', () => {
     await waitForPageReady(page);
 
     const sidebar = page.locator('nav.hidden.sm\\:block');
-    const names = ['Overview', 'Queues', 'Workflows', 'Settings'];
+    const names = ['Overview', 'Issues', 'Queues', 'Workflows', 'Settings'];
 
     for (const name of names) {
       const entry = sidebar.getByRole('link', { name, exact: true });

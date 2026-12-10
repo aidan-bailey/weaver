@@ -481,6 +481,7 @@
   "errors.repo_not_in_namespace": "ينتمي هذا المستودع إلى مساحة أسماء أخرى.",
   "errors.repo_not_assigned_to_project": "هذا المستودع غير مُسند إلى هذا المشروع.",
   "errors.repo_token_unsupported": "رموز الوصول مدعومة لمستودعات GitHub فقط.",
+  "errors.code_intelligence_admin_only": "يمكن لمسؤول النظام فقط تغيير ذكاء الشيفرة.",
   "errors.repo_sync_unsupported": "لا يمكن جلب البيانات الوصفية إلا لمستودعات GitHub.",
   "errors.repo_not_found": "لم يُعثر على المستودع. إذا كان خاصًا، فأضف رمز وصول.",
   "errors.repo_auth_failed": "تم رفض رمز الوصول.",

@@ -481,6 +481,7 @@
   "errors.repo_not_in_namespace": "そのリポジトリは別の名前空間に属しています。",
   "errors.repo_not_assigned_to_project": "そのリポジトリはこのプロジェクトに割り当てられていません。",
   "errors.repo_token_unsupported": "アクセストークンは GitHub リポジトリでのみ使用できます。",
+  "errors.code_intelligence_admin_only": "コードインテリジェンスを変更できるのはシステム管理者のみです。",
   "errors.repo_sync_unsupported": "メタデータは GitHub リポジトリからのみ取得できます。",
   "errors.repo_not_found": "リポジトリが見つかりません。非公開の場合はアクセストークンを追加してください。",
   "errors.repo_auth_failed": "アクセストークンが拒否されました。",

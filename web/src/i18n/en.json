@@ -57,6 +57,7 @@
   "errors.repo_not_in_namespace": "That repository belongs to a different namespace.",
   "errors.repo_not_assigned_to_project": "That repository is not assigned to this project.",
   "errors.repo_token_unsupported": "Access tokens are only supported for GitHub repositories.",
+  "errors.code_intelligence_admin_only": "Only a system administrator can change code intelligence.",
   "errors.repo_sync_unsupported": "Metadata can only be fetched for GitHub repositories.",
   "errors.repo_not_found": "Repository not found. If it is private, add an access token.",
   "errors.repo_auth_failed": "The access token was rejected.",

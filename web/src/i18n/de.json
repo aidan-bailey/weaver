@@ -481,6 +481,7 @@
   "errors.repo_not_in_namespace": "Dieses Repository gehört zu einem anderen Namensraum.",
   "errors.repo_not_assigned_to_project": "Dieses Repository ist diesem Projekt nicht zugewiesen.",
   "errors.repo_token_unsupported": "Zugriffstoken werden nur für GitHub-Repositorys unterstützt.",
+  "errors.code_intelligence_admin_only": "Nur ein Systemadministrator kann die Codeintelligenz ändern.",
   "errors.repo_sync_unsupported": "Metadaten können nur für GitHub-Repositorys abgerufen werden.",
   "errors.repo_not_found": "Repository nicht gefunden. Fügen Sie bei einem privaten Repository ein Zugriffstoken hinzu.",
   "errors.repo_auth_failed": "Das Zugriffstoken wurde abgelehnt.",

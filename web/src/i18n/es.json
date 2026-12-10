@@ -481,6 +481,7 @@
   "errors.repo_not_in_namespace": "Ese repositorio pertenece a otro espacio de nombres.",
   "errors.repo_not_assigned_to_project": "Ese repositorio no está asignado a este proyecto.",
   "errors.repo_token_unsupported": "Los tokens de acceso solo se admiten para repositorios de GitHub.",
+  "errors.code_intelligence_admin_only": "Solo un administrador del sistema puede cambiar la inteligencia de código.",
   "errors.repo_sync_unsupported": "Los metadatos solo se pueden obtener de repositorios de GitHub.",
   "errors.repo_not_found": "Repositorio no encontrado. Si es privado, añada un token de acceso.",
   "errors.repo_auth_failed": "El token de acceso fue rechazado.",

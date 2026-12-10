@@ -481,6 +481,7 @@
   "errors.repo_not_in_namespace": "该仓库属于其他命名空间。",
   "errors.repo_not_assigned_to_project": "该仓库未分配给此项目。",
   "errors.repo_token_unsupported": "访问令牌仅支持 GitHub 仓库。",
+  "errors.code_intelligence_admin_only": "只有系统管理员才能更改代码智能。",
   "errors.repo_sync_unsupported": "仅能获取 GitHub 仓库的元数据。",
   "errors.repo_not_found": "未找到仓库。如果是私有仓库，请添加访问令牌。",
   "errors.repo_auth_failed": "访问令牌被拒绝。",

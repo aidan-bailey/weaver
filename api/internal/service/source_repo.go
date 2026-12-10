@@ -212,6 +212,9 @@ type UpdateSourceRepoInput struct {
 	// nil or blank then clears the mapping.
 	LoomWorkspaceSet bool
 	LoomWorkspace    *string
+	// CodeIntelligence turns the code intelligence service on or off for the
+	// repository; nil leaves it. Only a system administrator may set it.
+	CodeIntelligence *bool
 }
 
 func errRepoURLInvalid() error {
@@ -410,7 +413,8 @@ func (s *SourceRepoService) CreateNamespaceRepo(ctx context.Context, info *model
 	return repo, nil
 }
 
-// UpdateNamespaceRepo renames a repository or changes its token. A token
+// UpdateNamespaceRepo renames a repository, changes its token or, for a system
+// administrator, switches code intelligence. A token
 // change resets the sync status and queues a sync. Requires namespace owner/admin.
 func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model.AuthInfo, slug string, repoID uuid.UUID, input UpdateSourceRepoInput) (*model.SourceRepo, error) {
 	ns, err := s.namespaceFor(ctx, info, slug, model.NamespaceRoleOwner, model.NamespaceRoleAdmin)
@@ -420,6 +424,13 @@ func (s *SourceRepoService) UpdateNamespaceRepo(ctx context.Context, info *model
 	repo, err := s.repoInNamespace(ctx, ns.ID, repoID)
 	if err != nil {
 		return nil, err
+	}
+	if input.CodeIntelligence != nil {
+		if info.GlobalRole != model.RoleAdmin {
+			return nil, model.NewKeyedError(model.ErrForbidden, "code_intelligence_admin_only",
+				"only a system administrator can change code intelligence", nil)
+		}
+		repo.CodeIntelligence = *input.CodeIntelligence
 	}
 
 	if input.Name != nil {

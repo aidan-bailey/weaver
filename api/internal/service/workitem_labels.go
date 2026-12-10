@@ -20,9 +20,18 @@ type ItemLabelStore interface {
 	ChangeItemLabels(ctx context.Context, itemID uuid.UUID, add, remove []uuid.UUID, by *uuid.UUID) error
 }
 
+// WorkItemLabelStore is the label storage the work item service is wired with:
+// reads and writes of an item's labels, and the unlink that takes a
+// repository's labels off the item in the same transaction.
+type WorkItemLabelStore interface {
+	ItemLabelStore
+	ItemRepoLabelOps
+}
+
 // WithLabels wires the label store. Without it no label reaches any item: an
-// empty label list is fine and any name is unknown.
-func WithLabels(store ItemLabelStore) WorkItemServiceOption {
+// empty label list is fine, any name is unknown, and unlinking a repository
+// has no labels to take off.
+func WithLabels(store WorkItemLabelStore) WorkItemServiceOption {
 	return func(s *WorkItemService) { s.labels = store }
 }
 

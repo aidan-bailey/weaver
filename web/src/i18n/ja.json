@@ -519,6 +519,7 @@
   "errors.label_ambiguous": "「{{name}}」は複数のラベルに一致します: {{candidates}}。ラベルのIDを指定してください。",
   "errors.label_not_applicable": "ラベル {{label}} はこの項目には適用できません。",
   "errors.label_limit_exceeded": "1つの項目に付けられるラベルは最大{{max}}個です。",
+  "errors.repo_label_clash": "このリポジトリのラベルが、このプロジェクトのラベルと同じ名前です: {{names}}。先にどちらか一方の名前を変更してください。",
   "errors.agent_session_not_found": "このアイテムにはエージェントセッションがありません。",
   "errors.agent_session_gone": "loom にこのエージェントセッションはもうありません。",
   "errors.agent_session_active": "このアイテムには既にアクティブなエージェントセッションがあります。",

@@ -36,9 +36,10 @@ func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
 	e.project = &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test", NamespaceID: &e.ns.ID}
 	projects.Create(context.Background(), e.project)
 
+	assignments := newSRFakeAssignments(e.catalog)
 	svc := service.NewSourceRepoService(service.SourceRepoDeps{
 		Repos:       e.catalog,
-		Assignments: newSRFakeAssignments(e.catalog),
+		Assignments: assignments,
 		Namespaces:  &srFakeNamespaces{bySlug: map[string]*model.Namespace{"acme": e.ns}},
 		NSMembers:   e.nsMembers,
 		Projects:    projects,
@@ -46,9 +47,17 @@ func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
 		Encryptor:   srFakeEncryptor{},
 	})
 	svc.SetPublisher(e.publisher)
+	store := newFakeLabelStore()
+	store.catalog, store.assignments = e.catalog, assignments
+	svc.SetLabelOps(store, srNoStrips{})
 	e.h = NewSourceRepoHandler(svc)
 	return e
 }
+
+// srNoStrips records no events: the repositories of these tests carry no labels.
+type srNoStrips struct{}
+
+func (srNoStrips) RecordLabelsStripped(context.Context, *model.AuthInfo, []model.StrippedLabel) {}
 
 func (e *srHandlerEnv) nsUser(role string) *model.AuthInfo {
 	info := &model.AuthInfo{UserID: uuid.New(), Email: "u@test.com", GlobalRole: model.RoleUser}

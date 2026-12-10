@@ -298,3 +298,38 @@ func TestList_AttachesRepoSummaries(t *testing.T) {
 		t.Fatalf("expected no repo summaries on unlinked item, got %+v", got)
 	}
 }
+
+func TestUnlinkItemRepo_RecordsStrippedLabels(t *testing.T) {
+	e := newSRItemEnv(t)
+	labels := e.s.withLabels()
+	item, _ := e.s.svc.Create(context.Background(), e.owner, "TEST", validCreateInput())
+	if _, _, err := e.s.svc.LinkItemRepo(context.Background(), e.owner, "TEST", item.ItemNumber, e.repo.ID); err != nil {
+		t.Fatal(err)
+	}
+	repoID := e.repo.ID
+	labels.stripped = []model.StrippedLabel{{
+		WorkItemID: item.ID, ProjectID: e.project.ID,
+		Label: model.ItemLabel{ID: uuid.New(), Name: "api", Color: "#64748b", Scope: model.LabelScopeRepository, RepositoryID: &repoID, RepositoryName: "acme/api"},
+	}}
+
+	// A failing unlink writes no event and leaves the link.
+	labels.unlinkErr = errors.New("boom")
+	if err := e.s.svc.UnlinkItemRepo(context.Background(), e.owner, "TEST", item.ItemNumber, e.repo.ID); err == nil {
+		t.Fatalf("an unlink that failed reported success")
+	}
+	if n := len(e.links.links); n != 1 || countEvents(e.s.eventRepo.events[item.ID], model.WorkItemEventUnlabeled) != 0 {
+		t.Errorf("a failed unlink left %d links and %+v", n, e.s.eventRepo.events[item.ID])
+	}
+
+	labels.unlinkErr = nil
+	if err := e.s.svc.UnlinkItemRepo(context.Background(), e.owner, "TEST", item.ItemNumber, e.repo.ID); err != nil {
+		t.Fatalf("unlink: %v", err)
+	}
+	events := e.s.eventRepo.events[item.ID]
+	if countEvents(events, model.WorkItemEventRepositoryUnlinked) != 1 || countEvents(events, model.WorkItemEventUnlabeled) != 1 {
+		t.Errorf("events = %+v, want one repository_unlinked and one unlabeled", events)
+	}
+	if n := len(e.links.links); n != 0 {
+		t.Errorf("%d links remain", n)
+	}
+}

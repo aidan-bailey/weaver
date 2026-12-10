@@ -519,6 +519,7 @@
   "errors.label_ambiguous": "“{{name}}” corresponde a mais de uma etiqueta: {{candidates}}. Use o id da etiqueta.",
   "errors.label_not_applicable": "A etiqueta {{label}} não se aplica a este item.",
   "errors.label_limit_exceeded": "Um item pode ter no máximo {{max}} etiquetas.",
+  "errors.repo_label_clash": "As etiquetas deste repositório têm o mesmo nome que etiquetas deste projeto: {{names}}. Renomeie primeiro um dos lados.",
   "errors.agent_session_not_found": "Este item não tem sessão de agente.",
   "errors.agent_session_gone": "O loom não tem mais esta sessão de agente.",
   "errors.agent_session_active": "Este item já tem uma sessão de agente ativa.",

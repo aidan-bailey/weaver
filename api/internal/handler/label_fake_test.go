@@ -50,13 +50,23 @@ type fakeLabelStore struct {
 	// changes logs every ChangeItemLabels call that succeeded.
 	changes []fakeLabelChange
 	// fail makes the named method (GetByID, ListByOwner, ListReachingProject,
-	// WithRuleLock, Delete, ItemRefs, ChangeItemLabels, Peers, Insert, Update)
-	// return the error.
+	// WithRuleLock, Delete, ItemRefs, ChangeItemLabels, Peers, Insert, Update,
+	// AssignRepo, UnassignRepo, UnlinkRepo, DeleteRepo) return the error.
 	fail map[string]error
-	// beforeLock, when set, runs once as WithRuleLock starts, before it takes
-	// the lock: the moment another request can slip in between a caller's
-	// earlier read and its locked write.
+	// beforeLock, when set, runs once as WithRuleLock (or AssignRepo) starts,
+	// before it takes the lock: the moment another request can slip in between
+	// a caller's earlier read and its locked write.
 	beforeLock func()
+
+	// The repository tables the reach operations (AssignRepo, UnassignRepo,
+	// UnlinkRepo, DeleteRepo) write besides the labels, which the real
+	// repository does in the same transaction. A nil one is left alone.
+	catalog     *srFakeCatalog
+	assignments *srFakeAssignments
+	links       *srFakeLinks
+	// projectOf finds the project of an item the store was not told about
+	// through attach.
+	projectOf func(item uuid.UUID) (uuid.UUID, bool)
 }
 
 // fakeLabelChange is one ChangeItemLabels call.
@@ -67,9 +77,10 @@ type fakeLabelChange struct {
 }
 
 var (
-	_ service.LabelStore     = (*fakeLabelStore)(nil)
-	_ service.ItemLabelStore = (*fakeLabelStore)(nil)
-	_ model.LabelTx          = (*fakeLabelTx)(nil)
+	_ service.LabelStore         = (*fakeLabelStore)(nil)
+	_ service.WorkItemLabelStore = (*fakeLabelStore)(nil)
+	_ service.RepoLabelOps       = (*fakeLabelStore)(nil)
+	_ model.LabelTx              = (*fakeLabelTx)(nil)
 )
 
 func newFakeLabelStore() *fakeLabelStore {
@@ -284,7 +295,7 @@ func (s *fakeLabelStore) itemRefs(labelID uuid.UUID) []model.ItemRef {
 	for item, ids := range s.attached {
 		for _, id := range ids {
 			if id == labelID {
-				out = append(out, model.ItemRef{ID: item, ProjectID: s.itemProj[item]})
+				out = append(out, model.ItemRef{ID: item, ProjectID: s.projectOfItem(item)})
 			}
 		}
 	}
@@ -532,4 +543,175 @@ func (t *fakeLabelTx) Update(_ context.Context, l *model.Label) error {
 	s.labels[l.ID] = cur
 	l.UpdatedAt = cur.UpdatedAt
 	return nil
+}
+
+// --- repository reach operations ---
+
+// projectOfItem is the project the item belongs to.
+func (s *fakeLabelStore) projectOfItem(item uuid.UUID) uuid.UUID {
+	if p, ok := s.itemProj[item]; ok {
+		return p
+	}
+	if s.projectOf != nil {
+		if p, ok := s.projectOf(item); ok {
+			return p
+		}
+	}
+	return uuid.Nil
+}
+
+// stripRepoLabels detaches the labels of the repository from the items the
+// match accepts and returns what it removed, ordered by item then label name.
+// Items the store never heard of belong to no project and are skipped.
+func (s *fakeLabelStore) stripRepoLabels(repoID uuid.UUID, match func(item uuid.UUID) bool) []model.StrippedLabel {
+	var out []model.StrippedLabel
+	for item, ids := range s.attached {
+		if !match(item) {
+			continue
+		}
+		kept := []uuid.UUID{}
+		for _, id := range ids {
+			l, ok := s.labels[id]
+			if !ok || l.RepositoryID == nil || *l.RepositoryID != repoID {
+				kept = append(kept, id)
+				continue
+			}
+			out = append(out, model.StrippedLabel{
+				WorkItemID: item, ProjectID: s.projectOfItem(item), Label: s.decorate(l).ItemLabel(),
+			})
+		}
+		s.attached[item] = kept
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.WorkItemID != b.WorkItemID {
+			return a.WorkItemID.String() < b.WorkItemID.String()
+		}
+		return strings.ToLower(a.Label.Name) < strings.ToLower(b.Label.Name)
+	})
+	return out
+}
+
+// AssignRepo assigns the repository unless one of its labels has the name of
+// a label of the project; then it writes nothing and returns those names.
+func (s *fakeLabelStore) AssignRepo(_ context.Context, projectID, repoID uuid.UUID) (bool, []string, error) {
+	if hook := s.beforeLock; hook != nil {
+		s.beforeLock = nil
+		hook()
+	}
+	s.ruleMu.Lock()
+	defer s.ruleMu.Unlock()
+	defer s.lock()()
+	if err := s.fail["AssignRepo"]; err != nil {
+		return false, nil, err
+	}
+	var names []string
+	for _, rl := range s.labels {
+		if rl.Scope != model.LabelScopeRepository || *rl.RepositoryID != repoID || !s.live(rl) {
+			continue
+		}
+		for _, pl := range s.labels {
+			if pl.Scope == model.LabelScopeProject && *pl.ProjectID == projectID && s.live(pl) && strings.EqualFold(rl.Name, pl.Name) {
+				names = append(names, rl.Name)
+				break
+			}
+		}
+	}
+	if len(names) > 0 {
+		sort.Slice(names, func(i, j int) bool {
+			if a, b := strings.ToLower(names[i]), strings.ToLower(names[j]); a != b {
+				return a < b
+			}
+			return names[i] < names[j]
+		})
+		return false, names, nil
+	}
+	key := [2]uuid.UUID{projectID, repoID}
+	created := !s.assigned[key]
+	s.assigned[key] = true
+	if s.assignments != nil {
+		s.assignments.pairs[key] = true
+	}
+	return created, nil, nil
+}
+
+// UnassignRepo removes the assignment and the repository's labels from every
+// item of the project. ErrNotFound when it is not assigned.
+func (s *fakeLabelStore) UnassignRepo(_ context.Context, projectID, repoID uuid.UUID) ([]model.StrippedLabel, error) {
+	defer s.lock()()
+	if err := s.fail["UnassignRepo"]; err != nil {
+		return nil, err
+	}
+	key := [2]uuid.UUID{projectID, repoID}
+	if !s.assigned[key] {
+		return nil, model.ErrNotFound
+	}
+	delete(s.assigned, key)
+	if s.assignments != nil {
+		delete(s.assignments.pairs, key)
+	}
+	return s.stripRepoLabels(repoID, func(item uuid.UUID) bool { return s.projectOfItem(item) == projectID }), nil
+}
+
+// UnlinkRepo removes the item's link and the repository's labels from the
+// item. ErrNotFound when it is not linked.
+func (s *fakeLabelStore) UnlinkRepo(_ context.Context, itemID, repoID uuid.UUID) ([]model.StrippedLabel, error) {
+	defer s.lock()()
+	if err := s.fail["UnlinkRepo"]; err != nil {
+		return nil, err
+	}
+	if s.links != nil {
+		key := [2]uuid.UUID{itemID, repoID}
+		if _, ok := s.links.links[key]; !ok {
+			return nil, model.ErrNotFound
+		}
+		delete(s.links.links, key)
+	}
+	return s.stripRepoLabels(repoID, func(item uuid.UUID) bool { return item == itemID }), nil
+}
+
+// DeleteRepo soft-deletes the repository and deletes its labels with their
+// attachments. It returns the items that carried one.
+func (s *fakeLabelStore) DeleteRepo(_ context.Context, repoID uuid.UUID) ([]model.ItemRef, error) {
+	defer s.lock()()
+	if err := s.fail["DeleteRepo"]; err != nil {
+		return nil, err
+	}
+	// The catalog, when there is one, is where repositories live.
+	if s.catalog != nil {
+		c, ok := s.catalog.repos[repoID]
+		if !ok || s.catalog.deleted[repoID] {
+			return nil, model.ErrNotFound
+		}
+		if _, known := s.repos[repoID]; !known {
+			s.repos[repoID] = fakeLabelRepo{NamespaceID: c.NamespaceID, Name: c.Name}
+		}
+	} else if r, ok := s.repos[repoID]; !ok || r.Deleted {
+		return nil, model.ErrNotFound
+	}
+	seen := map[uuid.UUID]bool{}
+	refs := []model.ItemRef{}
+	for id, l := range s.labels {
+		if l.RepositoryID == nil || *l.RepositoryID != repoID {
+			continue
+		}
+		for _, ref := range s.itemRefs(id) {
+			if !seen[ref.ID] {
+				seen[ref.ID] = true
+				refs = append(refs, ref)
+			}
+		}
+		for item, ids := range s.attached {
+			s.attached[item] = slices.DeleteFunc(slices.Clone(ids), func(x uuid.UUID) bool { return x == id })
+		}
+		delete(s.labels, id)
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].ID.String() < refs[j].ID.String() })
+	r := s.repos[repoID]
+	r.Deleted = true
+	s.repos[repoID] = r
+	if s.catalog != nil {
+		s.catalog.deleted[repoID] = true
+	}
+	return refs, nil
 }

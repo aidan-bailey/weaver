@@ -29,9 +29,27 @@ type itemLabelFake struct {
 	attached           map[uuid.UUID][]uuid.UUID
 	changes            []itemLabelChange
 	listErr, changeErr error
+
+	// UnlinkRepo removes the link from links when set, then returns stripped,
+	// or unlinkErr.
+	links     *srFakeLinks
+	stripped  []model.StrippedLabel
+	unlinkErr error
 }
 
-var _ ItemLabelStore = (*itemLabelFake)(nil)
+var _ WorkItemLabelStore = (*itemLabelFake)(nil)
+
+func (f *itemLabelFake) UnlinkRepo(ctx context.Context, itemID, repoID uuid.UUID) ([]model.StrippedLabel, error) {
+	if f.unlinkErr != nil {
+		return nil, f.unlinkErr
+	}
+	if f.links != nil {
+		if err := f.links.Unlink(ctx, itemID, repoID); err != nil {
+			return nil, err
+		}
+	}
+	return f.stripped, nil
+}
 
 func (f *itemLabelFake) ListReachingProject(context.Context, uuid.UUID) ([]model.Label, error) {
 	if f.listErr != nil {
@@ -80,6 +98,9 @@ func (s *testWorkItemSetup) withLabels(labels ...model.Label) *itemLabelFake {
 	for _, l := range labels {
 		l.ID = uuid.New()
 		f.reach = append(f.reach, l)
+	}
+	if links, ok := s.svc.repoLinks.(*srFakeLinks); ok {
+		f.links = links // an unlink through the labels removes the link, as the real one does
 	}
 	WithLabels(f)(s.svc)
 	s.itemRepo.labels = f

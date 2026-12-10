@@ -294,6 +294,7 @@ func main() {
 	githubAppService := service.NewGitHubAppService(githubAppDeps)
 	sourceRepoService.SetAuthSources(githubAppService)
 	sourceRepoService.SetMirrors(repository.NewRepoMirrorRepository(db))
+	sourceRepoService.SetLabelOps(labelRepo, workItemService)
 
 	// Repository code reads (assistant and MCP) come from the worker's mirrors.
 	// With mirroring off the Reader stays unset: a nil interface, not a typed
@@ -537,6 +538,7 @@ func main() {
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 	workItemService.SetEmbedCache(embedCache)
 	labelService.SetEmbedCache(embedCache)
+	sourceRepoService.SetEmbedCache(embedCache)
 	projectService.SetEmbedCache(embedCache)
 	milestoneService.SetEmbedCache(embedCache)
 	queueService.SetEmbedCache(embedCache)

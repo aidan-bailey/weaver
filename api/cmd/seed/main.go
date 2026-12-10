@@ -259,6 +259,7 @@ func main() {
 	projectService.SetPublisher(publisher)
 	namespaceService.SetPublisher(publisher)
 	sourceRepoService.SetPublisher(publisher)
+	sourceRepoService.SetLabelOps(labelRepo, workItemService)
 	workItemService.SetSLANotifications(slaNotificationRepo)
 
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)

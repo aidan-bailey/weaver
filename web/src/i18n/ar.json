@@ -519,6 +519,7 @@
   "errors.label_ambiguous": "“{{name}}” يطابق أكثر من تصنيف واحد: {{candidates}}. استخدم معرّف التصنيف.",
   "errors.label_not_applicable": "التصنيف {{label}} لا ينطبق على هذا العنصر.",
   "errors.label_limit_exceeded": "يمكن أن يحمل العنصر ما لا يزيد على {{max}} من التصنيفات.",
+  "errors.repo_label_clash": "تحمل تصنيفات هذا المستودع أسماء مطابقة لتصنيفات هذا المشروع: {{names}}. أعد تسمية أحد الجانبين أولاً.",
   "errors.agent_session_not_found": "لا توجد جلسة وكيل لهذا العنصر.",
   "errors.agent_session_gone": "لم تعد جلسة الوكيل هذه موجودة في loom.",
   "errors.agent_session_active": "لهذا العنصر جلسة وكيل نشطة بالفعل.",

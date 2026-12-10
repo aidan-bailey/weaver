@@ -830,3 +830,275 @@ func TestDB_SubItemQueries_AgainstLabelTables(t *testing.T) {
 		t.Errorf("detached = %+v, want the child carrying [carried]", detached)
 	}
 }
+
+// extraItem inserts another item of the project and returns its id.
+func extraItem(t *testing.T, db *sql.DB, w labelWorld, projectID uuid.UUID, number int) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := db.QueryRow(`INSERT INTO work_items (project_id, item_number, display_id, type, title, reporter_id)
+		VALUES ($1, $2, $3, 'task', 'extra', $4) RETURNING id`,
+		projectID, number, fmt.Sprintf("EXTRA-%d", number), w.User).Scan(&id); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	return id
+}
+
+func linkRepo(t *testing.T, db *sql.DB, w labelWorld, itemID, repoID uuid.UUID) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO work_item_source_repositories (work_item_id, source_repository_id, created_by)
+		VALUES ($1, $2, $3)`, itemID, repoID, w.User); err != nil {
+		t.Fatalf("linking repository: %v", err)
+	}
+}
+
+func assignRepo(t *testing.T, db *sql.DB, projectID, repoID uuid.UUID) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO project_source_repositories (project_id, source_repository_id) VALUES ($1, $2)`, projectID, repoID); err != nil {
+		t.Fatalf("assigning repository: %v", err)
+	}
+}
+
+func countRows(t *testing.T, db *sql.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("counting (%s): %v", query, err)
+	}
+	return n
+}
+
+func TestDB_AssignRepo_Clash(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	w.label(t, db, model.LabelScopeRepository, &w.R2, "Docs")
+	w.label(t, db, model.LabelScopeRepository, &w.R2, "api")
+	projectDocs := w.label(t, db, model.LabelScopeProject, &w.P1, "docs")
+
+	created, names, err := r.AssignRepo(ctx, w.P1, w.R2)
+	if err != nil {
+		t.Fatalf("AssignRepo: %v", err)
+	}
+	if created || !slices.Equal(names, []string{"Docs"}) {
+		t.Errorf("AssignRepo = created %v, names %v; want false, [Docs]", created, names)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`, w.P1, w.R2); n != 0 {
+		t.Errorf("a clashing assign wrote %d assignment rows", n)
+	}
+
+	if _, err := db.Exec(`UPDATE labels SET name = 'documentation' WHERE id = $1`, projectDocs); err != nil {
+		t.Fatal(err)
+	}
+	created, names, err = r.AssignRepo(ctx, w.P1, w.R2)
+	if err != nil || !created || len(names) != 0 {
+		t.Errorf("AssignRepo after the rename = %v, %v, %v; want created with no names", created, names, err)
+	}
+	created, names, err = r.AssignRepo(ctx, w.P1, w.R2)
+	if err != nil || created || len(names) != 0 {
+		t.Errorf("a second AssignRepo = %v, %v, %v; want not created, no names", created, names, err)
+	}
+}
+
+func TestDB_AssignRepo_NamespaceLabelDoesNotBlock(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	// The rule keeps a same-named label out of the namespace, so a clash
+	// can only come from the project's own labels.
+	w.label(t, db, model.LabelScopeRepository, &w.R2, "docs")
+	w.label(t, db, model.LabelScopeNamespace, &w.N1, "other")
+	w.label(t, db, model.LabelScopeGlobal, nil, "shared")
+	w.label(t, db, model.LabelScopeProject, &w.P2, "docs") // another project's label
+	w.label(t, db, model.LabelScopeProject, &w.P5, "docs") // a soft-deleted project's label
+
+	created, names, err := r.AssignRepo(ctx, w.P1, w.R2)
+	if err != nil || !created || len(names) != 0 {
+		t.Errorf("AssignRepo = %v, %v, %v; want created with no names", created, names, err)
+	}
+}
+
+func TestDB_UnassignRepo_StripsEveryItem(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	assignRepo(t, db, w.P2, w.R1)
+	i1b := extraItem(t, db, w, w.P1, 100)
+	deleted := extraItem(t, db, w, w.P1, 101)
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	api := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	keep := w.label(t, db, model.LabelScopeProject, &w.P1, "keep")
+	for _, item := range []uuid.UUID{w.I1, i1b, w.I2, deleted} {
+		attach(t, db, item, api)
+	}
+	attach(t, db, w.I1, keep)
+	linkRepo(t, db, w, w.I1, w.R1)
+
+	stripped, err := r.UnassignRepo(ctx, w.P1, w.R1)
+	if err != nil {
+		t.Fatalf("UnassignRepo: %v", err)
+	}
+	if len(stripped) != 2 {
+		t.Fatalf("stripped = %+v, want the two live items of P1", stripped)
+	}
+	got := map[uuid.UUID]model.StrippedLabel{}
+	for _, s := range stripped {
+		got[s.WorkItemID] = s
+	}
+	for _, item := range []uuid.UUID{w.I1, i1b} {
+		s, ok := got[item]
+		if !ok || s.ProjectID != w.P1 {
+			t.Errorf("no StrippedLabel of project P1 for item %v: %+v", item, stripped)
+			continue
+		}
+		l := s.Label
+		if l.ID != api || l.Name != "api" || l.Color != "#64748b" || l.Scope != model.LabelScopeRepository ||
+			l.RepositoryID == nil || *l.RepositoryID != w.R1 || l.RepositoryName != "r1" {
+			t.Errorf("stripped label = %+v, want the full repository label api of r1", l)
+		}
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{keep})
+	requireIDSet(t, "labels of the second item", attachedLabels(t, db, i1b), nil)
+	requireIDSet(t, "labels of the deleted item", attachedLabels(t, db, deleted), nil)
+	requireIDSet(t, "labels of P2's item", attachedLabels(t, db, w.I2), []uuid.UUID{api})
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE source_repository_id = $1`, w.R1); n != 1 {
+		t.Errorf("%d assignments of r1 remain, want only P2's", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM work_item_source_repositories WHERE work_item_id = $1`, w.I1); n != 1 {
+		t.Errorf("the item-to-repository link was removed")
+	}
+
+	if _, err := r.UnassignRepo(ctx, w.P1, w.R1); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("a second UnassignRepo error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDB_UnlinkRepo_StripsOneItem(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	i1b := extraItem(t, db, w, w.P1, 100)
+	api := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	other := w.label(t, db, model.LabelScopeRepository, &w.R2, "other")
+	bug := w.label(t, db, model.LabelScopeProject, &w.P1, "bug")
+	for _, l := range []uuid.UUID{api, other, bug} {
+		attach(t, db, w.I1, l)
+	}
+	attach(t, db, i1b, api)
+	linkRepo(t, db, w, w.I1, w.R1)
+	linkRepo(t, db, w, w.I1, w.R2)
+	linkRepo(t, db, w, i1b, w.R1)
+
+	stripped, err := r.UnlinkRepo(ctx, w.I1, w.R1)
+	if err != nil {
+		t.Fatalf("UnlinkRepo: %v", err)
+	}
+	if len(stripped) != 1 || stripped[0].WorkItemID != w.I1 || stripped[0].ProjectID != w.P1 ||
+		stripped[0].Label.ID != api || stripped[0].Label.RepositoryName != "r1" {
+		t.Errorf("stripped = %+v, want the api label of r1 on I1 in P1", stripped)
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{other, bug})
+	requireIDSet(t, "labels of the other item", attachedLabels(t, db, i1b), []uuid.UUID{api})
+	if n := countRows(t, db, `SELECT count(*) FROM work_item_source_repositories WHERE source_repository_id = $1`, w.R1); n != 1 {
+		t.Errorf("%d links of r1 remain, want the other item's", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`, w.P1, w.R1); n != 1 {
+		t.Errorf("the assignment was removed")
+	}
+
+	stripped, err = r.UnlinkRepo(ctx, w.I1, w.R2)
+	if err != nil || len(stripped) != 1 || stripped[0].Label.ID != other {
+		t.Errorf("UnlinkRepo of r2 = %+v, %v", stripped, err)
+	}
+	if _, err := r.UnlinkRepo(ctx, w.I1, w.R1); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("a second UnlinkRepo error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDB_UnlinkRepo_NoLabelsToStrip(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	linkRepo(t, db, w, w.I1, w.R1)
+
+	stripped, err := r.UnlinkRepo(ctx, w.I1, w.R1)
+	if err != nil || len(stripped) != 0 {
+		t.Errorf("UnlinkRepo = %+v, %v; want nothing stripped", stripped, err)
+	}
+}
+
+func TestDB_DeleteRepo(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	deleted := extraItem(t, db, w, w.P1, 100)
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	api := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	docs := w.label(t, db, model.LabelScopeRepository, &w.R1, "docs")
+	other := w.label(t, db, model.LabelScopeRepository, &w.R2, "other")
+	bug := w.label(t, db, model.LabelScopeProject, &w.P1, "bug")
+	attach(t, db, w.I1, api)
+	attach(t, db, w.I1, docs) // one item carrying two labels is one ref
+	attach(t, db, w.I1, bug)
+	attach(t, db, w.I2, api)
+	attach(t, db, w.I2, other)
+	attach(t, db, deleted, api)
+
+	refs, err := r.DeleteRepo(ctx, w.R1)
+	if err != nil {
+		t.Fatalf("DeleteRepo: %v", err)
+	}
+	want := []model.ItemRef{{ID: w.I1, ProjectID: w.P1}, {ID: w.I2, ProjectID: w.P2}}
+	if !slices.Equal(refs, want) {
+		t.Errorf("refs = %+v, want %+v", refs, want)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM source_repositories WHERE id = $1 AND deleted_at IS NOT NULL`, w.R1); n != 1 {
+		t.Errorf("the repository is not soft-deleted")
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE repository_id = $1`, w.R1); n != 0 {
+		t.Errorf("%d labels of the repository remain", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM work_item_labels WHERE label_id = ANY($1)`, pq.Array([]uuid.UUID{api, docs})); n != 0 {
+		t.Errorf("%d attachments of the repository's labels remain", n)
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{bug})
+	requireIDSet(t, "labels of I2", attachedLabels(t, db, w.I2), []uuid.UUID{other})
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE repository_id = $1`, w.R2); n != 1 {
+		t.Errorf("another repository's label was deleted")
+	}
+
+	if _, err := r.DeleteRepo(ctx, w.R1); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("a second DeleteRepo error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDB_DeleteRepo_NotFoundKeepsLabels(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	// R3 is already soft-deleted: the delete fails and must not take its
+	// labels with it.
+	w.label(t, db, model.LabelScopeRepository, &w.R3, "kept")
+	if _, err := r.DeleteRepo(ctx, w.R3); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("DeleteRepo error = %v, want ErrNotFound", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE repository_id = $1`, w.R3); n != 1 {
+		t.Errorf("a failed DeleteRepo removed the label")
+	}
+}

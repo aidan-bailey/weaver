@@ -56,6 +56,13 @@ func newItemLabelEnv(t *testing.T) *itemLabelEnv {
 	store.nsSlugs[e.ns] = "personal"
 	store.projects[base.projectID] = fakeLabelProject{NamespaceID: &e.ns, Key: "TEST"}
 	e.weaver = e.addRepo("weaver")
+	store.catalog, store.assignments, store.links = e.catalog, e.assign, e.links
+	store.projectOf = func(item uuid.UUID) (uuid.UUID, bool) {
+		if it, ok := itemRepo.items[item]; ok {
+			return it.ProjectID, true
+		}
+		return uuid.Nil, false
+	}
 
 	svc := base.handler.items
 	service.WithSourceRepos(e.links, e.catalog, e.assign)(svc)

@@ -269,7 +269,7 @@ type WorkItemService struct {
 	repoLinks       WorkItemSourceRepoRepository
 	repoCatalog     WorkItemSourceRepoCatalog
 	repoAssignments WorkItemSourceRepoAssignments
-	labels          ItemLabelStore
+	labels          WorkItemLabelStore
 }
 
 // WorkItemServiceOption configures a WorkItemService at construction time.

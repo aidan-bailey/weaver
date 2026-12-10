@@ -252,11 +252,14 @@ func (r *SourceRepoRepository) Update(ctx context.Context, repo *model.SourceRep
 	return nil
 }
 
+// softDeleteSourceRepoQuery is the soft delete of a repository, which
+// SourceRepoRepository.SoftDelete and LabelRepository.DeleteRepo both run.
+const softDeleteSourceRepoQuery = `UPDATE source_repositories SET deleted_at = now(), updated_at = now()
+	WHERE id = $1 AND deleted_at IS NULL`
+
 // SoftDelete sets deleted_at; the repository's links stop showing everywhere.
 func (r *SourceRepoRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
-	result, err := r.db.ExecContext(ctx,
-		`UPDATE source_repositories SET deleted_at = now(), updated_at = now()
-		 WHERE id = $1 AND deleted_at IS NULL`, id)
+	result, err := r.db.ExecContext(ctx, softDeleteSourceRepoQuery, id)
 	if err != nil {
 		return fmt.Errorf("deleting source repository: %w", err)
 	}

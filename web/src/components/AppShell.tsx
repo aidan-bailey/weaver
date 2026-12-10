@@ -25,7 +25,7 @@ import { useInboxCount } from '@/hooks/useInbox'
 import { PoweredByFooter } from '@/components/PoweredByFooter'
 import { AppSidebar } from '@/components/AppSidebar'
 import { DockProvider } from '@/contexts/DockContext'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockFrame, useDockHalves } from '@/hooks/useDock'
 import { useNeedsYouCount } from '@/hooks/useAgentSession'
 import { Dock } from '@/components/dock/Dock'
 
@@ -158,13 +158,15 @@ function AppShellContent() {
   // The one dock: Ctrl+. shows (or closes) its assistant view, Ctrl+; its agent view, Ctrl+/ its
   // list of chats and agents, opening the dock first when it is closed. Each works from the dock's own
   // inputs too, so the same key closes it.
-  const dock = useDock()
-  const assistantPressed = dock.open && dock.display.view === 'assistant'
-  const agentPressed = dock.open && dock.display.view === 'agent'
+  const dockHalves = useDockHalves()
+  const dockFrame = useDockFrame()
+  const dockActions = useDockActions()
+  const assistantPressed = dockFrame.open && dockFrame.view === 'assistant'
+  const agentPressed = dockFrame.open && dockFrame.view === 'agent'
   const needsYouCount = useNeedsYouCount()
-  useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, dock.toggleAssistant, dock.halves.assistant)
-  useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, dock.toggleAgents, dock.halves.agents)
-  useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, dock.toggleList, dock.halves.assistant || dock.halves.agents)
+  useKeyboardShortcut({ key: '.', ctrlKey: true, allowInInput: true }, dockActions.toggleAssistant, dockHalves.assistant)
+  useKeyboardShortcut({ key: ';', ctrlKey: true, allowInInput: true }, dockActions.toggleAgents, dockHalves.agents)
+  useKeyboardShortcut({ key: '/', ctrlKey: true, allowInInput: true }, dockActions.toggleList, dockHalves.assistant || dockHalves.agents)
 
   const handleLogout = () => {
     logout()
@@ -241,9 +243,9 @@ function AppShellContent() {
                   )}
                 </button>
               )}
-              {dock.halves.agents && (
+              {dockHalves.agents && (
                 <button
-                  onClick={dock.toggleAgents}
+                  onClick={dockActions.toggleAgents}
                   className={`relative p-2 rounded-md ${agentPressed ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
                   aria-label={t('agentDock.toggle')}
                   aria-pressed={agentPressed}
@@ -257,9 +259,9 @@ function AppShellContent() {
                   )}
                 </button>
               )}
-              {dock.halves.assistant && (
+              {dockHalves.assistant && (
                 <button
-                  onClick={dock.toggleAssistant}
+                  onClick={dockActions.toggleAssistant}
                   className={`p-2 rounded-md ${assistantPressed ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-gray-500 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'}`}
                   aria-label={t('assistant.open')}
                   aria-pressed={assistantPressed}
@@ -335,7 +337,7 @@ function AppShellContent() {
           </main>
           <PoweredByFooter />
         </div>
-        {dock.rendered && <Dock />}
+        {dockFrame.rendered && <Dock />}
       </div>
       <CommandPalette open={searchOpen} onClose={() => setSearchOpen(false)} projectKey={activeProjectKey} />
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

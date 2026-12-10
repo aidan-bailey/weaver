@@ -52,7 +52,7 @@ import { WatchButton } from '@/components/workitems/WatchButton'
 import { WatcherList } from '@/components/workitems/WatcherList'
 import { AgentButton } from '@/components/agent/AgentButton'
 import { agentStartableBy } from '@/utils/agentSession'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockHalves } from '@/hooks/useDock'
 import { dockItemFromPath } from '@/utils/agentDock'
 import { useInboxItems } from '@/hooks/useInbox'
 import { formatRelativeTime } from '@/utils/duration'
@@ -175,7 +175,8 @@ export function WorkItemDetailPage() {
   const currentUserRole = members?.find((m) => m.user_id === user?.id)?.role ?? (user?.global_role === 'admin' ? 'owner' : null)
   const canEdit = user?.global_role === 'admin' || (currentUserRole != null && currentUserRole !== 'viewer')
   const readOnly = !canEdit
-  const { halves: dockHalves, showAgent } = useDock()
+  const dockHalves = useDockHalves()
+  const { showAgent } = useDockActions()
   const location = useLocation()
   // The item's agent view in the dock: the page's item, read from the URL as the dock reads it.
   const showItemAgent = useCallback(() => showAgent(dockItemFromPath(location.pathname)), [showAgent, location.pathname])

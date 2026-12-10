@@ -239,8 +239,13 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   the command palette's Issues entry (`web/src/utils/sidebarNav.ts`) is project-only, greyed
   out under Project = All, and a customer sees Support alone, so the pages are hidden from
   customers as the API is. The list's filters (state, repository, label, assignee and search
-  text) live in the URL, so a filtered list can be shared and the back button restores it;
-  `web/src/utils/githubIssues.ts` converts both ways and drops anything it does not know.
+  text) live in the URL, so a filtered list can be shared and the back button restores it, and an
+  issue's "Back to issues" returns to the list with the same filters (the list passes its query
+  string in router state, which `issuesBackSearch` accepts only as a `?…` string without `#`);
+  `web/src/utils/githubIssues.ts` converts both ways and drops anything it does not know. A
+  `repository` that is not the project's makes the summary answer 404, and the page then drops it
+  from the URL. The list and the filter options are requested only once the summary lists a
+  repository, and the previous filter's summary stays on screen while a changed filter loads.
 - **Sync state in the page**: `useGitHubIssues` polls the summary (`issueSummaryPollMs`): every
   5 s while a repository is pending or syncing, every 15 s during a first sync (a repository
   that has not caught up and did not fail), else every 60 s. When the newest finished sync
@@ -249,7 +254,8 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   repositories that failed, and "Sync now" calls `POST /sync`.
 - **Issue references**: an issue is shown as `<name>#<number>` (`issueRef`), and as
   `<owner>/<name>#<number>` when another repository of the project has the same name, compared
-  without case.
+  without case. The Repository filter and the sync errors name a repository the same way
+  (`repoLabel`).
 - **Issue text is third-party text.** `IssueMarkdown`
   (`web/src/components/issues/IssueMarkdown.tsx`) is the only renderer of an issue's body and
   comments. It drops raw HTML, links only absolute `http(s)` URLs and loads only absolute

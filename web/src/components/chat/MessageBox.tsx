@@ -74,7 +74,7 @@ interface MessageBoxProps {
   busy?: boolean
   /** The chat cannot take messages (not signed in, unreachable). */
   disabled?: boolean
-  /** Resolves true once the message was accepted; the box keeps its text on false. `tags` is empty without the tag picker. */
+  /** Resolves true once the message was accepted; on false the box keeps its text (with `clearOnSend`, puts it back). `tags` is empty without the tag picker. */
   onSend: (text: string, tags: AssistantStoredTag[]) => Promise<boolean>
   /** Why the last send failed, shown under the box. */
   error?: string | null
@@ -92,6 +92,11 @@ interface MessageBoxProps {
   prefill?: AssistantPrefill | null
   /** The prefill is in the box: the host drops it. */
   onPrefillApplied?: (seq: number) => void
+  /**
+   * The host draws a sent message at once: Send empties the box, and a send that resolves false puts the text and
+   * its picks back, unless the box was typed in since.
+   */
+  clearOnSend?: boolean
 }
 
 /**
@@ -114,6 +119,7 @@ export function MessageBox({
   draft,
   prefill,
   onPrefillApplied,
+  clearOnSend = false,
 }: MessageBoxProps): ReactElement {
   const { t } = useTranslation()
   const styles: Look = LOOKS[look]
@@ -234,9 +240,17 @@ export function MessageBox({
     if (!trimmed || blocked || over || sendingNow.current) return
     sendingNow.current = true
     setSending(true)
+    const sentPicks = picks
     const tags = countedTags(raw, picks).map(storedFromResult)
+    if (clearOnSend) {
+      write('')
+      setPicks([])
+      setCaret(0)
+    }
+    let sent = false
     try {
-      if (await onSend(trimmed, tags)) {
+      sent = await onSend(trimmed, tags)
+      if (sent && !clearOnSend) {
         // Clear only what was sent: text typed while the send was running stays, with the picks it holds, in
         // the box and in the kept draft. The box may have unmounted mid-send (a hop to another agent): this
         // render's `write` still clears the draft it kept.
@@ -247,6 +261,14 @@ export function MessageBox({
         setCaret(0)
       }
     } finally {
+      // The host drew the message and the box let it go: a failed send gets its text back, unless something
+      // was typed over it.
+      if (clearOnSend && !sent && latestText.current === '') {
+        pendingCaret.current = raw.length
+        write(raw)
+        setPicks(sentPicks)
+        setCaret(raw.length)
+      }
       sendingNow.current = false
       setSending(false)
     }

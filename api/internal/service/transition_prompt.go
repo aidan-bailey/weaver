@@ -441,7 +441,7 @@ func (d *transitionPromptData) section(name string) string {
 }
 
 func (d *transitionPromptData) descriptionField() string {
-	const note = "(The description was cut to fit. Read the full text with the weaver MCP tool get_work_item.)"
+	const note = "(The description was cut to fit. Read the full text with the weaver MCP tool get_items.)"
 	switch {
 	case d.description != "" && d.descriptionCut:
 		return dataBlock("description", d.description) + "\n\n" + note
@@ -468,9 +468,9 @@ func (d *transitionPromptData) commentsField() string {
 // omittedCommentsNote says how many comments the prompt leaves out: the
 // oldest ones when some are shown, else all of them.
 func omittedCommentsNote(n int, someShown bool) string {
-	read := "Read them with the weaver MCP tool list_comments."
+	read := "Read them with the weaver MCP tool get_items."
 	if n == 1 {
-		read = "Read it with the weaver MCP tool list_comments."
+		read = "Read it with the weaver MCP tool get_items."
 	}
 	switch {
 	case someShown && n == 1:

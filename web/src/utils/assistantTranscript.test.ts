@@ -5,11 +5,11 @@ import { addOptimisticUser, applyAssistantEvent, lastUserTurn, prependOlder, tra
 const view: AssistantConversationView = {
   messages: [
     { id: 'm1', role: 'user', content: { text: 'hi' }, created_at: '2026-12-02T10:00:00Z' },
-    { id: 'm2', role: 'approval', content: { approval_id: 'a0', tool: 'update_work_item', summary: 's', outcome: '' }, created_at: '2026-12-02T10:00:01Z' },
+    { id: 'm2', role: 'approval', content: { approval_id: 'a0', tool: 'update_items', summary: 's', outcome: '' }, created_at: '2026-12-02T10:00:01Z' },
   ],
   turn_in_flight: true,
   partial_text: 'Work',
-  pending_approvals: [{ seq: 3, type: 'approval_requested', at: '', approval_id: 'a0', tool: 'update_work_item', summary: 's' }],
+  pending_approvals: [{ seq: 3, type: 'approval_requested', at: '', approval_id: 'a0', tool: 'update_items', summary: 's' }],
   last_seq: 4,
 }
 
@@ -52,9 +52,9 @@ describe('transcript', () => {
 
   it('adds a tool item with the started summary on tool_finished', () => {
     let s = transcriptFromView({ ...view, messages: [], pending_approvals: [] })
-    s = applyAssistantEvent(s, ev({ seq: 5, type: 'tool_started', tool_use_id: 't1', tool: 'get_work_item', summary: 'get_work_item TF-1' }))
-    s = applyAssistantEvent(s, ev({ seq: 6, type: 'tool_finished', tool_use_id: 't1', tool: 'get_work_item', is_error: true }))
-    expect(s.items.at(-1)).toMatchObject({ role: 'tool', tool: 'get_work_item', summary: 'get_work_item TF-1', isError: true })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'tool_started', tool_use_id: 't1', tool: 'get_items', summary: 'get_items: 1 item' }))
+    s = applyAssistantEvent(s, ev({ seq: 6, type: 'tool_finished', tool_use_id: 't1', tool: 'get_items', is_error: true }))
+    expect(s.items.at(-1)).toMatchObject({ role: 'tool', tool: 'get_items', summary: 'get_items: 1 item', isError: true })
   })
 
   it('carries a tool call input on approval items, live and stored', () => {
@@ -78,7 +78,7 @@ describe('transcript', () => {
 
   it('adds a pending approval and resolves it', () => {
     let s = transcriptFromView({ ...view, messages: [], pending_approvals: [] })
-    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'a1', tool: 'create_work_item', summary: 'create' }))
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'a1', tool: 'create_items', summary: 'create' }))
     expect(s.items.at(-1)).toMatchObject({ role: 'approval', approvalId: 'a1', pending: true, outcome: '' })
     s = applyAssistantEvent(s, ev({ seq: 6, type: 'approval_resolved', approval_id: 'a1', outcome: 'denied' }))
     expect(s.items.at(-1)).toMatchObject({ approvalId: 'a1', pending: false, outcome: 'denied' })

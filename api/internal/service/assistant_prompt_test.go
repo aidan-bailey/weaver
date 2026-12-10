@@ -29,7 +29,7 @@ func TestRenderAssistantPrompt(t *testing.T) {
 	if got != string(want) {
 		t.Fatalf("prompt differs from %s:\n%s", golden, got)
 	}
-	for _, s := range []string{"Ada Admin (ada@example.test)", "https://weaver.example/<namespace>/projects/<KEY>/items/<n>", "set_namespace"} {
+	for _, s := range []string{"Ada Admin (ada@example.test)", "https://weaver.example/<namespace>/projects/<KEY>/items/<n>", "The delete tool asks every time"} {
 		if !strings.Contains(got, s) {
 			t.Errorf("prompt lacks %q", s)
 		}
@@ -42,12 +42,12 @@ func TestRenderAssistantPrompt_Item(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.Item = &assistantPromptItem{DisplayID: "ADEVT-92", URL: "https://weaver.example/acme/projects/ADEVT/items/92"}
+	d.Item = &assistantPromptItem{Ref: "acme/ADEVT-92", URL: "https://weaver.example/acme/projects/ADEVT/items/92"}
 	got, err := renderAssistantPrompt(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	line := "This conversation is about work item ADEVT-92 (https://weaver.example/acme/projects/ADEVT/items/92). " +
+	line := "This conversation is about work item acme/ADEVT-92 (https://weaver.example/acme/projects/ADEVT/items/92). " +
 		"Every message's page-context block names that item, whatever page the user has open. " +
 		`"This", "it" and "the item" mean that work item unless the user says otherwise.` + "\n\n"
 	if got != strings.Replace(general, "How you work:", line+"How you work:", 1) {

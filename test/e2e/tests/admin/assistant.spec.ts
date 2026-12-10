@@ -348,7 +348,12 @@ test.describe('AI assistant (admin)', () => {
     await panel.getByTestId('assistant-send').click();
 
     const approval = panel.getByTestId('assistant-approval');
-    await expect(approval).toContainText('update_work_item: status → Done', { timeout: 15000 });
+    await expect(approval).toContainText(`update_items default/${key}-${item.item_number}: status → Done`, { timeout: 15000 });
+    // The card lists the call's input, one row per update: the item and what it sets.
+    const row = approval.getByTestId('assistant-batch-row');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(`${key}-${item.item_number}`);
+    await expect(row).toContainText('status: Done');
     await approval.getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(panel.getByText('Done, closed it.', { exact: true })).toBeVisible({ timeout: 15000 });
     await expect(panel.getByTestId('assistant-user-message')).toHaveText('close this');
@@ -358,10 +363,11 @@ test.describe('AI assistant (admin)', () => {
     expect(turns[0].text.startsWith('[Weaver page context')).toBe(true);
     expect(turns[0].text).toContain(`${key}-${item.item_number}`);
     expect(turns[0].text.endsWith('close this')).toBe(true);
-    expect(turns[0].namespace).toBe('default');
+    // The namespace reaches the assistant inside each reference: its MCP server has no home namespace.
+    expect(turns[0].text).toContain(`default/${key}-${item.item_number}`);
     expect(turns[0].key_email).toBe(specAdmin().email);
     expect(turns[0].system_prompt).not.toBe('');
-    expect(turns[0].system_prompt).toContain(`This conversation is about work item ${key}-${item.item_number}`);
+    expect(turns[0].system_prompt).toContain(`This conversation is about work item default/${key}-${item.item_number}`);
 
     await page.reload();
     const reloaded = page.getByTestId('dock');
@@ -409,7 +415,7 @@ test.describe('AI assistant (admin)', () => {
 
     let turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(2);
-    expect(turns[1].text).toContain(`Page: work item ${a.displayId}`);
+    expect(turns[1].text).toContain(`Page: work item default/${a.displayId}`);
     expect(turns[1].text).not.toContain('board');
     expect(turns[1].conversation_id).toBe(turns[0].conversation_id);
 
@@ -468,10 +474,10 @@ test.describe('AI assistant (admin)', () => {
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(3);
     const [turnA, turnB, turnGeneral] = turns;
-    expect(turnA.text).toContain(`work item ${a.displayId}`);
-    expect(turnB.text).toContain(`work item ${b.displayId}`);
-    expect(turnA.system_prompt).toContain(`This conversation is about work item ${a.displayId}`);
-    expect(turnB.system_prompt).toContain(`This conversation is about work item ${b.displayId}`);
+    expect(turnA.text).toContain(`work item default/${a.displayId}`);
+    expect(turnB.text).toContain(`work item default/${b.displayId}`);
+    expect(turnA.system_prompt).toContain(`This conversation is about work item default/${a.displayId}`);
+    expect(turnB.system_prompt).toContain(`This conversation is about work item default/${b.displayId}`);
     expect(turnA.conversation_id).not.toBe(turnB.conversation_id);
     expect(turnA.conversation_id).not.toBe(specAdmin().id);
     expect(turnB.conversation_id).not.toBe(specAdmin().id);
@@ -499,7 +505,7 @@ test.describe('AI assistant (admin)', () => {
     await page.goto(a.url);
     await expect(topLine(panel)).toHaveText(`${a.displayId} Busy close`, { timeout: 15000 });
     // Closing stopped the chat, which ended the pending approval: its card shows the outcome, with no buttons.
-    await expect(panel.getByTestId('assistant-approval-resolved')).toContainText('update_work_item: status → Done· Cancelled', { timeout: 15000 });
+    await expect(panel.getByTestId('assistant-approval-resolved')).toContainText(`update_items default/${a.displayId}: status → Done· Cancelled`, { timeout: 15000 });
     await expect(panel.getByTestId('assistant-approval')).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
   });
@@ -1264,7 +1270,7 @@ test.describe('AI assistant (admin)', () => {
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(1);
     expect(turns[0].text).toContain('[Weaver tagged context');
-    expect(turns[0].text).toContain(`### Work item ${key}-${beta.item_number}: ${word}zz beta`);
+    expect(turns[0].text).toContain(`### Work item default/${key}-${beta.item_number}: ${word}zz beta`);
     expect(turns[0].text.indexOf('[End tagged context]')).toBeLessThan(turns[0].text.indexOf('summarise this'));
     expect(turns[0].text.endsWith(`${label} summarise this`)).toBe(true);
     const link = panel.getByTestId('assistant-user-tag');
@@ -1335,10 +1341,10 @@ test.describe('AI assistant (admin)', () => {
     await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
     const turns = await adminTurns(request, seen);
     expect(turns).toHaveLength(1);
-    expect(turns[0].text).toContain(`### Project ${key}: Assistant ${key}`);
+    expect(turns[0].text).toContain(`### Project default/${key}: Assistant ${key}`);
     expect(turns[0].text).toContain('Items by status category:');
     expect(turns[0].text).toContain('In progress:');
-    expect(turns[0].text).toContain(`${key}-${item.item_number} Ship it`);
+    expect(turns[0].text).toContain(`- default/${key}-${item.item_number} Ship it`);
     expect(turns[0].text).toContain('Recent activity (last 14 days, newest first):');
     await expect(panel.getByTestId('assistant-user-tag')).toHaveAttribute('href', `/d/projects/${key}`);
   });

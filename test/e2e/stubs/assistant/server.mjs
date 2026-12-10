@@ -2,19 +2,23 @@
 // api/internal/assistant/runner/server.go) in the E2E stack. Dependency-free on
 // purpose. It checks the bearer token and answers the runner API with a fixed
 // epoch, playing one scripted turn per message instead of running Claude Code:
-//   session → text_delta "Looking" → tool_started/tool_finished get_work_item,
+//   session → text_delta "Looking" → tool_started/tool_finished get_items,
 //   then it calls GET /api/v1/auth/me with the conversation's Weaver key and
 //   records whose key it is. A message containing "close" asks for approval of
-//   update_work_item and waits; otherwise it replies "Stub reply.". turn_done ends it.
+//   update_items (status Done; with the page's work item as its input when the page
+//   context names one, else with no input, as for an input too large to send) and
+//   waits; otherwise it replies "Stub reply.". turn_done ends it.
 //   A message containing "draft action" or "improve prompt" plays an agentic-workflow turn
 //   against the workflow named in the turn's "Page: agentic actions for workflow" line,
 //   acting with the conversation's key:
-//     draft action    asks approval of create_transition_action (start_session, new session,
-//                     context title) for the first transition, creates it if allowed and
-//                     replies "Created it.", else "Left it.".
-//     improve prompt  asks approval of update_transition_action with a longer prompt for the
-//                     first action of the first transition, applies it with PATCH if allowed
-//                     and replies "Updated it.", else "Left it.".
+//     draft action    asks approval of save_transition_actions creating one action
+//                     (start_session, new session, context title) on the first transition,
+//                     naming the workflow and transition by name ("open -> started"), creates
+//                     it if allowed and replies "Created it.", else "Left it.".
+//     improve prompt  asks approval of save_transition_actions changing the prompt of the
+//                     first action of the first transition, naming workflow and transition by
+//                     ID, applies it with PATCH if allowed and replies "Updated it.", else
+//                     "Left it.".
 // GET /__stub/turns (no auth) returns what Weaver sent; POST /__stub/reset forgets it.
 import http from 'node:http'
 
@@ -118,6 +122,8 @@ function askApproval(c, proc, tool, summary, input) {
 }
 
 const WORKFLOW_PAGE = /Page: agentic actions for workflow ".*?" \(([0-9a-f-]{36})\)/
+// The work item the page context names, qualified by namespace or not.
+const ITEM_PAGE = /work item ((?:[a-z0-9-]+\/)?[A-Z][A-Z0-9]*-\d+)/
 
 // weaverCall calls the Weaver API with the conversation's key and returns the response's data.
 async function weaverCall(proc, method, path, body) {
@@ -138,33 +144,31 @@ async function agenticWorkflowTurn(c, proc, text, draft, alive) {
   const transition = workflow.transitions[0]
   const actionsPath = `/admin/workflows/${workflowId}/transitions/${transition.id}/actions`
   if (draft) {
-    const input = {
-      workflow_id: workflowId,
-      transition_id: transition.id,
+    const created = {
       action_type: 'start_session',
       session_policy: 'new',
       context_fields: ['title'],
       prompt: 'Start work on {{display_id}}.',
     }
-    const outcome = await askApproval(c, proc, 'create_transition_action', 'create_transition_action: start_session', input)
+    const input = {
+      workflow: workflow.name,
+      transition: `${transition.from_status} -> ${transition.to_status}`,
+      actions: [created],
+    }
+    const outcome = await askApproval(c, proc, 'save_transition_actions', 'save_transition_actions: 1 action', input)
     if (outcome === 'cancelled' || !alive()) return null
     if (outcome !== 'allowed') return 'Left it.'
-    const { workflow_id, transition_id, ...body } = input
-    await weaverCall(proc, 'POST', actionsPath, body)
+    await weaverCall(proc, 'POST', actionsPath, created)
     return 'Created it.'
   }
   const action = (await weaverCall(proc, 'GET', actionsPath))[0]
   if (!action) return 'No action to improve.'
-  const input = {
-    workflow_id: workflowId,
-    transition_id: transition.id,
-    action_id: action.id,
-    prompt: 'Start work on {{display_id}} and report back.',
-  }
-  const outcome = await askApproval(c, proc, 'update_transition_action', 'update_transition_action: prompt', input)
+  const change = { id: action.id, prompt: 'Start work on {{display_id}} and report back.' }
+  const input = { workflow: workflowId, transition: transition.id, actions: [change] }
+  const outcome = await askApproval(c, proc, 'save_transition_actions', 'save_transition_actions: 1 action', input)
   if (outcome === 'cancelled' || !alive()) return null
   if (outcome !== 'allowed') return 'Left it.'
-  await weaverCall(proc, 'PATCH', `${actionsPath}/${action.id}`, { prompt: input.prompt })
+  await weaverCall(proc, 'PATCH', `${actionsPath}/${action.id}`, { prompt: change.prompt })
   return 'Updated it.'
 }
 
@@ -181,18 +185,23 @@ async function playTurn(c, proc, record) {
   emit(c, { type: 'session', session_id: SESSION_ID })
   emit(c, { type: 'text_delta', text: 'Looking' })
   const toolUse = `tu-${nextToolUse++}`
-  emit(c, { type: 'tool_started', tool_use_id: toolUse, tool: 'get_work_item', summary: 'get_work_item' })
+  emit(c, { type: 'tool_started', tool_use_id: toolUse, tool: 'get_items', summary: 'get_items' })
   if (!proc.email) proc.email = await keyEmail(proc.key)
   record.key_email = proc.email
   if (!alive()) return
-  emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'get_work_item' })
+  emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'get_items' })
   let reply = 'Stub reply.'
   if (/table/i.test(userText)) reply = WIDE_REPLY
   // "link /some/path" replies with a link to that path on Weaver's web URL, as the agent builds them.
   const link = userText.match(/link (\/\S+)/)
   if (link) reply = `Here it is: [the item](${WEB_URL}${link[1]})`
   if (/close/i.test(userText)) {
-    const outcome = await askApproval(c, proc, 'update_work_item', 'update_work_item: status → Done', undefined)
+    const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
+    const item = preamble.match(ITEM_PAGE)?.[1]
+    const input = item ? { updates: [{ items: [item], status: 'Done' }] } : undefined
+    // The summary the runner gives a call on one item (Summarize, api/internal/assistant/runner/summary.go).
+    const summary = item ? `update_items ${item}: status → Done` : 'update_items'
+    const outcome = await askApproval(c, proc, 'update_items', summary, input)
     if (outcome === 'cancelled' || !alive()) return
     reply = outcome === 'allowed' ? 'Done, closed it.' : 'OK, left it.'
   }
@@ -223,7 +232,6 @@ async function turn(res, id, body) {
     conversation_id: id,
     text: body.text,
     system_prompt: body.system_prompt ?? '',
-    namespace: body.namespace ?? '',
     resume_session_id: body.resume_session_id ?? '',
     model: body.model ?? '',
     effort: body.effort ?? '',

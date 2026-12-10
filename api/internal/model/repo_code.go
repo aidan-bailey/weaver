@@ -63,18 +63,29 @@ type CodeFile struct {
 	Truncated  bool
 }
 
+// MaxCodeSearchContext is the most context lines a search returns on each side
+// of a match.
+const MaxCodeSearchContext = 5
+
 // CodeSearchOptions narrows a search. Path limits it to one directory or file.
+// Context is how many lines before and after each match to return with it, 0
+// to MaxCodeSearchContext.
 type CodeSearchOptions struct {
 	Path       string
 	Regex      bool
 	IgnoreCase bool
+	Context    int
 }
 
-// CodeMatch is one matching line.
+// CodeMatch is one matching line. Before and After are the lines just before
+// and after it, in file order, up to the search's Context of each (fewer at
+// the start or end of the file); both are nil when Context is 0.
 type CodeMatch struct {
-	Path string
-	Line int
-	Text string
+	Path   string
+	Line   int
+	Text   string
+	Before []string
+	After  []string
 }
 
 // CodeSearchResult is the matches of a search. Truncated is set when a limit

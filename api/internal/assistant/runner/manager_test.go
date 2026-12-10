@@ -76,7 +76,20 @@ func fakeClaude() {
 	}
 	out := bufio.NewWriter(os.Stdout)
 	emit := func(s string) { _, _ = out.WriteString(s + "\n"); _ = out.Flush() }
+	// call runs one Weaver tool the way Claude Code does: it asks the approval
+	// server, then reports the tool's result as an error unless allowed.
+	call := func(tool string, input json.RawMessage) {
+		emit(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_w","name":"mcp__weaver__` + tool + `","input":` + string(input) + `}]}}`)
+		conv, _ := uuid.Parse(appr["ASSISTANT_CONVERSATION"])
+		resp, err := requestApproval(context.Background(), appr["ASSISTANT_APPROVAL_SOCKET"],
+			approvalRequest{Conversation: conv, ToolName: "mcp__weaver__" + tool, Input: input})
+		allowed := err == nil && resp.Allow
+		result, _ := json.Marshal(resp.Message)
+		emit(fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_w","is_error":%t,"content":%s}]}}`, !allowed, result))
+		emit(`{"type":"assistant","message":{"content":[{"type":"text","text":"wrote"}]}}`)
+	}
 	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
 		var msg struct {
 			Message struct {
@@ -89,15 +102,15 @@ func fakeClaude() {
 		switch {
 		case strings.Contains(text, "crash"):
 			os.Exit(1)
+		case strings.Contains(text, "huge batch"):
+			// Two targets and a description too large for an approval card.
+			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1","TF-2"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
+		case strings.Contains(text, "huge single"):
+			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"description":"`+strings.Repeat("x", approvalInputMaxBytes)+`"}]}`))
+		case strings.Contains(text, "delete"):
+			call("delete", json.RawMessage(`{"kind":"item","targets":[{"item":"TF-1"}]}`))
 		case strings.Contains(text, "write"):
-			input := json.RawMessage(`{"display_id":"TF-1","status":"Done"}`)
-			emit(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_w","name":"mcp__weaver__update_work_item","input":` + string(input) + `}]}}`)
-			conv, _ := uuid.Parse(appr["ASSISTANT_CONVERSATION"])
-			resp, err := requestApproval(context.Background(), appr["ASSISTANT_APPROVAL_SOCKET"],
-				approvalRequest{Conversation: conv, ToolName: "mcp__weaver__update_work_item", Input: input})
-			allowed := err == nil && resp.Allow
-			emit(fmt.Sprintf(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_w","is_error":%t,"content":"x"}]}}`, !allowed))
-			emit(`{"type":"assistant","message":{"content":[{"type":"text","text":"wrote"}]}}`)
+			call("update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"status":"Done"}]}`))
 		case strings.Contains(text, "slow"):
 			time.Sleep(300 * time.Millisecond)
 			emit(`{"type":"assistant","message":{"content":[{"type":"text","text":"slow"}]}}`)
@@ -155,7 +168,7 @@ func newHarness(t *testing.T, mut func(*Config)) *harness {
 func (h *harness) send(t *testing.T, text, resume string) {
 	t.Helper()
 	_, err := h.m.Send(context.Background(), h.conv, assistant.TurnRequest{
-		Text: text, SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Namespace: "acme", ResumeSessionID: resume,
+		Text: text, SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", ResumeSessionID: resume,
 	})
 	if err != nil {
 		t.Fatalf("send %q: %v", text, err)
@@ -392,17 +405,17 @@ func startWrite(t *testing.T, h *harness) (*recorder, assistant.Event) {
 	r := h.record(t, 0)
 	evs := r.waitFor(t, assistant.EventApprovalRequested, 1)
 	req := lastOf(evs, assistant.EventApprovalRequested)
-	if req.ApprovalID == "" || req.Tool != "update_work_item" || req.Summary != "update_work_item TF-1: status → Done" {
+	if req.ApprovalID == "" || req.Tool != "update_items" || req.Summary != "update_items TF-1: status → Done" {
 		t.Fatalf("approval_requested %+v", req)
 	}
-	if string(req.Input) != `{"display_id":"TF-1","status":"Done"}` {
+	if string(req.Input) != `{"updates":[{"items":["TF-1"],"status":"Done"}]}` {
 		t.Fatalf("approval_requested input %s", req.Input)
 	}
 	return r, req
 }
 
 func TestApprovalInput(t *testing.T) {
-	small := json.RawMessage(`{"display_id":"TF-1","status":"Done"}`)
+	small := json.RawMessage(`{"updates":[{"items":["TF-1"],"status":"Done"}]}`)
 	// 20,000 four-byte runes: the longest prompt, 80,000+ bytes, still fits the cap.
 	wide := json.RawMessage(`{"prompt":"` + strings.Repeat("𝄞", 20000) + `"}`)
 	tooBig := json.RawMessage(strings.Repeat("1", approvalInputMaxBytes+1))
@@ -484,6 +497,77 @@ func TestManager_ApproveAllForChat(t *testing.T) {
 	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
 		t.Fatal("approve-all should allow the second write")
 	}
+}
+
+// "Approve for this chat" covers writes, never a delete: what a delete removes
+// cannot be put back, so each one shows its card.
+func TestManager_ApproveAllNeverCoversDelete(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	h.send(t, "delete it", "")
+	evs := r.waitFor(t, assistant.EventApprovalRequested, 2)
+	del := lastOf(evs, assistant.EventApprovalRequested)
+	if del.Tool != "delete" || del.Summary != "delete item TF-1" {
+		t.Fatalf("the delete must ask after approve-all; got %+v", del)
+	}
+	if err := h.m.Answer(context.Background(), h.conv, del.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 2)
+	// And the next delete asks again, whatever the answer to the last one said.
+	h.send(t, "delete it again", "")
+	r.waitFor(t, assistant.EventApprovalRequested, 3)
+}
+
+// A call on several things whose input is too large for the card is denied
+// without asking: its card would show a one-line summary and nothing else.
+func TestManager_BatchTooLargeToShowIsDenied(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "huge batch", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventTurnDone, 1)
+	if n := count(evs, assistant.EventApprovalRequested); n != 0 {
+		t.Fatalf("a batch too large to show must not ask; got %d requests", n)
+	}
+	if fin := lastOf(evs, assistant.EventToolFinished); !fin.IsError {
+		t.Fatal("a batch too large to show must be denied")
+	}
+}
+
+// After approve-all nothing is approved from a card at all, so size is no
+// reason to refuse.
+func TestManager_ApproveAllCoversABatchTooLargeToShow(t *testing.T) {
+	h := newHarness(t, nil)
+	r, req := startWrite(t, h)
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true, ForChat: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+	h.send(t, "huge batch", "")
+	evs := r.waitFor(t, assistant.EventTurnDone, 2)
+	if fin := lastOf(evs, assistant.EventToolFinished); fin.IsError {
+		t.Fatal("approve-all should allow a large batch like any other write")
+	}
+}
+
+// One target over the cap still asks: the summary names the one thing changed.
+func TestManager_OneTargetTooLargeToShowStillAsks(t *testing.T) {
+	h := newHarness(t, nil)
+	h.send(t, "huge single", "")
+	r := h.record(t, 0)
+	evs := r.waitFor(t, assistant.EventApprovalRequested, 1)
+	req := lastOf(evs, assistant.EventApprovalRequested)
+	if req.Tool != "update_items" || !strings.HasPrefix(req.Summary, "update_items TF-1: description → ") || req.Input != nil {
+		t.Fatalf("approval_requested %+v", req)
+	}
+	if err := h.m.Answer(context.Background(), h.conv, req.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
 }
 
 func TestManager_ApproveAllClearedOnRestart(t *testing.T) {
@@ -663,7 +747,7 @@ func TestManager_TwoConversationsRunAtOnce(t *testing.T) {
 	for conv, resume := range map[uuid.UUID]string{convA: "sess-a", convB: "sess-b"} {
 		// "slow" keeps each fake process busy long enough for both turns to overlap.
 		if _, err := h.m.Send(context.Background(), conv, assistant.TurnRequest{
-			Text: "slow", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", Namespace: "acme", ResumeSessionID: resume,
+			Text: "slow", SystemPrompt: "prompt", WeaverAPIKey: "wvk_key", ResumeSessionID: resume,
 		}); err != nil {
 			t.Fatalf("send on %s: %v", conv, err)
 		}

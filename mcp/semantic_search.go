@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // searchEntityTypes are the entity types /api/v1/search indexes, in the order
@@ -29,74 +26,6 @@ const (
 	// in bytes; a longer query fails there as an unexplained HTTP 500.
 	searchMaxQueryBytes = 200
 )
-
-// semanticSearchTool is registered only for Weaver's assistant (see newServer).
-func semanticSearchTool() mcp.Tool {
-	return mcp.NewTool("semantic_search",
-		mcp.WithDescription("Search Weaver by meaning across the work items, projects, milestones, queues, teams, comments and attachments you can access, with the same search as the Ctrl+K palette. Returns semantic matches first, then keyword matches the semantic search missed, each with a link. If semantic search is off or unavailable, returns keyword matches only and says so. Searches every namespace unless you pass namespace or project; the namespace chosen with set_namespace does not apply."),
-		mcp.WithString("query", mcp.Required(), mcp.Description("What to look for, in natural language or keywords (at most 200 bytes)")),
-		mcp.WithString("entity_types", mcp.Description("Comma-separated types to return: work_item, project, milestone, queue, team, comment, attachment (default: all)")),
-		mcp.WithString("project", mcp.Description("Project key; narrows every type except project to this project. Keys can repeat across namespaces: pass namespace too, or the first project with this key is used")),
-		mcp.WithString("namespace", mcp.Description("Namespace slug; narrows every type, projects included, to this namespace")),
-		mcp.WithNumber("limit", mcp.Description("Most results per section (default 10, max 100)")),
-	)
-}
-
-func handleSemanticSearch(_ context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	query := strings.TrimSpace(request.GetString("query", ""))
-	if query == "" {
-		return mcp.NewToolResultError("query is required"), nil
-	}
-	if len(query) > searchMaxQueryBytes {
-		return mcp.NewToolResultError(fmt.Sprintf("query is too long (%d bytes; the search takes at most %d). Shorten it to its key words.", len(query), searchMaxQueryBytes)), nil
-	}
-	types, err := parseEntityTypes(request.GetString("entity_types", ""))
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	namespace := strings.TrimSpace(request.GetString("namespace", ""))
-	if namespace == "d" { // the default namespace's URL segment, as links show it
-		namespace = "default"
-	}
-	limit := request.GetInt("limit", semanticSearchDefaultLimit)
-	if limit <= 0 {
-		limit = semanticSearchDefaultLimit
-	}
-	limit = min(limit, semanticSearchMaxLimit)
-
-	client, err := getClient()
-	if err != nil {
-		return mcp.NewToolResultError(err.Error()), nil
-	}
-	res, err := client.SearchAll(SearchParams{
-		Query:       query,
-		EntityTypes: strings.Join(types, ","),
-		Project:     strings.TrimSpace(request.GetString("project", "")),
-		Namespace:   namespace,
-		Limit:       limit,
-	})
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("Search failed: %v", err)), nil
-	}
-	return mcp.NewToolResultText(formatSearch(query, types, limit, res)), nil
-}
-
-// parseEntityTypes normalises a comma-separated entity type list (trimmed,
-// lowercased, empty parts dropped) and rejects a type the endpoint doesn't index.
-func parseEntityTypes(raw string) ([]string, error) {
-	var types []string
-	for _, part := range strings.Split(raw, ",") {
-		t := strings.ToLower(strings.TrimSpace(part))
-		if t == "" {
-			continue
-		}
-		if !slices.Contains(searchEntityTypes, t) {
-			return nil, fmt.Errorf("Unknown entity type %q. Use one of: %s.", t, strings.Join(searchEntityTypes, ", "))
-		}
-		types = append(types, t)
-	}
-	return types, nil
-}
 
 // formatSearch renders the response: semantic hits then the keyword hits they
 // missed, or, when semantic search is off or failed, the keyword hits alone

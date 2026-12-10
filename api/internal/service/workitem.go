@@ -841,7 +841,9 @@ func (s *WorkItemService) UpdateWithWarnings(ctx context.Context, info *model.Au
 		if err != nil {
 			return nil, nil, err
 		}
-		wanted, err := resolveLabelEntries(*input.Labels, reach)
+		// A label already on the item is kept even if it no longer reaches
+		// it, so writing back what a read returned never fails.
+		wanted, err := resolveLabelEntries(*input.Labels, reachAndCurrent(reach, item.LabelDetails))
 		if err != nil {
 			return nil, nil, err
 		}

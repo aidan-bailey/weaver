@@ -157,6 +157,26 @@ func (s *WorkItemService) recordLabelEvent(ctx context.Context, itemID uuid.UUID
 	s.recordEventWithMetadata(ctx, itemID, info, eventType, model.VisibilityInternal, labelEventMetadata(l))
 }
 
+// reachAndCurrent is reach plus the labels the item carries now, so a label
+// on the item can always be named, even once it no longer reaches the item.
+func reachAndCurrent(reach []model.Label, current []model.ItemLabel) []model.Label {
+	out := append([]model.Label(nil), reach...)
+	have := make(map[uuid.UUID]bool, len(reach))
+	for _, l := range reach {
+		have[l.ID] = true
+	}
+	for _, c := range current {
+		if have[c.ID] {
+			continue
+		}
+		out = append(out, model.Label{
+			ID: c.ID, Scope: c.Scope, Name: c.Name, Color: c.Color, Description: c.Description,
+			RepositoryID: c.RepositoryID, RepositoryName: c.RepositoryName,
+		})
+	}
+	return out
+}
+
 // pendingLabels is a change to an item's labels that has been resolved and
 // checked and is waiting to be written.
 type pendingLabels struct {
@@ -216,7 +236,9 @@ func (s *WorkItemService) ChangeLabels(ctx context.Context, info *model.AuthInfo
 	if err != nil {
 		return nil, err
 	}
-	removing, err := resolveLabelEntries(remove, reach)
+	// Removal may name a label the item carries though it no longer reaches
+	// it; adding resolves against reach only.
+	removing, err := resolveLabelEntries(remove, reachAndCurrent(reach, item.LabelDetails))
 	if err != nil {
 		return nil, err
 	}

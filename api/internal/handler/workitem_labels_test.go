@@ -717,3 +717,72 @@ func TestWorkItemLabels_NotConfigured(t *testing.T) {
 		t.Errorf("error_key = %q", key)
 	}
 }
+
+// staleLabelEnv has an item that carries weaver/api although the item is not
+// linked to weaver, so the label no longer reaches it.
+func staleLabelEnv(t *testing.T) (*itemLabelEnv, itemView, uuid.UUID) {
+	t.Helper()
+	e := newItemLabelEnv(t)
+	api := e.repoLabel(e.weaver, "api")
+	item := e.createWith(t, nil)
+	e.store.attach(uuid.MustParse(item.ID), e.projectID, api)
+	requireLabels(t, e.get(t, item.ItemNumber).Labels, "weaver/api")
+	return e, item, api
+}
+
+func TestChangeItemLabels_RemoveLabelThatNoLongerReaches(t *testing.T) {
+	for _, entry := range []string{"weaver/api", "WEAVER/API", ""} {
+		t.Run("by "+map[bool]string{true: "id", false: "name " + entry}[entry == ""], func(t *testing.T) {
+			e, item, api := staleLabelEnv(t)
+			if entry == "" {
+				entry = api.String()
+			}
+			w := e.change(e.info, item.ItemNumber, nil, []string{entry})
+			requireLabels(t, decodeItem(t, w, http.StatusOK).Labels)
+			requireLabels(t, e.get(t, item.ItemNumber).Labels)
+			evs := e.events(t, item, model.WorkItemEventUnlabeled)
+			if len(evs) != 1 || evs[0].Metadata["label_id"] != api.String() || evs[0].Metadata["repository_name"] != "weaver" {
+				t.Errorf("unlabeled events = %+v", evs)
+			}
+		})
+	}
+}
+
+func TestUpdateWorkItem_Labels_RoundTripKeepsLabelThatNoLongerReaches(t *testing.T) {
+	e, item, api := staleLabelEnv(t)
+	bug := e.project("bug")
+	got := e.get(t, item.ItemNumber)
+
+	for _, body := range []string{fmt.Sprintf(`{"labels":%s}`, jsonList(got.Labels...)), fmt.Sprintf(`{"labels":[%q]}`, api)} {
+		w := e.patch(e.info, item.ItemNumber, body)
+		requireLabels(t, decodeItem(t, w, http.StatusOK).Labels, "weaver/api")
+	}
+	for _, typ := range []string{model.WorkItemEventLabeled, model.WorkItemEventUnlabeled} {
+		if evs := e.events(t, item, typ); len(evs) != 0 {
+			t.Errorf("%d %s events after a round trip, want none", len(evs), typ)
+		}
+	}
+	if len(e.store.changes) != 0 {
+		t.Errorf("%d label writes after round trips, want none", len(e.store.changes))
+	}
+
+	// Keeping it while adding another works too; dropping it removes it.
+	w := e.patch(e.info, item.ItemNumber, `{"labels":["weaver/api","bug"]}`)
+	requireLabels(t, decodeItem(t, w, http.StatusOK).Labels, "bug", "weaver/api")
+	w = e.patch(e.info, item.ItemNumber, fmt.Sprintf(`{"labels":[%q]}`, bug))
+	requireLabels(t, decodeItem(t, w, http.StatusOK).Labels, "bug")
+}
+
+func TestChangeItemLabels_AddLabelThatDoesNotReach(t *testing.T) {
+	e := newItemLabelEnv(t)
+	api := e.repoLabel(e.weaver, "api") // weaver is not linked to the item
+	item := e.createWith(t, nil)
+
+	if key, _ := labelError(t, e.change(e.info, item.ItemNumber, []string{"weaver/api"}, nil), http.StatusBadRequest); key != "label_not_found" {
+		t.Errorf("by name: error_key %q", key)
+	}
+	if key, _ := labelError(t, e.change(e.info, item.ItemNumber, []string{api.String()}, nil), http.StatusBadRequest); key != "label_not_applicable" {
+		t.Errorf("by id: error_key %q", key)
+	}
+	requireLabels(t, e.get(t, item.ItemNumber).Labels)
+}

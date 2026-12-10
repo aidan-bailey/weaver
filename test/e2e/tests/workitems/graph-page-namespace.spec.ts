@@ -33,7 +33,17 @@ test.describe('Graph page — namespace switch', () => {
     try {
       await api.createProject(request, adminToken, projectKey, `Graph NS Project ${uid}`, nsSlug);
       await api.addMemberInNamespace(request, adminToken, projectKey, testUser.id, 'owner', nsSlug);
-      const open = await api.createWorkItem(request, testUser.token, projectKey, { title: 'Open in namespace', type: 'task' }, nsSlug);
+      // A linked pair: the graph hides unlinked items, and draws nothing for one alone.
+      const blocker = await api.createWorkItem(request, testUser.token, projectKey, { title: 'Blocker in namespace', type: 'task' }, nsSlug);
+      const blocked = await api.createWorkItem(request, testUser.token, projectKey, { title: 'Blocked in namespace', type: 'task' }, nsSlug);
+      await api.createRelation(
+        request,
+        testUser.token,
+        projectKey,
+        blocked.item_number,
+        { target_display_id: blocker.display_id, relation_type: 'blocked_by' },
+        nsSlug,
+      );
 
       await page.goto('/d/graph');
       await expect(page).toHaveURL(/[?&]status_category=todo(%2C|,)in_progress/);
@@ -48,7 +58,7 @@ test.describe('Graph page — namespace switch', () => {
 
       await expect(page).toHaveURL(new RegExp(`/${nsSlug}/graph\\?status_category=todo(%2C|,)in_progress`));
       await waitReady(page);
-      expect(await nodeState(page, open.display_id)).toMatchObject({ standIn: false, visible: true });
+      expect(await nodeState(page, blocked.display_id)).toMatchObject({ standIn: false, visible: true });
       expect(loads.length).toBeGreaterThan(0);
       for (const url of loads) expect(new URL(url).searchParams.get('status_category')).toBe('todo,in_progress');
     } finally {

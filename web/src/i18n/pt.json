@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "Não foi possível salvar a etiqueta.",
   "labels.mark.partial": "em alguns dos itens selecionados",
   "labels.mark.excluded": "excluída",
+  "labels.bulk.button": "Etiquetas",
+  "labels.bulk.empty": "Nenhuma etiqueta se aplica a todos os itens selecionados.",
   "labels.filter.match": "Corresponder a",
   "labels.filter.all": "todas as",
   "labels.filter.any": "qualquer uma das",

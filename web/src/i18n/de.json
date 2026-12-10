@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "Das Label konnte nicht gespeichert werden.",
   "labels.mark.partial": "bei einem Teil der ausgewählten Elemente",
   "labels.mark.excluded": "ausgeschlossen",
+  "labels.bulk.button": "Labels",
+  "labels.bulk.empty": "Kein Label passt zu allen ausgewählten Elementen.",
   "labels.filter.match": "Treffer bei",
   "labels.filter.all": "allen",
   "labels.filter.any": "einem",

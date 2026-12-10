@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   LABEL_PRESET_COLORS,
+  bulkLabelRows,
   canCreateLabel,
   canCreateProjectLabel,
   dropUnlinkedRepositoryLabels,
@@ -20,7 +21,7 @@ import {
   splitOwnLabels,
   splitVisible,
 } from './labels'
-import type { Label } from '@/api/labelTypes'
+import type { ItemLabel, Label } from '@/api/labelTypes'
 // The migration's text, read through Vite so the app's tsconfig needs no Node types.
 import labelsMigration from '../../../api/internal/database/migrations/000085_labels.up.sql?raw'
 
@@ -363,5 +364,52 @@ describe('labelNameHasComma', () => {
     expect(labelNameHasComma(',')).toBe(true)
     expect(labelNameHasComma('plain name')).toBe(false)
     expect(labelNameHasComma('')).toBe(false)
+  })
+})
+
+describe('bulkLabelRows', () => {
+  const bug = label({ name: 'bug', scope: 'project', project_key: 'P' })
+  const blocked = label({ name: 'blocked', scope: 'namespace' })
+  const security = label({ name: 'security', scope: 'global' })
+  const api = label({ id: 'api', name: 'api', scope: 'repository', repository_id: 'weaver', repository_name: 'weaver' })
+  const web = label({ id: 'web', name: 'web', scope: 'repository', repository_id: 'site', repository_name: 'site' })
+  const all = [bug, blocked, security, api, web]
+
+  const asItemLabel = (l: Label): ItemLabel => ({ id: l.id, name: l.name, color: l.color, description: l.description, scope: l.scope })
+  const item = (labels: Label[], repositoryIds: string[]) => ({
+    label_details: labels.map(asItemLabel),
+    repositories: repositoryIds.map((id) => ({ id, name: id, url: '', provider: 'github' })),
+  })
+  const X = item([bug], ['weaver'])
+  const Y = item([bug, blocked], ['weaver'])
+  const Z = item([], [])
+  const states = (rows: ReturnType<typeof bulkLabelRows>) => Object.fromEntries(rows.map((r) => [r.label.name, r.state]))
+
+  it('marks a label on every selected item all, on some some, on none none, and offers a linked repository label', () => {
+    expect(states(bulkLabelRows(all, [X, Y]))).toEqual({ bug: 'all', blocked: 'some', security: 'none', api: 'none' })
+  })
+
+  it('offers a repository label only when every selected item has the repository', () => {
+    const rows = bulkLabelRows(all, [X, Z])
+    expect(rows.map((r) => r.label.name)).not.toContain('api')
+    expect(states(rows)).toMatchObject({ bug: 'some', blocked: 'none', security: 'none' })
+  })
+
+  it('offers no repository label for another repository the items do not all share', () => {
+    expect(bulkLabelRows(all, [X, Y]).map((r) => r.label.name)).not.toContain('web')
+  })
+
+  it('offers every non-repository label as none, and no repository label, with nothing selected', () => {
+    const rows = bulkLabelRows(all, [])
+    expect(states(rows)).toEqual({ bug: 'none', blocked: 'none', security: 'none' })
+  })
+
+  it('treats an item whose repositories are absent as having none', () => {
+    const bare = { label_details: [asItemLabel(bug)] }
+    expect(bulkLabelRows(all, [bare]).map((r) => r.label.name)).toEqual(['bug', 'blocked', 'security'])
+  })
+
+  it('keeps the list order', () => {
+    expect(bulkLabelRows([security, bug], [X]).map((r) => r.label.name)).toEqual(['security', 'bug'])
   })
 })

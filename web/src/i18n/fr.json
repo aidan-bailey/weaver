@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "Impossible d’enregistrer l’étiquette.",
   "labels.mark.partial": "sur certains des éléments sélectionnés",
   "labels.mark.excluded": "exclue",
+  "labels.bulk.button": "Étiquettes",
+  "labels.bulk.empty": "Aucune étiquette ne s’applique à tous les éléments sélectionnés.",
   "labels.filter.match": "Correspondre à",
   "labels.filter.all": "toutes les",
   "labels.filter.any": "l'une des",

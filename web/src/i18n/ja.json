@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "ラベルを保存できませんでした。",
   "labels.mark.partial": "選択した項目の一部にあります",
   "labels.mark.excluded": "除外",
+  "labels.bulk.button": "ラベル",
+  "labels.bulk.empty": "選択したすべての項目に適用できるラベルはありません。",
   "labels.filter.match": "一致",
   "labels.filter.all": "すべて",
   "labels.filter.any": "いずれか",

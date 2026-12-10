@@ -27,6 +27,7 @@ import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useAuth } from '@/contexts/AuthContext'
 import { useInboxItems } from '@/hooks/useInbox'
 import { useSavedSearches, useCreateSavedSearch, useUpdateSavedSearch, useDeleteSavedSearch } from '@/hooks/useSavedSearches'
+import { BulkLabelControl } from '@/components/labels/BulkLabelControl'
 import { SavedSearchSelector } from '@/components/workitems/SavedSearchSelector'
 import { openInNewWindow } from '@/utils/middleClick'
 import { SaveSearchModal } from '@/components/workitems/SaveSearchModal'
@@ -36,7 +37,7 @@ import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { useNamespacePath } from '@/hooks/useNamespacePath'
 
 import type { SavedSearch } from '@/api/savedSearches'
-import type { Label } from '@/api/labelTypes'
+import type { Label, LabelChange } from '@/api/labelTypes'
 import { listWorkItems, type WorkItem, type WorkItemFilter } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
@@ -576,12 +577,24 @@ export function WorkItemListPage() {
     bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
   }
 
+  function handleBulkLabels(change: LabelChange) {
+    setBulkError(null)
+    setBulkWarnings([])
+    const updates = Array.from(selected).map((itemNumber) => ({
+      itemNumber,
+      displayId: resolveSelectedDisplayId(itemNumber),
+      labels: change,
+    }))
+    bulkMutation.mutate(updates, { onSuccess: handleBulkResult })
+  }
+
   const [loadedPages, setLoadedPages] = useState<WorkItem[][]>([])
 
   const allItems = useMemo(() => {
     if (loadedPages.length === 0) return items
     return [...items, ...loadedPages.flat()]
   }, [items, loadedPages])
+  const selectedWorkItems = useMemo(() => allItems.filter((i) => selected.has(i.item_number)), [allItems, selected])
 
   function itemHref(item: WorkItem): string {
     return p(`/projects/${projectKey}/items/${item.item_number}`)
@@ -796,6 +809,12 @@ export function WorkItemListPage() {
               </Select>
             </div>
           )}
+          <BulkLabelControl
+            labels={projectLabels ?? []}
+            selectedItems={selectedWorkItems}
+            disabled={bulkMutation.isPending}
+            onChange={handleBulkLabels}
+          />
           <Button variant="ghost" size="sm" onClick={() => { setSelected(new Set()); setBulkError(null); setBulkWarnings([]) }}>{t('common.clear')}</Button>
           {bulkMutation.isPending && <Spinner size="sm" />}
           {bulkError && (

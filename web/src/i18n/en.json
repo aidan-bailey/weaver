@@ -2629,6 +2629,8 @@
   "labels.form.saveFailed": "The label couldn't be saved.",
   "labels.mark.partial": "on some of the selected items",
   "labels.mark.excluded": "excluded",
+  "labels.bulk.button": "Labels",
+  "labels.bulk.empty": "No labels apply to every selected item.",
   "labels.filter.match": "Match",
   "labels.filter.all": "all",
   "labels.filter.any": "any",

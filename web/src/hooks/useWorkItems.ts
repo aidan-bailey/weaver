@@ -1,4 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { labelsApi } from '@/api/labels'
+import type { LabelChange } from '@/api/labelTypes'
+import { LABELS_KEY } from '@/hooks/useLabels'
 import {
   listWorkItems,
   getWorkItem,
@@ -122,14 +125,28 @@ export interface BulkUpdateResult {
   warnings: { itemNumber: number; displayId?: string; warning: WorkItemWarning }[]
 }
 
+/** One item of a bulk update: a field change, or a label change (which takes the place of the field change). */
+export interface BulkUpdate {
+  itemNumber: number
+  displayId?: string
+  input?: UpdateWorkItemInput
+  labels?: LabelChange
+}
+
 export function useBulkUpdateWorkItems(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async (updates: { itemNumber: number; displayId?: string; input: UpdateWorkItemInput }[]): Promise<BulkUpdateResult> => {
+    mutationFn: async (updates: BulkUpdate[]): Promise<BulkUpdateResult> => {
       const result: BulkUpdateResult = { succeeded: 0, failed: [], warnings: [] }
-      for (const { itemNumber, displayId, input } of updates) {
+      for (const { itemNumber, displayId, input, labels } of updates) {
         try {
-          const updated = await updateWorkItem(projectKey, itemNumber, input)
+          if (labels) {
+            // A label change runs no transition actions, so it has no warnings.
+            await labelsApi.changeItemLabels(projectKey, itemNumber, labels)
+            result.succeeded++
+            continue
+          }
+          const updated = await updateWorkItem(projectKey, itemNumber, input ?? {})
           result.succeeded++
           for (const warning of transitionActionWarnings(updated.warnings)) {
             result.warnings.push({ itemNumber, displayId, warning })
@@ -142,8 +159,14 @@ export function useBulkUpdateWorkItems(projectKey: string) {
       }
       return result
     },
-    onSuccess: () => {
+    onSuccess: (_result, updates) => {
       qc.invalidateQueries({ queryKey: ['projects', projectKey, 'items'] })
+      if (updates.some((u) => u.labels)) {
+        // A label's item count changes with every attach and detach.
+        qc.invalidateQueries({ queryKey: ['global', 'items'] })
+        qc.invalidateQueries({ queryKey: LABELS_KEY })
+        qc.invalidateQueries({ queryKey: ['projects', projectKey, 'labels'] })
+      }
     },
   })
 }

@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "تعذّر حفظ التصنيف.",
   "labels.mark.partial": "على بعض العناصر المحددة",
   "labels.mark.excluded": "مستبعد",
+  "labels.bulk.button": "التصنيفات",
+  "labels.bulk.empty": "لا توجد تصنيفات تنطبق على كل العناصر المحددة.",
   "labels.filter.match": "المطابقة",
   "labels.filter.all": "الكل",
   "labels.filter.any": "أي",

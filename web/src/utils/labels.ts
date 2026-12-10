@@ -1,5 +1,5 @@
 import type { ItemLabel, Label, LabelScope, LabelScopeRef } from '@/api/labelTypes'
-import type { WorkItemEvent } from '@/api/workitems'
+import type { WorkItem, WorkItemEvent } from '@/api/workitems'
 
 /** The palette the label colour picker offers; the first is the default. Kept equal to the one in migration 000085. */
 export const LABEL_PRESET_COLORS: readonly string[] = [
@@ -253,4 +253,31 @@ export function splitOwnLabels(labels: Label[], ref: LabelScopeRef): { own: Labe
   const inherited: Label[] = []
   for (const l of labels) (isOwnLabel(l, ref) ? own : inherited).push(l)
   return { own, inherited }
+}
+
+export interface BulkLabelRow {
+  label: Label
+  /** On every selected item, on some of them, or on none. */
+  state: 'all' | 'some' | 'none'
+}
+
+/**
+ * The rows of the bulk Labels control: each offered label with how many of the selected items carry it.
+ * A repository label is offered only when every selected item has that repository (the API refuses it
+ * on an item that doesn't), so with nothing selected none is. List order is kept.
+ */
+export function bulkLabelRows(
+  labels: Label[],
+  selected: Pick<WorkItem, 'label_details' | 'repositories'>[],
+): BulkLabelRow[] {
+  const rows: BulkLabelRow[] = []
+  for (const label of labels) {
+    if (label.scope === 'repository') {
+      const repoId = label.repository_id
+      if (!repoId || selected.length === 0 || !selected.every((i) => i.repositories?.some((r) => r.id === repoId))) continue
+    }
+    const count = selected.filter((i) => i.label_details.some((l) => l.id === label.id)).length
+    rows.push({ label, state: count === 0 ? 'none' : count === selected.length ? 'all' : 'some' })
+  }
+  return rows
 }

@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "无法保存该标签。",
   "labels.mark.partial": "在部分所选项目上",
   "labels.mark.excluded": "已排除",
+  "labels.bulk.button": "标签",
+  "labels.bulk.empty": "没有适用于所有所选项目的标签。",
   "labels.filter.match": "匹配",
   "labels.filter.all": "全部",
   "labels.filter.any": "任一",

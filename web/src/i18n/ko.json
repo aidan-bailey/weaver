@@ -2524,6 +2524,8 @@
   "labels.form.saveFailed": "레이블을 저장할 수 없습니다.",
   "labels.mark.partial": "선택한 항목 중 일부에 있음",
   "labels.mark.excluded": "제외됨",
+  "labels.bulk.button": "레이블",
+  "labels.bulk.empty": "선택한 모든 항목에 적용할 수 있는 레이블이 없습니다.",
   "labels.filter.match": "일치",
   "labels.filter.all": "모두",
   "labels.filter.any": "하나라도",

@@ -32,6 +32,7 @@ export interface Scope {
 export type ScopePage =
   | 'projects'
   | 'overview'
+  | 'graph'
   | 'items'
   | 'milestones'
   | 'issues'
@@ -66,9 +67,9 @@ const UNSCOPED_SEGMENTS = new Set([
 ])
 
 /** Pages under `/<ns>/projects/<KEY>/`, besides the overview at its root. */
-const PROJECT_PAGES: ScopePage[] = ['items', 'milestones', 'issues', 'repositories', 'agents', 'queues', 'workflows', 'settings']
+const PROJECT_PAGES: ScopePage[] = ['items', 'graph', 'milestones', 'issues', 'repositories', 'agents', 'queues', 'workflows', 'settings']
 /** Pages under `/d/`. */
-const GLOBAL_PAGES: ScopePage[] = ['projects', 'items', 'milestones', 'repositories', 'agents']
+const GLOBAL_PAGES: ScopePage[] = ['projects', 'items', 'graph', 'milestones', 'repositories', 'agents']
 /** Pages under `/<ns>/` for any other namespace: the global ones plus namespace settings. */
 const NAMESPACE_PAGES: ScopePage[] = [...GLOBAL_PAGES, 'settings']
 

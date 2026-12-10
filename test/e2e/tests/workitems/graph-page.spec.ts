@@ -3,6 +3,7 @@ import type { Page, Response } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser } from '../../lib/loom';
+import { navRows, openPaletteAndType } from '../../lib/palette';
 import { canvas, completeWorkItem, createBlockedPair, layoutCount, nodeState, waitReady } from '../../lib/workItemGraph';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
@@ -197,6 +198,43 @@ test.describe('Graph page', () => {
 
     await page.goto(graphPath(testProject.key));
     await expect(searchBox(page)).toHaveValue('Blocked');
+  });
+
+  test('the sidebar lists Graph under Overview, for a project and under All', async ({ testProject, page }) => {
+    await page.goto(`/d/projects/${testProject.key}`);
+    const sidebar = page.getByTestId('app-sidebar');
+    const graphLink = sidebar.getByRole('link', { name: 'Graph', exact: true });
+    await expect(graphLink).toHaveAttribute('href', new RegExp(`/projects/${testProject.key}/graph$`));
+    const names = (await sidebar.getByRole('link').allInnerTexts()).map((name) => name.trim());
+    expect(names).toContain('Overview');
+    expect(names[names.indexOf('Overview') + 1]).toBe('Graph');
+
+    await graphLink.click();
+    await expect(page.getByRole('heading', { name: 'Graph', exact: true })).toBeVisible();
+    await expect(graphLink).toHaveAttribute('aria-current', 'page');
+
+    // Under All, Graph is one of the pages that stay enabled.
+    await page.goto('/d/items');
+    const allGraphLink = sidebar.getByRole('link', { name: 'Graph', exact: true });
+    await expect(allGraphLink).toHaveAttribute('href', '/d/graph');
+    await expect(allGraphLink).not.toHaveAttribute('aria-disabled', 'true');
+    await allGraphLink.click();
+    await expect(page).toHaveURL(/\/d\/graph(\?|$)/);
+    await expect(page.getByRole('heading', { level: 1, name: /^Graph/ })).toBeVisible();
+  });
+
+  test('the palette opens the Graph page, for a project and under All', async ({ testProject, page }) => {
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await expect(page).toHaveURL(/[?&]status=/);
+    await openPaletteAndType(page, 'Graph');
+    await navRows(page).filter({ hasText: /^Graph$/ }).click();
+    await expect(page).toHaveURL(new RegExp(`/projects/${testProject.key}/graph(\\?|$)`));
+
+    await page.goto('/d/items');
+    await expect(page.getByRole('heading', { level: 1, name: /items/i })).toBeVisible();
+    await openPaletteAndType(page, 'Graph');
+    await navRows(page).filter({ hasText: /^Graph$/ }).click();
+    await expect(page).toHaveURL(/\/d\/graph(\?|$)/);
   });
 
   test('a canvas chunk that fails to load shows the error with Retry', async ({ request, testUser, testProject, page }) => {

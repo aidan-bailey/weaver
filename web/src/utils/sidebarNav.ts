@@ -38,6 +38,7 @@ import {
   Bot,
   Sparkles,
   Tags,
+  Network,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { projectPath } from '@/utils/globalView'
@@ -121,6 +122,7 @@ export interface ScopedNavItem extends SidebarNavItem {
 /** The scoped list in display order; Agents is added only while loom is on. */
 const SCOPED_PAGES: { page: ScopePage; labelKey: string; icon: LucideIcon; end: boolean }[] = [
   { page: 'overview', labelKey: 'sidebar.overview', icon: LayoutDashboard, end: true },
+  { page: 'graph', labelKey: 'sidebar.graph', icon: Network, end: false },
   { page: 'items', labelKey: 'sidebar.items', icon: ClipboardList, end: false },
   { page: 'milestones', labelKey: 'sidebar.milestones', icon: Target, end: false },
   { page: 'issues', labelKey: 'sidebar.issues', icon: CircleDot, end: false },

@@ -258,6 +258,9 @@ All under `/api/v1/{namespace}/projects/{projectKey}`, in the non-customer proje
   sync state (`pending`, `syncing`, `ok`, `error` with its key, `last_synced_at`, `caught_up`).
 - `GET /issues/{repoId}/{number}`: one issue with its body, its comments oldest first, and its
   linked items.
+- `GET /issues/filters`: the labels and assignees the project's copied issues carry, most used
+  first, at most 200 of each, optionally for one `repository`. (Added while planning the pages:
+  the label and assignee filters are dropdowns, and nothing else lists their values.)
 - `POST /issues/sync`: sets `sync_requested_at` on the project's GitHub repositories. Any
   non-customer member may call it. A repository attempted under a minute ago is left alone.
 - `GET /items/{itemNumber}/issues`, `POST /items/{itemNumber}/issues` (`{repository_id, number}`)
@@ -313,10 +316,17 @@ needs issue read access.
   Repositories for those who can manage it), and no issues matching the filters.
 
 **Issue page.** `weaver#214`, title, state, an "Open on GitHub" link, author, dates, labels,
-assignees and milestone; the body and then the comment thread, each rendered as markdown through
-the shared components (`web/src/components/ui/markdownComponents.tsx`), with raw HTML not
-rendered; and a **Work items** section listing linked items, with "Link to an item" (a picker
+assignees and milestone; the body and then the comment thread, each rendered as markdown with raw
+HTML not rendered; and a **Work items** section listing linked items, with "Link to an item" (a picker
 over this project's items) and "Create item".
+
+(Changed while planning the pages: issue text does not go through the shared components
+(`web/src/components/ui/markdownComponents.tsx`). Those fetch any `/api/v1/…` image or link with
+the reader's login token and draw `mermaid` blocks, which is right for text a project member
+wrote and wrong for text anyone on GitHub can write. Issue bodies and comments get their own
+component, `IssueMarkdown`, modelled on the one repository files use (`RepoMarkdown`): links
+only to absolute `http(s)` addresses, opened in a new tab; images only from `https` addresses,
+loaded from their own host without a referrer; anything else shown as its text.)
 
 **Item page.** An **Issues** tab beside Repositories in `WorkItemDetailPage`, built like
 `RepositoryList`: the linked issues (label, title, state, labels, updated), unlink on each row,
@@ -454,7 +464,8 @@ Each story ships on its own. Stories 4 to 7 depend only on 1 to 3.
 Plans (one per step, written in order): the first covers story 1 and the endpoints of story 2
 without `work` and `items`, so the sync is proven end to end through the API
 (`docs/superpowers/plans/2026-12-09-github-issues-1-sync-and-read-api.md`); the second covers
-story 2's pages.
+story 2's pages (`docs/superpowers/plans/2026-12-10-github-issues-2-issues-page.md`): the list
+without the board, whose toggle, `work` filter and work items column arrive with story 3.
 
 ## Known limits
 

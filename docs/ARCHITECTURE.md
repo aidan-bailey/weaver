@@ -837,8 +837,10 @@ scopes: global, a namespace, a project or a source repository. Design:
 - **Managing.** Routes by scope (`labels.ScopeRoutes` in `api/cmd/server/main.go`) plus `/labels/{id}`; owners and
   admins of a level manage its labels, any member who can edit an item applies them. `/labels` is a reserved
   top-level segment, so a namespace whose slug is `labels` is shadowed.
-- **MCP.** `list_labels`, `add_labels` and `remove_labels` (`mcp/tools_labels.go`); `list_labels` is in the assistant's
-  read-only tool set (`assistant.ReadOnlyTools`) and the two writes ask for approval.
+- **MCP.** No tool of its own: `update_items` changes labels, `add_labels` and `remove_labels` through
+  `POST …/items/{n}/labels` (one request per item) and `labels` as a PATCH of the whole set; `create_items` sets them;
+  `find_items`' `label` (items carrying all of them) is sent as `labels_all`; and `get_projects` with `include: ["labels"]`
+  lists the labels that reach a project, with scope and description.
 - **Web.** `web/src/components/labels/`: `LabelChip` draws every label, `LabelListbox` is the keyboard-driven list under
   the picker, the filter and the bulk control, and `LabelManager` is the settings view at the three levels.
 - **Tests.** The lock, the strips and the migration run SQL, so they are `TestDB_*` tests, which `make test-api` skips

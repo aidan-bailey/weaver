@@ -387,6 +387,15 @@ endpoint through the existing bulk loop and its success and failure summary.
 
 ### MCP and agents
 
+> **Superseded for the tools (2026-12-10).** The MCP server was rebuilt as the 21-tool set of
+> [MCP tool set redesign](2026-12-09-mcp-tool-set-redesign-design.md) before this shipped, so the
+> three tools and the old-tool parameters below were never released. Labels map onto that set
+> instead: `update_items` `add_labels` / `remove_labels` call `POST …/items/{n}/labels` and `labels`
+> replaces the set; `create_items` takes `labels`; `find_items`' `label` (carries all of them) is
+> sent as `labels_all`; and `get_projects` with `include: ["labels"]` lists the labels that reach a
+> project. The agent prompt points at `get_projects` for the full list. The prompt bullets below
+> still hold.
+
 - New tools: `list_labels` (for a project or an item: every label that reaches it, with scope,
   repository and description), `add_labels` and `remove_labels` (an item and a list of names or
   ids).

@@ -158,4 +158,40 @@ test.describe('GitHub issues page', () => {
       expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     });
   });
+
+  test('the sidebar opens Issues', async ({ page, testProject }) => {
+    await page.goto(`/d/projects/${testProject.key}/items`);
+    await waitForPageReady(page);
+    await page.locator('nav.hidden.sm\\:block').getByRole('link', { name: 'Issues', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/issues$`));
+    await expect(page.getByRole('heading', { name: 'Issues', exact: true })).toBeVisible();
+  });
+
+  test("a customer and a stranger cannot read the project's issues", async ({ request, testUser, testProject }) => {
+    const suffix = randomUUID().slice(0, 8);
+    const customer = await api.createUser(request, getAdminToken(), `e2e-cust-${suffix}@test.local`, `E2E Customer ${suffix}`);
+    const stranger = await api.createUser(request, getAdminToken(), `e2e-stranger-${suffix}@test.local`, `E2E Stranger ${suffix}`);
+    try {
+      await api.addMember(request, testUser.token, testProject.key, customer.user.id, 'customer');
+      await withSyncedIssues(request, testUser.token, testProject.key, async (repo) => {
+        const path = `${BASE_URL}/api/v1/default/projects/${testProject.key}/issues`;
+        for (const [label, email, password] of [
+          ['customer', customer.user.email, customer.temporary_password],
+          ['stranger', stranger.user.email, stranger.temporary_password],
+        ]) {
+          // Same sign-in as the testUser fixture: change the temporary password first.
+          const temp = await api.login(request, email, password);
+          await api.changePassword(request, temp.token, password, 'E2eTestPass123!');
+          const { token } = await api.login(request, email, 'E2eTestPass123!');
+          for (const route of ['', '/summary', '/filters', `/${repo.id}/1`]) {
+            const res = await request.get(`${path}${route}`, { headers: { Authorization: `Bearer ${token}` } });
+            expect(res.status(), `${label} GET issues${route}`).toBe(404);
+          }
+        }
+      });
+    } finally {
+      await api.deactivateUser(request, getAdminToken(), customer.user.id).catch(() => {});
+      await api.deactivateUser(request, getAdminToken(), stranger.user.id).catch(() => {});
+    }
+  });
 });

@@ -26,7 +26,7 @@ test.describe('Unified sidebar', () => {
     await expect(sidebar.getByText('Watchlist')).toBeVisible();
 
     // One scoped list: each page of the project is linked once.
-    for (const name of ['Overview', 'Items', 'Milestones', 'Repositories', 'Queues', 'Workflows', 'Settings']) {
+    for (const name of ['Overview', 'Items', 'Milestones', 'Issues', 'Repositories', 'Queues', 'Workflows', 'Settings']) {
       await expect(sidebar.getByRole('link', { name, exact: true })).toHaveCount(1);
     }
     await expect(sidebar.getByRole('link', { name: 'Items', exact: true })).toHaveAttribute(

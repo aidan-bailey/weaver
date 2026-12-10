@@ -154,6 +154,7 @@ test.describe('Sticky page title', () => {
     { path: 'items', title: 'Work Items' },
     { path: 'queues', title: 'Queues' },
     { path: 'milestones', title: 'Milestones' },
+    { path: 'issues', title: 'Issues' },
     { path: 'repositories', title: 'Repositories' },
     { path: 'agents', title: 'Agents' },
     { path: 'workflows', title: 'Workflows' },

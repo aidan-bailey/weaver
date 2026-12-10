@@ -26,7 +26,8 @@ const PROJECT: Scope = { namespace: 'personal', projectKey: 'ADEVT' }
 const NS_ALL: Scope = { namespace: 'personal', projectKey: null }
 const MEMBER: NavUser = { global_role: 'member', total_project_count: 3 }
 const keys = (items: ScopedNavItem[]) => items.map((i) => i.label)
-const ALL_PAGES = ['[sidebar.overview]', '[sidebar.items]', '[sidebar.milestones]', '[sidebar.repositories]',
+const ALL_PAGES = ['[sidebar.overview]', '[sidebar.items]', '[sidebar.milestones]', '[sidebar.issues]',
+  '[sidebar.repositories]',
   '[sidebar.queues]', '[sidebar.workflows]', '[sidebar.settings]']
 
 describe('scopedNavItems', () => {
@@ -36,21 +37,21 @@ describe('scopedNavItems', () => {
     expect(items.every((i) => !i.disabled)).toBe(true)
     expect(items.map((i) => i.to)).toEqual([
       '/personal/projects/ADEVT', '/personal/projects/ADEVT/items', '/personal/projects/ADEVT/milestones',
-      '/personal/projects/ADEVT/repositories', '/personal/projects/ADEVT/queues',
+      '/personal/projects/ADEVT/issues', '/personal/projects/ADEVT/repositories', '/personal/projects/ADEVT/queues',
       '/personal/projects/ADEVT/workflows', '/personal/projects/ADEVT/settings',
     ])
-    expect(items.map((i) => i.end)).toEqual([true, false, false, false, false, false, false])
+    expect(items.map((i) => i.end)).toEqual([true, false, false, false, false, false, false, false])
   })
   it('lists Agents between Repositories and Queues only while loom is on', () => {
-    expect(keys(scopedNavItems(t, PROJECT, MEMBER, true))[4]).toBe('[sidebar.agents]')
-    expect(scopedNavItems(t, PROJECT, MEMBER, true)[4].to).toBe('/personal/projects/ADEVT/agents')
+    expect(keys(scopedNavItems(t, PROJECT, MEMBER, true))[5]).toBe('[sidebar.agents]')
+    expect(scopedNavItems(t, PROJECT, MEMBER, true)[5].to).toBe('/personal/projects/ADEVT/agents')
     expect(keys(scopedNavItems(t, PROJECT, MEMBER, false))).not.toContain('[sidebar.agents]')
     expect(scopedNavItems(t, NS_ALL, MEMBER, true).find((i) => i.page === 'agents')?.to).toBe('/personal/agents')
   })
   it('greys out the project-only pages under All, with no path', () => {
     const items = scopedNavItems(t, GLOBAL_SCOPE, MEMBER)
     expect(keys(items)).toEqual(ALL_PAGES)
-    expect(items.filter((i) => i.disabled).map((i) => i.page)).toEqual(['overview', 'queues', 'workflows', 'settings'])
+    expect(items.filter((i) => i.disabled).map((i) => i.page)).toEqual(['overview', 'issues', 'queues', 'workflows', 'settings'])
     expect(items.filter((i) => i.disabled).every((i) => i.to === '')).toBe(true)
     expect(items.filter((i) => !i.disabled).map((i) => i.to)).toEqual(['/d/items', '/d/milestones', '/d/repositories'])
   })

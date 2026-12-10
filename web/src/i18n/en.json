@@ -424,6 +424,7 @@
   "sidebar.items": "Items",
   "sidebar.queues": "Queues",
   "sidebar.milestones": "Milestones",
+  "sidebar.issues": "Issues",
   "sidebar.repositories": "Repositories",
   "sidebar.agents": "Agents",
   "sidebar.workflows": "Workflows",

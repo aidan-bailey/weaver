@@ -23,6 +23,7 @@ import {
   ClipboardList,
   SquareStack,
   Target,
+  CircleDot,
   Route,
   Settings,
   User,
@@ -121,6 +122,7 @@ const SCOPED_PAGES: { page: ScopePage; labelKey: string; icon: LucideIcon; end: 
   { page: 'overview', labelKey: 'sidebar.overview', icon: LayoutDashboard, end: true },
   { page: 'items', labelKey: 'sidebar.items', icon: ClipboardList, end: false },
   { page: 'milestones', labelKey: 'sidebar.milestones', icon: Target, end: false },
+  { page: 'issues', labelKey: 'sidebar.issues', icon: CircleDot, end: false },
   { page: 'repositories', labelKey: 'sidebar.repositories', icon: FolderGit2, end: false },
   { page: 'agents', labelKey: 'sidebar.agents', icon: Bot, end: false },
   { page: 'queues', labelKey: 'sidebar.queues', icon: SquareStack, end: false },
@@ -133,7 +135,7 @@ const SCOPED_PAGES: { page: ScopePage; labelKey: string; icon: LucideIcon; end: 
  * but disabled, Settings included although `scopePath` has a namespace
  * settings page: that one is reached from the namespace switcher.
  */
-const PROJECT_ONLY_PAGES: ScopePage[] = ['overview', 'queues', 'workflows', 'settings']
+const PROJECT_ONLY_PAGES: ScopePage[] = ['overview', 'issues', 'queues', 'workflows', 'settings']
 
 /**
  * The sidebar's and the palette's one list of pages for a scope: a project's

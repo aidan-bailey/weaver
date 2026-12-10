@@ -94,6 +94,8 @@ function GraphFind({ graph, onChoose }: { graph: WorkItemGraph; onChoose: (node:
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
+      // Closing the list handles the key, so the view's Escape keeps the selection.
+      if (expanded) e.preventDefault()
       setOpen(false)
       return
     }
@@ -295,9 +297,10 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
 
 /**
  * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit), the canvas with its
- * legend and hover tooltip, and a note instead of the canvas while there is nothing to draw. The
- * component stays mounted while its query is in error, and says so in place: an error over a drawn
- * graph shows above it, and the graph stays.
+ * legend and hover tooltip, and a note instead of the canvas while there is nothing to draw. A click
+ * on a node, or a Find, selects it until Escape, a click on the empty canvas, or the node going away.
+ * The component stays mounted while its query is in error, and says so in place: an error over a
+ * drawn graph shows above it, and the graph stays.
  */
 export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fill = false }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
@@ -312,7 +315,33 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
   const focusSeq = useRef(0)
   const [fitSeq, setFitSeq] = useState(0)
   const [hover, setHover] = useState<Hover | null>(null)
+  // The selected node, with the load it was made in.
+  const [selection, setSelection] = useState<{ layoutKey: string; id: string } | null>(null)
+  // Where the canvas last drew the selected node; written synchronously by the canvas, never state.
+  const selectedAtRef = useRef<{ point: Point; radius: number } | null>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+
+  // The selected node as the graph holds it now: none after a new load, once a refresh drops the
+  // item, or while it is unlinked and the unlinked items are hidden.
+  const selectionNode = selection && selection.layoutKey === layoutKey ? graph?.nodes.get(selection.id) : undefined
+  const selectedNode = selectionNode && (showUnlinked || !graph?.unlinked.has(selectionNode.id)) ? selectionNode : null
+  const hasSelection = selectedNode !== null
+
+  useEffect(() => {
+    if (selection && !selectedNode) setSelection(null)
+  }, [selection, selectedNode])
+
+  useEffect(() => {
+    if (!hasSelection) return
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // An open dialog or menu takes the key for itself.
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return
+      setSelection(null)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [hasSelection])
 
   const state = graphViewState({ graph, isError: query.isError, showUnlinked })
   const toolbar = graph !== null && (state === 'graph' || state === 'nothingLinked')
@@ -380,11 +409,16 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
                 })
               }}
               onOpen={onOpen}
+              selectedId={selectedNode?.id ?? null}
+              onSelect={(node) => setSelection(node ? { layoutKey, id: node.id } : null)}
+              onSelectedMove={(at) => {
+                selectedAtRef.current = at
+              }}
             />
             <Legend colors={colors} />
           </Suspense>
         </ChunkErrorBoundary>
-        {shown && shownNode && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} />}
+        {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} />}
       </div>
     )
   }
@@ -410,6 +444,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
             graph={graph}
             onChoose={(node) => {
               if (graph.unlinked.has(node.id)) setShowUnlinked(true)
+              setSelection({ layoutKey, id: node.id })
               focusSeq.current += 1
               setFocusRequest({ nodeId: node.id, seq: focusSeq.current, layoutKey })
             }}

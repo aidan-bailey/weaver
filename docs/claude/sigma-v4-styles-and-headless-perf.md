@@ -74,3 +74,19 @@ Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/me
 **Cause:** Sigma indexes an added node or line on its next render. `updateEachNodeAttributes` and `updateEachEdgeAttributes` make Sigma repaint every item at once, and one it has not indexed yet throws. Only a browser shows it, and only on a merge that adds something.
 
 **Rule:** in a merge, update the items that stay (`updateEach*Attributes`) before adding the new ones (`mergeGraph` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`); an added item already carries its data and colours. `test/e2e/tests/workitems/graph-view.spec.ts` (`a refresh merges changes without a new layout`) fails if the order is reversed.
+
+## A `whenState` list that never matches
+
+**Symptom:** a style written `{ whenState: ['highlighted', 'selected'], then: …, else: … }` to cover either state applies its `then` to almost nothing.
+
+**Cause:** Sigma 4 evaluates a list of state names as AND (`evaluateStatePredicate`: every flag must be true), not OR.
+
+**Rule:** for "either state", nest the conditional: `{ whenState: 'highlighted', then: X, else: { whenState: 'selected', then: X, else: Y } }` (the work item graph's `depth` and `labelDepth` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`).
+
+## Clicks, double-clicks and hovers in an E2E spec
+
+**Symptom:** a spec that clicks a node to select it and then clicks again soon after (the empty canvas, or the node for a double-click) sees no click at all, or a zoom; or an assertion right after `page.mouse.move` sees the old hover.
+
+**Cause:** Sigma's mouse captor counts clicks: a second click within `doubleClickTimeout` (300 ms), anywhere on the canvas, emits only `doubleClick` (`doubleClickNode` or `doubleClickStage`), never `click`. The first click of a double-click does emit `clickNode`. Hover is resolved asynchronously, from a GPU picking read after a frame, so `enterNode` and `leaveNode` arrive some time after the pointer moves.
+
+**Rule:** wait out the double-click window before each separate click gesture (`clickNode`, `doubleClickNode` and `clickEmptyCanvas` in `test/e2e/lib/workItemGraph.ts` do), and wait for a hover change through something it changes: the work item graph's nodes set `cursor: 'pointer'`, so the canvas's `style.cursor` (`pointerOnNode`) shows when a hover has been resolved.

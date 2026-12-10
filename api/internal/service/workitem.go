@@ -632,16 +632,6 @@ func (s *WorkItemService) createWorkItem(
 		return nil, fmt.Errorf("creating work item: %w", err)
 	}
 
-	// Creating an item with labels records no labeled events: they are part
-	// of its start, and the created event covers them.
-	item.LabelDetails = itemLabels(newLabels)
-	item.Labels = labelNames(item.LabelDetails)
-	if len(newLabels) > 0 {
-		if err := s.labels.ChangeItemLabels(ctx, item.ID, labelIDs(item.LabelDetails), nil, labelActor(info)); err != nil {
-			return nil, fmt.Errorf("attaching labels to the new work item: %w", err)
-		}
-	}
-
 	// Record "created" event
 	s.recordEvent(ctx, item.ID, info, "created", nil, nil, nil)
 	if parentItem != nil {
@@ -666,6 +656,22 @@ func (s *WorkItemService) createWorkItem(
 		}
 	}
 	s.linkReposOnCreate(ctx, info, item.ID, createRepos)
+
+	// Labels are attached after the repository links, which a repository
+	// label needs to reach the item. Creating an item with labels records no
+	// labeled events: they are part of its start, and the created event
+	// covers them. The item exists now, so a failed attach is logged and
+	// create carries on, as linkReposOnCreate does: a 500 here would hide the
+	// item from a client that then retries into a duplicate. The response is
+	// re-fetched below, so it shows the item without the labels.
+	item.LabelDetails = itemLabels(newLabels)
+	item.Labels = labelNames(item.LabelDetails)
+	if len(newLabels) > 0 {
+		if err := s.labels.ChangeItemLabels(ctx, item.ID, labelIDs(item.LabelDetails), nil, labelActor(info)); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Msg("failed to attach labels on create")
+			item.LabelDetails, item.Labels = []model.ItemLabel{}, []string{}
+		}
+	}
 
 	// Publish assignment notification if item was created with an assignee
 	s.publishAssignment(ctx, projectKey, item, info.UserID)

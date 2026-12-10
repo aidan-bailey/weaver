@@ -169,7 +169,12 @@ func (r *LabelRepository) ItemRefs(ctx context.Context, labelID uuid.UUID) ([]mo
 
 // ChangeItemLabels removes the labels in remove and attaches the ones in add,
 // in one transaction. Attaching a label the item already carries is a no-op.
-// by is the user recorded on new attachments, nil for none.
+// by is the user recorded on new attachments, nil for none. The caller
+// resolved add against the item's reach before the transaction; reach is
+// checked again here under share locks (see lockItemProjectQuery), so a move,
+// unassign, unlink or delete that commits meanwhile is either seen here or
+// strips what this adds. A label of add that no longer reaches the item fails
+// the change whole with label_not_applicable.
 func (r *LabelRepository) ChangeItemLabels(ctx context.Context, itemID uuid.UUID, add, remove []uuid.UUID, by *uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -177,6 +182,11 @@ func (r *LabelRepository) ChangeItemLabels(ctx context.Context, itemID uuid.UUID
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
 
+	if len(add) > 0 {
+		if err := requireItemReach(ctx, tx, itemID, add); err != nil {
+			return err
+		}
+	}
 	if len(remove) > 0 {
 		if _, err := tx.ExecContext(ctx, removeItemLabelsQuery, itemID, uuidArray(remove)); err != nil {
 			return fmt.Errorf("removing item labels: %w", err)
@@ -189,6 +199,50 @@ func (r *LabelRepository) ChangeItemLabels(ctx context.Context, itemID uuid.UUID
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing item label change: %w", err)
+	}
+	return nil
+}
+
+// requireItemReach takes the share locks that keep the reach of the item
+// still, in their order, and fails with label_not_applicable, naming the
+// first such label, when a label of add no longer reaches the item.
+func requireItemReach(ctx context.Context, tx *sql.Tx, itemID uuid.UUID, add []uuid.UUID) error {
+	ids := uuidArray(add)
+	for _, lock := range []struct {
+		query string
+		arg   any
+	}{
+		{lockItemProjectQuery, itemID},
+		{lockItemRepoLinksQuery, itemID},
+		{lockItemProjectReposQuery, itemID},
+		{lockLabelsQuery, ids},
+	} {
+		if _, err := tx.ExecContext(ctx, lock.query, lock.arg); err != nil {
+			return fmt.Errorf("locking item label reach: %w", err)
+		}
+	}
+	rows, err := tx.QueryContext(ctx, reachingItemLabelsQuery, itemID, ids)
+	if err != nil {
+		return fmt.Errorf("checking item label reach: %w", err)
+	}
+	defer rows.Close()
+	reaching := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("scanning reaching label: %w", err)
+		}
+		reaching[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterating reaching labels: %w", err)
+	}
+	for _, id := range add {
+		if !reaching[id] {
+			return model.NewKeyedError(model.ErrValidation, "label_not_applicable",
+				fmt.Sprintf("label %s does not apply to this item", id),
+				map[string]string{"label": id.String()})
+		}
 	}
 	return nil
 }
@@ -211,6 +265,20 @@ func (t *labelTx) Get(ctx context.Context, id uuid.UUID) (*model.Label, error) {
 		return nil, fmt.Errorf("getting label: %w", err)
 	}
 	return &l, nil
+}
+
+// ProjectNamespace returns the project's namespace as the transaction sees it,
+// nil for none. It is model.ErrNotFound when the project is gone or
+// soft-deleted.
+func (t *labelTx) ProjectNamespace(ctx context.Context, projectID uuid.UUID) (*uuid.UUID, error) {
+	var ns *uuid.UUID
+	if err := t.tx.QueryRowContext(ctx, projectNamespaceQuery, projectID).Scan(&ns); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("reading project namespace: %w", err)
+	}
+	return ns, nil
 }
 
 // Peers returns the live labels named name, in any case, except the one with

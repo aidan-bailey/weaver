@@ -195,9 +195,12 @@ func TestCreateWorkItem_Labels_Failures(t *testing.T) {
 		t.Errorf("reach failure: %v", err)
 	}
 
+	// The item exists once inserted, so a failed attach is logged and the
+	// item comes back without its labels.
 	e.fake.listErr, e.fake.changeErr = nil, errors.New("attach failed")
-	if _, err = e.svc.Create(context.Background(), e.owner, "TEST", in); !errors.Is(err, e.fake.changeErr) {
-		t.Errorf("attach failure: %v", err)
+	item, err := e.svc.Create(context.Background(), e.owner, "TEST", in)
+	if err != nil || item == nil || len(item.Labels) != 0 {
+		t.Errorf("attach failure: item %v, err %v; want the item without labels", item, err)
 	}
 }
 
@@ -467,6 +470,14 @@ func TestChangeLabels_WithoutLabelStore(t *testing.T) {
 	}
 	_, err = s.svc.ChangeLabels(context.Background(), owner, "TEST", item.ItemNumber, []string{"bug"}, nil)
 	requireKey(t, err, "label_not_found")
+
+	// A label the item carries is always removable, so a removal reaches the
+	// write, which needs the store: an error, not a panic.
+	s.itemRepo.items[item.ID].LabelDetails = []model.ItemLabel{{ID: uuid.New(), Name: "bug", Scope: model.LabelScopeProject}}
+	s.itemRepo.items[item.ID].Labels = []string{"bug"}
+	if _, err := s.svc.ChangeLabels(context.Background(), owner, "TEST", item.ItemNumber, nil, []string{"bug"}); err == nil {
+		t.Error("removing a label without a label store succeeded, want an error")
+	}
 }
 
 func TestRecordLabelsStripped(t *testing.T) {

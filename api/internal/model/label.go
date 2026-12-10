@@ -53,6 +53,18 @@ type Label struct {
 	ItemCount        int        // live items carrying it
 }
 
+// ParseLabelID reports whether a label entry is an id: only the canonical
+// 36-character form (8-4-4-4-12 hex digits, either case) counts, so a label
+// named with 32 hex digits, or with braces or urn:uuid: around an id, stays a
+// name. The web app's isUuidShaped (web/src/utils/labelFilter.ts) agrees.
+func ParseLabelID(entry string) (uuid.UUID, bool) {
+	if len(entry) != 36 {
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(entry)
+	return id, err == nil
+}
+
 // QualifiedName is the name an item shows: repository labels carry their
 // repository's name as a prefix, every other scope shows the bare name.
 func (l Label) QualifiedName() string {
@@ -113,6 +125,9 @@ type ItemRef struct{ ID, ProjectID uuid.UUID }
 // here because the repository passes it to a callback the service supplies.
 type LabelTx interface {
 	Get(ctx context.Context, id uuid.UUID) (*Label, error) // ErrNotFound when the label is gone
+	// ProjectNamespace is the project's namespace as the lock sees it (nil for
+	// none); ErrNotFound when the project is gone or soft-deleted.
+	ProjectNamespace(ctx context.Context, projectID uuid.UUID) (*uuid.UUID, error)
 	Peers(ctx context.Context, name string, excludeID *uuid.UUID) ([]LabelPeer, error)
 	Insert(ctx context.Context, l *Label) error // sets ID (uuid v4), CreatedAt, UpdatedAt
 	Update(ctx context.Context, l *Label) error // name, color, description, updated_at

@@ -30,7 +30,7 @@ func resolveLabelEntries(entries []string, reach []model.Label) ([]model.Label, 
 			continue
 		}
 		var matches []model.Label
-		if id, err := uuid.Parse(entry); err == nil {
+		if id, ok := model.ParseLabelID(entry); ok {
 			l, ok := labelByID(reach, id)
 			if !ok {
 				return nil, model.NewKeyedError(model.ErrValidation, "label_not_applicable",

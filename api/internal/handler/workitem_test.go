@@ -3169,11 +3169,11 @@ func TestListWorkItems_LabelFilters(t *testing.T) {
 	if f == nil {
 		t.Fatal("repo List not called")
 	}
-	if got := f.LabelsAll; len(got.IDs) != 1 || got.IDs[0] != id || !slices.Equal(got.Names, []string{"bug"}) {
-		t.Errorf("LabelsAll = %+v, want id %s and [bug]", got, id)
+	if got := f.LabelsAll; len(got.IDs) != 1 || got.IDs[0] != id || !slices.Equal(got.Names, []string{"Bug"}) {
+		t.Errorf("LabelsAll = %+v, want id %s and [Bug] (names as typed)", got, id)
 	}
-	if got := f.LabelsAny; len(got.IDs) != 0 || !slices.Equal(got.Names, []string{"weaver/api"}) {
-		t.Errorf("LabelsAny = %+v, want [weaver/api]", got)
+	if got := f.LabelsAny; len(got.IDs) != 0 || !slices.Equal(got.Names, []string{"Weaver/API"}) {
+		t.Errorf("LabelsAny = %+v, want [Weaver/API]", got)
 	}
 	if got := f.LabelsNone; len(got.IDs) != 0 || !slices.Equal(got.Names, []string{"wontfix"}) {
 		t.Errorf("LabelsNone = %+v, want [wontfix]", got)
@@ -3243,7 +3243,25 @@ func TestParseLabelFilterList(t *testing.T) {
 	if len(got.IDs) != 1 || got.IDs[0] != id {
 		t.Errorf("IDs = %v, want [%s]", got.IDs, id)
 	}
-	if want := []string{"bug", "ünï", "50%_off"}; !slices.Equal(got.Names, want) {
+	// Names go to the query as typed; Postgres lower-cases both sides.
+	if want := []string{"Bug", "ÜNÏ", "50%_off"}; !slices.Equal(got.Names, want) {
+		t.Errorf("Names = %v, want %v", got.Names, want)
+	}
+}
+
+// Only the canonical 36-character form is an id; any other spelling of a UUID
+// is a name, as the item write paths and the web app treat it.
+func TestParseLabelFilterList_OnlyCanonicalIDs(t *testing.T) {
+	id := uuid.New()
+	hex := strings.ReplaceAll(id.String(), "-", "")
+	got, msg := parseLabelFilterList(hex + ",{" + id.String() + "},urn:uuid:" + id.String() + "," + strings.ToUpper(id.String()))
+	if msg != "" {
+		t.Fatalf("message = %q", msg)
+	}
+	if len(got.IDs) != 1 || got.IDs[0] != id {
+		t.Errorf("IDs = %v, want only the upper-case canonical [%s]", got.IDs, id)
+	}
+	if want := []string{hex, "{" + id.String() + "}", "urn:uuid:" + id.String()}; !slices.Equal(got.Names, want) {
 		t.Errorf("Names = %v, want %v", got.Names, want)
 	}
 }
@@ -3256,7 +3274,7 @@ func TestGlobalItems_LabelFilters(t *testing.T) {
 		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 	}
 	f := e.itemRepo.lastFilter
-	if len(f.LabelsAll.IDs) != 1 || f.LabelsAll.IDs[0] != id || !slices.Equal(f.LabelsAll.Names, []string{"bug"}) ||
+	if len(f.LabelsAll.IDs) != 1 || f.LabelsAll.IDs[0] != id || !slices.Equal(f.LabelsAll.Names, []string{"Bug"}) ||
 		!slices.Equal(f.LabelsAny.Names, []string{"weaver/api"}) || !slices.Equal(f.LabelsNone.Names, []string{"wontfix"}) {
 		t.Errorf("filter = %+v / %+v / %+v", f.LabelsAll, f.LabelsAny, f.LabelsNone)
 	}

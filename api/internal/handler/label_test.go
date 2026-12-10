@@ -682,6 +682,63 @@ func TestLabels_Update_StaleLoad(t *testing.T) {
 	})
 }
 
+// A project label create reads its project before it waits for the rule lock;
+// the clash check must use the namespace the project is in once the lock is
+// held, not the one it was in when the request started.
+func TestLabels_Create_ProjectMovedBeforeLock(t *testing.T) {
+	t.Run("moved into a namespace holding the name", func(t *testing.T) {
+		e := newLabelEnv(t)
+		e.store.beforeLock = func() {
+			e.seedNamespace(e.n2, "bug")
+			if clash, _, err := e.store.MoveProject(context.Background(), e.p1, e.n2); err != nil || len(clash) > 0 {
+				t.Fatalf("moving P1: clash %v, err %v", clash, err)
+			}
+		}
+		key, params := labelError(t, e.do(e.projAdmin, "POST", labelProjectP1Path, labelBody("Bug")), http.StatusConflict)
+		if key != "label_name_taken_namespace" || params["owner"] != "two" {
+			t.Errorf("error_key %q params %v, want label_name_taken_namespace in two", key, params)
+		}
+		for _, l := range e.store.labels {
+			if l.Scope == model.LabelScopeProject {
+				t.Errorf("a project label was created: %+v", l)
+			}
+		}
+	})
+	t.Run("moved out of a namespace holding the name", func(t *testing.T) {
+		e := newLabelEnv(t)
+		e.seedNamespace(e.n1, "bug")
+		e.store.beforeLock = func() {
+			if _, _, err := e.store.MoveProject(context.Background(), e.p1, e.n2); err != nil {
+				t.Fatalf("moving P1: %v", err)
+			}
+		}
+		d := labelData(t, e.do(e.projAdmin, "POST", labelProjectP1Path, labelBody("bug")), http.StatusCreated)
+		if d["name"] != "bug" {
+			t.Errorf("created %v, want bug", d)
+		}
+	})
+	t.Run("project deleted meanwhile", func(t *testing.T) {
+		e := newLabelEnv(t)
+		e.store.beforeLock = func() {
+			e.store.mu.Lock()
+			p := e.store.projects[e.p1]
+			p.Deleted = true
+			e.store.projects[e.p1] = p
+			e.store.mu.Unlock()
+		}
+		if w := e.do(e.projAdmin, "POST", labelProjectP1Path, labelBody("bug")); w.Code != http.StatusNotFound {
+			t.Errorf("status %d, want 404: %s", w.Code, w.Body)
+		}
+	})
+	t.Run("read failure inside the lock", func(t *testing.T) {
+		e := newLabelEnv(t)
+		e.store.fail = map[string]error{"TxProjectNamespace": errors.New("connection reset")}
+		if w := e.do(e.projAdmin, "POST", labelProjectP1Path, labelBody("bug")); w.Code != http.StatusInternalServerError {
+			t.Errorf("status %d, want 500: %s", w.Code, w.Body)
+		}
+	})
+}
+
 func TestLabels_Update_Fields(t *testing.T) {
 	e := newLabelEnv(t)
 	id := e.seedProject(e.p1, "bug")
@@ -733,6 +790,11 @@ func TestLabels_Permissions(t *testing.T) {
 	pID := e.seedProject(e.p1, "p")
 	rID := e.seedRepo(e.r1, "r")
 	byID := func(id uuid.UUID) string { return "/labels/" + id.String() }
+	// A system API key, created by a user in no project: it may change an
+	// item's labels, so it may list what reaches the project and the item, but
+	// it manages nothing.
+	systemKey := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleUser, KeyType: model.KeyTypeSystem}
+	itemLabelsPath := "/one/projects/P1/" + PathItems + "/1/" + PathLabels
 
 	cases := []struct {
 		name   string
@@ -780,6 +842,11 @@ func TestLabels_Permissions(t *testing.T) {
 		{"outsider listing R1's labels", e.outsider, "GET", e.repoPath("one", e.r1), "", 404},
 		{"member listing the global labels", e.projMember, "GET", labelGlobalPath, "", 403},
 		{"instance admin listing the global labels", e.instAdmin, "GET", labelGlobalPath, "", 200},
+		{"system key listing a project's labels", systemKey, "GET", labelProjectP1Path, "", 200},
+		{"system key listing an item's labels", systemKey, "GET", itemLabelsPath, "", 200},
+		{"system key creating a project label", systemKey, "POST", labelProjectP1Path, labelBody("s"), 404},
+		{"system key editing a project label", systemKey, "PATCH", byID(pID), labelBody("s2"), 404},
+		{"system key listing a namespace's labels", systemKey, "GET", labelN1Path, "", 404},
 		{"no caller", nil, "GET", labelN1Path, "", 401},
 		{"no caller on a by-id route", nil, "PATCH", byID(pID), `{}`, 401},
 	}
@@ -1015,7 +1082,6 @@ func TestLabels_StoreFailures(t *testing.T) {
 		{"Peers", "POST", func(*labelEnv, uuid.UUID) string { return labelProjectP1Path }, labelBody("x")},
 		{"Insert", "POST", func(*labelEnv, uuid.UUID) string { return labelProjectP1Path }, labelBody("x")},
 		{"Update", "PATCH", func(_ *labelEnv, id uuid.UUID) string { return "/labels/" + id.String() }, labelBody("renamed")},
-		{"ItemRefs", "PATCH", func(_ *labelEnv, id uuid.UUID) string { return "/labels/" + id.String() }, labelBody("renamed")},
 		{"Delete", "DELETE", func(_ *labelEnv, id uuid.UUID) string { return "/labels/" + id.String() }, ``},
 	}
 	for _, tc := range cases {
@@ -1031,6 +1097,23 @@ func TestLabels_StoreFailures(t *testing.T) {
 				t.Errorf("the response leaks the cause: %s", w.Body)
 			}
 		})
+	}
+}
+
+// The rename has committed by the time the items to re-index are listed, so a
+// failure there is logged and the renamed label returned: a 500 would have the
+// client retry a change that already happened.
+func TestLabels_Rename_ItemRefsFailureStillSucceeds(t *testing.T) {
+	e := newLabelEnv(t)
+	id := e.seedProject(e.p1, "bug")
+	e.store.attach(uuid.New(), e.p1, id)
+	e.store.fail = map[string]error{"ItemRefs": errors.New("connection reset")}
+	d := labelData(t, e.do(e.projAdmin, "PATCH", "/labels/"+id.String(), labelBody("renamed")), http.StatusOK)
+	if d["name"] != "renamed" {
+		t.Errorf("name = %v, want renamed", d["name"])
+	}
+	if len(e.pub.msgs) != 0 {
+		t.Errorf("published %v without the item list", e.pub.msgs)
 	}
 }
 

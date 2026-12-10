@@ -209,6 +209,11 @@ func planLabels(item *model.WorkItem, final []model.ItemLabel) *pendingLabels {
 // returns the old and new qualified names joined for a watcher notification.
 func (s *WorkItemService) applyLabels(ctx context.Context, info *model.AuthInfo, item *model.WorkItem, p *pendingLabels) (oldNames, newNames string, err error) {
 	oldNames = strings.Join(item.Labels, ", ")
+	// A label the item carries is always removable, so a change can get here
+	// with no store wired (itemReach then offers nothing to add).
+	if s.labels == nil {
+		return "", "", fmt.Errorf("changing work item labels: no label store configured")
+	}
 	if err := s.labels.ChangeItemLabels(ctx, item.ID, labelIDs(p.add), labelIDs(p.remove), labelActor(info)); err != nil {
 		return "", "", fmt.Errorf("changing work item labels: %w", err)
 	}

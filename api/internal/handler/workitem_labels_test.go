@@ -297,6 +297,33 @@ func TestCreateWorkItem_Labels_RepositoryLabelNeedsItsRepository(t *testing.T) {
 	requireLabels(t, e.create(t, body).Labels, "weaver/api")
 }
 
+// The item exists once its insert succeeds, so a failed label attach must not
+// turn the create into a 500 the client retries into a duplicate: the rest of
+// create still runs and the response shows the item without its labels.
+func TestCreateWorkItem_Labels_AttachFailureStillCreates(t *testing.T) {
+	e := newItemLabelEnv(t)
+	bug := e.project("bug")
+	e.store.fail = map[string]error{"ChangeItemLabels": fmt.Errorf("db down")}
+
+	item := e.createWith(t, []uuid.UUID{e.weaver}, bug)
+	requireLabels(t, item.Labels)
+	if len(item.LabelDetails) != 0 {
+		t.Errorf("label_details = %+v, want none", item.LabelDetails)
+	}
+	if got := e.events(t, item, "created"); len(got) != 1 {
+		t.Errorf("%d created events, want 1", len(got))
+	}
+	if got := e.events(t, item, model.WorkItemEventRepositoryLinked); len(got) != 1 {
+		t.Errorf("%d repository_linked events, want 1: links after the attach still ran", len(got))
+	}
+	if n := e.reindexCount(); n != 1 {
+		t.Errorf("%d embed.index events, want 1", n)
+	}
+	if n := len(e.itemRepo.items); n != 1 {
+		t.Errorf("%d items, want 1", n)
+	}
+}
+
 func TestCreateWorkItem_Labels_NoneIsFine(t *testing.T) {
 	e := newItemLabelEnv(t)
 	e.project("bug")

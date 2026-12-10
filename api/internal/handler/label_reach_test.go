@@ -223,6 +223,24 @@ func TestAssignProjectRepo_NoClashIsIdempotent(t *testing.T) {
 	}
 }
 
+// The service compares namespaces before AssignRepo takes the lock; a move
+// that commits in between must still stop the assignment.
+func TestAssignProjectRepo_ProjectMovedBeforeLock(t *testing.T) {
+	e := newReachEnv(t)
+	loom := e.unassignedRepo("loom")
+	e.store.beforeLock = func() {
+		if _, _, err := e.store.MoveProject(context.Background(), e.projectID, e.otherNS); err != nil {
+			t.Fatalf("moving the project: %v", err)
+		}
+	}
+	if key, _ := labelError(t, e.assignRepo(loom), http.StatusBadRequest); key != "repo_not_in_namespace" {
+		t.Errorf("error_key = %q, want repo_not_in_namespace", key)
+	}
+	if e.store.assigned[[2]uuid.UUID{e.projectID, loom}] {
+		t.Error("the repository was assigned to a project of another namespace")
+	}
+}
+
 func TestUnassignProjectRepo_StripsLabels(t *testing.T) {
 	e := newReachEnv(t)
 	api, bug := e.twoItemsWithAPI(t)

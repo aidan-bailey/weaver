@@ -111,6 +111,30 @@ func keyedParams(t *testing.T, err error, wantKey string) map[string]string {
 	return params
 }
 
+// Only the canonical 36-character form is an id: a label may be named with
+// 32 hex digits, or with braces or urn:uuid: around an id, and that is a name.
+func TestResolveLabelEntries_OnlyCanonicalIDs(t *testing.T) {
+	w := newResolveWorld()
+	hex := strings.ReplaceAll(w.bug.ID.String(), "-", "")
+	named := model.Label{ID: uuid.New(), Scope: model.LabelScopeProject, Name: hex}
+	reach := append([]model.Label{named}, w.reach...)
+	got, err := resolveLabelEntries([]string{hex}, reach)
+	if err != nil || len(got) != 1 || got[0].ID != named.ID {
+		t.Errorf("32 hex digits: got %v, %v; want the label named so", w.ids(got), err)
+	}
+	for _, entry := range []string{"{" + w.bug.ID.String() + "}", "urn:uuid:" + w.bug.ID.String()} {
+		if _, err := resolveLabelEntries([]string{entry}, w.reach); err == nil {
+			t.Errorf("%q resolved; want label_not_found (it is a name)", entry)
+		} else {
+			keyedParams(t, err, "label_not_found")
+		}
+	}
+	upper := strings.ToUpper(w.bug.ID.String())
+	if got, err := resolveLabelEntries([]string{upper}, w.reach); err != nil || len(got) != 1 || got[0].ID != w.bug.ID {
+		t.Errorf("an upper-case canonical id: got %v, %v", w.ids(got), err)
+	}
+}
+
 func TestResolveLabelEntries_Ambiguous(t *testing.T) {
 	w := newResolveWorld()
 	_, err := resolveLabelEntries([]string{"tests"}, w.reach)

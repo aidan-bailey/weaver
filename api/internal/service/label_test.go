@@ -65,6 +65,9 @@ type svcLabelStore struct {
 	refs     map[uuid.UUID][]model.ItemRef
 	err      error // returned by every method when set
 	insertEr error // returned by tx.Insert when set
+	// projectNS is each project's namespace as tx.ProjectNamespace reads it;
+	// a project missing from it is gone.
+	projectNS map[uuid.UUID]*uuid.UUID
 }
 
 func (s *svcLabelStore) find(id uuid.UUID) int {
@@ -161,6 +164,14 @@ func (s *svcLabelStore) Insert(_ context.Context, l *model.Label) error {
 
 func (s *svcLabelStore) Get(_ context.Context, id uuid.UUID) (*model.Label, error) {
 	return s.GetByID(context.Background(), id)
+}
+
+func (s *svcLabelStore) ProjectNamespace(_ context.Context, projectID uuid.UUID) (*uuid.UUID, error) {
+	ns, ok := s.projectNS[projectID]
+	if !ok {
+		return nil, model.ErrNotFound
+	}
+	return ns, nil
 }
 
 func (s *svcLabelStore) Update(_ context.Context, l *model.Label) error {
@@ -269,6 +280,7 @@ type svcLabelWorld struct {
 func newSvcLabelWorld() *svcLabelWorld {
 	w := &svcLabelWorld{ns: uuid.New(), project: uuid.New(), repo: uuid.New(), item: uuid.New(),
 		store: &svcLabelStore{linked: map[uuid.UUID][]uuid.UUID{}, refs: map[uuid.UUID][]model.ItemRef{}}}
+	w.store.projectNS = map[uuid.UUID]*uuid.UUID{w.project: &w.ns}
 	user := func(role string) *model.AuthInfo { return &model.AuthInfo{UserID: uuid.New(), GlobalRole: role} }
 	w.admin, w.nsAdmin, w.projAdmin, w.member, w.o = user(model.RoleAdmin), user(model.RoleUser), user(model.RoleUser), user(model.RoleUser), user(model.RoleUser)
 	// The project admin and the member belong to the namespace as plain members.

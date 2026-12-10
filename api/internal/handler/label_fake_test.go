@@ -51,7 +51,8 @@ type fakeLabelStore struct {
 	changes []fakeLabelChange
 	// fail makes the named method (GetByID, ListByOwner, ListReachingProject,
 	// WithRuleLock, Delete, ItemRefs, ChangeItemLabels, Peers, Insert, Update,
-	// AssignRepo, UnassignRepo, UnlinkRepo, DeleteRepo, MoveProject) return the error.
+	// AssignRepo, UnassignRepo, UnlinkRepo, DeleteRepo, MoveProject; TxGet and
+	// TxProjectNamespace for the tx's reads) return the error.
 	fail map[string]error
 	// beforeLock, when set, runs once as WithRuleLock (or AssignRepo, MoveProject) starts,
 	// before it takes the lock: the moment another request can slip in between
@@ -455,6 +456,20 @@ func (t *fakeLabelTx) Get(_ context.Context, id uuid.UUID) (*model.Label, error)
 	return &d, nil
 }
 
+func (t *fakeLabelTx) ProjectNamespace(_ context.Context, projectID uuid.UUID) (*uuid.UUID, error) {
+	s := t.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.fail["TxProjectNamespace"]; err != nil {
+		return nil, err
+	}
+	p, ok := s.projects[projectID]
+	if !ok || p.Deleted {
+		return nil, model.ErrNotFound
+	}
+	return p.NamespaceID, nil
+}
+
 func (t *fakeLabelTx) Peers(_ context.Context, name string, excludeID *uuid.UUID) ([]model.LabelPeer, error) {
 	s := t.s
 	s.mu.Lock()
@@ -610,6 +625,12 @@ func (s *fakeLabelStore) AssignRepo(_ context.Context, projectID, repoID uuid.UU
 	defer s.lock()()
 	if err := s.fail["AssignRepo"]; err != nil {
 		return false, nil, err
+	}
+	// Under the lock: a live repository of the live project's namespace.
+	p, pok := s.projects[projectID]
+	r, rok := s.repos[repoID]
+	if !pok || p.Deleted || !rok || r.Deleted || p.NamespaceID == nil || *p.NamespaceID != r.NamespaceID {
+		return false, nil, model.ErrNotFound
 	}
 	var names []string
 	for _, rl := range s.labels {

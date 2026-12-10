@@ -25,6 +25,7 @@ type srHandlerEnv struct {
 	members   *mockProjectMemberRepo
 	ns        *model.Namespace
 	project   *model.Project
+	labels    *fakeLabelStore
 }
 
 func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
@@ -49,6 +50,10 @@ func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
 	svc.SetPublisher(e.publisher)
 	store := newFakeLabelStore()
 	store.catalog, store.assignments = e.catalog, assignments
+	// AssignRepo checks, as the real one does, that both are live and share a
+	// namespace; seed registers each repository.
+	store.projects[e.project.ID] = fakeLabelProject{NamespaceID: &e.ns.ID, Key: e.project.Key}
+	e.labels = store
 	svc.SetLabelOps(store, srNoStrips{})
 	e.h = NewSourceRepoHandler(svc)
 	return e
@@ -75,6 +80,7 @@ func (e *srHandlerEnv) seed(url string) *model.SourceRepo {
 	r := &model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: url, URL: url,
 		Provider: model.SourceRepoProviderGitHub, SyncStatus: model.SourceRepoSyncOK}
 	e.catalog.Create(context.Background(), r)
+	e.labels.repos[r.ID] = fakeLabelRepo{NamespaceID: r.NamespaceID, Name: r.Name}
 	return r
 }
 

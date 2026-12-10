@@ -9,7 +9,7 @@ const labelRuleLockSQL = `SELECT pg_advisory_xact_lock(606000001)`
 const itemLabelsJSON = `COALESCE((SELECT json_agg(json_build_object(
 	'id', l.id, 'name', l.name, 'color', l.color, 'description', l.description, 'scope', l.scope,
 	'repository_id', l.repository_id, 'repository_name', lsr.name)
-	ORDER BY (l.scope = 'repository'), lower(COALESCE(lsr.name, '')), lower(l.name))
+	ORDER BY (l.scope = 'repository'), lower(COALESCE(lsr.name, '')), lower(l.name), l.id)
 	FROM work_item_labels wil
 	JOIN labels l ON l.id = wil.label_id
 	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id AND lsr.deleted_at IS NULL
@@ -22,7 +22,7 @@ const itemLabelNames = `ARRAY(SELECT CASE WHEN l.scope = 'repository' THEN lsr.n
 	JOIN labels l ON l.id = wil.label_id
 	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id AND lsr.deleted_at IS NULL
 	WHERE wil.work_item_id = wi.id AND (l.repository_id IS NULL OR lsr.id IS NOT NULL)
-	ORDER BY (l.scope = 'repository'), lower(COALESCE(lsr.name, '')), lower(l.name))`
+	ORDER BY (l.scope = 'repository'), lower(COALESCE(lsr.name, '')), lower(l.name), l.id)`
 
 // labelColumns selects a label with the names of its owner and the namespace
 // the owner sits in.
@@ -101,6 +101,11 @@ const insertLabelQuery = `INSERT INTO labels (id, scope, namespace_id, project_i
 	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 	RETURNING created_at, updated_at`
 
+// projectNamespaceQuery reads a live project's namespace, for a project label
+// create that must compare names in the namespace the project is in once it
+// holds the rule lock.
+const projectNamespaceQuery = `SELECT namespace_id FROM projects WHERE id = $1 AND deleted_at IS NULL`
+
 const updateLabelQuery = `UPDATE labels SET name = $2, color = $3, description = $4, updated_at = now()
 	WHERE id = $1
 	RETURNING updated_at`
@@ -123,6 +128,51 @@ const labelItemRefsQuery = `SELECT wi.id, wi.project_id FROM work_item_labels wi
 
 const removeItemLabelsQuery = `DELETE FROM work_item_labels WHERE work_item_id = $1 AND label_id = ANY($2::uuid[])`
 
+// The share locks ChangeItemLabels takes before it writes, in this order: the
+// item's project row, the item's repository links, the project's repository
+// assignments, then the labels it adds. Each is a row a reach-shrinking write
+// must lock exclusively before it strips: MoveProject locks the project FOR
+// UPDATE, UnlinkRepo and UnassignRepo delete the link or assignment row, and
+// DeleteRepo and a label delete delete the label row. So such a write either
+// commits before the lock is granted, and the reach check that follows sees
+// it, or waits for the change to commit, and its strip, a later statement,
+// sees the new rows. FOR KEY SHARE conflicts only with FOR UPDATE and DELETE,
+// so it does not block item numbering (an UPDATE of projects) or a label
+// rename. No deadlock: ChangeItemLabels takes every lock before its first
+// write, so while it waits it holds nothing a stripping write needs; and each
+// stripping write (UnlinkRepo, UnassignRepo, MoveProject, DeleteRepo) meets
+// one of these rows before it writes a work_item_labels row, whose strip
+// runs at the end, after that wait.
+const (
+	lockItemProjectQuery = `SELECT 1 FROM projects
+		WHERE id = (SELECT project_id FROM work_items WHERE id = $1) FOR KEY SHARE`
+	lockItemRepoLinksQuery = `SELECT 1 FROM work_item_source_repositories
+		WHERE work_item_id = $1 ORDER BY source_repository_id FOR KEY SHARE`
+	lockItemProjectReposQuery = `SELECT 1 FROM project_source_repositories
+		WHERE project_id = (SELECT project_id FROM work_items WHERE id = $1)
+		ORDER BY source_repository_id FOR KEY SHARE`
+	lockLabelsQuery = `SELECT 1 FROM labels WHERE id = ANY($1::uuid[]) ORDER BY id FOR KEY SHARE`
+)
+
+// reachingItemLabelsQuery returns which of the labels $2 reach the live item
+// $1: a global label, a label of the project's namespace or of the project,
+// or a repository label whose repository is live, assigned to the project and
+// linked to the item. It is the reach listLabelsReachingProjectQuery and the
+// service's filterItemReach compute, for one item.
+const reachingItemLabelsQuery = `SELECT l.id FROM work_items wi
+	JOIN projects p ON p.id = wi.project_id AND p.deleted_at IS NULL
+	JOIN labels l ON l.id = ANY($2::uuid[])
+	LEFT JOIN source_repositories lsr ON lsr.id = l.repository_id AND lsr.deleted_at IS NULL
+	WHERE wi.id = $1 AND wi.deleted_at IS NULL AND (
+		l.scope = 'global'
+		OR (l.scope = 'namespace' AND l.namespace_id = p.namespace_id)
+		OR (l.scope = 'project' AND l.project_id = p.id)
+		OR (l.scope = 'repository' AND lsr.id IS NOT NULL
+			AND EXISTS (SELECT 1 FROM project_source_repositories psr
+				WHERE psr.project_id = p.id AND psr.source_repository_id = l.repository_id)
+			AND EXISTS (SELECT 1 FROM work_item_source_repositories wsr
+				WHERE wsr.work_item_id = wi.id AND wsr.source_repository_id = l.repository_id)))`
+
 const addItemLabelsQuery = `INSERT INTO work_item_labels (work_item_id, label_id, created_by)
 	SELECT $1, unnest($2::uuid[]), $3
 	ON CONFLICT DO NOTHING`
@@ -136,10 +186,13 @@ const itemLabelExists = `EXISTS (SELECT 1 FROM work_item_labels fwl
 	WHERE fwl.work_item_id = wi.id AND (fl.repository_id IS NULL OR fsr.id IS NOT NULL) AND `
 
 // labelNameIs matches a label by its own name or its qualified name (two
-// arguments, both lower-cased). Names compare with =, never LIKE, so % and _ are
-// literal.
-const labelNameIs = `(lower(fl.name) = ? OR lower(fsr.name || '/' || fl.name) = ?)`
+// arguments, the same name as typed). Postgres lower-cases both sides, as the
+// duplicate rule and the unique indexes do, so the filter folds case the way
+// the rule does under any collation. Names compare with =, never LIKE, so % and
+// _ are literal.
+const labelNameIs = `(lower(fl.name) = lower(?) OR lower(fsr.name || '/' || fl.name) = lower(?))`
 
 // labelIsAnyOf matches a label by id, name or qualified name (three array
-// arguments: ids, names, names).
-const labelIsAnyOf = `(fl.id = ANY(?) OR lower(fl.name) = ANY(?) OR lower(fsr.name || '/' || fl.name) = ANY(?))`
+// arguments: ids, names as typed, the same names).
+const labelIsAnyOf = `(fl.id = ANY(?) OR lower(fl.name) = ANY(SELECT lower(x) FROM unnest(?::text[]) x)
+	OR lower(fsr.name || '/' || fl.name) = ANY(SELECT lower(x) FROM unnest(?::text[]) x))`

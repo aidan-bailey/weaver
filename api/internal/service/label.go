@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -175,9 +176,15 @@ func (a *labelAccess) projectRole(id uuid.UUID) (string, error) {
 // admin of it). The scope of a repository label is its repository's
 // namespace. It returns model.ErrNotFound for a non-member and
 // model.ErrForbidden for a member of the wrong role; a global scope is the
-// instance admin's alone, and instance admins pass every check.
+// instance admin's alone, and instance admins pass every check. A system API
+// key may read a project's scope (the labels that reach it and its items),
+// because it may change an item's labels as WorkItemService.requireMembership
+// lets it; it manages nothing beyond its user's own roles.
 func (a *labelAccess) check(l model.Label, manage bool) error {
 	if a.info.GlobalRole == model.RoleAdmin {
+		return nil
+	}
+	if !manage && l.Scope == model.LabelScopeProject && a.info.IsSystemKey() {
 		return nil
 	}
 	var (
@@ -409,7 +416,8 @@ func filterItemReach(projectReach []model.Label, linkedRepoIDs []uuid.UUID) []mo
 }
 
 // Create adds a label to a scope, unless its name is taken by a label it could
-// share an item with.
+// share an item with. A project label's namespace is read again under the rule
+// lock, which a project move also takes.
 func (s *LabelService) Create(ctx context.Context, info *model.AuthInfo, ref LabelScopeRef, in LabelInput) (*LabelView, error) {
 	p, err := s.place(ctx, s.access(ctx, info), ref, true)
 	if err != nil {
@@ -433,7 +441,17 @@ func (s *LabelService) Create(ctx context.Context, info *model.AuthInfo, ref Lab
 	createdBy := info.UserID
 	l.CreatedBy = &createdBy
 	err = s.store.WithRuleLock(ctx, func(tx model.LabelTx) error {
-		if err := checkLabelName(ctx, tx, p.target, name, nil); err != nil {
+		target := p.target
+		if l.Scope == model.LabelScopeProject {
+			// place read the project before the lock, and a move may have
+			// committed since: compare names in the namespace it is in now.
+			ns, err := tx.ProjectNamespace(ctx, *l.ProjectID)
+			if err != nil {
+				return mapLabelWriteError(err, name, p.label, "reading project namespace")
+			}
+			target.NamespaceID, l.OwnerNamespaceID = ns, ns
+		}
+		if err := checkLabelName(ctx, tx, target, name, nil); err != nil {
 			return err
 		}
 		if err := tx.Insert(ctx, &l); err != nil {
@@ -533,11 +551,14 @@ func (s *LabelService) Update(ctx context.Context, info *model.AuthInfo, id uuid
 		return nil, err
 	}
 	if renamed {
+		// The rename has committed: re-indexing is best effort, and a failure
+		// here must not have the client retry a change that already happened.
 		refs, err := s.store.ItemRefs(ctx, id)
 		if err != nil {
-			return nil, fmt.Errorf("listing items of label: %w", err)
+			log.Ctx(ctx).Error().Err(err).Str("label_id", id.String()).Msg("failed to list the items of a renamed label for re-indexing")
+		} else {
+			s.reindex(ctx, refs)
 		}
-		s.reindex(ctx, refs)
 	}
 	return &LabelView{Label: next, CanManage: true}, nil
 }

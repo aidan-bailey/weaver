@@ -248,8 +248,12 @@ func TestUpdateWorkItemSurfacesLabelError(t *testing.T) {
 	if !result.IsError {
 		t.Fatalf("want an error result, got %q", resultText(t, result))
 	}
-	if text := resultText(t, result); !strings.Contains(text, "ghost") {
-		t.Errorf("error text does not name the unknown label:\n%s", text)
+	// The API's keyed error reaches the agent whole: its message and its key.
+	text := resultText(t, result)
+	for _, want := range []string{"no label named ghost applies to this item", "error_key label_not_found", "HTTP 400"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error text lacks %q:\n%s", want, text)
+		}
 	}
 }
 

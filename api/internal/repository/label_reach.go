@@ -21,8 +21,24 @@ const repoLabelClashQuery = `SELECT rl.name FROM labels rl
 	GROUP BY rl.name
 	ORDER BY lower(rl.name), rl.name`
 
-const assignRepoQuery = `INSERT INTO project_source_repositories (project_id, source_repository_id)
-	VALUES ($1, $2) ON CONFLICT DO NOTHING`
+// assignRepoQuery assigns the repository ($2) to the project ($1) when, as the
+// rule lock sees them, both are live and the repository is in the project's
+// namespace; it returns how many pairs qualified (0 or 1) and how many rows it
+// wrote (0 when the pair was already assigned). The repository row is share
+// locked, so a DeleteRepo under way is waited for and re-checked; a project
+// move takes the rule lock, so the namespace read is current.
+const assignRepoQuery = `WITH eligible AS (
+		SELECT p.id AS project_id, sr.id AS repo_id FROM projects p
+		JOIN source_repositories sr ON sr.id = $2 AND sr.namespace_id = p.namespace_id AND sr.deleted_at IS NULL
+		WHERE p.id = $1 AND p.deleted_at IS NULL
+		FOR SHARE OF sr
+	), inserted AS (
+		INSERT INTO project_source_repositories (project_id, source_repository_id)
+		SELECT project_id, repo_id FROM eligible
+		ON CONFLICT DO NOTHING
+		RETURNING 1
+	)
+	SELECT (SELECT count(*) FROM eligible), (SELECT count(*) FROM inserted)`
 
 const unassignRepoQuery = `DELETE FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`
 
@@ -68,7 +84,7 @@ const projectLabelClashQuery = `SELECT pl.name FROM labels pl
 // which is NULL for a project in none.
 const lockProjectNamespaceQuery = `SELECT namespace_id FROM projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
 
-const setProjectNamespaceQuery = `UPDATE projects SET namespace_id = $2 WHERE id = $1 AND deleted_at IS NULL`
+const setProjectNamespaceQuery = `UPDATE projects SET namespace_id = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL`
 
 // carriedOldLabelsQuery lists the labels of the old namespace ($2) that the
 // items of the project ($1), soft-deleted ones included, carry, each with the
@@ -155,7 +171,9 @@ func stripRepoLabels(ctx context.Context, tx *sql.Tx, query string, ownerID, rep
 // AssignRepo assigns the repository to the project unless one of the
 // repository's labels has the name of one of the project's own labels; then it
 // writes nothing and returns the names. created is false when the assignment
-// already existed.
+// already existed. It is model.ErrNotFound, and writes nothing, when under the
+// lock the project or repository is gone or the repository is not in the
+// project's namespace.
 func (r *LabelRepository) AssignRepo(ctx context.Context, projectID, repoID uuid.UUID) (created bool, clashNames []string, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -177,13 +195,12 @@ func (r *LabelRepository) AssignRepo(ctx context.Context, projectID, repoID uuid
 		return false, clashNames, nil
 	}
 
-	res, err := tx.ExecContext(ctx, assignRepoQuery, projectID, repoID)
-	if err != nil {
+	var eligible, n int
+	if err := tx.QueryRowContext(ctx, assignRepoQuery, projectID, repoID).Scan(&eligible, &n); err != nil {
 		return false, nil, fmt.Errorf("assigning source repository to project: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, nil, fmt.Errorf("checking rows affected: %w", err)
+	if eligible == 0 {
+		return false, nil, model.ErrNotFound
 	}
 	if err := tx.Commit(); err != nil {
 		return false, nil, fmt.Errorf("committing repository assignment: %w", err)

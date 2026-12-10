@@ -183,13 +183,13 @@ type WorkItemEvent struct {
 	CreatedAt  time.Time              `json:"created_at"`
 }
 
-// WorkItemFilter holds all possible filter criteria for listing work items.
 // LabelFilterList is one of the label lists of a work item filter: label ids
-// and label names. A name is lower-cased and is either a label's own name or,
-// for a repository label, "<repository name>/<label name>".
+// and label names. A name is as the caller typed it (the query compares it
+// case-insensitively) and is either a label's own name or, for a repository
+// label, "<repository name>/<label name>".
 type LabelFilterList struct {
 	IDs   []uuid.UUID
-	Names []string // lower-cased
+	Names []string // as typed, trimmed
 }
 
 // Empty reports whether the list names no label.
@@ -197,6 +197,7 @@ func (l LabelFilterList) Empty() bool {
 	return len(l.IDs) == 0 && len(l.Names) == 0
 }
 
+// WorkItemFilter holds all possible filter criteria for listing work items.
 type WorkItemFilter struct {
 	Types      []string   // filter by type (multiple allowed)
 	Statuses   []string   // filter by status (multiple allowed)

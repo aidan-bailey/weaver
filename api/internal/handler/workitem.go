@@ -311,8 +311,9 @@ func (h *WorkItemHandler) ChangeLabels(w http.ResponseWriter, r *http.Request) {
 const maxLabelFilterEntries = 50
 
 // parseLabelFilterList parses a comma-separated list of label ids and names.
-// Blanks and padding are dropped, a UUID goes to IDs and any other entry is
-// lower-cased into Names. It returns a message for a 400 when the list is longer
+// Blanks and padding are dropped, a canonical UUID (model.ParseLabelID) goes to
+// IDs and any other entry to Names as typed: the query compares names
+// case-insensitively. It returns a message for a 400 when the list is longer
 // than maxLabelFilterEntries.
 func parseLabelFilterList(raw string) (model.LabelFilterList, string) {
 	var list model.LabelFilterList
@@ -325,11 +326,11 @@ func parseLabelFilterList(raw string) (model.LabelFilterList, string) {
 		if n++; n > maxLabelFilterEntries {
 			return model.LabelFilterList{}, fmt.Sprintf("too many labels in filter (max %d)", maxLabelFilterEntries)
 		}
-		if id, err := uuid.Parse(part); err == nil {
+		if id, ok := model.ParseLabelID(part); ok {
 			list.IDs = append(list.IDs, id)
 			continue
 		}
-		list.Names = append(list.Names, strings.ToLower(part))
+		list.Names = append(list.Names, part)
 	}
 	return list, ""
 }

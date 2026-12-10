@@ -258,6 +258,10 @@ const softDeleteSourceRepoQuery = `UPDATE source_repositories SET deleted_at = n
 	WHERE id = $1 AND deleted_at IS NULL`
 
 // SoftDelete sets deleted_at; the repository's links stop showing everywhere.
+// No service path calls it: delete a repository through
+// LabelRepository.DeleteRepo, which deletes the repository's labels in the
+// same transaction. This one keeps them, attached to items and hidden but
+// counted by nothing that cleans them up.
 func (r *SourceRepoRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
 	result, err := r.db.ExecContext(ctx, softDeleteSourceRepoQuery, id)
 	if err != nil {

@@ -928,6 +928,69 @@ func TestDB_AssignRepo_NamespaceLabelDoesNotBlock(t *testing.T) {
 	}
 }
 
+// TestDB_AssignRepo_RechecksNamespaceAndLiveness pins that AssignRepo checks,
+// under the lock, what the service checked before it: the repository is live
+// and in the project's namespace. Either failing is model.ErrNotFound, and
+// nothing is written.
+func TestDB_AssignRepo_RechecksNamespaceAndLiveness(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	assigned := func(p, repo uuid.UUID) bool {
+		return countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`, p, repo) > 0
+	}
+
+	for _, tc := range []struct {
+		name          string
+		project, repo uuid.UUID
+	}{
+		{"repository of another namespace", w.P3, w.R1},
+		{"soft-deleted repository", w.P2, w.R3},
+		{"project in no namespace", w.P4, w.R1},
+		{"soft-deleted project", w.P5, w.R2},
+		{"unknown repository", w.P1, uuid.New()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if created, _, err := r.AssignRepo(ctx, tc.project, tc.repo); !errors.Is(err, model.ErrNotFound) || created {
+				t.Errorf("AssignRepo = %v, %v; want model.ErrNotFound", created, err)
+			}
+			if assigned(tc.project, tc.repo) {
+				t.Error("the assignment was written")
+			}
+		})
+	}
+
+	t.Run("already assigned", func(t *testing.T) {
+		if created, _, err := r.AssignRepo(ctx, w.P1, w.R1); err != nil || created {
+			t.Errorf("AssignRepo = %v, %v; want not created, no error", created, err)
+		}
+	})
+
+	t.Run("deleted while the assign waits", func(t *testing.T) {
+		del, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer del.Rollback() //nolint:errcheck // a no-op after Commit
+		if _, err := del.Exec(softDeleteSourceRepoQuery, w.R2); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { _, _, err := r.AssignRepo(ctx, w.P2, w.R2); done <- err }()
+		waitUntil(t, "the assign to wait on the repository", func() bool { return waitingLocks(t, db) == 1 || len(done) == 1 })
+		if err := del.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("AssignRepo = %v, want model.ErrNotFound", err)
+		}
+		if assigned(w.P2, w.R2) {
+			t.Error("a deleted repository was assigned")
+		}
+	})
+}
+
 func TestDB_UnassignRepo_StripsEveryItem(t *testing.T) {
 	ctx := context.Background()
 	db := dbtest.Migrated(t)
@@ -1261,6 +1324,25 @@ func TestDB_MoveProject_ClearsAssignmentsAndStripsRepoLabels(t *testing.T) {
 	}
 }
 
+func TestDB_MoveProject_SetsUpdatedAt(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	if _, err := db.Exec(`UPDATE projects SET updated_at = '2000-01-01T00:00:00Z' WHERE id = $1`, w.P1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := moveOf(t, r, w); err != nil {
+		t.Fatalf("moving: %v", err)
+	}
+	var updated time.Time
+	if err := db.QueryRow(`SELECT updated_at FROM projects WHERE id = $1`, w.P1).Scan(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Year() == 2000 {
+		t.Errorf("updated_at = %v, want the time of the move", updated)
+	}
+}
+
 func TestDB_MoveProject_NotFound(t *testing.T) {
 	db := dbtest.Migrated(t)
 	w := seedLabelWorld(t, db)
@@ -1476,6 +1558,221 @@ func TestDB_MoveProject_SerialisedWithNamespaceLabelCreate(t *testing.T) {
 	}
 }
 
+// lockHookStore is the real label store with a hook that runs as WithRuleLock
+// starts, before it takes the lock: where another request's write can commit
+// between the service's earlier reads and its locked check.
+type lockHookStore struct {
+	*LabelRepository
+	before func()
+}
+
+func (s lockHookStore) WithRuleLock(ctx context.Context, fn func(tx model.LabelTx) error) error {
+	s.before()
+	return s.LabelRepository.WithRuleLock(ctx, fn)
+}
+
+// TestDB_ProjectLabelCreate_SerialisedWithMove pins that the label service
+// compares a new project label with the namespace its project is in once the
+// rule lock is held: a move that commits after the service resolved the
+// project, before it took the lock, is seen. Each round creates the label
+// through the service while a move runs, once committed in that window and
+// once racing freely; the project never ends up in N2 holding a label named
+// like one of N2's.
+func TestDB_ProjectLabelCreate_SerialisedWithMove(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	db.SetMaxOpenConns(40)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	admin := &model.AuthInfo{UserID: w.User, GlobalRole: model.RoleAdmin}
+
+	const rounds = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*rounds)
+	projects := make([]uuid.UUID, rounds)
+	for i := range projects {
+		key := fmt.Sprintf("MOVE%d", i)
+		projects[i] = newProject(t, db, w.N1, key)
+		name := fmt.Sprintf("moved%d", i)
+		w.label(t, db, model.LabelScopeNamespace, &w.N2, name)
+
+		move := func() {
+			if _, _, err := r.MoveProject(ctx, projects[i], w.N2); err != nil {
+				errs <- fmt.Errorf("moving %s: %w", key, err)
+			}
+		}
+		store := lockHookStore{LabelRepository: r, before: func() {}}
+		if i%2 == 0 { // the move commits between the service's read and its lock
+			store.before = move
+		} else {
+			wg.Add(1)
+			go func() { defer wg.Done(); move() }()
+		}
+		svc := service.NewLabelService(service.LabelDeps{Store: store, Projects: NewProjectRepository(db)})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := svc.Create(ctx, admin, service.LabelScopeRef{Scope: model.LabelScopeProject, ProjectKey: key},
+				service.LabelInput{Name: name, Color: "#64748b"})
+			if err != nil && !errors.Is(err, model.ErrAlreadyExists) {
+				errs <- fmt.Errorf("creating %s in %s: %w", name, key, err)
+			}
+			if i%2 == 0 && err == nil {
+				errs <- fmt.Errorf("round %d: create succeeded after the move committed", i)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+
+	for i, p := range projects {
+		moved := projectNamespace(t, db, p) == w.N2
+		labelled := countRows(t, db, `SELECT count(*) FROM labels WHERE scope = 'project' AND project_id = $1`, p) > 0
+		if moved && labelled {
+			t.Errorf("round %d: the project is in N2 and holds a label named like N2's", i)
+		}
+	}
+}
+
+// waitingLocks counts the backends of this test's database that wait for a lock.
+func waitingLocks(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	return countRows(t, db, `SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE NOT l.granted AND a.datname = current_database()`)
+}
+
+// waitUntil polls cond for up to five seconds.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// raceItemLabelAdd adds label to item with ChangeItemLabels while reach writes
+// happen, in the two orders that matter:
+//
+//   - shrink commits first, then the add runs, as when the service resolved
+//     reach before the shrink: the add must fail label_not_applicable.
+//   - the add is under way (holding its reach locks, held up on the label row
+//     by another transaction) when shrink starts: shrink must wait for it and
+//     then strip the label.
+//
+// shrink makes the label stop reaching the item, leaked reports whether the
+// item carries a label it may not, and reset restores the reach between the
+// two orders.
+func raceItemLabelAdd(t *testing.T, db *sql.DB, r *LabelRepository, item, label uuid.UUID,
+	shrink func() error, leaked func() bool, reset func()) {
+	t.Helper()
+	ctx := context.Background()
+
+	t.Run("shrink committed first", func(t *testing.T) {
+		if err := shrink(); err != nil {
+			t.Fatalf("shrinking reach: %v", err)
+		}
+		err := r.ChangeItemLabels(ctx, item, []uuid.UUID{label}, nil, nil)
+		if ke := (*model.KeyedError)(nil); !errors.As(err, &ke) || ke.Key != "label_not_applicable" || ke.Params["label"] != label.String() {
+			t.Errorf("add after the shrink: %v, want label_not_applicable naming the label", err)
+		}
+		if leaked() {
+			t.Error("the item carries a label that no longer reaches it")
+		}
+	})
+
+	reset()
+	if _, err := db.Exec(`DELETE FROM work_item_labels WHERE work_item_id = $1`, item); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("add under way when shrink starts", func(t *testing.T) {
+		hold, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback() //nolint:errcheck // a no-op after Commit
+		if _, err := hold.Exec(`SELECT 1 FROM labels WHERE id = $1 FOR UPDATE`, label); err != nil {
+			t.Fatal(err)
+		}
+		added := make(chan error, 1)
+		go func() { added <- r.ChangeItemLabels(ctx, item, []uuid.UUID{label}, nil, nil) }()
+		waitUntil(t, "the add to wait on the label row", func() bool { return waitingLocks(t, db) == 1 })
+
+		shrunk := make(chan error, 1)
+		go func() { shrunk <- shrink() }()
+		// The shrink waits on the add's reach locks (a second waiter); an add
+		// without them lets it finish at once.
+		waitUntil(t, "the shrink to wait or finish", func() bool { return waitingLocks(t, db) == 2 || len(shrunk) == 1 })
+		if err := hold.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-added; err != nil {
+			t.Errorf("add: %v", err)
+		}
+		if err := <-shrunk; err != nil {
+			t.Errorf("shrink: %v", err)
+		}
+		if leaked() {
+			t.Error("the item carries a label that no longer reaches it")
+		}
+	})
+}
+
+// TestDB_ChangeItemLabels_RacingUnlink pins that an add of a repository label
+// and an unlink of its repository from the item never leave the label behind.
+func TestDB_ChangeItemLabels_RacingUnlink(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	api := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	linkRepo(t, db, w, w.I1, w.R1)
+
+	raceItemLabelAdd(t, db, r, w.I1, api,
+		func() error { _, err := r.UnlinkRepo(context.Background(), w.I1, w.R1); return err },
+		func() bool {
+			return countRows(t, db, `SELECT count(*) FROM work_item_labels WHERE work_item_id = $1 AND label_id = $2`, w.I1, api) > 0
+		},
+		func() { linkRepo(t, db, w, w.I1, w.R1) })
+}
+
+// TestDB_ChangeItemLabels_RacingMove pins the same for an add of a namespace
+// label and a move of the item's project to another namespace: the item never
+// carries a label of the namespace its project left.
+func TestDB_ChangeItemLabels_RacingMove(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	blocked := w.label(t, db, model.LabelScopeNamespace, &w.N1, "blocked")
+
+	raceItemLabelAdd(t, db, r, w.I1, blocked,
+		func() error {
+			clash, _, err := r.MoveProject(context.Background(), w.P1, w.N2)
+			if len(clash) > 0 {
+				return fmt.Errorf("move refused: %v", clash)
+			}
+			return err
+		},
+		func() bool {
+			return countRows(t, db, `SELECT count(*) FROM work_item_labels wil JOIN labels l ON l.id = wil.label_id
+				JOIN work_items wi ON wi.id = wil.work_item_id JOIN projects p ON p.id = wi.project_id
+				WHERE wi.id = $1 AND l.scope = 'namespace' AND l.namespace_id IS DISTINCT FROM p.namespace_id`, w.I1) > 0
+		},
+		func() {
+			if _, _, err := r.MoveProject(context.Background(), w.P1, w.N1); err != nil {
+				t.Fatalf("moving P1 back: %v", err)
+			}
+		})
+	// The second order converts the label the add attached into a project copy.
+	if n := countRows(t, db, `SELECT count(*) FROM work_item_labels wil JOIN labels l ON l.id = wil.label_id
+		WHERE wil.work_item_id = $1 AND l.scope = 'project' AND l.name = 'blocked'`, w.I1); n != 1 {
+		t.Errorf("the item carries %d project copies of blocked, want 1", n)
+	}
+}
+
 // labelFilterWorld seeds the items of the TestDB_LabelFilter_* tests, all in P1:
 // A {bug, weaver/tests}, B {bug, loom/tests}, C {wontfix}, D {}.
 type labelFilterWorld struct {
@@ -1532,7 +1829,9 @@ func TestDB_LabelFilter_All(t *testing.T) {
 	requireIDSet(t, "all bug+tests", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"bug", "tests"}}}), []uuid.UUID{f.A, f.B})
 	requireIDSet(t, "all weaver/tests", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"weaver/tests"}}}), []uuid.UUID{f.A})
 	// Names compare case-insensitively on both sides.
-	requireIDSet(t, "all BUG (as the handler sends it lower-cased)", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"bug"}}}), []uuid.UUID{f.A, f.B})
+	requireIDSet(t, "all BUG (as the handler sends it, as typed)", f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{"BUG"}}}), []uuid.UUID{f.A, f.B})
+	requireIDSet(t, "any Weaver/TESTS", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{Names: []string{"Weaver/TESTS"}}}), []uuid.UUID{f.A})
+	requireIDSet(t, "none WONTFIX", f.list(t, model.WorkItemFilter{LabelsNone: model.LabelFilterList{Names: []string{"WONTFIX"}}}), []uuid.UUID{f.A, f.B, f.D})
 	if _, err := f.db.Exec(`UPDATE labels SET name = 'BUG' WHERE id = $1`, f.bug); err != nil {
 		t.Fatal(err)
 	}
@@ -1603,8 +1902,8 @@ func TestDB_LabelFilter_SoftDeletedRepositoryLabelIsHidden(t *testing.T) {
 	}
 }
 
-// The handler lower-cases with Go and the query with Postgres; for a non-ASCII
-// name the two must agree under the test database's collation.
+// Names go to the query as typed and Postgres lower-cases both sides, so a
+// non-ASCII name matches in any case whatever Go's case folding would say.
 func TestDB_LabelFilter_NonASCIIName(t *testing.T) {
 	f := seedLabelFilterWorld(t)
 	attach(t, f.db, f.D, f.label(t, f.db, model.LabelScopeProject, &f.P1, "Ünïcode"))
@@ -1615,4 +1914,5 @@ func TestDB_LabelFilter_NonASCIIName(t *testing.T) {
 	goLower := strings.ToLower("Ünïcode")
 	t.Logf("Go lower = %q, Postgres lower = %q, datcollate = %q", goLower, pgLower, collate)
 	requireIDSet(t, "all "+goLower, f.list(t, model.WorkItemFilter{LabelsAll: model.LabelFilterList{Names: []string{goLower}}}), []uuid.UUID{f.D})
+	requireIDSet(t, "any ÜNÏCODE", f.list(t, model.WorkItemFilter{LabelsAny: model.LabelFilterList{Names: []string{"ÜNÏCODE"}}}), []uuid.UUID{f.D})
 }

@@ -34,6 +34,8 @@ type RepoLabelOps interface {
 	// AssignRepo assigns the repository to the project unless one of its
 	// labels has the name of a label of the project; then it writes nothing
 	// and returns those names. created is false when it was already assigned.
+	// model.ErrNotFound when, under its lock, the project or repository is
+	// gone or they are in different namespaces.
 	AssignRepo(ctx context.Context, projectID, repoID uuid.UUID) (created bool, clashNames []string, err error)
 	// UnassignRepo removes the assignment and the repository's labels from
 	// every item of the project. model.ErrNotFound when it is not assigned.
@@ -607,6 +609,11 @@ func (s *SourceRepoService) AssignProjectRepo(ctx context.Context, info *model.A
 		return nil, false, errRepoLabelOpsNotConfigured
 	}
 	created, clashNames, err := s.labelOps.AssignRepo(ctx, project.ID, repo.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		// The check above, made again under the rule lock: a move or delete
+		// committed in between.
+		return nil, false, errRepoNotInNamespace()
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("assigning source repository: %w", err)
 	}

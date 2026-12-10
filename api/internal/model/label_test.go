@@ -3,6 +3,7 @@ package model
 import (
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,6 +21,24 @@ func TestLabelQualifiedName(t *testing.T) {
 	project := Label{Scope: LabelScopeProject, Name: "bug"}
 	if got := project.QualifiedName(); got != "bug" {
 		t.Errorf("project label: got %q, want bug", got)
+	}
+}
+
+func TestParseLabelID(t *testing.T) {
+	id := uuid.New()
+	for entry, want := range map[string]bool{
+		id.String():                              true,
+		"  " + id.String():                       false, // callers trim first
+		strings.ToUpper(id.String()):             true,
+		strings.ReplaceAll(id.String(), "-", ""): false,
+		"{" + id.String() + "}":                  false,
+		"urn:uuid:" + id.String():                false,
+		"bug":                                    false,
+	} {
+		got, ok := ParseLabelID(entry)
+		if ok != want || (ok && got != id) {
+			t.Errorf("ParseLabelID(%q) = %v, %v; want ok %v", entry, got, ok, want)
+		}
 	}
 }
 

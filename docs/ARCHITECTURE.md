@@ -46,8 +46,9 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, and `memory.ingest` and `memory.curate` when Graphiti is configured, plus
-  `memory.embed` when `OLLAMA_URL` is also set).
+  `MIRROR_DIR` is set, `repository.issues` unless `ISSUE_SYNC_INTERVAL=0`, and
+  `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
+  `OLLAMA_URL` is also set).
 
 ### Semantic search
 
@@ -155,6 +156,80 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   `MIRROR_DIR` in both. `MIRROR_DIR=` (empty) in `.env` turns mirroring and the API read path
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
+
+#### GitHub issues
+
+The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
+(the same "wanted" test as the mirrors; design:
+`docs/superpowers/specs/2026-12-09-github-issues-design.md`). Weaver never writes to GitHub:
+`api/internal/vcs/github/issues.go` sends only `GET`.
+
+- **Tables** (migration `000085_create_github_issues`): `github_issues` (one row per repository
+  and issue number, with a generated `search_vector`), `github_issue_comments` and
+  `github_issue_syncs` (one row per repository: status, error key, the issue and comment cursors
+  and ETags, `caught_up`, whether the last sync ran without a credential, `sync_requested_at`,
+  and a lease). The copy belongs to the catalog repository, so unassigning the repository from a
+  project keeps it. Pull requests are never copied.
+- `repository.issues` (`workers.IssueSyncTask`, `api/internal/workers/issue_sync.go`) is a
+  `PeriodicTask` that runs every `ISSUE_SYNC_POLL_INTERVAL` and, like the mirror task, claims due
+  repositories into a pool of `ISSUE_SYNC_CONCURRENCY` and returns without waiting. It needs
+  neither `MIRROR_DIR` nor NATS. A claim is a lease on the sync row; the result is written only
+  while the token still holds. A repository is due when it has never been tried, a sync was
+  requested since its last attempt, it has not caught up and its last sync did not fail, or its
+  last attempt is older than `ISSUE_SYNC_INTERVAL` (`ISSUE_SYNC_ANON_INTERVAL` without a
+  credential). A repository whose last sync failed therefore waits out its interval even when it
+  has not caught up. `ISSUE_SYNC_INTERVAL=0` turns the task off.
+- **One sync** reads issues, then repository-wide comments, then reconciles threads, with the
+  credential `workers.RepoCredentials` resolves. The two listings page by the `updated`
+  timestamp (`sort=updated`, `direction=asc`, `since` one second before the saved cursor), never
+  by page number across syncs: a resumed page number skips rows when the listing changed in
+  between. Within one run a full page whose newest row does not move the cursor is followed by
+  page 2, 3, and so on. If the rows sharing one `updated_at` second outnumber what the request
+  budget can read, the sync ends with `repo_fetch_failed` and a warning in the worker log, so
+  the stall is visible; progress already saved stays. That counts as a stall only when the
+  listing spent the budget, never moved its cursor and made at least the whole budget less two
+  requests (28 with a credential, 8 without); a listing that started with less is only
+  unfinished, and the next sync gives it more. Each sync makes at most 30 requests with a
+  credential and 10 without (`issueSyncRequestBudget`, `issueSyncAnonRequestBudget`) and stops at
+  `ISSUE_SYNC_TIMEOUT`; a repository that has not caught up is due again on a later poll.
+  `caught_up` is set as soon as both listings reach their end, before the reconcile. With a
+  credential, the saved ETags make a poll that finds nothing new free of rate limit.
+- **Thread reconcile**: after both listings catch up, up to 20 issues whose stored comment count
+  differs from GitHub's `comments` get their whole thread fetched and replaced: comments GitHub
+  no longer lists are deleted and the rest upserted, so a surviving comment keeps its ID. Each
+  thread is sized from GitHub's count first. One longer than a whole sync can read (more pages
+  of 100 than the budget less two) is marked checked with its stored comments kept, and a
+  warning is logged, so it cannot take every sync's budget. One longer than the budget left is
+  skipped until the next sync, and a smaller one behind it is still fetched. A thread read only
+  in part is never replaced. A 404 or 410 for one issue's comments means the issue is gone on
+  GitHub: its thread is marked checked, its stored comments stay, and the sync goes on.
+- **Anonymous reserve**: requests without a credential share GitHub's per-IP quota with
+  repository metadata sync. The task reads the rate headers; while fewer than 20 requests remain
+  (or for an hour after a rate-limit response), no credential-less request is sent until the
+  reset. The state is in memory, per worker process.
+- **Credential reserve** (`issueSyncTokenReserve`): a credential's quota is shared too (an App
+  installation's with metadata sync and every repository under it, a personal token's with its
+  owner). Once a response to a request with a credential reports fewer than 500 requests left,
+  that sync sends nothing more. A 304 never counts: GitHub does not charge a 304 to a request
+  with a credential, so the next conditional poll is free when nothing changed. If work was
+  left, the progress is saved, a warning logged and `repo_rate_limited` recorded; a sync that had
+  finished anyway records `ok`. Nothing is remembered across syncs, so the next sync sends one
+  request and looks again.
+- **Pruning**: each run deletes the issues, comments and sync row of soft-deleted repositories
+  whose lease is free.
+- **API** (`api/internal/handler/github_issue.go`, under
+  `/api/v1/{namespace}/projects/{projectKey}/issues`): `GET /` (filters `state`, `repository`,
+  `label`, `assignee`, `q`; newest update first, cursor-paged), `GET /summary` (open and closed
+  counts, and each repository's sync state), `GET /{repoId}/{number}` (one issue with its
+  thread; a number above 2147483647 is a 400) and `POST /sync` (202 with the number of
+  repositories queued; one attempted under a minute ago is left alone; it answers 202 but
+  nothing syncs while `ISSUE_SYNC_INTERVAL=0`). A system admin or a
+  project member with a role other than `customer` can read; anyone else gets 404. Responses
+  carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
+  token must not be encoded.
+- E2E: `test/e2e/stubs/github/server.mjs` serves issue fixtures for repositories named
+  `issues-*` of `weaver-e2e`, and `test/e2e/tests/projects/github-issues.spec.ts` reads them
+  back through the API; today it is the only test that runs the sync's and the read API's SQL.
 
 #### Repository memories
 
@@ -777,7 +852,7 @@ The Makefile puts the pinned tools on `PATH` for every target, and `make check-t
 ## E2E stack
 
 `make test-e2e` runs the whole stack in Docker (Postgres, Silo, NATS, Mailpit, API, worker,
-web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs`, and a loom stub, `test/e2e/stubs/loom/server.mjs`, whose `/__stub/sessions` shows what Weaver sent it), with the frontend served by the API. Playwright's projects run in order:
+web, Playwright, a GitHub API stub, `test/e2e/stubs/github/server.mjs` (apps, repositories, a git fixture and issue fixtures), and a loom stub, `test/e2e/stubs/loom/server.mjs`, whose `/__stub/sessions` shows what Weaver sent it), with the frontend served by the API. Playwright's projects run in order:
 `setup` (`test/e2e/tests/auth.setup.ts`) → `admin` (`test/e2e/tests/admin/`) →
 `admin-assistant` (`test/e2e/tests/admin/assistant-agentic-workflow.spec.ts`, kept out of `admin` because it and `test/e2e/tests/admin/assistant.spec.ts` both switch the global `assistant_enabled` setting) →
 `chromium-setup` (`test/e2e/tests/chromium.setup.ts`) → `chromium` and `namespace` →

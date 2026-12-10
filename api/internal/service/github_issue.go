@@ -38,6 +38,12 @@ type GitHubIssueProjectRepos interface {
 	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error)
 }
 
+// GitHubIssueSettings reads whether issue sync is on
+// (IssueSyncSettingsReader).
+type GitHubIssueSettings interface {
+	Effective(ctx context.Context) (model.IssueSyncSettings, error)
+}
+
 // GitHubIssueDeps groups GitHubIssueService's dependencies.
 type GitHubIssueDeps struct {
 	Issues   GitHubIssueStore
@@ -45,6 +51,7 @@ type GitHubIssueDeps struct {
 	Repos    GitHubIssueProjectRepos
 	Projects SourceRepoProjectLookup
 	Members  SourceRepoProjectMembers
+	Settings GitHubIssueSettings // nil reads as issue sync on
 }
 
 // GitHubIssueService serves a project the copy of the GitHub issues of its
@@ -56,6 +63,7 @@ type GitHubIssueService struct {
 	repos    GitHubIssueProjectRepos
 	projects SourceRepoProjectLookup
 	members  SourceRepoProjectMembers
+	settings GitHubIssueSettings
 }
 
 // NewGitHubIssueService creates a GitHubIssueService.
@@ -66,6 +74,7 @@ func NewGitHubIssueService(d GitHubIssueDeps) *GitHubIssueService {
 		repos:    d.Repos,
 		projects: d.Projects,
 		members:  d.Members,
+		settings: d.Settings,
 	}
 }
 
@@ -83,7 +92,10 @@ type GitHubIssueRepoSync struct {
 }
 
 // GitHubIssueSummary is the totals for a filter and every repository's sync.
+// SyncEnabled is false when an administrator has switched issue sync off: the
+// copy is then a frozen snapshot, and the states are as the last sync left them.
 type GitHubIssueSummary struct {
+	SyncEnabled  bool
 	Counts       model.GitHubIssueCounts
 	Repositories []GitHubIssueRepoSync // in ListByProject's order
 }
@@ -205,12 +217,20 @@ func (s *GitHubIssueService) Summary(ctx context.Context, info *model.AuthInfo, 
 	if err != nil {
 		return nil, err
 	}
+	syncEnabled := true
+	if s.settings != nil {
+		cfg, err := s.settings.Effective(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reading issue sync settings: %w", err)
+		}
+		syncEnabled = cfg.Enabled
+	}
 	ids := repoIDsOf(repos)
 	counts, err := s.issues.Counts(ctx, ids, f)
 	if err != nil {
 		return nil, fmt.Errorf("counting github issues: %w", err)
 	}
-	summary := &GitHubIssueSummary{Counts: counts, Repositories: make([]GitHubIssueRepoSync, 0, len(repos))}
+	summary := &GitHubIssueSummary{SyncEnabled: syncEnabled, Counts: counts, Repositories: make([]GitHubIssueRepoSync, 0, len(repos))}
 	if len(repos) == 0 {
 		return summary, nil
 	}

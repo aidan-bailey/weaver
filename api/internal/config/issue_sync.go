@@ -14,8 +14,19 @@ type IssueSync struct {
 	Concurrency  int           // ISSUE_SYNC_CONCURRENCY: concurrent syncs per worker
 }
 
-// Enabled reports whether issue sync is on.
+// Enabled reports whether the environment turns issue sync on.
 func (c IssueSync) Enabled() bool { return c.Interval > 0 }
+
+// Defaults is what issue sync does until an administrator saves a setting. A
+// zero ISSUE_SYNC_INTERVAL means off, and the interval then reads as the
+// five-minute default, so switching sync on starts from a sensible value.
+func (c IssueSync) Defaults() (enabled bool, interval, anonInterval time.Duration) {
+	interval = c.Interval
+	if interval == 0 {
+		interval = 5 * time.Minute
+	}
+	return c.Enabled(), interval, c.AnonInterval
+}
 
 // LoadIssueSync reads the ISSUE_SYNC_* variables. An invalid or negative value
 // keeps its default; only ISSUE_SYNC_INTERVAL accepts zero, which disables

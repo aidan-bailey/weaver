@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/email"
@@ -668,6 +672,146 @@ func TestSystemSettingHandler_PublicAssistantAvailable(t *testing.T) {
 		}
 		if got, want := resp["data"]["assistant_available"], fn != nil; got != want {
 			t.Fatalf("%s: assistant_available = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// --- Issue sync setting ---
+
+const (
+	issueSyncPath       = "/api/v1/admin/settings/github_issue_sync"
+	issueSyncDefaultsJS = `{"enabled":true,"interval_seconds":300,"anon_interval_seconds":1800}`
+)
+
+// issueSyncRouter wires the routes main.go registers, the generic /{key}
+// routes included, so a static path that lost to /{key} would show here.
+func issueSyncRouter(t *testing.T) (http.Handler, *mockSystemSettingRepo) {
+	t.Helper()
+	repo := newMockSystemSettingRepo()
+	svc := service.NewSystemSettingService(repo)
+	svc.SetIssueSyncReader(service.NewIssueSyncSettingsReader(repo,
+		model.IssueSyncSettings{Enabled: true, Interval: 5 * time.Minute, AnonInterval: 30 * time.Minute}, zerolog.Nop()))
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+
+	r := chi.NewRouter()
+	r.Route("/api/v1/admin/settings", func(r chi.Router) {
+		r.Route("/github_issue_sync", func(r chi.Router) {
+			r.Get("/", h.GetIssueSync)
+			r.Put("/", h.SetIssueSync)
+			r.Delete("/", h.ResetIssueSync)
+		})
+		r.Route("/{key}", func(r chi.Router) {
+			r.Get("/", h.Get)
+			r.Put("/", h.Set)
+			r.Delete("/", h.Delete)
+		})
+	})
+	return r, repo
+}
+
+func serveIssueSync(r http.Handler, method, body string, ctx context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, issueSyncPath, strings.NewReader(body)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func assertIssueSyncData(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, wantData string) {
+	t.Helper()
+	if w.Code != wantStatus {
+		t.Fatalf("status = %d, want %d: %s", w.Code, wantStatus, w.Body.String())
+	}
+	var resp struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("body %s: %v", w.Body.String(), err)
+	}
+	var got, want any
+	if err := json.Unmarshal(resp.Data, &got); err != nil {
+		t.Fatalf("data %s: %v", resp.Data, err)
+	}
+	_ = json.Unmarshal([]byte(wantData), &want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("data = %s, want %s", resp.Data, wantData)
+	}
+}
+
+func TestIssueSyncSettings_GetReturnsDefaultsWhenNothingSaved(t *testing.T) {
+	r, _ := issueSyncRouter(t)
+	assertIssueSyncData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, issueSyncDefaultsJS)
+}
+
+func TestIssueSyncSettings_PutSavesAndGetReturnsIt(t *testing.T) {
+	r, repo := issueSyncRouter(t)
+	saved := `{"enabled":false,"interval_seconds":600,"anon_interval_seconds":3600}`
+	assertIssueSyncData(t, serveIssueSync(r, http.MethodPut, saved, sysAdminCtx()), http.StatusOK, saved)
+	assertIssueSyncData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, saved)
+	if got := string(repo.settings[model.SettingGitHubIssueSync].Value); got != saved {
+		t.Errorf("stored %s, want %s", got, saved)
+	}
+}
+
+func TestIssueSyncSettings_PutRejectsInvalid(t *testing.T) {
+	cases := map[string]string{
+		"interval 59":          `{"enabled":true,"interval_seconds":59,"anon_interval_seconds":1800}`,
+		"anon interval 86401":  `{"enabled":true,"interval_seconds":300,"anon_interval_seconds":86401}`,
+		"missing enabled":      `{"interval_seconds":300,"anon_interval_seconds":1800}`,
+		"missing interval":     `{"enabled":true,"anon_interval_seconds":1800}`,
+		"missing anon":         `{"enabled":true,"interval_seconds":300}`,
+		"interval as a string": `{"enabled":true,"interval_seconds":"300","anon_interval_seconds":1800}`,
+		"not an object":        `[]`,
+		"not json":             `nope`,
+		"empty body":           ``,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			r, repo := issueSyncRouter(t)
+			w := serveIssueSync(r, http.MethodPut, body, sysAdminCtx())
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), CodeValidationError) {
+				t.Fatalf("status = %d, body %s; want 400 %s", w.Code, w.Body.String(), CodeValidationError)
+			}
+			if len(repo.settings) != 0 {
+				t.Errorf("a rejected value was saved: %v", repo.settings)
+			}
+		})
+	}
+}
+
+func TestIssueSyncSettings_DeleteReturnsToDefaults(t *testing.T) {
+	r, repo := issueSyncRouter(t)
+	serveIssueSync(r, http.MethodPut, `{"enabled":false,"interval_seconds":600,"anon_interval_seconds":3600}`, sysAdminCtx())
+
+	for i := 0; i < 2; i++ { // the second time nothing is saved
+		if w := serveIssueSync(r, http.MethodDelete, "", sysAdminCtx()); w.Code != http.StatusNoContent {
+			t.Fatalf("DELETE #%d status = %d: %s", i+1, w.Code, w.Body.String())
+		}
+		if len(repo.settings) != 0 {
+			t.Fatalf("setting still saved: %v", repo.settings)
+		}
+		assertIssueSyncData(t, serveIssueSync(r, http.MethodGet, "", sysAdminCtx()), http.StatusOK, issueSyncDefaultsJS)
+	}
+}
+
+func TestIssueSyncSettings_NonAdminForbidden(t *testing.T) {
+	r, repo := issueSyncRouter(t)
+	body := `{"enabled":false,"interval_seconds":600,"anon_interval_seconds":3600}`
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if w := serveIssueSync(r, method, body, sysUserCtx()); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), CodeForbidden) {
+			t.Errorf("%s status = %d, body %s; want 403 %s", method, w.Code, w.Body.String(), CodeForbidden)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a forbidden request saved %v", repo.settings)
+	}
+}
+
+func TestIssueSyncSettings_UnauthenticatedIs401(t *testing.T) {
+	r, _ := issueSyncRouter(t)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		if w := serveIssueSync(r, method, "", context.Background()); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s status = %d, want 401", method, w.Code)
 		}
 	}
 }

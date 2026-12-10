@@ -189,6 +189,7 @@ func (h *GitHubIssueHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, map[string]any{
 		"counts":       map[string]int{"open": summary.Counts.Open, "closed": summary.Counts.Closed},
 		"repositories": repos,
+		"sync_enabled": summary.SyncEnabled,
 	})
 }
 

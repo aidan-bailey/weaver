@@ -74,15 +74,26 @@ func (r ghihRepos) ListByProject(context.Context, uuid.UUID) ([]model.SourceRepo
 	return r.repos, nil
 }
 
+// ghihSettings is the issue sync settings the handler's service reads.
+type ghihSettings struct {
+	s   model.IssueSyncSettings
+	err error
+}
+
+func (g *ghihSettings) Effective(context.Context) (model.IssueSyncSettings, error) {
+	return g.s, g.err
+}
+
 const ghihToken = "enc-token-do-not-leak"
 
 type ghihEnv struct {
-	store   *ghihStore
-	syncs   *ghihSyncs
-	members *mockProjectMemberRepo
-	project *model.Project
-	repo    model.SourceRepo
-	router  http.Handler
+	store    *ghihStore
+	syncs    *ghihSyncs
+	settings *ghihSettings
+	members  *mockProjectMemberRepo
+	project  *model.Project
+	repo     model.SourceRepo
+	router   http.Handler
 }
 
 func newGHIHEnv(t *testing.T) *ghihEnv {
@@ -90,10 +101,11 @@ func newGHIHEnv(t *testing.T) *ghihEnv {
 	fullName := "acme/api"
 	token := ghihToken
 	e := &ghihEnv{
-		store:   &ghihStore{comments: map[uuid.UUID][]model.GitHubIssueComment{}},
-		syncs:   &ghihSyncs{states: map[uuid.UUID]model.IssueSyncState{}},
-		members: newMockProjectMemberRepo(),
-		project: &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
+		store:    &ghihStore{comments: map[uuid.UUID][]model.GitHubIssueComment{}},
+		syncs:    &ghihSyncs{states: map[uuid.UUID]model.IssueSyncState{}},
+		settings: &ghihSettings{s: model.IssueSyncSettings{Enabled: true, Interval: 5 * time.Minute, AnonInterval: 30 * time.Minute}},
+		members:  newMockProjectMemberRepo(),
+		project:  &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test"},
 		repo: model.SourceRepo{
 			ID: uuid.New(), Name: "api", FullName: &fullName, TokenEnc: &token,
 			Provider: model.SourceRepoProviderGitHub,
@@ -109,6 +121,7 @@ func newGHIHEnv(t *testing.T) *ghihEnv {
 		Repos:    ghihRepos{repos: []model.SourceRepo{e.repo}},
 		Projects: projects,
 		Members:  e.members,
+		Settings: e.settings,
 	}))
 	r := chi.NewRouter()
 	r.Route("/api/v1/{namespace}/projects/{projectKey}/"+PathIssues, func(r chi.Router) {
@@ -465,6 +478,50 @@ func TestGitHubIssueHandler_Summary(t *testing.T) {
 	sync = decodeMap(t, e.do(http.MethodGet, "/summary", u))["data"].(map[string]any)["repositories"].([]any)[0].(map[string]any)["sync"].(map[string]any)
 	if sync["status"] != "error" || sync["error"] != key || sync["last_synced_at"] != "2026-03-04T07:06:07Z" || sync["caught_up"] != true {
 		t.Errorf("sync = %v", sync)
+	}
+}
+
+func TestGitHubIssueHandler_Summary_SyncEnabled(t *testing.T) {
+	e := newGHIHEnv(t)
+	u := e.user(model.ProjectRoleViewer)
+	for _, on := range []bool{true, false} {
+		e.settings.s.Enabled = on
+		w := e.do(http.MethodGet, "/summary", u)
+		if w.Code != http.StatusOK {
+			t.Fatalf("enabled=%v: status %d: %s", on, w.Code, w.Body.String())
+		}
+		data := decodeMap(t, w)["data"].(map[string]any)
+		if data["sync_enabled"] != on {
+			t.Errorf("enabled=%v: sync_enabled = %v", on, data["sync_enabled"])
+		}
+		if repos := data["repositories"].([]any); len(repos) != 1 {
+			t.Errorf("enabled=%v: repositories = %v, want the repository listed either way", on, repos)
+		}
+	}
+}
+
+func TestGitHubIssueHandler_Summary_SettingsErrorIs500(t *testing.T) {
+	e := newGHIHEnv(t)
+	e.settings.err = errors.New("db down")
+	w := e.do(http.MethodGet, "/summary", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "db down") {
+		t.Fatalf("status %d, body %s; want 500 without the cause", w.Code, w.Body.String())
+	}
+}
+
+func TestGitHubIssueHandler_Summary_NoSettingsReadsAsEnabled(t *testing.T) {
+	e := newGHIHEnv(t)
+	h := NewGitHubIssueHandler(service.NewGitHubIssueService(service.GitHubIssueDeps{
+		Issues: e.store, Syncs: e.syncs, Repos: ghihRepos{}, Projects: mustProjects(t, e.project), Members: e.members,
+	}))
+	r := chi.NewRouter()
+	r.Get("/api/v1/{namespace}/projects/{projectKey}/issues/summary", h.Summary)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/acme/projects/TEST/issues/summary", nil)
+	req = req.WithContext(model.ContextWithAuthInfo(req.Context(), e.user(model.ProjectRoleMember)))
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if data := decodeMap(t, w)["data"].(map[string]any); data["sync_enabled"] != true {
+		t.Errorf("sync_enabled = %v, want true when the service has no settings", data["sync_enabled"])
 	}
 }
 

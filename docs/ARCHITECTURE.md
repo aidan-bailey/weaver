@@ -46,7 +46,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
   deliveries. A task that returns an error is nak'd and redelivered.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
-  `MIRROR_DIR` is set, `repository.issues` unless `ISSUE_SYNC_INTERVAL=0`, and
+  `MIRROR_DIR` is set, `repository.issues` (always scheduled; it asks the issue sync setting
+  before every claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -171,14 +172,28 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
   and a lease). The copy belongs to the catalog repository, so unassigning the repository from a
   project keeps it. Pull requests are never copied.
 - `repository.issues` (`workers.IssueSyncTask`, `api/internal/workers/issue_sync.go`) is a
-  `PeriodicTask` that runs every `ISSUE_SYNC_POLL_INTERVAL` and, like the mirror task, claims due
+  `PeriodicTask`, always scheduled, that runs every `ISSUE_SYNC_POLL_INTERVAL` and, like the mirror task, claims due
   repositories into a pool of `ISSUE_SYNC_CONCURRENCY` and returns without waiting. It needs
   neither `MIRROR_DIR` nor NATS. A claim is a lease on the sync row; the result is written only
   while the token still holds. A repository is due when it has never been tried, a sync was
   requested since its last attempt, it has not caught up and its last sync did not fail, or its
-  last attempt is older than `ISSUE_SYNC_INTERVAL` (`ISSUE_SYNC_ANON_INTERVAL` without a
-  credential). A repository whose last sync failed therefore waits out its interval even when it
-  has not caught up. `ISSUE_SYNC_INTERVAL=0` turns the task off.
+  last attempt is older than the interval (the anonymous interval without a credential). A
+  repository whose last sync failed therefore waits out its interval even when it has not caught
+  up.
+- **The setting**: whether sync is on and both intervals are the system setting
+  `github_issue_sync` (`model.SettingGitHubIssueSync`), `{"enabled", "interval_seconds",
+  "anon_interval_seconds"}`, each interval 60 to 86400 whole seconds. `service.IssueSyncSettingsReader`
+  returns the saved value, or the defaults from `ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL`
+  (`config.IssueSync.Defaults`; a zero `ISSUE_SYNC_INTERVAL` means off, with the 5 minute interval)
+  until one is saved, and also when the saved row is invalid (a warning is logged). It keeps no
+  cache: the task calls it before every claim, in `Run` and in the pool goroutines, so a change
+  applies to the next claim with no restart. Switched off, `Run` still prunes and claims
+  nothing, and a sync under way finishes and records its result. A failure to read the setting
+  claims nothing and is returned from `Run`. The setting is edited through
+  `GET`, `PUT` and `DELETE /api/v1/admin/settings/github_issue_sync` (administrators only; `PUT`
+  takes all three fields and answers 400 for a missing one or an interval out of range, and
+  `DELETE` removes the saved value, answering 204 even when none is saved, so the environment's
+  values apply again); the generic `PUT /api/v1/admin/settings/{key}` holds the same line.
 - **One sync** reads issues, then repository-wide comments, then reconciles threads, with the
   credential `workers.RepoCredentials` resolves. The two listings page by the `updated`
   timestamp (`sort=updated`, `direction=asc`, `since` one second before the saved cursor), never
@@ -220,12 +235,13 @@ The worker keeps a read-only copy of the issues and comments of every wanted Git
 - **API** (`api/internal/handler/github_issue.go`, under
   `/api/v1/{namespace}/projects/{projectKey}/issues`): `GET /` (filters `state`, `repository`,
   `label`, `assignee`, `q`; newest update first, cursor-paged), `GET /summary` (open and closed
-  counts, and each repository's sync state), `GET /filters` (the labels and assignees of the
+  counts, each repository's sync state, and `sync_enabled`: false when an administrator has
+  switched issue sync off, so the copy is a snapshot), `GET /filters` (the labels and assignees of the
   project's copied issues, most used first, at most 200 of each, narrowed by `repository` when
   given), `GET /{repoId}/{number}` (one issue with its
   thread; a number above 2147483647 is a 400) and `POST /sync` (202 with the number of
   repositories queued; one attempted under a minute ago is left alone; it answers 202 but
-  nothing syncs while `ISSUE_SYNC_INTERVAL=0`). A system admin or a
+  nothing syncs while issue sync is switched off). A system admin or a
   project member with a role other than `customer` can read; anyone else gets 404. Responses
   carry the repository as `githubIssueRepoResponse`, never `model.SourceRepo`, whose encrypted
   token must not be encoded.

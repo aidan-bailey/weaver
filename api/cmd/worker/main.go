@@ -352,26 +352,33 @@ func main() {
 		log.Info().Msg("repository mirroring disabled: MIRROR_DIR is unset")
 	}
 
-	// Read-only copy of GitHub issues (optional): poll every wanted GitHub
-	// repository's issues and comments into the database.
-	var issueTask *workers.IssueSyncTask
-	if issueCfg := config.LoadIssueSync(os.Getenv); issueCfg.Enabled() {
-		issueTask = workers.NewIssueSyncTask(
-			repository.NewGitHubIssueSyncRepository(db),
-			vcsgithub.NewIssueClient(cfg.GitHubAPIURL, &http.Client{Timeout: 15 * time.Second}),
-			repoSyncer.Credentials(),
-			workers.IssueSyncConfig{
-				Interval: issueCfg.Interval, AnonInterval: issueCfg.AnonInterval,
-				Timeout: issueCfg.Timeout, Concurrency: issueCfg.Concurrency,
-			}, log.Logger)
-		scheduler.Add(workers.PeriodicTask{
-			Name:     "repository.issues",
-			Interval: issueCfg.PollInterval,
-			Fn:       issueTask.Run,
-		})
-		log.Info().Msg("GitHub issue sync enabled")
+	// Read-only copy of GitHub issues: poll every wanted GitHub repository's
+	// issues and comments into the database. The task is always scheduled; it
+	// asks the settings before every claim, so an administrator switches sync on
+	// or off, and changes its intervals, under Admin > Integrations without a
+	// restart. The ISSUE_SYNC_* variables are the defaults until a setting is saved.
+	issueCfg := config.LoadIssueSync(os.Getenv)
+	issueEnabled, issueInterval, issueAnonInterval := issueCfg.Defaults()
+	issueSettings := service.NewIssueSyncSettingsReader(systemSettingRepo, model.IssueSyncSettings{
+		Enabled: issueEnabled, Interval: issueInterval, AnonInterval: issueAnonInterval,
+	}, log.Logger)
+	issueTask := workers.NewIssueSyncTask(
+		repository.NewGitHubIssueSyncRepository(db),
+		vcsgithub.NewIssueClient(cfg.GitHubAPIURL, &http.Client{Timeout: 15 * time.Second}),
+		repoSyncer.Credentials(),
+		issueSettings,
+		workers.IssueSyncConfig{Timeout: issueCfg.Timeout, Concurrency: issueCfg.Concurrency},
+		log.Logger)
+	scheduler.Add(workers.PeriodicTask{
+		Name:     "repository.issues",
+		Interval: issueCfg.PollInterval,
+		Fn:       issueTask.Run,
+	})
+	if now, err := issueSettings.Effective(ctx); err != nil {
+		log.Warn().Err(err).Msg("GitHub issue sync scheduled; could not read whether it is on")
 	} else {
-		log.Info().Msg("GitHub issue sync disabled: ISSUE_SYNC_INTERVAL is 0")
+		log.Info().Bool("enabled", now.Enabled).Dur("interval", now.Interval).Dur("anon_interval", now.AnonInterval).
+			Msg("GitHub issue sync scheduled; an administrator can change these under Admin > Integrations")
 	}
 
 	// Loom agent sessions (optional): refresh their state, end gone ones, revoke
@@ -550,9 +557,7 @@ func main() {
 	if mirrorTask != nil {
 		mirrorTask.Shutdown()
 	}
-	if issueTask != nil {
-		issueTask.Shutdown()
-	}
+	issueTask.Shutdown()
 
 	log.Info().Msg("worker stopped")
 }

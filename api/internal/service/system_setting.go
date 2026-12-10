@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -26,6 +27,7 @@ type SystemSettingService struct {
 	onBrandChange func(ctx context.Context, name string) error
 	onChange      func(ctx context.Context, key string, value json.RawMessage)
 	signInGuard   SignInGuard
+	issueSync     *IssueSyncSettingsReader
 }
 
 // SignInGuard vets a change to a setting before it is saved: value is the new
@@ -51,6 +53,11 @@ func (s *SystemSettingService) SetOnChange(fn func(ctx context.Context, key stri
 // deleting a setting that would lock them out (AuthService.CheckSignInKept).
 func (s *SystemSettingService) SetSignInGuard(fn SignInGuard) {
 	s.signInGuard = fn
+}
+
+// SetIssueSyncReader configures the reader GetIssueSync answers from.
+func (s *SystemSettingService) SetIssueSyncReader(r *IssueSyncSettingsReader) {
+	s.issueSync = r
 }
 
 // SetBrandChangeHandler configures a callback invoked when brand_name is updated.
@@ -97,6 +104,18 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	// The assistant's model and effort become argv on the runner.
 	if _, _, err := assistantModelSetting(key, value); err != nil {
 		return nil, err
+	}
+
+	// The worker reads issue sync's intervals at run time; a value it cannot
+	// use must never be stored.
+	if key == model.SettingGitHubIssueSync {
+		parsed, err := model.ParseIssueSyncSettings(value)
+		if err == nil {
+			err = parsed.Validate()
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.checkSignInKept(ctx, info, key, value); err != nil {
@@ -167,6 +186,47 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 		return err
 	}
 	return s.settings.Delete(ctx, key)
+}
+
+// GetIssueSync returns the issue sync settings in force: the saved ones, or
+// the environment's defaults. Requires admin role.
+func (s *SystemSettingService) GetIssueSync(ctx context.Context, info *model.AuthInfo) (model.IssueSyncSettings, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.IssueSyncSettings{}, err
+	}
+	if s.issueSync == nil {
+		return model.IssueSyncSettings{}, errors.New("issue sync settings reader is not configured")
+	}
+	return s.issueSync.Effective(ctx)
+}
+
+// SetIssueSync validates and saves the issue sync settings and returns them.
+// Requires admin role.
+func (s *SystemSettingService) SetIssueSync(ctx context.Context, info *model.AuthInfo, v model.IssueSyncSettings) (model.IssueSyncSettings, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.IssueSyncSettings{}, err
+	}
+	if err := v.Validate(); err != nil {
+		return model.IssueSyncSettings{}, err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return model.IssueSyncSettings{}, fmt.Errorf("encoding issue sync settings: %w", err)
+	}
+	if _, err := s.Set(ctx, info, model.SettingGitHubIssueSync, raw); err != nil {
+		return model.IssueSyncSettings{}, err
+	}
+	return v, nil
+}
+
+// ResetIssueSync deletes the saved issue sync settings, so the environment's
+// defaults apply again. Deleting settings that are not saved is not an error.
+// Requires admin role.
+func (s *SystemSettingService) ResetIssueSync(ctx context.Context, info *model.AuthInfo) error {
+	if err := s.Delete(ctx, info, model.SettingGitHubIssueSync); err != nil && !errors.Is(err, model.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 // checkSignInKept runs the sign-in guard, if one is configured.

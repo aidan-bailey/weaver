@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -298,5 +299,107 @@ func TestSystemSettingService_OnChange(t *testing.T) {
 	}
 	if gotKey != "" {
 		t.Fatal("hook called for a rejected Set")
+	}
+}
+
+// --- Issue sync setting ---
+
+func newIssueSyncSettingService() (*SystemSettingService, *mockSystemSettingRepo) {
+	svc, repo := newTestSystemSettingService()
+	svc.SetIssueSyncReader(NewIssueSyncSettingsReader(repo, issueSyncDefaults, zerolog.Nop()))
+	return svc, repo
+}
+
+func TestSystemSettingIssueSync_NonAdminForbiddenAndWritesNothing(t *testing.T) {
+	svc, repo := newIssueSyncSettingService()
+	ctx := context.Background()
+	saved := `{"enabled":false,"interval_seconds":600,"anon_interval_seconds":3600}`
+	saveIssueSyncSetting(repo, saved)
+
+	for name, info := range map[string]*model.AuthInfo{"user": userInfo(), "nil": nil} {
+		if _, err := svc.GetIssueSync(ctx, info); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: GetIssueSync error = %v, want ErrForbidden", name, err)
+		}
+		if _, err := svc.SetIssueSync(ctx, info, issueSyncDefaults); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: SetIssueSync error = %v, want ErrForbidden", name, err)
+		}
+		if err := svc.ResetIssueSync(ctx, info); !errors.Is(err, model.ErrForbidden) {
+			t.Errorf("%s: ResetIssueSync error = %v, want ErrForbidden", name, err)
+		}
+	}
+	if got := string(repo.settings[model.SettingGitHubIssueSync].Value); got != saved {
+		t.Errorf("the saved setting is now %s, want it untouched", got)
+	}
+}
+
+func TestSystemSettingIssueSync_SetGetReset(t *testing.T) {
+	svc, repo := newIssueSyncSettingService()
+	ctx := context.Background()
+
+	got, err := svc.GetIssueSync(ctx, adminInfo())
+	if err != nil || got != issueSyncDefaults {
+		t.Fatalf("GetIssueSync before saving = %+v, %v; want the defaults", got, err)
+	}
+
+	want := model.IssueSyncSettings{Enabled: false, Interval: 10 * time.Minute, AnonInterval: time.Hour}
+	if saved, err := svc.SetIssueSync(ctx, adminInfo(), want); err != nil || saved != want {
+		t.Fatalf("SetIssueSync = %+v, %v; want %+v", saved, err, want)
+	}
+	if raw := string(repo.settings[model.SettingGitHubIssueSync].Value); raw != `{"enabled":false,"interval_seconds":600,"anon_interval_seconds":3600}` {
+		t.Errorf("stored %s", raw)
+	}
+	if got, err := svc.GetIssueSync(ctx, adminInfo()); err != nil || got != want {
+		t.Fatalf("GetIssueSync after saving = %+v, %v; want %+v", got, err, want)
+	}
+
+	if err := svc.ResetIssueSync(ctx, adminInfo()); err != nil {
+		t.Fatalf("ResetIssueSync: %v", err)
+	}
+	if _, ok := repo.settings[model.SettingGitHubIssueSync]; ok {
+		t.Error("ResetIssueSync left the setting saved")
+	}
+	if got, err := svc.GetIssueSync(ctx, adminInfo()); err != nil || got != issueSyncDefaults {
+		t.Fatalf("GetIssueSync after reset = %+v, %v; want the defaults", got, err)
+	}
+}
+
+func TestSystemSettingIssueSync_ResetWithNothingSavedIsNotAnError(t *testing.T) {
+	svc, _ := newIssueSyncSettingService()
+	if err := svc.ResetIssueSync(context.Background(), adminInfo()); err != nil {
+		t.Fatalf("ResetIssueSync = %v, want nil", err)
+	}
+}
+
+func TestSystemSettingIssueSync_GetWithoutReaderIsAnError(t *testing.T) {
+	svc, _ := newTestSystemSettingService()
+	if _, err := svc.GetIssueSync(context.Background(), adminInfo()); err == nil {
+		t.Fatal("GetIssueSync without a reader returned no error")
+	}
+}
+
+func TestSystemSettingIssueSync_SetRejectsInvalid(t *testing.T) {
+	svc, repo := newIssueSyncSettingService()
+	ctx := context.Background()
+	bad := model.IssueSyncSettings{Enabled: true, Interval: 30 * time.Second, AnonInterval: 30 * time.Minute}
+	if _, err := svc.SetIssueSync(ctx, adminInfo(), bad); !errors.Is(err, model.ErrValidation) {
+		t.Errorf("SetIssueSync error = %v, want ErrValidation", err)
+	}
+	// The generic setter must hold the same line: it is how a client or a
+	// script could otherwise store a value the worker cannot use.
+	for name, raw := range map[string]string{
+		"interval 30s":  `{"enabled":true,"interval_seconds":30,"anon_interval_seconds":1800}`,
+		"missing field": `{"enabled":true,"interval_seconds":300}`,
+		"not an object": `true`,
+	} {
+		if _, err := svc.Set(ctx, adminInfo(), model.SettingGitHubIssueSync, json.RawMessage(raw)); !errors.Is(err, model.ErrValidation) {
+			t.Errorf("Set(%s) error = %v, want ErrValidation", name, err)
+		}
+	}
+	if len(repo.settings) != 0 {
+		t.Errorf("a rejected value was saved: %v", repo.settings)
+	}
+	ok := json.RawMessage(`{"enabled":true,"interval_seconds":60,"anon_interval_seconds":86400}`)
+	if _, err := svc.Set(ctx, adminInfo(), model.SettingGitHubIssueSync, ok); err != nil {
+		t.Errorf("Set of a valid value: %v", err)
 	}
 }

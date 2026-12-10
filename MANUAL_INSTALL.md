@@ -163,14 +163,18 @@ requests with `mirror_unavailable`.
 
 The worker keeps a read-only copy of the issues and comments of every GitHub repository linked
 to a project, and the API serves it to the project's members. It needs neither `git` nor
-`MIRROR_DIR`. Weaver never writes to GitHub. Set `ISSUE_SYNC_INTERVAL=0` to turn the copy off.
+`MIRROR_DIR`. Weaver never writes to GitHub. `ISSUE_SYNC_INTERVAL=0` turns the copy off, and
+`ISSUE_SYNC_INTERVAL` and `ISSUE_SYNC_ANON_INTERVAL` are only the defaults: once an administrator
+saves the issue sync card under Admin → Integrations, the saved switch and intervals win (`0`
+included), take effect within a minute, and need no restart; resetting the card returns to these
+variables.
 Without a credential GitHub allows 60 requests an hour per IP address, so a public repository's
 first sync is slow; a repository token or a GitHub App (below) lifts that.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ISSUE_SYNC_INTERVAL` | `5m` | how old a repository's last attempt must be before its issues are synced again; `0` turns issue sync off |
-| `ISSUE_SYNC_ANON_INTERVAL` | `30m` | the same for a repository synced without a credential |
+| `ISSUE_SYNC_INTERVAL` | `5m` | the default for how old a repository's last attempt must be before its issues are synced again; `0` turns issue sync off until the Integrations card is saved |
+| `ISSUE_SYNC_ANON_INTERVAL` | `30m` | the same default for a repository synced without a credential |
 | `ISSUE_SYNC_TIMEOUT` | `2m` | the limit on one repository's sync |
 | `ISSUE_SYNC_POLL_INTERVAL` | `1m` | how often the worker looks for due repositories |
 | `ISSUE_SYNC_CONCURRENCY` | `2` | concurrent syncs per worker |

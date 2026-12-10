@@ -520,6 +520,7 @@
   "errors.label_not_applicable": "레이블 {{label}}은(는) 이 항목에 적용되지 않습니다.",
   "errors.label_limit_exceeded": "한 항목에는 레이블을 최대 {{max}}개까지 붙일 수 있습니다.",
   "errors.repo_label_clash": "이 저장소의 레이블이 이 프로젝트의 레이블과 이름이 같습니다: {{names}}. 먼저 한쪽의 이름을 바꿔 주세요.",
+  "errors.project_label_clash": "이 프로젝트의 레이블이 네임스페이스 {{namespace}}의 레이블과 이름이 같습니다: {{names}}. 먼저 한쪽의 이름을 바꿔 주세요.",
   "errors.agent_session_not_found": "이 항목에는 에이전트 세션이 없습니다.",
   "errors.agent_session_gone": "loom에 더 이상 이 에이전트 세션이 없습니다.",
   "errors.agent_session_active": "이 항목에는 이미 활성 에이전트 세션이 있습니다.",

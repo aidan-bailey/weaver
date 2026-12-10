@@ -108,6 +108,7 @@
   "errors.label_not_applicable": "Label {{label}} doesn't apply to this item.",
   "errors.label_limit_exceeded": "An item can have at most {{max}} labels.",
   "errors.repo_label_clash": "This repository's labels clash with labels of this project: {{names}}. Rename one side first.",
+  "errors.project_label_clash": "This project's labels clash with labels of namespace {{namespace}}: {{names}}. Rename one side first.",
   "errors.agent_session_not_found": "This item has no agent session.",
   "errors.agent_session_gone": "Loom no longer has this agent session.",
   "errors.agent_session_active": "This item already has an active agent session.",

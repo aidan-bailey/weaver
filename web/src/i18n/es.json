@@ -520,6 +520,7 @@
   "errors.label_not_applicable": "La etiqueta {{label}} no se aplica a este elemento.",
   "errors.label_limit_exceeded": "Un elemento puede tener como máximo {{max}} etiquetas.",
   "errors.repo_label_clash": "Las etiquetas de este repositorio coinciden en nombre con etiquetas de este proyecto: {{names}}. Cambia primero el nombre de uno de los lados.",
+  "errors.project_label_clash": "Las etiquetas de este proyecto coinciden en nombre con etiquetas del namespace {{namespace}}: {{names}}. Cambia primero el nombre de uno de los lados.",
   "errors.agent_session_not_found": "Este elemento no tiene ninguna sesión de agente.",
   "errors.agent_session_gone": "Loom ya no tiene esta sesión de agente.",
   "errors.agent_session_active": "Este elemento ya tiene una sesión de agente activa.",

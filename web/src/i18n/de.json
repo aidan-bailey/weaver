@@ -520,6 +520,7 @@
   "errors.label_not_applicable": "Das Label {{label}} gilt nicht für dieses Element.",
   "errors.label_limit_exceeded": "Ein Element kann höchstens {{max}} Labels haben.",
   "errors.repo_label_clash": "Die Labels dieses Repositorys kollidieren mit Labels dieses Projekts: {{names}}. Benenne zuerst eine der beiden Seiten um.",
+  "errors.project_label_clash": "Die Labels dieses Projekts kollidieren mit Labels des Namespace {{namespace}}: {{names}}. Benenne zuerst eine der beiden Seiten um.",
   "errors.agent_session_not_found": "Dieses Element hat keine Agentensitzung.",
   "errors.agent_session_gone": "Loom hat diese Agentensitzung nicht mehr.",
   "errors.agent_session_active": "Dieses Element hat bereits eine aktive Agentensitzung.",

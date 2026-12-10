@@ -157,15 +157,6 @@ func (f *srFakeAssignments) ListByProject(_ context.Context, projectID uuid.UUID
 	return out, nil
 }
 
-func (f *srFakeAssignments) UnassignAllForProject(_ context.Context, projectID uuid.UUID) error {
-	for key := range f.pairs {
-		if key[0] == projectID {
-			delete(f.pairs, key)
-		}
-	}
-	return nil
-}
-
 type srFakeLinks struct {
 	catalog     *srFakeCatalog
 	assignments *srFakeAssignments

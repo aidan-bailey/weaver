@@ -119,7 +119,6 @@ func (f *srFakeCatalog) SoftDelete(_ context.Context, id uuid.UUID) error {
 type srFakeAssignments struct {
 	catalog *srFakeCatalog
 	pairs   map[[2]uuid.UUID]bool // {projectID, repoID}
-	cleared []uuid.UUID
 }
 
 func newSRFakeAssignments(c *srFakeCatalog) *srFakeAssignments {
@@ -159,16 +158,6 @@ func (f *srFakeAssignments) ListByProject(_ context.Context, projectID uuid.UUID
 		}
 	}
 	return out, nil
-}
-
-func (f *srFakeAssignments) UnassignAllForProject(_ context.Context, projectID uuid.UUID) error {
-	for key := range f.pairs {
-		if key[0] == projectID {
-			delete(f.pairs, key)
-		}
-	}
-	f.cleared = append(f.cleared, projectID)
-	return nil
 }
 
 type srFakeEncryptor struct{ err error }

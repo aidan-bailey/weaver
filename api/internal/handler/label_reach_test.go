@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ type reachEnv struct {
 	*itemLabelEnv
 	reach   chi.Router
 	nsAdmin *model.AuthInfo
+	otherNS uuid.UUID // the namespace other, which has no projects
 }
 
 func newReachEnv(t *testing.T) *reachEnv {
@@ -79,8 +81,50 @@ func newReachEnv(t *testing.T) *reachEnv {
 			r.Delete("/repositories/{repoId}", h.UnlinkRepository)
 		})
 	})
+	r.Post("/api/v1/namespaces/{slug}/projects/{projectKey}/migrate", e.migrateHandler(namespaces, ns).MigrateProject)
 	e.reach = r
 	return e
+}
+
+// moveNamespaces, moveMembers, moveProjects and moveProjectMembers are the
+// repositories NamespaceService.MigrateProject reads, with only that part
+// implemented.
+type moveNamespaces struct {
+	service.NamespaceRepository
+	bySlug map[string]*model.Namespace
+}
+
+func (m moveNamespaces) GetBySlug(_ context.Context, slug string) (*model.Namespace, error) {
+	if ns, ok := m.bySlug[slug]; ok {
+		return ns, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type moveProjects struct {
+	service.NamespaceProjectRepository
+	e *reachEnv
+}
+
+func (m moveProjects) GetByKeyAndNamespace(ctx context.Context, namespaceID uuid.UUID, key string) (*model.Project, error) {
+	if p, ok := m.e.store.projects[m.e.projectID]; ok && p.NamespaceID != nil && *p.NamespaceID == namespaceID && key == p.Key {
+		return m.e.projectRepo.GetByKey(ctx, key)
+	}
+	return nil, model.ErrNotFound
+}
+
+// targetNamespace is the namespace "other" the moves go to.
+const targetNamespace = "other"
+
+// migrateHandler wires a NamespaceService whose project mover is the label
+// store, as main does, and whose repositories know personal and other.
+func (e *reachEnv) migrateHandler(namespaces reachNamespaces, personal *model.Namespace) *NamespaceHandler {
+	e.otherNS = uuid.New()
+	e.store.nsSlugs[e.otherNS] = targetNamespace
+	namespaces.bySlug[targetNamespace] = &model.Namespace{ID: e.otherNS, Slug: targetNamespace}
+	svc := service.NewNamespaceService(moveNamespaces{bySlug: namespaces.bySlug}, nil, moveProjects{e: e}, nil, nil, nil, nil, nil)
+	svc.SetProjectMover(e.store, e.handler.items)
+	return NewNamespaceHandler(svc, "")
 }
 
 func (e *reachEnv) send(info *model.AuthInfo, method, path, body string) *httptest.ResponseRecorder {
@@ -394,5 +438,132 @@ func TestRepoReach_StoreFailures(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// moveProject moves project TEST to the namespace other, as an instance admin.
+func (e *reachEnv) moveProject() *httptest.ResponseRecorder {
+	admin := &model.AuthInfo{UserID: e.info.UserID, GlobalRole: model.RoleAdmin}
+	return e.send(admin, http.MethodPost, "/namespaces/personal/projects/TEST/migrate", fmt.Sprintf(`{"target_namespace":%q}`, targetNamespace))
+}
+
+func (e *reachEnv) otherLabel(name string) uuid.UUID {
+	ns := e.otherNS
+	return e.store.put(model.Label{Scope: model.LabelScopeNamespace, NamespaceID: &ns, Name: name, Color: "#2563eb"})
+}
+
+func TestMigrateProject_LabelClash(t *testing.T) {
+	e := newReachEnv(t)
+	api, bug := e.twoItemsWithAPI(t)
+	e.project("Urgent")
+	e.project("docs")
+	e.otherLabel("urgent")
+	e.otherLabel("Docs")
+	e.otherLabel("unrelated")
+
+	key, params := labelError(t, e.moveProject(), http.StatusConflict)
+	if key != "project_label_clash" || params["names"] != "docs, Urgent" || params["namespace"] != targetNamespace {
+		t.Errorf("error_key %q params %v, want project_label_clash naming docs, Urgent in %s", key, params, targetNamespace)
+	}
+	if p := e.store.projects[e.projectID]; *p.NamespaceID != e.ns {
+		t.Errorf("a blocked move changed the project's namespace")
+	}
+	if !e.store.assigned[[2]uuid.UUID{e.projectID, e.weaver}] || len(e.assign.pairs) != 1 {
+		t.Errorf("a blocked move cleared the repository assignments")
+	}
+	requireLabels(t, e.itemNow(t, 1).Labels, "bug", "weaver/api")
+	if got := e.carriedBy(t, 1); len(got) != 2 || !slices.Contains(got, api) || !slices.Contains(got, bug) {
+		t.Errorf("item 1 carries %v after a blocked move, want api and bug", got)
+	}
+	if got := e.events(t, e.itemNow(t, 1), model.WorkItemEventUnlabeled); len(got) != 0 {
+		t.Errorf("a blocked move wrote %d unlabeled events", len(got))
+	}
+}
+
+func TestMigrateProject_KeepsNamespaceLabelsAsProjectLabels(t *testing.T) {
+	e := newReachEnv(t)
+	blocked, triage := e.namespace("blocked"), e.namespace("triage")
+	targetTriage := e.otherLabel("Triage")
+	item := e.createWith(t, nil, blocked, triage)
+	before := e.itemNow(t, item.ItemNumber)
+	if len(before.LabelDetails) != 2 || before.LabelDetails[0].Scope != model.LabelScopeNamespace {
+		t.Fatalf("setup: label details %+v, want two namespace labels", before.LabelDetails)
+	}
+
+	if w := e.moveProject(); w.Code != http.StatusNoContent {
+		t.Fatalf("migrate: %d %s", w.Code, w.Body)
+	}
+
+	after := e.itemNow(t, item.ItemNumber)
+	requireLabels(t, after.Labels, "blocked", "Triage")
+	for _, d := range after.LabelDetails {
+		switch d.Name {
+		case "blocked":
+			if d.Scope != model.LabelScopeProject || d.Color != "#2563eb" || d.ID == blocked.String() {
+				t.Errorf("blocked after the move = %+v, want a new project label with the old colour", d)
+			}
+		case "Triage":
+			if d.Scope != model.LabelScopeNamespace || d.ID != targetTriage.String() {
+				t.Errorf("Triage after the move = %+v, want the target namespace's label", d)
+			}
+		}
+	}
+	if _, ok := e.store.labels[blocked]; !ok {
+		t.Errorf("the old namespace's label was deleted")
+	}
+	if n := len(e.events(t, after, model.WorkItemEventUnlabeled)) + len(e.events(t, after, model.WorkItemEventLabeled)); n != 0 {
+		t.Errorf("converting labels wrote %d label events, want none", n)
+	}
+}
+
+func TestMigrateProject_StripsRepoLabelsWithEvents(t *testing.T) {
+	e := newReachEnv(t)
+	api, bug := e.twoItemsWithAPI(t)
+	reindexed := e.reindexCount()
+
+	if w := e.moveProject(); w.Code != http.StatusNoContent {
+		t.Fatalf("migrate: %d %s", w.Code, w.Body)
+	}
+
+	requireLabels(t, e.itemNow(t, 1).Labels, "bug")
+	requireLabels(t, e.itemNow(t, 2).Labels)
+	if got := e.carriedBy(t, 1); len(got) != 1 || got[0] != bug {
+		t.Errorf("item 1 carries %v, want only bug", got)
+	}
+	for n := 1; n <= 2; n++ {
+		events := e.events(t, e.itemNow(t, n), model.WorkItemEventUnlabeled)
+		if len(events) != 1 {
+			t.Fatalf("item %d: %d unlabeled events, want 1", n, len(events))
+		}
+		md := events[0].Metadata
+		if md["label_id"] != api.String() || md["label_name"] != "api" || md["repository_name"] != "weaver" {
+			t.Errorf("item %d event metadata = %v", n, md)
+		}
+	}
+	if len(e.assign.pairs) != 0 || e.store.assigned[[2]uuid.UUID{e.projectID, e.weaver}] {
+		t.Errorf("the project still has repository assignments")
+	}
+	if n := len(e.links.links); n != 2 {
+		t.Errorf("%d item-to-repository links remain, want both", n)
+	}
+	if got := e.reindexCount() - reindexed; got != 2 {
+		t.Errorf("%d items re-indexed, want 2", got)
+	}
+	if n := len(e.watcherLabelChanges()); n != 0 {
+		t.Errorf("watchers were told about %d label changes, want none", n)
+	}
+}
+
+func TestMigrateProject_StoreFailure(t *testing.T) {
+	e := newReachEnv(t)
+	e.twoItemsWithAPI(t)
+	e.store.fail = map[string]error{"MoveProject": errors.New("boom")}
+	if w := e.moveProject(); w.Code != http.StatusInternalServerError {
+		t.Errorf("status %d, want 500: %s", w.Code, w.Body)
+	}
+	for n := 1; n <= 2; n++ {
+		if got := e.events(t, e.itemNow(t, n), model.WorkItemEventUnlabeled); len(got) != 0 {
+			t.Errorf("a failed move recorded %d unlabeled events", len(got))
+		}
 	}
 }

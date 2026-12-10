@@ -520,6 +520,7 @@
   "errors.label_not_applicable": "标签 {{label}} 不适用于此条目。",
   "errors.label_limit_exceeded": "一个条目最多可以有 {{max}} 个标签。",
   "errors.repo_label_clash": "此仓库的标签与此项目的标签重名：{{names}}。请先重命名其中一方。",
+  "errors.project_label_clash": "此项目的标签与命名空间 {{namespace}} 的标签重名：{{names}}。请先重命名其中一方。",
   "errors.agent_session_not_found": "此事项没有代理会话。",
   "errors.agent_session_gone": "loom 中已不存在此代理会话。",
   "errors.agent_session_active": "此事项已有一个活动的代理会话。",

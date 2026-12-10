@@ -20,6 +20,7 @@ import (
 
 	"github.com/aidan-bailey/weaver/internal/database/dbtest"
 	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
 )
 
 // labelWorld holds the ids seedLabelWorld inserted.
@@ -1100,5 +1101,371 @@ func TestDB_DeleteRepo_NotFoundKeepsLabels(t *testing.T) {
 	}
 	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE repository_id = $1`, w.R3); n != 1 {
 		t.Errorf("a failed DeleteRepo removed the label")
+	}
+}
+
+// moveOf moves P1 from N1 to N2, the move most project move tests make.
+func moveOf(t *testing.T, r *LabelRepository, w labelWorld) (clash []string, stripped []model.StrippedLabel, err error) {
+	t.Helper()
+	return r.MoveProject(context.Background(), w.P1, w.N2)
+}
+
+func projectNamespace(t *testing.T, db *sql.DB, projectID uuid.UUID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := db.QueryRow(`SELECT namespace_id FROM projects WHERE id = $1`, projectID).Scan(&id); err != nil {
+		t.Fatalf("reading the project's namespace: %v", err)
+	}
+	return id
+}
+
+func TestDB_MoveProject_Clash(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	w.label(t, db, model.LabelScopeProject, &w.P1, "urgent")
+	w.label(t, db, model.LabelScopeProject, &w.P1, "fine")
+	w.label(t, db, model.LabelScopeNamespace, &w.N2, "Urgent")
+	old := w.label(t, db, model.LabelScopeNamespace, &w.N1, "blocked")
+	attach(t, db, w.I1, old)
+	repoLabel := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	attach(t, db, w.I1, repoLabel)
+
+	clash, stripped, err := moveOf(t, r, w)
+	if err != nil {
+		t.Fatalf("MoveProject: %v", err)
+	}
+	if !slices.Equal(clash, []string{"urgent"}) || len(stripped) != 0 {
+		t.Errorf("MoveProject = %v, %v; want the clash [urgent] and nothing stripped", clash, stripped)
+	}
+	if got := projectNamespace(t, db, w.P1); got != w.N1 {
+		t.Errorf("a blocked move changed the namespace to %v", got)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1`, w.P1); n != 2 {
+		t.Errorf("%d assignments remain after a blocked move, want 2", n)
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{old, repoLabel})
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE project_id = $1`, w.P1); n != 2 {
+		t.Errorf("a blocked move left %d project labels, want the 2 it had", n)
+	}
+}
+
+func TestDB_MoveProject_ConvertsOldNamespaceLabels(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	i1b := extraItem(t, db, w, w.P1, 100)
+	deleted := extraItem(t, db, w, w.P1, 101)
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	blocked := w.label(t, db, model.LabelScopeNamespace, &w.N1, "blocked")
+	if _, err := db.Exec(`UPDATE labels SET color = '#ff0000', description = 'stuck' WHERE id = $1`, blocked); err != nil {
+		t.Fatal(err)
+	}
+	triage := w.label(t, db, model.LabelScopeNamespace, &w.N1, "triage")
+	unused := w.label(t, db, model.LabelScopeNamespace, &w.N1, "unused")
+	target := w.label(t, db, model.LabelScopeNamespace, &w.N2, "Triage")
+	global := w.label(t, db, model.LabelScopeGlobal, nil, "everywhere")
+	own := w.label(t, db, model.LabelScopeProject, &w.P1, "own")
+	for _, item := range []uuid.UUID{w.I1, i1b, w.I2, deleted} {
+		attach(t, db, item, blocked)
+	}
+	attach(t, db, w.I1, triage)
+	attach(t, db, w.I1, global)
+	attach(t, db, w.I1, own)
+
+	clash, stripped, err := moveOf(t, r, w)
+	if err != nil || len(clash) != 0 || len(stripped) != 0 {
+		t.Fatalf("MoveProject = %v, %v, %v; want a clean move", clash, stripped, err)
+	}
+	if got := projectNamespace(t, db, w.P1); got != w.N2 {
+		t.Errorf("the project is in %v, want N2", got)
+	}
+
+	var converted uuid.UUID
+	var color, description string
+	if err := db.QueryRow(`SELECT id, color, description FROM labels WHERE scope = 'project' AND project_id = $1 AND name = 'blocked'`, w.P1).
+		Scan(&converted, &color, &description); err != nil {
+		t.Fatalf("no project label blocked after the move: %v", err)
+	}
+	if color != "#ff0000" || description != "stuck" {
+		t.Errorf("converted label has colour %q and description %q, want N1's", color, description)
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{converted, target, global, own})
+	requireIDSet(t, "labels of the second P1 item", attachedLabels(t, db, i1b), []uuid.UUID{converted})
+	requireIDSet(t, "labels of the soft-deleted P1 item", attachedLabels(t, db, deleted), []uuid.UUID{converted})
+	requireIDSet(t, "labels of P2's item", attachedLabels(t, db, w.I2), []uuid.UUID{blocked})
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE id = ANY($1)`, pq.Array([]uuid.UUID{blocked, triage, unused, target})); n != 4 {
+		t.Errorf("%d of N1's and N2's labels remain, want all 4", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE scope = 'project' AND project_id = $1`, w.P1); n != 2 {
+		t.Errorf("P1 has %d project labels, want own and blocked", n)
+	}
+}
+
+func TestDB_MoveProject_ClearsAssignmentsAndStripsRepoLabels(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	i1b := extraItem(t, db, w, w.P1, 100)
+	deleted := extraItem(t, db, w, w.P1, 101)
+	if _, err := db.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, deleted); err != nil {
+		t.Fatal(err)
+	}
+	api := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	bug := w.label(t, db, model.LabelScopeProject, &w.P1, "bug")
+	attach(t, db, w.I1, api)
+	attach(t, db, w.I1, bug)
+	attach(t, db, i1b, api)
+	attach(t, db, deleted, api)
+	assignRepo(t, db, w.P2, w.R1)
+	attach(t, db, w.I2, api)
+	linkRepo(t, db, w, w.I1, w.R1)
+
+	clash, stripped, err := moveOf(t, r, w)
+	if err != nil || len(clash) != 0 {
+		t.Fatalf("MoveProject = %v, %v, %v", clash, stripped, err)
+	}
+	if len(stripped) != 2 {
+		t.Fatalf("stripped = %+v, want the two live items of P1", stripped)
+	}
+	for _, s := range stripped {
+		l := s.Label
+		if (s.WorkItemID != w.I1 && s.WorkItemID != i1b) || s.ProjectID != w.P1 || l.ID != api || l.Name != "api" ||
+			l.Scope != model.LabelScopeRepository || l.RepositoryID == nil || *l.RepositoryID != w.R1 || l.RepositoryName != "r1" {
+			t.Errorf("stripped entry = %+v", s)
+		}
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{bug})
+	requireIDSet(t, "labels of the second item", attachedLabels(t, db, i1b), nil)
+	requireIDSet(t, "labels of the soft-deleted item", attachedLabels(t, db, deleted), nil)
+	requireIDSet(t, "labels of P2's item", attachedLabels(t, db, w.I2), []uuid.UUID{api})
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1`, w.P1); n != 0 {
+		t.Errorf("P1 still has %d assignments", n)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1`, w.P2); n != 1 {
+		t.Errorf("P2's assignment was cleared")
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM work_item_source_repositories WHERE work_item_id = $1`, w.I1); n != 1 {
+		t.Errorf("the item-to-repository link was removed")
+	}
+}
+
+func TestDB_MoveProject_NotFound(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+	ctx := context.Background()
+
+	for name, id := range map[string]uuid.UUID{"unknown": uuid.New(), "soft-deleted": w.P5} {
+		if _, _, err := r.MoveProject(ctx, id, w.N2); !errors.Is(err, model.ErrNotFound) {
+			t.Errorf("MoveProject of a %s project: %v, want ErrNotFound", name, err)
+		}
+	}
+	if _, _, err := r.MoveProject(ctx, w.P4, w.N2); err != nil {
+		t.Errorf("MoveProject of a project in no namespace: %v", err)
+	}
+}
+
+// TestDB_MoveProject_AllOrNothing makes the last statement of the move fail,
+// after the namespace changed and the labels were converted and stripped, and
+// pins that none of it stays.
+func TestDB_MoveProject_AllOrNothing(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	old := w.label(t, db, model.LabelScopeNamespace, &w.N1, "blocked")
+	api := w.label(t, db, model.LabelScopeRepository, &w.R1, "api")
+	attach(t, db, w.I1, old)
+	attach(t, db, w.I1, api)
+	for _, stmt := range []string{
+		`CREATE FUNCTION refuse_unassign() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'unassign refused'; END $$`,
+		`CREATE TRIGGER refuse_unassign BEFORE DELETE ON project_source_repositories FOR EACH ROW EXECUTE FUNCTION refuse_unassign()`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("installing the failing trigger: %v", err)
+		}
+	}
+
+	if _, _, err := moveOf(t, r, w); err == nil {
+		t.Fatal("MoveProject succeeded though clearing the assignments failed")
+	}
+	if got := projectNamespace(t, db, w.P1); got != w.N1 {
+		t.Errorf("the namespace is %v after a failed move, want N1", got)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM labels WHERE project_id = $1`, w.P1); n != 0 {
+		t.Errorf("%d labels were converted by a failed move", n)
+	}
+	requireIDSet(t, "labels of I1", attachedLabels(t, db, w.I1), []uuid.UUID{old, api})
+	if n := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1`, w.P1); n != 2 {
+		t.Errorf("%d assignments remain after a failed move, want 2", n)
+	}
+}
+
+// newRepo seeds a repository of N1.
+func newRepo(t *testing.T, db *sql.DB, w labelWorld, name string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := db.QueryRow(`INSERT INTO source_repositories (namespace_id, name, url, provider, created_by)
+		VALUES ($1, $2, 'https://example.com/' || $2, 'generic', $3) RETURNING id`, w.N1, name, w.User).Scan(&id); err != nil {
+		t.Fatalf("seeding repository: %v", err)
+	}
+	return id
+}
+
+func newProject(t *testing.T, db *sql.DB, namespaceID uuid.UUID, key string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := db.QueryRow(`INSERT INTO projects (name, key, namespace_id) VALUES ($1, $1, $2) RETURNING id`, key, namespaceID).Scan(&id); err != nil {
+		t.Fatalf("seeding project: %v", err)
+	}
+	return id
+}
+
+// raceCreate runs, in a rule-lock transaction, what a label service create
+// does: it checks the peers, waits, and writes the label unless the rule
+// forbids it. checked is closed once the check is done.
+func raceCreate(ctx context.Context, r *LabelRepository, target service.LabelTarget, l model.Label, checked chan<- struct{}) error {
+	return r.WithRuleLock(ctx, func(tx model.LabelTx) error {
+		found, err := tx.Peers(ctx, l.Name, nil)
+		if err != nil {
+			return err
+		}
+		if checked != nil {
+			close(checked)
+		}
+		// Widen the window between the check and the write.
+		time.Sleep(10 * time.Millisecond)
+		if len(service.LabelClashes(target, found)) > 0 {
+			return nil
+		}
+		return tx.Insert(ctx, &l)
+	})
+}
+
+// TestDB_AssignRepo_SerialisedWithRepoLabelCreate pins that AssignRepo and the
+// creation of a repository label share the rule lock: whichever runs second
+// sees the other's write, so the project never holds both the assignment and a
+// label named like one of its own.
+func TestDB_AssignRepo_SerialisedWithRepoLabelCreate(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	db.SetMaxOpenConns(40)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	const rounds = 12
+	repos := make([]uuid.UUID, rounds)
+	for i := range repos {
+		repos[i] = newRepo(t, db, w, fmt.Sprintf("race-repo-%d", i))
+		w.label(t, db, model.LabelScopeProject, &w.P1, fmt.Sprintf("race%d", i))
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*rounds)
+	for i := range repos {
+		i := i
+		name := fmt.Sprintf("race%d", i)
+		checked := make(chan struct{})
+		if i%2 == 1 { // let the assignment and the check start together
+			close(checked)
+		}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			var done chan<- struct{}
+			if i%2 == 0 {
+				done = checked
+			}
+			target := service.LabelTarget{Scope: model.LabelScopeRepository, NamespaceID: &w.N1, RepositoryID: &repos[i]}
+			l := model.Label{Scope: model.LabelScopeRepository, RepositoryID: &repos[i], Name: name, Color: "#64748b"}
+			errs <- raceCreate(ctx, r, target, l, done)
+		}()
+		go func() {
+			defer wg.Done()
+			<-checked
+			_, _, err := r.AssignRepo(ctx, w.P1, repos[i])
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("racing writer: %v", err)
+		}
+	}
+
+	for i, repo := range repos {
+		assigned := countRows(t, db, `SELECT count(*) FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`, w.P1, repo) > 0
+		labelled := countRows(t, db, `SELECT count(*) FROM labels WHERE repository_id = $1`, repo) > 0
+		if assigned && labelled {
+			t.Errorf("round %d: repository is assigned to P1 and has a label named like P1's own", i)
+		}
+	}
+}
+
+// TestDB_MoveProject_SerialisedWithNamespaceLabelCreate pins the same for a
+// project move and the creation of a label of the target namespace.
+func TestDB_MoveProject_SerialisedWithNamespaceLabelCreate(t *testing.T) {
+	ctx := context.Background()
+	db := dbtest.Migrated(t)
+	db.SetMaxOpenConns(40)
+	w := seedLabelWorld(t, db)
+	r := NewLabelRepository(db)
+
+	const rounds = 12
+	projects := make([]uuid.UUID, rounds)
+	for i := range projects {
+		projects[i] = newProject(t, db, w.N1, fmt.Sprintf("RACE%d", i))
+		w.label(t, db, model.LabelScopeProject, &projects[i], fmt.Sprintf("race%d", i))
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2*rounds)
+	for i := range projects {
+		i := i
+		name := fmt.Sprintf("race%d", i)
+		checked := make(chan struct{})
+		if i%2 == 1 {
+			close(checked)
+		}
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			var done chan<- struct{}
+			if i%2 == 0 {
+				done = checked
+			}
+			target := service.LabelTarget{Scope: model.LabelScopeNamespace, NamespaceID: &w.N2}
+			l := model.Label{Scope: model.LabelScopeNamespace, NamespaceID: &w.N2, Name: name, Color: "#64748b"}
+			errs <- raceCreate(ctx, r, target, l, done)
+		}()
+		go func() {
+			defer wg.Done()
+			<-checked
+			_, _, err := r.MoveProject(ctx, projects[i], w.N2)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("racing writer: %v", err)
+		}
+	}
+
+	for i, p := range projects {
+		moved := projectNamespace(t, db, p) == w.N2
+		labelled := countRows(t, db, `SELECT count(*) FROM labels WHERE scope = 'namespace' AND namespace_id = $1 AND name = $2`, w.N2, fmt.Sprintf("race%d", i)) > 0
+		if moved && labelled {
+			t.Errorf("round %d: the project is in N2, which has a label named like one of its own", i)
+		}
 	}
 }

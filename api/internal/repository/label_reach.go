@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -54,6 +55,54 @@ const repoLabelItemRefsQuery = `SELECT wi.id, wi.project_id FROM work_items wi
 		SELECT 1 FROM work_item_labels wil JOIN labels l ON l.id = wil.label_id
 		WHERE wil.work_item_id = wi.id AND l.repository_id = $1)
 	ORDER BY wi.created_at, wi.id`
+
+// projectLabelClashQuery returns the names of the project's ($1) labels that
+// share a name, without regard to case, with a label of the namespace ($2).
+const projectLabelClashQuery = `SELECT pl.name FROM labels pl
+	JOIN labels nl ON nl.scope = 'namespace' AND nl.namespace_id = $2 AND lower(nl.name) = lower(pl.name)
+	WHERE pl.scope = 'project' AND pl.project_id = $1
+	GROUP BY pl.name
+	ORDER BY lower(pl.name), pl.name`
+
+// lockProjectNamespaceQuery locks a live project and returns its namespace,
+// which is NULL for a project in none.
+const lockProjectNamespaceQuery = `SELECT namespace_id FROM projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`
+
+const setProjectNamespaceQuery = `UPDATE projects SET namespace_id = $2 WHERE id = $1 AND deleted_at IS NULL`
+
+// carriedOldLabelsQuery lists the labels of the old namespace ($2) that the
+// items of the project ($1), soft-deleted ones included, carry, each with the
+// label of the target namespace ($3) that has its name, if any.
+const carriedOldLabelsQuery = `SELECT ol.id, ol.name, ol.color, ol.description, tl.id
+	FROM labels ol
+	LEFT JOIN labels tl ON tl.scope = 'namespace' AND tl.namespace_id = $3 AND lower(tl.name) = lower(ol.name)
+	WHERE ol.scope = 'namespace' AND ol.namespace_id = $2 AND EXISTS (
+		SELECT 1 FROM work_item_labels wil JOIN work_items wi ON wi.id = wil.work_item_id
+		WHERE wil.label_id = ol.id AND wi.project_id = $1)
+	ORDER BY lower(ol.name), ol.id`
+
+const insertProjectLabelCopyQuery = `INSERT INTO labels (scope, project_id, name, color, description)
+	VALUES ('project', $1, $2, $3, $4) RETURNING id`
+
+// repointItemLabelsQuery moves the project's ($1) items from the label $2 to $3.
+const repointItemLabelsQuery = `UPDATE work_item_labels SET label_id = $3
+	WHERE label_id = $2 AND work_item_id IN (SELECT id FROM work_items WHERE project_id = $1)`
+
+// stripProjectLabelsOfRepositoriesQuery removes every repository label from
+// the items of the project ($1) and returns what it removed from live items.
+const stripProjectLabelsOfRepositoriesQuery = `WITH gone AS (
+		DELETE FROM work_item_labels wil USING labels l, work_items wi
+		WHERE l.id = wil.label_id AND l.scope = 'repository' AND wi.id = wil.work_item_id AND wi.project_id = $1
+		RETURNING wi.id AS item_id, wi.project_id, wi.deleted_at, wi.created_at,
+			l.id AS label_id, l.name, l.color, l.description, l.scope, l.repository_id
+	)
+	SELECT gone.item_id, gone.project_id, gone.label_id, gone.name, gone.color, gone.description, gone.scope,
+		sr.id, sr.name
+	FROM gone JOIN source_repositories sr ON sr.id = gone.repository_id
+	WHERE gone.deleted_at IS NULL
+	ORDER BY gone.created_at, gone.item_id, lower(gone.name), gone.label_id`
+
+const clearProjectRepoAssignmentsQuery = `DELETE FROM project_source_repositories WHERE project_id = $1`
 
 const deleteRepoLabelsQuery = `DELETE FROM labels WHERE repository_id = $1`
 
@@ -211,6 +260,127 @@ func (r *LabelRepository) DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]m
 		return nil, fmt.Errorf("committing repository delete: %w", err)
 	}
 	return refs, nil
+}
+
+// oldLabel is a label of the namespace a project leaves, which items of the
+// project carry, and the label of the target namespace with its name.
+type oldLabel struct {
+	id                       uuid.UUID
+	name, color, description string
+	target                   *uuid.UUID
+}
+
+func scanCarriedOldLabels(rows *sql.Rows) ([]oldLabel, error) {
+	defer rows.Close()
+	var out []oldLabel
+	for rows.Next() {
+		var l oldLabel
+		var target uuid.NullUUID
+		if err := rows.Scan(&l.id, &l.name, &l.color, &l.description, &target); err != nil {
+			return nil, fmt.Errorf("scanning carried namespace label: %w", err)
+		}
+		if target.Valid {
+			l.target = &target.UUID
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating carried namespace labels: %w", err)
+	}
+	return out, nil
+}
+
+// MoveProject moves the project to the namespace in one transaction. When one
+// of the project's own labels has the name of a label of the target namespace
+// it writes nothing and returns the names. Otherwise the namespace labels of
+// the old namespace that the project's items carry (soft-deleted items
+// included) become project labels with the same name, colour and description,
+// or give way to the target's label of that name; repository labels leave the
+// items (stripped lists them for the live ones) and the project's repository
+// assignments are cleared. It is model.ErrNotFound when the project is
+// unknown or soft-deleted.
+func (r *LabelRepository) MoveProject(ctx context.Context, projectID, toNamespaceID uuid.UUID) (clashNames []string, stripped []model.StrippedLabel, err error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("beginning project move: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	if _, err := tx.ExecContext(ctx, labelRuleLockSQL); err != nil {
+		return nil, nil, fmt.Errorf("taking label rule lock: %w", err)
+	}
+
+	var from uuid.NullUUID
+	if err := tx.QueryRowContext(ctx, lockProjectNamespaceQuery, projectID).Scan(&from); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, model.ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("locking project: %w", err)
+	}
+
+	rows, err := tx.QueryContext(ctx, projectLabelClashQuery, projectID, toNamespaceID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("checking project label names: %w", err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, nil, fmt.Errorf("scanning clashing label name: %w", err)
+		}
+		clashNames = append(clashNames, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, fmt.Errorf("iterating clashing label names: %w", err)
+	}
+	rows.Close()
+	if len(clashNames) > 0 {
+		return clashNames, nil, nil
+	}
+
+	if err := execExactlyOne(ctx, tx, setProjectNamespaceQuery, projectID, toNamespaceID); err != nil {
+		return nil, nil, fmt.Errorf("setting project namespace: %w", err)
+	}
+
+	if from.Valid {
+		rows, err := tx.QueryContext(ctx, carriedOldLabelsQuery, projectID, from.UUID, toNamespaceID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("listing carried namespace labels: %w", err)
+		}
+		carried, err := scanCarriedOldLabels(rows)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, ol := range carried {
+			replacement := ol.target
+			if replacement == nil {
+				var id uuid.UUID
+				if err := tx.QueryRowContext(ctx, insertProjectLabelCopyQuery, projectID, ol.name, ol.color, ol.description).Scan(&id); err != nil {
+					return nil, nil, fmt.Errorf("converting namespace label %q: %w", ol.name, err)
+				}
+				replacement = &id
+			}
+			if _, err := tx.ExecContext(ctx, repointItemLabelsQuery, projectID, ol.id, *replacement); err != nil {
+				return nil, nil, fmt.Errorf("re-pointing items from namespace label %q: %w", ol.name, err)
+			}
+		}
+	}
+
+	rows, err = tx.QueryContext(ctx, stripProjectLabelsOfRepositoriesQuery, projectID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("removing repository labels from items: %w", err)
+	}
+	stripped, err = scanStrippedLabels(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, clearProjectRepoAssignmentsQuery, projectID); err != nil {
+		return nil, nil, fmt.Errorf("clearing project source repositories: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("committing project move: %w", err)
+	}
+	return nil, stripped, nil
 }
 
 // execExactlyOne runs a statement that must change a row, and is

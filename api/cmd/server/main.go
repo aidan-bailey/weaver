@@ -270,7 +270,7 @@ func main() {
 		Members:     projectMemberRepo,
 		Encryptor:   encryptor,
 	})
-	namespaceService.SetSourceRepoAssignments(projectSourceRepoRepo)
+	namespaceService.SetProjectMover(labelRepo, workItemService)
 
 	// GitHub App (optional): lets namespaces sync repositories through
 	// installation tokens and pick repositories from an installation.

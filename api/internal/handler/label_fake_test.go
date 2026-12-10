@@ -51,9 +51,9 @@ type fakeLabelStore struct {
 	changes []fakeLabelChange
 	// fail makes the named method (GetByID, ListByOwner, ListReachingProject,
 	// WithRuleLock, Delete, ItemRefs, ChangeItemLabels, Peers, Insert, Update,
-	// AssignRepo, UnassignRepo, UnlinkRepo, DeleteRepo) return the error.
+	// AssignRepo, UnassignRepo, UnlinkRepo, DeleteRepo, MoveProject) return the error.
 	fail map[string]error
-	// beforeLock, when set, runs once as WithRuleLock (or AssignRepo) starts,
+	// beforeLock, when set, runs once as WithRuleLock (or AssignRepo, MoveProject) starts,
 	// before it takes the lock: the moment another request can slip in between
 	// a caller's earlier read and its locked write.
 	beforeLock func()
@@ -80,6 +80,7 @@ var (
 	_ service.LabelStore         = (*fakeLabelStore)(nil)
 	_ service.WorkItemLabelStore = (*fakeLabelStore)(nil)
 	_ service.RepoLabelOps       = (*fakeLabelStore)(nil)
+	_ service.ProjectMover       = (*fakeLabelStore)(nil)
 	_ model.LabelTx              = (*fakeLabelTx)(nil)
 )
 
@@ -560,19 +561,16 @@ func (s *fakeLabelStore) projectOfItem(item uuid.UUID) uuid.UUID {
 	return uuid.Nil
 }
 
-// stripRepoLabels detaches the labels of the repository from the items the
-// match accepts and returns what it removed, ordered by item then label name.
-// Items the store never heard of belong to no project and are skipped.
-func (s *fakeLabelStore) stripRepoLabels(repoID uuid.UUID, match func(item uuid.UUID) bool) []model.StrippedLabel {
+// stripLabelsWhere detaches every attached label the match accepts from the
+// items it accepts and returns what it removed, ordered by item then label
+// name. Items the store never heard of belong to no project and are skipped.
+func (s *fakeLabelStore) stripLabelsWhere(match func(item uuid.UUID, l model.Label) bool) []model.StrippedLabel {
 	var out []model.StrippedLabel
 	for item, ids := range s.attached {
-		if !match(item) {
-			continue
-		}
 		kept := []uuid.UUID{}
 		for _, id := range ids {
 			l, ok := s.labels[id]
-			if !ok || l.RepositoryID == nil || *l.RepositoryID != repoID {
+			if !ok || !match(item, l) {
 				kept = append(kept, id)
 				continue
 			}
@@ -590,6 +588,14 @@ func (s *fakeLabelStore) stripRepoLabels(repoID uuid.UUID, match func(item uuid.
 		return strings.ToLower(a.Label.Name) < strings.ToLower(b.Label.Name)
 	})
 	return out
+}
+
+// stripRepoLabels detaches the labels of the repository from the items the
+// match accepts.
+func (s *fakeLabelStore) stripRepoLabels(repoID uuid.UUID, match func(item uuid.UUID) bool) []model.StrippedLabel {
+	return s.stripLabelsWhere(func(item uuid.UUID, l model.Label) bool {
+		return match(item) && l.RepositoryID != nil && *l.RepositoryID == repoID
+	})
 }
 
 // AssignRepo assigns the repository unless one of its labels has the name of
@@ -714,4 +720,119 @@ func (s *fakeLabelStore) DeleteRepo(_ context.Context, repoID uuid.UUID) ([]mode
 		s.catalog.deleted[repoID] = true
 	}
 	return refs, nil
+}
+
+// MoveProject moves the project to the namespace: unless one of the project's
+// labels has the name of a label of the namespace (then it writes nothing and
+// returns the names), the old namespace's labels the project's items carry
+// become project labels (or the namespace's label of that name), repository
+// labels leave the items, and the assignments are cleared.
+func (s *fakeLabelStore) MoveProject(_ context.Context, projectID, toNamespaceID uuid.UUID) ([]string, []model.StrippedLabel, error) {
+	if hook := s.beforeLock; hook != nil {
+		s.beforeLock = nil
+		hook()
+	}
+	s.ruleMu.Lock()
+	defer s.ruleMu.Unlock()
+	defer s.lock()()
+	if err := s.fail["MoveProject"]; err != nil {
+		return nil, nil, err
+	}
+	p, ok := s.projects[projectID]
+	if !ok || p.Deleted {
+		return nil, nil, model.ErrNotFound
+	}
+	var names []string
+	for _, pl := range s.labels {
+		if pl.Scope != model.LabelScopeProject || *pl.ProjectID != projectID {
+			continue
+		}
+		for _, nl := range s.labels {
+			if nl.Scope == model.LabelScopeNamespace && *nl.NamespaceID == toNamespaceID && strings.EqualFold(pl.Name, nl.Name) {
+				names = append(names, pl.Name)
+				break
+			}
+		}
+	}
+	if len(names) > 0 {
+		sort.Slice(names, func(i, j int) bool {
+			if a, b := strings.ToLower(names[i]), strings.ToLower(names[j]); a != b {
+				return a < b
+			}
+			return names[i] < names[j]
+		})
+		return names, nil, nil
+	}
+
+	oldNamespace := p.NamespaceID
+	p.NamespaceID = &toNamespaceID
+	s.projects[projectID] = p
+
+	inProject := func(item uuid.UUID) bool { return s.projectOfItem(item) == projectID }
+	repoint := map[uuid.UUID]uuid.UUID{} // an old label -> its replacement
+	if oldNamespace != nil {
+		old := []model.Label{}
+		for item, ids := range s.attached {
+			if !inProject(item) {
+				continue
+			}
+			for _, id := range ids {
+				l := s.labels[id]
+				if l.Scope == model.LabelScopeNamespace && *l.NamespaceID == *oldNamespace {
+					if _, done := repoint[id]; !done {
+						repoint[id] = uuid.Nil
+						old = append(old, l)
+					}
+				}
+			}
+		}
+		for _, ol := range old {
+			target := uuid.Nil
+			for _, nl := range s.labels {
+				if nl.Scope == model.LabelScopeNamespace && *nl.NamespaceID == toNamespaceID && strings.EqualFold(nl.Name, ol.Name) {
+					target = nl.ID
+				}
+			}
+			if target == uuid.Nil {
+				pid := projectID
+				c := model.Label{
+					ID: uuid.New(), Scope: model.LabelScopeProject, ProjectID: &pid,
+					Name: ol.Name, Color: ol.Color, Description: ol.Description,
+					CreatedAt: s.tick(),
+				}
+				c.UpdatedAt = c.CreatedAt
+				s.labels[c.ID] = c
+				target = c.ID
+			}
+			repoint[ol.ID] = target
+		}
+		for item, ids := range s.attached {
+			if !inProject(item) {
+				continue
+			}
+			for i, id := range ids {
+				if to, ok := repoint[id]; ok {
+					ids[i] = to
+				}
+			}
+			s.attached[item] = ids
+		}
+	}
+
+	stripped := s.stripLabelsWhere(func(item uuid.UUID, l model.Label) bool {
+		return inProject(item) && l.Scope == model.LabelScopeRepository
+	})
+	for key := range s.assigned {
+		if key[0] == projectID {
+			delete(s.assigned, key)
+		}
+	}
+	if s.assignments != nil {
+		for key := range s.assignments.pairs {
+			if key[0] == projectID {
+				delete(s.assignments.pairs, key)
+			}
+		}
+	}
+	return nil, stripped, nil
 }

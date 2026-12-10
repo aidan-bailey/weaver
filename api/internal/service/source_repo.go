@@ -62,7 +62,6 @@ type LabelStripRecorder interface {
 type ProjectSourceRepoRepository interface {
 	IsAssigned(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
 	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error)
-	UnassignAllForProject(ctx context.Context, projectID uuid.UUID) error
 }
 
 // SourceRepoNamespaceLookup resolves a namespace slug and lists every namespace.

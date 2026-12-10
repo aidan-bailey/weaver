@@ -992,6 +992,7 @@ func TestMigrateProject_Success(t *testing.T) {
 	projectRepo.projects = []model.Project{
 		{ID: uuid.New(), Key: "PROJ", Name: "Test Project", NamespaceID: &fromNs.ID},
 	}
+	svc.SetProjectMover(&fakeProjectMover{projects: projectRepo}, &srFakeStripRecorder{})
 
 	err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target")
 	if err != nil {
@@ -1186,28 +1187,112 @@ func TestListUserNamespaces_AdminHideDisabledSeesAll(t *testing.T) {
 		t.Fatalf("expected 2 namespaces (hide disabled), got %d", len(namespaces))
 	}
 }
-func TestMigrateProject_ClearsSourceRepoAssignments(t *testing.T) {
-	svc, nsRepo, memberRepo, projectRepo, userRepo, _ := newTestNamespaceServiceWithSettings()
-	info := nsAdminAuthInfo()
-	userRepo.addUser(model.RoleAdmin)
+// fakeProjectMover is a ProjectMover that sets the project's namespace in the
+// mock project repository, or returns what the test set.
+type fakeProjectMover struct {
+	projects *mockNamespaceProjectRepo
+	clash    []string
+	stripped []model.StrippedLabel
+	err      error
+	calls    [][2]uuid.UUID
+}
 
+func (f *fakeProjectMover) MoveProject(ctx context.Context, projectID, toNamespaceID uuid.UUID) ([]string, []model.StrippedLabel, error) {
+	f.calls = append(f.calls, [2]uuid.UUID{projectID, toNamespaceID})
+	if f.err != nil || len(f.clash) > 0 {
+		return f.clash, nil, f.err
+	}
+	if f.projects != nil {
+		if err := f.projects.SetNamespaceID(ctx, projectID, toNamespaceID); err != nil {
+			return nil, nil, err
+		}
+	}
+	return nil, f.stripped, nil
+}
+
+// migrationWorld sets up project PROJ in namespace source and an empty
+// namespace target, with an owner of both.
+func migrationWorld(t *testing.T) (svc *NamespaceService, projectRepo *mockNamespaceProjectRepo, info *model.AuthInfo, projectID, targetID uuid.UUID) {
+	t.Helper()
+	svc, nsRepo, memberRepo, projectRepo, userRepo, _ := newTestNamespaceServiceWithSettings()
+	info = nsAdminAuthInfo()
+	userRepo.addUser(model.RoleAdmin)
 	fromNs := &model.Namespace{ID: uuid.New(), Slug: "source", DisplayName: "Source"}
 	toNs := &model.Namespace{ID: uuid.New(), Slug: "target", DisplayName: "Target"}
 	nsRepo.Create(context.Background(), fromNs)
 	nsRepo.Create(context.Background(), toNs)
 	memberRepo.Add(context.Background(), &model.NamespaceMember{NamespaceID: fromNs.ID, UserID: info.UserID, Role: model.NamespaceRoleOwner})
 	memberRepo.Add(context.Background(), &model.NamespaceMember{NamespaceID: toNs.ID, UserID: info.UserID, Role: model.NamespaceRoleOwner})
-	projectID := uuid.New()
+	projectID = uuid.New()
 	projectRepo.projects = []model.Project{{ID: projectID, Key: "PROJ", Name: "Test Project", NamespaceID: &fromNs.ID}}
+	return svc, projectRepo, info, projectID, toNs.ID
+}
 
-	assignments := newSRFakeAssignments(newSRFakeCatalog())
-	svc.SetSourceRepoAssignments(assignments)
+func TestMigrateProject_MovesThroughTheMoverAndRecordsStrips(t *testing.T) {
+	svc, projectRepo, info, projectID, targetID := migrationWorld(t)
+	stripped := []model.StrippedLabel{{WorkItemID: uuid.New(), ProjectID: projectID}}
+	mover := &fakeProjectMover{projects: projectRepo, stripped: stripped}
+	rec := &srFakeStripRecorder{}
+	svc.SetProjectMover(mover, rec)
 
 	if err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target"); err != nil {
 		t.Fatalf("MigrateProject: %v", err)
 	}
-	if len(assignments.cleared) != 1 || assignments.cleared[0] != projectID {
-		t.Fatalf("cleared = %v, want [%s]", assignments.cleared, projectID)
+	if len(mover.calls) != 1 || mover.calls[0] != [2]uuid.UUID{projectID, targetID} {
+		t.Errorf("mover calls = %v, want one for the project and the target namespace", mover.calls)
+	}
+	if len(rec.stripped) != 1 || len(rec.stripped[0]) != 1 || rec.stripped[0][0].WorkItemID != stripped[0].WorkItemID {
+		t.Errorf("recorded strips = %v, want the mover's", rec.stripped)
+	}
+}
+
+func TestMigrateProject_LabelClash(t *testing.T) {
+	svc, projectRepo, info, _, _ := migrationWorld(t)
+	from := *projectRepo.projects[0].NamespaceID
+	mover := &fakeProjectMover{projects: projectRepo, clash: []string{"urgent", "Docs"}}
+	rec := &srFakeStripRecorder{}
+	svc.SetProjectMover(mover, rec)
+	detacher := &fakeSubItemDetacher{}
+	svc.SetSubItemDetacher(detacher)
+
+	err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target")
+	var keyed *model.KeyedError
+	if !errors.Is(err, model.ErrConflict) || !errors.As(err, &keyed) || keyed.Key != "project_label_clash" ||
+		keyed.Params["names"] != "urgent, Docs" || keyed.Params["namespace"] != "target" {
+		t.Fatalf("error = %v, want a project_label_clash conflict naming urgent, Docs and target", err)
+	}
+	if *projectRepo.projects[0].NamespaceID != from {
+		t.Errorf("a blocked move changed the namespace")
+	}
+	if len(rec.stripped) != 0 || len(detacher.called) != 0 {
+		t.Errorf("a blocked move recorded strips %v and detached %v", rec.stripped, detacher.called)
+	}
+}
+
+func TestMigrateProject_MoverFailure(t *testing.T) {
+	svc, projectRepo, info, _, _ := migrationWorld(t)
+	boom := errors.New("boom")
+	rec := &srFakeStripRecorder{}
+	svc.SetProjectMover(&fakeProjectMover{projects: projectRepo, err: boom}, rec)
+	detacher := &fakeSubItemDetacher{}
+	svc.SetSubItemDetacher(detacher)
+
+	if err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target"); !errors.Is(err, boom) {
+		t.Fatalf("error = %v, want the mover's", err)
+	}
+	if len(rec.stripped) != 0 || len(detacher.called) != 0 {
+		t.Errorf("a failed move recorded strips %v and detached %v", rec.stripped, detacher.called)
+	}
+}
+
+func TestMigrateProject_RefusesWithoutMover(t *testing.T) {
+	svc, projectRepo, info, _, _ := migrationWorld(t)
+	from := *projectRepo.projects[0].NamespaceID
+	if err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target"); err == nil {
+		t.Fatal("MigrateProject succeeded with no mover configured")
+	}
+	if *projectRepo.projects[0].NamespaceID != from {
+		t.Errorf("the project moved with no mover")
 	}
 }
 
@@ -1227,6 +1312,7 @@ func TestMigrateProject_DetachesCrossProjectSubItems(t *testing.T) {
 
 	detacher := &fakeSubItemDetacher{}
 	svc.SetSubItemDetacher(detacher)
+	svc.SetProjectMover(&fakeProjectMover{projects: projectRepo}, &srFakeStripRecorder{})
 
 	if err := svc.MigrateProject(context.Background(), info, "PROJ", "source", "target"); err != nil {
 		t.Fatalf("MigrateProject: %v", err)

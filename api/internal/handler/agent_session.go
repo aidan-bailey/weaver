@@ -391,6 +391,21 @@ func (h *AgentSessionHandler) Turns(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// Mockup handles GET …/agent-session/mockup: the companion's page, as loom
+// answers it. Nothing here logs the body.
+func (h *AgentSessionHandler) Mockup(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Mockup(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session mockup")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
 // Send handles POST …/agent-session/send
 func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)

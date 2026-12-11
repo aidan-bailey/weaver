@@ -285,6 +285,9 @@ type ashLoom struct {
 	answerErr  error
 	sent       string
 	turnsQuery url.Values
+	turnsErr   error
+	mockupRaw  string
+	mockupErr  error
 	launch     loom.LaunchDefaults
 	launchErr  error
 	created    []loom.CreateRequest
@@ -308,7 +311,16 @@ func (f *ashLoom) Session(context.Context, int64) (json.RawMessage, loom.Session
 }
 func (f *ashLoom) Turns(_ context.Context, _ int64, q url.Values) (json.RawMessage, error) {
 	f.turnsQuery = q
+	if f.turnsErr != nil {
+		return nil, f.turnsErr
+	}
 	return json.RawMessage(`{"turns":[{"id":1}],"earlier":null}`), nil
+}
+func (f *ashLoom) Mockup(context.Context, int64) (json.RawMessage, error) {
+	if f.mockupErr != nil {
+		return nil, f.mockupErr
+	}
+	return json.RawMessage(f.mockupRaw), nil
 }
 func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
 	f.sent = string(b)
@@ -438,6 +450,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/", e.h.Get)
 		r.Post("/", e.h.Start)
 		r.Get("/turns", e.h.Turns)
+		r.Get("/mockup", e.h.Mockup)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
@@ -1560,5 +1573,102 @@ func TestAgentSessionStart_AgentBotCantPickEnv(t *testing.T) {
 	}
 	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "CLASH,N_DEF,R_ONLY" {
 		t.Fatalf("a bot start gets the defaults: %q", got)
+	}
+}
+
+// --- mockup ---
+
+const ashMockupPage = `{"screen":"layout.html","changed":"2026-12-11T10:00:00Z","html":"<h2>hi</h2>"}`
+
+func TestAgentSessionHandler_Mockup(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("mockup before start: %d %s", w.Code, w.Body.String())
+	}
+
+	e.startAgent(t)
+	e.loom.mockupRaw = ashMockupPage
+	w = e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+	var page struct {
+		Screen string `json:"screen"`
+		HTML   string `json:"html"`
+	}
+	srData(t, w, &page)
+	if w.Code != http.StatusOK || page.Screen != "layout.html" || page.HTML != "<h2>hi</h2>" {
+		t.Fatalf("mockup: %d %s", w.Code, w.Body.String())
+	}
+
+	// A user with no project role is refused as the turns route refuses them.
+	stranger := e.user("")
+	turns := e.serve(http.MethodGet, ashBase+"/turns", "", stranger)
+	w = e.serve(http.MethodGet, ashBase+"/mockup", "", stranger)
+	if w.Code == http.StatusOK || w.Code != turns.Code {
+		t.Fatalf("stranger: mockup %d, turns %d", w.Code, turns.Code)
+	}
+}
+
+func TestAgentSessionHandler_Mockup_LoomErrors(t *testing.T) {
+	rejected := &loom.RejectedError{Status: 409, Message: "no brainstorm companion is running in this session's worktree"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"unreachable", loom.ErrUnreachable, http.StatusServiceUnavailable, "loom_unreachable"},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.startAgent(t)
+			if tc.wantStatus == 0 {
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", viewer)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for ErrUnauthorized: %d %s", turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.mockupErr = tc.err
+			w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("mockup: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the mockup route answers 404 for a session that is live, so
+// the read must not end the row the way the turns route does.
+func TestAgentSessionHandler_Mockup_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.mockupErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_mockup_unavailable" {
+		t.Fatalf("mockup: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", viewer)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -542,6 +542,7 @@ func (f *asFakeLoom) Chats(context.Context, int64) (loom.Chats, error) {
 	f.calls = append(f.calls, "chats")
 	return f.chats, f.chatsErr
 }
+func (f *asFakeLoom) Mockup(context.Context, int64) (json.RawMessage, error) { return nil, nil }
 func (f *asFakeLoom) ChatTurns(_ context.Context, _ int64, of, agent, before string) (loom.ChatPage, error) {
 	f.calls = append(f.calls, "turns")
 	f.turnsCalls = append(f.turnsCalls, of+"|"+agent+"|"+before)

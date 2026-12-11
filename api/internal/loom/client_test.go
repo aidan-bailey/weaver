@@ -238,6 +238,29 @@ func TestTurnsSendAnswerKill(t *testing.T) {
 	}
 }
 
+func TestMockup(t *testing.T) {
+	s, c := newStub(t)
+	page := `{"screen":"layout.html","changed":"2026-12-11T10:00:00Z","html":"` + strings.Repeat("x", 1<<20) + `"}`
+	s.on("GET", "/api/v1/sessions/7/mockup/page", 200, page)
+	raw, err := c.Mockup(context.Background(), 7)
+	if err != nil || string(raw) != page {
+		t.Fatalf("mockup: %d bytes, %v", len(raw), err)
+	}
+	s.on("GET", "/api/v1/sessions/8/mockup/page", 409, `{"error":"no brainstorm companion is running in this session's worktree"}`)
+	var rej *RejectedError
+	if _, err := c.Mockup(context.Background(), 8); !errors.As(err, &rej) || rej.Status != 409 || !strings.Contains(rej.Message, "no brainstorm companion") {
+		t.Fatalf("409: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/9/mockup/page", 404, `{"error":"not found"}`)
+	if _, err := c.Mockup(context.Background(), 9); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("404: %v", err)
+	}
+	s.on("GET", "/api/v1/sessions/10/mockup/page", 504, ``)
+	if _, err := c.Mockup(context.Background(), 10); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("504: %v", err)
+	}
+}
+
 func TestErrorMapping(t *testing.T) {
 	cases := []struct {
 		status int

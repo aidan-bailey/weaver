@@ -44,6 +44,9 @@ docker/data/
 # loom local data
 .loom/
 
+# brainstorming's visual companion (screens and state)
+.superpowers/
+
 # nix build output
 /result
 /result-*

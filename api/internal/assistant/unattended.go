@@ -104,8 +104,15 @@ func DecideUnattended(tool string, input json.RawMessage) UnattendedDecision {
 
 // decideElements checks every element of top[key], an array of objects, and
 // reports the forbidden fields of all of them together, else the first
-// unknown field.
+// unknown field. Any other top-level key is refused first: the tools' JSON
+// decoding matches a key case-insensitively, so an "Updates" beside "updates"
+// could carry what the check never read.
 func decideElements(tool string, top map[string]json.RawMessage, key string, allowed []string) UnattendedDecision {
+	for _, field := range sortedKeys(top) {
+		if field != key {
+			return refuseUnattended(RunRefusedUnknownField, "tool", tool, "field", field)
+		}
+	}
 	var elements []map[string]json.RawMessage
 	if err := json.Unmarshal(top[key], &elements); err != nil {
 		return refuseUnattended(RunRefusedInput, "tool", tool)

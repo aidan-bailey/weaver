@@ -24,11 +24,17 @@ func TestDecideUnattended(t *testing.T) {
 		{"update_items forbidden due_date", "update_items", `{"updates":[{"items":["A-1"],"due_date":"none"}]}`, false, RunRefusedFields},
 		{"update_items unknown field", "update_items", `{"updates":[{"items":["A-1"],"colour":"red"}]}`, false, RunRefusedUnknownField},
 		{"update_items without updates", "update_items", `{}`, false, RunRefusedInput},
+		{"update_items second-cased updates key", "update_items",
+			`{"updates":[{"items":["A-1"],"priority":"high"}],"Updates":[{"items":["A-1"],"status":"Done"}]}`, false, RunRefusedUnknownField},
+		{"update_items unknown top-level key", "update_items", `{"updates":[{"items":["A-1"],"title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},
 		{"update_items element not an object", "update_items", `{"updates":["A-1"]}`, false, RunRefusedInput},
 		{"create_items allowed fields", "create_items",
 			`{"items":[{"project":"A","title":"t","type":"bug","relations":[{"type":"blocks","target":"A-1"}],"ref":"r"}]}`, true, ""},
 		{"create_items forbidden assignee", "create_items", `{"items":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedFields},
 		{"create_items unknown field", "create_items", `{"items":[{"project":"A","title":"t","estimate_minutes":5}]}`, false, RunRefusedUnknownField},
+		{"create_items second-cased items key", "create_items",
+			`{"items":[{"project":"A","title":"t"}],"ITEMS":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedUnknownField},
+		{"create_items unknown top-level key", "create_items", `{"items":[{"project":"A","title":"t"}],"dry_run":true}`, false, RunRefusedUnknownField},
 		{"split_item allowed", "split_item", `{"anything":1}`, true, ""},
 		{"split_item allowed without input", "split_item", ``, true, ""},
 		{"relate_items allowed", "relate_items", `not json`, true, ""},
@@ -208,5 +214,15 @@ func TestDecideUnattended_ClassifiesEveryCreateItemsField(t *testing.T) {
 		if !slices.Contains(createItemsFields, p) && !slices.Contains(unattendedForbiddenFields, p) {
 			t.Errorf("create_items property %q is neither allowed nor forbidden for an unattended run", p)
 		}
+	}
+}
+
+// A top-level key beside updates or items is refused by name, before any
+// element is read: a JSON decoder may match a differently cased key to the
+// same field.
+func TestDecideUnattended_ExtraTopLevelKeyNamed(t *testing.T) {
+	got := DecideUnattended("update_items", json.RawMessage(`{"updates":[{"items":["A-1"]}],"Updates":[{"items":["A-1"],"status":"Done"}]}`))
+	if got.Allow || got.Reason != RunRefusedUnknownField || got.Params["field"] != "Updates" || got.Params["tool"] != "update_items" {
+		t.Fatalf("got %+v, want an %q refusal naming Updates", got, RunRefusedUnknownField)
 	}
 }

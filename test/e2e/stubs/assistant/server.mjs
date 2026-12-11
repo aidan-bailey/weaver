@@ -19,6 +19,14 @@
 //                     first action of the first transition, naming workflow and transition by
 //                     ID, applies it with PATCH if allowed and replies "Updated it.", else
 //                     "Left it.".
+//   A turn whose text leads with <skill name="stub-run" …> plays a transition action's run
+//   (the item comes from the page context): it asks approval of four calls in order, applies the
+//   two the API allows with the conversation's key, and replies "Run done.":
+//     1. update_items priority → high                  (allowed)
+//     2. update_items status → done                    (refused: status)
+//     3. add_comments editing an existing comment      (refused: comment edit)
+//     4. add_comments a new comment "Stub run hand-off." (allowed)
+//   A skill block named "stub-run-fail" ends the turn with an error event (turn_failed) instead.
 // The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
 // adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
@@ -176,6 +184,41 @@ async function agenticWorkflowTurn(c, proc, text, draft, alive) {
   return 'Updated it.'
 }
 
+const RUN_COMMENT = 'Stub run hand-off.'
+// A work item's display ID, optionally namespace-qualified, split into the API path's parts.
+const DISPLAY_ID = /^(?:([a-z0-9-]+)\/)?([A-Z][A-Z0-9]*)-(\d+)$/
+
+// runTurn plays the "stub-run" script; it resolves to the reply, or null when the turn was cancelled.
+async function runTurn(c, proc, preamble, alive) {
+  const item = preamble.match(ITEM_PAGE)?.[1]
+  const id = item?.match(DISPLAY_ID)
+  if (!id) return 'No work item page.'
+  const itemPath = `/${id[1] ?? 'default'}/projects/${id[2]}/items/${id[3]}`
+  const steps = [
+    {
+      tool: 'update_items',
+      input: { updates: [{ items: [item], priority: 'high' }] },
+      apply: () => weaverCall(proc, 'PATCH', itemPath, { priority: 'high' }),
+    },
+    { tool: 'update_items', input: { updates: [{ items: [item], status: 'done' }] } },
+    {
+      tool: 'add_comments',
+      input: { edits: [{ item, comment_id: '00000000-0000-0000-0000-000000000000', body: 'x' }] },
+    },
+    {
+      tool: 'add_comments',
+      input: { comments: [{ item, body: RUN_COMMENT }] },
+      apply: () => weaverCall(proc, 'POST', `${itemPath}/comments`, { body: RUN_COMMENT }),
+    },
+  ]
+  for (const step of steps) {
+    const outcome = await askApproval(c, proc, step.tool, step.tool, step.input)
+    if (outcome === 'cancelled' || !alive()) return null
+    if (outcome === 'allowed' && step.apply) await step.apply()
+  }
+  return 'Run done.'
+}
+
 async function playTurn(c, proc, record) {
   const text = record.text
   // A skill turn leads with its <skill …>…</skill> block, ahead of the page context: the trigger words match only what the person typed.
@@ -194,6 +237,27 @@ async function playTurn(c, proc, record) {
   record.key_email = proc.email
   if (!alive()) return
   emit(c, { type: 'tool_finished', tool_use_id: toolUse, tool: 'get_items' })
+  const skill = text.match(/^<skill name="([^"]*)"/)?.[1]
+  if (skill === 'stub-run-fail') {
+    emit(c, { type: 'error', code: 'turn_failed' })
+    c.inFlight = false
+    emit(c, { type: 'turn_done' })
+    return
+  }
+  if (skill === 'stub-run') {
+    const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
+    let done
+    try {
+      done = await runTurn(c, proc, preamble, alive)
+    } catch (err) {
+      done = `Stub error: ${err.message}`
+    }
+    if (done === null) return
+    emit(c, { type: 'text_done', text: done })
+    c.inFlight = false
+    emit(c, { type: 'turn_done' })
+    return
+  }
   let reply = 'Stub reply.'
   if (/table/i.test(userText)) reply = WIDE_REPLY
   // "link /some/path" replies with a link to that path on Weaver's web URL, as the agent builds them.

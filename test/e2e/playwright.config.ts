@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -48,11 +48,19 @@ export default defineConfig({
       dependencies: ['admin'],
     },
     {
+      // Transition actions that run an assistant skill: the spec switches the same global
+      // assistant_enabled setting, so it runs after admin-assistant, never beside it.
+      name: 'admin-assistant-runs',
+      testMatch: /assistant-runs/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin', 'admin-assistant'],
+      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs'],
     },
     {
       name: 'chromium',

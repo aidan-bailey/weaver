@@ -208,10 +208,18 @@ func (s *AssistantService) RunInFlight(ctx context.Context, conv uuid.UUID) (boo
 
 // ReattachRun marks conv's current turn as runID's, for a run whose turn
 // outlived an API restart. Call it before ResumeConsumers, which keeps the
-// state's turn generation.
+// state's turn generation. Another run's mark already there is stale: that
+// run ends with chat_stopped.
 func (s *AssistantService) ReattachRun(conv, runID uuid.UUID) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := s.state(conv)
+	if st.run != nil && st.run.id == runID {
+		st.run.turnGen = st.turnGen
+		s.mu.Unlock()
+		return
+	}
+	stale := takeRun(st)
 	st.run = &assistantRunMark{id: runID, turnGen: st.turnGen}
+	s.mu.Unlock()
+	s.runChatStopped(conv, stale)
 }

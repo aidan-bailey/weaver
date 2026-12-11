@@ -475,3 +475,77 @@ func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
 	}
 	e.assertStoppedOnce(t)
 }
+
+// A mark whose turn's end was never read (its consumer never resumed) is
+// stale: the next turn on the chat replaces it and ends that run once.
+func TestRunTurn_SendOverAStaleMarkEndsThatRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	if _, err := e.svc.Send(ctx, e.admin, e.conv, "hello", nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, "chat_stopped"}) {
+		t.Fatalf("hook %+v", got)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	e.waitTurnDone(t)
+	settle()
+	if got := e.hooks.endedCopy(); len(got) != 1 {
+		t.Fatalf("hook called %d times: %+v", len(got), got)
+	}
+}
+
+// A new run's turn over a stale mark ends the stale run, and its own mark
+// is the one its turn_done reports.
+func TestStartRun_OverAStaleMarkEndsThatRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	stale := uuid.New()
+	e.svc.ReattachRun(e.conv, stale)
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "stale run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{stale, e.conv, "chat_stopped"}) {
+		t.Fatalf("hook %+v", got)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	eventually(t, "run ended", func() bool { return len(e.hooks.endedCopy()) == 2 })
+	settle()
+	got := e.hooks.endedCopy()
+	if len(got) != 2 || got[1] != (runEnd{e.turn.RunID, e.conv, ""}) {
+		t.Fatalf("hooks %+v", got)
+	}
+}
+
+// ReattachRun over another run's mark ends that run once and keeps the new
+// mark; reattaching the same run again ends nothing.
+func TestReattachRun_OverAnotherRunsMarkEndsIt(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	k := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, e.conv, &k)
+	_ = e.repo.SetProgress(ctx, e.conv, "e1", 7)
+	e.runner.live[e.conv] = true
+	e.runner.inFlight[e.conv] = true
+	old := uuid.New()
+	e.svc.ReattachRun(e.conv, old)
+	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	eventually(t, "old run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{old, e.conv, "chat_stopped"}) {
+		t.Fatalf("hook %+v", got)
+	}
+	if err := e.svc.ResumeConsumers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 8, Type: assistant.EventTurnDone})
+	eventually(t, "new run ended", func() bool { return len(e.hooks.endedCopy()) == 2 })
+	settle()
+	got := e.hooks.endedCopy()
+	if len(got) != 2 || got[1] != (runEnd{e.turn.RunID, e.conv, ""}) {
+		t.Fatalf("hooks %+v", got)
+	}
+}

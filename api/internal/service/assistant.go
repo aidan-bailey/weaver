@@ -743,7 +743,8 @@ func assistantTurnText(text string) (string, error) {
 // turn is that run's: it always starts a fresh process (stopping a live one,
 // so no "approve for this chat" carries over), the conversation's state is
 // marked as the run's before SendTurn, and the stored message carries the
-// run. A user's turn clears any mark a run left behind.
+// run. A mark a run left behind (its turn's end never read) is replaced, and
+// that stale run ends with chat_stopped.
 func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
@@ -770,8 +771,10 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 	if run != nil {
 		run.turnGen = st.turnGen // marked before SendTurn, so the turn's first event is the run's
 	}
+	stale := takeRun(st)
 	st.run = run
 	s.mu.Unlock()
+	s.runChatStopped(id, stale)
 	sent := false
 	defer func() {
 		if !sent {

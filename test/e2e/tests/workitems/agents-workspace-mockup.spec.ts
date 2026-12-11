@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { clearStubMockup, loomSessionId, setStubMockup, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { clearStubMockup, loomSessionId, sendAgentReply, setStubMockup, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -167,12 +167,25 @@ test.describe('Agents workspace mockup', () => {
 
   test("widening gives the mockup the conversation's place", async ({ page, request, testUser, testProject }) => {
     test.setTimeout(60_000);
-    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
       await setStubMockup(request, sessionId, { screen: 'layout.html', html: fullPage('Which layout works better?') });
+      // Enough turns for the list to scroll.
+      for (let i = 1; i <= 6; i++) {
+        await sendAgentReply(request, testUser.token, testProject.key, itemNumber, `Reply ${i}: ${'a long enough line of words '.repeat(12)}`);
+      }
       await page.goto(path);
       const column = columnOf(page);
       await expect(column).toBeVisible({ timeout: 15000 });
       const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
+      // Scroll the turn list away from both ends: the widened form must leave it where it was.
+      const turns = page.getByText(FIRST_TURN).locator('xpath=ancestor::div[contains(@class,"overflow-y-auto")][1]');
+      await expect(turns.getByText('Reply 6:').last()).toBeVisible({ timeout: 15000 });
+      const middle = await turns.evaluate((el) => {
+        el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2);
+        return el.scrollTop;
+      });
+      expect(middle).toBeGreaterThan(0);
+      expect(await turns.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(middle + 20);
       await reply.fill('half a thought');
       await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
 
@@ -184,15 +197,20 @@ test.describe('Agents workspace mockup', () => {
       await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
       await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toHaveCount(0);
 
+      // A turn that lands while the list is hidden must not move the reader either.
+      await sendAgentReply(request, testUser.token, testProject.key, itemNumber, `Reply 7: ${'a late line '.repeat(8)}`);
+      await expect(turns.getByText('Reply 7:').last()).toBeAttached({ timeout: 20000 });
+
       await column.getByRole('button', { name: 'Show chat', exact: true }).click();
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect.poll(() => turns.evaluate((el) => el.scrollTop)).toBe(middle);
       await expect(reply).toHaveValue('half a thought');
       await expect(column).toBeVisible();
       await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toBeVisible();
-      // Beside the chat again: the column is to the right of the turn.
-      const turnBox = await page.getByText(FIRST_TURN).boundingBox();
+      // Beside the chat again: the column is to the right of the turns.
+      const turnsBox = await turns.boundingBox();
       const columnBox = await column.boundingBox();
-      expect(columnBox!.x).toBeGreaterThan(turnBox!.x + turnBox!.width - 1);
+      expect(columnBox!.x).toBeGreaterThan(turnsBox!.x + turnsBox!.width - 1);
     });
   });
 

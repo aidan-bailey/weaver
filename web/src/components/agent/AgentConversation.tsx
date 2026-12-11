@@ -17,12 +17,14 @@ const BOTTOM_MARGIN = 48
 interface Metrics {
   atBottom: boolean
   fromBottom: number
+  top: number
 }
 
 function measure(el: HTMLElement): Metrics {
   return {
     atBottom: el.scrollTop + el.clientHeight >= el.scrollHeight - BOTTOM_MARGIN,
     fromBottom: el.scrollHeight - el.scrollTop,
+    top: el.scrollTop,
   }
 }
 
@@ -59,11 +61,23 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
   }, [signature, held, load])
 
   const pane = useRef<HTMLDivElement>(null)
-  const metrics = useRef<Metrics>({ atBottom: true, fromBottom: 0 })
+  const metrics = useRef<Metrics>({ atBottom: true, fromBottom: 0, top: 0 })
   const anchored = useRef<HeldTurns | undefined>(undefined)
+  // While a cover hides the list it has no size: it is not measured, anchored or scrolled then, and the offset the
+  // reader last left it at (`metrics.top`) is put back when the cover goes.
+  const covered = cover != null
+  const wasCovered = useRef(false)
+  useLayoutEffect(() => {
+    if (covered) {
+      wasCovered.current = true
+      return
+    }
+    if (pane.current !== null && wasCovered.current) pane.current.scrollTop = metrics.current.top
+    wasCovered.current = false
+  }, [covered])
   useLayoutEffect(() => {
     const el = pane.current
-    if (el === null || held === anchored.current) return
+    if (el === null || covered || held === anchored.current) return
     anchored.current = held
     if (landed === 'newest' || (landed === 'refresh' && metrics.current.atBottom)) {
       el.scrollTop = el.scrollHeight
@@ -71,7 +85,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
       el.scrollTop = el.scrollHeight - metrics.current.fromBottom
     }
     metrics.current = measure(el)
-  }, [held, landed])
+  }, [held, landed, covered])
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3">
@@ -80,7 +94,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
         onScroll={() => {
           if (pane.current !== null) metrics.current = measure(pane.current)
         }}
-        hidden={cover != null}
+        hidden={covered}
         className="min-h-24 flex-1 overflow-y-auto overscroll-contain pr-1"
       >
         {held !== undefined && held.skipped > 0 && <p className={`text-xs ${MUTED}`}>{t('agent.turns.skipped')}</p>}

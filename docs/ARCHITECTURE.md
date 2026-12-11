@@ -774,7 +774,9 @@ sub-item hierarchy: they never change a parent, a child or a progress rollup. Mi
 Blocked state is computed on read, never stored. An *open* item is one whose category is not
 `done` or `cancelled`; an item is *blocked* when it is open and has an open blocker, and *ready*
 when it is in `todo` with none. `blocker_summary.open` and `sub_item_summary.blocked` are filled
-in batches by `enrichWorkItemsWithHierarchy` (`api/internal/service/sub_item.go`), and the list
+in batches by `enrichWorkItemsWithHierarchy` (`api/internal/service/sub_item.go`); the sub-items
+endpoint's rows (`model.SubItemDetail`) get their own `blocker_summary` from
+`attachSubItemBlockerSummaries` in the same file, since they aren't work items. The list
 filter `dependency=blocked|ready` (`is:blocked` / `is:ready` in search) runs the same tests in
 SQL. Creating a blocking link walks the existing edges with a recursive CTE and rejects a link
 that would close a loop (`relation_cycle`) or whose chain passes `model.MaxBlockingPathDepth`

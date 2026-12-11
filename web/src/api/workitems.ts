@@ -32,6 +32,7 @@ export interface SubItemDetail {
   assignee_display_name?: string | null
   position: number
   sub_item_summary?: SubItemSummary | null
+  blocker_summary?: BlockerSummary
 }
 
 export interface SubItemListResponse {

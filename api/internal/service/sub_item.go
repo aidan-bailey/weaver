@@ -86,6 +86,7 @@ func (s *WorkItemService) ListSubItems(ctx context.Context, info *model.AuthInfo
 			visible = append(visible, allChildren[i])
 		}
 	}
+	s.attachSubItemBlockerSummaries(ctx, visible)
 
 	return &SubItemListResult{
 		Items:     visible,
@@ -691,11 +692,33 @@ func (s *WorkItemService) getSubItemDetail(ctx context.Context, parentID, childI
 	}
 	for i := range children {
 		if children[i].ID == childID {
-			detail := children[i]
-			return &detail, nil
+			detail := []model.SubItemDetail{children[i]}
+			s.attachSubItemBlockerSummaries(ctx, detail)
+			return &detail[0], nil
 		}
 	}
 	return nil, model.ErrNotFound
+}
+
+// attachSubItemBlockerSummaries fills each sub-item's open-blocker count in one batched
+// query, so a blocked child's row can show its badge. A failed lookup leaves the counts at
+// zero and is only logged, as enrichWorkItemsWithHierarchy does for the item lists.
+func (s *WorkItemService) attachSubItemBlockerSummaries(ctx context.Context, items []model.SubItemDetail) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]uuid.UUID, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	summaries, err := s.items.GetBlockerSummaries(ctx, ids)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("failed to load sub-item blocker summaries")
+		return
+	}
+	for i := range items {
+		items[i].BlockerSummary = summaries[items[i].ID]
+	}
 }
 
 func (s *WorkItemService) readableProjectsForItems(

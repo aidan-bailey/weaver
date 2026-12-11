@@ -2162,6 +2162,8 @@
   "workitems.graph.card.moving": "Wird nach {{status}} verschoben…",
   "workitems.graph.card.open": "Element öffnen",
   "workitems.graph.card.workflowError": "Der Workflow dieses Elements konnte nicht geladen werden.",
+  "workitems.graph.card.pin": "Anheften",
+  "workitems.graph.card.closeAll": "Angeheftete schließen ({{count}})",
   "workitems.bulk.assign": "Zuweisen...",
   "workitems.bulk.changeStatus": "Status ändern...",
   "workitems.bulk.milestone": "Meilenstein setzen...",

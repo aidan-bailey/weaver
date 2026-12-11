@@ -540,6 +540,8 @@
   "workitems.graph.card.moving": "Moving to {{status}}…",
   "workitems.graph.card.open": "Open item",
   "workitems.graph.card.workflowError": "This item's workflow didn't load.",
+  "workitems.graph.card.pin": "Pin",
+  "workitems.graph.card.closeAll": "Close pinned ({{count}})",
 
   "workitems.table.id": "ID",
   "workitems.table.type": "Type",

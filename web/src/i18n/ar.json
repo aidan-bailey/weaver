@@ -2162,6 +2162,8 @@
   "workitems.graph.card.moving": "جارٍ النقل إلى {{status}}…",
   "workitems.graph.card.open": "فتح العنصر",
   "workitems.graph.card.workflowError": "تعذّر تحميل سير عمل هذا العنصر.",
+  "workitems.graph.card.pin": "تثبيت",
+  "workitems.graph.card.closeAll": "إغلاق المثبّتة ({{count}})",
   "workitems.bulk.assign": "تعيين...",
   "workitems.bulk.changeStatus": "تغيير الحالة...",
   "workitems.bulk.milestone": "تعيين مرحلة...",

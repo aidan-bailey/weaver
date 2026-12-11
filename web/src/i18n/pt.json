@@ -2162,6 +2162,8 @@
   "workitems.graph.card.moving": "Movendo para {{status}}…",
   "workitems.graph.card.open": "Abrir item",
   "workitems.graph.card.workflowError": "Não foi possível carregar o fluxo de trabalho deste item.",
+  "workitems.graph.card.pin": "Fixar",
+  "workitems.graph.card.closeAll": "Fechar fixados ({{count}})",
   "workitems.bulk.assign": "Atribuir...",
   "workitems.bulk.changeStatus": "Alterar status...",
   "workitems.bulk.milestone": "Definir marco...",

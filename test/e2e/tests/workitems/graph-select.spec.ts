@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page, Route } from '@playwright/test';
-import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser, setUpAgentItem, stubSessions } from '../../lib/loom';
 import {
@@ -12,9 +12,12 @@ import {
   nodePagePoint,
   nodeState,
   findNode,
+  itemIn,
+  relate,
   selectNode,
   selectedNode,
   selectionCard,
+  stage as graphStage,
   waitReady,
 } from '../../lib/workItemGraph';
 
@@ -44,18 +47,6 @@ async function openMoveMenu(page: Page) {
   const menu = selectionCard(page).getByRole('menu');
   await expect(menu).toBeVisible();
   return menu;
-}
-
-/** A work item moved to `status` through the default workflow's steps from Backlog. */
-async function itemIn(request: APIRequestContext, testUser: TestUser, projectKey: string, title: string, steps: string[]) {
-  const item = await api.createWorkItem(request, testUser.token, projectKey, { title, type: 'task' });
-  for (const status of steps) await api.updateWorkItem(request, testUser.token, projectKey, item.item_number, { status });
-  return item;
-}
-
-/** Relates `a` to `b`, so the graph draws both (it hides items with no line). */
-async function relate(request: APIRequestContext, testUser: TestUser, projectKey: string, a: { item_number: number }, b: { display_id: string }) {
-  await api.createRelation(request, testUser.token, projectKey, a.item_number, { target_display_id: b.display_id, relation_type: 'relates_to' });
 }
 
 /** Holds the item's PATCH at the network until the returned function is called with what to do with it. */
@@ -201,7 +192,7 @@ test.describe('Graph selection card', () => {
     await expect(page.getByTestId('dock')).toBeVisible();
     const card = selectionCard(page);
     // The stage: the box that holds the canvas and clips the card to it.
-    const stage = page.getByTestId('work-item-graph-selection').locator('..');
+    const stage = graphStage(page);
     const stageScroll = () => stage.evaluate((el) => el.scrollTop);
 
     const menu = await openMoveMenu(page);

@@ -2162,6 +2162,8 @@
   "workitems.graph.card.moving": "{{status}}(으)로 이동 중…",
   "workitems.graph.card.open": "항목 열기",
   "workitems.graph.card.workflowError": "이 항목의 워크플로를 불러오지 못했습니다.",
+  "workitems.graph.card.pin": "고정",
+  "workitems.graph.card.closeAll": "고정된 카드 닫기 ({{count}})",
   "workitems.bulk.assign": "담당자 지정...",
   "workitems.bulk.changeStatus": "상태 변경...",
   "workitems.bulk.milestone": "마일스톤 설정...",

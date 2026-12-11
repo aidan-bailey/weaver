@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { AgentSession } from '@/api/agentSessions'
 import type { TFunction } from 'i18next'
@@ -28,9 +28,11 @@ import {
   type WorkItemGraph,
 } from '@/utils/workItemGraph'
 import { AGENT_MARKS, agentMarkImage, marksByNode, nodeAgents, type NodeAgent } from '@/utils/workItemGraphAgents'
+import { clearCurrent, closePinned, NO_CARDS, selectCard, syncCards, type GraphCards } from '@/utils/workItemGraphCards'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
-import { BlockedChip, GraphSelectionCard } from './GraphSelectionCard'
+import { GraphCardLayer, type GraphCardLayerHandle } from './GraphCardLayer'
+import { BlockedChip } from './GraphSelectionCard'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
 
@@ -54,7 +56,7 @@ export interface WorkItemGraphViewProps {
    */
   agentSessions: ReadonlyMap<string, AgentSession>
   onOpen: (node: GraphNode, newTab: boolean) => void
-  /** The item page's address, for the selection card's Open item link. */
+  /** The item page's address, for the cards' Open item link. */
   hrefFor: (node: GraphNode) => string
   /**
    * From `lg` up, take the room the parent leaves (a flex column, as `GRAPH_PAGE_CLASS` makes it)
@@ -346,9 +348,11 @@ function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGra
 }
 
 /**
- * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit), the canvas with its
- * legend and hover tooltip, and a note instead of the canvas while there is nothing to draw. A click
- * on a node, or a Find, selects it until Escape, a click on the empty canvas, or the node going away.
+ * The Graph view of work items: a toolbar (Find, the unlinked toggle, Fit, and Close all while a card
+ * is pinned), the canvas with its legend, hover tooltip and cards, and a note instead of the canvas
+ * while there is nothing to draw. A click on a node, or a Find, makes it current and opens its card
+ * until Escape, a click on the empty canvas, or the node going away; a pinned card stays until it is
+ * closed or its node goes away (`workItemGraphCards`).
  * The component stays mounted while its query is in error, and says so in place: an error over a
  * drawn graph shows above it, and the graph stays.
  */
@@ -382,98 +386,31 @@ export function WorkItemGraphView({
   const focusSeq = useRef(0)
   const [fitSeq, setFitSeq] = useState(0)
   const [hover, setHover] = useState<Hover | null>(null)
-  // The selected node, with the load it was made in.
-  const [selection, setSelection] = useState<{ layoutKey: string; id: string } | null>(null)
-  // Where the canvas last drew the selected node; written synchronously by the canvas, never state.
-  const selectedAtRef = useRef<{ point: Point; radius: number } | null>(null)
+  // The open cards and the current item. Synced to each load and to what is drawn below, at render.
+  const [cards, setCards] = useState<GraphCards>(NO_CARDS)
   const stageRef = useRef<HTMLDivElement>(null)
-  // The selection's ring and card, moved by `placeSelection` on every camera frame without a render.
-  const anchorRef = useRef<HTMLDivElement | null>(null)
-
-  // The stage's and the card's sizes, measured only when they change (`measureSelection`), so a
-  // camera frame does arithmetic and style writes and never forces a layout.
-  const sizesRef = useRef({ stageW: 0, stageH: 0, cardW: 0, cardH: 0 })
-
-  /**
-   * Puts the anchor on the selected node's point, its card hung toward the stage's middle, and shifts
-   * the card back inside the stage where the stage is too small for it to hang clear of the node.
-   * Called on every camera frame: it reads refs and the cached sizes and writes styles, never a layout.
-   */
-  const placeSelection = useCallback(() => {
-    const el = anchorRef.current
-    const at = selectedAtRef.current
-    if (!el) return
-    if (!at) {
-      el.style.display = 'none'
-      return
-    }
-    const { stageW, stageH, cardW, cardH } = sizesRef.current
-    const left = at.point.x > stageW / 2
-    const above = at.point.y > stageH / 2
-    const off = at.radius + 10
-    el.dataset.left = String(left)
-    el.dataset.above = String(above)
-    // The ring sits 3 px outside the node's edge; the card's corner is radius + 10 px from its centre on each axis.
-    el.style.setProperty('--sel-d', `${2 * (at.radius + 3)}px`)
-    el.style.setProperty('--sel-off', `${off}px`)
-    el.style.transform = `translate(${at.point.x}px, ${at.point.y}px)`
-    el.style.display = ''
-    const x = left ? at.point.x - off - cardW : at.point.x + off
-    const y = above ? at.point.y - off - cardH : at.point.y + off
-    el.style.setProperty('--sel-dx', `${Math.max(0, Math.min(x, stageW - cardW)) - x}px`)
-    el.style.setProperty('--sel-dy', `${Math.max(0, Math.min(y, stageH - cardH)) - y}px`)
-  }, [])
-
-  /**
-   * Measures the stage and the card, caps the card at the stage's height (it scrolls inside past
-   * that), and places it again. Runs from a ResizeObserver: on a new selection, a resize, and a change
-   * of the card's content (its menu opens, a move starts), never per camera frame.
-   */
-  const measureSelection = useCallback(() => {
-    const el = anchorRef.current
-    const stage = stageRef.current
-    if (!el || !stage) return
-    el.style.setProperty('--sel-max-h', `${stage.clientHeight}px`)
-    const card = el.querySelector<HTMLElement>('[role="group"]')
-    sizesRef.current = {
-      stageW: stage.clientWidth,
-      stageH: stage.clientHeight,
-      cardW: card?.offsetWidth ?? 0,
-      cardH: card?.offsetHeight ?? 0,
-    }
-    placeSelection()
-  }, [placeSelection])
+  // The card layer, which the canvas's frames and Shift-clicks reach without a render.
+  const layerRef = useRef<GraphCardLayerHandle>(null)
 
   /** Selects a node (a click or Find) and shows it in the dock; clearing the selection leaves the dock alone. */
   const select = (node: GraphNode) => {
-    setSelection({ layoutKey, id: node.id })
+    setCards((s) => selectCard(s, node.id, false))
     showItem({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })
   }
 
-  // The selected node as the graph holds it now: none after a new load, once a refresh drops the
-  // item, or while it is unlinked and the unlinked items are hidden.
-  const selectionNode = selection && selection.layoutKey === layoutKey ? graph?.nodes.get(selection.id) : undefined
-  const selectedNode = selectionNode && (showUnlinked || !graph?.unlinked.has(selectionNode.id)) ? selectionNode : null
-  const hasSelection = selectedNode !== null
+  // The cards as the graph holds them now: a new load clears the current item, and a card closes once a
+  // refresh drops its item or while it is unlinked and the unlinked items are hidden. With no graph,
+  // nothing is drawn and nothing is pruned.
+  const shown = graph
+    ? syncCards(cards, layoutKey, (id) => graph.nodes.has(id) && (showUnlinked || !graph.unlinked.has(id)))
+    : cards
 
   useEffect(() => {
-    if (selection && !selectedNode) setSelection(null)
-  }, [selection, selectedNode])
+    if (graph && shown !== cards) setCards(shown)
+  }, [graph, shown, cards])
 
-  // The stage and the card change size with no camera frame (a resize, the card's menu opening, a move
-  // starting): measure them again then. An observer reports each element once when it starts.
-  const selectedId = selectedNode?.id
-  // A layout effect: the observer starts before the first paint, so its first report places a new card
-  // before it shows.
-  useLayoutEffect(() => {
-    const stage = stageRef.current
-    const card = selectedId ? anchorRef.current?.querySelector('[role="group"]') : null
-    if (!stage || !card) return
-    const observer = new ResizeObserver(() => measureSelection())
-    observer.observe(stage)
-    observer.observe(card)
-    return () => observer.disconnect()
-  }, [selectedId, measureSelection])
+  const hasSelection = shown.current !== null
+  const pinnedCount = shown.cards.filter((c) => c.pinned).length
 
   useEffect(() => {
     if (!hasSelection) return
@@ -484,7 +421,7 @@ export function WorkItemGraphView({
       if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))) return
       // An open dialog or menu takes the key for itself.
       if (document.querySelector('[role="dialog"], [role="menu"]')) return
-      setSelection(null)
+      setCards(clearCurrent)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -520,12 +457,18 @@ export function WorkItemGraphView({
   } else if (graph) {
     // The tooltip shows the node as the graph holds it now, so a refresh that changes or removes
     // the hovered item updates or clears it while the pointer is still.
-    const shown = hover && hover.layoutKey === layoutKey ? hover : null
-    const shownNode = shown ? graph.nodes.get(shown.node.id) : undefined
+    const hovered = hover && hover.layoutKey === layoutKey ? hover : null
+    const hoveredNode = hovered ? graph.nodes.get(hovered.node.id) : undefined
     body = (
-      // Clips the selection card to the canvas without making the stage a scroller (`clip`, not `hidden`):
-      // nothing, a focused menu entry included, can scroll the canvas out of its box.
-      <div ref={stageRef} className={fill ? 'relative overflow-clip lg:min-h-0 lg:flex-1' : 'relative overflow-clip'}>
+      // Clips the cards to the canvas without making the stage a scroller (`clip`, not `hidden`): nothing,
+      // a focused menu entry included, can scroll the canvas out of its box. It takes the focus back
+      // from a card that closes with the focus inside it.
+      <div
+        ref={stageRef}
+        tabIndex={-1}
+        data-testid="work-item-graph-stage"
+        className={fill ? 'relative overflow-clip outline-none lg:min-h-0 lg:flex-1' : 'relative overflow-clip outline-none'}
+      >
         <ChunkErrorBoundary message={t('workitems.graph.loadFailed')} retryLabel={t('workitems.graph.retry')}>
           <Suspense
             fallback={
@@ -559,45 +502,31 @@ export function WorkItemGraphView({
                 })
               }}
               onOpen={onOpen}
-              selectedId={selectedNode?.id ?? null}
-              onSelect={(node) => (node ? select(node) : setSelection(null))}
-              onSelectedMove={(at) => {
-                // Every camera frame, and with null while nothing is selected: refs and DOM writes only.
-                selectedAtRef.current = at
-                placeSelection()
-              }}
+              selectedId={shown.current}
+              onSelect={(node) => (node ? select(node) : setCards(clearCurrent))}
+              onPinToggle={(node) => layerRef.current?.shiftToggle(node)}
+              // Every camera frame: style and attribute writes only, never a render.
+              onFrame={(locate) => layerRef.current?.place(locate)}
             />
             <Legend colors={colors} showAgents={loomEnabled} />
           </Suspense>
         </ChunkErrorBoundary>
-        {selectedNode && (
-          <div
-            ref={(el) => {
-              anchorRef.current = el
-              placeSelection()
-            }}
-            data-testid="work-item-graph-selection"
-            className="group/sel absolute left-0 top-0"
-            style={{ display: 'none' }}
-          >
-            <div
-              data-testid="work-item-graph-ring"
-              className="pointer-events-none absolute h-(--sel-d) w-(--sel-d) -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-indigo-500"
-            />
-            <GraphSelectionCard
-              key={selectedNode.id}
-              node={selectedNode}
-              graph={graph}
-              href={hrefFor(selectedNode)}
-              move={move}
-              agent={agents.get(selectedNode.id)}
-              onOpen={() => onOpen(selectedNode, false)}
-              onStartAgent={() => setStarting(selectedNode)}
-              onClose={() => setSelection(null)}
-            />
-          </div>
+        <GraphCardLayer
+          ref={layerRef}
+          graph={graph}
+          cards={shown}
+          update={setCards}
+          agents={agents}
+          move={move}
+          hrefFor={hrefFor}
+          stageRef={stageRef}
+          onOpen={(node) => onOpen(node, false)}
+          onStartAgent={setStarting}
+          onActivate={(node) => showItem({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })}
+        />
+        {hovered && hoveredNode && hoveredNode.id !== shown.current && (
+          <NodeTooltip hover={{ ...hovered, node: hoveredNode }} graph={graph} agent={agents.get(hoveredNode.id)} />
         )}
-        {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} agent={agents.get(shownNode.id)} />}
       </div>
     )
   }
@@ -672,6 +601,11 @@ export function WorkItemGraphView({
           <Button size="sm" variant="secondary" onClick={() => setFitSeq((n) => n + 1)} className="mb-1.5">
             {t('workitems.graph.fit')}
           </Button>
+          {pinnedCount > 0 && (
+            <Button size="sm" variant="secondary" onClick={() => setCards(closePinned)} className="mb-1.5">
+              {t('workitems.graph.card.closeAll', { count: pinnedCount })}
+            </Button>
+          )}
         </div>
       )}
       <div

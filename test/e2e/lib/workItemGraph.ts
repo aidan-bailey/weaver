@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import * as api from './api';
+import type { TestUser } from './fixtures';
 
 // The work item Graph view's E2E helpers, shared by the Items page's Graph view spec and the Graph page's.
 
@@ -172,9 +173,43 @@ export async function createBlockedPair(request: APIRequestContext, token: strin
   return { blocker, blocked };
 }
 
-/** The selection card beside the selected node (`GraphSelectionCard`). */
+/** A work item moved to `status` through the default workflow's steps from Backlog. */
+export async function itemIn(request: APIRequestContext, testUser: TestUser, projectKey: string, title: string, steps: string[]) {
+  const item = await api.createWorkItem(request, testUser.token, projectKey, { title, type: 'task' });
+  for (const status of steps) await api.updateWorkItem(request, testUser.token, projectKey, item.item_number, { status });
+  return item;
+}
+
+/** Relates `a` to `b`, so the graph draws both (it hides items with no line). */
+export async function relate(request: APIRequestContext, testUser: TestUser, projectKey: string, a: { item_number: number }, b: { display_id: string }) {
+  await api.createRelation(request, testUser.token, projectKey, a.item_number, { target_display_id: b.display_id, relation_type: 'relates_to' });
+}
+
+/** The current item's card (`GraphSelectionCard`), pinned or not. */
 export function selectionCard(page: Page) {
-  return page.getByTestId('work-item-graph-card');
+  return page.locator('[data-testid="work-item-graph-card"][data-current="true"]');
+}
+
+/** The card of an item, current or not, by display ID. */
+export function graphCard(page: Page, displayId: string) {
+  return page.locator(`[data-testid="work-item-graph-card"][data-item="${displayId}"]`);
+}
+
+/** The box that holds the canvas and its cards, and takes the focus back from a card that closes. */
+export function stage(page: Page) {
+  return page.getByTestId('work-item-graph-stage');
+}
+
+/** A left click on a node with Shift held, which toggles its pinned card; it waits out the double-click window first. */
+export async function shiftClickNode(page: Page, displayId: string) {
+  const { x, y } = await nodePagePoint(page, displayId);
+  await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+  await page.keyboard.down('Shift');
+  try {
+    await page.mouse.click(x, y);
+  } finally {
+    await page.keyboard.up('Shift');
+  }
 }
 
 /**

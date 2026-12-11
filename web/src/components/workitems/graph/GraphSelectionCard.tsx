@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Ban, Bot, ChevronDown, X } from 'lucide-react'
+import { Ban, Bot, ChevronDown, Pin, X } from 'lucide-react'
 import { AgentButton } from '@/components/agent/AgentButton'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
@@ -49,32 +49,61 @@ export interface GraphSelectionCardProps {
   /** Start agent's click: the view owns the dialog, so it outlives this card. */
   onStartAgent: () => void
   onClose: () => void
+  /** The card floats where it was put instead of hanging beside its dot. */
+  pinned: boolean
+  /** The card's item is the current one: it has the ring, and the dock shows it. */
+  current: boolean
+  /** Pin's click: pins the card, or unpins a pinned one. */
+  onPinToggle: () => void
+  /** The drag handle's listeners, spread on the header; given only to a pinned card. */
+  headerProps?: HTMLAttributes<HTMLDivElement>
+  /** The card's root, which the layer moves. */
+  ref?: Ref<HTMLDivElement>
 }
 
 /**
- * The card beside the selected node: a header with its identity, type, status and priority, its
+ * A card for one item: a header with its identity, type, status and priority, Pin and Close, its
  * title, its state and agent, and an actions row (Mark done, a Move to menu, the agent's control and
- * Open item). A stand-in shows its identity and Open item only, and makes no request. The view
- * places it; the card hangs toward the canvas's middle from the anchor the view moves (`data-left`
- * and `data-above` on the `group/sel` ancestor), shifted by `--sel-dx` and `--sel-dy` to stay inside
- * the canvas, and no taller than it (`--sel-max-h`): past that it scrolls.
+ * Open item). A stand-in shows its identity and Open item only, and makes no request.
+ * `GraphCardLayer` positions it with a `transform` (beside its dot, or where it was pinned), and caps
+ * its height at the canvas's (`--card-max-h`): past that it scrolls. Pin and Close carry
+ * `data-card-control`, which tells the layer a click on them is not a click on the card.
  * It sits beside the canvas's container, not in it, so Sigma (which listens on that container) never
  * sees a press, a wheel turn or a double-click on the card, and needs no event stopped for it.
  */
-export function GraphSelectionCard({ node, graph, href, move, agent, onOpen, onStartAgent, onClose }: GraphSelectionCardProps) {
+export function GraphSelectionCard({
+  node,
+  graph,
+  href,
+  move,
+  agent,
+  onOpen,
+  onStartAgent,
+  onClose,
+  pinned,
+  current: isCurrent,
+  onPinToggle,
+  headerProps,
+  ref,
+}: GraphSelectionCardProps) {
   const { t } = useTranslation()
   // The node as the graph holds it now: a settled move's refetch gives it its new status.
   const current = graph.nodes.get(node.id) ?? node
+  const controls = { pinned, onPinToggle, onClose, headerProps }
   return (
     <div
+      ref={ref}
       role="group"
       aria-label={t('workitems.graph.card.label')}
       data-testid="work-item-graph-card"
-      className="absolute z-10 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 left-(--sel-off) top-(--sel-off) group-data-[left=true]/sel:left-auto group-data-[left=true]/sel:right-(--sel-off) group-data-[above=true]/sel:top-auto group-data-[above=true]/sel:bottom-(--sel-off) translate-x-(--sel-dx) translate-y-(--sel-dy) max-h-(--sel-max-h) overflow-y-auto overscroll-contain"
+      data-item={current.displayId}
+      data-pinned={pinned}
+      data-current={isCurrent}
+      className="pointer-events-auto absolute left-0 top-0 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 max-h-(--card-max-h) overflow-y-auto overscroll-contain"
     >
       {current.standIn ? (
         <>
-          <CardHeader node={current} onClose={onClose} />
+          <CardHeader node={current} {...controls} />
           <CardTitle node={current} />
           <CardState node={current} />
           <div className="flex flex-wrap items-start gap-2">
@@ -82,10 +111,18 @@ export function GraphSelectionCard({ node, graph, href, move, agent, onOpen, onS
           </div>
         </>
       ) : (
-        <LoadedCard node={current} href={href} move={move} agent={agent} onOpen={onOpen} onStartAgent={onStartAgent} onClose={onClose} />
+        <LoadedCard node={current} href={href} move={move} agent={agent} onOpen={onOpen} onStartAgent={onStartAgent} controls={controls} />
       )}
     </div>
   )
+}
+
+/** The header's own controls and the drag handle's listeners, which the card passes through. */
+interface HeaderControls {
+  pinned: boolean
+  onPinToggle: () => void
+  onClose: () => void
+  headerProps?: HTMLAttributes<HTMLDivElement>
 }
 
 function CardTitle({ node }: { node: GraphNode }) {
@@ -93,24 +130,28 @@ function CardTitle({ node }: { node: GraphNode }) {
 }
 
 /**
- * The display ID, the type (a stand-in has none), the status, the priority and Close. While a move
- * is pending the status badge's place reads "Moving to …". A stand-in's badge colours by its category alone.
+ * The display ID, the type (a stand-in has none), the status, the priority, Pin and Close. While a
+ * move is pending the status badge's place reads "Moving to …". A stand-in's badge colours by its
+ * category alone. A pinned card is dragged by its header (`headerProps`).
  */
 function CardHeader({
   node,
   statuses,
   pendingTo,
+  pinned,
+  onPinToggle,
   onClose,
+  headerProps,
 }: {
   node: GraphNode
   statuses?: WorkflowStatus[]
   /** The label of the status a move in flight is going to. */
   pendingTo?: string
-  onClose: () => void
-}) {
+} & HeaderControls) {
   const { t } = useTranslation()
+  const control = 'shrink-0 rounded text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300'
   return (
-    <div className="flex items-start gap-1.5">
+    <div {...headerProps} className={`flex items-start gap-1.5 ${headerProps ? 'cursor-move touch-none select-none' : ''}`}>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
         <span className="font-mono text-xs font-semibold text-gray-600 dark:text-gray-300">{node.displayId}</span>
         {node.type && <TypeBadge type={node.type} />}
@@ -128,10 +169,15 @@ function CardHeader({
       </div>
       <button
         type="button"
-        onClick={onClose}
-        aria-label={t('common.close')}
-        className="shrink-0 rounded text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
+        data-card-control
+        onClick={onPinToggle}
+        aria-label={t('workitems.graph.card.pin')}
+        aria-pressed={pinned}
+        className={pinned ? 'shrink-0 rounded text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300' : control}
       >
+        <Pin className={`h-4 w-4 ${pinned ? 'fill-current' : ''}`} aria-hidden="true" />
+      </button>
+      <button type="button" data-card-control onClick={onClose} aria-label={t('common.close')} className={control}>
         <X className="h-4 w-4" />
       </button>
     </div>
@@ -200,7 +246,7 @@ function LoadedCard({
   agent,
   onOpen,
   onStartAgent,
-  onClose,
+  controls,
 }: {
   node: GraphNode
   href: string
@@ -208,7 +254,7 @@ function LoadedCard({
   agent?: NodeAgent
   onOpen: () => void
   onStartAgent: () => void
-  onClose: () => void
+  controls: HeaderControls
 }) {
   const { t } = useTranslation()
   const { user } = useAuth()
@@ -236,7 +282,7 @@ function LoadedCard({
 
   return (
     <>
-      <CardHeader node={node} statuses={statuses} pendingTo={pending ? statusLabel(pendingTo) : undefined} onClose={onClose} />
+      <CardHeader node={node} statuses={statuses} pendingTo={pending ? statusLabel(pendingTo) : undefined} {...controls} />
       <CardTitle node={node} />
       <CardState node={node} agent={agent} />
       <div className="flex flex-wrap items-start gap-2">

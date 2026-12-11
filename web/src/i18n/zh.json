@@ -2162,6 +2162,8 @@
   "workitems.graph.card.moving": "正在移动到 {{status}}…",
   "workitems.graph.card.open": "打开项目",
   "workitems.graph.card.workflowError": "无法加载此事项的工作流。",
+  "workitems.graph.card.pin": "固定",
+  "workitems.graph.card.closeAll": "关闭已固定 ({{count}})",
   "workitems.bulk.assign": "分配...",
   "workitems.bulk.changeStatus": "更改状态...",
   "workitems.bulk.milestone": "设置里程碑...",

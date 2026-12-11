@@ -19,6 +19,7 @@ import {
   dropConfirmed,
   newSendKey,
   prependOlder,
+  takeHeldSend,
   transcriptFromView,
   withUnconfirmed,
   type PendingSend,
@@ -168,9 +169,20 @@ export function useAssistantConversation(open: boolean, conversationId: string |
     [updateSends],
   )
 
-  /** The send was stored as `messageId`: the first load that holds it lets it go. */
+  /**
+   * The send was stored as `messageId`: the first load that holds it lets it
+   * go. A load that already holds it (it read after the store) loses the drawn
+   * copy now.
+   */
   const confirmSend = useCallback(
-    (key: string, messageId: string) => updateSends((l) => l.map((x) => (x.key === key ? { ...x, id: messageId } : x))),
+    (key: string, messageId: string) => {
+      const chat = sendsRef.current.find((x) => x.key === key)?.chat
+      updateSends((l) => l.map((x) => (x.key === key ? { ...x, id: messageId } : x)))
+      setLoaded((l) => {
+        const taken = l && l.id === chat ? takeHeldSend(l.state, key, messageId) : null
+        return l && taken ? { id: l.id, state: taken } : l
+      })
+    },
     [updateSends],
   )
 
@@ -227,7 +239,10 @@ export function useSendAssistantMessage() {
       context: AssistantPageContext | null
       tags: AssistantTagRef[]
     }) => sendAssistantMessage(conversationId, text, context, tags),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY }),
+    // Not awaited: the send's own answer never waits on the tab list's refetch.
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ASSISTANT_TABS_KEY })
+    },
   })
 }
 

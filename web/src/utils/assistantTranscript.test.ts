@@ -7,6 +7,7 @@ import {
   lastUserTurn,
   newSendKey,
   prependOlder,
+  takeHeldSend,
   transcriptFromView,
   withUnconfirmed,
   type PendingSend,
@@ -239,6 +240,27 @@ describe('unconfirmed sends', () => {
     const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ id: 'm9' })])
     expect(keys(state).at(-1)).toBe('send-1')
     expect(held).toEqual([])
+  })
+
+  it('a confirmed send older than every message of a truncated load is held: it fell off the newest page', () => {
+    // UUIDv7 ids sort by time, and a load is the newest page by id.
+    const loaded = transcriptFromView(page(['0193a000-0000-7000-8000-000000000002', '0193a000-0000-7000-8000-000000000003'], 'c1'))
+    const { state, held } = withUnconfirmed(loaded, [send({ id: '0193a000-0000-7000-8000-000000000001' })])
+    expect(state).toBe(loaded)
+    expect(held).toEqual(['send-1'])
+  })
+
+  it('a confirmed send newer than every message of the load is still drawn', () => {
+    const loaded = transcriptFromView(page(['0193a000-0000-7000-8000-000000000002'], 'c1'))
+    const { state, held } = withUnconfirmed(loaded, [send({ id: '0193a000-0000-7000-8000-000000000003' })])
+    expect(keys(state)).toEqual(['0193a000-0000-7000-8000-000000000002', 'send-1'])
+    expect(held).toEqual([])
+  })
+
+  it('a send confirmed after a load already holds its message takes the drawn copy out', () => {
+    const drawn = drawSend(transcriptFromView(page(['m1', 'm2'])), { key: 'send-1', text: 'close this', tags: [] })
+    expect(keys(takeHeldSend(drawn, 'send-1', 'm2') ?? drawn)).toEqual(['m1', 'm2'])
+    expect(takeHeldSend(drawn, 'send-1', 'm3')).toBeNull()
   })
 
   it('older messages go in above a drawn send', () => {

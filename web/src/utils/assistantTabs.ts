@@ -194,6 +194,18 @@ export function onLookupFailed(s: TabState, requested: AssistantItemRef, view: D
   return view === 'agent' ? bareItem(requested, s.override) : { ...s, want: null, wantFrom: 'route' }
 }
 
+/**
+ * The chat list arrived. A draft whose item now has a chat in it (a run's, made after the lookup
+ * answered none) shows that chat, as a visit to an item with an open chat does; any other state is
+ * returned as it is, the same object.
+ */
+export function onTabsListed(s: TabState, tabs: AssistantTab[]): TabState {
+  if (!s.draft) return s
+  const key = itemKey(s.draft)
+  const open = tabs.find((t) => t.kind === 'item' && t.item && itemKey(t.item) === key)
+  return open ? { ...showing(open.id), override: s.override } : s
+}
+
 /** The draft's first send created its conversation: swap the real tab in. */
 export function onDraftCreated(s: TabState, tab: AssistantTab): TabState {
   return { ...showing(tab.id), override: s.override }

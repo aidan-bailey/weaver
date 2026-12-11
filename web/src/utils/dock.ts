@@ -61,6 +61,15 @@ export function dockDisplay(halves: DockHalves, kept: DockView, s: TabState, tab
 }
 
 /**
+ * draftShown: the assistant view shows a draft, an item with no chat yet. A run can make the item's
+ * chat at any time, so the dock polls the chat list while this holds. A draft is the item shown
+ * whatever the list holds, so the view is read without it.
+ */
+export function draftShown(halves: DockHalves, kept: DockView, s: TabState): boolean {
+  return !!s.draft && halves.assistant && dockDisplay(halves, kept, s, [], false).view === 'assistant'
+}
+
+/**
  * agentFallbackDue: the agent view picks an agent itself only while the dock holds no item: nothing
  * yet, or General. An active chat the list does not hold yet (a lookup that answered before the first
  * chat list arrived) is an item still to come, so the view waits for the list rather than jump to

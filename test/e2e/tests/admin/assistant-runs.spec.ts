@@ -151,8 +151,8 @@ test.describe('AI assistant: transition action runs a skill', () => {
       .toContain('Stub run hand-off.');
     expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).status).toBe('open');
 
-    // The page looked up the item's chat before the run made it and shows it as a draft; a reload shows the chat.
-    await page.reload();
+    // The page looked up the item's chat before the run made it and holds a draft; the open dock polls
+    // the chat list while it shows the draft, and the run's chat replaces it.
     await page.getByTestId('assistant-toggle').click();
     const panel = page.getByTestId('dock');
     await expect(panel).toBeVisible();

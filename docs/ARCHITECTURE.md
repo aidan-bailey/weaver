@@ -803,7 +803,8 @@ a turn finds on the other value.
   (`GET /user/agent-sessions`), grouped Waiting on you, Other agents and Chats
   (`web/src/utils/assistantList.ts`). The dock opens or drafts the chat for the item on the current
   route, or for a row picked in the list without navigating, and a draft becomes a conversation on
-  its first message.
+  its first message. While the open dock shows a draft it polls the chat list, and a chat that
+  appears for the draft's item (an assistant run's) replaces the draft (`onTabsListed`).
 - One dock (`web/src/contexts/DockContext.tsx`, `web/src/components/dock/Dock.tsx`) holds the
   assistant and the agents. Under an item's top line an Assistant/Agent switch chooses the item's
   chat or its agent (`AgentSessionPane`); the chosen view is kept across items in the `dock_view`

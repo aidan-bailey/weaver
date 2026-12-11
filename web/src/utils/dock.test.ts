@@ -13,6 +13,7 @@ import {
   dockLabelKeys,
   dockPrefs,
   dockRendered,
+  draftShown,
   pinFoldedLabelKey,
   pinQuestion,
   pinShown,
@@ -86,6 +87,20 @@ describe('dockHalves: who gets what', () => {
   it('gives anyone nothing with both off, and no user nothing at all', () => {
     expect(dockHalves(admin, false, false)).toEqual({ assistant: false, agents: false })
     expect(dockHalves(null, true, true)).toEqual({ assistant: false, agents: false })
+  })
+})
+
+describe('draftShown: the assistant view shows a draft', () => {
+  it('holds for a draft on the assistant view, by the kept view or an override', () => {
+    expect(draftShown(BOTH, 'assistant', st({ draft: ref(2) }))).toBe(true)
+    expect(draftShown(BOTH, 'agent', st({ draft: ref(2), override: 'assistant' }))).toBe(true)
+    expect(draftShown(ASSISTANT, 'agent', st({ draft: ref(2) }))).toBe(true)
+  })
+  it('fails on the agent view, without the assistant, and without a draft', () => {
+    expect(draftShown(BOTH, 'agent', st({ draft: ref(2) }))).toBe(false)
+    expect(draftShown(AGENTS, 'assistant', st({ draft: ref(2) }))).toBe(false)
+    expect(draftShown(BOTH, 'assistant', st({ want: ref(2) }))).toBe(false)
+    expect(draftShown(BOTH, 'assistant', st({ activeId: 'c1' }))).toBe(false)
   })
 })
 

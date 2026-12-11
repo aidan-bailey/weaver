@@ -13,6 +13,7 @@ import {
   onPick,
   onRouteChange,
   onSelect,
+  onTabsListed,
   onViewChosen,
   routeItem,
   shownRef,
@@ -312,6 +313,24 @@ describe('onSelect', () => {
   })
   it('never leaves a want behind', () => {
     for (const view of ['assistant', 'agent'] as const) expect(onSelect(initialTabState, refA, null, view).want).toBeNull()
+  })
+})
+
+describe('onTabsListed', () => {
+  it("swaps a visit's draft for the item's chat once the list holds it", () => {
+    const visit = st({ activeId: 'g', draft: refA, draftFrom: 'route', beforeDraft: 'g' })
+    expect(onTabsListed(visit, [general(), tabA])).toEqual(st({ activeId: 'a' }))
+  })
+  it("swaps a pick's draft too, keeping the override", () => {
+    const pick = st({ draft: refA, draftFrom: 'pick', override: 'assistant' })
+    expect(onTabsListed(pick, [tabB, tabA])).toEqual(st({ activeId: 'a', override: 'assistant' }))
+  })
+  it('leaves a draft whose item has no chat in the list, as the same state', () => {
+    const visit = st({ activeId: 'g', draft: refA, beforeDraft: 'g' })
+    expect(onTabsListed(visit, [general(), tabB])).toBe(visit)
+  })
+  it('leaves a state with no draft alone', () => {
+    for (const s of [st({ activeId: 'b' }), st({ want: refA }), st({ bare: refA })]) expect(onTabsListed(s, [general(), tabA])).toBe(s)
   })
 })
 

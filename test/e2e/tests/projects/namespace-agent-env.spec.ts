@@ -234,6 +234,11 @@ test.describe('Agent environment in settings', () => {
       const defaults = page.getByRole('region', { name: `Also given by default to agents on ${repo.name}` });
       await defaults.getByRole('checkbox', { name: 'NS_URL', exact: true }).check();
 
+      // Clicking the tab already shown leaves nothing: no prompt, and the draft stays.
+      await page.getByRole('button', { name: 'Agent environment', exact: true }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(defaults.getByRole('checkbox', { name: 'NS_URL', exact: true })).toBeChecked();
+
       // Keep editing stays on the tab with the tick in place.
       await page.getByRole('button', { name: 'General', exact: true }).click();
       const prompt = page.getByRole('dialog');

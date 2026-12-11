@@ -96,12 +96,6 @@ export function NamespaceSettingsPage() {
   // The agent env tab's unsaved defaults checklist: leaving the tab, or switching its owner, asks first.
   const [agentEnvDirty, setAgentEnvDirty] = useState(false)
   const { guard, modal: discardModal } = useDirtyGuard(agentEnvDirty)
-  function switchTab(tab: string) {
-    guard(() => {
-      setAgentEnvDirty(false)
-      setActiveTab(tab)
-    })
-  }
 
   const { enabled: loomEnabled } = useLoomSettings()
 
@@ -243,6 +237,14 @@ export function NamespaceSettingsPage() {
     ...(canManage ? [{ key: 'assistantSkills', label: t('assistantSkills.tab') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
+  function switchTab(tab: string) {
+    // Tabs reports a click on the active tab too; it leaves nothing, so it neither asks nor clears the flag.
+    if (tab === effectiveTab) return
+    guard(() => {
+      setAgentEnvDirty(false)
+      setActiveTab(tab)
+    })
+  }
 
   return (
           <div className="max-w-3xl mx-auto space-y-6">

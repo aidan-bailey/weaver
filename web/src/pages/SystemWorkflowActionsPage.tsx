@@ -3,7 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Sparkles } from 'lucide-react'
 import { useWorkflow } from '@/hooks/useWorkflows'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockHalves } from '@/hooks/useDock'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
 import { useTransitionActionLists, useDeleteTransitionAction } from '@/hooks/useTransitionActions'
 import { Spinner } from '@/components/ui/Spinner'
@@ -29,7 +29,8 @@ export function SystemWorkflowActionsPage() {
     transitions.map((tr) => tr.id),
   )
   const deleteAction = useDeleteTransitionAction(workflowId)
-  const { halves: { assistant: assistantAvailable }, openWithPrefill } = useDock()
+  const { assistant: assistantAvailable } = useDockHalves()
+  const { openWithPrefill } = useDockActions()
   const skillsQuery = useSkillsInEffect(undefined, undefined, assistantAvailable)
   const skills = skillsQuery.data
   // The assistant works on system-wide workflows only, like this page's sections.

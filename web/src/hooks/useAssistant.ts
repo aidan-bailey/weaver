@@ -13,7 +13,7 @@ import {
 } from '@/api/assistant'
 import type { AssistantItemRef, AssistantPageContext, AssistantTagRef } from '@/api/assistantTypes'
 import { assistantEventChangesData } from '@/utils/assistantRefresh'
-import { applyAssistantEvent, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
+import { applyAssistantEvent, keepOlder, prependOlder, transcriptFromView, type TranscriptState } from '@/utils/assistantTranscript'
 
 /** Pause before reconnecting after a failed load or stream. */
 const RETRY_MS = 2000
@@ -88,7 +88,10 @@ export function useAssistantConversation(open: boolean, conversationId: string |
           const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
           const initial = transcriptFromView(view)
-          setLoaded({ id, state: initial })
+          // The view holds the newest page only: keep the earlier messages already loaded, or a
+          // switch back from the agent view (which pauses this loop) drops them and loses the
+          // user's place in the transcript.
+          setLoaded((l) => ({ id, state: l?.id === id ? keepOlder(l.state, initial) : initial }))
           setFailed(null)
           await streamAssistantEvents(
             id,

@@ -7,7 +7,7 @@ import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockLists } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
 import {
   useAnswerAssistantApproval,
@@ -43,7 +43,8 @@ interface AssistantChatPaneProps {
 /** The dock's assistant view: the chat for the item it shows, or General, with its input. */
 export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPaneProps): ReactElement {
   const { t } = useTranslation()
-  const { extras, tabs, tabState, adoptDraft, generalId, tabsError, retryTabs, prefill, clearPrefill } = useDock()
+  const { extras, tabs, tabState, generalId, tabsError, prefill } = useDockLists()
+  const { adoptDraft, retryTabs, clearPrefill } = useDockActions()
   const location = useLocation()
   const status = useAssistantStatus(active)
 

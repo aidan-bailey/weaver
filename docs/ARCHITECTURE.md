@@ -158,6 +158,104 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
+#### Code intelligence
+
+An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts
+of the mirrored repositories, so their memory is spent once per repository however many sessions
+ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). Nothing in
+the API queries it yet.
+
+- **The switch.** `source_repositories.code_intelligence` (default false) is set by
+  `PATCH /api/v1/namespaces/{slug}/repositories/{repoId}` with a boolean `code_intelligence`, and
+  every repository response carries it (`toSourceRepoResponse`). Only a system administrator may
+  send it: anyone else gets 403 `code_intelligence_admin_only` and nothing else in that request
+  changes (`SourceRepoService.UpdateNamespaceRepo`). The API stores it whether or not the service
+  is configured. `RepositoryFormModal` offers the switch to an administrator when
+  `code_intelligence_available` is true, and `RepositorySummary` shows a badge on every
+  repository whose switch is on.
+- **Availability.** `config.LoadSerena` reads `SERENA_URL` and `SERENA_TOKEN`, both or neither.
+  `GET /api/v1/settings/public` always carries `code_intelligence_available`, false when they are
+  unset.
+- **The list.** At the start of every run (before the prune), `MirrorTask.writeList` writes
+  `<MIRROR_DIR>/code-intelligence.json` with the wanted repositories whose switch is on
+  (`ListCodeIntelligence`): `{"version": 1, "repositories": [{"id", "name"}]}`, sorted by id, `name`
+  being for logs only. The format lives in `api/internal/codeintel/manifest`, which the worker and
+  the service both import. It goes to `code-intelligence.json.new` and is renamed into place, only
+  when its content changes; the prune ignores both names. A failed write is returned with the
+  run's other errors and stops no sync. It is written whether or not the service runs.
+- **The supervisor** (`api/cmd/serena`, logic in `api/internal/codeintel`) is the only process in
+  the `serena` compose service (profile `serena`, `docker/Dockerfile.serena`). Every
+  `SERENA_POLL_INTERVAL` (default 30s) it reads the list (a missing file is an empty list; a
+  malformed one changes nothing and is logged) and moves each listed repository toward a ready
+  instance at its mirror's default-branch head, one repository at a time:
+  - A listed repository with a head but no checkout is cloned (`git clone --shared --no-checkout`
+    from the read-only mirror, then a detached checkout of the head), prepared and started. A new
+    head stops the instance, fetches into the checkout (untracked files such as `node_modules` stay),
+    prepares and starts it again. A checkout git cannot update is deleted and cloned again.
+  - A repository that is no longer listed, or whose mirror directory is gone, loses its instance,
+    checkout and instance directory. A listed repository whose mirror has no head yet waits.
+  - A repository that fails is retried with backoff (10s, doubling to 5m; a new head resets it),
+    and an instance that exits by itself counts as a failure.
+- **States** (`/status`): `preparing` (checkout or dependencies under way), `starting` (Serena
+  launched, not yet verified), `ready`, `error` (with a reason, retried) and `unsupported` (no
+  language qualifies, so no instance). An instance is `ready` only once `initialize` and
+  the tool list over MCP return exactly `get_symbols_overview`, `find_symbol` and
+  `find_referencing_symbols`; any other list is an `error` at once.
+- **Languages.** From the checkout's tracked files: Go files give `go`, TypeScript files (.ts and .tsx) give
+  `typescript`, Python files give `python`; a language counts from five files, most files first. When an
+  instance with several languages does not start (Serena fails an activation when any listed server
+  cannot), the supervisor starts it again without the least common one, down to the most common
+  alone; `languages_dropped` records what was left out, and the full list is tried again at the
+  next commit.
+- **Dependencies** run after a checkout changes, each step under a timeout, and a failed one is
+  recorded (`dependencies.<kind>: failed`) while the instance still starts. Go: `go mod download`
+  per tracked go.mod without a `vendor/modules.txt` beside it (`GOTOOLCHAIN=auto`, so a go.mod
+  asking for a newer Go downloads that toolchain). Node: `npm ci` (with a `package-lock.json`) or
+  `npm install --no-package-lock`, both with `--ignore-scripts` and `--git=/nonexistent/git`, so a
+  repository with npm git dependencies fails its node step. Python: a `.venv` per directory with a
+  pyproject.toml or requirements.txt, from wheels only, without building or installing the
+  project, and a requirements file asking for an editable install, directly or through an include,
+  is refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
+  none of its manifests changed and its last run succeeded: `instances/<id>/state.json` keeps the
+  commit and results, so a container restart starts instances from the existing checkouts without
+  reinstalling. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
+  three directories deep are not planned. Caches (Go modules, npm, uv) are shared under
+  `/var/lib/serena/cache`.
+- **Serena's configuration** is the supervisor's, never the repository's: before each start it
+  writes a `SERENA_HOME` of its own at `/var/lib/serena/instances/<id>`
+  (`agent_interface: tools`, no dashboard), a context with `single_project: true` and
+  `fixed_tools` the three tools, and `.serena/project.yml` in the checkout (language servers,
+  `read_only: true`, `agent_interface: tools`, `vendor/` and `node_modules/` ignored), overwriting
+  a committed one and deleting `.serena/project.local.yml`. Gopls and TypeScript's language server
+  are in the image under `/opt/serena/language_servers` (read-only; `SERENA_LS_DIR`), and each
+  instance's `SERENA_HOME/language_servers` is a symlink to it. Python's (Pyright) is not: uv keeps
+  it under the service's `HOME` on the `serena_data` volume, so the first Python repository fetches
+  it once, when it starts.
+- **Children** (git, installers, Serena) run as the service's unprivileged user, each in its own
+  process group, with an environment built from scratch (`PATH`, `HOME`, cache locations): the
+  token never reaches one. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
+  that its children inherit, so a language server left behind by a crashed Serena is found and
+  killed. Memory (`rss_bytes`) and stopping cover the instance's whole process tree, read from
+  `/proc`.
+- **What it answers** on `:9140`: `GET /health` (no auth; 200 after the first pass) and, with
+  `Authorization: Bearer <SERENA_TOKEN>` (constant-time compare; the service refuses to start
+  without a token), `GET /status` (per repository: `id`, `name`, `state`, `branch`, `commit`,
+  `languages`, `languages_dropped`, `dependencies`, `rss_bytes`, `since`, `error`) and
+  `/repos/<id>/mcp`, a streaming reverse proxy to that repository's instance whose responses carry
+  `X-Weaver-Commit: <sha>`. A repository that is not `ready` answers 503 with `Retry-After`, and an
+  unlisted id 404. The supervisor logs each instance's `rss_bytes` when it becomes ready and every
+  ten minutes.
+- **Network.** The service joins only the `serena` network, which `api` also joins; it publishes no
+  port and has no `env_file`, so it reaches the internet (for dependencies) and `api`, and not
+  Postgres, NATS or object storage. It mounts `repomirrors` read-only and keeps its own
+  `serena_data` volume (`/var/lib/serena`: `checkouts/<id>`, `instances/<id>`, `cache/`, `home/`).
+  `SERENA_MEMORY_LIMIT` caps the whole container.
+- Pins in `docker/Dockerfile.serena`: Serena 2.1.0 (`serena-agent` on PyPI), uv 0.13.0 and gopls
+  v0.21.1 (the newest that builds on the image's Go 1.25). The image has no C compiler, so cgo
+  packages do not type-check fully, and Python source distributions are refused anyway.
+- The check against the real service is a procedure:
+  [`docs/claude/checking-the-serena-service.md`](claude/checking-the-serena-service.md).
+
 #### GitHub issues
 
 The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
@@ -986,6 +1084,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
 | Ollama (`semantic-search` and `graphiti` profiles) | 11434 | - |
 | Graphiti service (`graphiti` profile) | 8000 (published by `docker-compose.override.yml`, for an API on the host) | internal only |
 | FalkorDB (`graphiti` profile) | internal only | internal only |
+| Serena supervisor (`serena` profile) | internal only (`:9140` on the `serena` network) | internal only |
 
 The API is not exposed directly in Docker: all API traffic goes through the nginx
 container's `/api` reverse proxy. Port 8080 is used only when running the API locally with

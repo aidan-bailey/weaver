@@ -394,3 +394,45 @@ compared in constant time; the supervisor refuses to start without a token.
 - Where the language-server files downloaded at image build live, so that each instance's own
   `SERENA_HOME` finds them without downloading them again (a link, a copy or a config key).
   Instances do not share one `SERENA_HOME`, because Serena rewrites `serena_config.yml`.
+
+## Corrections made while building
+
+The sections above are the design as approved. Building it changed or settled these points; where
+they differ, this list is what the code does.
+
+1. **Installer flags were tightened after testing against a hostile repository.** `uv venv
+   --clear --no-config .venv`, then `uv pip install --python .venv --only-binary :all:
+   --no-config [--no-sources] -r <manifest>` (`--no-sources` for a `pyproject.toml`). A
+   requirements file with an editable (`-e`) line, in the file or in anything it includes, is
+   refused, because an editable install builds the project with the backend it names whatever
+   `--only-binary` says. Both npm commands carry `--git=/nonexistent/git`, so a repository with
+   npm git dependencies fails its node step (`dependencies.node: failed`) and its instance still
+   starts. `GOTOOLCHAIN=auto` stays: a `go.mod` asking for a newer Go downloads that toolchain.
+2. **Pyright is not fetched at image build.** uv keeps the Python language server (and a Python
+   it needs) under the runtime `HOME` on the `serena_data` volume, so the first Python repository
+   fetches it once, at its start. gopls and TypeScript's server are in the image under
+   `/opt/serena/language_servers` (read-only), and each instance's `SERENA_HOME/language_servers`
+   is a symlink to it (`SERENA_LS_DIR`). This settles the last "left to the builder" item.
+3. **Pins** (`docker/Dockerfile.serena`): Serena 2.1.0 (`serena-agent` on PyPI), uv 0.13.0, gopls
+   v0.21.1 (the newest that builds on Go 1.25). The image has no C compiler, so cgo packages do
+   not type-check fully, and Python source distributions are refused anyway.
+4. **`rss_bytes` and stopping cover the instance's process tree**, found by walking parent ids in
+   `/proc`, not only its process group, because a language server may start a session of its
+   own. Every instance's children carry a random `WEAVER_SERENA_INSTANCE` marker in their
+   environment, so a language server that outlives a crashed Serena is found and killed. A process
+   is signalled only when its pid and start time both match one the supervisor saw.
+5. **`project.yml` also pins `agent_interface: tools`**, because a project file can override
+   Serena's global interface setting. A tool list that is not exactly the three tools is an error
+   at once, and is not retried with fewer languages.
+6. **The supervisor keeps `instances/<id>/state.json`** (`commit`, `dependencies`), so a container
+   restart starts instances from the existing checkouts without reinstalling.
+7. **`code_intelligence_available` is always present** in `GET /api/v1/settings/public`, `false`
+   when the service is not configured, as `loom_enabled` is.
+8. **A missing list file reads as an empty list**, so every instance stops; **a malformed one
+   changes nothing**.
+9. **Two rules the design implied are now written down.** The API and worker run git only through
+   `gitmirror`, and the supervisor only through `codeintel.Git` (its own checkouts, no network
+   remote); and the supervisor builds every child's environment from scratch and overwrites the
+   repository's Serena configuration. Both are in `api/internal/codeintel/CLAUDE.md`, with the
+   tests that enforce them.
+10. **The list's temporary file is `code-intelligence.json.new`**, which the prune leaves alone.

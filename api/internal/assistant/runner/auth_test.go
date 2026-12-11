@@ -37,8 +37,9 @@ func TestProcessEnv(t *testing.T) {
 }
 
 func TestSubscriptionEnv(t *testing.T) {
-	base := []string{"ANTHROPIC_API_KEY_X=1", "ANTHROPIC_API_KEY=sk-a", "XASSISTANT_ANTHROPIC_API_KEY=2", "ASSISTANT_ANTHROPIC_API_KEY=sk-b", "ANTHROPIC_API_KEY="}
-	want := []string{"ANTHROPIC_API_KEY_X=1", "XASSISTANT_ANTHROPIC_API_KEY=2"}
+	base := []string{"ANTHROPIC_API_KEY_X=1", "ANTHROPIC_API_KEY=sk-a", "XASSISTANT_ANTHROPIC_API_KEY=2", "ASSISTANT_ANTHROPIC_API_KEY=sk-b", "ANTHROPIC_API_KEY=",
+		"ASSISTANT_CONTEXT7_API_KEY=ctx7sk-x", "XASSISTANT_CONTEXT7_API_KEY=3"}
+	want := []string{"ANTHROPIC_API_KEY_X=1", "XASSISTANT_ANTHROPIC_API_KEY=2", "XASSISTANT_CONTEXT7_API_KEY=3"}
 	if got := SubscriptionEnv(base); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}

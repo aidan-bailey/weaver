@@ -74,6 +74,11 @@ async function clearAuthSetting(request: APIRequestContext): Promise<void> {
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_auth');
 }
 
+/** Deletes the assistant_context7 setting, so chats start without Context7's lookups. */
+async function clearContext7Setting(request: APIRequestContext): Promise<void> {
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_context7');
+}
+
 /** Deletes the assistant_temp_model and assistant_temp_effort settings, so temp chats start on sonnet at high. */
 async function clearTempModelSettings(request: APIRequestContext): Promise<void> {
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_temp_model');
@@ -405,6 +410,35 @@ test.describe('AI assistant (admin)', () => {
     await say(panel, 'on the subscription', 2);
     turns = await adminTurns(request, seen);
     expect(turns[1]).toMatchObject({ auth: 'subscription', started: true });
+  });
+
+  test('the admin switches library docs on and off; each switch starts a fresh process with it', async ({ page, request }) => {
+    await clearContext7Setting(request);
+    const seen = await freshChat(request);
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    await expect(card.getByText('Context7 key set', { exact: true })).toBeVisible({ timeout: 10000 });
+    const docs = card.getByRole('switch', { name: 'Look up library docs (Context7)', exact: true });
+    await expect(docs).toHaveAttribute('aria-checked', 'false');
+    await docs.click();
+    await expect(docs).toHaveAttribute('aria-checked', 'true');
+
+    let panel = await openPanel(page);
+    await say(panel, 'with docs', 1);
+    let turns = await adminTurns(request, seen);
+    expect(turns[0]).toMatchObject({ context7: true, started: true });
+    await page.getByTestId('assistant-toggle').click();
+    await expect(panel).toBeHidden();
+
+    // Switching off stops the running chat, off the request: wait for the stub to see it go.
+    await docs.click();
+    await expect(docs).toHaveAttribute('aria-checked', 'false');
+    await expect.poll(() => stubLive(request), { timeout: 10000 }).not.toContain(turns[0].conversation_id);
+
+    panel = await openPanel(page);
+    await say(panel, 'without docs', 2);
+    turns = await adminTurns(request, seen);
+    expect(turns[1]).toMatchObject({ context7: false, started: true });
   });
 
   test('chat on a work item: the agent gets the page and acts as the admin after approval', async ({ page, request }) => {
@@ -925,6 +959,67 @@ test.describe('AI assistant (admin)', () => {
       await reloadReadingPreferences(page);
       await expect(sides.agent).toHaveAttribute('aria-pressed', 'true', { timeout: 15000 });
       await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('switching to the agent and back keeps the chat where the user was reading, earlier messages included', async ({ page, request }) => {
+    test.setTimeout(180000);
+    await freshChat(request);
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    const { key, repo, url } = await adminAgentItem(request);
+    try {
+      const number = Number(url.split('/').pop());
+      await openItemChat(request, key, number);
+      const tabs: { id: string; item?: { project_key: string; number: number } }[] = (
+        await (await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers })).json()
+      ).data;
+      const chatId = tabs.find((t) => t.item?.project_key === key && t.item.number === number)?.id;
+      if (!chatId) throw new Error(`no chat for ${key}-${number}`);
+      const sendTurn = async (text: string) => {
+        const res = await request.post(`${BASE_URL}/api/v1/assistant/conversations/${chatId}/messages`, { headers, data: { text } });
+        expect(res.status()).toBe(201);
+        await expect
+          .poll(async () => (await (await request.get(`${BASE_URL}/api/v1/assistant/conversations/${chatId}`, { headers })).json()).data.turn_in_flight, { timeout: 10000 })
+          .toBe(false);
+      };
+      // Each stub turn stores three messages (yours, a tool card, the reply): 18 turns pass one page of 50.
+      for (let i = 1; i <= 18; i++) await sendTurn(`message ${i}`);
+
+      await page.goto(url);
+      const panel = await openPanel(page);
+      const sides = switchOf(panel);
+      await expect(sides.assistant).toHaveAttribute('aria-pressed', 'true');
+      const messages = panel.getByTestId('assistant-user-message');
+      await expect(messages.last()).toHaveText('message 18', { timeout: 10000 });
+      await panel.getByRole('button', { name: 'Load earlier messages', exact: true }).click();
+      await expect(messages).toHaveCount(18, { timeout: 10000 });
+
+      // Scroll up to read message 3 at the top of the transcript, and wait for the scroll to land.
+      const scroller = panel.getByTestId('assistant-messages');
+      const third = messages.filter({ hasText: /^message 3$/ });
+      const offset = () => third.evaluate((m) => Math.round(m.getBoundingClientRect().top - m.closest('[data-testid="assistant-messages"]')!.getBoundingClientRect().top));
+      await scroller.evaluate(
+        (el) =>
+          new Promise<void>((resolve) => {
+            const m = [...el.querySelectorAll('[data-testid="assistant-user-message"]')].find((n) => n.textContent === 'message 3')!;
+            el.addEventListener('scroll', () => resolve(), { once: true });
+            el.scrollTop += m.getBoundingClientRect().top - el.getBoundingClientRect().top;
+          }),
+      );
+      const before = await offset();
+
+      await sides.agent.click();
+      await expect(agentQuestion(panel)).toBeVisible({ timeout: 15000 });
+      // A turn while the chat is hidden, so its reload on the way back shows: message 19 marks it done.
+      await sendTurn('message 19');
+      await sides.assistant.click();
+      await expect(messages.last()).toHaveText('message 19', { timeout: 15000 });
+
+      // The earlier messages are still there, and message 3 is where the user left it.
+      await expect(messages).toHaveCount(19);
+      expect(await offset()).toBe(before);
     } finally {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }

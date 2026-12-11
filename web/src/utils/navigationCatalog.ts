@@ -145,7 +145,7 @@ export function buildNavigationCatalog(input: NavigationCatalogInput): Navigatio
 
   // System Settings — system admins only.
   if (isSystemAdmin(user)) {
-    entries.push(...fromSidebar('admin', systemSettingsNavItems(t)))
+    entries.push(...fromSidebar('admin', systemSettingsNavItems(t, { agentEnv: agentsEnabled })))
   }
 
   for (const ns of namespaces) {

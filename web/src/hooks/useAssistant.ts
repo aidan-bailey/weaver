@@ -17,6 +17,7 @@ import {
   applyAssistantEvent,
   drawSend,
   dropConfirmed,
+  keepOlder,
   newSendKey,
   prependOlder,
   takeHeldSend,
@@ -112,14 +113,19 @@ export function useAssistantConversation(open: boolean, conversationId: string |
         try {
           const view = await getAssistantConversation(id)
           if (ctrl.signal.aborted) return
+          const page = transcriptFromView(view)
           const mine = sendsRef.current.filter((x) => x.chat === id)
-          const { state: initial, held } = withUnconfirmed(transcriptFromView(view), mine)
-          setLoaded({ id, state: initial })
+          // The view holds the newest page only: keep the earlier messages already loaded, or a
+          // switch back from the agent view (which pauses this loop) drops them and loses the
+          // user's place in the transcript. The unconfirmed sends go on after them, at the end.
+          // A kept message is older than the whole page, so the page alone settles what is held.
+          const { held } = withUnconfirmed(page, mine)
+          setLoaded((l) => ({ id, state: withUnconfirmed(l?.id === id ? keepOlder(l.state, page) : page, mine).state }))
           if (held.length > 0) updateSends((l) => l.filter((x) => !held.includes(x.key)))
           setFailed(null)
           await streamAssistantEvents(
             id,
-            initial.lastSeq,
+            page.lastSeq,
             (e) => {
               setLoaded((l) => (l && l.id === id ? { id, state: applyAssistantEvent(l.state, e) } : l))
               if (e.type === 'turn_done' || e.type === 'process_exited') updateSends((l) => dropConfirmed(l, id))

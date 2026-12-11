@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"reflect"
@@ -1767,5 +1768,117 @@ func TestAgentSessionService_ListActiveAcross_LoomDisabledSkipsRepo(t *testing.T
 	}
 	if e.sessions.acrossCalls != 0 {
 		t.Errorf("repo called %d times, want 0", e.sessions.acrossCalls)
+	}
+}
+
+// --- agent environment variables ---
+
+// asFakeEnvOptions answers every Options call with opts, or err.
+type asFakeEnvOptions struct {
+	opts []AgentEnvOption
+	err  error
+}
+
+func (f asFakeEnvOptions) Options(context.Context, *uuid.UUID, uuid.UUID, uuid.UUID) ([]AgentEnvOption, error) {
+	return f.opts, f.err
+}
+
+func TestAgentStart_EnvNotWired(t *testing.T) {
+	e := newASEnv(t) // no Env dependency: nothing is in reach
+	ctx := context.Background()
+	row, err := e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.sessions.rows[row.ID].EnvNames) != 0 || strings.Contains(e.loom.created[0].Prompt, "## Environment") {
+		t.Fatalf("env names %v, prompt:\n%s", e.sessions.rows[row.ID].EnvNames, e.loom.created[0].Prompt)
+	}
+	if e.loom.created[0].MCPServers["weaver"].Env["WEAVER_ENV_FILE"] != ".env" {
+		t.Fatalf("mcp env: %v", e.loom.created[0].MCPServers["weaver"].Env)
+	}
+
+	e = newASEnv(t)
+	_, err = e.svc.Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Env: []string{"A"}, EnvPicked: true})
+	if asKey(err) != "agent_env_pick_unknown" || len(e.sessions.rows) != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("a pick with nothing in reach: %v", err)
+	}
+
+	got, err := e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, nil)
+	if err != nil || got.Env == nil || len(got.Env) != 0 {
+		t.Fatalf("launch options env: %#v, %v", got, err)
+	}
+}
+
+func TestAgentStart_EnvOptionsError(t *testing.T) {
+	e := newASEnv(t)
+	boom := errors.New("db down")
+	d := e.deps(e.loom)
+	d.Env = asFakeEnvOptions{err: boom}
+	svc := NewAgentSessionService(d)
+	_, err := svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if !errors.Is(err, boom) || asKey(err) != "" || len(e.sessions.rows) != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := svc.LaunchOptions(context.Background(), e.user(model.ProjectRoleMember), "PROJ", 23, nil); !errors.Is(err, boom) {
+		t.Fatalf("launch options: %v", err)
+	}
+}
+
+func TestAgentStart_EnvPromptCutsLongLists(t *testing.T) {
+	e := newASEnv(t)
+	var opts []AgentEnvOption
+	for i := 0; i < 60; i++ {
+		opts = append(opts, AgentEnvOption{Name: fmt.Sprintf("VAR_%02d", i), Scope: model.AgentEnvScopeNamespace, Default: true})
+	}
+	d := e.deps(e.loom)
+	d.Env = asFakeEnvOptions{opts: opts}
+	svc := NewAgentSessionService(d)
+	row, err := svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := e.loom.created[0].Prompt
+	if len(e.sessions.rows[row.ID].EnvNames) != 60 || !strings.Contains(prompt, "VAR_49") || strings.Contains(prompt, "VAR_50") || !strings.Contains(prompt, "and 10 more.") {
+		t.Fatalf("names %d, prompt:\n%s", len(e.sessions.rows[row.ID].EnvNames), prompt)
+	}
+}
+
+func TestAgentStart_AgentBotCantPickEnv(t *testing.T) {
+	ctx := context.Background()
+	opts := []AgentEnvOption{{Name: "DEF", Scope: model.AgentEnvScopeRepository, Default: true}, {Name: "OFF", Scope: model.AgentEnvScopeProject}}
+	newSvc := func(e *asEnv) *AgentSessionService {
+		d := e.deps(e.loom)
+		d.Env = asFakeEnvOptions{opts: opts}
+		return NewAgentSessionService(d)
+	}
+	bot := func(e *asEnv) *model.AuthInfo {
+		info := e.starter(model.ProjectRoleMember)
+		info.Email = "AGENT@example.com"
+		return info
+	}
+
+	e := newASEnv(t)
+	_, err := newSvc(e).Start(ctx, bot(e), "PROJ", 23, StartAgentInput{Env: []string{"OFF"}, EnvPicked: true})
+	if !errors.Is(err, model.ErrForbidden) || asKey(err) != "agent_env_agent_refused" {
+		t.Fatalf("bot start with picks: %v", err)
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+		t.Fatal("a refused start must leave no row, mint no key and create no loom session")
+	}
+
+	e = newASEnv(t)
+	row, err := newSvc(e).Start(ctx, bot(e), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatalf("bot start without picks: %v", err)
+	}
+	if got := strings.Join(e.sessions.rows[row.ID].EnvNames, ","); got != "DEF" {
+		t.Fatalf("a bot start gets the defaults: %q", got)
+	}
+
+	// A person's start with picks is untouched.
+	e = newASEnv(t)
+	row, err = newSvc(e).Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Env: []string{"OFF"}, EnvPicked: true})
+	if err != nil || strings.Join(e.sessions.rows[row.ID].EnvNames, ",") != "OFF" {
+		t.Fatalf("a person's picks: %v", err)
 	}
 }

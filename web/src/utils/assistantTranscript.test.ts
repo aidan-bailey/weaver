@@ -4,6 +4,7 @@ import {
   applyAssistantEvent,
   drawSend,
   dropConfirmed,
+  keepOlder,
   lastUserTurn,
   newSendKey,
   prependOlder,
@@ -151,6 +152,52 @@ describe('older pages', () => {
   })
 })
 
+describe('keepOlder', () => {
+  const page = (ids: string[], cursor?: string): AssistantConversationView => ({
+    messages: ids.map((id) => ({ id, role: 'user', content: { text: id }, created_at: '2026-12-02T10:00:00Z' })),
+    turn_in_flight: false,
+    partial_text: '',
+    pending_approvals: [],
+    last_seq: 12,
+    next_cursor: cursor,
+  })
+  // The transcript before the reload: the newest page m3-m4, a page of earlier messages, and a reply streamed since.
+  const before = applyAssistantEvent(
+    prependOlder(transcriptFromView({ ...page(['m3', 'm4'], 'm3'), last_seq: 9 }), page(['m1', 'm2'], 'm1')),
+    ev({ seq: 10, type: 'text_done', text: 'live' }),
+  )
+
+  it('puts back the earlier messages the transcript had loaded when the reloaded page starts on one of them', () => {
+    const s = keepOlder(before, transcriptFromView(page(['m3', 'm4', 'm5'], 'm3')))
+    expect(s.items.map((i) => i.key)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5'])
+    expect(s.olderCursor).toBe('m1')
+    expect(s.lastSeq).toBe(12)
+  })
+
+  it('keeps the reloaded page as it is when it shares no message with the transcript, or starts where the transcript does', () => {
+    const gap = transcriptFromView(page(['m7', 'm8'], 'm7'))
+    expect(keepOlder(before, gap)).toBe(gap)
+    const same = transcriptFromView(page(['m1', 'm2', 'm3'], 'm1'))
+    expect(keepOlder(before, same)).toBe(same)
+    const empty = transcriptFromView(page([]))
+    expect(keepOlder(before, empty)).toBe(empty)
+    expect(keepOlder(null, gap)).toBe(gap)
+  })
+
+  it('never offers a kept approval as answerable', () => {
+    const withApproval: AssistantConversationView = {
+      ...page(['m2'], 'm2'),
+      messages: [
+        { id: 'a', role: 'approval', content: { approval_id: 'x', tool: 't', summary: 's', outcome: '' }, created_at: '' },
+        { id: 'm2', role: 'user', content: { text: 'm2' }, created_at: '' },
+      ],
+      pending_approvals: [{ seq: 1, type: 'approval_requested', at: '', approval_id: 'x', tool: 't', summary: 's' }],
+    }
+    const s = keepOlder(transcriptFromView(withApproval), transcriptFromView(page(['m2', 'm3'], 'm2')))
+    expect(s.items[0]).toMatchObject({ key: 'a', pending: false })
+  })
+})
+
 const tag: AssistantStoredTag = {
   kind: 'work_item',
   label: '@ADEVT-22',
@@ -261,6 +308,17 @@ describe('unconfirmed sends', () => {
     const drawn = drawSend(transcriptFromView(page(['m1', 'm2'])), { key: 'send-1', text: 'close this', tags: [] })
     expect(keys(takeHeldSend(drawn, 'send-1', 'm2') ?? drawn)).toEqual(['m1', 'm2'])
     expect(takeHeldSend(drawn, 'send-1', 'm3')).toBeNull()
+  })
+
+  it('a reload that keeps the earlier messages draws an unconfirmed send after them, once', () => {
+    const prev = drawSend(prependOlder(transcriptFromView(page(['m3', 'm4'], 'm3')), page(['m1', 'm2'])), { key: 'send-1', text: 'next', tags: [] })
+    const fresh = transcriptFromView(page(['m3', 'm4', 'm5'], 'm3'))
+    expect(keys(withUnconfirmed(keepOlder(prev, fresh), [send()]).state)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'send-1'])
+  })
+
+  it('a reload of an emptied chat brings back none of the old messages around a drawn send', () => {
+    const prev = drawSend(transcriptFromView(page(['m1'])), { key: 'send-1', text: 'next', tags: [] })
+    expect(keys(withUnconfirmed(keepOlder(prev, transcriptFromView(page([]))), [send()]).state)).toEqual(['send-1'])
   })
 
   it('older messages go in above a drawn send', () => {

@@ -36,6 +36,14 @@ Labels written `<repository>/<label>` name the areas of that repository this wor
 {{- end}}
 - Prefix every commit message with [{{.DisplayID}}].
 - Never change the item's status, assignee or other fields: comment only.
+{{- if .EnvList}}
+
+## Environment
+
+Weaver's MCP server writes these variables to `.env` at the root of your worktree when it starts: {{.EnvList}}{{if .EnvMore}} and {{.EnvMore}} more{{end}}.
+- Never print their values, paste them into a comment or commit `.env`.
+- If `.env` is missing or lacks them, call the weaver MCP tool write_env_file and report what it says.
+{{- end}}
 {{- if .TransitionPrompt}}
 
 ## Task

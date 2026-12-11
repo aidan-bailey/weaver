@@ -361,7 +361,7 @@ describe('the Start dialog account picker', () => {
   })
   const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
     account: 'work', accounts: ['default', 'work', 'spare'], model: 'default', models: [], effort: 'default', efforts: [],
-    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, ...over,
+    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, env: [], ...over,
   })
   const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
     name: 'work', isDefault: false, usage: entry('work'), stale: false, ...over,

@@ -552,6 +552,66 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
   `web/src/components/agent/` are ported from loom's web app.
 
+#### Agent environment variables
+
+A namespace, a project or a repository owns named variables (`agent_env_vars`, one row per name
+and owner, secret or plain), and a start writes the ones picked for the session into its worktree
+as `.env`. `AgentEnvService` (`api/internal/service/agent_env.go`) owns the rules and
+`AgentEnvHandler` (`api/internal/handler/agent_env.go`) the routes.
+
+- **Where values live.** Every value, secret or not, is stored encrypted with the instance key
+  (`value_enc`); `secret` only decides whether a response shows it, and a secret's value appears in
+  no response of the management routes. Limits: 100 variables per owner, 300 default names per
+  repository, 300 picked names per start, names of at most 128 bytes (`^[A-Za-z_][A-Za-z0-9_]*$`,
+  case-sensitive) and values of at most 8,192 bytes with no control character. Deleting a project
+  or repository deletes its variables for good.
+- **Managing.** `…/agent-env` (`GET`, `POST`, `PATCH …/{name}`, `DELETE …/{name}`) sits under
+  `/api/v1/namespaces/{slug}`, `/api/v1/{namespace}/projects/{projectKey}` and
+  `/api/v1/namespaces/{slug}/repositories/{repoId}`; a repository also has
+  `…/agent-env-defaults` (`GET` lists its default names and the candidate names in reach, `PUT`
+  replaces the set). The roles that manage the owner's labels may call them; a system API key and
+  the agent bot get 403. The bot can't choose a session's variables either: its start with `env`
+  is refused with 403 (`agent_env_agent_refused`), and without `env` it gets the repository's
+  defaults. The web app manages them in the Agent environment tab of Namespace and
+  Project Settings and in System Settings → Agent environment (`/admin/agent-env`) for the
+  default namespace.
+- **Names are fixed at start, values resolved at each read.** The launch options' `env` lists
+  every variable in reach (names, owner kind and whether it is ticked by default, never a value):
+  the repository's own variables, and a namespace's or project's only where the repository's
+  default names include the name. On a name clash the repository's value wins, then the project's,
+  then the namespace's. A start's optional `env` names the picks; absent, the session gets the
+  defaults, as a workflow's start does. The picked names go on the session row
+  (`loom_sessions.env_names`), and the MCP server's `env` gets `WEAVER_ENV_FILE=.env`, the switch
+  that makes `weaver-mcp` ask for variables. The prompt names them (names only). A running
+  session's names resolve against its project's namespace at read time, so after the project moves
+  namespace the session reads the new namespace's values for those names.
+- **The session route.** `GET /api/v1/user/agent-env` accepts only the `wvk_` key stored as a live
+  session's `api_key_id` (found through its index); any other caller gets 404. It resolves each
+  picked name against the owners as they are now and answers `variables` (name and value, no
+  caching) and `missing` (picked names nothing defines any more). A value that fails to decrypt
+  fails the request with 500, and a read logs the session row and a count, never a value.
+- **The `.env` block.** `weaver-mcp` (`mcp/agent_env.go`) writes one delimited block between the
+  markers `# >>> weaver agent env: managed by Weaver, edits inside are overwritten >>>` and
+  `# <<< weaver agent env <<<` and leaves the rest of the file alone: it replaces an existing
+  block, appends otherwise, and removes the block (and a file left empty) when there are no
+  variables. The write goes through a temporary file beside the target, `.env.weaver-*.tmp`,
+  renamed over it, mode 0600, and refuses a symlink or directory. It runs at startup, bounded at 10
+  seconds and never stopping the server, and again through the `write_env_file` tool. A value is
+  written bare, in single quotes or in double quotes with `\`, `"`, `$` and `` ` `` escaped, as a
+  POSIX shell reads it; Node's dotenv keeps those backslashes and python-dotenv keeps the one
+  before `$` and `` ` `` (and drops one of `\\` inside single quotes), so such a value reads back
+  with extra or fewer backslashes in those parsers.
+- **Git rules.** Outside a git work tree the file is written with no git step. Inside one,
+  `weaver-mcp` refuses a path git tracks (a tracked `.env` would carry the values into the next
+  commit) and a directory git places inside a repository but not in a work tree (inside `.git`, a
+  bare repository). It then asks `git check-ignore` about the path and about the temporary
+  file's name, which holds every value until the rename and would be committed if a killed write
+  left it behind. Each one not already ignored gets a line in the repository's `info/exclude`,
+  anchored at the work tree's root through `git rev-parse --show-prefix` (`/.env` and
+  `/.env.weaver-*.tmp` at the root, `/sub/.env` from `sub/`), and git is asked again: a path it
+  still doesn't ignore (a `.gitignore` negation outranks the exclude file) is refused, file
+  untouched. So loom's `git add .` never commits either. When git's answer is unknown it refuses.
+
 ### AI assistant
 
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
@@ -564,7 +624,13 @@ each turn, and the runner puts the key in a `claude` process's environment as `A
 mode only, stripping it otherwise (`api/internal/assistant/runner/auth.go`). Changing the setting stops
 every running process, and the runner itself restarts (resuming the session) any idle process a turn finds
 on the other credential, so a missed stop never leaves a chat on the old one. Weaver's database never holds
-either credential.
+either credential. The `assistant_context7` system setting (a boolean, off when unset) is the assistant's one
+route out of Weaver: the API sends it as `context7` with each turn, and only then does the runner add
+Context7's hosted HTTP server to the conversation's `mcp.json` and its `resolve-library-id` and `query-docs`
+tools to `--allowedTools`, so lookups run without asking (`api/internal/assistant/runner/args.go`). The optional
+key in `ASSISTANT_CONTEXT7_API_KEY` stays on the assistant container and reaches Claude Code only as that
+server's bearer token. Saving the setting stops every running process, and the runner restarts an idle process
+a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
   per work item. The dock's top line names what it shows and opens its list: General, then one row
@@ -976,6 +1042,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   what was left out and the call that returns it: Claude Code saves a longer result to a file,
   which the assistant has no tool to read.
 - **Every destructive call is `delete`**, one kind of target per call.
+- **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
+  the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
+  variables" under Loom agent sessions).
 
 ## Services and ports
 

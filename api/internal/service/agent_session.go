@@ -175,12 +175,27 @@ type AgentOutputHold interface {
 	HasPendingForSession(ctx context.Context, rowID uuid.UUID) (bool, error)
 }
 
+// AgentSessionEnvOptions lists the environment variables a session in a
+// repository can be given (*AgentEnvService). It does no RBAC: the session
+// service has checked the caller's role on the work item.
+type AgentSessionEnvOptions interface {
+	Options(ctx context.Context, namespaceID *uuid.UUID, projectID, repositoryID uuid.UUID) ([]AgentEnvOption, error)
+}
+
+// AgentLaunchOptions is loom's launch defaults and the environment variables
+// the Start dialog offers.
+type AgentLaunchOptions struct {
+	loom.LaunchDefaults
+	Env []AgentEnvOption
+}
+
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
 // interface would not compare equal to nil. The worker sets only Sessions,
 // Chats, Storage, Loom, KeyRevoker, Milestones, WrapUpItems and WrapUpProjects;
 // Now defaults to time.Now. A close without Milestones, WrapUpItems or
-// WrapUpProjects skips the wrap-up rather than block.
+// WrapUpProjects skips the wrap-up rather than block. Leave Env nil and no
+// variable is in reach of a session.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
@@ -199,6 +214,7 @@ type AgentSessionDeps struct {
 	AgentUserEmail    string
 	AgentWeaverURL    string
 	AgentMCPCommand   string
+	Env               AgentSessionEnvOptions
 	Milestones        AgentMilestones
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
@@ -226,6 +242,7 @@ type AgentSessionService struct {
 	agentUserEmail    string
 	agentWeaverURL    string
 	agentMCPCommand   string
+	env               AgentSessionEnvOptions
 	baseURL           string
 	milestones        AgentMilestones
 	wrapUpItems       AgentWrapUpItems
@@ -246,7 +263,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
 	}
 }
 
@@ -453,6 +470,10 @@ type StartAgentInput struct {
 	// SkipStartProgress leaves a to-do item where it is instead of moving it
 	// to in progress once loom has the session.
 	SkipStartProgress bool
+	// Env names the variables to give the session; it takes effect only with
+	// EnvPicked. Without EnvPicked the session gets the repository's defaults.
+	Env       []string
+	EnvPicked bool
 }
 
 // Start starts a loom session for the work item. It records the row first,
@@ -473,6 +494,12 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	if err != nil {
 		return nil, err
 	}
+	// The agent bot may start a session (on an item it assigned itself) but
+	// never choose its variables: it gets the repository's defaults, so a
+	// prompt-injected session can't hand a sibling a variable nobody picked.
+	if in.EnvPicked && s.agentUserEmail != "" && strings.EqualFold(info.Email, s.agentUserEmail) {
+		return nil, errAgentEnvAgentRefused()
+	}
 	if item.AssigneeID == nil || *item.AssigneeID != info.UserID {
 		return nil, errAgentNotAssignee()
 	}
@@ -489,6 +516,14 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		return nil, errAgentLaunchOptionTooLong()
 	}
 	repo, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	options, err := s.envOptions(ctx, project, repo)
+	if err != nil {
+		return nil, err
+	}
+	envNames, err := resolveAgentEnvPicks(options, in.Env, in.EnvPicked)
 	if err != nil {
 		return nil, err
 	}
@@ -516,6 +551,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		TransitionPrompt: transitionPrompt,
 		PostOutput:       in.PostOutput && transitionPrompt != "",
 	}
+	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
 	}
@@ -541,6 +577,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		Title:              agentSessionTitle(displayID, item.Title),
 		Model:              optionalString(launchModel),
 		Effort:             optionalString(launchEffort),
+		EnvNames:           envNames,
 		StartedBy:          &info.UserID,
 		Status:             model.LoomSessionStarting,
 	}
@@ -578,6 +615,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 				"WEAVER_API_KEY":   secret,
 				"WEAVER_NAMESPACE": slug, // breaks a tie when a bare key exists in two namespaces
 				"WEAVER_TOOLSET":   "agent",
+				"WEAVER_ENV_FILE":  ".env", // the MCP server writes the session's variables there at startup
 			},
 		}},
 	})
@@ -599,35 +637,51 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	return row, nil
 }
 
-// pickRepo returns the repository to run in: the item's only linked
-// repository, which must have a loom workspace and, when id is set, be id. An
-// item linked to more than one repository is refused: a session works in one
-// repository, so such an item is split into one item per repository first.
 // LaunchOptions returns loom's accounts, default account and plan usage for
 // the loom workspace of the item's repository (repoID, optional, as for
-// Start), for the Start dialog's account picker. Requires project
-// owner/admin/member; unlike Start, the caller need not be the assignee,
-// since reading the options starts nothing.
-func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID *uuid.UUID) (loom.LaunchDefaults, error) {
+// Start), for the Start dialog's account picker, and in Env the variables in
+// reach of a session there: the effective list (a repository's variable over
+// a project's over a namespace's of one name), each marked Default when the
+// session gets it without a pick. Requires project owner/admin/member; unlike
+// Start, the caller need not be the assignee, since reading the options
+// starts nothing.
+func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID *uuid.UUID) (*AgentLaunchOptions, error) {
 	if !s.Enabled() {
-		return loom.LaunchDefaults{}, errLoomNotConfigured()
+		return nil, errLoomNotConfigured()
 	}
 	project, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
 	if err != nil {
-		return loom.LaunchDefaults{}, err
+		return nil, err
 	}
 	repo, err := s.pickRepo(ctx, project, item, repoID)
 	if err != nil {
-		return loom.LaunchDefaults{}, err
+		return nil, err
+	}
+	env, err := s.envOptions(ctx, project, repo)
+	if err != nil {
+		return nil, err
 	}
 	opts, err := s.loom.LaunchDefaults(ctx, *repo.LoomWorkspace)
 	if err != nil {
 		if errors.Is(err, loom.ErrNotFound) {
-			return loom.LaunchDefaults{}, errLoomLaunchDefaultsUnsupported()
+			return nil, errLoomLaunchDefaultsUnsupported()
 		}
-		return loom.LaunchDefaults{}, loomError(err)
+		return nil, loomError(err)
 	}
-	return opts, nil
+	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env}, nil
+}
+
+// envOptions lists the variables in reach of a session in repo: none when no
+// environment service is wired. The result is never nil.
+func (s *AgentSessionService) envOptions(ctx context.Context, project *model.Project, repo *model.SourceRepo) ([]AgentEnvOption, error) {
+	if s.env == nil {
+		return []AgentEnvOption{}, nil
+	}
+	options, err := s.env.Options(ctx, project.NamespaceID, project.ID, repo.ID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the agent environment: %w", err)
+	}
+	return options, nil
 }
 
 // optionalString is s as a pointer, nil when s is empty.
@@ -638,6 +692,10 @@ func optionalString(s string) *string {
 	return &s
 }
 
+// pickRepo returns the repository to run in: the item's only linked
+// repository, which must have a loom workspace and, when id is set, be id. An
+// item linked to more than one repository is refused: a session works in one
+// repository, so such an item is split into one item per repository first.
 func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
 	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
 	if err != nil {

@@ -194,6 +194,11 @@ the API queries it yet.
     prepares and starts it again. A checkout git cannot update is deleted and cloned again.
   - A repository that is no longer listed, or whose mirror directory is gone, loses its instance,
     checkout and instance directory. A listed repository whose mirror has no head yet waits.
+  - The supervisor follows the mirror, not the upstream: a new upstream commit reaches the
+    service only after the worker fetches it (when the mirror's last attempt is older than
+    `MIRROR_SYNC_INTERVAL`, or on a **Sync** request) and one more pass, so the delay is up to
+    `MIRROR_SYNC_INTERVAL` + `MIRROR_POLL_INTERVAL` + `SERENA_POLL_INTERVAL`. A switch change
+    takes only the last two, since the worker rewrites the list on every run.
   - A repository that fails is retried with backoff (10s, doubling to 5m; a new head resets it),
     and an instance that exits by itself counts as a failure.
 - **States** (`/status`): `preparing` (checkout or dependencies under way), `starting` (Serena

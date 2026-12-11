@@ -64,6 +64,30 @@ export async function testSMTPConfig(): Promise<{ message: string }> {
   return res.data.data
 }
 
+// Model provider (the API key Weaver's own features use to call a language model)
+
+export interface ModelProviderConfig {
+  provider: string
+  model: string
+  base_url: string
+  api_key: string
+  key_unreadable?: boolean
+}
+
+export async function getModelProvider(): Promise<ModelProviderConfig> {
+  const res = await api.get<DataResponse<ModelProviderConfig>>('/admin/settings/model_provider')
+  return res.data.data
+}
+
+export async function setModelProvider(config: ModelProviderConfig): Promise<ModelProviderConfig> {
+  const res = await api.put<DataResponse<ModelProviderConfig>>('/admin/settings/model_provider', config)
+  return res.data.data
+}
+
+export async function deleteModelProvider(): Promise<void> {
+  await api.delete('/admin/settings/model_provider')
+}
+
 // OAuth Provider Configuration
 
 export interface OAuthProviderConfig {

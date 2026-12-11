@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { ExpandableConfigCard } from '@/components/ui/ExpandableConfigCard'
+import { ModelProviderCard } from '@/components/modelProvider/ModelProviderCard'
 import { GitHubAppCard } from '@/components/githubApp/GitHubAppCard'
 import { IssueSyncSettingsCard } from '@/components/issues/IssueSyncSettingsCard'
 import { LoomCard } from '@/components/loom/LoomCard'
@@ -264,6 +265,8 @@ export function SystemIntegrationsPage() {
           </div>
         </div>
       </ExpandableConfigCard>
+
+      <ModelProviderCard />
 
       <GitHubAppCard />
 

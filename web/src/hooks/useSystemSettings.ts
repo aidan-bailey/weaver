@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getSystemSettings, getSystemSetting, setSystemSetting, deleteSystemSetting, getPublicSettings, getSMTPConfig, setSMTPConfig, testSMTPConfig, getOAuthConfig, setOAuthConfig, getIssueSyncSettings, setIssueSyncSettings } from '@/api/systemSettings'
-import type { SMTPConfig, OAuthProviderConfig, IssueSyncSettings } from '@/api/systemSettings'
+import { getSystemSettings, getSystemSetting, setSystemSetting, deleteSystemSetting, getPublicSettings, getSMTPConfig, setSMTPConfig, testSMTPConfig, getModelProvider, setModelProvider, deleteModelProvider, getOAuthConfig, setOAuthConfig, getIssueSyncSettings, setIssueSyncSettings } from '@/api/systemSettings'
+import type { SMTPConfig, ModelProviderConfig, OAuthProviderConfig, IssueSyncSettings } from '@/api/systemSettings'
 
 export function useSystemSettings() {
   return useQuery({
@@ -85,6 +85,33 @@ export function useSetSMTPConfig() {
 export function useTestSMTP() {
   return useMutation({
     mutationFn: () => testSMTPConfig(),
+  })
+}
+
+export function useModelProvider() {
+  return useQuery({
+    queryKey: ['system-settings', 'model_provider'],
+    queryFn: getModelProvider,
+  })
+}
+
+export function useSetModelProvider() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (config: ModelProviderConfig) => setModelProvider(config),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['system-settings', 'model_provider'] })
+    },
+  })
+}
+
+export function useDeleteModelProvider() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => deleteModelProvider(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['system-settings', 'model_provider'] })
+    },
   })
 }
 

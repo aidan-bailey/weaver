@@ -706,9 +706,9 @@ The `model_provider` system setting holds the key Weaver's own features use to c
 `claude-haiku-5-5` and `base_url` (optional, http or https) sends calls through a gateway. The key is stored
 as `crypto.Encryptor` ciphertext (the encryptor is keyed from `ENCRYPTION_KEY`, or derived from `JWT_SECRET`
 when that is unset), so changing that secret leaves the key unreadable until an admin enters it again.
-`GET`, `PUT` and `DELETE /api/v1/admin/settings/model_provider` (admin only) answer with the mask
-(`••••••••`) in the key's place, or `""` with `key_unreadable` true when it cannot be decrypted; a PUT that
-sends the mask keeps the stored key. The generic `GET /admin/settings` list masks it too, and the generic
+`GET`, `PUT` and `DELETE /api/v1/admin/settings/model_provider` are admin only. `GET` and `PUT` answer with the
+mask (`••••••••`) in the key's place, or `""` with `key_unreadable` true when it cannot be decrypted, and `DELETE`
+answers 204; a PUT that sends the mask keeps the stored key. The generic `GET /admin/settings` list masks it too, and the generic
 `PUT` and `DELETE /admin/settings/{key}` refuse it with `model_provider_generic_write`.
 `api/internal/modelprovider` reads it: `LoadConfig` returns `ErrNotConfigured` or `ErrKeyUnreadable`, and
 `Client.JSON` makes one structured-output call, returning an `*Error` whose `Kind` is `key_rejected`,

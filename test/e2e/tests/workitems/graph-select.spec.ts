@@ -537,6 +537,7 @@ test.describe('Graph selection card', () => {
 
   test('a viewer sees no actions', async ({ browser, request, testUser, testProject }) => {
     const item = await itemIn(request, testUser, testProject.key, 'Look only', ['in_progress', 'in_review']);
+    await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { description: 'What the viewer reads' });
     const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
     await relate(request, testUser, testProject.key, item, other);
     const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
@@ -559,6 +560,8 @@ test.describe('Graph selection card', () => {
       await expect(card.getByRole('button', { name: 'Mark done', exact: true })).toHaveCount(0);
       await expect(card.getByRole('button', { name: 'Move to', exact: true })).toHaveCount(0);
       await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+      await card.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(card.getByTestId('work-item-graph-card-description')).toContainText('What the viewer reads');
     } finally {
       await context.close();
       await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});

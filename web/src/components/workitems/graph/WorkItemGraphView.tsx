@@ -13,6 +13,7 @@ import { StartAgentModal } from '@/components/agent/StartAgentModal'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import { useGraphItemMove } from '@/hooks/useGraphItemMove'
+import { usePreference, useSetPreference } from '@/hooks/usePreferences'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
@@ -391,10 +392,20 @@ export function WorkItemGraphView({
   const stageRef = useRef<HTMLDivElement>(null)
   // The card layer, which the canvas's frames and Shift-clicks reach without a render.
   const layerRef = useRef<GraphCardLayerHandle>(null)
+  // Whether a new card opens with its Details: the user's preference, or the last toggle on this page,
+  // which a new card follows at once, before the preference's save comes back.
+  const { data: detailsPreference } = usePreference<boolean>('graphCardDetails')
+  const setPreference = useSetPreference()
+  const [detailsChosen, setDetailsChosen] = useState<boolean | null>(null)
+  const detailsDefault = detailsChosen ?? detailsPreference ?? false
+  const rememberDetails = (open: boolean) => {
+    setDetailsChosen(open)
+    setPreference.mutate({ key: 'graphCardDetails', value: open })
+  }
 
   /** Selects a node (a click or Find) and shows it in the dock; clearing the selection leaves the dock alone. */
   const select = (node: GraphNode) => {
-    setCards((s) => selectCard(s, node.id, false))
+    setCards((s) => selectCard(s, node.id, detailsDefault))
     showItem({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })
   }
 
@@ -523,6 +534,8 @@ export function WorkItemGraphView({
           onOpen={(node) => onOpen(node, false)}
           onStartAgent={setStarting}
           onActivate={(node) => showItem({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })}
+          detailsDefault={detailsDefault}
+          onDetailsChange={rememberDetails}
         />
         {hovered && hoveredNode && hoveredNode.id !== shown.current && (
           <NodeTooltip hover={{ ...hovered, node: hoveredNode }} graph={graph} agent={agents.get(hoveredNode.id)} />

@@ -393,8 +393,9 @@ export async function deleteWorkItem(projectKey: string, itemNumber: number) {
   await api.delete(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}`)
 }
 
-export async function listComments(projectKey: string, itemNumber: number) {
-  const res = await api.get<DataResponse<Comment[]>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/comments`)
+/** The item's comments; `namespace` is the item's when it isn't the active namespace. */
+export async function listComments(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.get<DataResponse<Comment[]>>(`${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}/comments`)
   return res.data.data
 }
 

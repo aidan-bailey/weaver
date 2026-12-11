@@ -22,6 +22,7 @@ import {
   nearestOnRect,
   pinCard,
   raiseCard,
+  setCardDetails,
   toggleShiftCard,
   unpinCard,
   type GraphCards,
@@ -51,6 +52,10 @@ export interface GraphCardLayerProps {
   onStartAgent: (node: GraphNode) => void
   /** A card became current by a click on it: the dock shows its item. */
   onActivate: (node: GraphNode) => void
+  /** Whether a new card (a Shift-click's) opens with its Details. */
+  detailsDefault: boolean
+  /** A card's Details were opened or closed: the next new card starts that way. */
+  onDetailsChange: (open: boolean) => void
 }
 
 /** How far a press on a pinned card's header must move to be a drag, not a click. */
@@ -102,6 +107,8 @@ export function GraphCardLayer({
   onOpen,
   onStartAgent,
   onActivate,
+  detailsDefault,
+  onDetailsChange,
 }: GraphCardLayerProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const ringRef = useRef<HTMLDivElement>(null)
@@ -262,10 +269,10 @@ export function GraphCardLayer({
         // last closed card measured (it has no size of its own yet).
         const dot = locateRef.current?.(node.id) ?? null
         const at = drawnAt.current.get(node.id) ?? (dot ? hangPosition(dot, closedSize.current, stageSize.current) : { x: 0, y: 0 })
-        update((s) => toggleShiftCard(s, node.id, false, at))
+        update((s) => toggleShiftCard(s, node.id, detailsDefault, at))
       },
     }),
-    [place, update],
+    [place, update, detailsDefault],
   )
 
   /** Holds a card's root while it is mounted, measured by the observer. */
@@ -427,6 +434,11 @@ export function GraphCardLayer({
             onPinToggle={() =>
               update((s) => (card.pinned ? unpinCard(s, card.id) : pinCard(s, card.id, drawnAt.current.get(card.id) ?? { x: 0, y: 0 })))
             }
+            details={card.details}
+            onDetailsToggle={() => {
+              update((s) => setCardDetails(s, card.id, !card.details))
+              onDetailsChange(!card.details)
+            }}
             onClose={() => update((s) => closeCard(s, card.id))}
             onOpen={() => onOpen(node)}
             onStartAgent={() => onStartAgent(node)}

@@ -249,8 +249,9 @@ export async function addComment(
   projectKey: string,
   itemNumber: number,
   body: string,
+  namespace = 'default',
 ): Promise<{ id: string }> {
-  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/comments`, {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}/comments`, {
     headers: { Authorization: `Bearer ${token}` },
     data: { body },
   });
@@ -414,8 +415,9 @@ export async function createMilestone(
   token: string,
   projectKey: string,
   data: { name: string; due_date?: string },
+  namespace = 'default',
 ): Promise<{ id: string; name: string }> {
-  const res = await request.post(`${BASE_URL}/api/v1/default/projects/${projectKey}/milestones`, {
+  const res = await request.post(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/milestones`, {
     headers: { Authorization: `Bearer ${token}` },
     data,
   });

@@ -22,6 +22,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import { cardMoves, markDoneMove, type CardMove } from '@/utils/workItemGraphActions'
 import type { NodeAgent } from '@/utils/workItemGraphAgents'
+import { GraphCardDetails } from './GraphCardDetails'
 
 /** The red Blocked chip of a node's tooltip and its selection card. */
 export function BlockedChip() {
@@ -55,6 +56,10 @@ export interface GraphSelectionCardProps {
   current: boolean
   /** Pin's click: pins the card, or unpins a pinned one. */
   onPinToggle: () => void
+  /** The card's Details part is open. A stand-in has none. */
+  details: boolean
+  /** Details' click: opens or closes the part. */
+  onDetailsToggle: () => void
   /** The drag handle's listeners, spread on the header; given only to a pinned card. */
   headerProps?: HTMLAttributes<HTMLDivElement>
   /** The card's root, which the layer moves. */
@@ -63,8 +68,9 @@ export interface GraphSelectionCardProps {
 
 /**
  * A card for one item: a header with its identity, type, status and priority, Pin and Close, its
- * title, its state and agent, and an actions row (Mark done, a Move to menu, the agent's control and
- * Open item). A stand-in shows its identity and Open item only, and makes no request.
+ * title, its state and agent, an actions row (Mark done, a Move to menu, the agent's control, Open
+ * item and the Details toggle), and Details below it while open (`GraphCardDetails`). A stand-in
+ * shows its identity and Open item only, has no Details, and makes no request.
  * `GraphCardLayer` positions it with a `transform` (beside its dot, or where it was pinned), and caps
  * its height at the canvas's (`--card-max-h`): past that it scrolls. Pin and Close carry
  * `data-card-control`, which tells the layer a click on them is not a click on the card.
@@ -83,6 +89,8 @@ export function GraphSelectionCard({
   pinned,
   current: isCurrent,
   onPinToggle,
+  details,
+  onDetailsToggle,
   headerProps,
   ref,
 }: GraphSelectionCardProps) {
@@ -102,7 +110,7 @@ export function GraphSelectionCard({
       data-item={current.displayId}
       data-pinned={pinned}
       data-current={isCurrent}
-      className="pointer-events-auto absolute left-0 top-0 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 max-h-(--card-max-h) overflow-y-auto overscroll-contain"
+      className="pointer-events-auto absolute left-0 top-0 w-80 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 max-h-(--card-max-h) overflow-y-auto overscroll-contain"
     >
       {current.standIn ? (
         <>
@@ -114,7 +122,18 @@ export function GraphSelectionCard({
           </div>
         </>
       ) : (
-        <LoadedCard node={current} href={href} move={move} agent={agent} onOpen={onOpen} onStartAgent={onStartAgent} controls={controls} titleId={titleId} />
+        <LoadedCard
+          node={current}
+          href={href}
+          move={move}
+          agent={agent}
+          onOpen={onOpen}
+          onStartAgent={onStartAgent}
+          controls={controls}
+          titleId={titleId}
+          details={details}
+          onDetailsToggle={onDetailsToggle}
+        />
       )}
     </div>
   )
@@ -246,8 +265,9 @@ function CardState({ node, agent }: { node: GraphNode; agent?: NodeAgent }) {
 
 /**
  * A loaded item's card. Its requests carry the item's namespace (the All-namespaces level shows
- * items of other namespaces), and its moves come from the item type's workflow. The header's status
- * badge and the moves share one workflow read, so a viewer's badge is coloured by the workflow too.
+ * items of other namespaces), Details' included, and its moves come from the item type's workflow.
+ * The header's status badge and the moves share one workflow read, so a viewer's badge is coloured
+ * by the workflow too.
  * It stays mounted while that read is in error, and says so in place of the moves.
  */
 function LoadedCard({
@@ -259,6 +279,8 @@ function LoadedCard({
   onStartAgent,
   controls,
   titleId,
+  details,
+  onDetailsToggle,
 }: {
   node: GraphNode
   href: string
@@ -269,6 +291,8 @@ function LoadedCard({
   controls: HeaderControls
   /** The title's id: half the card's name. */
   titleId: string
+  details: boolean
+  onDetailsToggle: () => void
 }) {
   const { t } = useTranslation()
   const { user } = useAuth()
@@ -338,7 +362,13 @@ function LoadedCard({
           </>
         )}
         <OpenItem href={href} onOpen={onOpen} />
+        {/* A click on it is a click on the card (no data-card-control): it makes a pinned card current. */}
+        <Button size="sm" variant="ghost" aria-expanded={details} onClick={onDetailsToggle} className="ml-auto">
+          {t('workitems.graph.card.details')}
+          <ChevronDown className={`ml-1 h-3.5 w-3.5 transition-transform ${details ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </Button>
       </div>
+      {details && <GraphCardDetails node={node} agent={agent} ns={ns} />}
     </>
   )
 }

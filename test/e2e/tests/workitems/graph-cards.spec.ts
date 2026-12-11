@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { setUpAgentItem } from '../../lib/loom';
+import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 import {
   clickNode,
   DOUBLE_CLICK_WINDOW_MS,
@@ -9,6 +9,7 @@ import {
   graphCard,
   itemIn,
   nodePagePoint,
+  nodeState,
   relate,
   selectNode,
   selectedNode,
@@ -20,7 +21,8 @@ import {
 
 // Several cards on the Graph page: pinned cards stay where they are put, can be dragged inside the
 // canvas and are tied to their dot by a line; Shift-click pins; a click on a pinned card makes its item
-// current; Escape and Close all; and the focus going back to the canvas when a card closes (ADEVT-697).
+// current; Escape and Close all; the focus going back to the canvas when a card closes (ADEVT-697);
+// and Details, which a new card opens with as the last card was left.
 // Data is set up through the API; only the cards go through the page.
 
 // Room for a few cards beside the open dock.
@@ -29,6 +31,18 @@ test.use({ viewport: { width: 1600, height: 1000 } });
 async function openGraph(page: Page, projectKey: string) {
   await page.goto(`/d/projects/${projectKey}/graph`);
   await waitReady(page);
+}
+
+/** The item's card's Details toggle. */
+function detailsButton(page: Page, displayId: string) {
+  return graphCard(page, displayId).getByRole('button', { name: 'Details', exact: true });
+}
+
+/** Waits for the Details preference's save: a new card, after a reload too, starts from it. */
+function detailsSaved(page: Page) {
+  return page.waitForResponse(
+    (r) => r.request().method() === 'PUT' && new URL(r.url()).pathname.endsWith('/user/preferences/graphCardDetails') && r.ok(),
+  );
 }
 
 /** Pins the item's card with its Pin button, which a pinned card names Unpin. */
@@ -370,5 +384,146 @@ test.describe('Graph cards', () => {
     await page.keyboard.press('Enter');
     await expect(graphCard(page, a.display_id)).toBeHidden();
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)).toBe('work-item-graph-stage');
+  });
+
+  test("Details shows the item's description, latest comment, people, labels and milestone, and the next card opens the same way", async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Card A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Card B', []);
+    await relate(request, testUser, testProject.key, a, b);
+    // A link with no break in it, which must wrap inside the card, not widen it.
+    const url = `https://example.test/${'a'.repeat(280)}`;
+    const milestone = await api.createMilestone(request, testUser.token, testProject.key, { name: 'Details milestone' });
+    await api.updateWorkItem(request, testUser.token, testProject.key, a.item_number, {
+      description: `# Release notes\n\nThe link: ${url}`,
+      assignee_id: testUser.id,
+      milestone_id: milestone.id,
+    });
+    await api.createProjectLabel(request, testUser.token, testProject.key, { name: 'details-label', color: '#2563eb' });
+    expect((await api.changeItemLabels(request, testUser.token, testProject.key, a.item_number, { add: ['details-label'] })).status).toBe(200);
+    // The plain comment is the latest one shown: the reply to an inline comment, though newer, is not.
+    await api.addComment(request, testUser.token, testProject.key, a.item_number, 'The plain comment');
+    const inline = await api.addInlineComment(request, testUser.token, testProject.key, a.item_number, 'An inline note', {
+      start_line: 3,
+      end_line: 3,
+      snippet: 'The link:',
+    });
+    await api.addInlineReply(request, testUser.token, testProject.key, a.item_number, 'A reply to the note', inline.id);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, a.display_id);
+    const card = graphCard(page, a.display_id);
+    await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'false');
+    await expect(card.getByTestId('work-item-graph-card-description')).toHaveCount(0);
+
+    const saved = detailsSaved(page);
+    await detailsButton(page, a.display_id).click();
+    await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'true');
+    const description = card.getByTestId('work-item-graph-card-description');
+    await expect(description.getByRole('heading', { name: 'Release notes', exact: true })).toBeVisible();
+    const comment = card.getByTestId('work-item-graph-card-comment');
+    await expect(comment).toContainText('The plain comment');
+    await expect(comment).toContainText(testUser.displayName);
+    await expect(comment).not.toContainText('A reply to the note');
+    await expect(card.getByTestId('work-item-graph-card-people')).toContainText(testUser.displayName);
+    const labels = card.getByTestId('work-item-graph-card-labels');
+    await expect(labels).toContainText('details-label');
+    await expect(labels).toContainText('Details milestone');
+    // The link overflows four lines: Show more lifts the clamp, and the card still doesn't widen.
+    await description.getByRole('button', { name: 'Show more', exact: true }).click();
+    await expect(description.getByRole('button', { name: 'Show less', exact: true })).toBeVisible();
+    await expect(description).toContainText(url.slice(-40));
+    const width = await card.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(width.scroll).toBeLessThanOrEqual(width.client);
+    await saved;
+
+    // The next card opens with Details, as this one was left.
+    await selectNode(page, b.display_id);
+    await expect(detailsButton(page, b.display_id)).toHaveAttribute('aria-expanded', 'true');
+    await expect(graphCard(page, b.display_id).getByTestId('work-item-graph-card-people')).toContainText('Unassigned');
+
+    // So does a card after a reload: the choice is the user's preference.
+    await page.reload();
+    await waitReady(page);
+    await selectNode(page, a.display_id);
+    await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'true');
+    await expect(card.getByTestId('work-item-graph-card-description')).toContainText('Release notes');
+  });
+
+  test("a live agent's branch and last message show in Details; with loom off there is no section and no request", async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    // Agent set-up outruns Playwright's 30 s default.
+    test.setTimeout(120_000);
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const other = await itemIn(request, testUser, testProject.key, 'Card B', []);
+      await relate(request, testUser, testProject.key, other, { display_id: displayId });
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+
+      await openGraph(page, testProject.key);
+      await selectNode(page, displayId);
+      const saved = detailsSaved(page);
+      await detailsButton(page, displayId).click();
+      const agentDetail = graphCard(page, displayId).getByTestId('work-item-graph-card-agent-detail');
+      await expect(agentDetail).toContainText('agent/');
+      await expect(agentDetail).toContainText('Claude asked a question');
+      await saved;
+
+      // The API runs with loom on; the page learns of it from the public settings, rewritten here as off.
+      await page.route('**/api/v1/settings/public', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, data: { ...body.data, loom_enabled: false } } });
+      });
+      const agentReads: string[] = [];
+      page.on('request', (req) => {
+        const path = new URL(req.url()).pathname;
+        if (path.includes('/agent-session')) agentReads.push(path);
+      });
+      const settingsRead = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v1/settings/public'));
+      await page.goto(`/d/projects/${testProject.key}/graph`);
+      await settingsRead;
+      await waitReady(page);
+      await selectNode(page, displayId);
+      // Details opens, as it was left, with no agent section.
+      await expect(detailsButton(page, displayId)).toHaveAttribute('aria-expanded', 'true');
+      await expect(graphCard(page, displayId).getByTestId('work-item-graph-card-people')).toBeVisible();
+      await expect(graphCard(page, displayId).getByTestId('work-item-graph-card-agent-detail')).toHaveCount(0);
+      await page.waitForTimeout(2000);
+      expect(agentReads).toEqual([]);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('an item that turns into a stand-in drops its actions and Details', async ({ request, testUser, testProject, page }) => {
+    // Under the page's default open-items filter, a done item stays drawn only as a stand-in, while an
+    // open item links to it.
+    const a = await itemIn(request, testUser, testProject.key, 'Card A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Finish me', ['in_progress', 'in_review']);
+    await relate(request, testUser, testProject.key, a, b);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, b.display_id);
+    const card = graphCard(page, b.display_id);
+    await detailsButton(page, b.display_id).click();
+    await expect(card.getByTestId('work-item-graph-card-people')).toBeVisible();
+
+    await card.getByRole('button', { name: 'Mark done', exact: true }).click();
+    await expect.poll(async () => (await api.getWorkItem(request, testUser.token, testProject.key, b.item_number)).status).toBe('done');
+    await expect(card.getByRole('button', { name: 'Mark done', exact: true })).toHaveCount(0, { timeout: 10000 });
+    await expect.poll(async () => (await nodeState(page, b.display_id))?.standIn).toBe(true);
+    await expect(card.getByRole('button', { name: 'Details', exact: true })).toHaveCount(0);
+    await expect(card.getByTestId('work-item-graph-card-people')).toHaveCount(0);
+    await expect(card).toContainText('Finish me');
+    await expect(card.getByRole('link', { name: 'Open item', exact: true })).toBeVisible();
   });
 });

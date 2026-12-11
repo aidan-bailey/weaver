@@ -29,6 +29,10 @@ const SAME_VALUE_ALLOWED = new Set([
   'workitems.view.graph', // de: "Graph" is the German word too
   'sidebar.graph', // de: "Graph" is the German word too
   'workitems.graph.links.parent', // fr: "Parent" is the French word too
+  'workitems.graph.card.details', // de: "Details" is the German word too
+  'workitems.graph.card.agentHeading', // de, fr: "Agent" is the word there too, as in agent.indicator.label
+  'workitems.graph.card.descriptionHeading', // fr: "Description" is the French word too
+  'workitems.graph.card.repositoriesHeading', // de: the loanword "Repositories", as in repositories.url
   'memories.graph.summary', // "{{entities}} · {{facts}}": format only, the words are in the count keys
   'labels.more', // "+{{count}}": format only, no words to translate
   'labels.field', // de: the loanword "Labels", as in workitems.form.labels

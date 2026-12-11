@@ -223,6 +223,36 @@ test.describe('Graph view', () => {
     expect(saved).toContain('status=backlog');
   });
 
+  test('with Details open the card stays inside the short canvas and scrolls inside it', async ({ request, testUser, testProject, page }) => {
+    // A laptop screen: the Items page's canvas is 60% of the window's height.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    const description = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} of a long description.`).join('\n\n');
+    await api.updateWorkItem(request, testUser.token, testProject.key, blocked.item_number, { description });
+    await api.addComment(request, testUser.token, testProject.key, blocked.item_number, 'A comment beside it');
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    await clickNode(page, blocked.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
+    const card = page.getByTestId('work-item-graph-card');
+    await card.getByRole('button', { name: 'Details', exact: true }).click();
+    const section = card.getByTestId('work-item-graph-card-description');
+    await section.getByRole('button', { name: 'Show more', exact: true }).click();
+    await expect(section).toContainText('Paragraph 40 of a long description.');
+
+    const stage = page.getByTestId('work-item-graph-stage');
+    await expect
+      .poll(async () => {
+        const s = (await stage.boundingBox())!;
+        const c = (await card.boundingBox())!;
+        return c.x >= s.x - 1 && c.y >= s.y - 1 && c.x + c.width <= s.x + s.width + 1 && c.y + c.height <= s.y + s.height + 1;
+      })
+      .toBe(true);
+    // Taller than the canvas: it scrolls inside itself.
+    expect(await card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  });
+
   test('a selection made in List does not follow the user into Graph', async ({ request, testUser, testProject, page }) => {
     const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
 

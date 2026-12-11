@@ -3,6 +3,7 @@ package codeintel
 import (
 	"path"
 	"sort"
+	"strings"
 )
 
 // minLanguageFiles is how many tracked files a language needs to count, so one
@@ -41,4 +42,35 @@ func DetectLanguages(files []string) []string {
 		return langs[i] < langs[j]
 	})
 	return langs
+}
+
+// ProbeFile returns the tracked source file of the language that Serena is
+// asked about to prove its language servers started: the one with the fewest
+// path segments, then the shortest name, then the first by name, outside the
+// directories Serena is configured to leave out and the dot-directories. It
+// returns "" when there is none.
+func ProbeFile(files []string, lang string) string {
+	best, bestDepth := "", 0
+	for _, f := range files {
+		if languageByExt[path.Ext(f)] != lang || !probeable(f) {
+			continue
+		}
+		depth := strings.Count(f, "/")
+		if best == "" || depth < bestDepth || (depth == bestDepth && (len(f) < len(best) || (len(f) == len(best) && f < best))) {
+			best, bestDepth = f, depth
+		}
+	}
+	return best
+}
+
+// probeable reports whether Serena indexes the file: not under vendor,
+// node_modules or a dot-directory (ignoredPaths, and Serena's own skips).
+func probeable(file string) bool {
+	segments := strings.Split(file, "/")
+	for _, s := range segments[:len(segments)-1] {
+		if s == "vendor" || s == "node_modules" || strings.HasPrefix(s, ".") {
+			return false
+		}
+	}
+	return true
 }

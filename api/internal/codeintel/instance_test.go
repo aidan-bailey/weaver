@@ -57,6 +57,9 @@ func runTests(m *testing.M) int {
 type fakeConfig struct {
 	Tools           []string `json:"tools"`
 	BrokenLanguages []string `json:"broken_languages,omitempty"`
+	BrokenLSLangs   []string `json:"broken_ls_languages,omitempty"`
+	CallLog         string   `json:"call_log,omitempty"`
+	CallHang        bool     `json:"call_hang,omitempty"`
 	EnvDump         string   `json:"env_dump,omitempty"`
 	StartLog        string   `json:"start_log,omitempty"`
 	SpawnChild      bool     `json:"spawn_child,omitempty"`
@@ -238,6 +241,83 @@ func TestStart_DropsLeastCommonLanguage(t *testing.T) {
 		wantEqual(t, "attempts", startLog(t, cfg.StartLog), []string{"go,typescript,python", "go,typescript", "go"})
 		wantEqual(t, "running copies", runningCopies(bin), []int(nil))
 	})
+}
+
+// startFakeProbing is startFake with the spec's ProbeFile set.
+func startFakeProbing(t *testing.T, cfg fakeConfig, probeFile string, langs ...string) (*Instance, string, error) {
+	t.Helper()
+	bin := installFake(t, cfg)
+	spec := testSpec(t, langs...)
+	spec.ProbeFile = probeFile
+	env := childEnv("/usr/bin", spec.Home, filepath.Join(spec.Home, "cache"))
+	inst, err := StartInstance(context.Background(), bin, spec, env, zerolog.Nop())
+	if inst != nil {
+		t.Cleanup(inst.Stop)
+	}
+	return inst, bin, err
+}
+
+// Serena serves its tool list while its language servers start in the
+// background, and keeps serving it when they failed: a list alone is no
+// readiness.
+func TestStart_ProbeFileWaitsForALanguageServerCall(t *testing.T) {
+	shortTimings(t, time.Minute, 5*time.Second)
+	cfg := allowedConfig()
+	cfg.CallLog = filepath.Join(t.TempDir(), "calls")
+	inst, _, err := startFakeProbing(t, cfg, "pkg/main.go", "go")
+	check(t, err)
+	wantEqual(t, "Languages", inst.Languages(), []string{"go"})
+	wantEqual(t, "calls", startLog(t, cfg.CallLog), []string{"get_symbols_overview pkg/main.go"})
+}
+
+func TestStart_FailedLanguageServersDropTheLastLanguage(t *testing.T) {
+	shortTimings(t, time.Minute, 5*time.Second)
+	cfg := allowedConfig()
+	cfg.BrokenLSLangs = []string{"python"}
+	cfg.StartLog = filepath.Join(t.TempDir(), "starts")
+	inst, bin, err := startFakeProbing(t, cfg, "pkg/main.go", "go", "python")
+	check(t, err)
+	wantEqual(t, "Languages", inst.Languages(), []string{"go"})
+	wantEqual(t, "Dropped", inst.Dropped(), []string{"python"})
+	wantEqual(t, "attempts", startLog(t, cfg.StartLog), []string{"go,python", "go"})
+	wantEqual(t, "running copies", len(runningCopies(bin)), 1)
+
+	t.Run("the main language's own failure is an error that says why", func(t *testing.T) {
+		cfg := allowedConfig()
+		cfg.BrokenLSLangs = []string{"go"}
+		inst, bin, err := startFakeProbing(t, cfg, "pkg/main.go", "go")
+		if inst != nil {
+			t.Fatal("an instance whose language servers failed was returned")
+		}
+		wantErr(t, err, "language servers are not usable", "language server manager is not initialized", "python: [Errno 13]")
+		wantEqual(t, "running copies", runningCopies(bin), []int(nil))
+	})
+}
+
+func TestStart_NoProbeFileTrustsTheToolList(t *testing.T) {
+	shortTimings(t, time.Minute, 5*time.Second)
+	cfg := allowedConfig()
+	cfg.BrokenLSLangs = []string{"go"}
+	cfg.CallLog = filepath.Join(t.TempDir(), "calls")
+	_, _, err := startFakeProbing(t, cfg, "", "go")
+	check(t, err)
+	if exists(cfg.CallLog) {
+		t.Error("a tool was called without a probe file")
+	}
+}
+
+func TestStart_ALanguageServerCallThatNeverAnswersHitsTheDeadline(t *testing.T) {
+	shortTimings(t, 500*time.Millisecond, 5*time.Second)
+	cfg := allowedConfig()
+	cfg.CallHang = true
+	cfg.StartLog = filepath.Join(t.TempDir(), "starts")
+	inst, bin, err := startFakeProbing(t, cfg, "pkg/main.go", "go", "python")
+	if inst != nil {
+		t.Fatal("an instance was returned")
+	}
+	wantErr(t, err, "not ready within")
+	wantEqual(t, "attempts: the deadline drops the last language", startLog(t, cfg.StartLog), []string{"go,python", "go"})
+	wantEqual(t, "running copies", runningCopies(bin), []int(nil))
 }
 
 func TestStart_DeadlinePassed(t *testing.T) {

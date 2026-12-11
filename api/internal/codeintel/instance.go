@@ -51,6 +51,7 @@ type Instance struct {
 	port       int
 	languages  []string
 	dropped    []string
+	probeFile  string // see InstanceSpec.ProbeFile
 	out        *outputSink
 	done       chan struct{}
 	waitErr    error // set before done is closed
@@ -249,6 +250,7 @@ func startOnce(ctx context.Context, bin string, spec InstanceSpec, env []string,
 		cmd:        cmd,
 		port:       port,
 		languages:  slices.Clone(spec.Languages),
+		probeFile:  spec.ProbeFile,
 		out:        out,
 		done:       make(chan struct{}),
 		cancelProc: cancelProc,
@@ -297,14 +299,18 @@ func newMarker() (string, error) {
 	return markerName + "=" + hex.EncodeToString(b), nil
 }
 
-// awaitReady probes the instance until it serves exactly AllowedTools. It
-// returns a *startFailure when the process exits or the readiness deadline
-// passes, ctx.Err() when ctx ends, and a plain error for a tool list that
-// differs. The caller stops the process on any error.
+// awaitReady probes the instance until it serves exactly AllowedTools and, when
+// it has a probe file, until a tool call on that file succeeds. It returns a
+// *startFailure when the process exits, the readiness deadline passes or the
+// call shows the language servers did not start, ctx.Err() when ctx ends, and
+// a plain error for a tool list that differs. The caller stops the process on
+// any error.
 func (i *Instance) awaitReady(ctx context.Context) error {
 	baseURL := "http://127.0.0.1:" + strconv.Itoa(i.port)
-	deadline := time.NewTimer(readyTimeout)
-	defer deadline.Stop()
+	// The deadline is a context, not a timer, so that it also bounds a tool
+	// call, which waits for the language servers to start.
+	rctx, cancelReady := context.WithTimeout(ctx, readyTimeout)
+	defer cancelReady()
 	tick := time.NewTicker(probeInterval)
 	defer tick.Stop()
 	var lastErr error
@@ -314,7 +320,10 @@ func (i *Instance) awaitReady(ctx context.Context) error {
 			return ctx.Err()
 		case <-i.done:
 			return i.exitFailure()
-		case <-deadline.C:
+		case <-rctx.Done():
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			msg := fmt.Sprintf("serena was not ready within %s", readyTimeout)
 			if lastErr != nil {
 				msg += fmt.Sprintf(" (last probe: %v)", lastErr)
@@ -322,7 +331,7 @@ func (i *Instance) awaitReady(ctx context.Context) error {
 			return &startFailure{fmt.Errorf("%s\n%s", msg, i.out.String())}
 		case <-tick.C:
 		}
-		names, err := i.probe(ctx, baseURL)
+		names, err := i.probe(rctx, baseURL)
 		if err != nil {
 			lastErr = err
 			continue
@@ -333,14 +342,38 @@ func (i *Instance) awaitReady(ctx context.Context) error {
 		if !slices.Equal(names, AllowedTools) {
 			return fmt.Errorf("serena serves the wrong tools: unexpected %v, missing %v", difference(names, AllowedTools), difference(AllowedTools, names))
 		}
+		if i.probeFile != "" {
+			if err := i.probeLanguageServers(rctx, baseURL); err != nil {
+				var te *toolError
+				if errors.As(err, &te) {
+					return &startFailure{fmt.Errorf("serena's language servers are not usable: %s\n%s", strings.Join(strings.Fields(te.text), " "), i.out.String())}
+				}
+				lastErr = err
+				continue
+			}
+		}
 		return nil
 	}
 }
 
 // probe is ProbeTools, abandoned as soon as the process exits.
 func (i *Instance) probe(ctx context.Context, baseURL string) ([]string, error) {
-	pctx, cancel := context.WithCancel(ctx)
+	pctx, cancel := i.untilExit(ctx)
 	defer cancel()
+	return ProbeTools(pctx, baseURL)
+}
+
+// probeLanguageServers is ProbeLanguageServers on the instance's probe file,
+// abandoned as soon as the process exits.
+func (i *Instance) probeLanguageServers(ctx context.Context, baseURL string) error {
+	pctx, cancel := i.untilExit(ctx)
+	defer cancel()
+	return ProbeLanguageServers(pctx, baseURL, i.probeFile)
+}
+
+// untilExit returns a context that ends with ctx or when the process exits.
+func (i *Instance) untilExit(ctx context.Context) (context.Context, context.CancelFunc) {
+	pctx, cancel := context.WithCancel(ctx)
 	go func() {
 		select {
 		case <-i.done:
@@ -348,7 +381,7 @@ func (i *Instance) probe(ctx context.Context, baseURL string) ([]string, error) 
 		case <-pctx.Done():
 		}
 	}()
-	return ProbeTools(pctx, baseURL)
+	return pctx, cancel
 }
 
 func (i *Instance) exitFailure() error {

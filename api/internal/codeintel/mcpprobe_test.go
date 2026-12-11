@@ -3,6 +3,7 @@ package codeintel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,8 +17,10 @@ type mcpStub struct {
 	sse       bool
 	pages     [][]string // tools/list pages; the cursor is the page index
 	sessionID string
+	toolError string // when set, tools/call answers with isError and this text
 
 	mu       sync.Mutex
+	called   []string // name and relative_path of each tools/call
 	methods  []string
 	sessions []string // Mcp-Session-Id of each request, in order
 	headers  []http.Header
@@ -35,7 +38,11 @@ func (s *mcpStub) handler(w http.ResponseWriter, r *http.Request) {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 		Params struct {
-			Cursor string `json:"cursor"`
+			Cursor    string `json:"cursor"`
+			Name      string `json:"name"`
+			Arguments struct {
+				RelativePath string `json:"relative_path"`
+			} `json:"arguments"`
 		} `json:"params"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -55,6 +62,13 @@ func (s *mcpStub) handler(w http.ResponseWriter, r *http.Request) {
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusAccepted)
 		return
+	case "tools/call":
+		s.called = append(s.called, req.Params.Name+" "+req.Params.Arguments.RelativePath)
+		text := "{}"
+		if s.toolError != "" {
+			text = s.toolError
+		}
+		result = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": s.toolError != ""}
 	case "tools/list":
 		page := 0
 		if req.Params.Cursor != "" {
@@ -285,4 +299,53 @@ func TestProbeTools_TooManyPages(t *testing.T) {
 	defer srv.Close()
 	_, err := ProbeTools(context.Background(), srv.URL)
 	wantErr(t, err, "pages")
+}
+
+func TestProbeLanguageServers(t *testing.T) {
+	for _, sse := range []bool{false, true} {
+		name := "json"
+		if sse {
+			name = "event stream"
+		}
+		t.Run(name, func(t *testing.T) {
+			stub := &mcpStub{sse: sse, sessionID: "sess-1"}
+			srv := httptest.NewServer(http.HandlerFunc(stub.handler))
+			defer srv.Close()
+
+			check(t, ProbeLanguageServers(context.Background(), srv.URL, "pkg/main.go"))
+
+			stub.mu.Lock()
+			defer stub.mu.Unlock()
+			wantEqual(t, "methods", stub.methods, []string{"initialize", "notifications/initialized", "tools/call"})
+			wantEqual(t, "call", stub.called, []string{"get_symbols_overview pkg/main.go"})
+			if !stub.deleted {
+				t.Error("the session was not ended")
+			}
+		})
+	}
+}
+
+func TestProbeLanguageServers_ToolErrorIsFinal(t *testing.T) {
+	stub := &mcpStub{toolError: "Error executing tool: language server manager is not initialized\npython: boom"}
+	srv := httptest.NewServer(http.HandlerFunc(stub.handler))
+	defer srv.Close()
+
+	err := ProbeLanguageServers(context.Background(), srv.URL, "a.py")
+	var te *toolError
+	if !errors.As(err, &te) {
+		t.Fatalf("error = %v, want a *toolError", err)
+	}
+	wantErr(t, err, "language server manager is not initialized", "python: boom")
+}
+
+func TestProbeLanguageServers_TransportErrorIsNotAToolError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	err := ProbeLanguageServers(context.Background(), srv.URL, "a.go")
+	var te *toolError
+	if err == nil || errors.As(err, &te) {
+		t.Fatalf("error = %v, want a plain error", err)
+	}
 }

@@ -26,9 +26,14 @@ type InstanceSpec struct {
 	Languages []string
 	// LanguageServersDir, when set, is a directory of language servers fetched
 	// ahead of time (what Serena keeps in SERENA_HOME/language_servers); the
-	// instance's home links to it, so an instance finds them instead of
-	// downloading them again. It must exist.
+	// instance's home links each of them, so an instance finds them instead of
+	// downloading them again. It must exist and may be read-only.
 	LanguageServersDir string
+	// ProbeFile, when set, is a source file of the main language, relative to
+	// the checkout: a started instance counts as ready only when it has shown
+	// a tool call on this file succeed, which it does only once its language
+	// servers are up. Without it the tool list alone decides.
+	ProbeFile string
 }
 
 // serenaConfig is SERENA_HOME/serena_config.yml. The interface is "tools": the
@@ -145,12 +150,21 @@ func WriteSerenaFiles(spec InstanceSpec) (contextPath string, err error) {
 	return contextPath, nil
 }
 
-// languageServersName is where Serena keeps its language servers under its home.
-const languageServersName = "language_servers"
+// languageServersName is where Serena keeps its language servers under its
+// home, and staticName the directory in it that holds one directory per server.
+const (
+	languageServersName = "language_servers"
+	staticName          = "static"
+)
 
-// linkLanguageServers makes <home>/language_servers a symlink to
-// spec.LanguageServersDir, replacing whatever else is there (an earlier run's
-// own downloads). It does nothing when the spec has no such directory.
+// linkLanguageServers makes <home>/language_servers a directory of the
+// instance's own whose servers are links to those of spec.LanguageServersDir.
+// Serena makes static/<Name> for the server it starts, whether or not it was
+// fetched ahead of time (pyright's never is), so a link to the whole shared
+// directory, which is read-only, would fail the first Python instance; the
+// links give it the fetched servers and leave it a place to make its own.
+// An earlier run's own copy of a fetched server is replaced by its link. It
+// does nothing when the spec has no such directory.
 func linkLanguageServers(spec InstanceSpec) error {
 	if spec.LanguageServersDir == "" {
 		return nil
@@ -159,15 +173,63 @@ func linkLanguageServers(spec InstanceSpec) error {
 		// A dangling link would make Serena's own makedirs fail, later and obscurely.
 		return fmt.Errorf("language servers directory %q is not a directory: %v", spec.LanguageServersDir, err)
 	}
-	link := filepath.Join(spec.Home, languageServersName)
-	if to, err := os.Readlink(link); err == nil && to == spec.LanguageServersDir {
+	root := filepath.Join(spec.Home, languageServersName)
+	if err := ensureDir(root); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(spec.LanguageServersDir)
+	if err != nil {
+		return fmt.Errorf("reading the language servers directory: %w", err)
+	}
+	for _, e := range entries {
+		from := filepath.Join(spec.LanguageServersDir, e.Name())
+		if e.Name() != staticName || !e.IsDir() {
+			if err := linkTo(filepath.Join(root, e.Name()), from); err != nil {
+				return err
+			}
+			continue
+		}
+		static := filepath.Join(root, staticName)
+		if err := ensureDir(static); err != nil {
+			return err
+		}
+		servers, err := os.ReadDir(from)
+		if err != nil {
+			return fmt.Errorf("reading the language servers directory: %w", err)
+		}
+		for _, srv := range servers {
+			if err := linkTo(filepath.Join(static, srv.Name()), filepath.Join(from, srv.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ensureDir makes dir a directory of its own: a symlink or file there is
+// removed first (a symlink to a directory would otherwise be written through).
+func ensureDir(dir string) error {
+	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("replacing %s: %w", dir, err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	return nil
+}
+
+// linkTo makes path a symlink to target, replacing whatever else is there.
+func linkTo(path, target string) error {
+	if to, err := os.Readlink(path); err == nil && to == target {
 		return nil
 	}
-	if err := os.RemoveAll(link); err != nil {
-		return fmt.Errorf("replacing %s: %w", languageServersName, err)
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("replacing %s: %w", path, err)
 	}
-	if err := os.Symlink(spec.LanguageServersDir, link); err != nil {
-		return fmt.Errorf("linking %s: %w", languageServersName, err)
+	if err := os.Symlink(target, path); err != nil {
+		return fmt.Errorf("linking %s: %w", path, err)
 	}
 	return nil
 }

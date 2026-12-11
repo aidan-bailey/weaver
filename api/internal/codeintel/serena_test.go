@@ -247,46 +247,101 @@ func TestSerenaArgv(t *testing.T) {
 }
 
 func TestWriteSerenaFiles_LinksLanguageServers(t *testing.T) {
+	// The shared tree is laid out as Serena keeps its language servers:
+	// static/<Name>/..., one directory per server fetched ahead of time.
 	shared := filepath.Join(t.TempDir(), "language_servers")
-	check(t, os.MkdirAll(filepath.Join(shared, "static"), 0o755))
-	check(t, os.WriteFile(filepath.Join(shared, "static", "ls"), []byte("fetched"), 0o644))
+	check(t, os.MkdirAll(filepath.Join(shared, "static", "Fetched"), 0o755))
+	check(t, os.WriteFile(filepath.Join(shared, "static", "Fetched", "ls"), []byte("fetched"), 0o644))
 
-	t.Run("an instance home sees the shared directory", func(t *testing.T) {
+	t.Run("an instance home sees every server of the shared tree", func(t *testing.T) {
 		spec := testSpec(t, "go")
 		spec.LanguageServersDir = shared
 		_, err := WriteSerenaFiles(spec)
 		check(t, err)
-		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers"))
+		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/Fetched/ls"), "fetched")
+		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers", "static", "Fetched"))
 		check(t, err)
-		wantEqual(t, "link target", to, shared)
-		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/ls"), "fetched")
-		// A second start leaves the link as it is.
+		wantEqual(t, "link target", to, filepath.Join(shared, "static", "Fetched"))
+		// A second start changes nothing.
 		_, err = WriteSerenaFiles(spec)
 		check(t, err)
+		wantEqual(t, "file after a second start", readFile(t, spec.Home, "language_servers/static/Fetched/ls"), "fetched")
 	})
-	t.Run("an earlier run's own directory is replaced, not written through", func(t *testing.T) {
+	t.Run("a server the shared tree lacks is made in the home, never in the shared tree", func(t *testing.T) {
+		// Serena makes static/<Name> for the language server it starts, and
+		// pyright's is not fetched ahead of time: the shared tree is read-only.
 		spec := testSpec(t, "go")
 		spec.LanguageServersDir = shared
-		own := filepath.Join(spec.Home, "language_servers", "static")
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		own := filepath.Join(spec.Home, "language_servers", "static", "Pyright")
+		check(t, os.MkdirAll(own, 0o755))
+		check(t, os.WriteFile(filepath.Join(own, "state"), []byte("x"), 0o644))
+		if exists(filepath.Join(shared, "static", "Pyright")) {
+			t.Fatal("the home's own server directory reached the shared tree")
+		}
+		// It survives the next start.
+		_, err = WriteSerenaFiles(spec)
+		check(t, err)
+		wantEqual(t, "own file after a second start", readFile(t, spec.Home, "language_servers/static/Pyright/state"), "x")
+	})
+	t.Run("a read-only shared tree does not stop a new server directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("chmod does not bind root")
+		}
+		ro := filepath.Join(t.TempDir(), "language_servers")
+		check(t, os.MkdirAll(filepath.Join(ro, "static", "Fetched"), 0o755))
+		for _, d := range []string{filepath.Join(ro, "static", "Fetched"), filepath.Join(ro, "static"), ro} {
+			t.Cleanup(func() { _ = os.Chmod(d, 0o755) })
+			check(t, os.Chmod(d, 0o555))
+		}
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = ro
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		check(t, os.MkdirAll(filepath.Join(spec.Home, "language_servers", "static", "Pyright"), 0o755))
+	})
+	t.Run("a directory of the shared tree's own name from an earlier run is replaced", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = shared
+		own := filepath.Join(spec.Home, "language_servers", "static", "Fetched")
 		check(t, os.MkdirAll(own, 0o755))
 		check(t, os.WriteFile(filepath.Join(own, "old"), []byte("x"), 0o644))
 		_, err := WriteSerenaFiles(spec)
 		check(t, err)
-		if exists(filepath.Join(shared, "static", "old")) {
-			t.Error("the old directory's files reached the shared directory")
+		if exists(filepath.Join(shared, "static", "Fetched", "old")) {
+			t.Error("the old directory's files reached the shared tree")
 		}
-		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/ls"), "fetched")
+		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/Fetched/ls"), "fetched")
+	})
+	t.Run("a link of the whole directory from an earlier layout is replaced, not written through", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = shared
+		check(t, os.MkdirAll(spec.Home, 0o700))
+		check(t, os.Symlink(shared, filepath.Join(spec.Home, "language_servers")))
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		fi, err := os.Lstat(filepath.Join(spec.Home, "language_servers"))
+		check(t, err)
+		if !fi.IsDir() {
+			t.Fatalf("language_servers is %v, want a directory", fi.Mode())
+		}
+		check(t, os.MkdirAll(filepath.Join(spec.Home, "language_servers", "static", "Pyright"), 0o755))
+		if exists(filepath.Join(shared, "static", "Pyright")) {
+			t.Error("a new server directory reached the shared tree")
+		}
 	})
 	t.Run("a link to somewhere else is repointed", func(t *testing.T) {
 		spec := testSpec(t, "go")
 		spec.LanguageServersDir = shared
-		check(t, os.MkdirAll(spec.Home, 0o700))
-		check(t, os.Symlink(t.TempDir(), filepath.Join(spec.Home, "language_servers")))
+		check(t, os.MkdirAll(filepath.Join(spec.Home, "language_servers", "static"), 0o700))
+		elsewhere := t.TempDir()
+		check(t, os.Symlink(elsewhere, filepath.Join(spec.Home, "language_servers", "static", "Fetched")))
 		_, err := WriteSerenaFiles(spec)
 		check(t, err)
-		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers"))
+		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers", "static", "Fetched"))
 		check(t, err)
-		wantEqual(t, "link target", to, shared)
+		wantEqual(t, "link target", to, filepath.Join(shared, "static", "Fetched"))
 	})
 	t.Run("no directory leaves the home alone", func(t *testing.T) {
 		spec := testSpec(t, "go")

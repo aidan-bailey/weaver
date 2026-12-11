@@ -1,16 +1,21 @@
 // Command fakeserena stands in for `serena start-mcp-server` in the
 // supervisor's tests. It reads fake.json beside its own executable:
 //
-//	{"tools": [...], "broken_languages": [...], "env_dump": "<path>",
-//	 "start_log": "<path>", "spawn_child": true, "scrub_env": true,
+//	{"tools": [...], "broken_languages": [...], "broken_ls_languages": [...],
+//	 "env_dump": "<path>", "start_log": "<path>", "call_log": "<path>",
+//	 "call_hang": true, "spawn_child": true, "scrub_env": true,
 //	 "exit_after_spawn": true, "hang": true}
 //
 // It appends the project's languages, comma-separated, as a line to start_log,
 // exits 1 when the project's .serena/project.yml lists a broken language,
+// answers every tools/call with an error when it lists a broken_ls_language
+// (as Serena does when a language server failed to start: it serves the tool
+// list all the same), appends each call's tool name and relative_path to
+// call_log and never answers one under call_hang,
 // optionally starts a child that ignores SIGTERM in a session of its own (with
 // an empty environment under scrub_env, and then exits 1 at once under
 // exit_after_spawn, leaving the child an orphan),
-// writes its environment to env_dump, and serves initialize and tools/list at
+// writes its environment to env_dump, and serves initialize, tools/list and tools/call at
 // /mcp on the given port. With hang it does none of the serving and just
 // sleeps. It imports nothing outside the standard library.
 package main
@@ -25,6 +30,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +39,9 @@ import (
 type config struct {
 	Tools           []string `json:"tools"`
 	BrokenLanguages []string `json:"broken_languages"`
+	BrokenLSLangs   []string `json:"broken_ls_languages"`
+	CallLog         string   `json:"call_log"`
+	CallHang        bool     `json:"call_hang"`
 	EnvDump         string   `json:"env_dump"`
 	StartLog        string   `json:"start_log"`
 	SpawnChild      bool     `json:"spawn_child"`
@@ -117,7 +126,11 @@ func main() {
 		fatalf("%v", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) { serveMCP(w, r, cfg) })
+	lsBroken := false
+	for _, lang := range langs {
+		lsBroken = lsBroken || slices.Contains(cfg.BrokenLSLangs, lang)
+	}
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) { serveMCP(w, r, cfg, lsBroken) })
 	fatalf("%v", http.Serve(ln, mux))
 }
 
@@ -162,9 +175,15 @@ func projectLanguages(path string) []string {
 type rpcRequest struct {
 	ID     json.RawMessage `json:"id"`
 	Method string          `json:"method"`
+	Params struct {
+		Name      string `json:"name"`
+		Arguments struct {
+			RelativePath string `json:"relative_path"`
+		} `json:"arguments"`
+	} `json:"params"`
 }
 
-func serveMCP(w http.ResponseWriter, r *http.Request, cfg config) {
+func serveMCP(w http.ResponseWriter, r *http.Request, cfg config, lsBroken bool) {
 	if r.Method == http.MethodDelete {
 		w.WriteHeader(http.StatusOK)
 		return
@@ -200,6 +219,23 @@ func serveMCP(w http.ResponseWriter, r *http.Request, cfg config) {
 			tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]any{"type": "object"}})
 		}
 		result = map[string]any{"tools": tools}
+	case "tools/call":
+		if cfg.CallLog != "" {
+			f, err := os.OpenFile(cfg.CallLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err == nil {
+				fmt.Fprintf(f, "%s %s\n", req.Params.Name, req.Params.Arguments.RelativePath)
+				f.Close()
+			}
+		}
+		if cfg.CallHang {
+			<-r.Context().Done()
+			return
+		}
+		text, isError := "{}", false
+		if lsBroken {
+			text, isError = "Error executing tool "+req.Params.Name+": Exception: The language server manager is not initialized, indicating a problem during project initialisation.\nFailed to start 1 language server(s):\npython: [Errno 13] Permission denied", true
+		}
+		result = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": isError}
 	default:
 		http.Error(w, "unknown method", http.StatusBadRequest)
 		return

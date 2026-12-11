@@ -64,14 +64,7 @@ func ProbeTools(ctx context.Context, baseURL string) ([]string, error) {
 	}
 	defer c.close()
 
-	if _, err := c.call(ctx, "initialize", map[string]any{
-		"protocolVersion": "2025-03-26",
-		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "weaver-serena-supervisor", "version": "1"},
-	}); err != nil {
-		return nil, err
-	}
-	if err := c.notify(ctx, "notifications/initialized"); err != nil {
+	if err := c.initialize(ctx); err != nil {
 		return nil, err
 	}
 
@@ -108,6 +101,71 @@ func ProbeTools(ctx context.Context, baseURL string) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// probeTool is the tool ProbeLanguageServers calls: the cheapest of the three,
+// one file's symbols.
+const probeTool = "get_symbols_overview"
+
+// toolError is a tool call the server answered with isError set; text is what
+// it said.
+type toolError struct{ text string }
+
+func (e *toolError) Error() string { return e.text }
+
+// ProbeLanguageServers calls get_symbols_overview on file (a path relative to
+// the project's root) and returns nil when the tool ran. The tool list does
+// not show whether the language servers started: Serena serves it while it
+// starts them in the background, and when they failed to start it serves it
+// all the same and answers every call with an error. A call waits for the
+// start to finish, so it takes as long as that does, and only ctx bounds it.
+// It returns a *toolError when the tool answered with an error, which is
+// final, and any other error when the call itself failed.
+func ProbeLanguageServers(ctx context.Context, baseURL, file string) error {
+	c := &mcpClient{
+		http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
+		url:  strings.TrimRight(baseURL, "/") + "/mcp",
+	}
+	defer c.close()
+	if err := c.initialize(ctx); err != nil {
+		return err
+	}
+	raw, err := c.call(ctx, "tools/call", map[string]any{
+		"name":      probeTool,
+		"arguments": map[string]any{"relative_path": file},
+	})
+	if err != nil {
+		return err
+	}
+	var res struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return fmt.Errorf("decoding tools/call result: %w", err)
+	}
+	if res.IsError {
+		var text []string
+		for _, part := range res.Content {
+			text = append(text, part.Text)
+		}
+		return &toolError{text: strings.Join(text, "\n")}
+	}
+	return nil
+}
+
+// initialize opens the session: initialize, then the initialized notification.
+func (c *mcpClient) initialize(ctx context.Context) error {
+	if _, err := c.call(ctx, "initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "weaver-serena-supervisor", "version": "1"},
+	}); err != nil {
+		return err
+	}
+	return c.notify(ctx, "notifications/initialized")
 }
 
 // close ends the session, best effort: a server that keeps a session per
@@ -152,7 +210,15 @@ func (c *mcpClient) post(ctx context.Context, msg rpcRequest) (*http.Response, e
 
 // call sends a request and returns its result.
 func (c *mcpClient) call(parent context.Context, method string, params any) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(parent, probeCallTimeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if method == "tools/call" {
+		// A tool call waits for the language servers to start, which takes
+		// as long as it takes: the caller's context is its only bound.
+		ctx, cancel = context.WithCancel(parent)
+	} else {
+		ctx, cancel = context.WithTimeout(parent, probeCallTimeout)
+	}
 	defer cancel()
 	c.nextID++
 	id := c.nextID

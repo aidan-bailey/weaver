@@ -517,7 +517,7 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 
 	s.update(st, func() { st.deps, st.languages = deps, langs })
 	s.setState(st, stateStarting, "")
-	spec := InstanceSpec{ID: id, Checkout: checkout, Home: instDir, Languages: langs, LanguageServersDir: s.cfg.LanguageServersDir}
+	spec := InstanceSpec{ID: id, Checkout: checkout, Home: instDir, Languages: langs, LanguageServersDir: s.cfg.LanguageServersDir, ProbeFile: ProbeFile(files, langs[0])}
 	inst, err := StartInstance(ctx, s.cfg.SerenaBin, spec, childEnv(s.cfg.PathEnv, s.homeDir(), s.cacheDir()), s.logger)
 	if err != nil {
 		s.fail(ctx, st, err, "starting serena")

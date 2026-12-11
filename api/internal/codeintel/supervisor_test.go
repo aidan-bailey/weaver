@@ -250,6 +250,28 @@ func TestReconcile_DroppedLanguageIsReported(t *testing.T) {
 	wantEqual(t, "languages dropped", st.LanguagesDropped, []string{"typescript"})
 }
 
+// An instance whose language servers failed to start serves its tool list
+// all the same; the supervisor must not call it ready.
+func TestReconcile_FailedLanguageServersAreNotReady(t *testing.T) {
+	cfg := allowedConfig()
+	cfg.CallLog = filepath.Join(t.TempDir(), "calls")
+	cfg.BrokenLSLangs = []string{"typescript"}
+	f := newSupFixture(t, cfg)
+	r := f.addRepo("mixed")
+	files := goFiles()
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		files["web/"+n+".ts"] = "export {}\n"
+	}
+	files["f.go"] = "package x\n"
+	r.commit(files)
+
+	st := f.wantReady(r.id)
+	wantEqual(t, "languages", st.Languages, []string{"go"})
+	wantEqual(t, "languages dropped", st.LanguagesDropped, []string{"typescript"})
+	calls := startLog(t, cfg.CallLog)
+	wantEqual(t, "the probe asks about the main language's shallowest file, on each attempt", calls, []string{"get_symbols_overview a.go", "get_symbols_overview a.go"})
+}
+
 func TestReconcile_FailedDependenciesStillStart(t *testing.T) {
 	f := newSupFixture(t, allowedConfig())
 	f.rec.marker(t, "fail", "go")

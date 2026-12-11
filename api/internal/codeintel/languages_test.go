@@ -69,3 +69,26 @@ func TestDetectLanguages(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeFile(t *testing.T) {
+	files := []string{
+		"vendor/x/v.go", "node_modules/p/i.ts", ".hidden/h.go", "web/node_modules/q/j.ts",
+		"cmd/serve/main.go", "cmd/b.go", "cmd/a.go", "main.go", "web/src/app.tsx", "web/index.ts", "tools/gen.py",
+	}
+	for lang, want := range map[string]string{
+		"go":         "main.go",
+		"typescript": "web/index.ts",
+		"python":     "tools/gen.py",
+		"rust":       "",
+	} {
+		if got := ProbeFile(files, lang); got != want {
+			t.Errorf("ProbeFile(%q) = %q, want %q", lang, got, want)
+		}
+	}
+	if got := ProbeFile([]string{"vendor/a.go", "z/long_name.go", "z/a.go", "z/b.go"}, "go"); got != "z/a.go" {
+		t.Errorf("ProbeFile with a tie = %q, want z/a.go", got)
+	}
+	if got := ProbeFile(nil, "go"); got != "" {
+		t.Errorf("ProbeFile of no files = %q", got)
+	}
+}

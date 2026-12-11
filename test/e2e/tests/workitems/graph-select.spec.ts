@@ -167,6 +167,24 @@ test.describe('Graph selection card', () => {
     expect((await nodeState(page, blocked.display_id))!.label.startsWith('‼ ')).toBe(true);
   });
 
+  test('a double-click opens the item though the selection opens the dock and moves the node', async ({ request, testUser, testProject, page }) => {
+    const { blocker, blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    // Closed: the first click's selection opens the dock (the user has its Agents half), which narrows
+    // the canvas and moves every node before the second click lands.
+    await api.setPreference(request, testUser.token, 'dock_open', false);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    await openGraph(page, testProject.key);
+    await expect(page.getByTestId('dock')).toBeHidden();
+    // The node farther from the side the dock opens on, so its point stays on the narrowed canvas.
+    const points = await Promise.all([blocker, blocked].map(async (item) => ({ item, at: await nodePagePoint(page, item.display_id) })));
+    const { item, at } = points.sort((p, q) => p.at.x - q.at.x)[0];
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(150);
+    await page.mouse.click(at.x, at.y);
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${item.item_number}$`));
+  });
+
   test('on a laptop screen with the dock open, the card and its open menu stay reachable inside the canvas', async ({
     request,
     testUser,
@@ -254,7 +272,8 @@ test.describe('Graph selection card', () => {
       }),
     );
     const alert = page.getByRole('alert').filter({ hasText: 'The graph move was refused.' });
-    await expect(alert).toBeVisible();
+    // Named: the failed item is not the one selected now.
+    await expect(alert).toContainText(`${a.display_id}: The graph move was refused.`);
     // Above the canvas, outside it.
     expect((await alert.boundingBox())!.y).toBeLessThan((await canvas(page).boundingBox())!.y);
     expect(await selectedNode(page)).toBe(b.display_id);

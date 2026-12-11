@@ -89,7 +89,8 @@ export function useCreateWorkItem(projectKey: string, namespaceSlug?: string) {
 /**
  * Refetches an item after an update: its own queries, and unless `itemOnly`
  * its project's lists and the cross-project lists. Pass the item's namespace
- * when it isn't the active one.
+ * when it isn't the active one. Resolves once the active queries it marks
+ * have refetched, whether or not the refetches succeed.
  */
 export function invalidateWorkItemQueries(
   qc: QueryClient,
@@ -97,11 +98,14 @@ export function invalidateWorkItemQueries(
   itemNumber: number,
   namespace?: string,
   opts?: { itemOnly?: boolean },
-): void {
-  qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber], namespace) })
-  if (opts?.itemOnly) return
-  qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) })
-  qc.invalidateQueries({ queryKey: ['global', 'items'] })
+): Promise<void> {
+  const item = qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber], namespace) })
+  if (opts?.itemOnly) return item
+  return Promise.all([
+    item,
+    qc.invalidateQueries({ queryKey: namespacedKey(['projects', projectKey, 'items'], namespace) }),
+    qc.invalidateQueries({ queryKey: ['global', 'items'] }),
+  ]).then(() => undefined)
 }
 
 export function useUpdateWorkItem(projectKey: string) {
@@ -109,8 +113,13 @@ export function useUpdateWorkItem(projectKey: string) {
   return useMutation({
     mutationFn: ({ itemNumber, input }: { itemNumber: number; input: UpdateWorkItemInput }) =>
       updateWorkItem(projectKey, itemNumber, input),
-    onSuccess: (_data, vars) => invalidateWorkItemQueries(qc, projectKey, vars.itemNumber),
-    onError: (_err, vars) => invalidateWorkItemQueries(qc, projectKey, vars.itemNumber, undefined, { itemOnly: true }),
+    // Not returned: the mutation settles without waiting for the refetches.
+    onSuccess: (_data, vars) => {
+      void invalidateWorkItemQueries(qc, projectKey, vars.itemNumber)
+    },
+    onError: (_err, vars) => {
+      void invalidateWorkItemQueries(qc, projectKey, vars.itemNumber, undefined, { itemOnly: true })
+    },
   })
 }
 

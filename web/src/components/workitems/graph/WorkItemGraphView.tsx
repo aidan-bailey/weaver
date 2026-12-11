@@ -557,7 +557,8 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
           role="alert"
           className="flex items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-300"
         >
-          <span>{getLocalizedError(move.error, t, 'workitems.detail.updateError')}</span>
+          {/* Named, as a warning is: the failed item need not be the one selected now. */}
+          <span>{`${move.error.displayId}: ${getLocalizedError(move.error.cause, t, 'workitems.detail.updateError')}`}</span>
           <button
             type="button"
             onClick={move.dismissError}

@@ -407,6 +407,11 @@ function mergeGraph(
 /** The canvas container: 60% of the window high, and never under 20rem. */
 const CONTAINER_CLASS = 'h-[60vh] min-h-80 w-full overflow-hidden rounded-lg'
 
+/** Sigma's double-click window: its `doubleClickTimeout` setting, left at its default. */
+const DOUBLE_CLICK_WINDOW_MS = 300
+/** How far from the first click, in screen pixels, the second click of a double-click may land. */
+const DOUBLE_CLICK_SLOP_PX = 5
+
 /**
  * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data
  * is merged in place without a new layout or a camera move. The unlinked nodes are laid out with the
@@ -586,26 +591,62 @@ export default function WorkItemGraphCanvas({
       queueFocus()
       showHover(null)
     })
-    renderer.on('clickStage', () => handlers.current.onSelect(null))
+    // The node a plain click selected, and where and when: the selection can open the dock, which
+    // narrows the canvas and moves every node before the second click of a double-click lands, so
+    // Sigma resolves that click against the new positions (empty canvas, or another node). A second
+    // click on the first one's screen point within the window opens the node the first one hit.
+    let lastClick: { node: string; x: number; y: number; at: number } | null = null
+    const pointOf = (original: MouseEvent | TouchEvent) =>
+      'clientX' in original ? { x: original.clientX, y: original.clientY } : null
+    const firstClickNode = (original: MouseEvent | TouchEvent) => {
+      const first = lastClick
+      lastClick = null
+      const point = pointOf(original)
+      if (!first || !point || performance.now() - first.at > DOUBLE_CLICK_WINDOW_MS) return null
+      if (Math.hypot(point.x - first.x, point.y - first.y) > DOUBLE_CLICK_SLOP_PX) return null
+      return nodeOf(first.node)
+    }
+    renderer.on('clickStage', () => {
+      lastClick = null
+      handlers.current.onSelect(null)
+    })
     // A click on the empty canvas within the double-click window of a node click arrives as this
-    // alone; it clears the selection too. Sigma's zoom on it stays.
-    renderer.on('doubleClickStage', () => handlers.current.onSelect(null))
+    // alone; it clears the selection too, and Sigma's zoom on it stays, unless it is the second
+    // half of a double-click on a node that moved away under it.
+    renderer.on('doubleClickStage', ({ event, preventSigmaDefault }) => {
+      const original = event.original
+      const item = firstClickNode(original)
+      if (!item) {
+        handlers.current.onSelect(null)
+        return
+      }
+      // As on a node: no zoom, and nothing more with Ctrl or Cmd held.
+      preventSigmaDefault()
+      if (!original.ctrlKey && !original.metaKey) handlers.current.onOpen(item, false)
+    })
     // The first click of a double-click arrives here and selects; Sigma reports the second as a
     // double-click only.
     renderer.on('clickNode', ({ node, event }) => {
       const original = event.original
+      lastClick = null
       if ('button' in original && original.button !== 0) return
       const item = nodeOf(node)
       if (!item) return
-      if (original.ctrlKey || original.metaKey) handlers.current.onOpen(item, true)
-      else handlers.current.onSelect(item)
+      if (original.ctrlKey || original.metaKey) {
+        handlers.current.onOpen(item, true)
+        return
+      }
+      const point = pointOf(original)
+      if (point) lastClick = { node, ...point, at: performance.now() }
+      handlers.current.onSelect(item)
     })
     renderer.on('doubleClickNode', ({ node, event, preventSigmaDefault }) => {
       // No zoom. With Ctrl or Cmd held, the first click has already opened a new tab.
       preventSigmaDefault()
       const original = event.original
+      const first = firstClickNode(original)
       if (original.ctrlKey || original.metaKey) return
-      const item = nodeOf(node)
+      const item = first ?? nodeOf(node)
       if (item) handlers.current.onOpen(item, false)
     })
     renderer.on('downNode', ({ node, event }) => {

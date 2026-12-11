@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Ban, ChevronDown, X } from 'lucide-react'
@@ -28,9 +28,6 @@ export function BlockedChip() {
   )
 }
 
-/** Keeps a press, a wheel turn or a double-click on the card from reaching the canvas under it. */
-const stop = (e: SyntheticEvent) => e.stopPropagation()
-
 const MUTED = 'text-gray-500 dark:text-gray-400'
 
 export interface GraphSelectionCardProps {
@@ -48,6 +45,8 @@ export interface GraphSelectionCardProps {
  * makes no request. The view places it; the card hangs toward the canvas's middle from the anchor
  * the view moves (`data-left` and `data-above` on the `group/sel` ancestor), shifted by `--sel-dx`
  * and `--sel-dy` to stay inside the canvas, and no taller than it (`--sel-max-h`): past that it scrolls.
+ * It sits beside the canvas's container, not in it, so Sigma (which listens on that container) never
+ * sees a press, a wheel turn or a double-click on the card, and needs no event stopped for it.
  */
 export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSelectionCardProps) {
   const { t } = useTranslation()
@@ -58,10 +57,6 @@ export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSe
       role="group"
       aria-label={t('workitems.graph.card.label')}
       data-testid="work-item-graph-card"
-      onMouseDown={stop}
-      onWheel={stop}
-      onDoubleClick={stop}
-      onTouchStart={stop}
       className="absolute z-10 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 left-(--sel-off) top-(--sel-off) group-data-[left=true]/sel:left-auto group-data-[left=true]/sel:right-(--sel-off) group-data-[above=true]/sel:top-auto group-data-[above=true]/sel:bottom-(--sel-off) translate-x-(--sel-dx) translate-y-(--sel-dy) max-h-(--sel-max-h) overflow-y-auto overscroll-contain"
     >
       <div className="flex items-start justify-between gap-2">
@@ -128,7 +123,7 @@ function CardActions({ node, move }: { node: GraphNode; move: GraphItemMove }) {
   const { showAgent } = useDock()
   const ns = paneNamespace(node.namespaceSlug, activeNamespace?.slug)
   const { data: members } = useMembers(node.projectKey, ns)
-  const { statuses, transitionsMap } = useProjectWorkflow(node.projectKey, node.type ?? undefined, ns)
+  const { statuses, transitionsMap, ready } = useProjectWorkflow(node.projectKey, node.type ?? undefined, ns)
 
   // As the agent pane computes it: until the members load, only a global admin may act.
   const globalAdmin = user?.global_role === 'admin'
@@ -137,7 +132,8 @@ function CardActions({ node, move }: { node: GraphNode; move: GraphItemMove }) {
 
   const statusLabel = (name: string) =>
     t(`workitems.statuses.${name}`, { defaultValue: statuses.find((s) => s.name === name)?.display_name ?? name })
-  const moves = cardMoves(node, statuses, transitionsMap)
+  // No moves until the item type's workflow is known: the default workflow's may be refused.
+  const moves = ready ? cardMoves(node, statuses, transitionsMap) : []
   const done = markDoneMove(moves)
   const pendingTo = move.pending.get(node.id)
   const pending = pendingTo !== undefined
@@ -217,7 +213,7 @@ function MoveMenu({
   useEffect(() => {
     if (!shown) return
     enabledItems(menuRef.current)[0]?.focus()
-    // Capture: the card stops a press from bubbling, so a bubbling listener misses presses inside it.
+    // Capture: a press inside the card that something below stops from bubbling still closes the menu.
     const onMouseDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
     }

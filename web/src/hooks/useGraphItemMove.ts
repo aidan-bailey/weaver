@@ -10,19 +10,32 @@ import { formatTransitionWarning, transitionActionWarnings } from '@/utils/trans
 import type { GraphNode } from '@/utils/workItemGraph'
 import { moveNeedsStartConfirm, type CardMove } from '@/utils/workItemGraphActions'
 
+export interface GraphMoveError {
+  displayId: string
+  cause: unknown
+}
+
 export interface GraphItemMove {
   /** The status a node is moving to, by node id. */
   pending: ReadonlyMap<string, string>
   /** Transition-action warnings of finished moves, formatted; cleared when a move starts with none in flight. */
   warnings: string[]
   dismissWarnings: () => void
-  /** The last failed move's error, until dismissed or the next move starts. */
-  error: unknown
+  /** The last failed move's error and its item's display ID, until dismissed or the next move starts. */
+  error: GraphMoveError | undefined
   dismissError: () => void
   /** Asks the start-blocked confirm when it applies, then saves. Resolves when the move settles or is cancelled; never rejects. */
   move: (node: GraphNode, to: CardMove) => Promise<void>
   /** The start-blocked dialog; render once. */
   dialog: JSX.Element | null
+}
+
+/** The longest a saved move stays pending while the graph refetches. */
+const REFETCH_HOLD_MS = 10_000
+
+/** Resolves when `promise` settles or after `ms`, whichever comes first. */
+function atMost(promise: Promise<void>, ms: number): Promise<void> {
+  return Promise.race([promise, new Promise<void>((resolve) => setTimeout(resolve, ms))])
 }
 
 interface MoveVars {
@@ -42,7 +55,7 @@ export function useGraphItemMove(): GraphItemMove {
   const { confirm, dialog } = useStartBlockedConfirm()
   const [pending, setPending] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [warnings, setWarnings] = useState<string[]>([])
-  const [error, setError] = useState<unknown>(undefined)
+  const [error, setError] = useState<GraphMoveError | undefined>(undefined)
   // Mirrors `pending` for the guard in `move`, which must see a move started this tick.
   const movingIds = useRef(new Set<string>())
   const movesInFlight = useRef(0)
@@ -54,8 +67,14 @@ export function useGraphItemMove(): GraphItemMove {
 
   const mutation = useMutation({
     mutationFn: ({ node, to }: MoveVars) => updateWorkItem(node.projectKey, node.itemNumber, { status: to.status }, nsOf(node)),
-    onSuccess: (_data, { node }) => invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node)),
-    onError: (_err, { node }) => invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node), { itemOnly: true }),
+    // Returned, so `mutateAsync` resolves (and the node stays pending) until the graph has refetched
+    // with the new status: until then the card would offer the old status's moves again. A failed
+    // refetch resolves too, and a hung one is waited for no longer than `REFETCH_HOLD_MS`.
+    onSuccess: (_data, { node }) =>
+      atMost(invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node)), REFETCH_HOLD_MS),
+    onError: (_err, { node }) => {
+      void invalidateWorkItemQueries(qc, node.projectKey, node.itemNumber, nsOf(node), { itemOnly: true })
+    },
   })
   const { mutateAsync } = mutation
 
@@ -80,7 +99,7 @@ export function useGraphItemMove(): GraphItemMove {
         const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, node.displayId))
         if (added.length > 0) setWarnings((prev) => [...prev, ...added])
       } catch (err) {
-        setError(err)
+        setError({ displayId: node.displayId, cause: err })
       } finally {
         movesInFlight.current--
         movingIds.current.delete(node.id)

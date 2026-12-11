@@ -80,6 +80,38 @@ export async function stubWeaver(request: APIRequestContext): Promise<StubWeaver
   return res.json();
 }
 
+/** The loom session behind the item's agent session (GET .../agent-session as testUser). */
+export async function loomSessionId(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+): Promise<number> {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`, {
+    headers: { Authorization: `Bearer ${testUser.token}` },
+  });
+  if (!res.ok()) throw new Error(`Agent session read failed (${res.status()}): ${await res.text()}`);
+  const id = (await res.json()).data.session.loom_session_id;
+  if (!id) throw new Error(`${projectKey}-${itemNumber} has no loom session`);
+  return id;
+}
+
+/** Gives the stub's session a brainstorm companion screen, changed now; `refuse` makes loom refuse to serve its page (409). */
+export async function setStubMockup(
+  request: APIRequestContext,
+  id: number,
+  mockup: { screen: string; html: string; refuse?: string },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/mockup`, { data: mockup });
+  if (!res.ok()) throw new Error(`Stub mockup set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's brainstorm companion away. */
+export async function clearStubMockup(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/mockup`);
+  if (!res.ok()) throw new Error(`Stub mockup clear failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Replies to the item's agent session as the user does (POST .../agent-session/send). */
 export async function sendAgentReply(
   request: APIRequestContext,

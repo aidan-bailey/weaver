@@ -282,6 +282,19 @@ export async function getAgentTurns(projectKey: string, itemNumber: number, para
   return res.data.data
 }
 
+/** The page of the session's brainstorm companion: the screen's file, its change stamp and its HTML. */
+export interface MockupPage {
+  screen: string
+  changed: string
+  html: string
+}
+
+/** The session's brainstorm companion page (session-written HTML: draw it only through `mockupFrameProps`). */
+export async function getAgentMockup(projectKey: string, itemNumber: number, namespace?: string): Promise<MockupPage> {
+  const res = await api.get<DataResponse<MockupPage>>(`${sessionPath(projectKey, itemNumber, namespace)}/mockup`)
+  return res.data.data
+}
+
 export async function sendAgentReply(projectKey: string, itemNumber: number, text: string, namespace?: string) {
   await api.post(`${sessionPath(projectKey, itemNumber, namespace)}/send`, { text })
 }

@@ -5,6 +5,7 @@ import {
   closeAgentSession,
   copyAgentNow,
   getAgentLaunchOptions,
+  getAgentMockup,
   getAgentSession,
   getArchivedChat,
   getAgentTurns,
@@ -29,6 +30,7 @@ import {
   agentSessionQueryKey,
   sessionsByItem,
 } from '@/utils/agentSession'
+import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
@@ -231,6 +233,24 @@ export function useArchivedChat(
     queryFn: () => getArchivedChat(projectKey, itemNumber, sessionId, chatId, namespace),
     enabled: !!sessionId && !!chatId,
     staleTime: Infinity,
+  })
+}
+
+/**
+ * The session's companion page for the screen `screen` stamped `changed`. Both are in the key, so a rewritten screen
+ * reads again and nothing else does: no polling, no refetch on focus or reconnect, no retry. Only the reload
+ * button's `refetch` reads it again. It has no `enabled` flag: it runs while its component is mounted, and the
+ * component mounts only while a frame shows.
+ */
+export function useAgentMockup(projectKey: string, itemNumber: number, opts: { screen: string; changed: string; namespace?: string }) {
+  return useQuery({
+    queryKey: agentMockupQueryKey(projectKey, itemNumber, opts.screen, opts.changed, opts.namespace),
+    queryFn: () => getAgentMockup(projectKey, itemNumber, opts.namespace),
+    staleTime: Infinity,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 }
 

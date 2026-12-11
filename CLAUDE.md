@@ -25,6 +25,7 @@ Weaver is a self-hosted task and ticket management system, forked from Taskwondo
 - **Keep the object-storage names `minio`, `minio-init`, `MINIO_*` and `storage.NewMinIOStorage`, though the image is Silo (`pgsty/silo`).** Existing installs' volumes and `.env` files depend on them. **Convention** — an upgrade that loses users' stored files.
 - **Bump `pgsty/silo` and `pgsty/mc` by tag and digest, all four pins together across `docker-compose.yml` and `docker-compose.e2e.yml`, then run `make test-storage-migration` (needs `docker login ghcr.io` for the private MinIO mirrors).** A digest wins over its tag, so a half-bumped pin runs a version the tag doesn't name. **Convention** — dev, E2E and production on different storage versions.
 - **Store and send times in UTC; convert to the user's timezone only in the frontend.** **Convention** — times shifted twice.
+- **Draw HTML an agent session wrote only through `mockupFrameProps` (`web/src/utils/agentMockup.ts`), and never end a session's row on a 404 from a loom route older looms lack.** A blob URL (it opens in a tab on the app's origin), `allow-same-origin` or a frame without the policy tag (the page may then fetch the API or any host) breaks the sandbox with every test but the sandbox spec green, and `relayError` reads such a 404 as the session gone. **Enforced** by `web/src/utils/agentMockup.test.ts` and `TestAgentSessionHandler_Mockup_Loom404LeavesTheSessionLive`; guide: [`docs/claude/session-written-html.md`](docs/claude/session-written-html.md).
 
 ## Verification
 

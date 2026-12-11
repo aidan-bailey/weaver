@@ -634,6 +634,62 @@ func TestRun_RefusesEditableRequirements(t *testing.T) {
 	})
 }
 
+// An installer empties and fills node_modules and .venv, so a link at either
+// (or at a directory on the way to it) would let a repository make it work on
+// another checkout, the cache or the home. Git checks tracked links out as
+// plain files, so a link can only appear by another route; the installer
+// refuses it all the same.
+func TestRun_RefusesALinkWhereItWouldInstall(t *testing.T) {
+	for name, tc := range map[string]struct {
+		link, kind string
+		files      []string
+	}{
+		"node_modules":  {link: "web/node_modules", kind: "node", files: []string{"web/package.json", "web/package-lock.json"}},
+		".venv":         {link: ".venv", kind: "python", files: []string{"pyproject.toml"}},
+		"a step's dir":  {link: "web", kind: "node", files: []string{"web/package.json"}},
+		"a venv in sub": {link: "py/.venv", kind: "python", files: []string{"py/requirements.txt"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRunFixture(t)
+			f.steps = PlanSteps(tc.files)
+			canary := t.TempDir()
+			if err := os.WriteFile(filepath.Join(canary, "keep"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(f.checkout, filepath.FromSlash(tc.link))
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.link == "web" {
+				if err := os.RemoveAll(link); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(canary, link); err != nil {
+				t.Fatal(err)
+			}
+			if tc.kind == "python" {
+				if err := os.WriteFile(filepath.Join(f.checkout, filepath.FromSlash(tc.files[0])), []byte("requests\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := f.run(bg, nil, nil); got[tc.kind] != "failed" {
+				t.Errorf("result = %v, want %s failed", got, tc.kind)
+			}
+			if n := len(f.rec.calls(f.checkout)); n != 0 {
+				t.Errorf("an installer ran %d times with a link in its way: %v", n, f.rec.calls(f.checkout))
+			}
+			if !strings.Contains(f.logs.String(), "symbolic link") {
+				t.Errorf("the refusal is not logged:\n%s", f.logs.String())
+			}
+			if _, err := os.Stat(filepath.Join(canary, "keep")); err != nil {
+				t.Errorf("the link's target was touched: %v", err)
+			}
+		})
+	}
+}
+
 // TestRun_RealUvIgnoresRepositoryInterpreter runs the planned `uv venv` with
 // the real uv over a checkout that names a program as its interpreter, three
 // ways uv reads one (.python-version, uv.toml, pyproject.toml), and asserts

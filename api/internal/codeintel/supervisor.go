@@ -471,8 +471,10 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 	}
 	reuse := have == head.Commit && saved.Commit == head.Commit && saved.Dependencies != nil
 
+	fresh := false
 	if !reuse {
-		if err := s.git.Sync(ctx, s.mirrorDir(id), checkout, head.Commit); err != nil {
+		var err error
+		if fresh, err = s.git.SyncFresh(ctx, s.mirrorDir(id), checkout, head.Commit); err != nil {
 			s.fail(ctx, st, fmt.Errorf("syncing the checkout: %w", err), "syncing the checkout")
 			return
 		}
@@ -485,20 +487,28 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 	langs := DetectLanguages(files)
 	deps := saved.Dependencies
 	if !reuse {
-		// The saved result describes the checkout of saved.Commit; only that
-		// one can be carried forward, and only when the diff is known.
-		var last DepResult
-		var changed []string
-		if have != "" && have == saved.Commit && saved.Dependencies != nil {
-			last = saved.Dependencies
-			if changed, err = s.git.ChangedFiles(ctx, checkout, have, head.Commit); err != nil {
-				log.Warn().Err(err).Msg("listing the changed files; installing everything")
-				last, changed = nil, nil
+		if len(langs) == 0 {
+			// Nothing would use what an installer fetches, and a repository
+			// of no supported language is no reason to run its manifests.
+			deps = DepResult{}
+		} else {
+			// The saved result describes the checkout of saved.Commit; only
+			// that one can be carried forward, only when the diff is known,
+			// and not when the checkout was made again (it holds no
+			// node_modules or .venv).
+			var last DepResult
+			var changed []string
+			if !fresh && have != "" && have == saved.Commit && saved.Dependencies != nil {
+				last = saved.Dependencies
+				if changed, err = s.git.ChangedFiles(ctx, checkout, have, head.Commit); err != nil {
+					log.Warn().Err(err).Msg("listing the changed files; installing everything")
+					last, changed = nil, nil
+				}
 			}
-		}
-		deps = s.installer.Run(ctx, checkout, PlanSteps(files), changed, last)
-		if ctx.Err() != nil {
-			return
+			deps = s.installer.Run(ctx, checkout, PlanSteps(files), changed, last)
+			if ctx.Err() != nil {
+				return
+			}
 		}
 		if err := writeSavedState(instDir, savedState{Commit: head.Commit, Dependencies: deps}); err != nil {
 			log.Warn().Err(err).Msg("recording the checkout's state")

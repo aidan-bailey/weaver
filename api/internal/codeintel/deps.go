@@ -255,6 +255,9 @@ func (i *Installer) runCommands(ctx context.Context, checkoutDir string, step St
 		return fmt.Errorf("step directory %q is outside the checkout", step.Dir)
 	}
 	dir := filepath.Join(checkoutDir, filepath.FromSlash(step.Dir))
+	if err := refuseLinks(checkoutDir, step); err != nil {
+		return err
+	}
 	if step.Kind == kindPython {
 		if err := checkStepRequirements(dir, step); err != nil {
 			return err
@@ -268,6 +271,41 @@ func (i *Installer) runCommands(ctx context.Context, checkoutDir string, step St
 		}
 		if err := i.runCommand(ctx, dir, argv, out); err != nil {
 			return fmt.Errorf("%s: %w", strings.Join(argv, " "), err)
+		}
+	}
+	return nil
+}
+
+// refuseLinks fails a step when a symbolic link stands where its installer
+// would empty or fill a directory: the step's own directory or one above it
+// inside the checkout, node_modules for npm, .venv for uv. npm ci removes what
+// is in node_modules and uv venv --clear replaces .venv, so a link would send
+// either to another checkout, the cache or the home. Git checks tracked links
+// out as plain files, so this is the second line, for a link that arrives
+// by any other route.
+func refuseLinks(checkoutDir string, step Step) error {
+	rels := []string{}
+	at := ""
+	for _, seg := range strings.Split(step.Dir, "/") {
+		if seg == "." {
+			continue
+		}
+		at = path.Join(at, seg)
+		rels = append(rels, at)
+	}
+	switch step.Kind {
+	case kindNode:
+		rels = append(rels, path.Join(step.Dir, "node_modules"))
+	case kindPython:
+		rels = append(rels, path.Join(step.Dir, ".venv"))
+	}
+	for _, rel := range rels {
+		fi, err := os.Lstat(filepath.Join(checkoutDir, filepath.FromSlash(rel)))
+		if err != nil {
+			continue // absent, or unreadable for the installer to report
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link; an installer would work through it", rel)
 		}
 	}
 	return nil

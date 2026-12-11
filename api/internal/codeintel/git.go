@@ -58,9 +58,22 @@ func (g *Git) env(gitDir, workTree string) []string {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		// The mirrors belong to root, the checkouts to the supervisor.
-		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_COUNT=4",
 		"GIT_CONFIG_KEY_0=safe.directory",
 		"GIT_CONFIG_VALUE_0=*",
+		// A checkout is untrusted content. core.symlinks=false checks a
+		// tracked link out as a plain file holding its target, so an
+		// installer that empties or fills node_modules or .venv cannot be
+		// pointed at another repository's checkout, the cache or the home.
+		// No hook and no monitor program runs, and only the file transport
+		// is allowed.
+		"GIT_CONFIG_KEY_1=core.hooksPath",
+		"GIT_CONFIG_VALUE_1=/dev/null",
+		"GIT_CONFIG_KEY_2=core.fsmonitor",
+		"GIT_CONFIG_VALUE_2=false",
+		"GIT_CONFIG_KEY_3=core.symlinks",
+		"GIT_CONFIG_VALUE_3=false",
+		"GIT_ALLOW_PROTOCOL=file",
 	}
 	if gitDir != "" {
 		env = append(env, "GIT_DIR="+gitDir)
@@ -250,35 +263,44 @@ func (g *Git) CheckoutCommit(ctx context.Context, checkoutDir string) (string, e
 // that cannot be updated (corrupt, force-pushed history, not a repository) is
 // removed and cloned once.
 func (g *Git) Sync(ctx context.Context, mirrorDir, checkoutDir, commit string) error {
+	_, err := g.SyncFresh(ctx, mirrorDir, checkoutDir, commit)
+	return err
+}
+
+// SyncFresh is Sync that also reports whether the checkout was made from
+// scratch (none existed, or it could not be updated and was cloned again),
+// which loses everything installed in it: a caller must then install again
+// whatever its last result says.
+func (g *Git) SyncFresh(ctx context.Context, mirrorDir, checkoutDir, commit string) (fresh bool, err error) {
 	if !commitPattern.MatchString(commit) {
-		return fmt.Errorf("syncing checkout: %q is not a full commit id", commit)
+		return false, fmt.Errorf("syncing checkout: %q is not a full commit id", commit)
 	}
 	mirror, err := filepath.Abs(mirrorDir)
 	if err != nil {
-		return fmt.Errorf("resolving mirror path: %w", err)
+		return false, fmt.Errorf("resolving mirror path: %w", err)
 	}
 	checkout, err := filepath.Abs(checkoutDir)
 	if err != nil {
-		return fmt.Errorf("resolving checkout path: %w", err)
+		return false, fmt.Errorf("resolving checkout path: %w", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(checkout, ".git")); statErr == nil {
 		updateErr := g.update(ctx, checkout, commit)
 		if updateErr == nil {
-			return nil
+			return false, nil
 		}
 		if ctx.Err() != nil {
-			return fmt.Errorf("updating checkout: %w", updateErr)
+			return false, fmt.Errorf("updating checkout: %w", updateErr)
 		}
 	}
 	if err := os.RemoveAll(checkout); err != nil {
-		return fmt.Errorf("removing checkout: %w", err)
+		return false, fmt.Errorf("removing checkout: %w", err)
 	}
 	if err := g.clone(ctx, mirror, checkout, commit); err != nil {
 		// Leave nothing half-cloned for the next pass to mistake for a checkout.
 		_ = os.RemoveAll(checkout)
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 func (g *Git) update(ctx context.Context, checkout, commit string) error {

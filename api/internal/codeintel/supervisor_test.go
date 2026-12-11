@@ -395,6 +395,38 @@ func TestReconcile_NewHeadReinstallsOnlyChangedManifests(t *testing.T) {
 	wantEqual(t, "installer calls after go.mod changed", f.installerCalls(), 2)
 }
 
+// An update that fails makes Sync clone the checkout again, and a fresh
+// checkout has no node_modules or .venv: the installers must run in full, not
+// only for the manifests the diff names.
+func TestReconcile_ARecloneInstallsEverythingAgain(t *testing.T) {
+	f := newSupFixture(t, allowedConfig())
+	r, _ := f.addGoRepo("example")
+	f.wantReady(r.id)
+	wantEqual(t, "installer calls", f.installerCalls(), 1)
+
+	// The checkout still reports its commit but cannot fetch, so Sync clones it again.
+	runGit(t, f.checkout(r.id), "config", "remote.origin.url", filepath.Join(t.TempDir(), "gone.git"))
+	r.commit(map[string]string{"f.go": "package x\n"})
+	f.wantReady(r.id)
+	wantEqual(t, "installer calls after the checkout was cloned again", f.installerCalls(), 2)
+}
+
+// A repository with no supported language gets no install: nothing would
+// use it, and its manifests are as untrusted as any.
+func TestReconcile_UnsupportedLanguageRunsNoInstaller(t *testing.T) {
+	f := newSupFixture(t, allowedConfig())
+	r := f.addRepo("rust-with-npm")
+	files := map[string]string{"package.json": "{}\n", "go.mod": "module x\n"}
+	for _, n := range []string{"a", "b", "c", "d", "e", "f"} {
+		files[n+".rs"] = "fn main() {}\n"
+	}
+	r.commit(files)
+
+	f.reconcile()
+	wantEqual(t, "state", f.status(r.id).State, "unsupported")
+	wantEqual(t, "installer calls", f.installerCalls(), 0)
+}
+
 func TestReconcile_NewHeadTriesDroppedLanguageAgain(t *testing.T) {
 	cfg := allowedConfig()
 	cfg.BrokenLanguages = []string{"typescript"}

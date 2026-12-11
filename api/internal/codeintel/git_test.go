@@ -406,9 +406,17 @@ exec '`+filepath.Join(realDir, "git")+`' "$@"`)
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_COUNT=4",
 		"GIT_CONFIG_KEY_0=safe.directory",
 		"GIT_CONFIG_VALUE_0=*",
+		// A repository must not run a hook or a monitor, nor check out a link.
+		"GIT_CONFIG_KEY_1=core.hooksPath",
+		"GIT_CONFIG_VALUE_1=/dev/null",
+		"GIT_CONFIG_KEY_2=core.fsmonitor",
+		"GIT_CONFIG_VALUE_2=false",
+		"GIT_CONFIG_KEY_3=core.symlinks",
+		"GIT_CONFIG_VALUE_3=false",
+		"GIT_ALLOW_PROTOCOL=file",
 		"GIT_DIR=" + mirror,
 	} {
 		if !slices.Contains(env, want) {
@@ -555,5 +563,85 @@ func TestIgnoredTracked(t *testing.T) {
 	}
 	if _, err := g.IgnoredTracked(bg, filepath.Join(t.TempDir(), "absent")); err == nil {
 		t.Error("want an error for a missing checkout")
+	}
+}
+
+// A tracked symlink must reach a checkout as a plain file holding the link's
+// target: a link to ../<another checkout> would otherwise let an installer
+// that empties or fills the directory work outside its own checkout.
+func TestSync_TrackedSymlinksArriveAsPlainFiles(t *testing.T) {
+	g := testGit(t)
+	root := t.TempDir()
+	mirror, commit := newMirrorAt(t, filepath.Join(root, "mirror.git"), filepath.Join(root, "work"))
+	work := filepath.Join(root, "work")
+	link := func(name, target string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(work, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(work, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("node_modules", "../other")
+	link(".venv", "../../cache")
+	first := commit(map[string]string{"a.go": "package a"})
+
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	wantPlain := func(when string) {
+		t.Helper()
+		for name, target := range map[string]string{"node_modules": "../other", ".venv": "../../cache", "later": "/etc"} {
+			p := filepath.Join(checkout, name)
+			fi, err := os.Lstat(p)
+			if err != nil {
+				if name == "later" && when == "clone" {
+					continue
+				}
+				t.Fatalf("%s: %v", when, err)
+			}
+			if !fi.Mode().IsRegular() {
+				t.Errorf("%s: %s is %v, want a plain file", when, name, fi.Mode())
+			} else if got := readFile(t, checkout, name); got != target {
+				t.Errorf("%s: %s holds %q, want the link's target %q", when, name, got, target)
+			}
+		}
+	}
+	if err := g.Sync(bg, mirror, checkout, first); err != nil {
+		t.Fatal(err)
+	}
+	wantPlain("clone")
+
+	link("later", "/etc")
+	second := commit(map[string]string{"a.go": "package b"})
+	if err := g.Sync(bg, mirror, checkout, second); err != nil {
+		t.Fatal(err)
+	}
+	wantPlain("head move")
+}
+
+// SyncFresh says whether the checkout was made from scratch, which loses what
+// a caller installed in it.
+func TestSyncFresh_ReportsAFreshCheckout(t *testing.T) {
+	g := testGit(t)
+	mirror, commit := newMirror(t)
+	first := commit(map[string]string{"a.go": "package a"})
+	checkout := filepath.Join(t.TempDir(), "checkout")
+
+	if fresh, err := g.SyncFresh(bg, mirror, checkout, first); err != nil || !fresh {
+		t.Errorf("a new checkout: fresh = %v, err = %v; want true", fresh, err)
+	}
+	if fresh, err := g.SyncFresh(bg, mirror, checkout, first); err != nil || fresh {
+		t.Errorf("an unchanged checkout: fresh = %v, err = %v; want false", fresh, err)
+	}
+	second := commit(map[string]string{"a.go": "package b"})
+	if fresh, err := g.SyncFresh(bg, mirror, checkout, second); err != nil || fresh {
+		t.Errorf("a head move: fresh = %v, err = %v; want false", fresh, err)
+	}
+	if err := os.WriteFile(filepath.Join(checkout, ".git", "HEAD"), []byte("garbage\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	third := commit(map[string]string{"a.go": "package c"})
+	if fresh, err := g.SyncFresh(bg, mirror, checkout, third); err != nil || !fresh {
+		t.Errorf("a broken checkout: fresh = %v, err = %v; want true", fresh, err)
 	}
 }

@@ -17,17 +17,17 @@ import (
 func saveTransitionActionsTool(string) mcp.Tool {
 	return rawTool("save_transition_actions",
 		"Create, change and reorder the agentic actions on one transition of a system workflow (get_workflows shows them and the rules). An action with id changes it and keeps what it omits (\"prompt\": \"\" and \"context_fields\": [] clear, \"enabled\": false switches it off); one without id is added after the others. "+
-			"action_type: start_session starts an agent session on the item and sends it the prompt; prompt_session sends the prompt to its session; end_session ends it (prompt optional); run_assistant_skill runs a shared assistant skill (skill_name) unattended in the mover's assistant chat on the item; prompt optional, sent after it. "+
+			"action_type: start_session starts an agent session on the item and sends it the prompt; prompt_session sends the prompt to its session; end_session ends it (prompt optional); run_assistant_skill runs skill_name (shared, no slash) unattended in the mover's item chat, then the prompt if any. "+
 			promptGrammarSentence+". Only one action per transition may post its output as a comment. order runs last. Needs a system admin. Runs in order; a failure does not stop the rest and nothing is rolled back.",
 		`{"type":"object","required":["workflow","transition"],"properties":{
 "workflow":{"type":"string","description":"Workflow name or ID"},
 "transition":{"type":"string","description":"Transition ID, or 'from_status -> to_status' by status name"},
 "actions":{"type":"array","items":{"type":"object","properties":{
 "id":{"type":"string","description":"Action to change; omit to create one (needs action_type)"},
-"action_type":{"type":"string","description":"start_session, prompt_session, end_session or run_assistant_skill"},
+"action_type":{"type":"string"},
 "session_policy":{"type":"string","description":"Valid values per type: get_workflows' rules"},
 "prompt":{"type":"string"},
-"skill_name":{"type":"string","description":"Shared skill name, no slash; run_assistant_skill only"},
+"skill_name":{"type":"string"},
 "context_fields":{"type":"array","items":{"type":"string"}},
 "post_output_as_comment":{"type":"boolean"},
 "allow_home_repo":{"type":"boolean","description":"start_session only: on an item linked to no repository or several, run in the project's home repository. Off by default; leave off when the work needs the item's own repository."},

@@ -2294,7 +2294,7 @@ export async function tryUpdateNamespaceRepository(
     data,
   });
   const body = await res.json().catch(() => ({}));
-  return { status: res.status(), errorKey: body.error_key };
+  return { status: res.status(), errorKey: body.error?.error_key };
 }
 
 export async function assignProjectRepository(

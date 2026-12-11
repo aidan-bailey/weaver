@@ -70,6 +70,11 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 	if err := requireAdmin(info); err != nil {
 		return nil, err
 	}
+	// The model provider holds a ciphertext key that only its own route may write.
+	if key == model.SettingModelProvider {
+		return nil, model.NewKeyedError(model.ErrValidation, "model_provider_generic_write",
+			"The model provider is saved and removed through its own settings card.", nil)
+	}
 
 	// Prevent enabling semantic search without Ollama available
 	if key == model.SettingFeatureSemanticSearch {
@@ -194,6 +199,10 @@ func (s *SystemSettingService) Delete(ctx context.Context, info *model.AuthInfo,
 	if err := requireAdmin(info); err != nil {
 		return err
 	}
+	if key == model.SettingModelProvider {
+		return model.NewKeyedError(model.ErrValidation, "model_provider_generic_write",
+			"The model provider is saved and removed through its own settings card.", nil)
+	}
 	if err := s.checkSignInKept(ctx, info, key, nil); err != nil {
 		return err
 	}
@@ -237,6 +246,67 @@ func (s *SystemSettingService) SetIssueSync(ctx context.Context, info *model.Aut
 func (s *SystemSettingService) ResetIssueSync(ctx context.Context, info *model.AuthInfo) error {
 	if err := s.Delete(ctx, info, model.SettingGitHubIssueSync); err != nil && !errors.Is(err, model.ErrNotFound) {
 		return err
+	}
+	return nil
+}
+
+// GetModelProvider returns the stored model provider config with its API key
+// still ciphertext. When nothing is stored, stored is false and cfg holds the
+// defaults. Requires admin role.
+func (s *SystemSettingService) GetModelProvider(ctx context.Context, info *model.AuthInfo) (cfg model.ModelProviderConfig, stored bool, err error) {
+	if err := requireAdmin(info); err != nil {
+		return model.ModelProviderConfig{}, false, err
+	}
+	setting, err := s.settings.Get(ctx, model.SettingModelProvider)
+	if errors.Is(err, model.ErrNotFound) {
+		return model.ModelProviderConfig{}.Normalized(), false, nil
+	}
+	if err != nil {
+		return model.ModelProviderConfig{}, false, fmt.Errorf("getting model provider setting: %w", err)
+	}
+	if err := json.Unmarshal(setting.Value, &cfg); err != nil {
+		// A corrupt row reads as an empty config, so an admin can save over it.
+		log.Ctx(ctx).Warn().Str("key", model.SettingModelProvider).Msg("system setting is not a model provider config")
+		return model.ModelProviderConfig{}.Normalized(), true, nil
+	}
+	return cfg.Normalized(), true, nil
+}
+
+// SetModelProvider validates and saves the model provider config and returns
+// it. cfg.APIKey is ciphertext and must not be empty. It does not call
+// onChange: the value holds ciphertext and nothing listens for this key.
+// Requires admin role.
+func (s *SystemSettingService) SetModelProvider(ctx context.Context, info *model.AuthInfo, cfg model.ModelProviderConfig) (model.ModelProviderConfig, error) {
+	if err := requireAdmin(info); err != nil {
+		return model.ModelProviderConfig{}, err
+	}
+	cfg = cfg.Normalized()
+	if err := cfg.Validate(); err != nil {
+		return model.ModelProviderConfig{}, err
+	}
+	if cfg.APIKey == "" {
+		return model.ModelProviderConfig{}, model.NewKeyedError(model.ErrValidation,
+			"model_provider_key_required", "Enter the API key.", nil)
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return model.ModelProviderConfig{}, fmt.Errorf("encoding model provider setting: %w", err)
+	}
+	if err := s.settings.Upsert(ctx, &model.SystemSetting{Key: model.SettingModelProvider, Value: raw}); err != nil {
+		return model.ModelProviderConfig{}, fmt.Errorf("saving model provider setting: %w", err)
+	}
+	log.Ctx(ctx).Info().Str("key", model.SettingModelProvider).Msg("system setting saved")
+	return cfg, nil
+}
+
+// DeleteModelProvider removes the model provider config. Deleting one that is
+// not stored is not an error. Requires admin role.
+func (s *SystemSettingService) DeleteModelProvider(ctx context.Context, info *model.AuthInfo) error {
+	if err := requireAdmin(info); err != nil {
+		return err
+	}
+	if err := s.settings.Delete(ctx, model.SettingModelProvider); err != nil && !errors.Is(err, model.ErrNotFound) {
+		return fmt.Errorf("deleting model provider setting: %w", err)
 	}
 	return nil
 }

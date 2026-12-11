@@ -250,6 +250,7 @@ type ahtRunner struct {
 	stream    chan assistant.Event
 	turns     []assistant.TurnRequest
 	live      []assistant.LiveConversation
+	answers   int // Answer calls
 }
 
 func (r *ahtRunner) Status(context.Context) (assistant.Status, error) {
@@ -273,6 +274,9 @@ func (r *ahtRunner) SendTurn(_ context.Context, _ uuid.UUID, req assistant.TurnR
 }
 
 func (r *ahtRunner) Answer(context.Context, uuid.UUID, string, assistant.ApprovalAnswer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answers++
 	return r.answerErr
 }
 
@@ -510,6 +514,29 @@ func TestAssistantHandler_ApprovalGone(t *testing.T) {
 	}
 	if w := e.serve("POST", ahtBase+"/conversation/approvals/a1", `{`, e.admin); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad json %d", w.Code)
+	}
+}
+
+// A run's approvals are answered by the unattended rule alone: a person's
+// answer during a run's turn is gone, and never reaches the runner.
+func TestAssistantAnswer_RefusedDuringARunTurn(t *testing.T) {
+	e := newAhtEnv(t, true, time.Second)
+	ctx := context.Background()
+	conv, err := e.h.svc.EnsureRunChat(ctx, e.admin.UserID, ahtItemID(5))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.h.svc.StartRun(ctx, conv, service.AssistantRunTurn{RunID: uuid.New(), User: e.admin, Text: "triage it"}); err != nil {
+		t.Fatal(err)
+	}
+	w := e.serve("POST", ahtBase+"/conversations/"+conv.String()+"/approvals/a1", `{"allow":true,"for_chat":true}`, e.admin)
+	if w.Code != http.StatusConflict || errorKeyOf(t, w) != "assistant_approval_gone" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	e.runner.mu.Lock()
+	defer e.runner.mu.Unlock()
+	if e.runner.answers != 0 {
+		t.Fatalf("the runner was answered %d times", e.runner.answers)
 	}
 }
 

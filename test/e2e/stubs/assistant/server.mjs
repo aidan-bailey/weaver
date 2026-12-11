@@ -19,6 +19,8 @@
 //                     first action of the first transition, naming workflow and transition by
 //                     ID, applies it with PATCH if allowed and replies "Updated it.", else
 //                     "Left it.".
+// The stub never sets the approval fields "auto", "reason" or "reason_params", which the API
+// adds to the approvals of a run's turn.
 // GET /__stub/turns (no auth) returns what Weaver sent, each turn with whether it started
 // a process; POST /__stub/reset forgets it; GET /__stub/live lists the conversations with a
 // running process. /v1/status reports an API key set, so the card's switch can be turned on.

@@ -403,7 +403,11 @@ func (m *Manager) Answer(_ context.Context, conv uuid.UUID, approvalID string, a
 			c.approveAll = true
 		}
 	}
-	p.result <- approvalResult{allow: a.Allow, message: "the user denied this action"}
+	message := "the user denied this action"
+	if a.Message != "" {
+		message = a.Message
+	}
+	p.result <- approvalResult{allow: a.Allow, message: message}
 	m.emit(c, assistant.Event{Type: assistant.EventApprovalResolved, ApprovalID: approvalID, Outcome: outcome})
 	return nil
 }

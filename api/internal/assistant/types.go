@@ -62,6 +62,12 @@ type Event struct {
 	Code       string    `json:"code,omitempty"`
 	// Input is the tool call's input, on approval_requested only; omitted over approvalInputMaxBytes.
 	Input json.RawMessage `json:"input,omitempty"`
+	// Auto, Reason and ReasonParams are set by the API on a run's
+	// approval_requested, never by the runner: the unattended rule answered the
+	// request, and Reason (with ReasonParams) says why a refusal was refused.
+	Auto         bool              `json:"auto,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	ReasonParams map[string]string `json:"reason_params,omitempty"`
 }
 
 // TurnRequest is one user turn sent to the runner. WeaverAPIKey,
@@ -93,9 +99,13 @@ type TurnAccepted struct {
 
 // ApprovalAnswer answers one approval request; ForChat with Allow approves
 // every later request for the life of the claude process.
+//
+// Message is the text a denial gives the model; empty gives the runner's
+// default. Only the API sets it, for a run's refusals.
 type ApprovalAnswer struct {
-	Allow   bool `json:"allow"`
-	ForChat bool `json:"for_chat"`
+	Allow   bool   `json:"allow"`
+	ForChat bool   `json:"for_chat"`
+	Message string `json:"message,omitempty"`
 }
 
 // Status is Claude Code's state in the runner's container, and the model and

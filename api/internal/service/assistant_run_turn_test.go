@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,8 +17,14 @@ import (
 
 // runHooksSpy records the run hooks the service calls.
 type runHooksSpy struct {
-	mu    sync.Mutex
-	ended []runEnd
+	mu      sync.Mutex
+	ended   []runEnd
+	refused []runRefusal
+}
+
+type runRefusal struct {
+	run     uuid.UUID
+	refusal model.AssistantRunRefusal
 }
 
 type runEnd struct {
@@ -31,7 +38,17 @@ func (h *runHooksSpy) RunTurnEnded(_ context.Context, runID, conv uuid.UUID, err
 	h.ended = append(h.ended, runEnd{runID, conv, errCode})
 }
 
-func (h *runHooksSpy) RunCallRefused(context.Context, uuid.UUID, model.AssistantRunRefusal) {}
+func (h *runHooksSpy) RunCallRefused(_ context.Context, runID uuid.UUID, r model.AssistantRunRefusal) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.refused = append(h.refused, runRefusal{runID, r})
+}
+
+func (h *runHooksSpy) refusedCopy() []runRefusal {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]runRefusal(nil), h.refused...)
+}
 
 func (h *runHooksSpy) endedCopy() []runEnd {
 	h.mu.Lock()
@@ -547,5 +564,133 @@ func TestReattachRun_OverAnotherRunsMarkEndsIt(t *testing.T) {
 	got := e.hooks.endedCopy()
 	if len(got) != 2 || got[1] != (runEnd{e.turn.RunID, e.conv, ""}) {
 		t.Fatalf("hooks %+v", got)
+	}
+}
+
+// approvalContent is the stored approval message of conv's chat, which must be
+// the only one.
+func (e *runEnv) approvalContent(t *testing.T) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleApproval {
+			found = append(found, content(t, m))
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d approval messages", len(found))
+	}
+	return found[0]
+}
+
+func (e *runEnv) pendingApprovals(t *testing.T) int {
+	t.Helper()
+	v, err := e.svc.Conversation(context.Background(), e.admin, e.conv, nil, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(v.PendingApprovals)
+}
+
+func TestRunApproval_AllowedCallAnsweredAndStoredAuto(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	input := json.RawMessage(`{"updates":[{"items":["A-1"],"priority":"high"}]}`)
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items",
+		Summary: "update_items A-1: priority → high", Input: input})
+	eventually(t, "the call answered", func() bool { return len(e.runner.answersCopy()) == 1 })
+	got := e.runner.answersCopy()[0]
+	if got.conv != e.conv || got.approval != "ap-1" || got.answer != (assistant.ApprovalAnswer{Allow: true}) {
+		t.Fatalf("answered %+v", got)
+	}
+	eventually(t, "approval stored", func() bool { return len(e.repo.messages()) == 2 })
+	c := e.approvalContent(t)
+	if c["auto"] != true || c["reason"] != nil || c["reason_params"] != nil {
+		t.Fatalf("stored %v", c)
+	}
+	// Every field the approval had before stays.
+	if c["approval_id"] != "ap-1" || c["tool"] != "update_items" || c["summary"] != "update_items A-1: priority → high" ||
+		c["outcome"] != "" || c["input"] == nil {
+		t.Fatalf("stored %v", c)
+	}
+	if n := e.pendingApprovals(t); n != 0 {
+		t.Fatalf("%d pending approvals", n)
+	}
+	settle()
+	if got := e.hooks.refusedCopy(); len(got) != 0 {
+		t.Fatalf("refused %+v", got)
+	}
+}
+
+func TestRunApproval_RefusedCallAnsweredWithReason(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	input := json.RawMessage(`{"updates":[{"items":["A-1"],"status":"Done"}]}`)
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items",
+		Summary: "update_items A-1: status → Done", Input: input})
+	eventually(t, "the call answered", func() bool { return len(e.runner.answersCopy()) == 1 })
+	got := e.runner.answersCopy()[0].answer
+	if got.Allow || got.ForChat || !strings.Contains(got.Message, "status") {
+		t.Fatalf("answered %+v", got)
+	}
+	eventually(t, "approval stored", func() bool { return len(e.repo.messages()) == 2 })
+	c := e.approvalContent(t)
+	if c["auto"] != true || c["reason"] != "fields" {
+		t.Fatalf("stored %v", c)
+	}
+	params, _ := c["reason_params"].(map[string]any)
+	if len(params) == 0 {
+		t.Fatalf("stored %v", c)
+	}
+	if n := e.pendingApprovals(t); n != 0 {
+		t.Fatalf("%d pending approvals", n)
+	}
+	eventually(t, "the refusal reported", func() bool { return len(e.hooks.refusedCopy()) == 1 })
+	r := e.hooks.refusedCopy()[0]
+	if r.run != e.turn.RunID || r.refusal.Tool != "update_items" || r.refusal.Reason != "fields" ||
+		r.refusal.Params["fields"] != "status" {
+		t.Fatalf("refused %+v", r)
+	}
+}
+
+// An approval in a turn that is not a run's stays the user's to answer.
+func TestRunApproval_UserTurnApprovalLeftToTheUser(t *testing.T) {
+	e := newRunEnv(t)
+	if _, err := e.svc.Send(context.Background(), e.admin, e.conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventApprovalRequested, ApprovalID: "ap-1", Tool: "update_items",
+		Summary: "s", Input: json.RawMessage(`{"updates":[{"items":["A-1"],"priority":"high"}]}`)})
+	eventually(t, "approval stored", func() bool { return len(e.repo.messages()) == 2 })
+	eventually(t, "approval pending", func() bool { return e.pendingApprovals(t) == 1 })
+	c := e.approvalContent(t)
+	if _, has := c["auto"]; has {
+		t.Fatalf("stored %v", c)
+	}
+	settle()
+	if got := e.runner.answersCopy(); len(got) != 0 {
+		t.Fatalf("answered %+v", got)
+	}
+	if got := e.hooks.refusedCopy(); len(got) != 0 {
+		t.Fatalf("refused %+v", got)
+	}
+}
+
+// A person cannot answer a run's approval, whatever it is.
+func TestRunApproval_AnswerRefusedDuringARunTurn(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	err := e.svc.Answer(context.Background(), e.admin, e.conv, "ap-1", assistant.ApprovalAnswer{Allow: true})
+	if errKey(err) != "assistant_approval_gone" {
+		t.Fatalf("err %v", err)
+	}
+	if got := e.runner.answersCopy(); len(got) != 0 {
+		t.Fatalf("answered %+v", got)
 	}
 }

@@ -37,6 +37,11 @@ export interface AssistantEvent {
   code?: AssistantErrorCode
   /** The tool call's input, on approval_requested only; absent when the runner left it out as too large. */
   input?: unknown
+  /** Set by the API on a run's approval: the unattended rule answered it, so nobody is asked. */
+  auto?: boolean
+  /** Why the rule refused the call, a translation key (api/internal/assistant/unattended.go's RunRefused*); absent when allowed. */
+  reason?: string
+  reason_params?: Record<string, string>
 }
 
 export type AssistantRole = 'user' | 'assistant' | 'tool' | 'approval' | 'error'
@@ -51,10 +56,27 @@ export interface AssistantMessageContent {
   code?: AssistantErrorCode
   /** The tool call's input, on an approval message. */
   input?: unknown
+  /** Set by the API on a run's approval: the unattended rule answered it, so nobody is asked. */
+  auto?: boolean
+  /** Why the rule refused the call, a translation key (api/internal/assistant/unattended.go's RunRefused*); absent when allowed. */
+  reason?: string
+  reason_params?: Record<string, string>
   /** The skill a user message invoked, as it was when sent. */
   skill?: AssistantInvokedSkill
   /** The @ tags a user message carried, as they were when sent. */
   tags?: AssistantStoredTag[]
+  /** The run a user message started, for a transition action's unattended turn. */
+  run?: AssistantRunRef
+}
+
+/** Ties a run's user message to the run and the move that queued it (api/internal/model/assistant.go's AssistantRunRef). */
+export interface AssistantRunRef {
+  id: string
+  action_id?: string
+  from: string
+  to: string
+  from_name: string
+  to_name: string
 }
 
 export type AssistantTagKind = 'work_item' | 'project' | 'namespace' | 'milestone' | 'repository' | 'memories'

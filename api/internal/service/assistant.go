@@ -1164,6 +1164,15 @@ func (s *AssistantService) Answer(ctx context.Context, info *model.AuthInfo, con
 	if err != nil {
 		return err
 	}
+	// A run's approvals are answered by the unattended rule alone: nobody
+	// else's answer reaches the runner while its turn is in flight.
+	s.mu.Lock()
+	st := s.states[c.id]
+	inRun := st != nil && st.run != nil && st.turnInFlight
+	s.mu.Unlock()
+	if inRun {
+		return errAssistantApprovalGone
+	}
 	if err := s.runner.Answer(ctx, c.id, approvalID, a); err != nil {
 		return runnerError("answering assistant approval", err)
 	}
@@ -1650,7 +1659,20 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, epoch string, ev assistant.Event) {
 	// Deferred first, so it runs after the view lock is released.
 	var ended *assistantRunMark
-	defer func() { s.runTurnEnded(conv, ended, "") }()
+	// answer is a run's approval to answer from the unattended rule, and
+	// refusal the refusal to report, if it was one.
+	var answer func()
+	var refusedRun uuid.UUID
+	var refusal *model.AssistantRunRefusal
+	defer func() {
+		s.runTurnEnded(conv, ended, "")
+		if refusal != nil {
+			s.runCallRefused(refusedRun, *refusal)
+		}
+		if answer != nil {
+			go answer()
+		}
+	}()
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
@@ -1664,6 +1686,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	user := st.user
 	var msg *model.AssistantMessage
 	persist := true
+	autoApproval := false // a run's approval, answered by the unattended rule
 	switch ev.Type {
 	case assistant.EventTextDone:
 		msg = &model.AssistantMessage{Role: model.AssistantRoleAssistant, Content: mustJSON(map[string]any{"text": ev.Text})}
@@ -1679,6 +1702,30 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		content := map[string]any{"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""}
 		if len(ev.Input) > 0 {
 			content["input"] = ev.Input
+		}
+		if r := st.run; r != nil && r.turnGen == st.turnGen && st.turnInFlight {
+			// A run has nobody to ask: the unattended rule answers.
+			d := assistant.DecideUnattended(ev.Tool, ev.Input)
+			ev.Auto, ev.Reason, ev.ReasonParams = true, d.Reason, d.Params
+			content["auto"] = true
+			if d.Reason != "" {
+				content["reason"] = d.Reason
+			}
+			if len(d.Params) > 0 {
+				content["reason_params"] = d.Params
+			}
+			autoApproval = true
+			approvalID := ev.ApprovalID
+			answer = func() {
+				a := assistant.ApprovalAnswer{Allow: d.Allow, Message: d.Message()}
+				if err := s.runner.Answer(s.bg, conv, approvalID, a); err != nil {
+					log.Ctx(ctx).Error().Err(err).Str("approval", approvalID).Msg("answering a run's approval")
+				}
+			}
+			if !d.Allow {
+				refusedRun = r.id
+				refusal = &model.AssistantRunRefusal{Tool: ev.Tool, Reason: d.Reason, Params: d.Params}
+			}
 		}
 		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(content)}
 	case assistant.EventError:
@@ -1713,7 +1760,9 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	case assistant.EventTextDone:
 		st.partial.Reset()
 	case assistant.EventApprovalRequested:
-		st.pending = append(st.pending, ev)
+		if !autoApproval { // an auto approval is never pending
+			st.pending = append(st.pending, ev)
+		}
 	case assistant.EventApprovalResolved:
 		st.pending = removeApproval(st.pending, ev.ApprovalID)
 	case assistant.EventError:

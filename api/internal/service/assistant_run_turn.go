@@ -71,6 +71,19 @@ func (s *AssistantService) runTurnEnded(conv uuid.UUID, r *assistantRunMark, fal
 	go h.RunTurnEnded(s.bg, r.id, conv, code)
 }
 
+// runCallRefused tells the run hooks that run's turn asked for a call the
+// unattended rule refused. Call it holding no lock; the hook runs on its own
+// goroutine.
+func (s *AssistantService) runCallRefused(runID uuid.UUID, r model.AssistantRunRefusal) {
+	s.mu.Lock()
+	h := s.runHooks
+	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	go h.RunCallRefused(s.bg, runID, r)
+}
+
 // assistantRunChatStopped is the code a run's turn ends with when its chat's
 // state is dropped mid-run (New chat, Close, the assistant switched off, an
 // idle stop).

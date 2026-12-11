@@ -192,6 +192,24 @@ type startAgentSessionRequest struct {
 	// "" or absent leaves each to the workspace's setting.
 	Model  string `json:"model"`
 	Effort string `json:"effort"`
+	// Env names the variables to give the session. Absent (or null) gives the
+	// repository's default names; [] gives none.
+	Env *[]string `json:"env"`
+}
+
+// agentEnvOptionResponse is a variable the Start dialog offers: never its value.
+type agentEnvOptionResponse struct {
+	Name    string `json:"name"`
+	Secret  bool   `json:"secret"`
+	Owner   string `json:"owner"` // namespace, project or repository
+	Default bool   `json:"default"`
+}
+
+// agentLaunchOptionsResponse is loom's launch defaults and the variables in
+// reach of a session.
+type agentLaunchOptionsResponse struct {
+	loom.LaunchDefaults
+	Env []agentEnvOptionResponse `json:"env"`
 }
 
 // Get handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session
@@ -301,6 +319,9 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 		}
 		in.SourceRepositoryID = &id
 	}
+	if req.Env != nil {
+		in.Env, in.EnvPicked = *req.Env, true
+	}
 	row, err := h.svc.Start(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, in)
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to start agent session")
@@ -330,7 +351,11 @@ func (h *AgentSessionHandler) LaunchOptions(w http.ResponseWriter, r *http.Reque
 		handleAgentSessionError(w, r, err, "failed to read loom launch defaults")
 		return
 	}
-	writeData(w, http.StatusOK, opts)
+	resp := agentLaunchOptionsResponse{LaunchDefaults: opts.LaunchDefaults, Env: make([]agentEnvOptionResponse, 0, len(opts.Env))}
+	for _, o := range opts.Env {
+		resp.Env = append(resp.Env, agentEnvOptionResponse{Name: o.Name, Secret: o.Secret, Owner: o.Scope, Default: o.Default})
+	}
+	writeData(w, http.StatusOK, resp)
 }
 
 // Turns handles GET …/agent-session/turns

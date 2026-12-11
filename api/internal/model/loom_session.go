@@ -43,6 +43,7 @@ type LoomSession struct {
 	Effort             *string // the effort it asked for; nil likewise
 	StartedBy          *uuid.UUID
 	APIKeyID           *uuid.UUID // the minted agent key; nil once revoked
+	EnvNames           []string   // names of the environment variables the session was given; written by Create, not read back by scanLoomSession
 	Status             string
 	SessionGroup       *string
 	Verdict            *string

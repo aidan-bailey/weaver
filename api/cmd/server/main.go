@@ -330,6 +330,22 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid loom configuration")
 	}
+	// Agent environment variables: what people manage on namespaces, projects
+	// and repositories. The loom agent's own email is refused on these routes.
+	agentEnvDeps := service.AgentEnvDeps{
+		Store:            repository.NewAgentEnvRepository(db),
+		Cipher:           encryptor,
+		Namespaces:       namespaceRepo,
+		NamespaceMembers: namespaceMemberRepo,
+		Projects:         projectRepo,
+		ProjectMembers:   projectMemberRepo,
+		Repos:            sourceRepoRepo,
+	}
+	if loomCfg != nil {
+		agentEnvDeps.AgentUserEmail = loomCfg.AgentUser
+	}
+	agentEnvService := service.NewAgentEnvService(agentEnvDeps)
+	agentEnv := handler.NewAgentEnvHandler(agentEnvService)
 	// Chats and Storage are set even when loom is off: archives stay readable.
 	agentDeps := service.AgentSessionDeps{
 		Sessions:          repository.NewLoomSessionRepository(db),
@@ -345,6 +361,7 @@ func main() {
 		Users:             userRepo,
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
+		Env:               agentEnvService,
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
 		WrapUpProjects:    projectRepo,
@@ -754,6 +771,8 @@ func main() {
 			// User's agent sessions (the Agents dock) and the ones waiting on them (Feed)
 			r.Get("/user/agent-sessions", agentSessions.ListMine)
 			r.Get("/user/agent-sessions/needs-you", agentSessions.ListNeedsYou)
+			// The running session's own picked environment variables (its bot API key)
+			r.Get("/user/"+handler.PathAgentEnv, agentEnv.Session)
 
 			// User watchlist
 			r.Get("/user/watchlist", items.ListWatchedItemIDs)
@@ -806,6 +825,7 @@ func main() {
 					r.Delete("/", namespaces.Delete)
 					r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeNamespace))
 					r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeNamespace))
+					r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeNamespace))
 					r.Route("/members", func(r chi.Router) {
 						r.Get("/", namespaces.ListMembers)
 						r.Post("/", namespaces.AddMember)
@@ -826,6 +846,8 @@ func main() {
 							r.Delete("/", sourceRepos.DeleteNamespace)
 							r.Post("/sync", sourceRepos.SyncNamespace)
 							r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeRepository))
+							r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeRepository))
+							r.Route("/"+handler.PathAgentEnvDefaults, agentEnv.DefaultsRoutes)
 						})
 					})
 					r.Get("/loom/workspaces", agentSessions.LoomWorkspaces)
@@ -878,6 +900,7 @@ func main() {
 						r.Delete("/", projects.Delete)
 						r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeProject))
 						r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeProject))
+						r.Route("/"+handler.PathAgentEnv, agentEnv.ScopeRoutes(model.AgentEnvScopeProject))
 						r.Route("/"+handler.PathMembers, func(r chi.Router) {
 							r.Get("/", projects.ListMembers)
 							r.Post("/", projects.AddMember)

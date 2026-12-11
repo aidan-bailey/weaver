@@ -274,6 +274,14 @@ describe('buildNavigationCatalog — system admin gate', () => {
     expect(admin[8].target).toEqual({ kind: 'route', to: '/admin/labels' })
   })
 
+  it('lists the agent environment page for an admin only while the agents are on', () => {
+    const on = labels(inGroup(build({ user: ADMIN, agentsEnabled: true }), 'admin'))
+    expect(on).toContain('admin.sidebar.agentEnv')
+    expect(on.indexOf('admin.sidebar.agentEnv')).toBe(on.indexOf('admin.sidebar.labels') + 1)
+    expect(labels(inGroup(build({ user: ADMIN, agentsEnabled: false }), 'admin'))).not.toContain('admin.sidebar.agentEnv')
+    expect(labels(inGroup(build({ user: ADMIN }), 'admin'))).not.toContain('admin.sidebar.agentEnv')
+  })
+
   it('omits System Settings for a non-admin, and for no user at all', () => {
     expect(inGroup(build({ user: MEMBER }), 'admin')).toEqual([])
     expect(inGroup(build({ user: null }), 'admin')).toEqual([])
@@ -359,7 +367,7 @@ describe('every shared sidebar builder is wired into the catalog', () => {
     scopedNavItems: () => scopedNavItems(keyEcho, TF, ADMIN, true),
     userNavItems: () => userNavItems(keyEcho),
     preferencesNavItems: () => preferencesNavItems(keyEcho, { assistantSkills: true }),
-    systemSettingsNavItems: () => systemSettingsNavItems(keyEcho),
+    systemSettingsNavItems: () => systemSettingsNavItems(keyEcho, { agentEnv: true }),
   }
 
   it('covers every *NavItems builder sidebarNav exports', () => {

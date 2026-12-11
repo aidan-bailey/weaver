@@ -21,6 +21,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { BlockedBadge } from '@/components/workitems/BlockedBadge'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { StatusBadge } from '@/components/workitems/StatusBadge'
 import { useAuth } from '@/contexts/AuthContext'
@@ -674,6 +675,7 @@ export function SubItemList({
                           >
                             {child.title}
                           </Link>
+                          <BlockedBadge summary={child.blocker_summary} />
                           {nestedTotal > 0 && (
                             <Tooltip
                               content={t('relations.childrenProgress', {

@@ -15,7 +15,7 @@ Each guide's shape: **Symptom**, **Cause**, **Rule**, then the procedure, its tr
 | [`adding-an-event.md`](adding-an-event.md) | Adding or renaming an async event or a worker task; an email, notification or index update that never happens |
 | [`adding-a-locale.md`](adding-a-locale.md) | Adding a language to the web app |
 | [`adding-a-page.md`](adding-a-page.md) | Adding a page, a sidebar entry or a sidebar section; a page missing from the Cmd/Ctrl+K palette, or one that 403s from it; a page title that scrolls away |
-| [`adding-an-mcp-tool.md`](adding-an-mcp-tool.md) | Adding, renaming or removing an MCP tool; an assistant that asks before a read or writes without asking; an approval card with no list; a prompt naming a tool its server lacks |
+| [`adding-an-mcp-tool.md`](adding-an-mcp-tool.md) | Adding, renaming or removing an MCP tool; an assistant that asks before a read or writes without asking; an approval card with no list; a prompt naming a tool its server lacks; an outside MCP server or a setting the assistant's processes start with; a chat that keeps a switched-off server |
 | [`adding-a-work-item-filter.md`](adding-a-work-item-filter.md) | Adding a filter to the work item list; a filter that a saved search or a reload drops |
 | [`label-reach-and-the-duplicate-rule.md`](label-reach-and-the-duplicate-rule.md) | Changing anything that assigns, links, unlinks, deletes or moves a repository or a project; adding a label scope; an item carrying a label it can't be offered, or two labels of one name meeting; running the `TestDB_*` tests; an E2E spec that picks labels |
 | [`worktree-dev-stack.md`](worktree-dev-stack.md) | Starting dev services or running migrations from a git worktree; a main checkout whose database a branch migrated |

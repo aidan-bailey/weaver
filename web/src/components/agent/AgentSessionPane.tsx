@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react'
+import { memo, useState, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -6,7 +6,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useAgentArchives, useAgentSession, useLoomSettings } from '@/hooks/useAgentSession'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions } from '@/hooks/useDock'
 import { useMembers } from '@/hooks/useProjects'
 import { useWorkItem } from '@/hooks/useWorkItems'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
@@ -30,12 +30,13 @@ interface AgentSessionPaneProps {
 /**
  * One item's agent chat, filling the column the Agents dock gives it: the session's state, its
  * conversation, asks and reply box. Key it by item, so its local state resets on a switch of item.
+ * Memoized on its plain props, so the dock's re-render on each poll of its lists passes it by.
  */
-export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSessionPaneProps): ReactElement {
+export const AgentSessionPane = memo(function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSessionPaneProps): ReactElement {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
-  const { getDraft, saveDraft } = useDock()
+  const { getDraft, saveDraft } = useDockActions()
   // The active namespace's requests share the item page's cache entries, so they pass no namespace.
   const ns = paneNamespace(namespace, activeNamespace?.slug)
   const { enabled: loomEnabled, webUrl } = useLoomSettings()
@@ -182,4 +183,4 @@ export function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSes
       {closing && <CloseAgentModal projectKey={projectKey} itemNumber={itemNumber} namespace={ns} onClose={() => setClosing(false)} />}
     </div>
   )
-}
+})

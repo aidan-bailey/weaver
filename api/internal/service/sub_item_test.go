@@ -264,6 +264,72 @@ func TestSubItems_LinkRejectsSelfCycleCrossNamespaceMaxDepth(t *testing.T) {
 	}
 }
 
+// TestSubItems_BlockerSummary pins each child's open-blocker count on the list
+// and on the link response, which the sub-item rows need to show a blocked child
+// (ADEVT-408), and that a failed lookup still returns the list.
+func TestSubItems_BlockerSummary(t *testing.T) {
+	ctx := context.Background()
+	s := newTestWorkItemSetup()
+	caller := userAuthInfo()
+	nsID := uuid.New()
+	proj := setupNamedProjectInNamespace(t, s, "BLKD", &nsID, caller, model.ProjectRoleMember)
+
+	parent, err := s.svc.Create(ctx, caller, proj.Key, validCreateInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := s.svc.CreateSubItem(ctx, caller, proj.Key, parent.ItemNumber, CreateSubItemInput{Title: "Blocked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	free, err := s.svc.CreateSubItem(ctx, caller, proj.Key, parent.ItemNumber, CreateSubItemInput{Title: "Free"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked, err := s.svc.Create(ctx, caller, proj.Key, validCreateInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.itemRepo.blockerSummaries = map[uuid.UUID]model.BlockerSummary{
+		blocked.ID: {Open: 2},
+		linked.ID:  {Open: 1},
+	}
+
+	res, err := s.svc.ListSubItems(ctx, caller, proj.Key, parent.ItemNumber)
+	if err != nil {
+		t.Fatalf("ListSubItems: %v", err)
+	}
+	got := map[uuid.UUID]int{}
+	for _, child := range res.Items {
+		got[child.ID] = child.BlockerSummary.Open
+	}
+	if got[blocked.ID] != 2 || got[free.ID] != 0 {
+		t.Fatalf("expected open blockers {blocked: 2, free: 0}, got %v", got)
+	}
+
+	detail, err := s.svc.LinkSubItem(ctx, caller, proj.Key, parent.ItemNumber, LinkSubItemInput{ChildDisplayID: linked.DisplayID})
+	if err != nil {
+		t.Fatalf("LinkSubItem: %v", err)
+	}
+	if detail.BlockerSummary.Open != 1 {
+		t.Fatalf("expected linked child's open blockers 1, got %d", detail.BlockerSummary.Open)
+	}
+
+	s.itemRepo.blockerSummariesErr = errors.New("db down")
+	res, err = s.svc.ListSubItems(ctx, caller, proj.Key, parent.ItemNumber)
+	if err != nil {
+		t.Fatalf("ListSubItems with failing blocker lookup: %v", err)
+	}
+	if len(res.Items) != 3 {
+		t.Fatalf("expected 3 children despite failed blocker lookup, got %d", len(res.Items))
+	}
+	for _, child := range res.Items {
+		if child.BlockerSummary.Open != 0 {
+			t.Fatalf("expected zero blocker summary when lookup fails, got %+v", child.BlockerSummary)
+		}
+	}
+}
+
 func TestSubItems_LinkAlreadyHasParent_VisibleVsHidden(t *testing.T) {
 	ctx := context.Background()
 	s := newTestWorkItemSetup()

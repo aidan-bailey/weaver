@@ -9,7 +9,7 @@ import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions } from '@/hooks/useDock'
 import type { GraphItemMove } from '@/hooks/useGraphItemMove'
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
@@ -120,7 +120,7 @@ function CardActions({ node, move }: { node: GraphNode; move: GraphItemMove }) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
-  const { showAgent } = useDock()
+  const { showAgent } = useDockActions()
   const ns = paneNamespace(node.namespaceSlug, activeNamespace?.slug)
   const { data: members } = useMembers(node.projectKey, ns)
   const { statuses, transitionsMap, ready } = useProjectWorkflow(node.projectKey, node.type ?? undefined, ns)

@@ -7,7 +7,7 @@ import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarni
 import { Button } from '@/components/ui/Button'
 import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions } from '@/hooks/useDock'
 import { useGraphItemMove } from '@/hooks/useGraphItemMove'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { getLocalizedError } from '@/utils/apiError'
@@ -313,7 +313,7 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
 export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hrefFor, fill = false }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
-  const { showItem } = useDock()
+  const { showItem } = useDockActions()
   const theme = useResolvedTheme()
   const colors = useMemo(() => workItemGraphColors(theme), [theme])
   const data = query.data

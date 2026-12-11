@@ -111,6 +111,12 @@ func (s *SystemSettingService) Set(ctx context.Context, info *model.AuthInfo, ke
 			return nil, err
 		}
 	}
+	// Context7 is the assistant's one way out of Weaver: only on or off.
+	if key == model.SettingAssistantContext7 {
+		if _, err := assistantContext7Setting(value); err != nil {
+			return nil, err
+		}
+	}
 
 	// The worker reads issue sync's intervals at run time; a value it cannot
 	// use must never be stored.

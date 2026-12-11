@@ -30,7 +30,10 @@ import { getLocalizedError } from '@/utils/apiError'
 import { RepositoryCatalog } from '@/components/repositories/RepositoryCatalog'
 import { AssistantSkillsManager } from '@/components/assistantSkills/AssistantSkillsManager'
 import { LabelManagerSwitch } from '@/components/labels/LabelManagerSwitch'
+import { AgentEnvOwnerSwitch } from '@/components/agentEnv/AgentEnvOwnerSwitch'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useNamespaceRepos } from '@/hooks/useRepositories'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 
 const ROLE_OPTIONS = ['admin', 'member'] as const
 const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | 'yellow'> = {
@@ -90,6 +93,11 @@ export function NamespaceSettingsPage() {
     }
     setSearchParams(params, { replace: true })
   }
+  // The agent env tab's unsaved defaults checklist: leaving the tab, or switching its owner, asks first.
+  const [agentEnvDirty, setAgentEnvDirty] = useState(false)
+  const { guard, modal: discardModal } = useDirtyGuard(agentEnvDirty)
+
+  const { enabled: loomEnabled } = useLoomSettings()
 
   if (isLoading || !namespace) {
     return (
@@ -225,9 +233,18 @@ export function NamespaceSettingsPage() {
     { key: 'users', label: t('namespaces.tab.users') },
     ...(canManage ? [{ key: 'repositories', label: t('namespaces.tab.repositories') }] : []),
     ...(canManage ? [{ key: 'labels', label: t('labels.tab') }] : []),
+    ...(canManage && loomEnabled ? [{ key: 'agentEnv', label: t('agentEnv.tab') }] : []),
     ...(canManage ? [{ key: 'assistantSkills', label: t('assistantSkills.tab') }] : []),
   ]
   const effectiveTab = tabs.some((tb) => tb.key === activeTab) ? activeTab : 'general'
+  function switchTab(tab: string) {
+    // Tabs reports a click on the active tab too; it leaves nothing, so it neither asks nor clears the flag.
+    if (tab === effectiveTab) return
+    guard(() => {
+      setAgentEnvDirty(false)
+      setActiveTab(tab)
+    })
+  }
 
   return (
           <div className="max-w-3xl mx-auto space-y-6">
@@ -237,7 +254,7 @@ export function NamespaceSettingsPage() {
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('namespaces.settingsDescription')}</p>
           </div>
 
-          <Tabs tabs={tabs} activeTab={effectiveTab} onTabChange={setActiveTab} />
+          <Tabs tabs={tabs} activeTab={effectiveTab} onTabChange={switchTab} />
 
           {/* ───── General tab ───── */}
           {effectiveTab === 'general' && (
@@ -496,6 +513,12 @@ export function NamespaceSettingsPage() {
             <NamespaceLabelsTab slug={slug ?? ''} name={namespace.display_name} canManage={canManage} />
           )}
 
+          {/* ───── Agent environment tab ───── */}
+          {effectiveTab === 'agentEnv' && (
+            <NamespaceAgentEnvTab slug={slug ?? ''} name={namespace.display_name} guard={guard} onDirtyChange={setAgentEnvDirty} />
+          )}
+          {discardModal}
+
           {/* ───── Assistant skills tab ───── */}
           {effectiveTab === 'assistantSkills' && (
             <AssistantSkillsManager scopeRef={{ scope: 'namespace', namespace: slug ?? '' }} canManage={canManage} />
@@ -589,4 +612,30 @@ function NamespaceLabelsTab({ slug, name, canManage }: { slug: string; name: str
     })),
   ]
   return <LabelManagerSwitch options={options} canManage={canManage} />
+}
+
+/** The namespace's agent environment variables, with a switch to those of each of its repositories. */
+function NamespaceAgentEnvTab({
+  slug,
+  name,
+  guard,
+  onDirtyChange,
+}: {
+  slug: string
+  name: string
+  guard: (action: () => void) => void
+  onDirtyChange: (dirty: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const { data: repos } = useNamespaceRepos(slug)
+  const options = [
+    { key: 'namespace', label: t('agentEnv.owner.namespace'), name, scopeRef: { scope: 'namespace', namespace: slug } as const },
+    ...(repos ?? []).map((repo) => ({
+      key: `repository:${repo.id}`,
+      label: repo.name,
+      name: repo.name,
+      scopeRef: { scope: 'repository', namespace: slug, repositoryId: repo.id } as const,
+    })),
+  ]
+  return <AgentEnvOwnerSwitch options={options} guard={guard} onDirtyChange={onDirtyChange} />
 }

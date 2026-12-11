@@ -6,7 +6,7 @@ import { AgentItemHeader } from '@/components/agent/AgentItemHeader'
 import { AgentRail } from '@/components/agent/AgentRail'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { Spinner } from '@/components/ui/Spinner'
-import { useDock } from '@/hooks/useDock'
+import { useDockHalves } from '@/hooks/useDock'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
 import { LG_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
@@ -22,7 +22,7 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '
 export function AgentWorkspacePage() {
   const { t } = useTranslation()
   const { pathname } = useLocation()
-  const available = useDock().halves.agents
+  const available = useDockHalves().agents
   const { isPending: settingsPending } = usePublicSettings()
   const { data: rows, error } = useMyAgentSessions(available)
   const selection = useMemo(() => workspaceItemFromPath(pathname), [pathname])

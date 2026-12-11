@@ -79,6 +79,7 @@ func (s *runnerServer) getStatus(w http.ResponseWriter, r *http.Request) {
 	st := s.status(r.Context())
 	st.Model, st.Effort = s.m.cfg.Model, s.m.cfg.Effort
 	st.APIKeySet = s.m.cfg.APIKey != ""
+	st.Context7KeySet = s.m.cfg.Context7Key != ""
 	writeJSON(w, http.StatusOK, st)
 }
 

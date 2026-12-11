@@ -43,6 +43,9 @@ type Config struct {
 	// APIKey is the Anthropic API key (ASSISTANT_ANTHROPIC_API_KEY), empty when
 	// none. A process started in key mode gets it as ANTHROPIC_API_KEY.
 	APIKey string
+	// Context7Key is the optional Context7 key (ASSISTANT_CONTEXT7_API_KEY). A
+	// process started with Context7 on gets it in its mcp.json, never its env.
+	Context7Key string
 	// WorkRoot holds one directory per conversation, the claude process's cwd; it is
 	// stable so a process resumed later finds its session.
 	WorkRoot        string
@@ -70,6 +73,8 @@ type process struct {
 	done    chan struct{}
 	// auth is the credential the process started on (normAuth of the turn's).
 	auth string
+	// context7 is whether the process started with Context7's server.
+	context7 bool
 }
 
 // normAuth is a turn's credential, the subscription when it names none.
@@ -156,9 +161,9 @@ func (m *Manager) startTurn(c *conversation) {
 }
 
 // Send delivers one user turn, starting the conversation's process when none
-// runs, or when the running one is on the other credential.
+// runs, or when the running one is on the other credential or Context7 value.
 func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) (int64, error) {
-	if err := m.retireOtherAuth(ctx, conv, req); err != nil {
+	if err := m.retireStale(ctx, conv, req); err != nil {
 		return 0, err
 	}
 	m.mu.Lock()
@@ -192,23 +197,25 @@ func (m *Manager) Send(ctx context.Context, conv uuid.UUID, req assistant.TurnRe
 	return after, nil
 }
 
-// retireOtherAuth stops conv's idle process when the turn asks for the other
-// credential, so the turn starts a new process on the one it names, resuming
-// the session: a process never serves a turn on the credential it didn't
-// start with, whatever became of the API's stop on a settings change. Without
-// a Weaver key to start one with it is ErrKeyRequired, which the API answers
-// by minting a key and sending again; key mode with no key leaves the process
-// running and refuses the turn.
-func (m *Manager) retireOtherAuth(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) error {
+// retireStale stops conv's idle process when the turn asks for the other
+// credential or the other Context7 value, so the turn starts a new process on
+// what it names, resuming the session: a process never serves a turn on a
+// credential, or with a Context7 server, it wasn't asked for, whatever became
+// of the API's stop on a settings change. Without a Weaver key to start one
+// with it is ErrKeyRequired, which the API answers by minting a key and
+// sending again; a switch to key mode with no key leaves the process running
+// and refuses the turn.
+func (m *Manager) retireStale(ctx context.Context, conv uuid.UUID, req assistant.TurnRequest) error {
 	want := normAuth(req.Auth)
 	m.mu.Lock()
 	c := m.convs[conv]
-	if c == nil || c.proc == nil || c.inFlight || c.proc.auth == want {
+	if c == nil || c.proc == nil || c.inFlight || (c.proc.auth == want && c.proc.context7 == req.Context7) {
 		m.mu.Unlock()
 		return nil
 	}
+	authChanged := c.proc.auth != want
 	m.mu.Unlock()
-	if want == assistant.AuthAPIKey && m.cfg.APIKey == "" {
+	if authChanged && want == assistant.AuthAPIKey && m.cfg.APIKey == "" {
 		return ErrAPIKeyMissing
 	}
 	if req.WeaverAPIKey == "" {
@@ -234,6 +241,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		WeaverMCPPath: m.cfg.WeaverMCPPath, WeaverURL: m.cfg.WeaverURL, WeaverAPIKey: req.WeaverAPIKey,
 		WeaverConfigDir: weaverDir, SelfPath: m.cfg.SelfPath,
 		ApprovalSocket: m.cfg.ApprovalSocket, ConversationID: c.conv,
+		Context7: req.Context7, Context7Key: m.cfg.Context7Key,
 	})
 	if err != nil {
 		return nil, err
@@ -248,6 +256,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 	cmd := exec.Command(m.cfg.ClaudePath, ClaudeArgs(ProcessSpec{
 		MCPConfigPath: cfgPath, SystemPrompt: req.SystemPrompt, ResumeSessionID: req.ResumeSessionID,
 		Model: cmp.Or(req.Model, m.cfg.Model), Effort: cmp.Or(req.Effort, m.cfg.Effort),
+		Context7: req.Context7,
 	})...)
 	cmd.Dir = dir
 	cmd.Env = env
@@ -265,7 +274,7 @@ func (m *Manager) start(_ context.Context, c *conversation, req assistant.TurnRe
 		_ = os.Remove(cfgPath)
 		return nil, fmt.Errorf("starting claude: %w", err)
 	}
-	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth)}
+	p := &process{cmd: cmd, stdin: stdin, cfgPath: cfgPath, done: make(chan struct{}), auth: normAuth(req.Auth), context7: req.Context7}
 	go m.read(c, p, stdout)
 	return p, nil
 }

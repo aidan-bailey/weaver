@@ -2,6 +2,7 @@ package service
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,5 +221,84 @@ func TestRenderAgentPrompt_NoLabels(t *testing.T) {
 	}
 	if strings.Contains(got, "## Labels") {
 		t.Fatalf("an item with no labels must add no labels section:\n%s", got)
+	}
+}
+
+func TestRenderAgentPrompt_EnvSection(t *testing.T) {
+	d := goldenPromptData()
+	d.EnvList = "A, B"
+	got, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "## Environment") || !strings.Contains(got, "when it starts: A, B.") ||
+		!strings.Contains(got, "write_env_file") {
+		t.Fatalf("prompt lacks the environment section:\n%s", got)
+	}
+	if strings.Contains(got, "more.") {
+		t.Fatalf("a short list says nothing more:\n%s", got)
+	}
+	how, env := strings.Index(got, "## How to work"), strings.Index(got, "## Environment")
+	if how < 0 || env < how {
+		t.Errorf("the environment section follows How to work: %d, %d", how, env)
+	}
+
+	d.TransitionPrompt = "Do the thing."
+	got, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env, task := strings.Index(got, "## Environment"), strings.Index(got, "## Task"); env < 0 || task < env {
+		t.Errorf("the environment section precedes Task: %d, %d", env, task)
+	}
+
+	d.EnvList = ""
+	got, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "## Environment") {
+		t.Fatalf("no variables, no section:\n%s", got)
+	}
+}
+
+func TestRenderAgentPrompt_EnvSectionCutsLongLists(t *testing.T) {
+	names := make([]string, 60)
+	for i := range names {
+		names[i] = fmt.Sprintf("VAR_%02d", i)
+	}
+	d := goldenPromptData()
+	d.EnvList, d.EnvMore = agentEnvPromptList(names)
+	got, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "VAR_49") || strings.Contains(got, "VAR_50") || !strings.Contains(got, "and 10 more.") {
+		t.Fatalf("the first 50 are listed and 10 are counted:\n%s", got)
+	}
+}
+
+func TestAgentEnvPromptList(t *testing.T) {
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("VAR_%02d", i)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		n, listed, more int
+	}{{0, 0, 0}, {50, 50, 0}, {60, 50, 10}} {
+		list, more := agentEnvPromptList(names(tc.n))
+		got := 0
+		if list != "" {
+			got = len(strings.Split(list, ", "))
+		}
+		if got != tc.listed || more != tc.more {
+			t.Errorf("%d names: listed %d, more %d; want %d, %d", tc.n, got, more, tc.listed, tc.more)
+		}
+		if tc.n > 0 && !strings.HasPrefix(list, "VAR_00, VAR_01") {
+			t.Errorf("%d names: the list keeps the order: %q", tc.n, list)
+		}
 	}
 }

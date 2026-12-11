@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -262,6 +263,8 @@ var (
 		"assistant_temp_model must be a model alias or ID, such as sonnet or claude-sonnet-5-5", nil)
 	errAssistantAuthInvalid = model.NewKeyedError(model.ErrValidation, "assistant_auth_invalid",
 		"assistant_auth must be subscription or api_key", nil)
+	errAssistantContext7Invalid = model.NewKeyedError(model.ErrValidation, "assistant_context7_invalid",
+		"assistant_context7 must be true or false", nil)
 )
 
 // A temp chat's model and effort when their settings are unset or unusable.
@@ -372,14 +375,51 @@ func (s *AssistantService) authSetting(ctx context.Context) (string, error) {
 	return v, nil
 }
 
+// assistantContext7Setting decodes and checks a value of assistant_context7:
+// a JSON boolean (null is refused), else errAssistantContext7Invalid.
+func assistantContext7Setting(raw json.RawMessage) (bool, error) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, errAssistantContext7Invalid
+}
+
+// context7Setting is whether a new claude process gets Context7's lookups:
+// the admin's assistant_context7, off when unset. A failed read or a stored
+// value that no longer validates logs a warning and counts as off, so a broken
+// setting never sends anything out of Weaver and never stops a chat.
+func (s *AssistantService) context7Setting(ctx context.Context) bool {
+	if s.settings == nil {
+		return false
+	}
+	st, err := s.settings.Get(ctx, model.SettingAssistantContext7)
+	if errors.Is(err, model.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("reading assistant_context7; Context7 stays off")
+		return false
+	}
+	on, err := assistantContext7Setting(st.Value)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("stored assistant_context7 is invalid; Context7 stays off")
+		return false
+	}
+	return on
+}
+
 // AssistantSettingStopsChats reports whether saving key=value must stop every
-// running conversation: switching the assistant off, or changing the
-// credential (assistant_auth), so no process keeps using the old one. The
-// settings change hook runs on Set only, so deleting assistant_auth (back to
-// the subscription) stops nothing.
+// running conversation: switching the assistant off, changing the credential
+// (assistant_auth), so no process keeps using the old one, or saving
+// assistant_context7, so no process keeps a Context7 server the admin turned
+// off or misses one turned on. The settings change hook runs on Set only, so
+// deleting either setting stops nothing; the card always saves a value.
 func AssistantSettingStopsChats(key string, value json.RawMessage) bool {
 	switch key {
-	case model.SettingAssistantAuth:
+	case model.SettingAssistantAuth, model.SettingAssistantContext7:
 		return true
 	case model.SettingAssistantEnabled:
 		var on bool
@@ -461,6 +501,11 @@ type AssistantStatusView struct {
 	AuthSetting string `json:"auth_setting,omitempty"`
 	// APIKeySet says the runner has an Anthropic API key (not that it works).
 	APIKeySet bool `json:"api_key_set"`
+	// Context7Setting is the admin's assistant_context7 setting: whether new
+	// chats get Context7's library docs lookups (false when unset or unreadable).
+	Context7Setting bool `json:"context7_setting"`
+	// Context7KeySet says the runner has a Context7 key (not that it works).
+	Context7KeySet bool `json:"context7_key_set"`
 	// WebURL is Weaver's configured BASE_URL, which the assistant's links use;
 	// the panel opens links on it in the app, on whatever origin it runs.
 	WebURL string `json:"web_url,omitempty"`
@@ -484,6 +529,7 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 	} else {
 		v.AuthSetting = auth
 	}
+	v.Context7Setting = s.context7Setting(ctx)
 	st, err := s.runner.Status(ctx)
 	if err != nil {
 		v.Error = err.Error()
@@ -491,6 +537,7 @@ func (s *AssistantService) Status(ctx context.Context, info *model.AuthInfo) (As
 	}
 	v.Reachable, v.SignedIn, v.Version, v.Error = true, st.SignedIn, st.Version, st.Error
 	v.Model, v.Effort, v.APIKeySet = st.Model, st.Effort, st.APIKeySet
+	v.Context7KeySet = st.Context7KeySet
 	return v, nil
 }
 
@@ -755,7 +802,8 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 		block = skillBlock(skill)
 	}
 	req.Text = joinTurn(block, s.preambleFor(ctx, info, pc), tagBlock, request)
-	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item); err != nil {
+	req.Context7 = s.context7Setting(ctx)
+	if req.SystemPrompt, err = s.systemPrompt(ctx, info, c.item, req.Context7); err != nil {
 		return nil, err
 	}
 	if c.temp {
@@ -1007,8 +1055,10 @@ func (s *AssistantService) stopIdle(ctx context.Context, conv uuid.UUID) bool {
 	return true
 }
 
-func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInfo, item *model.AssistantItemRef) (string, error) {
-	d := assistantPromptData{UserEmail: info.Email, BaseURL: s.baseURL}
+// systemPrompt renders the prompt a new process starts with; docLookup adds
+// the Library docs rules, matching the turn's Context7 value.
+func (s *AssistantService) systemPrompt(ctx context.Context, info *model.AuthInfo, item *model.AssistantItemRef, docLookup bool) (string, error) {
+	d := assistantPromptData{UserEmail: info.Email, BaseURL: s.baseURL, DocLookup: docLookup}
 	if s.users != nil {
 		if u, err := s.users.GetByID(ctx, info.UserID); err == nil {
 			d.UserName, d.UserEmail = u.DisplayName, u.Email

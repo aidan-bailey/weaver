@@ -1104,7 +1104,7 @@ stage (`work-item-graph-stage`) when it held it.
 
 A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
 sized by its `w-80` class and named by its ID and title) shows its type, status and priority badges, a Blocked chip,
-**Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so unsaved-changes guards apply),
+**Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so the Items page saves its list filter first (ADEVT-694)),
 **Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
 `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load
 shows its error with Retry) and the agent control (`AgentButton`); a stand-in shows its identity and
@@ -1121,7 +1121,7 @@ only once it succeeds. Times show relative and local (`relativeTime`, `localDate
 `web/src/utils/relativeTime.ts`).
 
 Moves run in one view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), and the
-start-blocked agent modal (`StartAgentModal`) lives in the view as well, so a pending move, its
+Start agent dialog (`StartAgentModal`) lives in the view as well, so a pending move, its
 transition-action warnings, its error and an open modal outlive their card. The hook asks the
 start-blocked confirm for a blocked item entering in progress and saves with `updateWorkItem`. A
 node of the All-namespaces page can belong to any namespace, so each card's reads (workflow,

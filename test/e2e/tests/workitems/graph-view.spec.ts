@@ -8,6 +8,7 @@ import {
   clickNode,
   completeWorkItem,
   createBlockedPair,
+  DOUBLE_CLICK_WINDOW_MS,
   doubleClickNode,
   emptyCanvasPoint,
   highlightedNodes,
@@ -251,6 +252,33 @@ test.describe('Graph view', () => {
       .toBe(true);
     // Taller than the canvas: it scrolls inside itself.
     expect(await card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  });
+
+  test('a press on the empty canvas leaves the page where it is, with the stage partly out of view', async ({ request, testUser, testProject, page }) => {
+    // A short window: the Items page's canvas is 60% of its height, below the filters, so the page scrolls.
+    await page.setViewportSize({ width: 1280, height: 500 });
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    const stage = page.getByTestId('work-item-graph-stage');
+    await page.evaluate(() => window.scrollTo(0, 40));
+    const scrollY = await page.evaluate(() => window.scrollY);
+    const box = (await stage.boundingBox())!;
+    const height = await page.evaluate(() => window.innerHeight);
+    expect(scrollY, 'the page does not scroll').toBeGreaterThan(0);
+    expect(box.y + box.height, 'the stage fits in the window').toBeGreaterThan(height);
+
+    const { x, y } = await emptyCanvasPoint(page, [blocked.display_id]);
+    await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.up();
+    // Give a focus-driven scroll time to happen.
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+    // The press did focus the stage, so the page had a reason to scroll to it.
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)).toBe('work-item-graph-stage');
   });
 
   test('a selection made in List does not follow the user into Graph', async ({ request, testUser, testProject, page }) => {

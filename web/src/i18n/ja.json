@@ -2160,7 +2160,7 @@
   "workitems.graph.card.moveTo": "移動先",
   "workitems.graph.card.moving": "{{status}} に移動中…",
   "workitems.graph.card.open": "アイテムを開く",
-  "workitems.graph.card.workflowError": "この項目のワークフローを読み込めませんでした。",
+  "workitems.graph.card.workflowError": "このアイテムのワークフローを読み込めませんでした。",
   "workitems.graph.card.pin": "ピン留め",
   "workitems.graph.card.unpin": "ピン留めを外す",
   "workitems.graph.card.closeAll": "ピン留めを閉じる ({{count}})",

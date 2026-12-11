@@ -456,6 +456,69 @@ test.describe('Graph cards', () => {
     await expect(card.getByTestId('work-item-graph-card-description')).toContainText('Release notes');
   });
 
+  test('a long latest comment shows Show more, and pressing it reveals its last line', async ({ request, testUser, testProject, page }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Card A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Card B', []);
+    await relate(request, testUser, testProject.key, a, b);
+    // An agent's Done summary: far more than the four lines the card shows at first.
+    const lines = Array.from({ length: 11 }, (_, i) => `Summary line ${i + 1}.`);
+    await api.addComment(request, testUser.token, testProject.key, a.item_number, [...lines, 'The very last line.'].join('\n\n'));
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, a.display_id);
+    const saved = detailsSaved(page);
+    await detailsButton(page, a.display_id).click();
+    await saved;
+    const comment = graphCard(page, a.display_id).getByTestId('work-item-graph-card-comment');
+    const last = comment.getByText('The very last line.', { exact: true });
+    // The clamp hides it, and says there is more.
+    const more = comment.getByRole('button', { name: 'Show more', exact: true });
+    await expect(more).toBeVisible();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect(last).not.toBeInViewport();
+
+    await more.click();
+    await expect(last).toBeInViewport();
+    await expect(comment.getByRole('button', { name: 'Show less', exact: true })).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test('a changed filter keeps the pinned cards whose items are still drawn, and clears the current item', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Card A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Card B', []);
+    await relate(request, testUser, testProject.key, a, b);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, a.display_id);
+    await expect(page.getByTestId('dock')).toBeVisible();
+    await pin(page, a.display_id);
+    await uncover(page, b.display_id, a.display_id);
+    await clickNode(page, b.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(b.display_id);
+    await expect(graphCard(page, b.display_id)).toHaveAttribute('data-pinned', 'false');
+
+    // Emptying the status filter reloads the graph; both items are in it still.
+    const reloaded = page.waitForRequest((r) => {
+      const url = new URL(r.url());
+      return r.method() === 'GET' && url.pathname.endsWith('/items') && url.searchParams.get('include') === 'relations' && !url.searchParams.has('status_category');
+    });
+    await page.getByRole('button', { name: /^Status/ }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: 'None', exact: true }).click();
+    await reloaded;
+    await waitReady(page);
+
+    await expect(graphCard(page, a.display_id)).toBeVisible();
+    await expect(graphCard(page, a.display_id)).toHaveAttribute('data-pinned', 'true');
+    await expect(graphCard(page, b.display_id)).toBeHidden();
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    // The pinned card is tied to its dot again, drawn by the new canvas.
+    await expect.poll(() => tieStart(page, a.display_id)).not.toBeNull();
+  });
+
   test("a live agent's branch and last message show in Details; with loom off there is no section and no request", async ({
     request,
     testUser,

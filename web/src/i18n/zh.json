@@ -2160,7 +2160,7 @@
   "workitems.graph.card.moveTo": "移动到",
   "workitems.graph.card.moving": "正在移动到 {{status}}…",
   "workitems.graph.card.open": "打开项目",
-  "workitems.graph.card.workflowError": "无法加载此事项的工作流。",
+  "workitems.graph.card.workflowError": "无法加载此工作项的工作流。",
   "workitems.graph.card.pin": "固定",
   "workitems.graph.card.unpin": "取消固定",
   "workitems.graph.card.closeAll": "关闭已固定 ({{count}})",

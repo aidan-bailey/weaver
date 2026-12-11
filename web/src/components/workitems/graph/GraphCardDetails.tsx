@@ -143,11 +143,7 @@ function LatestComment({ node, ns }: { node: GraphNode; ns: string | undefined }
             </span>{' '}
             <span className={MUTED}>{ago(comment.created_at, i18n.language)}</span>
           </p>
-          <div className={`${MARKDOWN} ${CLAMP}`}>
-            <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-              {comment.body}
-            </Markdown>
-          </div>
+          <ClampedMarkdown text={comment.body} />
         </>
       ) : (
         <Pending error={error} onRetry={() => void refetch()} />
@@ -157,11 +153,11 @@ function LatestComment({ node, ns }: { node: GraphNode; ns: string | undefined }
 }
 
 /**
- * The description, clamped to about four lines with a fade, and Show more while the clamp hides some
- * of it. Whether it overflows is measured when it renders and when its box or its content resizes
- * (the card's width, an image loading), never on a camera frame.
+ * Markdown clamped to about four lines with a fade, and Show more while the clamp hides some of it.
+ * Whether it overflows is measured when it renders and when its box or its content resizes (the card's
+ * width, an image loading), never on a camera frame. Show more is not remembered.
  */
-function Description({ text }: { text: string }) {
+function ClampedMarkdown({ text }: { text: string }) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const [overflows, setOverflows] = useState(false)
@@ -181,7 +177,7 @@ function Description({ text }: { text: string }) {
   }, [text, expanded])
 
   return (
-    <Section name="description" heading={t('workitems.graph.card.descriptionHeading')}>
+    <>
       <div className="relative">
         <div ref={boxRef} className={expanded ? MARKDOWN : `${MARKDOWN} ${CLAMP}`}>
           <div ref={contentRef}>
@@ -204,6 +200,16 @@ function Description({ text }: { text: string }) {
           {t(expanded ? 'workitems.graph.card.showLess' : 'workitems.graph.card.showMore')}
         </button>
       )}
+    </>
+  )
+}
+
+/** The description, in its own clamp. */
+function Description({ text }: { text: string }) {
+  const { t } = useTranslation()
+  return (
+    <Section name="description" heading={t('workitems.graph.card.descriptionHeading')}>
+      <ClampedMarkdown text={text} />
     </Section>
   )
 }

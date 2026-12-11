@@ -553,3 +553,88 @@ func TestQueuedStart_FailedCloseRecordsTheFailedStart(t *testing.T) {
 		t.Errorf("events %+v, want one failed event for queued_start_close_failed", got)
 	}
 }
+
+// The Agent tab shows a queued or starting start, and a failed one only while
+// it still explains the item's state: the item is still in the status the
+// move put it in and the failure is newer than the latest session.
+func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
+	ctx := context.Background()
+	key := queuedStartItemMoved
+	cases := []struct {
+		name   string
+		row    func(e *asEnv) *model.AgentQueuedStart // nil: no row
+		status string                                 // the item's status
+		want   bool
+	}{
+		{name: "no row", want: false},
+		{name: "queued", status: "design", want: true,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartQueued}
+			}},
+		{name: "starting", status: "design", want: true,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartStarting}
+			}},
+		{name: "failed after the latest session, item still in to_status", status: "design", want: true,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				at := e.now.Add(time.Minute)
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartFailed, Error: &key, FailedAt: &at}
+			}},
+		{name: "failed on a moved item", status: "review", want: false,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				at := e.now.Add(time.Minute)
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartFailed, Error: &key, FailedAt: &at}
+			}},
+		{name: "failed before the latest session", status: "design", want: false,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				at := e.now.Add(-time.Minute)
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartFailed, Error: &key, FailedAt: &at}
+			}},
+		{name: "failed with no failure time", status: "design", want: false,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartFailed, Error: &key}
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.start(t)
+			ended := e.now
+			e.sessions.rows[row.ID].EndedAt = &ended // an ended session: Get never calls loom
+			e.item.Status = c.status
+			if c.row != nil {
+				q := c.row(e)
+				q.ID, q.WorkItemID, q.AfterSessionID, q.ToStatus, q.CreatedAt = uuid.New(), e.item.ID, row.ID, "design", e.now
+				e.queue.rows[e.item.ID] = q
+			}
+			view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := view.QueuedStart != nil; got != c.want {
+				t.Fatalf("shown %v, want %v: %+v", got, c.want, view.QueuedStart)
+			}
+		})
+	}
+
+	t.Run("a lookup error leaves the field nil and the session shown", func(t *testing.T) {
+		e := newASEnv(t)
+		row := e.start(t)
+		ended := e.now
+		e.sessions.rows[row.ID].EndedAt = &ended
+		e.svc.queuedStarts = qsGetFails{e.queue}
+		view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+		if err != nil || view.Session == nil || view.QueuedStart != nil {
+			t.Fatalf("got %+v, %v", view, err)
+		}
+	})
+	t.Run("without a repository the field is nil", func(t *testing.T) {
+		e := newASEnv(t)
+		e.start(t)
+		e.svc.queuedStarts = nil
+		view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+		if err != nil || view.QueuedStart != nil {
+			t.Fatalf("got %+v, %v", view, err)
+		}
+	})
+}

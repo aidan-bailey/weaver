@@ -816,6 +816,9 @@ type AgentSessionView struct {
 	Session   *model.LoomSession
 	Loom      json.RawMessage
 	LoomError string
+	// QueuedStart is the start waiting for this session to close, or the one
+	// that failed since; see queuedStartFor. Nil otherwise.
+	QueuedStart *model.AgentQueuedStart
 }
 
 // Get returns the item's active session, else its latest ended one, reading
@@ -830,7 +833,7 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 	if err != nil {
 		return nil, err
 	}
-	view := &AgentSessionView{Session: row}
+	view := &AgentSessionView{Session: row, QueuedStart: s.queuedStartFor(ctx, item, row)}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
 		return view, nil
 	}
@@ -852,6 +855,31 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
 	}
 	return view, nil
+}
+
+// queuedStartFor is the item's queued start as the Agent tab shows it: a
+// queued or starting one, or a failed one only while it still explains the
+// item, which is still in the status the move put it in and failed after the
+// latest session began (a newer start or a move away hides it). A failed
+// lookup is logged and shows nothing: the session still shows.
+func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.WorkItem, latest *model.LoomSession) *model.AgentQueuedStart {
+	if s.queuedStarts == nil {
+		return nil
+	}
+	q, err := s.queuedStarts.GetForItem(ctx, item.ID)
+	if err != nil {
+		if !errors.Is(err, model.ErrNotFound) {
+			log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Msg("reading the item's queued agent session start")
+		}
+		return nil
+	}
+	if q.State != model.AgentQueuedStartFailed {
+		return q
+	}
+	if item.Status != q.ToStatus || q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt) {
+		return nil
+	}
+	return q
 }
 
 // ListForProject returns each of the project's work items' latest session,

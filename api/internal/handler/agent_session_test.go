@@ -345,6 +345,22 @@ type ashEnv struct {
 	nsID      uuid.UUID
 	projectID uuid.UUID
 	minted    int // API keys minted
+	// queued is the queued starts the service reads, by work item.
+	queued *ashQueuedStarts
+}
+
+// ashQueuedStarts is the one method of the queued-start repository that the
+// item's GET reads; any other call panics on the nil embedded interface.
+type ashQueuedStarts struct {
+	service.AgentQueuedStartRepository
+	rows map[uuid.UUID]*model.AgentQueuedStart
+}
+
+func (f *ashQueuedStarts) GetForItem(_ context.Context, id uuid.UUID) (*model.AgentQueuedStart, error) {
+	if r := f.rows[id]; r != nil {
+		return r, nil
+	}
+	return nil, model.ErrNotFound
 }
 
 func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
@@ -368,6 +384,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.chats = &ashChats{rows: map[uuid.UUID][]model.LoomSessionChat{}}
 	e.store = &ashStorage{objects: map[string][]byte{}}
 	e.item = item
+	e.queued = &ashQueuedStarts{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.envStore, e.nsID, e.projectID = newFakeAgentEnvStore(), ns.ID, project.ID
 	cipher, err := crypto.NewEncryptor(bytes.Repeat([]byte("k"), 32))
 	if err != nil {
@@ -381,6 +398,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
 		Env:            service.NewAgentEnvService(service.AgentEnvDeps{Store: e.envStore, Cipher: cipher}),
 		AgentWeaverURL: "http://localhost:8080", AgentMCPCommand: "weaver-mcp", BaseURL: "http://weaver.test",
+		QueuedStarts: e.queued,
 	}
 	if withLoom {
 		deps.Loom = e.loom
@@ -538,6 +556,48 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusOK || view.LoomError != "loom_unreachable" || string(view.Loom) != "null" {
 		t.Fatalf("get with loom down: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The GET always carries queued_start: null without a row, and with a queued
+// row its state, target status, request time (UTC) and error.
+func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.starter(model.ProjectRoleMember)
+	w := e.serve(http.MethodPost, ashBase+"/", `{}`, member)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		w := e.serve(http.MethodGet, ashBase+"/", "", member)
+		var view map[string]json.RawMessage
+		srData(t, w, &view)
+		if w.Code != http.StatusOK {
+			t.Fatalf("get: %d %s", w.Code, w.Body.String())
+		}
+		return view
+	}
+	if raw, ok := get()["queued_start"]; !ok || string(raw) != "null" {
+		t.Fatalf("queued_start without a row: %q, present %v", raw, ok)
+	}
+
+	zone := time.FixedZone("x", 3600)
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
+		CreatedAt: time.Date(2026, 12, 11, 13, 0, 0, 0, zone),
+	}
+	var qs struct {
+		State       string  `json:"state"`
+		ToStatus    string  `json:"to_status"`
+		RequestedAt string  `json:"requested_at"`
+		Error       *string `json:"error"`
+	}
+	if err := json.Unmarshal(get()["queued_start"], &qs); err != nil {
+		t.Fatal(err)
+	}
+	if qs.State != "queued" || qs.ToStatus != "design" || qs.RequestedAt != "2026-12-11T12:00:00Z" || qs.Error != nil {
+		t.Fatalf("queued_start %+v", qs)
 	}
 }
 

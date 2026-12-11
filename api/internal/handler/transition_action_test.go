@@ -213,6 +213,57 @@ func TestTransitionActionHandler_Create(t *testing.T) {
 	}
 }
 
+func TestTransitionActionHandler_CreateSkillAction(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"run_assistant_skill","skill_name":"triage"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	checks := map[string]any{
+		"action_type":            "run_assistant_skill",
+		"skill_name":             "triage",
+		"session_policy":         "item_chat",
+		"post_output_as_comment": false,
+	}
+	for k, want := range checks {
+		if resp.Data[k] != want {
+			t.Errorf("%s = %v, want %v", k, resp.Data[k], want)
+		}
+	}
+
+	// Every other type still reports the field, as null.
+	w = e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"end_session"}`)
+	var other struct {
+		Data map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &other)
+	if v, ok := other.Data["skill_name"]; !ok || v != nil {
+		t.Errorf("end_session skill_name = %v (present %v), want null", v, ok)
+	}
+}
+
+func TestTransitionActionHandler_UpdateSkillAction(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	created := e.create(t, `{"action_type":"run_assistant_skill","skill_name":"triage"}`)
+	w := e.do(t, e.admin, http.MethodPatch, e.base()+"/"+created.ID.String(), `{"skill_name":"review"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct{ Data transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data.SkillName == nil || *resp.Data.SkillName != "review" {
+		t.Errorf("skill_name = %v, want review", resp.Data.SkillName)
+	}
+}
+
 func TestTransitionActionHandler_CreateEndSessionHasNullPrompt(t *testing.T) {
 	e := newTransitionActionEnv(t)
 	w := e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"end_session"}`)
@@ -525,6 +576,7 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 				Type            string   `json:"type"`
 				SessionPolicies []string `json:"session_policies"`
 				PromptRequired  bool     `json:"prompt_required"`
+				SkillRequired   bool     `json:"skill_required"`
 			} `json:"action_types"`
 			ContextFields   []string `json:"context_fields"`
 			Placeholders    []string `json:"placeholders"`
@@ -535,7 +587,7 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := resp.Data
-	if len(d.ActionTypes) != 3 {
+	if len(d.ActionTypes) != 4 {
 		t.Fatalf("action_types = %+v", d.ActionTypes)
 	}
 	if d.ActionTypes[0].Type != "start_session" {
@@ -543,6 +595,9 @@ func TestTransitionActionHandler_Options(t *testing.T) {
 	}
 	if d.ActionTypes[2].PromptRequired {
 		t.Error("action_types[2].prompt_required = true, want false")
+	}
+	if last := d.ActionTypes[3]; last.Type != "run_assistant_skill" || !last.SkillRequired || last.PromptRequired {
+		t.Errorf("action_types[3] = %+v", last)
 	}
 	if d.PromptMaxLength != 20000 {
 		t.Errorf("prompt_max_length = %d", d.PromptMaxLength)

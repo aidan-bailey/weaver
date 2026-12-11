@@ -282,6 +282,7 @@ func TestTransitionActionCreate_ValidCombinations(t *testing.T) {
 		{ActionType: model.TransitionActionPromptSession, Prompt: strPtr("x"), SessionPolicy: model.SessionPolicyReuseOrNew},
 		{ActionType: model.TransitionActionEndSession, SessionPolicy: model.SessionPolicyEnd},
 		{ActionType: model.TransitionActionEndSession, Prompt: strPtr("Wrap up: {{comments}}")},
+		{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")},
 	}
 	for _, in := range cases {
 		f := newTransitionActionFixture()
@@ -289,6 +290,146 @@ func TestTransitionActionCreate_ValidCombinations(t *testing.T) {
 			t.Errorf("%s/%s: %v", in.ActionType, in.SessionPolicy, err)
 		}
 	}
+}
+
+// A skill action takes the item_chat policy and never posts, even when no
+// other action on the transition does, and needs no prompt.
+func TestTransitionActionCreate_SkillActionDefaults(t *testing.T) {
+	f := newTransitionActionFixture()
+	a := f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")})
+	if a.SessionPolicy != model.SessionPolicyItemChat {
+		t.Errorf("session_policy = %q, want item_chat", a.SessionPolicy)
+	}
+	if a.PostOutputAsComment {
+		t.Error("post_output_as_comment = true, want false")
+	}
+	if a.Prompt != nil {
+		t.Errorf("prompt = %q, want nil", *a.Prompt)
+	}
+	if a.SkillName == nil || *a.SkillName != "triage" {
+		t.Errorf("skill_name = %v, want triage", a.SkillName)
+	}
+	if len(a.ContextFields) != 0 {
+		t.Errorf("context_fields = %v, want empty", a.ContextFields)
+	}
+}
+
+func TestTransitionAction_SkillValidation(t *testing.T) {
+	skill := model.TransitionActionRunAssistantSkill
+	cases := []struct {
+		name string
+		in   CreateTransitionActionInput
+		key  string
+	}{
+		{"no skill", CreateTransitionActionInput{ActionType: skill}, "transition_action_skill_required"},
+		{"blank skill", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("  ")}, "transition_action_skill_required"},
+		{"uppercase skill", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("Triage")}, "transition_action_skill_invalid"},
+		{"scoped skill", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("me:triage")}, "transition_action_skill_invalid"},
+		{"context fields", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage"), ContextFields: []string{"title"}}, "transition_action_context_fields_unsupported"},
+		{"post output", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage"), PostOutputAsComment: ptr(true)}, "transition_action_post_output_unsupported"},
+		{"skill on start_session", CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SkillName: strPtr("triage")}, "transition_action_skill_unsupported"},
+		{"skill on end_session", CreateTransitionActionInput{ActionType: model.TransitionActionEndSession, SkillName: strPtr("triage")}, "transition_action_skill_unsupported"},
+		{"skill with start policy", CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage"), SessionPolicy: model.SessionPolicyNew}, "transition_action_policy_mismatch"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTransitionActionFixture()
+			_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID, tc.in)
+			wantKey(t, err, model.ErrValidation, tc.key)
+			if len(f.repo.actions) != 0 {
+				t.Error("an invalid action was stored")
+			}
+		})
+	}
+}
+
+func TestTransitionAction_SkillValidationParams(t *testing.T) {
+	f := newTransitionActionFixture()
+	_, err := f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("me:triage")})
+	_, params := model.ErrorKey(err)
+	if params["skill"] != "me:triage" {
+		t.Errorf("params = %v, want skill=me:triage", params)
+	}
+	_, err = f.svc.Create(context.Background(), f.admin, f.workflowID, f.transitionID,
+		CreateTransitionActionInput{ActionType: model.TransitionActionStartSession, Prompt: strPtr("x"), SkillName: strPtr("triage")})
+	_, params = model.ErrorKey(err)
+	if params["type"] != model.TransitionActionStartSession {
+		t.Errorf("params = %v, want type=start_session", params)
+	}
+}
+
+// A skill action does not count as the transition's posting action: it never
+// posts, so a later start_session still defaults to posting.
+func TestTransitionActionCreate_SkillActionLeavesPostOutputFree(t *testing.T) {
+	f := newTransitionActionFixture()
+	f.create(t, CreateTransitionActionInput{ActionType: model.TransitionActionRunAssistantSkill, SkillName: strPtr("triage")})
+	if a := f.create(t, startInput("x")); !a.PostOutputAsComment {
+		t.Error("start_session after a skill action did not default to posting")
+	}
+}
+
+func TestTransitionActionUpdate_SkillAction(t *testing.T) {
+	ctx := context.Background()
+	skill := model.TransitionActionRunAssistantSkill
+
+	t.Run("changes the skill", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{SkillName: strPtr("review")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SkillName == nil || *got.SkillName != "review" {
+			t.Errorf("skill_name = %v, want review", got.SkillName)
+		}
+	})
+
+	t.Run("empty skill clears it and is then required", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{SkillName: strPtr("")})
+		wantKey(t, err, model.ErrValidation, "transition_action_skill_required")
+	})
+
+	t.Run("type change away from skill clears the skill", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+			ActionType:    ptr(model.TransitionActionStartSession),
+			SessionPolicy: ptr(model.SessionPolicyNew),
+			Prompt:        strPtr("start"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SkillName != nil {
+			t.Errorf("skill_name = %q, want cleared", *got.SkillName)
+		}
+		if got.ActionType != model.TransitionActionStartSession {
+			t.Errorf("action_type = %q", got.ActionType)
+		}
+	})
+
+	t.Run("type change away from skill still validates the rest", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, CreateTransitionActionInput{ActionType: skill, SkillName: strPtr("triage")})
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+			ActionType:    ptr(model.TransitionActionStartSession),
+			SessionPolicy: ptr(model.SessionPolicyNew),
+		})
+		wantKey(t, err, model.ErrValidation, "transition_action_prompt_required")
+	})
+
+	t.Run("type change to skill keeps the item_chat policy requirement", func(t *testing.T) {
+		f := newTransitionActionFixture()
+		a := f.create(t, startInput("x"))
+		_, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+			ActionType: ptr(skill),
+			SkillName:  strPtr("triage"),
+		})
+		wantKey(t, err, model.ErrValidation, "transition_action_policy_mismatch")
+	})
 }
 
 func TestTransitionActionCreate_EveryKnownPlaceholderAccepted(t *testing.T) {
@@ -687,7 +828,7 @@ func TestTransitionActionService_Options(t *testing.T) {
 		t.Fatalf("Options: %v", err)
 	}
 
-	wantOrder := []string{model.TransitionActionStartSession, model.TransitionActionPromptSession, model.TransitionActionEndSession}
+	wantOrder := []string{model.TransitionActionStartSession, model.TransitionActionPromptSession, model.TransitionActionEndSession, model.TransitionActionRunAssistantSkill}
 	if len(opts.ActionTypes) != len(wantOrder) {
 		t.Fatalf("got %d action types, want %d", len(opts.ActionTypes), len(wantOrder))
 	}
@@ -698,10 +839,18 @@ func TestTransitionActionService_Options(t *testing.T) {
 		if !slices.Equal(rule.SessionPolicies, allowedSessionPolicies[rule.Type]) {
 			t.Errorf("%s session policies = %v, want %v", rule.Type, rule.SessionPolicies, allowedSessionPolicies[rule.Type])
 		}
-		wantRequired := rule.Type != model.TransitionActionEndSession
+		wantRequired := rule.Type == model.TransitionActionStartSession || rule.Type == model.TransitionActionPromptSession
 		if rule.PromptRequired != wantRequired {
 			t.Errorf("%s prompt_required = %v, want %v", rule.Type, rule.PromptRequired, wantRequired)
 		}
+		wantSkill := rule.Type == model.TransitionActionRunAssistantSkill
+		if rule.SkillRequired != wantSkill {
+			t.Errorf("%s skill_required = %v, want %v", rule.Type, rule.SkillRequired, wantSkill)
+		}
+	}
+	last := opts.ActionTypes[len(opts.ActionTypes)-1]
+	if !slices.Equal(last.SessionPolicies, []string{model.SessionPolicyItemChat}) {
+		t.Errorf("run_assistant_skill session policies = %v, want [item_chat]", last.SessionPolicies)
 	}
 	if !slices.Equal(opts.ContextFields, model.TransitionActionContextFields) {
 		t.Errorf("context fields = %v", opts.ContextFields)

@@ -56,7 +56,7 @@ func TestTransitionScopeQuery_Shape(t *testing.T) {
 // changed or deleted only through the transition in the URL.
 func TestTransitionActionWrites_ScopedToTransition(t *testing.T) {
 	requireAll(t, "getTransitionActionQuery", getTransitionActionQuery, "WHERE a.id = $1 AND a.transition_id = $2")
-	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "WHERE id = $7 AND transition_id = $8", "updated_at = now()")
+	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "WHERE id = $8 AND transition_id = $9", "updated_at = now()")
 	requireAll(t, "deleteTransitionActionQuery", deleteTransitionActionQuery, "WHERE id = $1 AND transition_id = $2")
 	requireAll(t, "reorderTransitionActionQuery", reorderTransitionActionQuery, "WHERE id = $2 AND transition_id = $3")
 }
@@ -89,4 +89,13 @@ func TestReplaceTransitionsQueries_KeepSurvivingRows(t *testing.T) {
 func TestCountTransitionActionsQuery_Shape(t *testing.T) {
 	requireAll(t, "countTransitionActionsQuery", countTransitionActionsQuery,
 		"SELECT COUNT(*) FROM workflow_transition_actions WHERE transition_id = $1")
+}
+
+// TestTransitionActionQueries_CarrySkillName pins that the skill an action
+// runs is read, inserted and updated with the rest of the row.
+func TestTransitionActionQueries_CarrySkillName(t *testing.T) {
+	requireAll(t, "transitionActionColumns", transitionActionColumns, "a.skill_name")
+	requireAll(t, "insertTransitionActionQuery", insertTransitionActionQuery,
+		"skill_name", "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)")
+	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "skill_name = $7")
 }

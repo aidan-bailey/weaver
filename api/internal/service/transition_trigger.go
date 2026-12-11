@@ -29,6 +29,7 @@ const (
 	reasonTransitionTimeout       = "transition_action_timeout"
 	reasonTransitionDispatchError = "transition_action_dispatch_failed"
 	reasonTransitionLookupError   = "transition_action_lookup_failed"
+	reasonAssistantUnavailable    = "assistant_unavailable"
 
 	transitionActionRunEvent    = "transition_action_run"
 	transitionActionFailedEvent = "transition_action_failed"
@@ -59,6 +60,12 @@ type TriggerRecorder interface {
 	RecordRun(ctx context.Context, in TransitionRunInput) error
 }
 
+// TriggerAssistantRuns queues a run_assistant_skill action's run
+// (*AssistantRunService).
+type TriggerAssistantRuns interface {
+	Enqueue(ctx context.Context, info *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error)
+}
+
 // TriggerEvents writes item events (WorkItemEventRepository).
 type TriggerEvents interface {
 	Create(ctx context.Context, event *model.WorkItemEvent) error
@@ -71,13 +78,14 @@ type TriggerStatuses interface {
 }
 
 var (
-	_ TriggerActions    = (*TransitionActionService)(nil)
-	_ TriggerRenderer   = (*TransitionPromptService)(nil)
-	_ TriggerSessions   = (*AgentSessionService)(nil)
-	_ TriggerRecorder   = (*TransitionOutputService)(nil)
-	_ TriggerEvents     = WorkItemEventRepository(nil)
-	_ TriggerStatuses   = WorkflowRepository(nil)
-	_ TransitionTrigger = (*TransitionTriggerService)(nil)
+	_ TriggerActions       = (*TransitionActionService)(nil)
+	_ TriggerRenderer      = (*TransitionPromptService)(nil)
+	_ TriggerSessions      = (*AgentSessionService)(nil)
+	_ TriggerRecorder      = (*TransitionOutputService)(nil)
+	_ TriggerAssistantRuns = (*AssistantRunService)(nil)
+	_ TriggerEvents        = WorkItemEventRepository(nil)
+	_ TriggerStatuses      = WorkflowRepository(nil)
+	_ TransitionTrigger    = (*TransitionTriggerService)(nil)
 )
 
 // TransitionTriggerDeps are the collaborators of a TransitionTriggerService.
@@ -102,6 +110,7 @@ type TransitionTriggerService struct {
 	recorder       TriggerRecorder
 	events         TriggerEvents
 	statuses       TriggerStatuses
+	runs           TriggerAssistantRuns // nil until SetAssistantRuns
 	agentUserEmail string
 	timeout        time.Duration
 	now            func() time.Time
@@ -130,6 +139,11 @@ func NewTransitionTriggerService(d TransitionTriggerDeps) *TransitionTriggerServ
 		now:            d.Now,
 	}
 }
+
+// SetAssistantRuns sets the queue a run_assistant_skill action enqueues on.
+// Without it such an action fails with the reason assistant_unavailable. Call
+// it before the service takes requests.
+func (s *TransitionTriggerService) SetAssistantRuns(r TriggerAssistantRuns) { s.runs = r }
 
 // triggerRun is the state of one Run: the move, the detached context and the
 // status names, which load the first time a warning or event needs them.
@@ -178,6 +192,12 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 		if remaining <= 0 || (canStartSession(a) && remaining < transitionTriggerStartFloor) {
 			return r.fail(actions, i, reasonTransitionTimeout, nil)
 		}
+		if a.ActionType == model.TransitionActionRunAssistantSkill {
+			if rs := r.enqueueSkill(actions, i); rs != nil {
+				return rs
+			}
+			continue
+		}
 		actx, cancel := context.WithTimeout(base, min(s.timeout, remaining))
 		var d *SessionDispatch
 		prompt, err := s.renderer.RenderTransitionPrompt(actx, info, move.Item, a, move.From, move.To)
@@ -205,6 +225,47 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 		}
 		r.recordRun(a, i+1, d)
 	}
+	return nil
+}
+
+// enqueueSkill queues the run of actions[i], a run_assistant_skill action, and
+// records its run event. It returns the move's warning when the action fails,
+// else nil. The run itself happens later, in the dispatcher, so no session
+// dispatch is recorded for output collection.
+func (r *triggerRun) enqueueSkill(actions []model.TransitionAction, i int) []model.WorkItemWarning {
+	s, a := r.s, actions[i]
+	if s.runs == nil {
+		return r.fail(actions, i, reasonAssistantUnavailable, nil)
+	}
+	actx, cancel := context.WithTimeout(r.ctx, s.timeout)
+	defer cancel()
+	// The type has no context fields, so the renderer returns only the
+	// rendered prompt (empty for a nil one).
+	extra, err := s.renderer.RenderTransitionPrompt(actx, r.info, r.move.Item, a, r.move.From, r.move.To)
+	var outcome string
+	var runID uuid.UUID
+	if err == nil {
+		outcome, runID, err = s.runs.Enqueue(actx, r.info, AssistantRunEnqueue{
+			Action:       a,
+			ActionNumber: i + 1,
+			Item:         r.move.Item,
+			From:         r.move.From,
+			To:           r.move.To,
+			FromName:     r.displayName(r.move.From),
+			ToName:       r.displayName(r.move.To),
+			Extra:        extra,
+		})
+	}
+	timedOut := errors.Is(err, context.DeadlineExceeded) || actx.Err() == context.DeadlineExceeded
+	if err != nil {
+		reason, params := reasonFor(r.ctx, a.ID, err, timedOut)
+		return r.fail(actions, i, reason, params)
+	}
+	meta := map[string]interface{}{"outcome": outcome}
+	if runID != uuid.Nil {
+		meta["run_id"] = runID.String()
+	}
+	r.record(transitionActionRunEvent, a, i+1, meta)
 	return nil
 }
 

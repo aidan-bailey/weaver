@@ -289,6 +289,8 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
    | `ASSISTANT_TOKEN` | A long random secret, e.g. `openssl rand -hex 32` |
    | `ASSISTANT_MODEL` | Optional; a model alias (`opus`, `sonnet`, `haiku`, `opus[1m]`) or full model ID. Default `opus`; the AI assistant card under System Settings → Features overrides it |
    | `ASSISTANT_EFFORT` | Optional; `low`, `medium`, `high`, `xhigh` or `max`. Default `medium`; the AI assistant card under System Settings → Features overrides it |
+   | `ASSISTANT_RUN_CONCURRENCY` | Optional; how many unattended runs of a transition's "run an assistant skill" action go at once, an integer of at least 1. Default `2`. The API reads it |
+   | `ASSISTANT_RUN_TIMEOUT` | Optional; how long one such run may take before it is ended as timed out, a Go duration above 0. Default `30m`. The API reads it |
    | `ASSISTANT_CONTEXT7_API_KEY` | Optional; a Context7 key (`ctx7sk-…`) that raises the rate limit of the assistant's library docs lookups. Only the assistant container reads it |
 
    Use `ASSISTANT_TOKEN`, not `ASSISTANT_TOKEN_FILE`: Compose passes the same value to the API and the container, and the container reads only `ASSISTANT_TOKEN`.

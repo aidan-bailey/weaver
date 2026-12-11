@@ -1382,6 +1382,8 @@
   "repositories.loomWorkspace": "مساحة عمل loom",
   "repositories.loomWorkspaceNone": "لا شيء",
   "repositories.loomWorkspaceHint": "تعمل جلسات الوكيل لهذا المستودع في مساحة عمل loom هذه.",
+  "repositories.codeIntelligence": "ذكاء الشيفرة",
+  "repositories.codeIntelligenceHint": "يشغّل خوادم اللغة على الفرع الافتراضي وينزّل تبعيات هذا المستودع. فعّله فقط للمستودعات التي تثق بها.",
   "repositories.loomWorkspaceUnavailable": "تعذّر تحميل مساحات عمل loom.",
   "agent.start": "بدء وكيل",
   "agent.assignToStart": "عيّن هذا العنصر لنفسك لتشغيل وكيل.",

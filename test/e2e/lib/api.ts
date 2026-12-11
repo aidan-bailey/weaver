@@ -2233,7 +2233,10 @@ export interface SourceRepoResponse {
   provider: string;
   sync_status: string;
   loom_workspace?: string | null;
+  code_intelligence?: boolean;
 }
+
+type RepositoryUpdate = { name?: string; token?: string; loom_workspace?: string | null; code_intelligence?: boolean };
 
 export async function createNamespaceRepository(
   request: APIRequestContext,
@@ -2267,7 +2270,7 @@ export async function updateNamespaceRepository(
   token: string,
   slug: string,
   repoId: string,
-  data: { name?: string; token?: string; loom_workspace?: string | null },
+  data: RepositoryUpdate,
 ): Promise<SourceRepoResponse> {
   const res = await request.patch(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -2276,6 +2279,22 @@ export async function updateNamespaceRepository(
   if (!res.ok()) throw new Error(`Update repository failed (${res.status()}): ${await res.text()}`);
   const body = await res.json();
   return body.data;
+}
+
+/** Like updateNamespaceRepository, but returns the status and error key instead of throwing, for tests of a refusal. */
+export async function tryUpdateNamespaceRepository(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  repoId: string,
+  data: RepositoryUpdate,
+): Promise<{ status: number; errorKey: string | undefined }> {
+  const res = await request.patch(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status(), errorKey: body.error_key };
 }
 
 export async function assignProjectRepository(

@@ -1382,6 +1382,8 @@
   "repositories.loomWorkspace": "Espaço de trabalho do loom",
   "repositories.loomWorkspaceNone": "Nenhum",
   "repositories.loomWorkspaceHint": "As sessões de agente deste repositório rodam neste espaço de trabalho do loom.",
+  "repositories.codeIntelligence": "Inteligência de código",
+  "repositories.codeIntelligenceHint": "Executa servidores de linguagem sobre a branch padrão e baixa as dependências deste repositório. Ative apenas em repositórios em que você confia.",
   "repositories.loomWorkspaceUnavailable": "Não foi possível carregar os espaços de trabalho do loom.",
   "agent.start": "Iniciar agente",
   "agent.assignToStart": "Atribua este item a você para iniciar um agente.",

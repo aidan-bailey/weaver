@@ -1382,6 +1382,8 @@
   "repositories.loomWorkspace": "loom 工作区",
   "repositories.loomWorkspaceNone": "无",
   "repositories.loomWorkspaceHint": "此仓库的代理会话在这个 loom 工作区中运行。",
+  "repositories.codeIntelligence": "代码智能",
+  "repositories.codeIntelligenceHint": "在默认分支上运行语言服务器，并下载此仓库的依赖项。仅对您信任的仓库启用。",
   "repositories.loomWorkspaceUnavailable": "无法加载 loom 的工作区。",
   "agent.start": "启动代理",
   "agent.assignToStart": "将此事项分配给自己即可启动代理。",

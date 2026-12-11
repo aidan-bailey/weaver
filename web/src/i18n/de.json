@@ -1382,6 +1382,8 @@
   "repositories.loomWorkspace": "Loom-Arbeitsbereich",
   "repositories.loomWorkspaceNone": "Keiner",
   "repositories.loomWorkspaceHint": "Agentensitzungen für dieses Repository laufen in diesem Loom-Arbeitsbereich.",
+  "repositories.codeIntelligence": "Code-Intelligenz",
+  "repositories.codeIntelligenceHint": "Führt Sprachserver über dem Standardbranch aus und lädt die Abhängigkeiten dieses Repositorys herunter. Aktivieren Sie sie nur für Repositorys, denen Sie vertrauen.",
   "repositories.loomWorkspaceUnavailable": "Die Arbeitsbereiche von Loom konnten nicht geladen werden.",
   "agent.start": "Agent starten",
   "agent.assignToStart": "Weisen Sie sich dieses Element zu, um einen Agenten zu starten.",

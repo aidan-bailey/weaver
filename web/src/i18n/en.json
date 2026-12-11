@@ -895,6 +895,8 @@
   "repositories.loomWorkspace": "Loom workspace",
   "repositories.loomWorkspaceNone": "None",
   "repositories.loomWorkspaceHint": "Agent sessions for this repository run in this loom workspace.",
+  "repositories.codeIntelligence": "Code intelligence",
+  "repositories.codeIntelligenceHint": "Runs language servers over the default branch and downloads this repository's dependencies. Turn it on only for repositories you trust.",
   "repositories.loomWorkspaceUnavailable": "Couldn't load loom's workspaces.",
   "agent.start": "Start agent",
   "agent.assignToStart": "Assign this item to yourself to start an agent.",

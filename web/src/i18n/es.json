@@ -2381,6 +2381,7 @@
   "errors.transition_action_project_workflow": "Solo se pueden añadir acciones a transiciones de flujos de trabajo de todo el sistema.",
   "errors.transition_action_reorder_mismatch": "El nuevo orden debe incluir cada acción de la transición exactamente una vez.",
   "errors.transition_action_post_output_taken": "Otra acción de esta transición ya publica su salida como comentario.",
+  "errors.transition_action_home_repo_type": "Solo una acción de iniciar sesión puede ejecutarse en el repositorio principal.",
   "errors.transition_action_not_assignee": "Asígnate el elemento para ejecutar las acciones de la transición.",
   "errors.transition_action_timeout": "La acción tardó demasiado en iniciarse y se detuvo.",
   "errors.transition_action_dispatch_failed": "No se pudo iniciar la acción.",

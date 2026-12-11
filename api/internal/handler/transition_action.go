@@ -44,6 +44,7 @@ type createTransitionActionRequest struct {
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       string   `json:"session_policy"`
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
+	AllowHomeRepo       *bool    `json:"allow_home_repo"`
 	Enabled             *bool    `json:"enabled"`
 }
 
@@ -55,6 +56,7 @@ type updateTransitionActionRequest struct {
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       *string  `json:"session_policy"`
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
+	AllowHomeRepo       *bool    `json:"allow_home_repo"`
 	Enabled             *bool    `json:"enabled"`
 }
 
@@ -70,6 +72,7 @@ type transitionActionResponse struct {
 	ContextFields       []string   `json:"context_fields"`
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
+	AllowHomeRepo       bool       `json:"allow_home_repo"`
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
 	CreatedBy           *uuid.UUID `json:"created_by"`
@@ -90,6 +93,7 @@ func toTransitionActionResponse(a *model.TransitionAction) transitionActionRespo
 		ContextFields:       fields,
 		SessionPolicy:       a.SessionPolicy,
 		PostOutputAsComment: a.PostOutputAsComment,
+		AllowHomeRepo:       a.AllowHomeRepo,
 		Enabled:             a.Enabled,
 		Position:            a.Position,
 		CreatedBy:           a.CreatedBy,
@@ -140,6 +144,7 @@ func (h *TransitionActionHandler) Create(w http.ResponseWriter, r *http.Request)
 			ContextFields:       req.ContextFields,
 			SessionPolicy:       req.SessionPolicy,
 			PostOutputAsComment: req.PostOutputAsComment,
+			AllowHomeRepo:       req.AllowHomeRepo,
 			Enabled:             req.Enabled,
 		})
 	if err != nil {
@@ -171,6 +176,7 @@ func (h *TransitionActionHandler) Update(w http.ResponseWriter, r *http.Request)
 			ContextFields:       req.ContextFields,
 			SessionPolicy:       req.SessionPolicy,
 			PostOutputAsComment: req.PostOutputAsComment,
+			AllowHomeRepo:       req.AllowHomeRepo,
 			Enabled:             req.Enabled,
 		})
 	if err != nil {

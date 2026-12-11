@@ -60,6 +60,7 @@ type CreateTransitionActionInput struct {
 	ContextFields       []string
 	SessionPolicy       string
 	PostOutputAsComment *bool
+	AllowHomeRepo       *bool
 	Enabled             *bool
 }
 
@@ -71,6 +72,7 @@ type UpdateTransitionActionInput struct {
 	ContextFields       []string
 	SessionPolicy       *string
 	PostOutputAsComment *bool
+	AllowHomeRepo       *bool
 	Enabled             *bool
 }
 
@@ -112,6 +114,7 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		ContextFields:       input.ContextFields,
 		SessionPolicy:       input.SessionPolicy,
 		PostOutputAsComment: post,
+		AllowHomeRepo:       input.AllowHomeRepo != nil && *input.AllowHomeRepo,
 		Enabled:             input.Enabled == nil || *input.Enabled,
 	}
 	if a.SessionPolicy == "" {
@@ -170,6 +173,9 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 			}
 		}
 		a.PostOutputAsComment = *input.PostOutputAsComment
+	}
+	if input.AllowHomeRepo != nil {
+		a.AllowHomeRepo = *input.AllowHomeRepo
 	}
 	if input.Enabled != nil {
 		a.Enabled = *input.Enabled
@@ -369,6 +375,10 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	}
 	if !slices.Contains(policies, a.SessionPolicy) {
 		return errTransitionPolicyMismatch(a.ActionType, a.SessionPolicy)
+	}
+	if a.AllowHomeRepo && a.ActionType != model.TransitionActionStartSession {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_home_repo_type",
+			"only a start-session action can run in the home repository", nil)
 	}
 	if a.Prompt == nil && promptRequired(a.ActionType) {
 		return errTransitionPromptRequired(a.ActionType)

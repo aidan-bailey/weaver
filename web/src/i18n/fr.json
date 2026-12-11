@@ -2381,6 +2381,7 @@
   "errors.transition_action_project_workflow": "Les actions ne peuvent être ajoutées qu'aux transitions des workflows globaux.",
   "errors.transition_action_reorder_mismatch": "Le nouvel ordre doit contenir chaque action de la transition exactement une fois.",
   "errors.transition_action_post_output_taken": "Une autre action de cette transition publie déjà sa sortie en commentaire.",
+  "errors.transition_action_home_repo_type": "Seule une action de démarrage de session peut s'exécuter dans le dépôt principal.",
   "errors.transition_action_not_assignee": "Assignez-vous l'élément pour exécuter les actions de sa transition.",
   "errors.transition_action_timeout": "Le démarrage de l'action a pris trop de temps et a été interrompu.",
   "errors.transition_action_dispatch_failed": "L'action n'a pas pu être démarrée.",

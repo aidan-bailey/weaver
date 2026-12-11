@@ -2381,6 +2381,7 @@
   "errors.transition_action_project_workflow": "작업은 시스템 전체 워크플로의 전환에만 추가할 수 있습니다.",
   "errors.transition_action_reorder_mismatch": "새 순서에는 전환의 각 작업이 정확히 한 번씩 포함되어야 합니다.",
   "errors.transition_action_post_output_taken": "이 전환의 다른 작업이 이미 출력을 댓글로 게시하고 있습니다.",
+  "errors.transition_action_home_repo_type": "세션 시작 작업만 홈 저장소에서 실행할 수 있습니다.",
   "errors.transition_action_not_assignee": "전환 작업을 실행하려면 항목을 본인에게 할당하세요.",
   "errors.transition_action_timeout": "작업 시작에 너무 오래 걸려 중지되었습니다.",
   "errors.transition_action_dispatch_failed": "작업을 시작할 수 없습니다.",

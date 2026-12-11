@@ -2381,6 +2381,7 @@
   "errors.transition_action_project_workflow": "アクションはシステム全体のワークフローの遷移にのみ追加できます。",
   "errors.transition_action_reorder_mismatch": "新しい順序には遷移のすべてのアクションをちょうど一度ずつ含める必要があります。",
   "errors.transition_action_post_output_taken": "この遷移の別のアクションが、すでに出力をコメントとして投稿しています。",
+  "errors.transition_action_home_repo_type": "ホームリポジトリで実行できるのは、セッション開始アクションだけです。",
   "errors.transition_action_not_assignee": "遷移アクションを実行するには、このアイテムを自分に割り当ててください。",
   "errors.transition_action_timeout": "アクションの開始に時間がかかりすぎたため、停止されました。",
   "errors.transition_action_dispatch_failed": "アクションを開始できませんでした。",

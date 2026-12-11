@@ -235,6 +235,7 @@
   "errors.transition_action_project_workflow": "Actions can only be added to transitions of system-wide workflows.",
   "errors.transition_action_reorder_mismatch": "The new order must list each of the transition's actions exactly once.",
   "errors.transition_action_post_output_taken": "Another action on this transition already posts its output as a comment.",
+  "errors.transition_action_home_repo_type": "Only a start-session action can run in the home repository.",
   "errors.transition_action_not_assignee": "Assign the item to yourself to run its transition actions.",
   "errors.transition_action_timeout": "The action took too long to start and was stopped.",
   "errors.transition_action_dispatch_failed": "The action could not be started.",

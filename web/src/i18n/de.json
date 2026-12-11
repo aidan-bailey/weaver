@@ -2381,6 +2381,7 @@
   "errors.transition_action_project_workflow": "Aktionen können nur zu Übergängen systemweiter Workflows hinzugefügt werden.",
   "errors.transition_action_reorder_mismatch": "Die neue Reihenfolge muss jede Aktion des Übergangs genau einmal enthalten.",
   "errors.transition_action_post_output_taken": "Eine andere Aktion dieses Übergangs postet ihre Ausgabe bereits als Kommentar.",
+  "errors.transition_action_home_repo_type": "Nur eine Aktion zum Starten einer Sitzung kann im Heimat-Repository ausgeführt werden.",
   "errors.transition_action_not_assignee": "Weise dir das Element selbst zu, um die Übergangsaktionen auszuführen.",
   "errors.transition_action_timeout": "Der Start der Aktion hat zu lange gedauert und wurde abgebrochen.",
   "errors.transition_action_dispatch_failed": "Die Aktion konnte nicht gestartet werden.",

@@ -2381,6 +2381,7 @@
   "errors.transition_action_project_workflow": "لا يمكن إضافة الإجراءات إلا إلى انتقالات سير العمل على مستوى النظام.",
   "errors.transition_action_reorder_mismatch": "يجب أن يتضمن الترتيب الجديد كل إجراء من إجراءات الانتقال مرة واحدة بالضبط.",
   "errors.transition_action_post_output_taken": "هناك إجراء آخر في هذا الانتقال ينشر مخرجاته كتعليق بالفعل.",
+  "errors.transition_action_home_repo_type": "يمكن لإجراء بدء الجلسة فقط أن يعمل في المستودع الرئيسي.",
   "errors.transition_action_not_assignee": "أسند العنصر إلى نفسك لتشغيل إجراءات الانتقال الخاصة به.",
   "errors.transition_action_timeout": "استغرق بدء الإجراء وقتًا طويلًا جدًا فتم إيقافه.",
   "errors.transition_action_dispatch_failed": "تعذّر بدء الإجراء.",

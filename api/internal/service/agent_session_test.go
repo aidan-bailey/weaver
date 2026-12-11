@@ -646,6 +646,7 @@ type asEnv struct {
 	store      *asFakeStorage
 	milestones *asFakeMilestones
 	progress   *asFakeProgress
+	queue      *asFakeQueue
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -676,6 +677,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
 	e.progress = &asFakeProgress{}
+	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	e.svc.SetItemProgress(e.progress)
 	return e
@@ -705,6 +707,7 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		Milestones:        e.milestones,
 		WrapUpItems:       items,
 		WrapUpProjects:    projects,
+		QueuedStarts:      e.queue,
 		Now:               func() time.Time { return e.now },
 	}
 	if client != nil {
@@ -728,6 +731,53 @@ func (e *asEnv) starter(role string) *model.AuthInfo {
 	e.item.AssigneeID = &info.UserID
 	return info
 }
+
+// asFakeQueue is the queued starts, one row per work item. Like the
+// repository's, Upsert refuses a starting row and CancelQueued deletes only a
+// queued one.
+type asFakeQueue struct {
+	rows      map[uuid.UUID]*model.AgentQueuedStart
+	upsertErr error
+}
+
+func (f *asFakeQueue) Upsert(_ context.Context, q *model.AgentQueuedStart) error {
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
+	if old := f.rows[q.WorkItemID]; old != nil && old.State == model.AgentQueuedStartStarting {
+		return model.ErrConflict
+	}
+	cp := *q
+	cp.State = model.AgentQueuedStartQueued
+	f.rows[q.WorkItemID] = &cp
+	q.State = cp.State
+	return nil
+}
+
+func (f *asFakeQueue) CancelQueued(_ context.Context, itemID uuid.UUID) error {
+	if r := f.rows[itemID]; r != nil && r.State == model.AgentQueuedStartQueued {
+		delete(f.rows, itemID)
+	}
+	return nil
+}
+
+func (f *asFakeQueue) GetForItem(_ context.Context, itemID uuid.UUID) (*model.AgentQueuedStart, error) {
+	if r := f.rows[itemID]; r != nil {
+		cp := *r
+		return &cp, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+func (f *asFakeQueue) ListDue(context.Context, time.Time, int) ([]model.AgentQueuedStart, error) {
+	return nil, nil
+}
+
+func (f *asFakeQueue) Claim(context.Context, uuid.UUID, time.Time) (bool, error) { return false, nil }
+
+func (f *asFakeQueue) Fail(context.Context, uuid.UUID, string, time.Time) error { return nil }
+
+func (f *asFakeQueue) Delete(context.Context, uuid.UUID) error { return nil }
 
 // asFakeProgress records each StartProgress call and returns err.
 type asFakeProgress struct {

@@ -194,7 +194,8 @@ type AgentLaunchOptions struct {
 // interface would not compare equal to nil. The worker sets only Sessions,
 // Chats, Storage, Loom, KeyRevoker, Milestones, WrapUpItems and WrapUpProjects;
 // Now defaults to time.Now. A close without Milestones, WrapUpItems or
-// WrapUpProjects skips the wrap-up rather than block. Leave Env nil and no
+// WrapUpProjects skips the wrap-up rather than block. Without QueuedStarts a
+// start_session action finding the session closing fails instead of queueing. Leave Env nil and no
 // variable is in reach of a session.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
@@ -218,8 +219,9 @@ type AgentSessionDeps struct {
 	Milestones        AgentMilestones
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
-	BaseURL           string           // Weaver's web URL, for the item link in the prompt
-	Now               func() time.Time // defaults to time.Now
+	QueuedStarts      AgentQueuedStartRepository // optional: unset, a start on a closing session fails with agent_session_closing
+	BaseURL           string                     // Weaver's web URL, for the item link in the prompt
+	Now               func() time.Time           // defaults to time.Now
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -247,6 +249,7 @@ type AgentSessionService struct {
 	milestones        AgentMilestones
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
+	queuedStarts      AgentQueuedStartRepository
 	itemProgress      AgentItemProgress
 	outputHold        AgentOutputHold
 	now               func() time.Time
@@ -263,7 +266,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
 	}
 }
 

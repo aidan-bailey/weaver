@@ -50,7 +50,7 @@ type TriggerRenderer interface {
 // (*AgentSessionService).
 type TriggerSessions interface {
 	ApplyTransitionAction(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int,
-		action model.TransitionAction, prompt string) (*SessionDispatch, error)
+		action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error)
 }
 
 // TriggerRecorder records a dispatch whose reply is to be posted
@@ -182,7 +182,14 @@ func (s *TransitionTriggerService) Run(ctx context.Context, info *model.AuthInfo
 		var d *SessionDispatch
 		prompt, err := s.renderer.RenderTransitionPrompt(actx, info, move.Item, a, move.From, move.To)
 		if err == nil {
-			d, err = s.sessions.ApplyTransitionAction(actx, info, move.Project.Key, move.Item.ItemNumber, a, prompt)
+			d, err = s.sessions.ApplyTransitionAction(actx, info, move.Project.Key, move.Item.ItemNumber, a, prompt, ActionMove{
+				WorkflowID:   move.WorkflowID,
+				From:         move.From,
+				To:           move.To,
+				FromName:     r.displayName(move.From),
+				ToName:       r.displayName(move.To),
+				ActionNumber: i + 1,
+			})
 		}
 		timedOut := errors.Is(err, context.DeadlineExceeded) || actx.Err() == context.DeadlineExceeded
 		cancel()

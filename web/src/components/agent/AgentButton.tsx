@@ -20,10 +20,15 @@ interface AgentButtonProps {
   isAssignee: boolean
   /** Opens the item's agent in the Agents dock. */
   onOpen: () => void
+  /**
+   * Called by Start agent in place of opening the start dialog here, which the caller then owns (a
+   * card that can go away while the dialog is open). Without it the button renders the dialog itself.
+   */
+  onStart?: () => void
 }
 
 /** The header's agent control: Start agent, or a live session's status badge. */
-export function AgentButton({ projectKey, itemNumber, displayId, namespace, canStart, isAssignee, onOpen }: AgentButtonProps): ReactElement | null {
+export function AgentButton({ projectKey, itemNumber, displayId, namespace, canStart, isAssignee, onOpen, onStart }: AgentButtonProps): ReactElement | null {
   const { t } = useTranslation()
   const { enabled } = useLoomSettings()
   const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false, namespace })
@@ -43,11 +48,11 @@ export function AgentButton({ projectKey, itemNumber, displayId, namespace, canS
   if (!isAssignee) return <span className="text-xs text-gray-500 dark:text-gray-400">{t('agent.assignToStart')}</span>
   return (
     <>
-      <Button size="sm" variant="secondary" onClick={() => setStarting(true)}>
+      <Button size="sm" variant="secondary" onClick={onStart ?? (() => setStarting(true))}>
         <Bot className="mr-1 h-4 w-4" />
         {t('agent.start')}
       </Button>
-      {starting && (
+      {!onStart && starting && (
         <StartAgentModal
           projectKey={projectKey}
           itemNumber={itemNumber}

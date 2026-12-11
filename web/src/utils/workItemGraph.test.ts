@@ -24,6 +24,12 @@ const item = (n: number | string, over: Partial<GraphItem> = {}): GraphItem => (
   blocker_summary: { open: 0 },
   priority: 'medium',
   assignee_id: null,
+  description: null,
+  label_details: [],
+  milestone_id: null,
+  due_date: null,
+  created_at: '2026-12-01T00:00:00Z',
+  updated_at: '2026-12-02T00:00:00Z',
   ...over,
 })
 
@@ -125,6 +131,13 @@ describe('buildWorkItemGraph', () => {
           namespace_slug: 'ops',
           priority: 'high',
           assignee_id: 'u1',
+          description: 'Body',
+          label_details: [{ id: 'l1', name: 'ui', color: '#fff', description: '', scope: 'project' }],
+          milestone_id: 'm1',
+          due_date: '2026-12-24',
+          created_at: '2026-11-30T08:00:00Z',
+          updated_at: '2026-12-05T09:30:00Z',
+          repositories: [{ id: 'r1', name: 'web', url: 'https://example.test/web', provider: 'github' }],
         }),
         item(2, { status_category: undefined, blocker_summary: { open: 2 } }),
       ],
@@ -150,6 +163,15 @@ describe('buildWorkItemGraph', () => {
       canStart: false,
       blocked: false,
       readyToClose: true,
+      detail: {
+        description: 'Body',
+        labels: [{ id: 'l1', name: 'ui', color: '#fff', description: '', scope: 'project' }],
+        milestoneId: 'm1',
+        dueDate: '2026-12-24',
+        createdAt: '2026-11-30T08:00:00Z',
+        updatedAt: '2026-12-05T09:30:00Z',
+        repositories: [{ id: 'r1', name: 'web', url: 'https://example.test/web', provider: 'github' }],
+      },
     })
     // No namespace_slug: the home namespace. No category: ''. No rollup: zeroes.
     expect(g.nodes.get('i2')).toMatchObject({
@@ -162,6 +184,29 @@ describe('buildWorkItemGraph', () => {
       priority: 'medium',
       assigneeId: null,
     })
+  })
+
+  it('carries the detail of a loaded item, with no repositories as an empty list', () => {
+    const g = build([item(1, { description: 'Text', milestone_id: 'm2', due_date: '2026-01-02' })])
+    expect(g.nodes.get('i1')?.detail).toEqual({
+      description: 'Text',
+      labels: [],
+      milestoneId: 'm2',
+      dueDate: '2026-01-02',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-02T00:00:00Z',
+      repositories: [],
+    })
+  })
+
+  it('gives every stand-in a null detail', () => {
+    const g = build(
+      [item(1, { parent: parentOf('p9') })],
+      [rel('r1', 'i1', 'x1', 'blocks')],
+      [relatedItem('x1')],
+    )
+    expect(g.nodes.get('p9')?.detail).toBeNull()
+    expect(g.nodes.get('x1')?.detail).toBeNull()
   })
 
   it('gives an item without an assignee a null assigneeId', () => {

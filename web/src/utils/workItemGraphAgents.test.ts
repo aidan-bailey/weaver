@@ -28,6 +28,12 @@ const item = (n: number, over: Partial<GraphItem> = {}): GraphItem => ({
   blocker_summary: { open: 0 },
   priority: 'medium',
   assignee_id: null,
+  description: null,
+  label_details: [],
+  milestone_id: null,
+  due_date: null,
+  created_at: '2026-12-01T00:00:00Z',
+  updated_at: '2026-12-02T00:00:00Z',
   ...over,
 })
 

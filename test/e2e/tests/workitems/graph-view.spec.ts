@@ -8,6 +8,7 @@ import {
   clickNode,
   completeWorkItem,
   createBlockedPair,
+  DOUBLE_CLICK_WINDOW_MS,
   doubleClickNode,
   emptyCanvasPoint,
   highlightedNodes,
@@ -207,6 +208,77 @@ test.describe('Graph view', () => {
     // A double-click opens it here.
     await doubleClickNode(page, blocked.display_id);
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+  });
+
+  test("Open item from the card saves the list's filter (ADEVT-694)", async ({ request, testUser, testProject, page }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph&status=backlog`);
+    await waitReady(page);
+    await clickNode(page, blocked.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
+
+    await page.getByTestId('work-item-graph-card').getByRole('link', { name: 'Open item', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+    const saved = await page.evaluate((k) => sessionStorage.getItem(k), `weaver_listParams_${testProject.key}`);
+    expect(saved).toContain('status=backlog');
+  });
+
+  test('with Details open the card stays inside the short canvas and scrolls inside it', async ({ request, testUser, testProject, page }) => {
+    // A laptop screen: the Items page's canvas is 60% of the window's height.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    const description = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} of a long description.`).join('\n\n');
+    await api.updateWorkItem(request, testUser.token, testProject.key, blocked.item_number, { description });
+    await api.addComment(request, testUser.token, testProject.key, blocked.item_number, 'A comment beside it');
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    await clickNode(page, blocked.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
+    const card = page.getByTestId('work-item-graph-card');
+    await card.getByRole('button', { name: 'Details', exact: true }).click();
+    const section = card.getByTestId('work-item-graph-card-description');
+    await section.getByRole('button', { name: 'Show more', exact: true }).click();
+    await expect(section).toContainText('Paragraph 40 of a long description.');
+
+    const stage = page.getByTestId('work-item-graph-stage');
+    await expect
+      .poll(async () => {
+        const s = (await stage.boundingBox())!;
+        const c = (await card.boundingBox())!;
+        return c.x >= s.x - 1 && c.y >= s.y - 1 && c.x + c.width <= s.x + s.width + 1 && c.y + c.height <= s.y + s.height + 1;
+      })
+      .toBe(true);
+    // Taller than the canvas: it scrolls inside itself.
+    expect(await card.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  });
+
+  test('a press on the empty canvas leaves the page where it is, with the stage partly out of view', async ({ request, testUser, testProject, page }) => {
+    // A short window: the Items page's canvas is 60% of its height, below the filters, so the page scrolls.
+    await page.setViewportSize({ width: 1280, height: 500 });
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+    await waitReady(page);
+    const stage = page.getByTestId('work-item-graph-stage');
+    await page.evaluate(() => window.scrollTo(0, 40));
+    const scrollY = await page.evaluate(() => window.scrollY);
+    const box = (await stage.boundingBox())!;
+    const height = await page.evaluate(() => window.innerHeight);
+    expect(scrollY, 'the page does not scroll').toBeGreaterThan(0);
+    expect(box.y + box.height, 'the stage fits in the window').toBeGreaterThan(height);
+
+    const { x, y } = await emptyCanvasPoint(page, [blocked.display_id]);
+    await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.up();
+    // Give a focus-driven scroll time to happen.
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+    // The press did focus the stage, so the page had a reason to scroll to it.
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)).toBe('work-item-graph-stage');
   });
 
   test('a selection made in List does not follow the user into Graph', async ({ request, testUser, testProject, page }) => {

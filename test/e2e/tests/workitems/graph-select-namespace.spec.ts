@@ -5,8 +5,8 @@ import * as api from '../../lib/api';
 import { layoutCount, nodeState, selectNode, selectedNode, selectionCard, waitReady } from '../../lib/workItemGraph';
 
 // The Graph page's selection card for an item of another namespace, at the All-namespaces page
-// /d/graph: its reads (workflow, members, blockers) and its writes (a status move) go to the item's
-// own namespace, never to the page's. In a `namespace` file because it needs namespaces enabled.
+// /d/graph: its reads (workflow, members, blockers, and Details' comments and milestones) and its
+// writes (a status move) go to the item's own namespace, never to the page's. In a `namespace` file because it needs namespaces enabled.
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -45,6 +45,10 @@ test.describe('Graph selection card — an item of another namespace', () => {
         { target_display_id: blocker.display_id, relation_type: 'blocked_by' },
         slug,
       );
+      // A comment and a milestone, so Details asks for both.
+      await api.addComment(request, testUser.token, key, blocked.item_number, 'A comment in namespace', slug);
+      const milestone = await api.createMilestone(request, testUser.token, key, { name: 'Milestone in namespace' }, slug);
+      await api.updateWorkItem(request, testUser.token, key, blocked.item_number, { milestone_id: milestone.id }, slug);
 
       // Every request about this project, from the page's load on, with the path it went to.
       const projectPaths: string[] = [];
@@ -68,6 +72,15 @@ test.describe('Graph selection card — an item of another namespace', () => {
       await members;
       const card = selectionCard(page);
       await expect(card.getByTestId('work-item-graph-card-status')).toHaveText('Open');
+
+      // Details reads the item's comments and its milestone from its own namespace.
+      const comments = page.waitForRequest((r) => r.method() === 'GET' && pathOf(r) === `${own}/items/${blocked.item_number}/comments`);
+      const milestones = page.waitForRequest((r) => r.method() === 'GET' && pathOf(r) === `${own}/milestones`);
+      await card.getByRole('button', { name: 'Details', exact: true }).click();
+      await comments;
+      await milestones;
+      await expect(card.getByTestId('work-item-graph-card-comment')).toContainText('A comment in namespace');
+      await expect(card.getByTestId('work-item-graph-card-labels')).toContainText('Milestone in namespace');
 
       // Moving the blocked item to In Progress asks for its blockers in its own namespace.
       const blockers = page.waitForRequest((r) => r.method() === 'GET' && pathOf(r) === `${own}/items/${blocked.item_number}/blockers`);

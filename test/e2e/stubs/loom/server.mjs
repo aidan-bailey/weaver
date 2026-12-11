@@ -31,6 +31,10 @@
 // still lists a killed session, flagged killed, and reports paused.
 // GET /__stub/weaver (no auth) returns the last connection Weaver gave
 // ({url, api_key} or nulls) and how many PUTs it accepted.
+// PUT /__stub/sessions/{id}/mockup (no auth) with {screen, html, refuse?} sets the session's brainstorm
+// companion screen, changed now; DELETE clears it. The session then reports mockup {screen, changed, fresh:
+// true} (null with none), and GET /api/v1/sessions/{id}/mockup/page answers {screen, changed, html}, or 409 with
+// `refuse` as its reason, or 409 with loom's own text when no companion runs.
 import crypto from 'node:crypto'
 import http from 'node:http'
 
@@ -129,7 +133,7 @@ function view(s) {
     id: s.id, workspace: 1, title: s.title, branch: s.branch, group: s.group, label: s.title, status: s.status,
     since: s.since, wait: { reason: s.group === 'needs_you' ? 'Claude asked a question' : '', detail: '' },
     last_message: s.lastMessage, ahead: 0, behind: 0, parity_known: true, pr: null, account: '', agents: null,
-    remote_url: '', asks: s.asks, claude: true, mockup: null, jobs: null, jobs_label: '', jobs_focus: 0,
+    remote_url: '', asks: s.asks, claude: true, mockup: s.mockup ? { screen: s.mockup.screen, changed: s.mockup.changed, fresh: true } : null, jobs: null, jobs_label: '', jobs_focus: 0,
     verdict: s.verdict, flows: null,
   }
 }
@@ -139,6 +143,33 @@ function inspect(s) {
     id: s.id, title: s.title, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies,
     paused: s.paused, killed: killed.has(s.id),
   }
+}
+
+// stubMockup is the stub's own hook: PUT sets the session's companion screen, DELETE clears it.
+async function stubMockup(req, res, id) {
+  const s = sessions.get(id)
+  if (!s) return send(res, 404, { error: 'no such session' })
+  if (req.method === 'DELETE') {
+    s.mockup = null
+    return send(res, 200, {})
+  }
+  let body
+  try {
+    body = await readBody(req)
+  } catch {
+    return send(res, 400, { error: 'invalid JSON' })
+  }
+  if (!body || typeof body.screen !== 'string' || typeof body.html !== 'string') {
+    return send(res, 400, { error: 'screen and html are required' })
+  }
+  s.mockup = { screen: body.screen, html: body.html, refuse: typeof body.refuse === 'string' ? body.refuse : '', changed: now() }
+  send(res, 200, {})
+}
+
+function mockupPage(res, s) {
+  if (s.mockup?.refuse) return send(res, 409, { error: s.mockup.refuse })
+  if (!s.mockup) return send(res, 409, { error: "no brainstorm companion is running in this session's worktree" })
+  send(res, 200, { screen: s.mockup.screen, changed: s.mockup.changed, html: s.mockup.html })
 }
 
 function create(res, body) {
@@ -282,6 +313,8 @@ const server = http.createServer(async (req, res) => {
   if (path === '/health') return send(res, 200, { ok: true })
   if (req.method === 'GET' && path === '/__stub/sessions') return send(res, 200, [...sessions.values(), ...killed.values()].map(inspect))
   if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
+  const hook = path.match(/^\/__stub\/sessions\/(\d+)\/mockup$/)
+  if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
   if (!path.startsWith('/api/v1/')) return send(res, 404, { error: 'not found' })
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unknown integration token' })
 
@@ -303,6 +336,7 @@ const server = http.createServer(async (req, res) => {
   if (!s) return send(res, 404, { error: 'no such session' })
   const rest = m[2] ?? ''
   if (req.method === 'GET' && rest === '') return send(res, 200, view(s))
+  if (req.method === 'GET' && rest === '/mockup/page') return mockupPage(res, s)
   if (req.method === 'GET' && rest === '/turns') return turns(res, s, url.searchParams)
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)

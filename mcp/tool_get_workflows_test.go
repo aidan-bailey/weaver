@@ -48,7 +48,7 @@ func gwServe(api *fakeAPI, prompt string) {
 	})
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransOne+"/actions", []map[string]any{
 		{"id": gwAction, "transition_id": gwTransOne, "action_type": "start_session", "prompt": prompt, "context_fields": []string{"title"},
-			"session_policy": "reuse_or_new", "post_output_as_comment": true, "enabled": true, "position": 0},
+			"session_policy": "reuse_or_new", "post_output_as_comment": true, "allow_home_repo": true, "enabled": true, "position": 0},
 	})
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransTwo+"/actions", []map[string]any{})
 	api.data("GET /api/v1/admin/workflows/transition-action-options", gwOptions)
@@ -89,7 +89,7 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 	for _, want := range []string{
 		"## Engineering", "The default workflow.", "- open (Open, todo)",
 		"#### open → doing\n\nTransition ID: " + gwTransOne, "#### doing → done\n\nTransition ID: " + gwTransTwo, "Name: Finish",
-		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "````\n" + prompt + "\n````", "No actions",
+		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "may run in the home repository: true", "````\n" + prompt + "\n````", "No actions",
 		"## Support", "A project workflow: actions can't attach to it",
 		"start_session: new, reuse_or_new", "end_session: end (prompt optional)", "Prompt limit: 20000 characters",
 	} {

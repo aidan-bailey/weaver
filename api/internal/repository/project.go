@@ -52,7 +52,7 @@ func (r *ProjectRepository) GetByKey(ctx context.Context, key string) (*model.Pr
 		return r.GetByKeyAndNamespace(ctx, namespaceID, key)
 	}
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
+		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
 		 FROM projects WHERE key = $1 AND deleted_at IS NULL`, key)
 	return scanProject(row)
 }
@@ -60,7 +60,7 @@ func (r *ProjectRepository) GetByKey(ctx context.Context, key string) (*model.Pr
 // GetByKeyAndNamespace returns a project by its key scoped to a specific namespace.
 func (r *ProjectRepository) GetByKeyAndNamespace(ctx context.Context, namespaceID uuid.UUID, key string) (*model.Project, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
+		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
 		 FROM projects WHERE namespace_id = $1 AND key = $2 AND deleted_at IS NULL`, namespaceID, key)
 	return scanProject(row)
 }
@@ -68,7 +68,7 @@ func (r *ProjectRepository) GetByKeyAndNamespace(ctx context.Context, namespaceI
 // GetByID returns a project by ID.
 func (r *ProjectRepository) GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error) {
 	row := r.db.QueryRowContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
+		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
 		 FROM projects WHERE id = $1 AND deleted_at IS NULL`, id)
 	return scanProject(row)
 }
@@ -95,7 +95,7 @@ func (r *ProjectRepository) SetNamespaceID(ctx context.Context, projectID, names
 // ListByUser returns all non-deleted projects the given user is a member of.
 func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID) ([]model.Project, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT p.id, p.name, p.key, p.description, p.namespace_id, p.default_workflow_id, p.allowed_complexity_values, p.business_hours, p.item_counter, p.created_at, p.updated_at
+		`SELECT p.id, p.name, p.key, p.description, p.namespace_id, p.default_workflow_id, p.home_source_repository_id, p.allowed_complexity_values, p.business_hours, p.item_counter, p.created_at, p.updated_at
 		 FROM projects p
 		 INNER JOIN project_members pm ON pm.project_id = p.id
 		 WHERE pm.user_id = $1 AND p.deleted_at IS NULL
@@ -111,7 +111,7 @@ func (r *ProjectRepository) ListByUser(ctx context.Context, userID uuid.UUID) ([
 // ListAll returns all non-deleted projects (for global admins).
 func (r *ProjectRepository) ListAll(ctx context.Context) ([]model.Project, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, name, key, description, namespace_id, default_workflow_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
+		`SELECT id, name, key, description, namespace_id, default_workflow_id, home_source_repository_id, allowed_complexity_values, business_hours, item_counter, created_at, updated_at
 		 FROM projects WHERE deleted_at IS NULL
 		 ORDER BY name`)
 	if err != nil {
@@ -330,11 +330,12 @@ func scanProject(row *sql.Row) (*model.Project, error) {
 	var description sql.NullString
 	var namespaceID *uuid.UUID
 	var workflowID *uuid.UUID
+	var homeRepoID uuid.NullUUID
 	var allowedComplexity pq.Int64Array
 	var businessHoursRaw []byte
 
 	err := row.Scan(&p.ID, &p.Name, &p.Key, &description,
-		&namespaceID, &workflowID, &allowedComplexity, &businessHoursRaw, &p.ItemCounter, &p.CreatedAt, &p.UpdatedAt)
+		&namespaceID, &workflowID, &homeRepoID, &allowedComplexity, &businessHoursRaw, &p.ItemCounter, &p.CreatedAt, &p.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, model.ErrNotFound
 	}
@@ -347,6 +348,9 @@ func scanProject(row *sql.Row) (*model.Project, error) {
 	}
 	p.NamespaceID = namespaceID
 	p.DefaultWorkflowID = workflowID
+	if homeRepoID.Valid {
+		p.HomeSourceRepositoryID = &homeRepoID.UUID
+	}
 	p.AllowedComplexityValues = int64ArrayToIntSlice(allowedComplexity)
 	if len(businessHoursRaw) > 0 && string(businessHoursRaw) != "null" {
 		var bh model.BusinessHoursConfig
@@ -365,11 +369,12 @@ func scanProjects(rows *sql.Rows) ([]model.Project, error) {
 		var description sql.NullString
 		var namespaceID *uuid.UUID
 		var workflowID *uuid.UUID
+		var homeRepoID uuid.NullUUID
 		var allowedComplexity pq.Int64Array
 		var businessHoursRaw []byte
 
 		if err := rows.Scan(&p.ID, &p.Name, &p.Key, &description,
-			&namespaceID, &workflowID, &allowedComplexity, &businessHoursRaw, &p.ItemCounter, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			&namespaceID, &workflowID, &homeRepoID, &allowedComplexity, &businessHoursRaw, &p.ItemCounter, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scanning project row: %w", err)
 		}
 
@@ -378,6 +383,9 @@ func scanProjects(rows *sql.Rows) ([]model.Project, error) {
 		}
 		p.NamespaceID = namespaceID
 		p.DefaultWorkflowID = workflowID
+		if homeRepoID.Valid {
+			p.HomeSourceRepositoryID = &homeRepoID.UUID
+		}
 		p.AllowedComplexityValues = int64ArrayToIntSlice(allowedComplexity)
 		if len(businessHoursRaw) > 0 && string(businessHoursRaw) != "null" {
 			var bh model.BusinessHoursConfig

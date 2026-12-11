@@ -231,8 +231,19 @@ func (f ashItems) GetByProjectAndNumber(_ context.Context, _ uuid.UUID, n int) (
 
 type ashLinks struct{ links []model.WorkItemSourceRepo }
 
-func (f ashLinks) ListByWorkItem(context.Context, uuid.UUID, uuid.UUID) ([]model.WorkItemSourceRepo, error) {
+func (f *ashLinks) ListByWorkItem(context.Context, uuid.UUID, uuid.UUID) ([]model.WorkItemSourceRepo, error) {
 	return f.links, nil
+}
+
+// ashHome is the project's home repository: nil is none set.
+type ashHome struct{ repo *model.SourceRepo }
+
+func (f *ashHome) HomeRepo(context.Context, uuid.UUID) (*model.SourceRepo, error) {
+	if f.repo == nil {
+		return nil, model.ErrNotFound
+	}
+	r := *f.repo
+	return &r, nil
 }
 
 type ashNS struct{}
@@ -345,6 +356,8 @@ type ashEnv struct {
 	members ashMembers
 	nsRoles ashNSMembers
 	repo    model.SourceRepo
+	links   *ashLinks
+	home    *ashHome
 	// sessions is the fake the service reads rows from.
 	sessions *ashSessions
 	chats    *ashChats
@@ -392,6 +405,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	for _, r := range extra {
 		links = append(links, model.WorkItemSourceRepo{SourceRepo: r})
 	}
+	e.links, e.home = &ashLinks{links}, &ashHome{}
 	e.sessions = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
 	e.chats = &ashChats{rows: map[uuid.UUID][]model.LoomSessionChat{}}
 	e.store = &ashStorage{objects: map[string][]byte{}}
@@ -405,7 +419,7 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.cipher = cipher
 	deps := service.AgentSessionDeps{
 		Sessions: e.sessions, Chats: e.chats, Storage: e.store, Projects: ashProjects{project},
-		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{links},
+		Members: e.members, Items: ashItems{item}, RepoLinks: e.links, HomeRepos: e.home,
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
 		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
 		Env:            service.NewAgentEnvService(service.AgentEnvDeps{Store: e.envStore, Cipher: cipher}),
@@ -797,6 +811,114 @@ func TestAgentSessionHandler_StartMultipleRepos(t *testing.T) {
 	}
 	if key := ashErrorKey(t, w); key != "agent_multiple_repos" {
 		t.Fatalf("error key %q", key)
+	}
+}
+
+// setHome makes a repository with a workspace the project's home and returns it.
+func (e *ashEnv) setHome() *model.SourceRepo {
+	ws, full := "home-ws", "acme/home"
+	e.home.repo = &model.SourceRepo{ID: uuid.New(), NamespaceID: e.nsID, Name: "home", FullName: &full, LoomWorkspace: &ws}
+	return e.home.repo
+}
+
+func TestAgentSessionHandler_StartHomeRepo(t *testing.T) {
+	ws := "weaver"
+	two := model.SourceRepo{ID: uuid.New(), Name: "web", LoomWorkspace: &ws}
+	cases := []struct {
+		name  string
+		extra []model.SourceRepo
+		none  bool
+		key   string // the refusal without a home repository
+	}{
+		{name: "no links", none: true, key: "agent_repo_not_linked"},
+		{name: "two links", extra: []model.SourceRepo{two}, key: "agent_multiple_repos"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newASHEnv(t, true, c.extra...)
+			if c.none {
+				e.links.links = nil
+			}
+			member := e.starter(model.ProjectRoleMember)
+
+			// No home repository: today's refusals.
+			w := e.serve(http.MethodPost, ashBase, `{}`, member)
+			if w.Code != http.StatusUnprocessableEntity || ashErrorKey(t, w) != c.key {
+				t.Fatalf("without a home: %d %s", w.Code, w.Body.String())
+			}
+
+			// A home repository: the session runs there.
+			home := e.setHome()
+			w = e.serve(http.MethodPost, ashBase, `{"source_repository_id":"`+uuid.New().String()+`"}`, member)
+			if w.Code != http.StatusUnprocessableEntity || ashErrorKey(t, w) != "agent_repo_not_home" {
+				t.Fatalf("another repository: %d %s", w.Code, w.Body.String())
+			}
+			if len(e.sessions.rows) != 0 {
+				t.Fatalf("a refused start recorded %d rows", len(e.sessions.rows))
+			}
+			w = e.serve(http.MethodPost, ashBase, `{}`, member)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("with a home: %d %s", w.Code, w.Body.String())
+			}
+			var row *model.LoomSession
+			for _, r := range e.sessions.rows {
+				row = r
+			}
+			if row == nil || row.SourceRepositoryID == nil || *row.SourceRepositoryID != home.ID || row.LoomWorkspace != "home-ws" {
+				t.Fatalf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_LaunchOptionsRepository(t *testing.T) {
+	type repoJSON struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		FullName string `json:"full_name"`
+		Home     bool   `json:"home"`
+	}
+	read := func(t *testing.T, e *ashEnv, target string) repoJSON {
+		t.Helper()
+		w := e.serve(http.MethodGet, target, "", e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Data struct {
+				Repository repoJSON `json:"repository"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Data.Repository
+	}
+
+	ws := "weaver"
+	e := newASHEnv(t, true, model.SourceRepo{ID: uuid.New(), Name: "web", LoomWorkspace: &ws})
+	home := e.setHome()
+	got := read(t, e, ashBase+"/launch-options")
+	if !got.Home || got.ID != home.ID.String() || got.Name != "home" || got.FullName != "acme/home" {
+		t.Errorf("two links with a home: %+v", got)
+	}
+
+	e = newASHEnv(t, true)
+	e.setHome()
+	got = read(t, e, ashBase+"/launch-options")
+	if got.Home || got.ID != e.repo.ID.String() || got.Name != "weaver" || got.FullName != "" {
+		t.Errorf("one link: %+v", got)
+	}
+
+	// The response names its fields: nothing of model.SourceRepo leaks.
+	w := e.serve(http.MethodGet, ashBase+"/launch-options", "", e.user(model.ProjectRoleMember))
+	var raw struct {
+		Data struct {
+			Repository map[string]any `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || len(raw.Data.Repository) != 4 {
+		t.Errorf("repository fields %v (%v), want exactly id, name, full_name, home", raw.Data.Repository, err)
 	}
 }
 

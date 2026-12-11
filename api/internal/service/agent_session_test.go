@@ -368,6 +368,21 @@ func (f *asFakeLinks) ListByWorkItem(context.Context, uuid.UUID, uuid.UUID) ([]m
 	return f.links, nil
 }
 
+// asFakeHome is the project's home repository: nil is none set.
+type asFakeHome struct {
+	repo  *model.SourceRepo
+	calls int
+}
+
+func (f *asFakeHome) HomeRepo(context.Context, uuid.UUID) (*model.SourceRepo, error) {
+	f.calls++
+	if f.repo == nil {
+		return nil, model.ErrNotFound
+	}
+	r := *f.repo
+	return &r, nil
+}
+
 type asFakeNSResolver struct{ slug string }
 
 func (f *asFakeNSResolver) ResolveNamespacesByIDs(_ context.Context, ids []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error) {
@@ -653,6 +668,7 @@ type asEnv struct {
 	members    *asFakeMembers
 	nsMembers  *asFakeNSMembers
 	links      *asFakeLinks
+	home       *asFakeHome
 	users      *asFakeUsers
 	keys       *asFakeKeys
 	loom       *asFakeLoom
@@ -684,6 +700,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.members = &asFakeMembers{roles: map[[2]uuid.UUID]string{{e.project.ID, e.bot.ID}: model.ProjectRoleMember}}
 	e.nsMembers = &asFakeNSMembers{roles: map[[2]uuid.UUID]string{}}
 	e.links = &asFakeLinks{links: []model.WorkItemSourceRepo{{SourceRepo: e.repo, Assigned: true}}}
+	e.home = &asFakeHome{}
 	e.users = &asFakeUsers{byEmail: map[string]*model.User{e.bot.Email: e.bot}}
 	e.keys = &asFakeKeys{}
 	e.loom = newASFakeLoom()
@@ -708,6 +725,7 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		Members:           e.members,
 		Items:             items,
 		RepoLinks:         e.links,
+		HomeRepos:         e.home,
 		ProjectNamespaces: &asFakeNSResolver{slug: "acme"},
 		Namespaces:        &asFakeNamespaces{ns: e.ns},
 		NSMembers:         e.nsMembers,
@@ -2001,5 +2019,195 @@ func TestAgentStart_AgentBotCantPickEnv(t *testing.T) {
 	row, err = newSvc(e).Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Env: []string{"OFF"}, EnvPicked: true})
 	if err != nil || strings.Join(e.sessions.rows[row.ID].EnvNames, ",") != "OFF" {
 		t.Fatalf("a person's picks: %v", err)
+	}
+}
+
+// --- home repository ---
+
+// homeRepo is a repository with a loom workspace, for the project's home.
+func (e *asEnv) homeRepo(workspace bool) *model.SourceRepo {
+	full, branch, ws := "acme/home", "main", "home-ws"
+	r := &model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: "home", FullName: &full, DefaultBranch: &branch}
+	if workspace {
+		r.LoomWorkspace = &ws
+	}
+	return r
+}
+
+// linkRepos sets the item's links to n repositories, each with a workspace,
+// named repo0, repo1, ...; the first has no full name.
+func (e *asEnv) linkRepos(n int) []model.SourceRepo {
+	e.links.links = nil
+	var out []model.SourceRepo
+	for i := 0; i < n; i++ {
+		ws := "ws"
+		r := model.SourceRepo{ID: uuid.New(), NamespaceID: e.ns.ID, Name: fmt.Sprintf("repo%d", i), LoomWorkspace: &ws}
+		out = append(out, r)
+		e.links.links = append(e.links.links, model.WorkItemSourceRepo{SourceRepo: r, Assigned: true})
+	}
+	return out
+}
+
+func TestPickRepo_Table(t *testing.T) {
+	ctx := context.Background()
+	other := uuid.New()
+	type want struct {
+		key    string
+		home   bool
+		linked int
+		count  string
+	}
+	cases := []struct {
+		name      string
+		links     int
+		home      string // "", "ws" or "nows"
+		allowHome bool
+		id        func(e *asEnv, home *model.SourceRepo) *uuid.UUID
+		noWS      bool // the single link has no workspace
+		want      want
+	}{
+		{name: "one link", links: 1, want: want{}},
+		{name: "one link allowHome ignores home", links: 1, home: "ws", allowHome: true, want: want{}},
+		{name: "one link id matches", links: 1, id: func(e *asEnv, _ *model.SourceRepo) *uuid.UUID { return &e.links.links[0].ID }, want: want{}},
+		{name: "one link id mismatch", links: 1, home: "ws", allowHome: true, id: func(*asEnv, *model.SourceRepo) *uuid.UUID { return &other }, want: want{key: "agent_repo_not_linked"}},
+		{name: "one link no workspace", links: 1, noWS: true, home: "ws", allowHome: true, want: want{key: "agent_repo_no_workspace"}},
+
+		{name: "none, home not allowed", links: 0, home: "ws", want: want{key: "agent_repo_not_linked"}},
+		{name: "none, no home", links: 0, allowHome: true, want: want{key: "agent_repo_not_linked"}},
+		{name: "two, home not allowed", links: 2, home: "ws", want: want{key: "agent_multiple_repos", count: "2"}},
+		{name: "two, no home", links: 2, allowHome: true, want: want{key: "agent_multiple_repos", count: "2"}},
+		{name: "none, home", links: 0, home: "ws", allowHome: true, want: want{home: true}},
+		{name: "two, home", links: 2, home: "ws", allowHome: true, want: want{home: true, linked: 2}},
+		{name: "none, home without workspace", links: 0, home: "nows", allowHome: true, want: want{key: "agent_repo_no_workspace"}},
+		{name: "two, home without workspace", links: 2, home: "nows", allowHome: true, want: want{key: "agent_repo_no_workspace"}},
+		{name: "none, id is home", links: 0, home: "ws", allowHome: true, id: func(_ *asEnv, h *model.SourceRepo) *uuid.UUID { return &h.ID }, want: want{home: true}},
+		{name: "none, id not home", links: 0, home: "ws", allowHome: true, id: func(*asEnv, *model.SourceRepo) *uuid.UUID { return &other }, want: want{key: "agent_repo_not_home"}},
+		{name: "two, id not home", links: 2, home: "ws", allowHome: true, id: func(e *asEnv, _ *model.SourceRepo) *uuid.UUID { return &e.links.links[0].ID }, want: want{key: "agent_repo_not_home"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newASEnv(t)
+			linked := e.linkRepos(c.links)
+			if c.noWS {
+				e.links.links[0].LoomWorkspace = nil
+			}
+			var home *model.SourceRepo
+			if c.home != "" {
+				home = e.homeRepo(c.home == "ws")
+				e.home.repo = home
+			}
+			var id *uuid.UUID
+			if c.id != nil {
+				id = c.id(e, home)
+			}
+			got, err := e.svc.pickRepo(ctx, e.project, e.item, id, c.allowHome)
+			if c.want.key != "" {
+				key, params := model.ErrorKey(err)
+				if key != c.want.key || !errors.Is(err, model.ErrUnprocessable) || params["count"] != c.want.count {
+					t.Fatalf("err = %v (%v), want key %q count %q", err, params, c.want.key, c.want.count)
+				}
+			} else if err != nil {
+				t.Fatalf("err = %v", err)
+			} else {
+				if got.Home != c.want.home || len(got.Linked) != c.want.linked {
+					t.Fatalf("Home = %v, Linked = %d; want %v, %d", got.Home, len(got.Linked), c.want.home, c.want.linked)
+				}
+				wantID := home
+				if !c.want.home {
+					wantID = &linked[0]
+				}
+				if got.Repo.ID != wantID.ID {
+					t.Errorf("repo %s, want %s", got.Repo.ID, wantID.ID)
+				}
+				for i := range got.Linked {
+					if got.Linked[i].ID != linked[i].ID {
+						t.Errorf("Linked[%d] = %s, want %s (ListByWorkItem order)", i, got.Linked[i].ID, linked[i].ID)
+					}
+				}
+			}
+			if c.links == 1 && e.home.calls != 0 {
+				t.Errorf("HomeRepo called %d times for a one-link item", e.home.calls)
+			}
+			if !c.allowHome && e.home.calls != 0 {
+				t.Errorf("HomeRepo called %d times without allowHome", e.home.calls)
+			}
+		})
+	}
+}
+
+func TestPickRepo_TwoLinksOneIsHome(t *testing.T) {
+	e := newASEnv(t)
+	linked := e.linkRepos(2)
+	home := linked[1]
+	e.home.repo = &home
+	got, err := e.svc.pickRepo(context.Background(), e.project, e.item, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Home || got.Repo.ID != home.ID || len(got.Linked) != 2 || got.Linked[0].ID != linked[0].ID || got.Linked[1].ID != linked[1].ID {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestPickRepo_NilHomeRepos(t *testing.T) {
+	e := newASEnv(t)
+	e.linkRepos(0)
+	d := e.deps(e.loom)
+	d.HomeRepos = nil
+	svc := NewAgentSessionService(d)
+	if _, err := svc.pickRepo(context.Background(), e.project, e.item, nil, true); asKey(err) != "agent_repo_not_linked" {
+		t.Fatalf("nil HomeRepos: %v", err)
+	}
+}
+
+func TestStart_HomeRepoFallback(t *testing.T) {
+	e := newASEnv(t)
+	e.linkRepos(0)
+	home := e.homeRepo(true)
+	e.home.repo = home
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{AllowHomeRepo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.SourceRepositoryID == nil || *row.SourceRepositoryID != home.ID || row.LoomWorkspace != "home-ws" {
+		t.Fatalf("row %+v", row)
+	}
+	if len(e.loom.created) != 1 || e.loom.created[0].Workspace != "home-ws" {
+		t.Fatalf("loom creates %+v", e.loom.created)
+	}
+	if p := e.loom.created[0].Prompt; !strings.Contains(p, "- Repository: acme/home (default branch: main), the project's home repository") {
+		t.Errorf("prompt lacks the home repository line:\n%s", p)
+	}
+
+	// Without the switch the same item is refused and nothing is written.
+	e2 := newASEnv(t)
+	e2.linkRepos(0)
+	e2.home.repo = e2.homeRepo(true)
+	if _, err := e2.svc.Start(context.Background(), e2.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); asKey(err) != "agent_repo_not_linked" {
+		t.Fatalf("Start without AllowHomeRepo: %v", err)
+	}
+	if len(e2.sessions.rows) != 0 || len(e2.loom.created) != 0 {
+		t.Fatalf("a refused start wrote rows %d creates %d", len(e2.sessions.rows), len(e2.loom.created))
+	}
+}
+
+func TestAgentLaunchOptions_ReportsRepository(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	got, err := e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, nil)
+	if err != nil || got.HomeRepo || got.Repo.ID != e.repo.ID {
+		t.Fatalf("one link: %+v, %v", got, err)
+	}
+
+	e = newASEnv(t)
+	e.linkRepos(2)
+	home := e.homeRepo(true)
+	e.home.repo = home
+	got, err = e.svc.LaunchOptions(ctx, e.user(model.ProjectRoleMember), "PROJ", 23, nil)
+	if err != nil || !got.HomeRepo || got.Repo.ID != home.ID {
+		t.Fatalf("two links with a home: %+v, %v", got, err)
+	}
+	if len(e.loom.launchFor) != 1 || e.loom.launchFor[0] != "home-ws" {
+		t.Fatalf("launch defaults asked of %v", e.loom.launchFor)
 	}
 }

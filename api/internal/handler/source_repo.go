@@ -341,6 +341,40 @@ func (h *SourceRepoHandler) UnassignProject(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// setHomeRepoRequest is the body of SetProjectHome. A missing or null
+// source_repository_id clears the home repository.
+type setHomeRepoRequest struct {
+	SourceRepositoryID *string `json:"source_repository_id"`
+}
+
+// SetProjectHome handles PUT /api/v1/{namespace}/projects/{projectKey}/home-repository
+func (h *SourceRepoHandler) SetProjectHome(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	var req setHomeRepoRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	var repoID *uuid.UUID
+	if req.SourceRepositoryID != nil {
+		id, ok := parseOptionalUUID(w, req.SourceRepositoryID, "invalid source_repository_id")
+		if !ok {
+			return
+		}
+		repoID = &id
+	}
+	project, err := h.repos.SetProjectHomeRepo(r.Context(), info, chi.URLParam(r, "projectKey"), repoID)
+	if err != nil {
+		handleSourceRepoError(w, r, err, "failed to set project home repository")
+		return
+	}
+	writeData(w, http.StatusOK, toProjectResponse(project))
+}
+
 // decodeRepositoryID reads {"repository_id": "<uuid>"} from the body.
 func decodeRepositoryID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	var req sourceRepoIDRequest
@@ -370,6 +404,8 @@ func handleSourceRepoError(w http.ResponseWriter, r *http.Request, err error, lo
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 	case errors.Is(err, model.ErrAlreadyExists), errors.Is(err, model.ErrConflict):
 		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
+	case errors.Is(err, model.ErrUnprocessable):
+		writeErrorFromService(w, http.StatusUnprocessableEntity, CodeValidationError, err)
 	default:
 		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
 		writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")

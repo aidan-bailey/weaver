@@ -152,6 +152,14 @@ export interface AgentAccountUsage {
   at: string
 }
 
+/** The repository a hand start would run in; `home` marks the project's home repository. `full_name` is '' when it has none. */
+export interface AgentLaunchRepo {
+  id: string
+  name: string
+  full_name: string | null
+  home: boolean
+}
+
 /**
  * What the Start dialog's account, model and effort pickers offer: loom's default account, its accounts and
  * their usage, and its default model and effort with the values it takes for each.
@@ -168,6 +176,8 @@ export interface AgentLaunchOptions {
   usage_stale_after_s: number
   /** The variables in reach of the repository, sorted by name. */
   env: AgentEnvOption[]
+  /** The repository a start would run in: the one asked for, else the one the item resolves to (the home repository). */
+  repository: AgentLaunchRepo
 }
 
 const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>
@@ -220,7 +230,8 @@ export async function listMyAgentSessions(): Promise<MyAgentSession[]> {
 /** Loom's accounts and their usage for the workspace of the item's repository. */
 export async function getAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string) {
   const res = await api.get<DataResponse<AgentLaunchOptions>>(`${sessionPath(projectKey, itemNumber, namespace)}/launch-options`, {
-    params: { source_repository_id: repoId },
+    // No repository asks the API to resolve one (the home repository, for an item with none or several).
+    params: repoId === '' ? {} : { source_repository_id: repoId },
   })
   return res.data.data
 }

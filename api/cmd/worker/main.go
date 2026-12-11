@@ -429,6 +429,7 @@ func main() {
 			Members:           memberRepo,
 			Items:             workItemRepo,
 			RepoLinks:         repository.NewWorkItemSourceRepoRepository(db),
+			HomeRepos:         repository.NewProjectSourceRepoRepository(db),
 			ProjectNamespaces: projectRepo,
 			Namespaces:        namespaceRepo,
 			NSMembers:         namespaceMemberRepo,

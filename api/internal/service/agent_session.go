@@ -126,6 +126,12 @@ type AgentRepoLinks interface {
 	ListByWorkItem(ctx context.Context, workItemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error)
 }
 
+// AgentHomeRepos reads a project's home repository: model.ErrNotFound when
+// none is set (or it is deleted or outside the project's namespace).
+type AgentHomeRepos interface {
+	HomeRepo(ctx context.Context, projectID uuid.UUID) (*model.SourceRepo, error)
+}
+
 // AgentNamespaceResolver resolves a project's namespace slug.
 type AgentNamespaceResolver interface {
 	ResolveNamespacesByIDs(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error)
@@ -188,6 +194,10 @@ type AgentSessionEnvOptions interface {
 type AgentLaunchOptions struct {
 	loom.LaunchDefaults
 	Env []AgentEnvOption
+	// Repo is the repository a session started now would run in; HomeRepo
+	// says it is the project's home repository, not the item's linked one.
+	Repo     model.SourceRepo
+	HomeRepo bool
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
@@ -198,7 +208,8 @@ type AgentLaunchOptions struct {
 // close without Milestones, WrapUpItems or WrapUpProjects skips the wrap-up
 // rather than block. Without QueuedStarts, a start_session action that finds
 // the session closing fails instead of queueing. Leave Env nil and no variable
-// is in reach of a session.
+// is in reach of a session. Leave HomeRepos nil and no project has a home
+// repository: such an item is refused as before.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
@@ -208,6 +219,7 @@ type AgentSessionDeps struct {
 	Members           AgentProjectMembers
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
+	HomeRepos         AgentHomeRepos
 	ProjectNamespaces AgentNamespaceResolver
 	Namespaces        SourceRepoNamespaceLookup
 	NSMembers         SourceRepoNamespaceMembers
@@ -237,6 +249,7 @@ type AgentSessionService struct {
 	members           AgentProjectMembers
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
+	homeRepos         AgentHomeRepos
 	projectNamespaces AgentNamespaceResolver
 	namespaces        SourceRepoNamespaceLookup
 	nsMembers         SourceRepoNamespaceMembers
@@ -266,7 +279,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	return &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
@@ -366,6 +379,11 @@ func errAgentMultipleRepos(n int) error {
 	return model.NewKeyedError(model.ErrUnprocessable, "agent_multiple_repos",
 		"this work item is linked to more than one repository; split it into one work item per repository",
 		map[string]string{"count": fmt.Sprint(n)})
+}
+
+func errAgentRepoNotHome() error {
+	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_not_home",
+		"The repository this session would run in has changed. Close this dialog and start again.", nil)
 }
 
 func errAgentRepoNoWorkspace() error {
@@ -468,13 +486,18 @@ func (s *AgentSessionService) projectFor(ctx context.Context, info *model.AuthIn
 // --- start ---
 
 // StartAgentInput is a start request: the repository (optional; the item must
-// have exactly one linked repository, with a loom workspace), the Start
+// have exactly one linked repository, with a loom workspace, unless
+// AllowHomeRepo lets the project's home repository stand in), the Start
 // dialog's extra instructions, account, model and effort, and, for a start a
 // workflow transition triggers, the rendered prompt that is the agent's task
 // and whether to leave the item's status alone.
 type StartAgentInput struct {
 	SourceRepositoryID *uuid.UUID
-	Instructions       string
+	// AllowHomeRepo lets an item linked to no repository, or to several, run
+	// in the project's home repository. Set it only on a path whose caller
+	// agreed to that: the hand-start dialog, or an action with its switch on.
+	AllowHomeRepo bool
+	Instructions  string
 	// Account is loom's name for the account the session runs on, chosen in
 	// the Start dialog; "" leaves it to the workspace's default. Workflow
 	// starts never set it.
@@ -538,10 +561,11 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	if len(launchModel) > agentMaxLaunchOption || len(launchEffort) > agentMaxLaunchOption {
 		return nil, errAgentLaunchOptionTooLong()
 	}
-	repo, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID)
+	picked, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID, in.AllowHomeRepo)
 	if err != nil {
 		return nil, err
 	}
+	repo := &picked.Repo
 	options, err := s.envOptions(ctx, project, repo)
 	if err != nil {
 		return nil, err
@@ -560,10 +584,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	}
 
 	displayID := fmt.Sprintf("%s-%d", project.Key, item.ItemNumber)
-	repoName := repo.Name
-	if repo.FullName != nil && *repo.FullName != "" {
-		repoName = *repo.FullName
-	}
+	repoName := agentRepoName(repo)
 	data := agentPromptData{
 		DisplayID:        displayID,
 		Title:            item.Title,
@@ -573,6 +594,14 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		Instructions:     instructions,
 		TransitionPrompt: transitionPrompt,
 		PostOutput:       in.PostOutput && transitionPrompt != "",
+		HomeRepo:         picked.Home,
+	}
+	for i := range picked.Linked {
+		l := agentPromptRepo{Name: agentRepoName(&picked.Linked[i])}
+		if b := picked.Linked[i].DefaultBranch; b != nil {
+			l.DefaultBranch = *b
+		}
+		data.LinkedRepos = append(data.LinkedRepos, l)
 	}
 	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
@@ -661,8 +690,9 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 }
 
 // LaunchOptions returns loom's accounts, default account and plan usage for
-// the loom workspace of the item's repository (repoID, optional, as for
-// Start), for the Start dialog's account picker, and in Env the variables in
+// the loom workspace of the repository a hand start would run in (repoID,
+// optional, as for Start, with the home repository allowed), and that
+// repository, for the Start dialog's account picker, and in Env the variables in
 // reach of a session there: the effective list (a repository's variable over
 // a project's over a namespace's of one name), each marked Default when the
 // session gets it without a pick. Requires project owner/admin/member; unlike
@@ -676,10 +706,11 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.pickRepo(ctx, project, item, repoID)
+	picked, err := s.pickRepo(ctx, project, item, repoID, true)
 	if err != nil {
 		return nil, err
 	}
+	repo := &picked.Repo
 	env, err := s.envOptions(ctx, project, repo)
 	if err != nil {
 		return nil, err
@@ -691,7 +722,7 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 		}
 		return nil, loomError(err)
 	}
-	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env}, nil
+	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Repo: picked.Repo, HomeRepo: picked.Home}, nil
 }
 
 // envOptions lists the variables in reach of a session in repo: none when no
@@ -715,26 +746,70 @@ func optionalString(s string) *string {
 	return &s
 }
 
-// pickRepo returns the repository to run in: the item's only linked
-// repository, which must have a loom workspace and, when id is set, be id. An
-// item linked to more than one repository is refused: a session works in one
-// repository, so such an item is split into one item per repository first.
-func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
+// resolvedRepo is the repository a session runs in. Home says it is the
+// project's home repository, which stood in because the item has no linked
+// repository or several; Linked is the item's linked repositories, in
+// ListByWorkItem's order, and is set only then.
+type resolvedRepo struct {
+	Repo   model.SourceRepo
+	Home   bool
+	Linked []model.SourceRepo
+}
+
+// agentRepoName is a repository's full name when it has one, else its name.
+func agentRepoName(r *model.SourceRepo) string {
+	if r.FullName != nil && *r.FullName != "" {
+		return *r.FullName
+	}
+	return r.Name
+}
+
+// pickRepo returns the repository to run in, which must have a loom workspace.
+// An item linked to exactly one repository runs there, and id, when set, must
+// be it. An item linked to none, or to more than one, is refused (a session
+// works in one repository, so such an item is split into one item per
+// repository first), unless allowHome is set and the project has a home
+// repository: the session then runs there, and id, when set, must be it.
+func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID, allowHome bool) (*resolvedRepo, error) {
 	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("listing work item repositories: %w", err)
 	}
+	if len(links) == 1 {
+		repo := links[0].SourceRepo
+		if id != nil && repo.ID != *id {
+			return nil, errAgentRepoNotLinked()
+		}
+		if repo.LoomWorkspace == nil || *repo.LoomWorkspace == "" {
+			return nil, errAgentRepoNoWorkspace()
+		}
+		return &resolvedRepo{Repo: repo}, nil
+	}
+	refusal := errAgentRepoNotLinked()
 	if len(links) > 1 {
-		return nil, errAgentMultipleRepos(len(links))
+		refusal = errAgentMultipleRepos(len(links))
 	}
-	if len(links) == 0 || (id != nil && links[0].ID != *id) {
-		return nil, errAgentRepoNotLinked()
+	if !allowHome || s.homeRepos == nil {
+		return nil, refusal
 	}
-	repo := links[0].SourceRepo
-	if repo.LoomWorkspace == nil || *repo.LoomWorkspace == "" {
+	home, err := s.homeRepos.HomeRepo(ctx, project.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, refusal
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting the project's home repository: %w", err)
+	}
+	if id != nil && home.ID != *id {
+		return nil, errAgentRepoNotHome()
+	}
+	if home.LoomWorkspace == nil || *home.LoomWorkspace == "" {
 		return nil, errAgentRepoNoWorkspace()
 	}
-	return &repo, nil
+	out := &resolvedRepo{Repo: *home, Home: true}
+	for i := range links {
+		out.Linked = append(out.Linked, links[i].SourceRepo)
+	}
+	return out, nil
 }
 
 // agentUser returns the bot user, which must exist, be active and be an

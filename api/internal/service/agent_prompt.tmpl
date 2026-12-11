@@ -2,7 +2,7 @@ You are working on Weaver work item {{.DisplayID}}: {{.Title}}
 
 - Type: {{.Type}}
 - In Weaver: {{.ItemURL}}
-- Repository: {{.RepoName}}{{if .DefaultBranch}} (default branch: {{.DefaultBranch}}){{end}}
+- Repository: {{.RepoName}}{{if .DefaultBranch}} (default branch: {{.DefaultBranch}}){{end}}{{if .HomeRepo}}, the project's home repository{{end}}
 
 ## Description
 
@@ -10,6 +10,17 @@ You are working on Weaver work item {{.DisplayID}}: {{.Title}}
 {{- if .DescriptionCut}}
 
 (The description was cut to fit. Read the full text with the weaver MCP tool get_items.)
+{{- end}}
+{{- if .HomeRepo}}
+
+## Repositories
+
+You work in {{.RepoName}}, the project's home repository, because this item is linked to {{if .LinkedRepos}}{{len .LinkedRepos}} repositories. Read them with the weaver MCP tools read_code and search_code:
+{{range .LinkedRepos}}
+- {{.Name}}{{if .DefaultBranch}} (default branch: {{.DefaultBranch}}){{end}}
+{{- end}}
+{{- else}}no repository.
+{{- end}}
 {{- end}}
 {{- if .Labels}}
 

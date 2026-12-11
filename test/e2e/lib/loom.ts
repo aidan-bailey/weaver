@@ -127,6 +127,36 @@ export async function sendAgentReply(
   if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
+/** Makes the loom agent bot a member of the project, so an agent can be started on its items. */
+export async function addAgentBot(
+  request: APIRequestContext,
+  testUser: TestUser,
+  project: { key: string },
+  namespace = 'default',
+): Promise<void> {
+  const botId = await ensureLoomAgent(request, getAdminToken());
+  await api.addMemberInNamespace(request, testUser.token, project.key, botId, 'member', namespace);
+}
+
+/** A repository mapped to a loom workspace (the stub's by default) and assigned to the project. */
+export async function createWorkspaceRepo(
+  request: APIRequestContext,
+  testUser: TestUser,
+  project: { key: string },
+  namespace = 'default',
+  workspace = LOOM_WORKSPACE,
+) {
+  const adminToken = getAdminToken();
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, namespace, {
+    url: `https://git.example.test/e2e/agent-${suffix}`,
+    name: `agent-repo-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: workspace });
+  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, namespace);
+  return repo;
+}
+
 /**
  * A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it
  * and assigned to testUser (only the assignee may start an agent). `namespace` is the project's namespace.
@@ -138,16 +168,8 @@ export async function setUpAgentItem(
   namespace = 'default',
   workspace = LOOM_WORKSPACE,
 ) {
-  const adminToken = getAdminToken();
-  const botId = await ensureLoomAgent(request, adminToken);
-  await api.addMemberInNamespace(request, testUser.token, project.key, botId, 'member', namespace);
-  const suffix = randomUUID().slice(0, 8);
-  const repo = await api.createNamespaceRepository(request, adminToken, namespace, {
-    url: `https://git.example.test/e2e/agent-${suffix}`,
-    name: `agent-repo-${suffix}`,
-  });
-  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: workspace });
-  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, namespace);
+  await addAgentBot(request, testUser, project, namespace);
+  const repo = await createWorkspaceRepo(request, testUser, project, namespace, workspace);
   const item = await api.createWorkItem(request, testUser.token, project.key, {
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   }, namespace);

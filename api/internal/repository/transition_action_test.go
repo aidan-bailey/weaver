@@ -56,7 +56,7 @@ func TestTransitionScopeQuery_Shape(t *testing.T) {
 // changed or deleted only through the transition in the URL.
 func TestTransitionActionWrites_ScopedToTransition(t *testing.T) {
 	requireAll(t, "getTransitionActionQuery", getTransitionActionQuery, "WHERE a.id = $1 AND a.transition_id = $2")
-	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "WHERE id = $7 AND transition_id = $8", "updated_at = now()")
+	requireAll(t, "updateTransitionActionQuery", updateTransitionActionQuery, "WHERE id = $8 AND transition_id = $9", "updated_at = now()")
 	requireAll(t, "deleteTransitionActionQuery", deleteTransitionActionQuery, "WHERE id = $1 AND transition_id = $2")
 	requireAll(t, "reorderTransitionActionQuery", reorderTransitionActionQuery, "WHERE id = $2 AND transition_id = $3")
 }

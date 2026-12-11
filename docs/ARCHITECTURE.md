@@ -609,8 +609,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   undoes the ones before it. Only the item's assignee may start one, whatever their role
   (`agent_not_assignee` otherwise). The Start dialog reads loom's accounts, default account,
   plan usage, and model and effort choices with their defaults through
-  `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace), and
-  a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
+  `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace, plus
+  the resolved `repository` a start would run in, with `home` true when it is the project's home
+  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
   row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
   set none of the three, so they run on the workspace's settings. Once loom has the session, `WorkItemService.StartProgress`
   (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
@@ -626,10 +627,17 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   answers 2xx does it revoke the bot's other `loom memory sync` keys, since loom pauses its sync
   on a 401. The worker never runs it: two processes would revoke each other's keys.
 - A start needs exactly one linked repository (`agent_multiple_repos` otherwise): a session works
-  in one repository's worktree. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
+  in one repository's worktree. An item with none or several runs in the project's home
+  repository instead when the start allows it (`StartAgentInput.AllowHomeRepo`; the hand-start
+  handler always does), and `pickRepo` refuses with `agent_repo_not_home` when the caller named
+  another repository. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,
   each blocking the original and taking its repository link; a failed step undoes the earlier
-  ones (no transaction).
+  ones (no transaction). The home repository is `projects.home_source_repository_id`
+  (`PUT …/projects/{projectKey}/home-repository`); it is cleared three ways: unassigning the
+  repository from the project (the composite foreign key to the project's repository assignments,
+  `ON DELETE SET NULL`), moving the project to another namespace (which clears every assignment,
+  through the same key), and deleting the repository (`DeleteRepo` clears it in its transaction).
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
@@ -1163,6 +1171,11 @@ manages them for system admins under
 `/api/v1/admin/workflows/{workflowId}/transitions/{transitionId}/actions` (list, create, `PATCH`
 and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project_id IS NULL`).
 
+- `allow_home_repo` (a `start_session` action only; a CHECK and `transition_action_home_repo_type`
+  hold it) lets the action's start run in the project's home repository on an item linked to no
+  repository or several; without it such an item's start fails, as it did before the setting
+  existed. A start queued behind a closing session keeps the switch in its
+  `agent_session_queued_starts` row (`allow_home_repo`), and the worker's start passes it on.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, and `end_session` with `end`; a CHECK holds
   the same pairs. Start and prompt actions need a prompt.

@@ -355,6 +355,7 @@ func main() {
 		Members:           projectMemberRepo,
 		Items:             workItemRepo,
 		RepoLinks:         workItemSourceRepoRepo,
+		HomeRepos:         projectSourceRepoRepo,
 		ProjectNamespaces: projectRepo,
 		Namespaces:        namespaceRepo,
 		NSMembers:         namespaceMemberRepo,
@@ -1027,6 +1028,7 @@ func main() {
 							r.Post("/", sourceRepos.AssignProject)
 							r.Delete("/{repoId}", sourceRepos.UnassignProject)
 						})
+						r.Put("/home-repository", sourceRepos.SetProjectHome)
 						r.Route("/"+handler.PathIssues, func(r chi.Router) {
 							r.Get("/", githubIssues.List)
 							r.Get("/summary", githubIssues.Summary)

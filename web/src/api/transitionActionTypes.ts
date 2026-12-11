@@ -12,6 +12,7 @@ export interface TransitionAction {
   context_fields: ContextField[]
   session_policy: SessionPolicy
   post_output_as_comment: boolean
+  allow_home_repo: boolean
   enabled: boolean
   position: number
   created_by: string | null
@@ -25,6 +26,7 @@ export interface TransitionActionInput {
   context_fields?: ContextField[]
   session_policy?: SessionPolicy
   post_output_as_comment?: boolean
+  allow_home_repo?: boolean
   enabled?: boolean
 }
 

@@ -249,3 +249,33 @@ func TestDB_FailClose_FailsQueuedStart(t *testing.T) {
 		t.Errorf("other item's failed start changed: %+v", untouched)
 	}
 }
+
+// The home-repository switch survives the upsert, a replace and both reads.
+func TestDB_AgentQueuedStart_KeepsAllowHomeRepo(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	s := seedLoomSession(t, db, w.I1)
+
+	on := newQueuedStart(w, w.I1, s, "on")
+	on.AllowHomeRepo = true
+	if err := r.Upsert(ctx, on); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetForItem(ctx, w.I1)
+	if err != nil || !got.AllowHomeRepo {
+		t.Fatalf("GetForItem = %+v, %v; want AllowHomeRepo", got, err)
+	}
+	due, err := r.ListDue(ctx, time.Now().Add(time.Hour), 10)
+	if err != nil || len(due) != 1 || !due[0].AllowHomeRepo {
+		t.Fatalf("ListDue = %+v, %v; want one row with AllowHomeRepo", due, err)
+	}
+
+	if err := r.Upsert(ctx, newQueuedStart(w, w.I1, s, "off")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = r.GetForItem(ctx, w.I1); err != nil || got.AllowHomeRepo {
+		t.Fatalf("after replace = %+v, %v; want AllowHomeRepo false", got, err)
+	}
+}

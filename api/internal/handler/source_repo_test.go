@@ -27,6 +27,8 @@ type srHandlerEnv struct {
 	ns        *model.Namespace
 	project   *model.Project
 	labels    *fakeLabelStore
+
+	assignments *srFakeAssignments
 }
 
 func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
@@ -39,6 +41,8 @@ func newSRHandlerEnv(t *testing.T) *srHandlerEnv {
 	projects.Create(context.Background(), e.project)
 
 	assignments := newSRFakeAssignments(e.catalog)
+	assignments.projects = projects
+	e.assignments = assignments
 	svc := service.NewSourceRepoService(service.SourceRepoDeps{
 		Repos:       e.catalog,
 		Assignments: assignments,
@@ -547,3 +551,126 @@ func TestSourceRepoHandler_SyncNamespace_GenericWanted(t *testing.T) {
 }
 
 func srHStr(s string) *string { return &s }
+
+func TestSourceRepoHandler_SetProjectHome(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	other := e.seed("https://github.com/a/c")
+	owner := e.projectUser(model.ProjectRoleOwner)
+	params := map[string]string{"projectKey": "TEST"}
+	w := httptest.NewRecorder()
+	e.h.AssignProject(w, srRequest(http.MethodPost, "/", `{"repository_id":"`+repo.ID.String()+`"}`, owner, params))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("assign: %d %s", w.Code, w.Body.String())
+	}
+	put := func(body string, info *model.AuthInfo) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		e.h.SetProjectHome(w, srRequest(http.MethodPut, "/", body, info, params))
+		return w
+	}
+	homeOf := func(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		var got map[string]any
+		srData(t, w, &got)
+		return got
+	}
+
+	t.Run("owner sets an assigned repository", func(t *testing.T) {
+		w := put(`{"source_repository_id":"`+repo.ID.String()+`"}`, owner)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		if got := homeOf(t, w)["home_source_repository_id"]; got != repo.ID.String() {
+			t.Errorf("home_source_repository_id = %v, want %v", got, repo.ID)
+		}
+		if e.project.HomeSourceRepositoryID == nil || *e.project.HomeSourceRepositoryID != repo.ID {
+			t.Errorf("stored home = %v, want %v", e.project.HomeSourceRepositoryID, repo.ID)
+		}
+	})
+
+	t.Run("a repository the project does not use is 422", func(t *testing.T) {
+		w := put(`{"source_repository_id":"`+other.ID.String()+`"}`, owner)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "project_home_repo_not_assigned") {
+			t.Fatalf("got %d: %s", w.Code, w.Body.String())
+		}
+		if e.project.HomeSourceRepositoryID == nil || *e.project.HomeSourceRepositoryID != repo.ID {
+			t.Errorf("a refused request changed the home to %v", e.project.HomeSourceRepositoryID)
+		}
+	})
+
+	t.Run("a concurrent unassign is the same 422", func(t *testing.T) {
+		e.assignments.setHomeErr = model.ErrUnprocessable
+		defer func() { e.assignments.setHomeErr = nil }()
+		w := put(`{"source_repository_id":"`+repo.ID.String()+`"}`, owner)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "project_home_repo_not_assigned") {
+			t.Fatalf("got %d: %s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("a member is forbidden", func(t *testing.T) {
+		before := e.assignments.setHomeCalls
+		w := put(`{"source_repository_id":"`+repo.ID.String()+`"}`, e.projectUser(model.ProjectRoleMember))
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		if e.assignments.setHomeCalls != before {
+			t.Error("a forbidden request reached SetHome")
+		}
+	})
+
+	t.Run("unauthenticated is 401", func(t *testing.T) {
+		if w := put(`{}`, nil); w.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d", w.Code)
+		}
+	})
+
+	t.Run("a malformed id is 400", func(t *testing.T) {
+		if w := put(`{"source_repository_id":"nope"}`, owner); w.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+		if w := put(`{`, owner); w.Code != http.StatusBadRequest {
+			t.Fatalf("bad json: status = %d", w.Code)
+		}
+	})
+
+	for name, body := range map[string]string{"null clears": `{"source_repository_id":null}`, "absent clears": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			e.project.HomeSourceRepositoryID = &repo.ID
+			w := put(body, owner)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+			}
+			if _, present := homeOf(t, w)["home_source_repository_id"]; present {
+				t.Errorf("home_source_repository_id still in %s", w.Body.String())
+			}
+			if e.project.HomeSourceRepositoryID != nil {
+				t.Errorf("stored home = %v, want nil", e.project.HomeSourceRepositoryID)
+			}
+		})
+	}
+
+	t.Run("a soft-deleted repository is not a home", func(t *testing.T) {
+		e.catalog.deleted[repo.ID] = true
+		defer delete(e.catalog.deleted, repo.ID)
+		w := put(`{"source_repository_id":"`+repo.ID.String()+`"}`, owner)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestToProjectResponse_HomeRepository(t *testing.T) {
+	id := uuid.New()
+	b, _ := json.Marshal(toProjectResponse(&model.Project{HomeSourceRepositoryID: &id}))
+	var got map[string]any
+	json.Unmarshal(b, &got)
+	if got["home_source_repository_id"] != id.String() {
+		t.Errorf("home_source_repository_id = %v, want %v", got["home_source_repository_id"], id)
+	}
+	b, _ = json.Marshal(toProjectResponse(&model.Project{}))
+	got = nil
+	json.Unmarshal(b, &got)
+	if _, present := got["home_source_repository_id"]; present {
+		t.Errorf("home_source_repository_id present with no home: %s", b)
+	}
+}

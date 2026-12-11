@@ -155,6 +155,7 @@ type AgentQueuedStart struct {
 	ID, WorkItemID, AfterSessionID uuid.UUID
 	Prompt                         string
 	PostOutput                     bool
+	AllowHomeRepo                  bool // the action's home-repository switch
 	ActionID                       *uuid.UUID
 	ActionType                     string
 	ActionPosition, ActionNumber   int

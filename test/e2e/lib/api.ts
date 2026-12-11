@@ -848,6 +848,7 @@ export interface TransitionAction {
   context_fields: string[];
   session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end';
   post_output_as_comment: boolean;
+  allow_home_repo: boolean;
   enabled: boolean;
   position: number;
   created_by: string | null;
@@ -2378,6 +2379,25 @@ export async function assignProjectRepository(
     data: { repository_id: repoId },
   });
   if (!res.ok()) throw new Error(`Assign repository failed (${res.status()}): ${await res.text()}`);
+}
+
+/**
+ * Sets (or, with null, clears) the project's home repository. Returns the status and error key instead of
+ * throwing, so a test can assert both a success and a refusal.
+ */
+export async function setProjectHomeRepository(
+  request: APIRequestContext,
+  token: string,
+  projectKey: string,
+  repoId: string | null,
+  namespace = 'default',
+): Promise<{ status: number; errorKey?: string }> {
+  const res = await request.put(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/home-repository`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { source_repository_id: repoId },
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status(), errorKey: body.error?.error_key };
 }
 
 export async function listWorkItemRepositories(

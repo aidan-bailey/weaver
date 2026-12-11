@@ -42,6 +42,7 @@ type TransitionAction struct {
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       string   `json:"session_policy"`
 	PostOutputAsComment bool     `json:"post_output_as_comment"`
+	AllowHomeRepo       bool     `json:"allow_home_repo"`
 	Enabled             bool     `json:"enabled"`
 	Position            int      `json:"position"`
 }
@@ -177,7 +178,7 @@ func actionBody(args map[string]any) (map[string]any, error) {
 		}
 		body["context_fields"] = fields
 	}
-	for _, key := range []string{"post_output_as_comment", "enabled"} {
+	for _, key := range []string{"post_output_as_comment", "allow_home_repo", "enabled"} {
 		v, ok := args[key]
 		if !ok {
 			continue
@@ -217,8 +218,12 @@ func formatTransitionAction(sb *strings.Builder, a TransitionAction) {
 	if !a.Enabled {
 		state = "disabled"
 	}
-	fmt.Fprintf(sb, "- Action %s: %s, session policy %s, %s, position %d, post output as comment: %t\n",
-		a.ID, a.ActionType, a.SessionPolicy, state, a.Position, a.PostOutputAsComment)
+	home := ""
+	if a.ActionType == "start_session" {
+		home = fmt.Sprintf(", may run in the home repository: %t", a.AllowHomeRepo)
+	}
+	fmt.Fprintf(sb, "- Action %s: %s, session policy %s, %s, position %d, post output as comment: %t%s\n",
+		a.ID, a.ActionType, a.SessionPolicy, state, a.Position, a.PostOutputAsComment, home)
 	if len(a.ContextFields) == 0 {
 		sb.WriteString("  Context fields: none\n")
 	} else {

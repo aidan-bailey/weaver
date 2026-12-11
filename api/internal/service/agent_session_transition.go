@@ -126,7 +126,7 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	}
 
 	start := func() (*SessionDispatch, error) {
-		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment)
+		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment, action.AllowHomeRepo)
 	}
 	switch {
 	case action.ActionType == model.TransitionActionEndSession:
@@ -197,6 +197,7 @@ func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthIn
 		AfterSessionID: closingID,
 		Prompt:         prompt,
 		PostOutput:     action.PostOutputAsComment,
+		AllowHomeRepo:  action.AllowHomeRepo,
 		ActionID:       nilIfZero(action.ID),
 		ActionType:     action.ActionType,
 		ActionPosition: action.Position,
@@ -241,11 +242,13 @@ func postOutputNote(displayID string) string {
 }
 
 // startForTransition starts the item's session with prompt as its task. With
-// postOutput its prompt tells the agent that Weaver posts the reply.
+// postOutput its prompt tells the agent that Weaver posts the reply. With
+// allowHome an item linked to no repository or several runs in the project's
+// home repository.
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
-	projectKey string, itemNumber int, prompt string, postOutput bool) (*SessionDispatch, error) {
+	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, SkipStartProgress: true})
+	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome, SkipStartProgress: true})
 	if err != nil {
 		return nil, err
 	}

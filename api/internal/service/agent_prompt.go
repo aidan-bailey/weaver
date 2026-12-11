@@ -30,12 +30,17 @@ var agentPromptTemplate = template.Must(template.New("agent_prompt").Parse(agent
 
 // agentPromptData is what agent_prompt.tmpl renders.
 type agentPromptData struct {
-	DisplayID        string
-	Title            string
-	Type             string
-	ItemURL          string
-	RepoName         string
-	DefaultBranch    string
+	DisplayID     string
+	Title         string
+	Type          string
+	ItemURL       string
+	RepoName      string
+	DefaultBranch string
+	// HomeRepo is set when the session runs in the project's home repository,
+	// because the item is linked to none or to several; LinkedRepos then lists
+	// those several (empty for none).
+	HomeRepo         bool
+	LinkedRepos      []agentPromptRepo
 	Description      string
 	DescriptionCut   bool
 	Labels           []agentPromptLabel // names and descriptions already neutralised
@@ -56,6 +61,12 @@ type agentPromptData struct {
 func agentEnvPromptList(names []string) (list string, more int) {
 	listed := names[:min(len(names), agentEnvPromptMax)]
 	return strings.Join(listed, ", "), len(names) - len(listed)
+}
+
+// agentPromptRepo is one repository the item is linked to, as the prompt lists it.
+type agentPromptRepo struct {
+	Name          string
+	DefaultBranch string
 }
 
 // agentPromptLabel is one label of the item, as the prompt lists it.

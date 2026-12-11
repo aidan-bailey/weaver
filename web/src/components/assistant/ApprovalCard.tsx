@@ -7,6 +7,18 @@ import { parseTransitionActionsSave } from '@/utils/transitionActionApproval'
 import { BatchApproval } from './BatchApproval'
 import { TransitionActionApproval } from './TransitionActionApproval'
 
+// The refusal reasons of an unattended run (api/internal/assistant/unattended.go's RunRefused*).
+const AUTO_REASONS = new Set(['fields', 'unknown_field', 'comment_edit', 'tool', 'input'])
+
+/** The reason's params with only string values: the model's tool input can reach them, so anything else is left out. */
+function stringParams(params: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (params && typeof params === 'object') {
+    for (const [k, v] of Object.entries(params)) out[k] = typeof v === 'string' ? v : ''
+  }
+  return out
+}
+
 interface ApprovalCardProps {
   item: TranscriptItem
   busy: boolean
@@ -16,6 +28,26 @@ interface ApprovalCardProps {
 /** A change waiting for the user's approval, collapsed to its outcome once answered. */
 export function ApprovalCard({ item, busy, onAnswer }: ApprovalCardProps): ReactElement {
   const { t } = useTranslation()
+  if (item.auto) {
+    // Decided by the run's rule: a line, never buttons. An unknown reason shows the outcome alone.
+    const refused = item.outcome !== 'allowed'
+    const reason = typeof item.reason === 'string' && AUTO_REASONS.has(item.reason) ? item.reason : ''
+    const text = refused
+      ? reason
+        ? t('assistant.autoApproval.refused', { reason: t(`assistant.autoApproval.reasons.${reason}`, stringParams(item.reasonParams)) })
+        : t(`assistant.outcome.${item.outcome || 'denied'}`)
+      : t('assistant.autoApproval.allowed')
+    const tone = refused ? 'text-gray-500 dark:text-gray-400' : 'text-green-700 dark:text-green-400'
+    return (
+      <div className="flex items-start gap-1.5 text-xs" data-testid="assistant-approval-resolved">
+        <ShieldQuestion className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gray-400" aria-hidden />
+        <span className="min-w-0 break-words">
+          <span className="font-mono text-gray-500 dark:text-gray-400">{item.summary || item.tool}</span>
+          <span className={`font-medium ${tone}`} data-testid="assistant-approval-auto"> · {text}</span>
+        </span>
+      </div>
+    )
+  }
   if (!item.pending) {
     const outcome = item.outcome || 'cancelled'
     const tone = outcome === 'allowed' ? 'text-green-700 dark:text-green-400' : 'text-gray-500 dark:text-gray-400'

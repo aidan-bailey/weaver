@@ -3,6 +3,7 @@ import type {
   AssistantEvent,
   AssistantInvokedSkill,
   AssistantMessage,
+  AssistantRunRef,
   AssistantStoredTag,
 } from '@/api/assistantTypes'
 
@@ -23,6 +24,13 @@ export interface TranscriptItem {
   skill?: AssistantInvokedSkill
   /** The @ tags a user message carried; their labels in the text become links. */
   tags?: AssistantStoredTag[]
+  /** On an approval: the unattended rule of a transition action's run decided it, so it never shows buttons. */
+  auto?: boolean
+  /** Why the rule refused the call (a key under assistant.autoApproval.reasons); empty when it allowed it. */
+  reason?: string
+  reasonParams?: Record<string, string>
+  /** The run a user message started. */
+  run?: AssistantRunRef
 }
 
 export interface TranscriptState {
@@ -36,6 +44,17 @@ export interface TranscriptState {
   olderCursor?: string
 }
 
+/** An auto approval is decided from the start: allowed unless the rule gave a reason. */
+function autoOutcome(outcome: string | undefined, reason: string | undefined): string {
+  return outcome || (reason ? 'denied' : 'allowed')
+}
+
+/** The auto-approval fields of an approval message or event; none for an approval a person answers. */
+function autoFields(c: { auto?: boolean; reason?: string; reason_params?: Record<string, string> }): Partial<TranscriptItem> {
+  if (!c.auto) return {}
+  return { auto: true, ...(c.reason ? { reason: c.reason } : {}), ...(c.reason_params ? { reasonParams: c.reason_params } : {}) }
+}
+
 function itemFromMessage(m: AssistantMessage): TranscriptItem {
   const c = m.content
   const base: TranscriptItem = { key: m.id, role: m.role }
@@ -46,12 +65,16 @@ function itemFromMessage(m: AssistantMessage): TranscriptItem {
         text: c.text ?? '',
         ...(c.skill ? { skill: c.skill } : {}),
         ...(c.tags?.length ? { tags: c.tags } : {}),
+        ...(c.run ? { run: c.run } : {}),
       }
     case 'assistant':
       return { ...base, text: c.text ?? '' }
     case 'tool':
       return { ...base, tool: c.tool, summary: c.summary, isError: c.is_error === true }
     case 'approval':
+      if (c.auto) {
+        return { ...base, approvalId: c.approval_id, tool: c.tool, summary: c.summary, input: c.input, ...autoFields(c), outcome: autoOutcome(c.outcome, c.reason), pending: false }
+      }
       return { ...base, approvalId: c.approval_id, tool: c.tool, summary: c.summary, outcome: c.outcome ?? '', pending: !c.outcome, input: c.input }
     case 'error':
       return { ...base, code: c.code }
@@ -132,12 +155,17 @@ export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): Tran
       next.items = [...s.items, { key, role: 'tool', tool: e.tool, summary, isError: e.is_error === true }]
       break
     }
-    case 'approval_requested':
-      next.items = [...s.items, { key, role: 'approval', approvalId: e.approval_id, tool: e.tool, summary: e.summary, input: e.input, outcome: '', pending: true }]
+    case 'approval_requested': {
+      const item: TranscriptItem = e.auto
+        ? { key, role: 'approval', approvalId: e.approval_id, tool: e.tool, summary: e.summary, input: e.input, ...autoFields(e), outcome: autoOutcome(e.outcome, e.reason), pending: false }
+        : { key, role: 'approval', approvalId: e.approval_id, tool: e.tool, summary: e.summary, input: e.input, outcome: '', pending: true }
+      next.items = [...s.items, item]
       break
+    }
     case 'approval_resolved':
+      // An auto approval already holds its decided outcome; the resolved event's own, when it names one, wins.
       next.items = s.items.map((i) =>
-        i.role === 'approval' && i.approvalId === e.approval_id ? { ...i, outcome: e.outcome ?? '', pending: false } : i,
+        i.role === 'approval' && i.approvalId === e.approval_id ? { ...i, outcome: e.outcome || i.outcome || '', pending: false } : i,
       )
       break
     case 'error':

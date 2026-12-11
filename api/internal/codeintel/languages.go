@@ -2,6 +2,7 @@ package codeintel
 
 import (
 	"path"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -44,23 +45,39 @@ func DetectLanguages(files []string) []string {
 	return langs
 }
 
-// ProbeFile returns the tracked source file of the language that Serena is
-// asked about to prove its language servers started: the one with the fewest
-// path segments, then the shortest name, then the first by name, outside the
-// directories Serena is configured to leave out and the dot-directories. It
-// returns "" when there is none.
-func ProbeFile(files []string, lang string) string {
-	best, bestDepth := "", 0
+// maxProbeFiles is how many files ProbeFiles returns: enough that one file
+// Serena refuses for a reason of its own (unreadable encoding, a path it
+// skips) does not look like language servers that failed to start, few enough
+// that a real failure is settled in a few calls.
+const maxProbeFiles = 3
+
+// ProbeFiles returns up to maxProbeFiles tracked source files of the language,
+// best candidate first, that Serena is asked about to prove its language
+// servers started: those with the fewest path segments, then the shortest
+// name, then by name. It leaves out the files under directories Serena is
+// configured to skip (vendor, node_modules, dot-directories) and the ignored
+// ones (tracked files the checkout's .gitignore matches, which Serena does
+// not index). The result is empty when there is none.
+func ProbeFiles(files []string, lang string, ignored []string) []string {
+	var cands []string
 	for _, f := range files {
-		if languageByExt[path.Ext(f)] != lang || !probeable(f) {
-			continue
-		}
-		depth := strings.Count(f, "/")
-		if best == "" || depth < bestDepth || (depth == bestDepth && (len(f) < len(best) || (len(f) == len(best) && f < best))) {
-			best, bestDepth = f, depth
+		if languageByExt[path.Ext(f)] == lang && probeable(f) && !slices.Contains(ignored, f) {
+			cands = append(cands, f)
 		}
 	}
-	return best
+	slices.SortFunc(cands, func(a, b string) int {
+		if c := strings.Count(a, "/") - strings.Count(b, "/"); c != 0 {
+			return c
+		}
+		if c := len(a) - len(b); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	if len(cands) > maxProbeFiles {
+		cands = cands[:maxProbeFiles]
+	}
+	return cands
 }
 
 // probeable reports whether Serena indexes the file: not under vendor,

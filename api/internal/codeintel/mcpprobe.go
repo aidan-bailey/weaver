@@ -113,15 +113,16 @@ type toolError struct{ text string }
 
 func (e *toolError) Error() string { return e.text }
 
-// ProbeLanguageServers calls get_symbols_overview on file (a path relative to
-// the project's root) and returns nil when the tool ran. The tool list does
-// not show whether the language servers started: Serena serves it while it
-// starts them in the background, and when they failed to start it serves it
-// all the same and answers every call with an error. A call waits for the
-// start to finish, so it takes as long as that does, and only ctx bounds it.
-// It returns a *toolError when the tool answered with an error, which is
-// final, and any other error when the call itself failed.
-func ProbeLanguageServers(ctx context.Context, baseURL, file string) error {
+// ProbeLanguageServers calls get_symbols_overview on the files (paths relative
+// to the project's root) in turn and returns nil as soon as one call ran. The
+// tool list does not show whether the language servers started: Serena serves
+// it while it starts them in the background, and when they failed to start it
+// serves it all the same and answers every call with an error. A call waits
+// for the start to finish, so it takes as long as that does, and only ctx
+// bounds it. Serena may also refuse one file for a reason of its own, so a
+// tool error on a file is final only when every file got one: then it returns
+// the first file's *toolError. Any other error means a call itself failed.
+func ProbeLanguageServers(ctx context.Context, baseURL string, files []string) error {
 	c := &mcpClient{
 		http: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
 		url:  strings.TrimRight(baseURL, "/") + "/mcp",
@@ -130,6 +131,28 @@ func ProbeLanguageServers(ctx context.Context, baseURL, file string) error {
 	if err := c.initialize(ctx); err != nil {
 		return err
 	}
+	var first error
+	for _, file := range files {
+		err := c.callProbeTool(ctx, file)
+		var te *toolError
+		if err == nil {
+			return nil
+		}
+		if !errors.As(err, &te) {
+			return err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	if first == nil {
+		return errors.New("no file to probe")
+	}
+	return first
+}
+
+// callProbeTool calls the probe tool on one file.
+func (c *mcpClient) callProbeTool(ctx context.Context, file string) error {
 	raw, err := c.call(ctx, "tools/call", map[string]any{
 		"name":      probeTool,
 		"arguments": map[string]any{"relative_path": file},

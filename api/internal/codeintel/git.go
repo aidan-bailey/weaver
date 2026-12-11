@@ -342,6 +342,21 @@ func (g *Git) ChangedFiles(ctx context.Context, checkoutDir, from, to string) ([
 	return splitNUL(out), nil
 }
 
+// IgnoredTracked lists the tracked files that the checkout's ignore rules
+// match (force-added generated code, say), slash-separated and relative to
+// the checkout. Serena leaves them out of its index.
+func (g *Git) IgnoredTracked(ctx context.Context, checkoutDir string) ([]string, error) {
+	checkout, err := filepath.Abs(checkoutDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving checkout path: %w", err)
+	}
+	out, err := g.run(ctx, checkout, g.checkoutEnv(checkout), "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+	if err != nil {
+		return nil, fmt.Errorf("listing ignored tracked files: %w", err)
+	}
+	return splitNUL(out), nil
+}
+
 func splitNUL(out []byte) []string {
 	var files []string
 	for _, f := range bytes.Split(out, []byte{0}) {

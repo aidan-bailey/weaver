@@ -29,11 +29,14 @@ type InstanceSpec struct {
 	// instance's home links each of them, so an instance finds them instead of
 	// downloading them again. It must exist and may be read-only.
 	LanguageServersDir string
-	// ProbeFile, when set, is a source file of the main language, relative to
-	// the checkout: a started instance counts as ready only when it has shown
-	// a tool call on this file succeed, which it does only once its language
-	// servers are up. Without it the tool list alone decides.
-	ProbeFile string
+	// ProbeFiles, when set, are source files of the main language, relative to
+	// the checkout, best candidate first (see ProbeFiles): a started instance
+	// counts as ready only when a tool call on one of them has succeeded,
+	// which it does only once its language servers are up. Several, because
+	// Serena may refuse one file for a reason of its own; the language
+	// servers have failed only when it refuses all. Without any, the tool
+	// list alone decides.
+	ProbeFiles []string
 }
 
 // serenaConfig is SERENA_HOME/serena_config.yml. The interface is "tools": the

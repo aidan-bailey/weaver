@@ -17,7 +17,8 @@ type mcpStub struct {
 	sse       bool
 	pages     [][]string // tools/list pages; the cursor is the page index
 	sessionID string
-	toolError string // when set, tools/call answers with isError and this text
+	toolError string            // when set, tools/call answers with isError and this text
+	refused   map[string]string // relative_path -> isError text, for those files only
 
 	mu       sync.Mutex
 	called   []string // name and relative_path of each tools/call
@@ -64,11 +65,14 @@ func (s *mcpStub) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	case "tools/call":
 		s.called = append(s.called, req.Params.Name+" "+req.Params.Arguments.RelativePath)
-		text := "{}"
+		text, isErr := "{}", false
 		if s.toolError != "" {
-			text = s.toolError
+			text, isErr = s.toolError, true
 		}
-		result = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": s.toolError != ""}
+		if refusal, ok := s.refused[req.Params.Arguments.RelativePath]; ok {
+			text, isErr = refusal, true
+		}
+		result = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": isErr}
 	case "tools/list":
 		page := 0
 		if req.Params.Cursor != "" {
@@ -312,7 +316,7 @@ func TestProbeLanguageServers(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(stub.handler))
 			defer srv.Close()
 
-			check(t, ProbeLanguageServers(context.Background(), srv.URL, "pkg/main.go"))
+			check(t, ProbeLanguageServers(context.Background(), srv.URL, []string{"pkg/main.go"}))
 
 			stub.mu.Lock()
 			defer stub.mu.Unlock()
@@ -325,17 +329,56 @@ func TestProbeLanguageServers(t *testing.T) {
 	}
 }
 
-func TestProbeLanguageServers_ToolErrorIsFinal(t *testing.T) {
+func TestProbeLanguageServers_ToolErrorIsFinalOnlyWhenEveryFileGotOne(t *testing.T) {
 	stub := &mcpStub{toolError: "Error executing tool: language server manager is not initialized\npython: boom"}
 	srv := httptest.NewServer(http.HandlerFunc(stub.handler))
 	defer srv.Close()
 
-	err := ProbeLanguageServers(context.Background(), srv.URL, "a.py")
+	err := ProbeLanguageServers(context.Background(), srv.URL, []string{"a.py", "b.py"})
 	var te *toolError
 	if !errors.As(err, &te) {
 		t.Fatalf("error = %v, want a *toolError", err)
 	}
 	wantErr(t, err, "language server manager is not initialized", "python: boom")
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	wantEqual(t, "every file was tried", stub.called, []string{"get_symbols_overview a.py", "get_symbols_overview b.py"})
+}
+
+// Serena refuses a file it will not read (a gitignored one, say) with a tool
+// error that says nothing about the language servers: the next file decides.
+func TestProbeLanguageServers_AFileSerenaRefusesDoesNotDecide(t *testing.T) {
+	stub := &mcpStub{refused: map[string]string{"gen.go": "Cannot extract symbols from file gen.go"}}
+	srv := httptest.NewServer(http.HandlerFunc(stub.handler))
+	defer srv.Close()
+
+	check(t, ProbeLanguageServers(context.Background(), srv.URL, []string{"gen.go", "main.go", "other.go"}))
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	wantEqual(t, "calls stop at the first that ran", stub.called, []string{"get_symbols_overview gen.go", "get_symbols_overview main.go"})
+	wantEqual(t, "one session", stub.methods, []string{"initialize", "notifications/initialized", "tools/call", "tools/call"})
+}
+
+func TestProbeLanguageServers_FirstRefusalIsReportedWhenAllAreRefused(t *testing.T) {
+	stub := &mcpStub{refused: map[string]string{"a.go": "first refusal", "b.go": "second refusal"}}
+	srv := httptest.NewServer(http.HandlerFunc(stub.handler))
+	defer srv.Close()
+	err := ProbeLanguageServers(context.Background(), srv.URL, []string{"a.go", "b.go"})
+	var te *toolError
+	if !errors.As(err, &te) {
+		t.Fatalf("error = %v, want a *toolError", err)
+	}
+	wantErr(t, err, "first refusal")
+	if strings.Contains(err.Error(), "second refusal") {
+		t.Errorf("error = %v, want the first refusal only", err)
+	}
+}
+
+func TestProbeLanguageServers_NoFilesIsAnError(t *testing.T) {
+	err := ProbeLanguageServers(context.Background(), "http://127.0.0.1:1", nil)
+	if err == nil {
+		t.Fatal("no error for no files")
+	}
 }
 
 func TestProbeLanguageServers_TransportErrorIsNotAToolError(t *testing.T) {
@@ -343,7 +386,7 @@ func TestProbeLanguageServers_TransportErrorIsNotAToolError(t *testing.T) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	err := ProbeLanguageServers(context.Background(), srv.URL, "a.go")
+	err := ProbeLanguageServers(context.Background(), srv.URL, []string{"a.go", "b.go"})
 	var te *toolError
 	if err == nil || errors.As(err, &te) {
 		t.Fatalf("error = %v, want a plain error", err)

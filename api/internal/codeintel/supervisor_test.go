@@ -269,7 +269,42 @@ func TestReconcile_FailedLanguageServersAreNotReady(t *testing.T) {
 	wantEqual(t, "languages", st.Languages, []string{"go"})
 	wantEqual(t, "languages dropped", st.LanguagesDropped, []string{"typescript"})
 	calls := startLog(t, cfg.CallLog)
-	wantEqual(t, "the probe asks about the main language's shallowest file, on each attempt", calls, []string{"get_symbols_overview a.go", "get_symbols_overview a.go"})
+	wantEqual(t, "the probe tries the main language's shallowest files, every one of them while the language servers fail, and a.go again on the next attempt", calls,
+		[]string{"get_symbols_overview a.go", "get_symbols_overview b.go", "get_symbols_overview c.go", "get_symbols_overview a.go"})
+}
+
+// A file the repository tracks and also ignores is a file Serena refuses
+// ("Cannot extract symbols"); it must neither be the probe file nor fail a
+// healthy repository.
+func TestReconcile_TrackedButIgnoredFileIsNotTheProbeFile(t *testing.T) {
+	cfg := allowedConfig()
+	cfg.CallLog = filepath.Join(t.TempDir(), "calls")
+	cfg.RefusePaths = []string{"a.go"}
+	f := newSupFixture(t, cfg)
+	r := f.addRepo("ignored")
+	r.commit(goFiles())
+	r.commit(map[string]string{".gitignore": "/a.go\n"}) // a.go stays tracked
+
+	st := f.wantReady(r.id)
+	wantEqual(t, "languages", st.Languages, []string{"go"})
+	wantEqual(t, "languages dropped", len(st.LanguagesDropped), 0)
+	wantEqual(t, "the ignored file is never asked about", startLog(t, cfg.CallLog), []string{"get_symbols_overview b.go"})
+}
+
+// A file Serena refuses for a reason git does not show is outvoted by the
+// next candidate.
+func TestReconcile_AFileSerenaRefusesDoesNotFailARepository(t *testing.T) {
+	cfg := allowedConfig()
+	cfg.CallLog = filepath.Join(t.TempDir(), "calls")
+	cfg.RefusePaths = []string{"a.go"}
+	f := newSupFixture(t, cfg)
+	r := f.addRepo("refused")
+	r.commit(goFiles())
+
+	st := f.wantReady(r.id)
+	wantEqual(t, "languages", st.Languages, []string{"go"})
+	wantEqual(t, "languages dropped", len(st.LanguagesDropped), 0)
+	wantEqual(t, "calls", startLog(t, cfg.CallLog), []string{"get_symbols_overview a.go", "get_symbols_overview b.go"})
 }
 
 func pythonFiles() map[string]string {

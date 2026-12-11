@@ -51,7 +51,7 @@ type Instance struct {
 	port       int
 	languages  []string
 	dropped    []string
-	probeFile  string // see InstanceSpec.ProbeFile
+	probeFiles []string // see InstanceSpec.ProbeFiles
 	out        *outputSink
 	done       chan struct{}
 	waitErr    error // set before done is closed
@@ -250,7 +250,7 @@ func startOnce(ctx context.Context, bin string, spec InstanceSpec, env []string,
 		cmd:        cmd,
 		port:       port,
 		languages:  slices.Clone(spec.Languages),
-		probeFile:  spec.ProbeFile,
+		probeFiles: slices.Clone(spec.ProbeFiles),
 		out:        out,
 		done:       make(chan struct{}),
 		cancelProc: cancelProc,
@@ -342,7 +342,7 @@ func (i *Instance) awaitReady(ctx context.Context) error {
 		if !slices.Equal(names, AllowedTools) {
 			return fmt.Errorf("serena serves the wrong tools: unexpected %v, missing %v", difference(names, AllowedTools), difference(AllowedTools, names))
 		}
-		if i.probeFile != "" {
+		if len(i.probeFiles) > 0 {
 			if err := i.probeLanguageServers(rctx, baseURL); err != nil {
 				var te *toolError
 				if errors.As(err, &te) {
@@ -363,12 +363,12 @@ func (i *Instance) probe(ctx context.Context, baseURL string) ([]string, error) 
 	return ProbeTools(pctx, baseURL)
 }
 
-// probeLanguageServers is ProbeLanguageServers on the instance's probe file,
+// probeLanguageServers is ProbeLanguageServers on the instance's probe files,
 // abandoned as soon as the process exits.
 func (i *Instance) probeLanguageServers(ctx context.Context, baseURL string) error {
 	pctx, cancel := i.untilExit(ctx)
 	defer cancel()
-	return ProbeLanguageServers(pctx, baseURL, i.probeFile)
+	return ProbeLanguageServers(pctx, baseURL, i.probeFiles)
 }
 
 // untilExit returns a context that ends with ctx or when the process exits.

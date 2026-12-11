@@ -516,6 +516,11 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 	}
 
 	s.update(st, func() { st.deps, st.languages = deps, langs })
+	// Tracked files that .gitignore matches are files Serena refuses.
+	ignored, err := s.git.IgnoredTracked(ctx, checkout)
+	if err != nil {
+		log.Warn().Err(err).Msg("listing the ignored tracked files; probing without excluding them")
+	}
 	// Written on every preparation, a reused checkout's included: the file is
 	// the supervisor's and is never taken from an earlier run.
 	if err := WritePyrightConfig(checkout, files, slices.Contains(langs, "python")); err != nil {
@@ -523,7 +528,7 @@ func (s *Supervisor) prepare(ctx context.Context, st *repoState, head Head) {
 		return
 	}
 	s.setState(st, stateStarting, "")
-	spec := InstanceSpec{ID: id, Checkout: checkout, Home: instDir, Languages: langs, LanguageServersDir: s.cfg.LanguageServersDir, ProbeFile: ProbeFile(files, langs[0])}
+	spec := InstanceSpec{ID: id, Checkout: checkout, Home: instDir, Languages: langs, LanguageServersDir: s.cfg.LanguageServersDir, ProbeFiles: ProbeFiles(files, langs[0], ignored)}
 	inst, err := StartInstance(ctx, s.cfg.SerenaBin, spec, childEnv(s.cfg.PathEnv, s.homeDir(), s.cacheDir()), s.logger)
 	if err != nil {
 		s.fail(ctx, st, err, "starting serena")

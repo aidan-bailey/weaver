@@ -535,3 +535,25 @@ func TestTrackedFiles_NamesWithSpecialCharacters(t *testing.T) {
 		t.Error("want an error for a missing checkout")
 	}
 }
+
+func TestIgnoredTracked(t *testing.T) {
+	g := testGit(t)
+	mirror, commit := newMirror(t)
+	commit(map[string]string{"a.go": "x", "gen/b.go": "y", "keep.go": "z", "dir with space/é.log": "w"})
+	id := commit(map[string]string{".gitignore": "/a.go\ngen/\n*.log\n"}) // ignored, yet still tracked
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	if err := g.Sync(bg, mirror, checkout, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.IgnoredTracked(bg, checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if want := []string{"a.go", "dir with space/é.log", "gen/b.go"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("IgnoredTracked = %q, want %q", got, want)
+	}
+	if _, err := g.IgnoredTracked(bg, filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Error("want an error for a missing checkout")
+	}
+}

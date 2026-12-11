@@ -70,25 +70,35 @@ func TestDetectLanguages(t *testing.T) {
 	}
 }
 
-func TestProbeFile(t *testing.T) {
+func TestProbeFiles(t *testing.T) {
 	files := []string{
 		"vendor/x/v.go", "node_modules/p/i.ts", ".hidden/h.go", "web/node_modules/q/j.ts",
 		"cmd/serve/main.go", "cmd/b.go", "cmd/a.go", "main.go", "web/src/app.tsx", "web/index.ts", "tools/gen.py",
 	}
-	for lang, want := range map[string]string{
-		"go":         "main.go",
-		"typescript": "web/index.ts",
-		"python":     "tools/gen.py",
-		"rust":       "",
+	for lang, want := range map[string][]string{
+		"go":         {"main.go", "cmd/a.go", "cmd/b.go"},
+		"typescript": {"web/index.ts", "web/src/app.tsx"},
+		"python":     {"tools/gen.py"},
+		"rust":       nil,
 	} {
-		if got := ProbeFile(files, lang); got != want {
-			t.Errorf("ProbeFile(%q) = %q, want %q", lang, got, want)
+		if got := ProbeFiles(files, lang, nil); !reflect.DeepEqual(got, want) {
+			t.Errorf("ProbeFiles(%q) = %q, want %q", lang, got, want)
 		}
 	}
-	if got := ProbeFile([]string{"vendor/a.go", "z/long_name.go", "z/a.go", "z/b.go"}, "go"); got != "z/a.go" {
-		t.Errorf("ProbeFile with a tie = %q, want z/a.go", got)
+	if got := ProbeFiles([]string{"vendor/a.go", "z/long_name.go", "z/a.go", "z/b.go"}, "go", nil); !reflect.DeepEqual(got, []string{"z/a.go", "z/b.go", "z/long_name.go"}) {
+		t.Errorf("ProbeFiles with a tie = %q, want z/a.go first", got)
 	}
-	if got := ProbeFile(nil, "go"); got != "" {
-		t.Errorf("ProbeFile of no files = %q", got)
+	if got := ProbeFiles(nil, "go", nil); len(got) != 0 {
+		t.Errorf("ProbeFiles of no files = %q", got)
 	}
+
+	t.Run("tracked but ignored files are never candidates", func(t *testing.T) {
+		got := ProbeFiles(files, "go", []string{"main.go", "cmd/a.go"})
+		if want := []string{"cmd/b.go", "cmd/serve/main.go"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("ProbeFiles = %q, want %q", got, want)
+		}
+		if got := ProbeFiles(files, "go", []string{"main.go", "cmd/a.go", "cmd/b.go", "cmd/serve/main.go"}); len(got) != 0 {
+			t.Errorf("ProbeFiles with every file ignored = %q", got)
+		}
+	})
 }

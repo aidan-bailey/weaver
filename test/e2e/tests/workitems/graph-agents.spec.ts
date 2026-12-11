@@ -52,6 +52,8 @@ function refetchNow(page: Page) {
 
 test.describe('Work item graph: agent marks', () => {
   test('each agent state draws its mark, at project and All level', async ({ page, request, testUser, testProject }) => {
+    // Agent set-up and the 30 s session poll a test may wait on outrun Playwright's 30 s default.
+    test.setTimeout(120_000);
     const { repo, items } = await agentItems(request, testUser, testProject, 5);
     const [working, waiting, finished, stalled, none] = items;
     try {
@@ -108,6 +110,7 @@ test.describe('Work item graph: agent marks', () => {
   });
 
   test("a session's change restyles its node without a new layout", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
     const { repo, items } = await agentItems(request, testUser, testProject, 2);
     const [agent] = items;
     try {
@@ -150,6 +153,7 @@ test.describe('Work item graph: agent marks', () => {
   });
 
   test('with loom off the graph draws no marks and asks for no sessions', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
     const { repo, items } = await agentItems(request, testUser, testProject, 2);
     const [agent] = items;
     try {
@@ -190,6 +194,7 @@ test.describe('Work item graph: agent marks', () => {
   });
 
   test('a failed session list draws the graph without marks', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
     const { repo, items } = await agentItems(request, testUser, testProject, 2);
     const [agent] = items;
     try {
@@ -212,4 +217,35 @@ test.describe('Work item graph: agent marks', () => {
       await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
     }
   });
+
+  test('a later session page that fails is asked for once, with its retry, until the next poll', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { repo, items } = await agentItems(request, testUser, testProject, 2);
+    const [agent] = items;
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, agent.item_number);
+      // The first page of the global list claims another; asking for that one fails.
+      let laterPages = 0;
+      await page.route((url) => url.pathname === '/api/v1/agent-sessions', async (route) => {
+        if (new URL(route.request().url()).searchParams.has('cursor')) {
+          laterPages++;
+          await route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'e2e' } } });
+          return;
+        }
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, meta: { ...body.meta, has_more: true, cursor: 'e2e-next' } } });
+      });
+
+      await page.goto('/d/graph');
+      await waitReady(page);
+      await expect.poll(() => agentMark(page, agent.display_id), { timeout: 15000 }).toBe('waiting');
+      await expect.poll(() => laterPages, { timeout: 10000 }).toBe(2);
+      await page.waitForTimeout(5000);
+      expect(laterPages).toBe(2);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
 });

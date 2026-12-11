@@ -85,6 +85,7 @@ Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/me
 - Its GLSL defines `vec4 layer_<name>(…)`, whose parameters are `v_<attribute name>` for each attribute in order, then each uniform by name.
 - An attribute's `source` names a variable in `primitives.nodes.variables` that a style fills (`agentGlyph` a `number`, `agentInk` a `color`), so a restyle changes a value, not the program.
 - `context.uv` spans the node's whole quad, its bands included, from -1 to 1 with y up.
+- `layerBorder`'s `pixels` bands are pixels at the node's unzoomed size: zoomed out, the node shrinks (Sigma's default `zoomToSizeRatioFunction` is `Math.sqrt`) and its bands shrink with it, so a glyph box sized as a share of the node (`AGENT_MARK_BOX`) stays inside the disc at any zoom. Rendered at camera ratios 1 to 4, the ring stayed whole.
 - Sigma packs a colour's alpha in 254 steps: multiply it by `255.0 / 254.0`, as `layerBorder` does.
 - Write WebGL's type enums as literals (`0x1406` for `FLOAT`), so the module loads under Vitest, which has no `WebGL2RenderingContext`.
 

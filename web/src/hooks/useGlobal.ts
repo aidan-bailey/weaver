@@ -65,9 +65,11 @@ export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
 export function useGlobalAgentSessionsByItem(scope: GlobalScope): ReadonlyMap<string, AgentSession> {
   const { enabled } = useLoomSettings()
   const query = useGlobalAgentSessions(scope, enabled)
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query
   useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage) void fetchNextPage()
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage])
+    // A page that failed (after its retry) waits for the next poll, whose refetch clears the error:
+    // asking again at once would repeat the request for as long as that page fails.
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
   return useMemo(() => sessionsByItem(query.data?.pages.flatMap((page) => page.data)), [query.data])
 }

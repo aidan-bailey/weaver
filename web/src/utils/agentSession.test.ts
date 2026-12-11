@@ -9,6 +9,7 @@ import {
   AGENT_POLL_OPEN_MS,
   agentBadge,
   agentIndicatorTooltip,
+  agentStateLines,
   agentPollMs,
   agentSessionQueryKey,
   agentStartableBy,
@@ -200,6 +201,23 @@ describe('agentIndicatorTooltip', () => {
       'agent.indicator.label{"status":"agent.status.ended"}',
       'agent.indicator.endedAt{"when":"<2026-12-02T00:00:00Z>"}',
     ])
+  })
+})
+
+describe('agentStateLines', () => {
+  const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key}${JSON.stringify(opts)}` : key)
+
+  it('words a live session and what it waits on', () => {
+    const s = row({ session_group: 'needs_you', wait_reason: 'Claude asked a question' })
+    expect(agentStateLines(s, t)).toEqual([
+      'agent.indicator.label{"status":"agent.status.needs_you"}',
+      'agent.indicator.waiting{"reason":"Claude asked a question"}',
+    ])
+  })
+
+  it('words an ended session without its stale wait reason', () => {
+    const s = row({ ended_at: '2026-12-02T00:00:00Z', wait_reason: 'Claude asked a question' })
+    expect(agentStateLines(s, t)).toEqual(['agent.indicator.label{"status":"agent.status.ended"}'])
   })
 })
 

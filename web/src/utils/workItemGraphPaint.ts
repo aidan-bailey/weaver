@@ -1,4 +1,5 @@
 import type { EdgeKind, GraphNode } from './workItemGraph'
+import { agentMarkImage, type AgentMark } from './workItemGraphAgents'
 
 /** The graph's colours for one theme. The canvas and labels match the memory graph's, so both sit on one surface. */
 export interface WorkItemGraphColors {
@@ -63,15 +64,50 @@ const FADE_MIX = 0.55
 
 /** A `#rrggbb` colour mixed toward the canvas background, for a done, cancelled or stand-in node. */
 export function fadeColor(colors: WorkItemGraphColors, base: string): string {
-  const from = parseHex(base)
-  const to = parseHex(colors.background)
-  const mixed = from.map((c, i) => Math.round(c + (to[i] - c) * FADE_MIX))
+  return mixColor(base, colors.background, FADE_MIX)
+}
+
+/** `from` moved toward `to` by `share` (0 to 1), both `#rrggbb`. */
+function mixColor(from: string, to: string, share: number): string {
+  const a = parseHex(from)
+  const b = parseHex(to)
+  const mixed = a.map((c, i) => Math.round(c + (b[i] - c) * share))
   return '#' + mixed.map((c) => c.toString(16).padStart(2, '0')).join('')
 }
 
 function parseHex(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1, 7), 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+}
+
+/** WCAG relative luminance of a `#rrggbb` colour. */
+function luminance(hex: string): number {
+  const [r, g, b] = parseHex(hex).map((c) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/** WCAG contrast ratio of two `#rrggbb` colours. */
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/** The two inks an agent mark is drawn in: gray-900 and white, in both themes. */
+const DARK_INK = '#111827'
+const LIGHT_INK = '#ffffff'
+/** How far a muted (stalled) mark's ink moves toward the fill under it. */
+const MUTED_MIX = 0.5
+
+/**
+ * The colour of an agent mark drawn on `fill`: whichever ink contrasts more with it, so the glyph reads on
+ * every status colour in both themes; a muted mark's ink is mixed halfway toward the fill.
+ */
+export function agentInk(fill: string, muted: boolean): string {
+  const ink = contrast(fill, DARK_INK) >= contrast(fill, LIGHT_INK) ? DARK_INK : LIGHT_INK
+  return muted ? mixColor(ink, fill, MUTED_MIX) : ink
 }
 
 /**
@@ -81,6 +117,12 @@ function parseHex(hex: string): [number, number, number] {
 export const HALO_PX = 3
 export const GAP_PX = 3
 export const RING_PX = 3
+
+/**
+ * The agent mark's padding, as a share of the node's whole width (bands included) on each side: its
+ * 64 px glyph box spans 40% of the node, as wide as a leaf node's disc.
+ */
+export const AGENT_MARK_PADDING = 0.3
 
 const BASE_RADIUS_PX = 6
 const MAX_RADIUS_PX = 18
@@ -100,6 +142,12 @@ export interface NodePaint {
   size: number
   label: string
   labelColor: string
+  /** The agent mark inside the disc, or null; a stand-in never has one. */
+  agentMark: AgentMark | null
+  /** The mark's glyph image, '' with no mark. */
+  agentImage: string
+  /** The glyph's colour, transparent with no mark. */
+  agentInk: string
 }
 
 const NONE = 'transparent'
@@ -124,18 +172,23 @@ export function priorityMark(priority: string | null): string {
   return ''
 }
 
-export function nodePaint(colors: WorkItemGraphColors, node: GraphNode): NodePaint {
-  const fill = fillFor(colors, node.category)
+export function nodePaint(colors: WorkItemGraphColors, node: GraphNode, agentMark: AgentMark | null = null): NodePaint {
+  const base = fillFor(colors, node.category)
   const mark = priorityMark(node.priority)
   const faded = node.standIn || node.category === 'done' || node.category === 'cancelled'
+  const fill = faded ? fadeColor(colors, base) : base
+  const agent = node.standIn ? null : agentMark
   return {
-    color: faded ? fadeColor(colors, fill) : fill,
+    color: fill,
     ringColor: node.blocked ? colors.blocked : node.canStart ? colors.canStart : NONE,
     gapColor: node.readyToClose ? colors.background : NONE,
     haloColor: node.readyToClose ? colors.halo : NONE,
     size: nodeSize(node.subItems?.total ?? 0),
     label: mark ? `${mark} ${node.displayId}` : node.displayId,
     labelColor: colors.label,
+    agentMark: agent,
+    agentImage: agent ? agentMarkImage(agent) : '',
+    agentInk: agent ? agentInk(fill, agent === 'stalled') : NONE,
   }
 }
 

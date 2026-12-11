@@ -243,6 +243,71 @@ describe('transcript tags', () => {
   })
 })
 
+describe('transcript runs', () => {
+  const run = { id: 'r1', action_id: 'act1', from: 'todo', to: 'done', from_name: 'To Do', to_name: 'Done' }
+
+  it('gives a stored auto approval no buttons and its decided outcome', () => {
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [
+        {
+          id: 'a1',
+          role: 'approval',
+          content: { approval_id: 'x1', tool: 'update_items', summary: 's', auto: true, reason: 'fields', reason_params: { fields: 'status' }, outcome: '' },
+          created_at: '2026-12-02T10:00:00Z',
+        },
+        { id: 'a2', role: 'approval', content: { approval_id: 'x2', tool: 'update_items', summary: 's', auto: true, outcome: '' }, created_at: '2026-12-02T10:00:01Z' },
+      ],
+    })
+    expect(s.items[0]).toMatchObject({ pending: false, auto: true, outcome: 'denied', reason: 'fields', reasonParams: { fields: 'status' } })
+    expect(s.items[1]).toMatchObject({ pending: false, auto: true, outcome: 'allowed' })
+    expect(s.items[1].reason).toBeUndefined()
+  })
+
+  it('keeps a stored auto approval\'s own outcome when it has one', () => {
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [{ id: 'a1', role: 'approval', content: { approval_id: 'x1', auto: true, reason: 'tool', outcome: 'denied' }, created_at: '2026-12-02T10:00:00Z' }],
+    })
+    expect(s.items[0].outcome).toBe('denied')
+  })
+
+  it('decides a live auto approval at once, and the resolved event keeps or sets its outcome', () => {
+    let s = transcriptFromView({ ...view, messages: [], pending_approvals: [], partial_text: '' })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'x1', tool: 'update_items', summary: 's', auto: true }))
+    expect(s.items[0]).toMatchObject({ pending: false, auto: true, outcome: 'allowed' })
+    s = applyAssistantEvent(s, ev({ seq: 6, type: 'approval_resolved', approval_id: 'x1' }))
+    expect(s.items[0]).toMatchObject({ pending: false, outcome: 'allowed' })
+
+    s = applyAssistantEvent(s, ev({ seq: 7, type: 'approval_requested', approval_id: 'x2', tool: 'update_items', auto: true, reason: 'tool', reason_params: { tool: 'x' } }))
+    expect(s.items[1]).toMatchObject({ pending: false, outcome: 'denied', reason: 'tool', reasonParams: { tool: 'x' } })
+    s = applyAssistantEvent(s, ev({ seq: 8, type: 'approval_resolved', approval_id: 'x2', outcome: 'denied' }))
+    expect(s.items[1].outcome).toBe('denied')
+  })
+
+  it('leaves an approval that is not auto pending', () => {
+    let s = transcriptFromView({ ...view, messages: [], pending_approvals: [], partial_text: '' })
+    s = applyAssistantEvent(s, ev({ seq: 5, type: 'approval_requested', approval_id: 'x1', tool: 'update_items', summary: 's' }))
+    expect(s.items[0]).toMatchObject({ pending: true, outcome: '' })
+    expect(s.items[0].auto).toBeUndefined()
+  })
+
+  it('carries a user message\'s run onto its item', () => {
+    const s = transcriptFromView({
+      ...view,
+      pending_approvals: [],
+      messages: [
+        { id: 'u1', role: 'user', content: { text: 'go', run }, created_at: '2026-12-02T10:00:00Z' },
+        { id: 'u2', role: 'user', content: { text: 'plain' }, created_at: '2026-12-02T10:00:01Z' },
+      ],
+    })
+    expect(s.items[0].run).toEqual(run)
+    expect(s.items[1].run).toBeUndefined()
+  })
+})
+
 describe('unconfirmed sends', () => {
   const page = (ids: string[], cursor?: string): AssistantConversationView => ({
     messages: ids.map((id) => ({ id, role: 'user', content: { text: id }, created_at: '2026-12-02T10:00:00Z' })),

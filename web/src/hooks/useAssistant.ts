@@ -43,21 +43,22 @@ export function useAssistantStatus(enabled: boolean) {
 
 export const ASSISTANT_TABS_KEY = ['assistant', 'tabs'] as const
 
-/** Pause between tab list refetches while a chat is replying or waiting for approval. */
+/** Pause between tab list refetches while a chat is replying or waiting for approval, or a draft shows. */
 const TABS_POLL_MS = 5000
 
 /**
  * The caller's open chats. While the panel is open and any chat is busy the
  * list is polled, so the strip's markers stay current; a closed panel shows
- * no markers, so it doesn't poll.
+ * no markers, so it doesn't poll. It is polled too while the panel shows a
+ * draft (`draftShown`), so a chat a run makes for the item replaces the draft.
  */
-export function useAssistantTabs(enabled: boolean, panelOpen: boolean) {
+export function useAssistantTabs(enabled: boolean, panelOpen: boolean, draftShown: boolean) {
   return useQuery({
     queryKey: ASSISTANT_TABS_KEY,
     queryFn: listAssistantTabs,
     enabled,
     refetchInterval: (q) =>
-      panelOpen && q.state.data?.some((t) => t.turn_in_flight || t.awaiting_approval) ? TABS_POLL_MS : false,
+      panelOpen && (draftShown || q.state.data?.some((t) => t.turn_in_flight || t.awaiting_approval)) ? TABS_POLL_MS : false,
   })
 }
 

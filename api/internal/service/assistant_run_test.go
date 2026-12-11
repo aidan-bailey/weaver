@@ -1,0 +1,1219 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// runStoreMock is an in-memory AssistantRunStore. Its lists come back in the
+// real queries' order: queued oldest first, as the test appended them.
+type runStoreMock struct {
+	mu       sync.Mutex
+	queued   []model.AssistantRun
+	running  []model.AssistantRun
+	enqueued []*model.AssistantRun
+	inserted bool // what Enqueue reports
+	events   []string
+	marked   map[uuid.UUID]uuid.UUID
+	markLost map[uuid.UUID]bool // MarkRunning reports false for these
+	ended    []runSvcEndCall
+	requeued []uuid.UUID
+	reqErr   error
+	lost     map[uuid.UUID]bool // EndRunning reports false for these: already ended
+	refused  []model.AssistantRunRefusal
+	refusals map[uuid.UUID][]model.AssistantRunRefusal
+	refErr   error
+}
+
+type runSvcEndCall struct {
+	id            uuid.UUID
+	state, reason string
+	params        map[string]string
+	queued        bool
+}
+
+func (m *runStoreMock) Enqueue(_ context.Context, r *model.AssistantRun) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.enqueued = append(m.enqueued, r)
+	return m.inserted, nil
+}
+
+func (m *runStoreMock) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rows := range [][]model.AssistantRun{m.running, m.queued} {
+		for _, r := range rows {
+			if r.ID == id {
+				return &r, nil
+			}
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (m *runStoreMock) ListQueued(_ context.Context, limit int) ([]model.AssistantRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := append([]model.AssistantRun(nil), m.queued...)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *runStoreMock) ListRunning(context.Context) ([]model.AssistantRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]model.AssistantRun(nil), m.running...), nil
+}
+
+func (m *runStoreMock) MarkRunning(_ context.Context, id, conv uuid.UUID, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, "mark:"+id.String())
+	if m.markLost[id] {
+		return false, nil
+	}
+	if m.marked == nil {
+		m.marked = map[uuid.UUID]uuid.UUID{}
+	}
+	m.marked[id] = conv
+	return true, nil
+}
+
+func (m *runStoreMock) Requeue(_ context.Context, id uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.requeued = append(m.requeued, id)
+	return m.reqErr
+}
+
+func (m *runStoreMock) EndQueued(_ context.Context, id uuid.UUID, state, reason string, params map[string]string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ended = append(m.ended, runSvcEndCall{id, state, reason, params, true})
+	return true, nil
+}
+
+func (m *runStoreMock) EndRunning(_ context.Context, id uuid.UUID, state, reason string, params map[string]string, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, "end:"+id.String())
+	m.ended = append(m.ended, runSvcEndCall{id, state, reason, params, false})
+	return !m.lost[id], nil
+}
+
+func (m *runStoreMock) AddRefusal(_ context.Context, id uuid.UUID, r model.AssistantRunRefusal) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.refErr != nil {
+		return m.refErr
+	}
+	if m.refusals == nil {
+		m.refusals = map[uuid.UUID][]model.AssistantRunRefusal{}
+	}
+	m.refusals[id] = append(m.refusals[id], r)
+	return nil
+}
+
+// runChatsMock is an AssistantRunChats that records what starts and stops.
+type runChatsMock struct {
+	mu        sync.Mutex
+	off       bool
+	started   []AssistantRunTurn
+	startErrs map[uuid.UUID]error // by run ID
+	stopped   []uuid.UUID
+	events    *[]string // shared with the store mock, to order calls
+
+	busyChat   bool                    // StopIdleChat reports false: the mover is using the chat
+	idled      []uuid.UUID             // chats StopIdleChat was asked to stop
+	live       map[uuid.UUID]bool      // chats RunInFlight reports in flight
+	liveErr    error                   // RunInFlight's error
+	reattached map[uuid.UUID]uuid.UUID // chat -> run ReattachRun was called with
+}
+
+func (c *runChatsMock) Available(context.Context) bool { return !c.off }
+
+func (c *runChatsMock) EnsureRunChat(_ context.Context, _, item uuid.UUID) (uuid.UUID, error) {
+	return item, nil // one chat per item: its ID is the item's
+}
+
+func (c *runChatsMock) StartRun(_ context.Context, _ uuid.UUID, t AssistantRunTurn) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.events != nil {
+		*c.events = append(*c.events, "start:"+t.RunID.String())
+	}
+	c.started = append(c.started, t)
+	return c.startErrs[t.RunID]
+}
+
+func (c *runChatsMock) StopRun(_ context.Context, conv uuid.UUID) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = append(c.stopped, conv)
+	return nil
+}
+
+func (c *runChatsMock) StopIdleChat(_ context.Context, conv uuid.UUID) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.idled = append(c.idled, conv)
+	return !c.busyChat
+}
+
+func (c *runChatsMock) RunInFlight(_ context.Context, conv uuid.UUID) (bool, error) {
+	return c.live[conv], c.liveErr
+}
+
+func (c *runChatsMock) ReattachRun(conv, run uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.reattached == nil {
+		c.reattached = map[uuid.UUID]uuid.UUID{}
+	}
+	c.reattached[conv] = run
+}
+
+type runItemRefsMock struct{ ref *model.AssistantItemRef }
+
+func (m runItemRefsMock) GetItemRefByWorkItem(_ context.Context, id uuid.UUID) (*model.AssistantItemRef, error) {
+	if m.ref == nil {
+		return nil, model.ErrNotFound
+	}
+	r := *m.ref
+	r.WorkItemID = id
+	return &r, nil
+}
+
+// runItemsMock answers GetByID from items; a missing ID is not found.
+type runItemsMock struct{ items map[uuid.UUID]*model.WorkItem }
+
+func (m runItemsMock) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	if it := m.items[id]; it != nil {
+		return it, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+type runUsersMock struct {
+	role   string
+	active bool
+}
+
+func (m runUsersMock) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
+	return &model.User{ID: id, Email: "ada@example.test", GlobalRole: m.role, IsActive: m.active}, nil
+}
+
+// runPostedComment is one CreateComment call.
+type runPostedComment struct {
+	info       *model.AuthInfo
+	projectKey string
+	number     int
+	input      CreateCommentInput
+}
+
+type runCommentsMock struct {
+	mu     sync.Mutex
+	posted []runPostedComment
+	err    error
+}
+
+func (m *runCommentsMock) CreateComment(_ context.Context, info *model.AuthInfo, key string, number int, in CreateCommentInput) (*model.Comment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return nil, m.err
+	}
+	m.posted = append(m.posted, runPostedComment{info, key, number, in})
+	return &model.Comment{}, nil
+}
+
+func (m *runCommentsMock) count() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.posted)
+}
+
+// runEventsMock is a TriggerEvents that keeps what it was given.
+type runEventsMock struct {
+	mu     sync.Mutex
+	events []*model.WorkItemEvent
+	err    error
+}
+
+func (m *runEventsMock) Create(_ context.Context, e *model.WorkItemEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return m.err
+	}
+	m.events = append(m.events, e)
+	return nil
+}
+
+type runSvcEnv struct {
+	svc      *AssistantRunService
+	store    *runStoreMock
+	chats    *runChatsMock
+	skills   *asvSkills
+	items    runItemsMock
+	users    *runUsersMock
+	comments *runCommentsMock
+	events   *runEventsMock
+	now      time.Time
+}
+
+type runSvcNote struct {
+	run     uuid.UUID
+	key     string
+	params  map[string]string
+	started bool
+}
+
+func newRunSvcEnv(t *testing.T, concurrency int) *runSvcEnv {
+	t.Helper()
+	e := &runSvcEnv{
+		store:    &runStoreMock{inserted: true},
+		chats:    &runChatsMock{},
+		skills:   &asvSkills{skills: map[string]*model.AssistantSkill{"triage": {Name: "triage"}}},
+		items:    runItemsMock{items: map[uuid.UUID]*model.WorkItem{}},
+		users:    &runUsersMock{role: model.RoleAdmin, active: true},
+		comments: &runCommentsMock{},
+		events:   &runEventsMock{},
+		now:      time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC),
+	}
+	e.chats.events = &e.store.events
+	e.svc = NewAssistantRunService(AssistantRunDeps{
+		Runs: e.store, Chats: e.chats, Skills: e.skills,
+		ItemRefs: runItemRefsMock{ref: &model.AssistantItemRef{Namespace: "acme", ProjectKey: "PROJ", Number: 1}},
+		Items:    e.items, Users: e.users, Comments: e.comments, Events: e.events,
+		Concurrency: concurrency, Timeout: 30 * time.Minute,
+		Now: func() time.Time { return e.now },
+	})
+	return e
+}
+
+// queue adds a queued run on a new item, still at status "open".
+func (e *runSvcEnv) queue(t *testing.T) model.AssistantRun {
+	t.Helper()
+	id, err := uuid.NewV7()
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := uuid.New()
+	e.items.items[item] = &model.WorkItem{ID: item, Status: "open"}
+	r := model.AssistantRun{ID: id, WorkItemID: item, UserID: uuid.New(), ToStatus: "open", SkillName: "triage",
+		Message: "/triage", State: model.AssistantRunQueued}
+	e.store.queued = append(e.store.queued, r)
+	return r
+}
+
+// notes lists the failure notes left so far, read from the failure events
+// (reason, params, run) and the comments (whether the body says the chat shows
+// how far the run got), oldest first.
+func (e *runSvcEnv) notes() []runSvcNote {
+	var out []runSvcNote
+	for i, ev := range e.events.events {
+		n := runSvcNote{key: ev.Metadata["reason"].(string)}
+		n.run, _ = uuid.Parse(ev.Metadata["run_id"].(string))
+		n.params, _ = ev.Metadata["reason_params"].(map[string]string)
+		if i < len(e.comments.posted) {
+			n.started = strings.HasSuffix(e.comments.posted[i].input.Body, "The chat shows how far it got.")
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func (e *runSvcEnv) endedRuns() []runSvcEndCall { return e.store.ended }
+
+func runAdminInfo() *model.AuthInfo {
+	return &model.AuthInfo{UserID: uuid.New(), Email: "ada@example.test", GlobalRole: model.RoleAdmin}
+}
+
+func runEnqueueIn(extra string) AssistantRunEnqueue {
+	skill := "triage"
+	return AssistantRunEnqueue{
+		Action:       model.TransitionAction{ID: uuid.New(), SkillName: &skill},
+		ActionNumber: 1,
+		Item:         &model.WorkItem{ID: uuid.New(), Status: "open"},
+		From:         "backlog", To: "open", FromName: "Backlog", ToName: "Open", Extra: extra,
+	}
+}
+
+func runWantKey(t *testing.T, err error, key string) {
+	t.Helper()
+	got, _ := model.ErrorKey(err)
+	if got != key {
+		t.Fatalf("error key = %q (err %v), want %q", got, err, key)
+	}
+}
+
+func TestAssistantRunEnqueue_QueuesAMessageWithTheSkill(t *testing.T) {
+	for _, tc := range []struct{ extra, want string }{
+		{"focus on labels", "/triage focus on labels"},
+		{"", "/triage"},
+	} {
+		e := newRunSvcEnv(t, 2)
+		in := runEnqueueIn(tc.extra)
+		out, id, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != model.AssistantRunOutcomeQueued || id == uuid.Nil {
+			t.Fatalf("outcome = %q, id = %v", out, id)
+		}
+		if len(e.store.enqueued) != 1 {
+			t.Fatalf("enqueued %d runs", len(e.store.enqueued))
+		}
+		r := e.store.enqueued[0]
+		if r.Message != tc.want || r.SkillName != "triage" || r.ID != id || r.WorkItemID != in.Item.ID ||
+			r.ToStatus != "open" || r.FromName != "Backlog" || r.ActionID == nil || *r.ActionID != in.Action.ID {
+			t.Fatalf("stored run = %+v", r)
+		}
+		if got := e.skills.finds; len(got) != 1 || got[0].Namespace != "acme" || got[0].ProjectKey != "PROJ" ||
+			got[0].Personal || got[0].Name != "triage" {
+			t.Fatalf("skill lookups = %+v", got)
+		}
+	}
+}
+
+func TestAssistantRunEnqueue_AlreadyQueued(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.store.inserted = false
+	out, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != model.AssistantRunOutcomeAlreadyQueued {
+		t.Fatalf("outcome = %q", out)
+	}
+}
+
+func TestAssistantRunEnqueue_QueuesBehindARunningRun(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	in := runEnqueueIn("")
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), ActionID: &in.Action.ID, WorkItemID: in.Item.ID,
+		State: model.AssistantRunRunning}}
+	out, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != model.AssistantRunOutcomeQueued || len(e.store.enqueued) != 1 {
+		t.Fatalf("outcome = %q, enqueued = %d", out, len(e.store.enqueued))
+	}
+}
+
+func TestAssistantRunEnqueue_WakesTheDispatcher(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-e.svc.wake:
+	default:
+		t.Fatal("Enqueue did not wake the dispatcher")
+	}
+	// A second enqueue with the channel full must not block.
+	for i := 0; i < 2; i++ {
+		if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAssistantRunEnqueue_Refusals(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(e *runSvcEnv, in *AssistantRunEnqueue, info *model.AuthInfo)
+		key   string
+		sent  error
+	}{
+		{"assistant unavailable", func(e *runSvcEnv, _ *AssistantRunEnqueue, _ *model.AuthInfo) { e.chats.off = true },
+			"assistant_unavailable", model.ErrConflict},
+		{"member mover", func(_ *runSvcEnv, _ *AssistantRunEnqueue, i *model.AuthInfo) { i.GlobalRole = model.RoleUser },
+			"transition_action_needs_admin", model.ErrForbidden},
+		{"missing skill", func(e *runSvcEnv, _ *AssistantRunEnqueue, _ *model.AuthInfo) { delete(e.skills.skills, "triage") },
+			"assistant_skill_unknown", model.ErrValidation},
+		{"prompt too large", func(_ *runSvcEnv, in *AssistantRunEnqueue, _ *model.AuthInfo) {
+			in.Extra = strings.Repeat("x", assistantMaxText+1-len("/triage "))
+		}, "transition_action_prompt_too_large", model.ErrValidation},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRunSvcEnv(t, 2)
+			in, info := runEnqueueIn(""), runAdminInfo()
+			tc.setup(e, &in, info)
+			_, _, err := e.svc.Enqueue(context.Background(), info, in)
+			runWantKey(t, err, tc.key)
+			if !errors.Is(err, tc.sent) {
+				t.Fatalf("err %v is not %v", err, tc.sent)
+			}
+			if len(e.store.enqueued) != 0 {
+				t.Fatal("a refused enqueue stored a run")
+			}
+		})
+	}
+}
+
+func TestAssistantRunEnqueue_AMessageAtTheLimitIsAccepted(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	in := runEnqueueIn(strings.Repeat("x", assistantMaxText-len("/triage ")))
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAssistantRunEnqueue_ErrorsFromTheLookups(t *testing.T) {
+	boom := errors.New("boom")
+	e := newRunSvcEnv(t, 2)
+	e.svc.itemRefs = runItemRefsMock{} // item gone
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("a missing item gave %v", err)
+	}
+	e = newRunSvcEnv(t, 2)
+	e.skills.findErr = boom
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), runEnqueueIn("")); !errors.Is(err, boom) {
+		t.Fatalf("a failed skill lookup gave %v", err)
+	}
+	e = newRunSvcEnv(t, 2)
+	in := runEnqueueIn("")
+	in.Action.SkillName = nil
+	if _, _, err := e.svc.Enqueue(context.Background(), runAdminInfo(), in); !errors.Is(err, model.ErrValidation) {
+		t.Fatalf("an action with no skill gave %v", err)
+	}
+}
+
+func TestAssistantRunPass_StartsNoMoreThanTheCap(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	var runs []model.AssistantRun
+	for i := 0; i < 5; i++ {
+		runs = append(runs, e.queue(t))
+	}
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 2 {
+		t.Fatalf("started %d runs, want 2", len(e.chats.started))
+	}
+	for i := 0; i < 2; i++ {
+		if e.chats.started[i].RunID != runs[i].ID {
+			t.Fatalf("start %d was run %v, want the %dth oldest", i, e.chats.started[i].RunID, i)
+		}
+	}
+	first := e.chats.started[0]
+	if first.User == nil || first.User.GlobalRole != model.RoleAdmin || first.User.Email != "ada@example.test" ||
+		first.User.UserID != runs[0].UserID || first.Text != "/triage" {
+		t.Fatalf("turn = %+v user %+v", first, first.User)
+	}
+}
+
+func TestAssistantRunPass_RunningRunsCountTowardTheCap(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	start := e.now.Add(-time.Minute)
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), WorkItemID: uuid.New(), UserID: uuid.New(), StartedAt: &start}}
+	for i := 0; i < 3; i++ {
+		e.queue(t)
+	}
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 {
+		t.Fatalf("started %d runs, want 1", len(e.chats.started))
+	}
+	e = newRunSvcEnv(t, 1)
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), WorkItemID: uuid.New(), UserID: uuid.New(), StartedAt: &start}}
+	e.queue(t)
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 0 || len(e.store.events) != 0 {
+		t.Fatal("a pass at the cap touched a queued run")
+	}
+}
+
+func TestAssistantRunPass_BusyChatStaysQueuedAndLaterRunsStart(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	a, b, c := e.queue(t), e.queue(t), e.queue(t)
+	e.chats.startErrs = map[uuid.UUID]error{a.ID: errAssistantTurnInFlight}
+	e.svc.Pass(context.Background())
+	if len(e.store.requeued) != 1 || e.store.requeued[0] != a.ID {
+		t.Fatalf("requeued = %v, want the first run", e.store.requeued)
+	}
+	var started []uuid.UUID
+	for _, s := range e.chats.started {
+		started = append(started, s.RunID)
+	}
+	if len(started) != 3 || started[0] != a.ID || started[1] != b.ID || started[2] != c.ID {
+		t.Fatalf("started = %v, want all three tried in order", started)
+	}
+	if len(e.endedRuns()) != 0 || len(e.notes()) != 0 {
+		t.Fatalf("a busy chat ended a run: %+v, notes %+v", e.endedRuns(), e.notes())
+	}
+}
+
+// An unreachable runner fails every start the same way, so the pass stops at
+// the first: walking on would reopen each mover's chat for nothing.
+func TestAssistantRunPass_AnUnreachableRunnerStopsThePass(t *testing.T) {
+	e := newRunSvcEnv(t, 3)
+	a, b, c := e.queue(t), e.queue(t), e.queue(t)
+	e.chats.startErrs = map[uuid.UUID]error{a.ID: errAssistantUnreachable, b.ID: errAssistantUnreachable, c.ID: errAssistantUnreachable}
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 || e.chats.started[0].RunID != a.ID {
+		t.Fatalf("started = %+v, want only the oldest", e.chats.started)
+	}
+	if len(e.store.requeued) != 1 || e.store.requeued[0] != a.ID {
+		t.Fatalf("requeued = %v, want the oldest", e.store.requeued)
+	}
+	if len(e.store.marked) != 1 || len(e.endedRuns()) != 0 {
+		t.Fatalf("marked %v, ended %+v", e.store.marked, e.endedRuns())
+	}
+}
+
+func TestAssistantRunPass_MarksRunningBeforeSending(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.queue(t)
+	e.svc.Pass(context.Background())
+	want := []string{"mark:" + r.ID.String(), "start:" + r.ID.String()}
+	if len(e.store.events) != 2 || e.store.events[0] != want[0] || e.store.events[1] != want[1] {
+		t.Fatalf("events = %v, want %v", e.store.events, want)
+	}
+	if e.store.marked[r.ID] != r.WorkItemID {
+		t.Fatalf("marked with chat %v, want the run chat %v", e.store.marked[r.ID], r.WorkItemID)
+	}
+}
+
+func TestAssistantRunPass_SkipsARunLostToAnotherPass(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	a, b := e.queue(t), e.queue(t)
+	e.store.markLost = map[uuid.UUID]bool{a.ID: true}
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 || e.chats.started[0].RunID != b.ID {
+		t.Fatalf("started = %+v, want only the second run", e.chats.started)
+	}
+}
+
+func TestAssistantRunPass_SkipsARunBehindItsItemsRunningRun(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	q := e.queue(t)
+	start := e.now.Add(-time.Minute)
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), WorkItemID: q.WorkItemID, UserID: q.UserID, StartedAt: &start}}
+	e.svc.Pass(context.Background())
+	if len(e.store.events) != 0 || len(e.chats.started) != 0 || len(e.endedRuns()) != 0 || len(e.store.requeued) != 0 {
+		t.Fatalf("the queued run was touched: events %v ended %v", e.store.events, e.endedRuns())
+	}
+}
+
+func TestAssistantRunPass_TwoQueuedRunsOfOneChatStartOnlyTheFirst(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	a := e.queue(t)
+	b := a
+	b.ID, _ = uuid.NewV7()
+	e.store.queued = append(e.store.queued, b)
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 || e.chats.started[0].RunID != a.ID {
+		t.Fatalf("started = %+v, want only the first", e.chats.started)
+	}
+}
+
+func TestAssistantRunPass_RequeueConflictCancels(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	a := e.queue(t)
+	e.chats.startErrs = map[uuid.UUID]error{a.ID: errAssistantTurnInFlight}
+	e.store.reqErr = model.ErrConflict
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].queued || got[0].state != model.AssistantRunCancelled || got[0].reason != "assistant_run_superseded" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if len(e.notes()) != 0 || e.comments.count() != 0 {
+		t.Fatalf("a superseded run noted: %+v", e.notes())
+	}
+}
+
+func TestAssistantRunPass_AFailedStartEndsTheRun(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errAssistantSkillUnknown("x"), "assistant_skill_unknown"},
+		{errors.New("storing the message"), "assistant_run_start_failed"},
+	} {
+		e := newRunSvcEnv(t, 2)
+		a := e.queue(t)
+		e.chats.startErrs = map[uuid.UUID]error{a.ID: tc.err}
+		e.svc.Pass(context.Background())
+		got := e.endedRuns()
+		if len(got) != 1 || got[0].queued || got[0].state != model.AssistantRunFailed || got[0].reason != tc.want {
+			t.Fatalf("%v: ended = %+v", tc.err, got)
+		}
+		if len(e.notes()) != 1 || e.notes()[0].key != tc.want || e.notes()[0].started {
+			t.Fatalf("%v: notes = %+v", tc.err, e.notes())
+		}
+		if len(e.store.requeued) != 0 {
+			t.Fatal("a non-retryable error requeued the run")
+		}
+	}
+}
+
+func TestAssistantRunPass_AssistantOffFailsQueuedRuns(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.chats.off = true
+	for i := 0; i < 3; i++ {
+		e.queue(t)
+	}
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 3 || len(e.chats.started) != 0 {
+		t.Fatalf("ended %d, started %d", len(got), len(e.chats.started))
+	}
+	for _, g := range got {
+		if !g.queued || g.state != model.AssistantRunFailed || g.reason != "assistant_unavailable" {
+			t.Fatalf("ended = %+v", g)
+		}
+	}
+	if len(e.notes()) != 3 {
+		t.Fatalf("notes = %d, want 3", len(e.notes()))
+	}
+}
+
+func TestAssistantRunPass_ItemMovedOnIsCancelled(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.queue(t)
+	e.items.items[r.WorkItemID].Status = "design"
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || !got[0].queued || got[0].state != model.AssistantRunCancelled || got[0].reason != "assistant_run_item_moved" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if e.comments.count() != 0 || len(e.notes()) != 0 || len(e.chats.started) != 0 {
+		t.Fatal("a moved item posted a note or started")
+	}
+}
+
+func TestAssistantRunPass_ItemDeletedIsCancelled(t *testing.T) {
+	for name, setup := range map[string]func(e *runSvcEnv, r model.AssistantRun){
+		"gone":    func(e *runSvcEnv, r model.AssistantRun) { delete(e.items.items, r.WorkItemID) },
+		"deleted": func(e *runSvcEnv, r model.AssistantRun) { d := e.now; e.items.items[r.WorkItemID].DeletedAt = &d },
+		"ref gone": func(e *runSvcEnv, _ model.AssistantRun) {
+			e.svc.itemRefs = runItemRefsMock{}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRunSvcEnv(t, 2)
+			r := e.queue(t)
+			setup(e, r)
+			e.svc.Pass(context.Background())
+			got := e.endedRuns()
+			if len(got) != 1 || !got[0].queued || got[0].state != model.AssistantRunCancelled || got[0].reason != "assistant_run_item_deleted" {
+				t.Fatalf("ended = %+v", got)
+			}
+			if len(e.notes()) != 0 || len(e.chats.started) != 0 {
+				t.Fatal("a deleted item noted or started")
+			}
+		})
+	}
+}
+
+func TestAssistantRunPass_MoverNoLongerAdminFails(t *testing.T) {
+	for name, u := range map[string]runUsersMock{
+		"member":   {role: model.RoleUser, active: true},
+		"inactive": {role: model.RoleAdmin, active: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newRunSvcEnv(t, 2)
+			*e.users = u
+			e.queue(t)
+			e.svc.Pass(context.Background())
+			got := e.endedRuns()
+			if len(got) != 1 || !got[0].queued || got[0].state != model.AssistantRunFailed || got[0].reason != "transition_action_needs_admin" {
+				t.Fatalf("ended = %+v", got)
+			}
+			if len(e.notes()) != 1 || len(e.chats.started) != 0 {
+				t.Fatalf("notes %+v, started %d", e.notes(), len(e.chats.started))
+			}
+		})
+	}
+}
+
+func TestAssistantRunPass_VanishedSkillFails(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.queue(t)
+	delete(e.skills.skills, "triage")
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || !got[0].queued || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_skill_unknown" ||
+		got[0].params["name"] != "/triage" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if len(e.notes()) != 1 || e.notes()[0].params["name"] != "/triage" {
+		t.Fatalf("notes = %+v", e.notes())
+	}
+}
+
+func TestAssistantRunPass_ALookupErrorLeavesTheRunQueued(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.queue(t)
+	e.skills.findErr = errors.New("db down")
+	e.svc.Pass(context.Background())
+	if len(e.endedRuns()) != 0 || len(e.store.events) != 0 || len(e.chats.started) != 0 {
+		t.Fatal("a transient lookup error touched the run")
+	}
+}
+
+func TestAssistantRunPass_TimesOutAnOverdueRun(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	conv := uuid.New()
+	id := uuid.New()
+	start := e.now.Add(-31 * time.Minute)
+	e.store.running = []model.AssistantRun{{ID: id, ConversationID: &conv, WorkItemID: uuid.New(), UserID: uuid.New(), StartedAt: &start}}
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].queued || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_run_timed_out" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if len(e.chats.stopped) != 1 || e.chats.stopped[0] != conv {
+		t.Fatalf("stopped = %v", e.chats.stopped)
+	}
+	if len(e.notes()) != 1 || !e.notes()[0].started || e.notes()[0].key != "assistant_run_timed_out" {
+		t.Fatalf("notes = %+v", e.notes())
+	}
+}
+
+func TestAssistantRunPass_ATimedOutRunFreesItsSlot(t *testing.T) {
+	e := newRunSvcEnv(t, 1)
+	conv := uuid.New()
+	start := e.now.Add(-31 * time.Minute)
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), ConversationID: &conv, WorkItemID: uuid.New(), UserID: uuid.New(), StartedAt: &start}}
+	e.queue(t)
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 {
+		t.Fatalf("started %d runs, want 1 in the freed slot", len(e.chats.started))
+	}
+}
+
+func TestAssistantRunPass_ARunWithinItsTimeoutIsLeftAlone(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	conv := uuid.New()
+	start := e.now.Add(-29 * time.Minute)
+	e.store.running = []model.AssistantRun{{ID: uuid.New(), ConversationID: &conv, WorkItemID: uuid.New(), UserID: uuid.New(), StartedAt: &start}}
+	e.svc.Pass(context.Background())
+	if len(e.endedRuns()) != 0 || len(e.chats.stopped) != 0 {
+		t.Fatal("a run inside its timeout was ended")
+	}
+}
+
+func TestAssistantRunTimeoutEndsTheRowBeforeStoppingTheProcess(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	conv, id := uuid.New(), uuid.New()
+	start := e.now.Add(-time.Hour)
+	e.store.running = []model.AssistantRun{{ID: id, ConversationID: &conv, WorkItemID: uuid.New(), UserID: uuid.New(), StartedAt: &start}}
+	var order []string
+	e.svc.chats = orderChats{runChatsMock: e.chats, order: &order, store: e.store}
+	e.svc.Pass(context.Background())
+	if len(order) != 2 || order[0] != "ended" || order[1] != "stop" {
+		t.Fatalf("order = %v, want the row ended before StopRun", order)
+	}
+}
+
+// orderChats records whether the run was ended when StopRun was called.
+type orderChats struct {
+	*runChatsMock
+	order *[]string
+	store *runStoreMock
+}
+
+func (o orderChats) StopRun(ctx context.Context, conv uuid.UUID) error {
+	o.store.mu.Lock()
+	ended := len(o.store.ended)
+	o.store.mu.Unlock()
+	if ended == 1 {
+		*o.order = append(*o.order, "ended")
+	}
+	*o.order = append(*o.order, "stop")
+	return o.runChatsMock.StopRun(ctx, conv)
+}
+
+func TestRunRetryable(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{errAssistantTurnInFlight, true},
+		{errAssistantTooManyChats, true},
+		{errAssistantUnreachable, true},
+		{errAssistantUnavailable, false},
+		{errAssistantSkillUnknown("x"), false},
+		{errors.New("plain"), false},
+		{nil, false},
+	} {
+		if got := runRetryable(tc.err); got != tc.want {
+			t.Errorf("runRetryable(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestAssistantRunService_RunPassesOnWakeAndStopsWithItsContext(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.svc.interval = time.Hour
+	r := e.queue(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.svc.Run(ctx); close(done) }()
+	e.svc.Wake()
+	deadline := time.After(5 * time.Second)
+	for {
+		e.chats.mu.Lock()
+		n := len(e.chats.started)
+		e.chats.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("Run never started the queued run")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop with its context")
+	}
+	_ = r
+}
+
+func TestNewAssistantRunService_Defaults(t *testing.T) {
+	s := NewAssistantRunService(AssistantRunDeps{})
+	if s.concurrency != 2 || s.timeout != 30*time.Minute || s.interval != 10*time.Second || s.now == nil {
+		t.Fatalf("defaults = %d %v %v", s.concurrency, s.timeout, s.interval)
+	}
+}
+
+// runningRun adds a running run on a new item, with its chat, and returns it.
+func (e *runSvcEnv) runningRun() model.AssistantRun {
+	id, _ := uuid.NewV7()
+	conv, action := uuid.New(), uuid.New()
+	started := e.now.Add(-time.Minute)
+	r := model.AssistantRun{
+		ID: id, ActionID: &action, ActionNumber: 2, WorkItemID: uuid.New(), UserID: uuid.New(), ConversationID: &conv,
+		FromStatus: "backlog", ToStatus: "triaged", FromName: "Backlog", ToName: "Triaged",
+		SkillName: "triage", Message: "/triage", State: model.AssistantRunRunning, StartedAt: &started,
+	}
+	e.store.running = append(e.store.running, r)
+	return r
+}
+
+func TestAssistantRunEnded_DoneStopsTheChat(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "")
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].id != r.ID || got[0].state != model.AssistantRunDone || got[0].reason != "" || got[0].params != nil {
+		t.Fatalf("ended = %+v", got)
+	}
+	if len(e.chats.idled) != 1 || e.chats.idled[0] != *r.ConversationID {
+		t.Fatalf("idled = %v", e.chats.idled)
+	}
+	if e.comments.count() != 0 || len(e.events.events) != 0 {
+		t.Fatal("a finished run left a note")
+	}
+	select {
+	case <-e.svc.wake:
+	default:
+		t.Fatal("the dispatcher was not woken")
+	}
+}
+
+func TestAssistantRunEnded_FailedLeavesNoteAndEvent(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "usage_limit")
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_run_turn_failed" || got[0].params["code"] != "usage_limit" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if len(e.comments.posted) != 1 {
+		t.Fatalf("comments = %+v", e.comments.posted)
+	}
+	c := e.comments.posted[0]
+	want := "**`/triage` failed.** Moving this item from Backlog to Triaged ran `/triage` in the mover's assistant chat on this item, and it failed: the assistant's Claude account reached its usage limit. The chat shows how far it got."
+	if c.input.Body != want {
+		t.Fatalf("body = %q\nwant   %q", c.input.Body, want)
+	}
+	if c.input.Visibility != model.VisibilityInternal || c.input.ID == uuid.Nil {
+		t.Fatalf("input = %+v", c.input)
+	}
+	if c.projectKey != "PROJ" || c.number != 1 || c.info.UserID != r.UserID || c.info.GlobalRole != model.RoleAdmin {
+		t.Fatalf("comment posted as %+v on %s-%d", c.info, c.projectKey, c.number)
+	}
+	if len(e.events.events) != 1 {
+		t.Fatalf("events = %+v", e.events.events)
+	}
+	ev := e.events.events[0]
+	if ev.EventType != "transition_action_failed" || ev.WorkItemID != r.WorkItemID || ev.Visibility != model.VisibilityInternal ||
+		ev.ActorType != model.ActorTypeUser || ev.ActorID == nil || *ev.ActorID != r.UserID {
+		t.Fatalf("event = %+v", ev)
+	}
+	md := ev.Metadata
+	params, _ := md["reason_params"].(map[string]string)
+	if md["reason"] != "assistant_run_turn_failed" || params["code"] != "usage_limit" || md["run_id"] != r.ID.String() ||
+		md["from"] != "backlog" || md["to"] != "triaged" || md["from_name"] != "Backlog" || md["to_name"] != "Triaged" ||
+		md["action_id"] != r.ActionID.String() || md["action_type"] != "run_assistant_skill" || md["action_number"] != 2 {
+		t.Fatalf("metadata = %+v", md)
+	}
+	if len(e.chats.idled) != 1 {
+		t.Fatal("the chat was not stopped")
+	}
+}
+
+// A run ended before its turn_done (a failed start after the send, the
+// timeout) is not noted again, but its chat is still stopped when idle, so its
+// process does not hold one of the mover's chats until the runner's idle stop.
+func TestAssistantRunEnded_AlreadyEndedStillStopsTheIdleChat(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.store.lost = map[uuid.UUID]bool{r.ID: true}
+	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "claude_crashed")
+	if e.comments.count() != 0 || len(e.events.events) != 0 {
+		t.Fatalf("a run ended before was noted: comments %d, events %d", e.comments.count(), len(e.events.events))
+	}
+	if len(e.chats.idled) != 1 || e.chats.idled[0] != *r.ConversationID {
+		t.Fatalf("idled = %v, want the run's chat", e.chats.idled)
+	}
+	select {
+	case <-e.svc.wake:
+		t.Fatal("the dispatcher was woken")
+	default:
+	}
+}
+
+func TestAssistantRunEnded_UnstartedFailureNoteHasNoChatSentence(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.chats.off = true
+	e.queue(t)
+	e.svc.Pass(context.Background())
+	if len(e.comments.posted) != 1 {
+		t.Fatalf("comments = %+v", e.comments.posted)
+	}
+	body := e.comments.posted[0].input.Body
+	if !strings.HasSuffix(body, "it failed: the AI assistant is not available.") {
+		t.Fatalf("body = %q", body)
+	}
+}
+
+func TestAssistantRunEnded_BusyChatIsLeftAlone(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.chats.busyChat = true
+	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "")
+	if len(e.endedRuns()) != 1 || len(e.chats.stopped) != 0 {
+		t.Fatalf("ended %+v, stopped %v", e.endedRuns(), e.chats.stopped)
+	}
+}
+
+func TestAssistantRunEnded_SentencesByReasonAndCode(t *testing.T) {
+	skill := "the skill /triage no longer exists for this item"
+	for _, tc := range []struct {
+		key, code, want string
+	}{
+		{"assistant_run_turn_failed", "usage_limit", "the assistant's Claude account reached its usage limit"},
+		{"assistant_run_turn_failed", "not_signed_in", "the assistant's Claude account is signed out"},
+		{"assistant_run_turn_failed", "claude_crashed", "the assistant's process stopped unexpectedly"},
+		{"assistant_run_turn_failed", "mcp_unavailable", "the assistant could not reach Weaver's tools"},
+		{"assistant_run_turn_failed", "chat_stopped", "the chat was closed or reset while it ran"},
+		{"assistant_run_turn_failed", "weird", "the assistant reported an error (weird)"},
+		{"transition_action_needs_admin", "", "only a system admin's move can run the assistant, and the mover no longer is one"},
+		{"assistant_unavailable", "", "the AI assistant is not available"},
+		{"assistant_skill_unknown", "", skill},
+		{"assistant_run_timed_out", "", "it was still running after 30 minutes and was stopped"},
+		{"assistant_run_interrupted", "", "Weaver restarted while it was running"},
+		{"assistant_run_start_failed", "", "it could not be started"},
+		{"something_else", "", "it could not be started"},
+	} {
+		e := newRunSvcEnv(t, 2)
+		r := e.runningRun()
+		var params map[string]string
+		if tc.code != "" {
+			params = map[string]string{"code": tc.code}
+		}
+		e.svc.noteFailure(context.Background(), &r, tc.key, params, true)
+		if len(e.comments.posted) != 1 {
+			t.Fatalf("%s/%s: comments = %d", tc.key, tc.code, e.comments.count())
+		}
+		wantSuffix := "it failed: " + tc.want + ". The chat shows how far it got."
+		if body := e.comments.posted[0].input.Body; !strings.HasSuffix(body, wantSuffix) {
+			t.Errorf("%s/%s: body = %q, want suffix %q", tc.key, tc.code, body, wantSuffix)
+		}
+	}
+}
+
+func TestAssistantRunNote_ErrorsAreLoggedAndTheEventStillRecords(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.comments.err = errors.New("db down")
+	e.svc.noteFailure(context.Background(), &r, "assistant_run_interrupted", nil, true)
+	if len(e.events.events) != 1 {
+		t.Fatalf("events = %d, want 1 despite the comment failing", len(e.events.events))
+	}
+	if _, ok := e.events.events[0].Metadata["reason_params"]; ok {
+		t.Fatal("an empty reason_params was recorded")
+	}
+
+	e = newRunSvcEnv(t, 2)
+	r = e.runningRun()
+	e.events.err = errors.New("db down")
+	e.svc.noteFailure(context.Background(), &r, "assistant_run_interrupted", nil, true)
+	if e.comments.count() != 1 {
+		t.Fatalf("comments = %d, want 1 despite the event failing", e.comments.count())
+	}
+}
+
+func TestAssistantRunNote_AnActionlessRunRecordsNoActionID(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	r.ActionID = nil
+	e.svc.noteFailure(context.Background(), &r, "assistant_run_interrupted", nil, true)
+	if _, ok := e.events.events[0].Metadata["action_id"]; ok {
+		t.Fatalf("metadata = %+v", e.events.events[0].Metadata)
+	}
+}
+
+func TestAssistantRunNote_NoItemRefSkipsTheCommentOnly(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.svc.itemRefs = runItemRefsMock{}
+	r := e.runningRun()
+	e.svc.noteFailure(context.Background(), &r, "assistant_run_interrupted", nil, true)
+	if e.comments.count() != 0 || len(e.events.events) != 1 {
+		t.Fatalf("comments %d, events %d", e.comments.count(), len(e.events.events))
+	}
+}
+
+type runFailingUsers struct{}
+
+func (runFailingUsers) GetByID(context.Context, uuid.UUID) (*model.User, error) {
+	return nil, errors.New("db down")
+}
+
+func TestAssistantRunNote_NoMoverSkipsTheCommentButKeepsTheEvent(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.svc.users = runFailingUsers{}
+	r := e.runningRun()
+	e.svc.noteFailure(context.Background(), &r, "assistant_run_interrupted", nil, true)
+	if e.comments.count() != 0 || len(e.events.events) != 1 {
+		t.Fatalf("comments %d, events %d", e.comments.count(), len(e.events.events))
+	}
+	if a := e.events.events[0].ActorID; a == nil || *a != r.UserID {
+		t.Fatalf("actor = %v", a)
+	}
+}
+
+func TestAssistantRunEnded_StoreErrorsLeaveTheChatAlone(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := model.AssistantRun{ID: uuid.New()} // not in the store: GetByID is not found
+	conv := uuid.New()
+	e.svc.RunTurnEnded(context.Background(), r.ID, conv, "usage_limit")
+	if e.comments.count() != 0 || len(e.events.events) != 0 {
+		t.Fatal("a run the store cannot load was noted")
+	}
+	if len(e.chats.idled) != 1 {
+		t.Fatal("the chat was left running although the run ended")
+	}
+}
+
+func TestAssistantRunCallRefused_AddsRefusal(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	id := uuid.New()
+	ref := model.AssistantRunRefusal{Tool: "delete_item", Reason: "not_allowed", Params: map[string]string{"a": "b"}}
+	e.svc.RunCallRefused(context.Background(), id, ref)
+	got := e.store.refusals[id]
+	if len(got) != 1 || got[0].Tool != "delete_item" || got[0].Params["a"] != "b" {
+		t.Fatalf("refusals = %+v", got)
+	}
+	e.store.refErr = errors.New("db down")
+	e.svc.RunCallRefused(context.Background(), id, ref) // logged only
+	if len(e.store.refusals[id]) != 1 {
+		t.Fatal("a failed AddRefusal recorded")
+	}
+}
+
+func TestAssistantRunRecover_ReattachesLiveRuns(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	a, b := e.runningRun(), e.runningRun()
+	e.chats.live = map[uuid.UUID]bool{*a.ConversationID: true}
+	if err := e.svc.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if e.chats.reattached[*a.ConversationID] != a.ID || len(e.chats.reattached) != 1 {
+		t.Fatalf("reattached = %v", e.chats.reattached)
+	}
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].id != b.ID || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_run_interrupted" {
+		t.Fatalf("ended = %+v", got)
+	}
+	notes := e.notes()
+	if len(notes) != 1 || notes[0].run != b.ID || !notes[0].started {
+		t.Fatalf("notes = %+v", notes)
+	}
+}
+
+func TestAssistantRunRecover_AnUnreadableRunnerInterruptsTheRun(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.chats.liveErr = errors.New("runner down")
+	e.chats.live = map[uuid.UUID]bool{*r.ConversationID: true}
+	if err := e.svc.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.chats.reattached) != 0 || len(e.endedRuns()) != 1 {
+		t.Fatalf("reattached %v, ended %+v", e.chats.reattached, e.endedRuns())
+	}
+}
+
+func TestAssistantRunRecover_ARunWithoutAChatIsInterrupted(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.store.running[0].ConversationID = nil
+	_ = r
+	if err := e.svc.Recover(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].reason != "assistant_run_interrupted" {
+		t.Fatalf("ended = %+v", got)
+	}
+}
+
+type runListFails struct{ *runStoreMock }
+
+func (runListFails) ListRunning(context.Context) ([]model.AssistantRun, error) {
+	return nil, errors.New("db down")
+}
+
+func TestAssistantRunRecover_ListErrorIsReturned(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	e.svc.runs = runListFails{e.store}
+	if err := e.svc.Recover(context.Background()); err == nil {
+		t.Fatal("Recover hid the list error")
+	}
+}
+
+func TestAssistantRunPass_AFailedRequeueEndsTheRun(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	a := e.queue(t)
+	e.chats.startErrs = map[uuid.UUID]error{a.ID: errAssistantTurnInFlight}
+	e.store.reqErr = errors.New("db down")
+	e.svc.Pass(context.Background())
+	got := e.endedRuns()
+	if len(got) != 1 || got[0].queued || got[0].state != model.AssistantRunFailed || got[0].reason != "assistant_run_start_failed" {
+		t.Fatalf("ended = %+v", got)
+	}
+	if n := e.notes(); len(n) != 1 || n[0].started {
+		t.Fatalf("notes = %+v", n)
+	}
+}

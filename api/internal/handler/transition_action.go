@@ -46,10 +46,12 @@ type createTransitionActionRequest struct {
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
 	AllowHomeRepo       *bool    `json:"allow_home_repo"`
 	Enabled             *bool    `json:"enabled"`
+	SkillName           *string  `json:"skill_name"`
 }
 
 // updateTransitionActionRequest is a partial update: an omitted field is
-// kept, "prompt": "" clears the prompt and "context_fields": [] clears them.
+// kept, "prompt": "" clears the prompt, "skill_name": "" clears the skill and
+// "context_fields": [] clears them.
 type updateTransitionActionRequest struct {
 	ActionType          *string  `json:"action_type"`
 	Prompt              *string  `json:"prompt"`
@@ -58,6 +60,7 @@ type updateTransitionActionRequest struct {
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
 	AllowHomeRepo       *bool    `json:"allow_home_repo"`
 	Enabled             *bool    `json:"enabled"`
+	SkillName           *string  `json:"skill_name"`
 }
 
 type reorderTransitionActionsRequest struct {
@@ -72,6 +75,7 @@ type transitionActionResponse struct {
 	ContextFields       []string   `json:"context_fields"`
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
+	SkillName           *string    `json:"skill_name"`
 	AllowHomeRepo       bool       `json:"allow_home_repo"`
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
@@ -93,6 +97,7 @@ func toTransitionActionResponse(a *model.TransitionAction) transitionActionRespo
 		ContextFields:       fields,
 		SessionPolicy:       a.SessionPolicy,
 		PostOutputAsComment: a.PostOutputAsComment,
+		SkillName:           a.SkillName,
 		AllowHomeRepo:       a.AllowHomeRepo,
 		Enabled:             a.Enabled,
 		Position:            a.Position,
@@ -146,6 +151,7 @@ func (h *TransitionActionHandler) Create(w http.ResponseWriter, r *http.Request)
 			PostOutputAsComment: req.PostOutputAsComment,
 			AllowHomeRepo:       req.AllowHomeRepo,
 			Enabled:             req.Enabled,
+			SkillName:           req.SkillName,
 		})
 	if err != nil {
 		handleTransitionActionError(w, r, err, "failed to create transition action")
@@ -178,6 +184,7 @@ func (h *TransitionActionHandler) Update(w http.ResponseWriter, r *http.Request)
 			PostOutputAsComment: req.PostOutputAsComment,
 			AllowHomeRepo:       req.AllowHomeRepo,
 			Enabled:             req.Enabled,
+			SkillName:           req.SkillName,
 		})
 	if err != nil {
 		handleTransitionActionError(w, r, err, "failed to update transition action")

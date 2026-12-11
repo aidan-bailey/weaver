@@ -217,6 +217,7 @@ export async function getWorkItem(
   item_number: number;
   title: string;
   status: string;
+  priority?: string;
   description: string | null;
   blocker_summary: { open: number };
   sub_item_summary?: { total: number; completed: number; blocked: number } | null;
@@ -843,10 +844,11 @@ export async function createProjectWorkflow(
 export interface TransitionAction {
   id: string;
   transition_id: string;
-  action_type: 'start_session' | 'prompt_session' | 'end_session';
+  action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_assistant_skill';
   prompt: string | null;
+  skill_name: string | null;
   context_fields: string[];
-  session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end';
+  session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end' | 'item_chat';
   post_output_as_comment: boolean;
   allow_home_repo: boolean;
   enabled: boolean;

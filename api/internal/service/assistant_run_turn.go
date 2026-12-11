@@ -1,0 +1,238 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// AssistantRunTurn is the one turn an assistant run sends: the run, the move
+// that queued it, its mover and the text (the skill's slash command and any
+// extra text).
+type AssistantRunTurn struct {
+	RunID                      uuid.UUID
+	ActionID                   *uuid.UUID
+	User                       *model.AuthInfo
+	Text                       string
+	From, To, FromName, ToName string
+}
+
+// AssistantRunHooks hears about a run's turn (*AssistantRunService). The
+// service calls each hook on its own goroutine, holding none of its locks.
+type AssistantRunHooks interface {
+	// RunTurnEnded reports that the run's turn ended; errCode is the first
+	// error code the turn reported, claude_crashed when its process was lost,
+	// and "" when it finished cleanly.
+	RunTurnEnded(ctx context.Context, runID, conv uuid.UUID, errCode string)
+	// RunCallRefused reports a tool call the run asked for and was refused.
+	RunCallRefused(ctx context.Context, runID uuid.UUID, r model.AssistantRunRefusal)
+}
+
+// assistantRunMark marks a conversation's state as belonging to a run for
+// one turn (turnGen). errCode is the first error code that turn reported.
+// Guarded by AssistantService.mu while it is on a state.
+type assistantRunMark struct {
+	id      uuid.UUID
+	turnGen int
+	errCode string
+	ref     model.AssistantRunRef // stored on the run's user message
+}
+
+// SetRunHooks sets what hears about runs' turns. Call it before any run starts.
+func (s *AssistantService) SetRunHooks(h AssistantRunHooks) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runHooks = h
+}
+
+// runTurnEnded tells the run hooks that r's turn of conv ended, with fallback
+// as the code when the turn reported no error. Call it holding no lock: the
+// hook runs on its own goroutine, since it stops the process, whose exit
+// event the calling consumer must still read.
+func (s *AssistantService) runTurnEnded(conv uuid.UUID, r *assistantRunMark, fallback string) {
+	if r == nil {
+		return
+	}
+	s.mu.Lock()
+	h := s.runHooks
+	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	code := r.errCode
+	if code == "" {
+		code = fallback
+	}
+	go h.RunTurnEnded(s.bg, r.id, conv, code)
+}
+
+// runCallRefused tells the run hooks that run's turn asked for a call the
+// unattended rule refused. Call it holding no lock; the hook runs on its own
+// goroutine.
+func (s *AssistantService) runCallRefused(runID uuid.UUID, r model.AssistantRunRefusal) {
+	s.mu.Lock()
+	h := s.runHooks
+	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	go h.RunCallRefused(s.bg, runID, r)
+}
+
+// assistantRunChatStopped is the code a run's turn ends with when its chat's
+// state is dropped mid-run (New chat, Close, the assistant switched off, an
+// idle stop).
+const assistantRunChatStopped = "chat_stopped"
+
+// takeRun detaches st's run mark, if any. Call it holding s.mu.
+func takeRun(st *assistantState) *assistantRunMark {
+	if st == nil {
+		return nil
+	}
+	r := st.run
+	st.run = nil
+	return r
+}
+
+// runChatStopped ends the run r of conv, whose state was dropped, with
+// chat_stopped whatever its turn reported. The hook runs on its own goroutine,
+// so the dropping caller's conv, view or cap lock never reaches it.
+func (s *AssistantService) runChatStopped(conv uuid.UUID, r *assistantRunMark) {
+	if r == nil {
+		return
+	}
+	r.errCode = assistantRunChatStopped
+	s.runTurnEnded(conv, r, "")
+}
+
+// EnsureRunChat returns the ID of the user's conversation on the work item,
+// creating it, or reopening it so it shows in the user's tabs.
+func (s *AssistantService) EnsureRunChat(ctx context.Context, user, workItemID uuid.UUID) (uuid.UUID, error) {
+	row, err := s.repo.EnsureItemConversation(ctx, user, workItemID)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("ensuring the run's assistant item conversation: %w", err)
+	}
+	return row.ID, nil
+}
+
+// StartRun sends t's text as one turn of conv, t.User's conversation on an
+// item, on a fresh process, marked as the run's. It answers Send's keyed
+// errors: assistant_turn_in_flight when the chat is busy,
+// assistant_too_many_chats, assistant_runner_unreachable,
+// assistant_skill_unknown and so on.
+func (s *AssistantService) StartRun(ctx context.Context, conv uuid.UUID, t AssistantRunTurn) error {
+	if err := s.gate(ctx, t.User); err != nil {
+		return err
+	}
+	text, err := assistantTurnText(t.Text)
+	if err != nil {
+		return err
+	}
+	c, err := s.resolve(ctx, t.User, conv, false)
+	if err != nil {
+		return err
+	}
+	if c.item == nil {
+		return errAssistantConversationNotFound // a run only ever runs in an item chat
+	}
+	run := &assistantRunMark{id: t.RunID, ref: model.AssistantRunRef{ID: t.RunID, ActionID: t.ActionID,
+		From: t.From, To: t.To, FromName: t.FromName, ToName: t.ToName}}
+	if _, err := s.send(ctx, t.User, c, text, nil, nil, run); err != nil {
+		return err
+	}
+	return nil
+}
+
+// retireForRun makes a run's turn start a fresh process: it stops conv's live
+// process, if any, and revokes the key the conversation holds. Call it holding
+// conv's lock.
+func (s *AssistantService) retireForRun(ctx context.Context, conv uuid.UUID, keyID *uuid.UUID) error {
+	live, err := s.runner.Live(ctx)
+	if err != nil {
+		return runnerError("listing live conversations", err)
+	}
+	if isLive(live, conv) {
+		if err := s.runner.Stop(ctx, conv); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+			return runnerError("stopping assistant for a run", err)
+		}
+	}
+	s.revoke(ctx, conv, keyID)
+	return nil
+}
+
+// StopRun stops conv's process, even mid-turn. Its consumer then reads the
+// exit and revokes the key.
+func (s *AssistantService) StopRun(ctx context.Context, conv uuid.UUID) error {
+	if s.runner == nil {
+		return nil
+	}
+	lock := s.convLock(conv)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := s.runner.Stop(ctx, conv); err != nil && !errors.Is(err, assistant.ErrNoConversation) {
+		return runnerError("stopping a run's assistant", err)
+	}
+	return nil
+}
+
+// StopIdleChat stops conv's process and revokes its key unless the chat is
+// busy (a turn in flight, an approval pending, or a send under way), and
+// reports whether it did.
+func (s *AssistantService) StopIdleChat(ctx context.Context, conv uuid.UUID) bool {
+	if s.runner == nil {
+		return false
+	}
+	return s.stopIdle(ctx, conv)
+}
+
+// RunInFlight reports whether the runner lists conv in its current epoch, the
+// one the conversation's progress is recorded in, with a turn in flight: a
+// run's turn a restarted API can still follow.
+func (s *AssistantService) RunInFlight(ctx context.Context, conv uuid.UUID) (bool, error) {
+	if s.runner == nil {
+		return false, nil
+	}
+	live, err := s.runner.Live(ctx)
+	if err != nil {
+		return false, fmt.Errorf("listing live assistant conversations: %w", err)
+	}
+	row, err := s.repo.GetConversation(ctx, conv)
+	if errors.Is(err, model.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("loading assistant conversation: %w", err)
+	}
+	if row.RunnerEpoch == nil || *row.RunnerEpoch != live.Epoch {
+		return false, nil
+	}
+	for _, lc := range live.Conversations {
+		if lc.ConversationID == conv {
+			return lc.TurnInFlight, nil
+		}
+	}
+	return false, nil
+}
+
+// ReattachRun marks conv's current turn as runID's, for a run whose turn
+// outlived an API restart. Call it before ResumeConsumers, which keeps the
+// state's turn generation. Another run's mark already there is stale: that
+// run ends with chat_stopped.
+func (s *AssistantService) ReattachRun(conv, runID uuid.UUID) {
+	s.mu.Lock()
+	st := s.state(conv)
+	if st.run != nil && st.run.id == runID {
+		st.run.turnGen = st.turnGen
+		s.mu.Unlock()
+		return
+	}
+	stale := takeRun(st)
+	st.run = &assistantRunMark{id: runID, turnGen: st.turnGen}
+	s.mu.Unlock()
+	s.runChatStopped(conv, stale)
+}

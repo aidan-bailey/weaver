@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Modal } from '@/components/ui/Modal'
+import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Toggle } from '@/components/ui/Toggle'
 import { Button } from '@/components/ui/Button'
@@ -20,6 +21,8 @@ import {
   policyAfterTypeChange,
   postOutputTaken,
   promptError,
+  skillNameError,
+  usesSession,
 } from '@/utils/transitionActions'
 import { getLocalizedError } from '@/utils/apiError'
 import { useCreateTransitionAction, useUpdateTransitionAction } from '@/hooks/useTransitionActions'
@@ -42,6 +45,7 @@ interface FormState {
   action_type: TransitionActionType
   session_policy: SessionPolicy
   prompt: string
+  skill_name: string
   context_fields: ContextField[]
   post_output_as_comment: boolean
   allow_home_repo: boolean
@@ -54,6 +58,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       action_type: 'start_session',
       session_policy: 'reuse_or_new',
       prompt: '',
+      skill_name: '',
       context_fields: [],
       post_output_as_comment: !postTaken,
       allow_home_repo: false,
@@ -64,6 +69,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
     action_type: action.action_type,
     session_policy: action.session_policy,
     prompt: action.prompt ?? '',
+    skill_name: action.skill_name ?? '',
     context_fields: action.context_fields,
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
     post_output_as_comment: action.post_output_as_comment && !postTaken,
@@ -77,6 +83,7 @@ function sameState(a: FormState, b: FormState): boolean {
     a.action_type === b.action_type &&
     a.session_policy === b.session_policy &&
     a.prompt === b.prompt &&
+    a.skill_name === b.skill_name &&
     a.post_output_as_comment === b.post_output_as_comment &&
     a.allow_home_repo === b.allow_home_repo &&
     a.enabled === b.enabled &&
@@ -104,6 +111,11 @@ export function TransitionActionFormModal({
   const update = useUpdateTransitionAction(workflowId)
   const pending = create.isPending || update.isPending
   const dirty = !sameState(form, initial)
+  const isSkill = !usesSession(form.action_type)
+  const skillKey = skillNameError(form.action_type, form.skill_name)
+  // "Required" waits for the first save attempt; a malformed name shows as soon as there is one.
+  const skillError =
+    skillKey && (form.skill_name.trim() !== '' || showRequired) ? t(skillKey) : undefined
 
   function patch(changes: Partial<FormState>) {
     setForm((f) => ({ ...f, ...changes }))
@@ -127,13 +139,15 @@ export function TransitionActionFormModal({
   function save() {
     setShowRequired(true)
     setSaveError(null)
-    if (promptError(form.action_type, form.prompt)) return
+    if (skillNameError(form.action_type, form.skill_name) || promptError(form.action_type, form.prompt)) return
+    // A skill action runs in the mover's chat: it sends no context fields and posts no comment.
     const body: TransitionActionInput = {
       action_type: form.action_type,
       session_policy: form.session_policy,
       prompt: form.prompt,
-      context_fields: CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
-      post_output_as_comment: form.post_output_as_comment && !postTaken,
+      skill_name: isSkill ? form.skill_name : null,
+      context_fields: isSkill ? [] : CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
+      post_output_as_comment: !isSkill && form.post_output_as_comment && !postTaken,
       allow_home_repo: actionAllowsHomeRepo(form.action_type, form.allow_home_repo),
       enabled: form.enabled,
     }
@@ -179,22 +193,42 @@ export function TransitionActionFormModal({
           </p>
         </div>
 
-        <div className="space-y-1">
-          <Select
-            label={t('admin.workflowActions.sessionPolicy')}
-            value={form.session_policy}
-            onChange={(e) => patch({ session_policy: e.target.value as SessionPolicy })}
-          >
-            {POLICIES_BY_TYPE[form.action_type].map((policy) => (
-              <option key={policy} value={policy}>
-                {t(`admin.workflowActions.policies.${policy}`)}
-              </option>
-            ))}
-          </Select>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
-            {t(`admin.workflowActions.policyHelp.${form.session_policy}`)}
-          </p>
-        </div>
+        {isSkill && (
+          <div className="space-y-1">
+            <Input
+              label={t('admin.workflowActions.skillName')}
+              requiredMarker
+              value={form.skill_name}
+              onChange={(e) => patch({ skill_name: e.target.value })}
+              error={skillError}
+              maxLength={64}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              className="font-mono"
+            />
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.skillNameHelp')}</p>
+          </div>
+        )}
+
+        {!isSkill && (
+          <div className="space-y-1">
+            <Select
+              label={t('admin.workflowActions.sessionPolicy')}
+              value={form.session_policy}
+              onChange={(e) => patch({ session_policy: e.target.value as SessionPolicy })}
+            >
+              {POLICIES_BY_TYPE[form.action_type].map((policy) => (
+                <option key={policy} value={policy}>
+                  {t(`admin.workflowActions.policies.${policy}`)}
+                </option>
+              ))}
+            </Select>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {t(`admin.workflowActions.policyHelp.${form.session_policy}`)}
+            </p>
+          </div>
+        )}
 
         <PromptEditor
           value={form.prompt}
@@ -204,44 +238,48 @@ export function TransitionActionFormModal({
           showRequired={showRequired}
         />
 
-        <fieldset>
-          <legend className="mb-1 text-sm font-medium text-gray-700 dark:text-gray-300">
-            {t('admin.workflowActions.contextFields')}
-          </legend>
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {CONTEXT_FIELDS.map((field) => (
-              <label key={field} className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-                <input
-                  type="checkbox"
-                  checked={form.context_fields.includes(field)}
-                  onChange={(e) => toggleField(field, e.target.checked)}
-                  className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                {t(`admin.workflowActions.fields.${field}`)}
-              </label>
-            ))}
-          </div>
-          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {t('admin.workflowActions.contextFieldsHelp')}
-          </p>
-        </fieldset>
+        {!isSkill && (
+          <fieldset>
+            <legend className="mb-1 text-sm font-medium text-gray-700 dark:text-gray-300">
+              {t('admin.workflowActions.contextFields')}
+            </legend>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {CONTEXT_FIELDS.map((field) => (
+                <label key={field} className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                  <input
+                    type="checkbox"
+                    checked={form.context_fields.includes(field)}
+                    onChange={(e) => toggleField(field, e.target.checked)}
+                    className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  {t(`admin.workflowActions.fields.${field}`)}
+                </label>
+              ))}
+            </div>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {t('admin.workflowActions.contextFieldsHelp')}
+            </p>
+          </fieldset>
+        )}
 
-        <div className="space-y-1">
-          <div className="flex items-center gap-3">
-            <Toggle
-              enabled={form.post_output_as_comment && !postTaken}
-              onChange={(v) => patch({ post_output_as_comment: v })}
-              disabled={postTaken}
-              label={t('admin.workflowActions.postOutputAsComment')}
-            />
-            <span className="text-sm text-gray-700 dark:text-gray-300">
-              {t('admin.workflowActions.postOutputAsComment')}
-            </span>
+        {!isSkill && (
+          <div className="space-y-1">
+            <div className="flex items-center gap-3">
+              <Toggle
+                enabled={form.post_output_as_comment && !postTaken}
+                onChange={(v) => patch({ post_output_as_comment: v })}
+                disabled={postTaken}
+                label={t('admin.workflowActions.postOutputAsComment')}
+              />
+              <span className="text-sm text-gray-700 dark:text-gray-300">
+                {t('admin.workflowActions.postOutputAsComment')}
+              </span>
+            </div>
+            {postTaken && (
+              <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.postOutputTaken')}</p>
+            )}
           </div>
-          {postTaken && (
-            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.postOutputTaken')}</p>
-          )}
-        </div>
+        )}
         {form.action_type === 'start_session' && (
           <div className="space-y-1">
             <div className="flex items-center gap-3">

@@ -1,0 +1,212 @@
+package assistant
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// The reasons DecideUnattended refuses a call. They are also the suffixes of
+// the panel's i18n keys under assistant.autoApproval.reasons.
+const (
+	// RunRefusedFields: the call names fields a run may not set. Params: tool, fields.
+	RunRefusedFields = "fields"
+	// RunRefusedUnknownField: the call names a field the rule has not classified. Params: tool, field.
+	RunRefusedUnknownField = "unknown_field"
+	// RunRefusedCommentEdit: the call edits existing comments. No params.
+	RunRefusedCommentEdit = "comment_edit"
+	// RunRefusedTool: a run never uses this tool. Params: tool.
+	RunRefusedTool = "tool"
+	// RunRefusedInput: the input is missing or not the shape the rule checks. Params: tool.
+	RunRefusedInput = "input"
+)
+
+// UnattendedDecision is the verdict on one tool call of an unattended run.
+type UnattendedDecision struct {
+	Allow bool
+	// Reason is one of the RunRefused* constants; empty when Allow.
+	Reason string
+	// Params fill the reason's translated text; nil when Allow.
+	Params map[string]string
+}
+
+// unattendedKind says how DecideUnattended treats a tool.
+type unattendedKind int
+
+const (
+	// unattendedRefused: a run never uses the tool.
+	unattendedRefused unattendedKind = iota
+	// unattendedAllowed: allowed whatever the input.
+	unattendedAllowed
+	// unattendedInspected: allowed when the input passes a field check.
+	unattendedInspected
+)
+
+// unattendedTools classifies every write or delete tool of mcp/toolset.json's
+// assistant set. A tool missing from it is refused, and a test fails until the
+// new tool has a row here.
+var unattendedTools = map[string]unattendedKind{
+	"update_items":            unattendedInspected,
+	"create_items":            unattendedInspected,
+	"add_comments":            unattendedInspected,
+	"split_item":              unattendedAllowed,
+	"relate_items":            unattendedAllowed,
+	"log_time":                unattendedRefused,
+	"update_project":          unattendedRefused,
+	"save_transition_actions": unattendedRefused,
+	"delete":                  unattendedRefused,
+}
+
+// unattendedForbiddenFields change who owns an item, when it is due or how far
+// it has got: a person's call, not a run's.
+var unattendedForbiddenFields = []string{"status", "assignee", "due_date"}
+
+var updateItemsFields = []string{
+	"items", "title", "type", "priority", "description", "labels", "add_labels",
+	"remove_labels", "milestone", "queue", "estimate_minutes", "parent",
+	"add_repositories", "remove_repositories", "sub_item_order", "inbox", "inbox_position",
+}
+
+var createItemsFields = []string{
+	"project", "title", "type", "priority", "description", "labels", "milestone",
+	"queue", "parent", "repositories", "relations", "ref",
+}
+
+// DecideUnattended decides one tool call of an unattended run. tool is the
+// short tool name; input is the call's JSON input, nil when the runner left it
+// out. The rule works on field allowlists, so a field added to a tool later is
+// refused until it is classified.
+func DecideUnattended(tool string, input json.RawMessage) UnattendedDecision {
+	switch unattendedTools[tool] {
+	case unattendedAllowed:
+		return UnattendedDecision{Allow: true}
+	case unattendedInspected:
+	default:
+		return refuseUnattended(RunRefusedTool, "tool", tool)
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(input, &top); err != nil || top == nil {
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
+
+	switch tool {
+	case "update_items":
+		return decideElements(tool, top, "updates", updateItemsFields)
+	case "create_items":
+		return decideElements(tool, top, "items", createItemsFields)
+	default: // add_comments
+		return decideComments(tool, top)
+	}
+}
+
+// decideElements checks every element of top[key], an array of objects, and
+// reports the forbidden fields of all of them together, else the first
+// unknown field. Any other top-level key is refused first: the tools' JSON
+// decoding matches a key case-insensitively, so an "Updates" beside "updates"
+// could carry what the check never read.
+func decideElements(tool string, top map[string]json.RawMessage, key string, allowed []string) UnattendedDecision {
+	for _, field := range sortedKeys(top) {
+		if field != key {
+			return refuseUnattended(RunRefusedUnknownField, "tool", tool, "field", field)
+		}
+	}
+	var elements []map[string]json.RawMessage
+	if err := json.Unmarshal(top[key], &elements); err != nil {
+		return refuseUnattended(RunRefusedInput, "tool", tool)
+	}
+	forbidden := map[string]bool{}
+	firstUnknown := ""
+	for _, element := range elements {
+		if element == nil {
+			return refuseUnattended(RunRefusedInput, "tool", tool)
+		}
+		for _, field := range sortedKeys(element) {
+			switch {
+			case slices.Contains(unattendedForbiddenFields, field):
+				forbidden[field] = true
+			case !slices.Contains(allowed, field) && firstUnknown == "":
+				firstUnknown = field
+			}
+		}
+	}
+	if len(forbidden) > 0 {
+		fields := make([]string, 0, len(forbidden))
+		for f := range forbidden {
+			fields = append(fields, f)
+		}
+		sort.Strings(fields)
+		return refuseUnattended(RunRefusedFields, "tool", tool, "fields", strings.Join(fields, ", "))
+	}
+	if firstUnknown != "" {
+		return refuseUnattended(RunRefusedUnknownField, "tool", tool, "field", firstUnknown)
+	}
+	return UnattendedDecision{Allow: true}
+}
+
+// decideComments allows add_comments unless it carries edits of existing comments.
+func decideComments(tool string, top map[string]json.RawMessage) UnattendedDecision {
+	if raw, ok := top["edits"]; ok {
+		var edits []json.RawMessage
+		if err := json.Unmarshal(raw, &edits); err != nil {
+			return refuseUnattended(RunRefusedInput, "tool", tool)
+		}
+		if len(edits) > 0 {
+			return refuseUnattended(RunRefusedCommentEdit)
+		}
+	}
+	for _, field := range sortedKeys(top) {
+		if field != "comments" && field != "edits" {
+			return refuseUnattended(RunRefusedUnknownField, "tool", tool, "field", field)
+		}
+	}
+	return UnattendedDecision{Allow: true}
+}
+
+// refuseUnattended builds a refusal; kv are alternating param names and values.
+func refuseUnattended(reason string, kv ...string) UnattendedDecision {
+	var params map[string]string
+	if len(kv) > 0 {
+		params = make(map[string]string, len(kv)/2)
+		for i := 0; i+1 < len(kv); i += 2 {
+			params[kv[i]] = kv[i+1]
+		}
+	}
+	return UnattendedDecision{Reason: reason, Params: params}
+}
+
+// Message is the English text the model reads when the call is refused, and ""
+// when it is allowed.
+func (d UnattendedDecision) Message() string {
+	if d.Allow {
+		return ""
+	}
+	const handOff = " Leave this change to a person and say so in your hand-off."
+	switch d.Reason {
+	case RunRefusedFields:
+		return fmt.Sprintf("An unattended run may not set %s with %s; a person decides those.%s",
+			d.Params["fields"], d.Params["tool"], handOff)
+	case RunRefusedUnknownField:
+		return fmt.Sprintf("An unattended run may not use the field %q of %s: it is not one the rule allows.%s",
+			d.Params["field"], d.Params["tool"], handOff)
+	case RunRefusedCommentEdit:
+		return "An unattended run may add comments but not edit existing ones." + handOff
+	case RunRefusedTool:
+		return fmt.Sprintf("An unattended run may not use %s.%s", d.Params["tool"], handOff)
+	case RunRefusedInput:
+		return fmt.Sprintf("The input of %s is missing or too large to check, so an unattended run may not make this call.%s",
+			d.Params["tool"], handOff)
+	}
+	return "An unattended run may not make this call." + handOff
+}
+
+func sortedKeys(m map[string]json.RawMessage) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

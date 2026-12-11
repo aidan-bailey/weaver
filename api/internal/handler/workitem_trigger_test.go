@@ -3,6 +3,9 @@ package handler
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
@@ -50,4 +53,162 @@ func TestUpdateWorkItem_Handler_RunsTransitionActions(t *testing.T) {
 	if got := w["reason_params"].(map[string]interface{})["max"]; got != "49152" {
 		t.Errorf("reason_params.max = %v, want 49152", got)
 	}
+}
+
+// The fakes below satisfy the service's exported interfaces, to wire a real
+// TransitionTriggerService and AssistantRunService behind the real handler.
+
+type skillTriggerActions struct{ list []model.TransitionAction }
+
+func (f *skillTriggerActions) ActionsFor(context.Context, uuid.UUID, string, string) ([]model.TransitionAction, error) {
+	return f.list, nil
+}
+
+type skillTriggerRenderer struct{}
+
+func (skillTriggerRenderer) RenderTransitionPrompt(context.Context, *model.AuthInfo, *model.WorkItem,
+	model.TransitionAction, string, string) (string, error) {
+	return "", nil
+}
+
+// skillTriggerSessions fails the test when the session executor is reached: a
+// skill action must never start a loom session.
+type skillTriggerSessions struct{ t *testing.T }
+
+func (f skillTriggerSessions) ApplyTransitionAction(context.Context, *model.AuthInfo, string, int,
+	model.TransitionAction, string, service.ActionMove) (*service.SessionDispatch, error) {
+	f.t.Error("a skill action reached the session executor")
+	return nil, nil
+}
+
+type skillTriggerRecorder struct{ t *testing.T }
+
+func (f skillTriggerRecorder) RecordRun(context.Context, service.TransitionRunInput) error {
+	f.t.Error("a skill action reached RecordRun")
+	return nil
+}
+
+type skillTriggerStatuses struct{}
+
+func (skillTriggerStatuses) ListStatuses(context.Context, uuid.UUID) ([]model.WorkflowStatus, error) {
+	return nil, nil
+}
+
+// skillRunStore keeps the queued runs.
+type skillRunStore struct{ runs []*model.AssistantRun }
+
+func (f *skillRunStore) Enqueue(_ context.Context, run *model.AssistantRun) (bool, error) {
+	f.runs = append(f.runs, run)
+	return true, nil
+}
+func (f *skillRunStore) GetByID(context.Context, uuid.UUID) (*model.AssistantRun, error) {
+	return nil, model.ErrNotFound
+}
+func (f *skillRunStore) ListQueued(context.Context, int) ([]model.AssistantRun, error) {
+	return nil, nil
+}
+func (f *skillRunStore) ListRunning(context.Context) ([]model.AssistantRun, error) { return nil, nil }
+func (f *skillRunStore) MarkRunning(context.Context, uuid.UUID, uuid.UUID, time.Time) (bool, error) {
+	return false, nil
+}
+func (f *skillRunStore) Requeue(context.Context, uuid.UUID) error { return nil }
+func (f *skillRunStore) EndQueued(context.Context, uuid.UUID, string, string, map[string]string, time.Time) (bool, error) {
+	return false, nil
+}
+func (f *skillRunStore) EndRunning(context.Context, uuid.UUID, string, string, map[string]string, time.Time) (bool, error) {
+	return false, nil
+}
+func (f *skillRunStore) AddRefusal(context.Context, uuid.UUID, model.AssistantRunRefusal) error {
+	return nil
+}
+
+// skillRunChats is an available assistant; the dispatcher never runs here.
+type skillRunChats struct{}
+
+func (skillRunChats) Available(context.Context) bool { return true }
+func (skillRunChats) EnsureRunChat(context.Context, uuid.UUID, uuid.UUID) (uuid.UUID, error) {
+	return uuid.New(), nil
+}
+func (skillRunChats) StartRun(context.Context, uuid.UUID, service.AssistantRunTurn) error { return nil }
+func (skillRunChats) StopRun(context.Context, uuid.UUID) error                            { return nil }
+func (skillRunChats) StopIdleChat(context.Context, uuid.UUID) bool                        { return false }
+func (skillRunChats) RunInFlight(context.Context, uuid.UUID) (bool, error)                { return false, nil }
+func (skillRunChats) ReattachRun(uuid.UUID, uuid.UUID)                                    {}
+
+type skillRunSkills struct{}
+
+func (skillRunSkills) Find(_ context.Context, _ *model.AuthInfo, _, _ string, _ bool, name string) (*model.AssistantSkill, error) {
+	return &model.AssistantSkill{Name: name}, nil
+}
+func (skillRunSkills) InEffect(context.Context, *model.AuthInfo, string, string) (*model.AssistantSkillsInEffect, error) {
+	return &model.AssistantSkillsInEffect{}, nil
+}
+
+type skillRunItemRefs struct{}
+
+func (skillRunItemRefs) GetItemRefByWorkItem(_ context.Context, id uuid.UUID) (*model.AssistantItemRef, error) {
+	return &model.AssistantItemRef{WorkItemID: id, Namespace: "default", ProjectKey: "TEST", Number: 1}, nil
+}
+
+func TestWorkItemUpdate_AssistantSkillActionNeedsAdmin(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	skill := "triage"
+	action := model.TransitionAction{
+		ID: uuid.New(), ActionType: model.TransitionActionRunAssistantSkill,
+		SessionPolicy: model.SessionPolicyItemChat, SkillName: &skill, Enabled: true,
+	}
+	store := &skillRunStore{}
+	runs := service.NewAssistantRunService(service.AssistantRunDeps{
+		Runs: store, Chats: skillRunChats{}, Skills: skillRunSkills{}, ItemRefs: skillRunItemRefs{},
+	})
+	env.handler.items.SetTransitionTrigger(newSkillTrigger(t, env, action, runs))
+
+	// A member assignee's move is refused, and nothing is queued.
+	item := env.addItem(t, env.projectID, "needs admin")
+	env.itemRepo.items[item.ID].AssigneeID = &env.info.UserID
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+	warnings, _ := data["warnings"].([]interface{})
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want one", data["warnings"])
+	}
+	w := warnings[0].(map[string]interface{})
+	if w["code"] != "transition_action_failed" {
+		t.Errorf("code = %v, want transition_action_failed", w["code"])
+	}
+	if got := w["params"].(map[string]interface{})["reason"]; got != "transition_action_needs_admin" {
+		t.Errorf("params.reason = %v, want transition_action_needs_admin", got)
+	}
+	if len(store.runs) != 0 {
+		t.Fatalf("queued runs = %d, want 0", len(store.runs))
+	}
+
+	// The same move by an admin assignee queues one run.
+	env.info.GlobalRole = model.RoleAdmin
+	item2 := env.addItem(t, env.projectID, "admin move")
+	env.itemRepo.items[item2.ID].AssigneeID = &env.info.UserID
+	data = env.patchItem(t, item2.ItemNumber, `{"status":"in_progress"}`)
+	if ws, _ := data["warnings"].([]interface{}); len(ws) != 0 {
+		t.Fatalf("warnings = %v, want none", ws)
+	}
+	if len(store.runs) != 1 {
+		t.Fatalf("queued runs = %d, want 1", len(store.runs))
+	}
+	if r := store.runs[0]; r.WorkItemID != item2.ID || r.UserID != env.info.UserID || r.SkillName != "triage" || r.Message != "/triage" {
+		t.Errorf("queued run = %+v", r)
+	}
+}
+
+func newSkillTrigger(t *testing.T, env *workItemTestEnv, action model.TransitionAction, runs service.TriggerAssistantRuns) *service.TransitionTriggerService {
+	t.Helper()
+	trig := service.NewTransitionTriggerService(service.TransitionTriggerDeps{
+		Actions:  &skillTriggerActions{list: []model.TransitionAction{action}},
+		Renderer: skillTriggerRenderer{},
+		Sessions: skillTriggerSessions{t},
+		Recorder: skillTriggerRecorder{t},
+		Events:   env.eventRepo,
+		Statuses: skillTriggerStatuses{},
+	})
+	trig.SetAssistantRuns(runs)
+	return trig
 }

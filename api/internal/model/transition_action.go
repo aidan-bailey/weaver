@@ -11,6 +11,9 @@ const (
 	TransitionActionStartSession  = "start_session"
 	TransitionActionPromptSession = "prompt_session"
 	TransitionActionEndSession    = "end_session"
+	// TransitionActionRunAssistantSkill runs an assistant skill on the work
+	// item, unattended, in the item's chat.
+	TransitionActionRunAssistantSkill = "run_assistant_skill"
 )
 
 // Session policies: how an action treats the work item's active agent session.
@@ -24,6 +27,9 @@ const (
 	SessionPolicyReuseOrNew = "reuse_or_new"
 	// SessionPolicyEnd optionally sends a final prompt, then ends the active session.
 	SessionPolicyEnd = "end"
+	// SessionPolicyItemChat runs in the work item's assistant chat, the only
+	// policy of a run_assistant_skill action.
+	SessionPolicyItemChat = "item_chat"
 )
 
 // TransitionActionContextFields lists the work item data an action can send
@@ -62,6 +68,7 @@ type TransitionAction struct {
 	ContextFields       []string   `json:"context_fields"`
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
+	SkillName           *string    `json:"skill_name"`      // nil unless run_assistant_skill
 	AllowHomeRepo       bool       `json:"allow_home_repo"` // start_session only: run in the project's home repository when the item has none or several
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
@@ -71,11 +78,12 @@ type TransitionAction struct {
 }
 
 // TransitionActionTypeRule is what one action type allows: the session
-// policies it can run with, and whether it needs a prompt.
+// policies it can run with, and whether it needs a prompt or a skill.
 type TransitionActionTypeRule struct {
 	Type            string   `json:"type"`
 	SessionPolicies []string `json:"session_policies"`
 	PromptRequired  bool     `json:"prompt_required"`
+	SkillRequired   bool     `json:"skill_required"`
 }
 
 // TransitionActionOptions is the rule set that validates a transition action,

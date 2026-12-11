@@ -9,6 +9,7 @@ import {
   type SettingField,
   type TransitionActionsSave,
 } from '@/utils/transitionActionApproval'
+import { defaultPolicy } from '@/utils/transitionActions'
 
 const COLLAPSED_LINES = 12
 
@@ -20,6 +21,7 @@ const fieldLabel = (t: TFunction, v: string) => t(`admin.workflowActions.fields.
 
 const FIELD_LABEL_KEY: Record<SettingField, string> = {
   action_type: 'admin.workflowActions.actionType',
+  skill_name: 'assistant.actionCard.skillName',
   session_policy: 'admin.workflowActions.sessionPolicy',
   context_fields: 'admin.workflowActions.contextFields',
   enabled: 'admin.workflowActions.enabled',
@@ -31,6 +33,9 @@ function settingValue(t: TFunction, field: SettingField, value: unknown): string
   switch (field) {
     case 'action_type':
       return typeLabel(t, String(value))
+    case 'skill_name':
+      // A skill is named without its slash; show it as it is typed in the chat.
+      return typeof value === 'string' && value !== '' ? `/${value}` : t('assistant.actionCard.none')
     case 'session_policy':
       return policyLabel(t, String(value))
     case 'context_fields': {
@@ -100,10 +105,11 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
   switch (edit.kind) {
     case 'create': {
       const f = edit.fields
-      const defaultPolicy = f.action_type === 'end_session' ? 'end' : 'reuse_or_new'
+      // The model may send a type the app doesn't know; the server judges it, so fall back to the common default.
+      const fallbackPolicy = defaultPolicy(f.action_type) ?? 'reuse_or_new'
       const policy = f.session_policy
         ? policyLabel(t, f.session_policy)
-        : t('assistant.actionCard.defaultPolicy', { policy: policyLabel(t, defaultPolicy) })
+        : t('assistant.actionCard.defaultPolicy', { policy: policyLabel(t, fallbackPolicy) })
       const contextFields =
         f.context_fields && f.context_fields.length > 0
           ? f.context_fields.map((c) => fieldLabel(t, c)).join(', ')
@@ -112,6 +118,7 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
         <>
           <ActionHead>{t('assistant.actionCard.newAction')}</ActionHead>
           <Row label={t('admin.workflowActions.actionType')}>{typeLabel(t, f.action_type)}</Row>
+          {f.skill_name && <Row label={t('assistant.actionCard.skillName')}>{settingValue(t, 'skill_name', f.skill_name)}</Row>}
           <Row label={t('admin.workflowActions.sessionPolicy')}>{policy}</Row>
           <Row label={t('admin.workflowActions.contextFields')}>{contextFields}</Row>
           <Row label={t('admin.workflowActions.enabled')}>

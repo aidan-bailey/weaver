@@ -62,10 +62,14 @@ type CreateTransitionActionInput struct {
 	PostOutputAsComment *bool
 	AllowHomeRepo       *bool
 	Enabled             *bool
+	// SkillName names the assistant skill a run_assistant_skill action runs.
+	SkillName *string
 }
 
 // UpdateTransitionActionInput holds a partial update: nil fields are kept.
-// An empty Prompt clears it, and a non-nil empty ContextFields clears them.
+// An empty Prompt or SkillName clears it, and a non-nil empty ContextFields
+// clears them. Changing a skill action to another type clears its skill unless
+// SkillName says otherwise.
 type UpdateTransitionActionInput struct {
 	ActionType          *string
 	Prompt              *string
@@ -74,6 +78,7 @@ type UpdateTransitionActionInput struct {
 	PostOutputAsComment *bool
 	AllowHomeRepo       *bool
 	Enabled             *bool
+	SkillName           *string
 }
 
 // List returns a transition's actions in run order, disabled ones included.
@@ -98,11 +103,14 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 	if err != nil {
 		return nil, err
 	}
-	post := !taken
+	// A skill action never posts: its run reports through the item chat. An
+	// explicit true is refused by normalizeAndValidate, not as "taken".
+	skill := input.ActionType == model.TransitionActionRunAssistantSkill
+	post := !taken && !skill
 	if input.PostOutputAsComment != nil {
 		post = *input.PostOutputAsComment
 	}
-	if post && taken {
+	if post && taken && !skill {
 		return nil, errPostOutputTaken()
 	}
 
@@ -116,6 +124,7 @@ func (s *TransitionActionService) Create(ctx context.Context, info *model.AuthIn
 		PostOutputAsComment: post,
 		AllowHomeRepo:       input.AllowHomeRepo != nil && *input.AllowHomeRepo,
 		Enabled:             input.Enabled == nil || *input.Enabled,
+		SkillName:           input.SkillName,
 	}
 	if a.SessionPolicy == "" {
 		a.SessionPolicy = defaultSessionPolicy(a.ActionType)
@@ -151,7 +160,13 @@ func (s *TransitionActionService) Update(ctx context.Context, info *model.AuthIn
 	}
 
 	if input.ActionType != nil {
+		if a.ActionType == model.TransitionActionRunAssistantSkill && *input.ActionType != a.ActionType && input.SkillName == nil {
+			a.SkillName = nil
+		}
 		a.ActionType = *input.ActionType
+	}
+	if input.SkillName != nil {
+		a.SkillName = input.SkillName
 	}
 	if input.Prompt != nil {
 		a.Prompt = input.Prompt
@@ -276,6 +291,7 @@ func (s *TransitionActionService) Options(_ context.Context, info *model.AuthInf
 			Type:            t,
 			SessionPolicies: slices.Clone(allowedSessionPolicies[t]),
 			PromptRequired:  promptRequired(t),
+			SkillRequired:   t == model.TransitionActionRunAssistantSkill,
 		})
 	}
 	return &model.TransitionActionOptions{
@@ -326,10 +342,13 @@ func actionNotFound() error {
 // defaultSessionPolicy is the policy an action takes when none is given:
 // reuse_or_new lets a start or prompt action pick up where an earlier
 // transition left off (a move back from In Review), and end is the only
-// policy an end_session can have.
+// policy an end_session can have, as item_chat is for a skill action.
 func defaultSessionPolicy(actionType string) string {
-	if actionType == model.TransitionActionEndSession {
+	switch actionType {
+	case model.TransitionActionEndSession:
 		return model.SessionPolicyEnd
+	case model.TransitionActionRunAssistantSkill:
+		return model.SessionPolicyItemChat
 	}
 	return model.SessionPolicyReuseOrNew
 }
@@ -339,6 +358,8 @@ var allowedSessionPolicies = map[string][]string{
 	model.TransitionActionStartSession:  {model.SessionPolicyNew, model.SessionPolicyReuseOrNew},
 	model.TransitionActionPromptSession: {model.SessionPolicyReuse, model.SessionPolicyReuseOrNew},
 	model.TransitionActionEndSession:    {model.SessionPolicyEnd},
+
+	model.TransitionActionRunAssistantSkill: {model.SessionPolicyItemChat},
 }
 
 // transitionActionTypeOrder is the order Options lists the action types in.
@@ -346,19 +367,24 @@ var transitionActionTypeOrder = []string{
 	model.TransitionActionStartSession,
 	model.TransitionActionPromptSession,
 	model.TransitionActionEndSession,
+	model.TransitionActionRunAssistantSkill,
 }
 
-// promptRequired reports whether an action of this type needs a prompt: every
-// type but end_session, whose prompt is an optional final message.
+// promptRequired reports whether an action of this type needs a prompt: the
+// start and prompt types. end_session's is an optional final message, and a
+// skill action's prompt is the skill itself.
 func promptRequired(actionType string) bool {
-	return actionType != model.TransitionActionEndSession
+	return actionType != model.TransitionActionEndSession && actionType != model.TransitionActionRunAssistantSkill
 }
 
-// normalizeAndValidate stores a blank prompt as nil and a nil field list as
-// empty, then checks the action can run.
+// normalizeAndValidate stores a blank prompt or skill as nil and a nil field
+// list as empty, then checks the action can run.
 func normalizeAndValidate(a *model.TransitionAction) error {
 	if a.Prompt != nil && strings.TrimSpace(*a.Prompt) == "" {
 		a.Prompt = nil
+	}
+	if a.SkillName != nil && strings.TrimSpace(*a.SkillName) == "" {
+		a.SkillName = nil
 	}
 	if a.ContextFields == nil {
 		a.ContextFields = []string{}
@@ -375,6 +401,9 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	}
 	if !slices.Contains(policies, a.SessionPolicy) {
 		return errTransitionPolicyMismatch(a.ActionType, a.SessionPolicy)
+	}
+	if err := validateTransitionActionSkill(a); err != nil {
+		return err
 	}
 	if a.AllowHomeRepo && a.ActionType != model.TransitionActionStartSession {
 		return model.NewKeyedError(model.ErrValidation, "transition_action_home_repo_type",
@@ -409,9 +438,40 @@ func normalizeAndValidate(a *model.TransitionAction) error {
 	return nil
 }
 
+// validateTransitionActionSkill checks the skill-related rules: a skill action
+// names a valid skill and sends no context fields and posts nothing, and no
+// other type names a skill.
+func validateTransitionActionSkill(a *model.TransitionAction) error {
+	typeParam := map[string]string{"type": a.ActionType}
+	if a.ActionType != model.TransitionActionRunAssistantSkill {
+		if a.SkillName != nil {
+			return model.NewKeyedError(model.ErrValidation, "transition_action_skill_unsupported",
+				fmt.Sprintf("a %s action does not run a skill", a.ActionType), typeParam)
+		}
+		return nil
+	}
+	if a.SkillName == nil {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_skill_required",
+			"a run_assistant_skill action needs a skill", nil)
+	}
+	if !assistantSkillNamePattern.MatchString(*a.SkillName) {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_skill_invalid",
+			fmt.Sprintf("%q is not a valid skill name", *a.SkillName), map[string]string{"skill": *a.SkillName})
+	}
+	if len(a.ContextFields) > 0 {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_context_fields_unsupported",
+			fmt.Sprintf("a %s action sends no context fields", a.ActionType), typeParam)
+	}
+	if a.PostOutputAsComment {
+		return model.NewKeyedError(model.ErrValidation, "transition_action_post_output_unsupported",
+			fmt.Sprintf("a %s action does not post its output as a comment", a.ActionType), typeParam)
+	}
+	return nil
+}
+
 func isSessionPolicy(p string) bool {
 	switch p {
-	case model.SessionPolicyNew, model.SessionPolicyReuse, model.SessionPolicyReuseOrNew, model.SessionPolicyEnd:
+	case model.SessionPolicyNew, model.SessionPolicyReuse, model.SessionPolicyReuseOrNew, model.SessionPolicyEnd, model.SessionPolicyItemChat:
 		return true
 	}
 	return false

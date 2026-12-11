@@ -14,7 +14,7 @@ import (
 
 const transitionActionColumns = `a.id, a.transition_id, a.action_type, a.prompt, a.context_fields,
 	a.session_policy, a.post_output_as_comment, a.allow_home_repo, a.enabled, a.position, a.created_by,
-	a.created_at, a.updated_at`
+	a.created_at, a.updated_at, a.skill_name`
 
 // transitionScopeQuery finds a transition only within the given workflow.
 const transitionScopeQuery = `SELECT t.id, t.workflow_id, t.from_status, t.to_status, t.name, w.project_id
@@ -42,14 +42,14 @@ const nextTransitionActionPositionQuery = `SELECT COALESCE(MAX(position) + 1, 0)
 
 const insertTransitionActionQuery = `INSERT INTO workflow_transition_actions
 	(id, transition_id, action_type, prompt, context_fields, session_policy,
-	 post_output_as_comment, allow_home_repo, enabled, position, created_by)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	 post_output_as_comment, allow_home_repo, enabled, position, created_by, skill_name)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	RETURNING created_at, updated_at`
 
 const updateTransitionActionQuery = `UPDATE workflow_transition_actions
 	SET action_type = $1, prompt = $2, context_fields = $3, session_policy = $4,
-	    post_output_as_comment = $5, allow_home_repo = $6, enabled = $7, updated_at = now()
-	WHERE id = $8 AND transition_id = $9`
+	    post_output_as_comment = $5, allow_home_repo = $6, enabled = $7, skill_name = $8, updated_at = now()
+	WHERE id = $9 AND transition_id = $10`
 
 const deleteTransitionActionQuery = `DELETE FROM workflow_transition_actions WHERE id = $1 AND transition_id = $2`
 
@@ -141,7 +141,7 @@ func (r *TransitionActionRepository) Create(ctx context.Context, a *model.Transi
 	}
 	err = tx.QueryRowContext(ctx, insertTransitionActionQuery,
 		a.ID, a.TransitionID, a.ActionType, a.Prompt, pq.Array(a.ContextFields), a.SessionPolicy,
-		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.Position, a.CreatedBy,
+		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.Position, a.CreatedBy, a.SkillName,
 	).Scan(&a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("inserting transition action: %w", err)
@@ -156,7 +156,7 @@ func (r *TransitionActionRepository) Create(ctx context.Context, a *model.Transi
 func (r *TransitionActionRepository) Update(ctx context.Context, a *model.TransitionAction) error {
 	res, err := r.db.ExecContext(ctx, updateTransitionActionQuery,
 		a.ActionType, a.Prompt, pq.Array(a.ContextFields), a.SessionPolicy,
-		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.ID, a.TransitionID)
+		a.PostOutputAsComment, a.AllowHomeRepo, a.Enabled, a.SkillName, a.ID, a.TransitionID)
 	if err != nil {
 		return fmt.Errorf("updating transition action: %w", err)
 	}
@@ -260,9 +260,10 @@ func scanTransitionAction(row interface{ Scan(dest ...any) error }) (*model.Tran
 	var prompt sql.NullString
 	var fields pq.StringArray
 	var createdBy uuid.NullUUID
+	var skillName sql.NullString
 	if err := row.Scan(&a.ID, &a.TransitionID, &a.ActionType, &prompt, &fields,
 		&a.SessionPolicy, &a.PostOutputAsComment, &a.AllowHomeRepo, &a.Enabled, &a.Position, &createdBy,
-		&a.CreatedAt, &a.UpdatedAt); err != nil {
+		&a.CreatedAt, &a.UpdatedAt, &skillName); err != nil {
 		return nil, err
 	}
 	if prompt.Valid {
@@ -271,6 +272,9 @@ func scanTransitionAction(row interface{ Scan(dest ...any) error }) (*model.Tran
 	a.ContextFields = []string(fields)
 	if a.ContextFields == nil {
 		a.ContextFields = []string{}
+	}
+	if skillName.Valid {
+		a.SkillName = &skillName.String
 	}
 	if createdBy.Valid {
 		a.CreatedBy = &createdBy.UUID

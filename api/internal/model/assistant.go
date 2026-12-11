@@ -35,6 +35,17 @@ type AssistantConversation struct {
 	Temporary       bool
 }
 
+// AssistantRunRef ties a run's user message to the run and the move that
+// queued it. It is stored on the message as JSON.
+type AssistantRunRef struct {
+	ID       uuid.UUID  `json:"id"`
+	ActionID *uuid.UUID `json:"action_id,omitempty"`
+	From     string     `json:"from"`
+	To       string     `json:"to"`
+	FromName string     `json:"from_name"`
+	ToName   string     `json:"to_name"`
+}
+
 // AssistantItemRef is the work item a conversation is bound to.
 type AssistantItemRef struct {
 	WorkItemID uuid.UUID

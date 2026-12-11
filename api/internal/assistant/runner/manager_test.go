@@ -590,6 +590,40 @@ func TestManager_ApprovalDeny(t *testing.T) {
 	}
 }
 
+// A denial gives the model the answer's own message when it has one, and the
+// default otherwise.
+func TestManagerAnswer_UsesTheGivenDenyMessage(t *testing.T) {
+	h := newHarness(t, nil)
+	r, first := startWrite(t, h)
+	type verdict struct {
+		allow bool
+		msg   string
+	}
+	ask := func(wantRequests int, a assistant.ApprovalAnswer) verdict {
+		done := make(chan verdict, 1)
+		go func() {
+			allow, msg := h.m.RequestApproval(context.Background(), h.conv, "update_items", json.RawMessage(`{"updates":[{"items":["TF-1"],"status":"Done"}]}`))
+			done <- verdict{allow, msg}
+		}()
+		evs := r.waitFor(t, assistant.EventApprovalRequested, wantRequests)
+		id := lastOf(evs, assistant.EventApprovalRequested).ApprovalID
+		if err := h.m.Answer(context.Background(), h.conv, id, a); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+	if got := ask(2, assistant.ApprovalAnswer{Allow: false, Message: "refused: status"}); got != (verdict{false, "refused: status"}) {
+		t.Fatalf("given message: %+v", got)
+	}
+	if got := ask(3, assistant.ApprovalAnswer{Allow: false}); got != (verdict{false, "the user denied this action"}) {
+		t.Fatalf("empty message: %+v", got)
+	}
+	if err := h.m.Answer(context.Background(), h.conv, first.ApprovalID, assistant.ApprovalAnswer{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitFor(t, assistant.EventTurnDone, 1)
+}
+
 func TestManager_ApprovalTimeout(t *testing.T) {
 	h := newHarness(t, func(c *Config) { c.ApprovalTimeout = 50 * time.Millisecond })
 	h.send(t, "write it", "")

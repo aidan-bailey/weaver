@@ -2,7 +2,7 @@
 
 **Symptom:** you need a spec's result against the real API and Postgres (a new SQL query, a view, a filter), and `make test-e2e` runs every spec, or a targeted run reports `N did not run` after unrelated `admin` failures.
 
-**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin` and on `admin-assistant` (the one spec `assistant-agentic-workflow`, which runs after `admin`).
+**Cause:** Go tests stop at the repository interfaces, so no Go test executes SQL; only E2E does. `scripts/e2e-docker.sh` runs the whole suite, and Playwright runs a spec's project dependencies first: `chromium` depends on `chromium-setup`, which depends on all of `admin`, on `admin-assistant` (the one spec `assistant-agentic-workflow`, which runs after `admin`) and on `admin-assistant-runs` (the one spec `assistant-runs`, which runs after `admin-assistant`).
 
 **Rule:** prove a new query with a spec under `test/e2e/tests/`, and iterate on it with the procedure below; finish with the full `make test-e2e`.
 
@@ -46,6 +46,7 @@ Run it through `loom job run`; the build takes a few minutes, each spec run seco
 - **A serial spec (`test.describe.configure({ mode: 'serial' })`, as `test/e2e/tests/admin/assistant.spec.ts` is) skips every test after its first failure, reported as `N did not run`.** To watch several of its tests fail against a patched build, run each with its own `-g`.
 - **Playwright strips a spec's types without checking them,** so a property its helper's return type lacks runs as `undefined` and fails as a locator that matches nothing. The E2E package has no TypeScript of its own: typecheck with `web/node_modules/.bin/tsc --noEmit -p test/e2e` and read only the files you changed, since the tree has type errors elsewhere.
 - **A spec that fails before it reaches your change may fail on `main` too.** Read its `test-results/<test>/error-context.md` page snapshot for the state the page was really in, then run the same `--repeat-each=3 --retries=0` against the base commit: export it with `git archive <base> | tar -x -C <dir>` and run this procedure there under another project name.
+- **The pages label a built-in status (`backlog`, `open`, …) from their own translations, whatever display name the workflow gives it.** A workflow whose `open` is named "Triaged" shows "Open" in the item page's status select and the Activity tab, while text the API renders from the workflow (the assistant run's badge) shows "Triaged": select and assert by the translated label on the page. A status name with no translation (`workitems.statuses.<name>` in `web/src/i18n/en.json`) shows its display name.
 
 ## What the gates won't tell you
 

@@ -11,6 +11,7 @@ import {
   promptLength,
   promptRequired,
   untickedContextFields,
+  usesSession,
 } from '@/utils/transitionActions'
 
 interface PromptEditorProps {
@@ -46,7 +47,9 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
     errorText = t('errors.transition_action_unknown_placeholder', { placeholder: error.name })
   }
 
-  const unticked = untickedContextFields(value, contextFields)
+  // A skill action sends no context fields, so there is nothing to tick and no context placeholder to offer.
+  const hasContext = usesSession(actionType)
+  const unticked = hasContext ? untickedContextFields(value, contextFields) : []
 
   function insert(name: string) {
     const el = textareaRef.current
@@ -92,7 +95,11 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
               <span className="text-red-500" aria-hidden="true"> *</span>
             </>
           ) : (
-            t('admin.workflowActions.promptOptional')
+            t(
+              actionType === 'run_assistant_skill'
+                ? 'admin.workflowActions.skillExtraPrompt'
+                : 'admin.workflowActions.promptOptional',
+            )
           )}
         </label>
         <textarea
@@ -120,7 +127,7 @@ export function PromptEditor({ value, onChange, actionType, contextFields, showR
         </p>
       )}
       <div className="space-y-2">
-        {group(t('admin.workflowActions.placeholderGroupContext'), CONTEXT_FIELDS)}
+        {hasContext && group(t('admin.workflowActions.placeholderGroupContext'), CONTEXT_FIELDS)}
         {group(t('admin.workflowActions.placeholderGroupItem'), ITEM_PLACEHOLDERS)}
       </div>
       <p className="text-xs text-gray-500 dark:text-gray-400">

@@ -41,6 +41,7 @@ type TransitionAction struct {
 	Prompt              *string  `json:"prompt"`
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       string   `json:"session_policy"`
+	SkillName           *string  `json:"skill_name"`
 	PostOutputAsComment bool     `json:"post_output_as_comment"`
 	AllowHomeRepo       bool     `json:"allow_home_repo"`
 	Enabled             bool     `json:"enabled"`
@@ -52,6 +53,7 @@ type TransitionActionTypeRule struct {
 	Type            string   `json:"type"`
 	SessionPolicies []string `json:"session_policies"`
 	PromptRequired  bool     `json:"prompt_required"`
+	SkillRequired   bool     `json:"skill_required"`
 }
 
 // TransitionActionOptions is the rule set that validates a transition action.
@@ -160,7 +162,7 @@ func (c *Client) ReorderTransitionActions(workflowID, transitionID string, actio
 // "prompt": "" or "context_fields": [] clears the field.
 func actionBody(args map[string]any) (map[string]any, error) {
 	body := map[string]any{}
-	for _, key := range []string{"action_type", "session_policy", "prompt"} {
+	for _, key := range []string{"action_type", "session_policy", "prompt", "skill_name"} {
 		v, ok := args[key]
 		if !ok {
 			continue
@@ -218,12 +220,16 @@ func formatTransitionAction(sb *strings.Builder, a TransitionAction) {
 	if !a.Enabled {
 		state = "disabled"
 	}
+	session := "session policy " + a.SessionPolicy
+	if a.SkillName != nil && *a.SkillName != "" {
+		session = "skill /" + *a.SkillName
+	}
 	home := ""
 	if a.ActionType == "start_session" {
 		home = fmt.Sprintf(", may run in the home repository: %t", a.AllowHomeRepo)
 	}
-	fmt.Fprintf(sb, "- Action %s: %s, session policy %s, %s, position %d, post output as comment: %t%s\n",
-		a.ID, a.ActionType, a.SessionPolicy, state, a.Position, a.PostOutputAsComment, home)
+	fmt.Fprintf(sb, "- Action %s: %s, %s, %s, position %d, post output as comment: %t%s\n",
+		a.ID, a.ActionType, session, state, a.Position, a.PostOutputAsComment, home)
 	if len(a.ContextFields) == 0 {
 		sb.WriteString("  Context fields: none\n")
 	} else {
@@ -258,6 +264,9 @@ func formatActionRules(sb *strings.Builder, o *TransitionActionOptions) {
 		suffix := ""
 		if !r.PromptRequired {
 			suffix = " (prompt optional)"
+		}
+		if r.SkillRequired {
+			suffix += " (skill required)"
 		}
 		fmt.Fprintf(sb, "- %s: %s%s\n", r.Type, strings.Join(r.SessionPolicies, ", "), suffix)
 	}

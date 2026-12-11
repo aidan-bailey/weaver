@@ -428,7 +428,8 @@ func main() {
 		triggerDeps.AgentUserEmail = loomCfg.AgentUser
 		triggerDeps.ActionTimeout = loomCfg.TransitionActionTimeout
 	}
-	workItemService.SetTransitionTrigger(service.NewTransitionTriggerService(triggerDeps))
+	transitionTrigger := service.NewTransitionTriggerService(triggerDeps)
+	workItemService.SetTransitionTrigger(transitionTrigger)
 
 	// Repository memories: Claude's memory topic files, kept for Loom. Writes
 	// by the Loom Agent user (LOOM_AGENT_USER) are recorded as Claude's.
@@ -466,8 +467,9 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid assistant configuration")
 	}
+	assistantRepo := repository.NewAssistantRepository(db)
 	assistantDeps := service.AssistantDeps{
-		Repo:          repository.NewAssistantRepository(db),
+		Repo:          assistantRepo,
 		Settings:      systemSettingRepo,
 		KeyMinter:     authService,
 		KeyRevoker:    apiKeyRepo,
@@ -518,6 +520,25 @@ func main() {
 	})
 	assistantService := service.NewAssistantService(assistantDeps)
 	defer assistantService.Close()
+	// Unattended assistant runs (a transition's run_assistant_skill action):
+	// the queue and dispatcher exist only while the assistant is configured.
+	var assistantRuns *service.AssistantRunService
+	if assistantCfg != nil {
+		assistantRuns = service.NewAssistantRunService(service.AssistantRunDeps{
+			Runs:        repository.NewAssistantRunRepository(db),
+			Chats:       assistantService,
+			Skills:      assistantSkillService,
+			ItemRefs:    assistantRepo,
+			Items:       workItemRepo,
+			Users:       userRepo,
+			Comments:    workItemService,
+			Events:      workItemEventRepo,
+			Concurrency: assistantCfg.RunConcurrency,
+			Timeout:     assistantCfg.RunTimeout,
+		})
+		assistantService.SetRunHooks(assistantRuns)
+		transitionTrigger.SetAssistantRuns(assistantRuns)
+	}
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
 		if !service.AssistantSettingStopsChats(key, value) {
 			return
@@ -1246,10 +1267,22 @@ func main() {
 		log.Info().Str("addr", srv.Addr).Msg("http server listening")
 		errCh <- srv.ListenAndServe()
 	}()
-	// Follow the conversations the runner kept alive across an API restart.
+	// Follow the conversations the runner kept alive across an API restart,
+	// then start the run dispatcher. Recover goes first: it ends the runs a
+	// restart orphaned before ResumeConsumers re-adopts what is still running.
 	go func() {
+		if assistantRuns != nil {
+			if err := assistantRuns.Recover(ctx); err != nil {
+				log.Error().Err(err).Msg("recovering assistant runs")
+			}
+		}
 		if err := assistantService.ResumeConsumers(ctx); err != nil {
 			log.Error().Err(err).Msg("resuming AI assistant conversations")
+		}
+		if assistantRuns != nil {
+			go assistantRuns.Run(ctx)
+			// Runs queued before the restart go out now, not after the first interval.
+			assistantRuns.Wake()
 		}
 	}()
 	// Give loom its memory sync key, retrying until loom takes it.

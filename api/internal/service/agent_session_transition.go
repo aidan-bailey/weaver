@@ -97,6 +97,13 @@ func hasErrorKey(err error, key string) bool {
 // start stores.
 func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *model.AuthInfo,
 	projectKey string, itemNumber int, action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
+	// A skill action runs in the assistant's chat, through the trigger's run
+	// queue; a path that skips that branch must not start a loom session for it.
+	if action.ActionType == model.TransitionActionRunAssistantSkill {
+		return nil, model.NewKeyedError(model.ErrValidation, "transition_action_invalid_type",
+			fmt.Sprintf("a %s action does not run in an agent session", action.ActionType),
+			map[string]string{"type": action.ActionType})
+	}
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()
 	}

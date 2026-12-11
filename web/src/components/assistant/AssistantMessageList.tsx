@@ -163,6 +163,11 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
                       })}
                     </span>
                   )}
+                  {item.run && (
+                    <span className="mb-1 block w-fit rounded bg-white/20 px-1.5 py-0.5 text-xs font-medium" data-testid="assistant-user-run">
+                      {t('assistant.run.badge', { from: item.run.from_name, to: item.run.to_name })}
+                    </span>
+                  )}
                   {tagSegments(item.text ?? '', item.tags ?? []).map((seg, n) =>
                     seg.tag?.path ? (
                       <Link

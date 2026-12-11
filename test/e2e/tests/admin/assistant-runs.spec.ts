@@ -1,0 +1,193 @@
+import { randomUUID } from 'crypto';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { test as base, expect, getAdminToken } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { createAssistantAdmin, resetDock, setAssistantEnabled, stubTurns } from '../../lib/assistant';
+
+const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
+
+// A transition action that runs an assistant skill unattended (ADEVT-774): an admin moves
+// an item across the transition, the API queues a run and a dispatcher starts the mover's
+// chat on the item, and the stub runner plays the skill's tool calls (its stub-run and
+// stub-run-fail scripts). The API answers each approval itself, so the spec drives only the
+// move and the chat's transcript through the page; the rest is set up through the API.
+// The run belongs to the mover, who must be a system admin and the item's assignee, so the
+// spec runs as an admin of its own (see createAssistantAdmin). playwright.config.ts runs it
+// in its own project after admin-assistant, because both switch the global
+// assistant_enabled setting.
+let admin: { id: string; email: string; token: string } | undefined;
+
+const test = base.extend({
+  storageState: async ({}, use) => {
+    const state = {
+      cookies: [],
+      // Playwright's request fixture reads storageState too, before beforeAll has made the admin.
+      origins: admin ? [{ origin: BASE_URL, localStorage: [{ name: 'weaver_token', value: admin.token }] }] : [],
+    };
+    await use(state as any);
+  },
+});
+
+test.describe.configure({ mode: 'serial' });
+
+const STATUSES: api.WorkflowStatus[] = [
+  { name: 'backlog', display_name: 'Backlog', category: 'todo', position: 0 },
+  { name: 'open', display_name: 'Triaged', category: 'todo', position: 1 },
+];
+
+function specAdmin() {
+  if (!admin) throw new Error('the spec admin is created in beforeAll');
+  return admin;
+}
+
+let workflow: api.WorkflowDetail | undefined;
+let project: { id: string; key: string; name: string } | undefined;
+const skillIds: string[] = [];
+let actionId: string | undefined;
+
+function wf(): api.WorkflowDetail {
+  if (!workflow) throw new Error('the workflow is created in beforeAll');
+  return workflow;
+}
+
+function proj() {
+  if (!project) throw new Error('the project is created in beforeAll');
+  return project;
+}
+
+function forwardTransitionId(): string {
+  const t = wf().transitions.find((t) => t.from_status === 'backlog' && t.to_status === 'open');
+  if (!t) throw new Error('workflow has no backlog->open transition');
+  return t.id;
+}
+
+/** Adds the action running `skillName` on backlog → open, makes an item in Backlog assigned to the spec's admin, and returns it. */
+async function setUpMove(request: APIRequestContext, skillName: string) {
+  const action = await api.createTransitionAction(request, getAdminToken(), wf().id, forwardTransitionId(), {
+    action_type: 'run_assistant_skill',
+    skill_name: skillName,
+  });
+  actionId = action.id;
+  const item = await api.createWorkItem(request, specAdmin().token, proj().key, {
+    title: `Run ${skillName}`,
+    type: 'task',
+    assignee_id: specAdmin().id,
+  });
+  expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).status).toBe('backlog');
+  return item;
+}
+
+/**
+ * Moves the item to the `open` status on its page, through the status control. The page labels the built-in
+ * statuses from its own translations ("Open"), while the run's badge shows the workflow's display name ("Triaged").
+ */
+async function moveToOpen(page: Page, itemNumber: number): Promise<void> {
+  await page.goto(`/d/projects/${proj().key}/items/${itemNumber}`);
+  const sidebar = page.getByRole('complementary', { name: 'Properties' });
+  const statusSelect = sidebar.locator('div', { has: page.locator('> label', { hasText: /^Status$/ }) }).first().locator('select');
+  await expect(statusSelect).toHaveValue('backlog', { timeout: 15000 });
+  await statusSelect.selectOption({ label: 'Open' });
+  await expect(statusSelect).toHaveValue('open', { timeout: 15000 });
+}
+
+test.describe('AI assistant: transition action runs a skill', () => {
+  test.beforeAll(async ({ request }) => {
+    const suffix = randomUUID().slice(0, 8);
+    admin = await createAssistantAdmin(request, getAdminToken(), `e2e-asst-run-${suffix}@test.local`, `Assistant Run ${suffix}`);
+    await setAssistantEnabled(request, getAdminToken(), true);
+    for (const name of ['stub-run', 'stub-run-fail']) {
+      const skill = await api.createAssistantSkill(request, getAdminToken(), '/admin/assistant-skills', {
+        name,
+        description: `Stub skill ${name}`,
+        body: `Do what ${name} says.`,
+      });
+      skillIds.push(skill.id);
+    }
+    const created = await api.createWorkflow(request, getAdminToken(), {
+      name: `E2E Assistant Run Flow ${suffix}`,
+      statuses: STATUSES,
+      transitions: [
+        { from_status: 'backlog', to_status: 'open', name: 'Triage' },
+        { from_status: 'open', to_status: 'backlog', name: 'Untriage' },
+      ],
+    });
+    workflow = await api.getWorkflow(request, getAdminToken(), created.id);
+    project = await api.createProject(request, specAdmin().token, `AR${suffix.slice(0, 3).toUpperCase()}`, `E2E Assistant Run ${suffix}`);
+    // The API runs the item type's workflow and the board offers the project default's; point both at this one.
+    await api.setProjectTypeWorkflow(request, specAdmin().token, project.key, 'task', workflow.id);
+    await api.setProjectDefaultWorkflow(request, specAdmin().token, project.key, workflow.id);
+    await resetDock(request, specAdmin().token);
+  });
+
+  test.afterEach(async ({ request }) => {
+    if (actionId && workflow) {
+      await api.deleteTransitionAction(request, getAdminToken(), workflow.id, forwardTransitionId(), actionId).catch(() => {});
+    }
+    actionId = undefined;
+  });
+
+  test.afterAll(async ({ request }) => {
+    await setAssistantEnabled(request, getAdminToken(), false);
+    for (const id of skillIds) await api.deleteAssistantSkill(request, getAdminToken(), id).catch(() => {});
+    if (project) await api.deleteProject(request, specAdmin().token, project.key).catch(() => {});
+    if (workflow) await api.deleteWorkflow(request, getAdminToken(), workflow.id).catch(() => {});
+  });
+
+  test('moving an item runs the skill and only allowed changes land', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const item = await setUpMove(request, 'stub-run');
+    await moveToOpen(page, item.item_number);
+
+    await expect
+      .poll(async () => (await stubTurns(request)).some((t) => t.text.includes('<skill name="stub-run"') && t.key_email === specAdmin().email), { timeout: 60_000 })
+      .toBe(true);
+
+    // Only the priority and the new comment land; the status stays where the move put it.
+    await expect
+      .poll(async () => (await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).priority, { timeout: 60_000 })
+      .toBe('high');
+    await expect
+      .poll(async () => (await api.listComments(request, specAdmin().token, proj().key, item.item_number)).map((c) => c.body), { timeout: 60_000 })
+      .toContain('Stub run hand-off.');
+    expect((await api.getWorkItem(request, specAdmin().token, proj().key, item.item_number)).status).toBe('open');
+
+    // The page looked up the item's chat before the run made it and holds a draft; the open dock polls
+    // the chat list while it shows the draft, and the run's chat replaces it.
+    await page.getByTestId('assistant-toggle').click();
+    const panel = page.getByTestId('dock');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId('assistant-user-run')).toHaveText('Run by moving Backlog → Triaged', { timeout: 30_000 });
+    const resolved = panel.getByTestId('assistant-approval-resolved');
+    await expect(resolved).toHaveCount(4, { timeout: 30_000 });
+    await expect(resolved.filter({ hasText: "Approved by the move's rules" })).toHaveCount(2);
+    await expect(resolved.filter({ hasText: 'Refused: an unattended run may not change status' })).toHaveCount(1);
+    await expect(resolved.filter({ hasText: 'Refused: an unattended run may not edit existing comments' })).toHaveCount(1);
+    await expect(resolved.getByRole('button')).toHaveCount(0);
+    await expect(panel.getByTestId('assistant-approval')).toHaveCount(0);
+    await expect(panel.getByText('Run done.', { exact: true })).toBeVisible();
+  });
+
+  test('a failing run leaves a note', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    const item = await setUpMove(request, 'stub-run-fail');
+    await moveToOpen(page, item.item_number);
+
+    await expect
+      .poll(
+        async () => {
+          const comments = await api.listComments(request, specAdmin().token, proj().key, item.item_number);
+          return comments.some(
+            (c) => c.body.startsWith('**`/stub-run-fail` failed.**') && c.body.includes('it failed: the assistant reported an error (turn_failed).'),
+          );
+        },
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+
+    await page.reload();
+    await page.getByRole('button', { name: 'Activity', exact: true }).click();
+    await expect(
+      page.getByText('action 1 (Run assistant skill) failed on Backlog → Open: The assistant run failed (turn_failed)'),
+    ).toBeVisible({ timeout: 15000 });
+  });
+});

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -172,6 +173,8 @@ type AssistantService struct {
 	retryBase     time.Duration
 
 	hub *assistantHub
+	// runHooks hears when a run's turn ends (SetRunHooks); guarded by mu.
+	runHooks AssistantRunHooks
 
 	bg     context.Context
 	stopBg context.CancelFunc
@@ -202,8 +205,9 @@ type assistantState struct {
 	lastSeq      int64
 	epoch        string
 	consumer     context.CancelFunc
-	gen          int  // the running consumer's generation
-	restart      bool // a Send wants the ending consumer to keep reading
+	gen          int               // the running consumer's generation
+	restart      bool              // a Send wants the ending consumer to keep reading
+	run          *assistantRunMark // the run whose turn this is, if any
 }
 
 // NewAssistantService creates an AssistantService.
@@ -708,13 +712,9 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if err := s.gate(ctx, info); err != nil {
 		return nil, err
 	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil, model.NewKeyedError(model.ErrValidation, "assistant_text_empty", "the message is empty", nil)
-	}
-	if len(text) > assistantMaxText {
-		return nil, model.NewKeyedError(model.ErrValidation, "assistant_text_too_long",
-			"the message is longer than 16 KiB", map[string]string{"max": "16384"})
+	text, err := assistantTurnText(text)
+	if err != nil {
+		return nil, err
 	}
 	c, err := s.resolve(ctx, info, conv, true)
 	if err != nil {
@@ -723,6 +723,29 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	if c.temp {
 		pc = nil // a temp chat never sees the page: no preamble, no skill context
 	}
+	return s.send(ctx, info, c, text, pc, tags, nil)
+}
+
+// assistantTurnText trims a turn's text and refuses an empty or oversized one.
+func assistantTurnText(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", model.NewKeyedError(model.ErrValidation, "assistant_text_empty", "the message is empty", nil)
+	}
+	if len(text) > assistantMaxText {
+		return "", model.NewKeyedError(model.ErrValidation, "assistant_text_too_long",
+			"the message is longer than 16 KiB", map[string]string{"max": "16384"})
+	}
+	return text, nil
+}
+
+// send sends one turn of c, whose text is already checked. With run set the
+// turn is that run's: it always starts a fresh process (stopping a live one,
+// so no "approve for this chat" carries over), the conversation's state is
+// marked as the run's before SendTurn, and the stored message carries the
+// run. A mark a run left behind (its turn's end never read) is replaced, and
+// that stale run ends with chat_stopped.
+func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *assistantConv, text string, pc *model.AssistantPageContext, tags []model.AssistantTagRef, run *assistantRunMark) (*model.AssistantMessage, error) {
 	id, user := c.id, c.user
 	request, skill, err := s.invokedSkill(ctx, info, c, text, pc)
 	if err != nil {
@@ -745,12 +768,21 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	st.turnInFlight = true // claimed before SendTurn, so a fast turn_done cannot be lost
 	st.turnGen++
 	st.user = user
+	if run != nil {
+		run.turnGen = st.turnGen // marked before SendTurn, so the turn's first event is the run's
+	}
+	stale := takeRun(st)
+	st.run = run
 	s.mu.Unlock()
+	s.runChatStopped(id, stale)
 	sent := false
 	defer func() {
 		if !sent {
 			s.mu.Lock()
 			st.turnInFlight = false
+			if st.run == run {
+				st.run = nil
+			}
 			s.mu.Unlock()
 		}
 	}()
@@ -771,7 +803,12 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 		row.ClosedAt = nil
 	}
 	needKey := row.APIKeyID == nil
-	if !needKey {
+	if run != nil {
+		if err := s.retireForRun(ctx, id, row.APIKeyID); err != nil {
+			return nil, err
+		}
+		needKey = true
+	} else if !needKey {
 		live, err := s.runner.Live(ctx)
 		if err != nil {
 			return nil, runnerError("listing live conversations", err)
@@ -871,10 +908,15 @@ func (s *AssistantService) Send(ctx context.Context, info *model.AuthInfo, conv 
 	stored := struct {
 		Text  string                     `json:"text"`
 		Skill *model.AssistantSkillRef   `json:"skill,omitempty"`
+		Run   *model.AssistantRunRef     `json:"run,omitempty"`
 		Tags  []model.AssistantStoredTag `json:"tags,omitempty"`
 	}{Text: text, Tags: storedTags}
 	if skill != nil {
 		stored.Skill = &model.AssistantSkillRef{ID: skill.ID, Scope: skill.Scope, Name: skill.Name, Version: skill.Version}
+	}
+	if run != nil {
+		ref := run.ref
+		stored.Run = &ref
 	}
 	m := &model.AssistantMessage{ConversationID: id, UserID: user, Role: model.AssistantRoleUser,
 		Content: mustJSON(stored)}
@@ -1122,6 +1164,18 @@ func (s *AssistantService) Answer(ctx context.Context, info *model.AuthInfo, con
 	if err != nil {
 		return err
 	}
+	// A run's approvals are answered by the unattended rule alone: nobody
+	// else's answer reaches the runner while the chat carries a run's mark.
+	// The mark alone decides, since a reattached run has it before
+	// ResumeConsumers marks its turn in flight; turn_done, a crash and a
+	// failed send clear it.
+	s.mu.Lock()
+	st := s.states[c.id]
+	inRun := st != nil && st.run != nil
+	s.mu.Unlock()
+	if inRun {
+		return errAssistantApprovalGone
+	}
 	if err := s.runner.Answer(ctx, c.id, approvalID, a); err != nil {
 		return runnerError("answering assistant approval", err)
 	}
@@ -1153,26 +1207,34 @@ func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo, co
 	return nil
 }
 
-// dropState stops the conversation's consumer and forgets its live state.
+// dropState stops the conversation's consumer and forgets its live state. A
+// run the state was marked for ends at once with chat_stopped: no event of
+// its turn will be read now.
 func (s *AssistantService) dropState(conv uuid.UUID) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if st := s.states[conv]; st != nil && st.consumer != nil {
+	st := s.states[conv]
+	if st != nil && st.consumer != nil {
 		st.consumer()
 	}
 	delete(s.states, conv)
+	run := takeRun(st)
+	s.mu.Unlock()
+	s.runChatStopped(conv, run)
 }
 
 // forget drops everything this process holds for a deleted conversation: its
-// streams (closing their subscribers), live state, locks and view lock. A
-// caller still holding the old conv lock unlocks its own pointer.
+// streams (closing their subscribers), live state, locks and view lock, ending
+// a marked run as dropState does. A caller still holding the old conv lock
+// unlocks its own pointer.
 func (s *AssistantService) forget(conv uuid.UUID) {
 	s.hub.forget(conv)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	run := takeRun(s.states[conv])
 	delete(s.states, conv)
 	delete(s.convLocks, conv)
 	delete(s.views, conv)
+	s.mu.Unlock()
+	s.runChatStopped(conv, run)
 }
 
 // Subscribe streams conv's events after `after`: the hub's backlog, then live.
@@ -1598,6 +1660,22 @@ func (s *AssistantService) consume(ctx context.Context, conv uuid.UUID, gen int,
 // handle applies one runner event: transcript first, then in-memory state,
 // then the hub, all under the conversation's view lock.
 func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, epoch string, ev assistant.Event) {
+	// Deferred first, so it runs after the view lock is released.
+	var ended *assistantRunMark
+	// answer is a run's approval to answer from the unattended rule, and
+	// refusal the refusal to report, if it was one.
+	var answer func()
+	var refusedRun uuid.UUID
+	var refusal *model.AssistantRunRefusal
+	defer func() {
+		s.runTurnEnded(conv, ended, "")
+		if refusal != nil {
+			s.runCallRefused(refusedRun, *refusal)
+		}
+		if answer != nil {
+			go answer()
+		}
+	}()
 	view := s.viewLock(conv)
 	view.Lock()
 	defer view.Unlock()
@@ -1611,6 +1689,7 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	user := st.user
 	var msg *model.AssistantMessage
 	persist := true
+	autoApproval := false // a run's approval, answered by the unattended rule
 	switch ev.Type {
 	case assistant.EventTextDone:
 		msg = &model.AssistantMessage{Role: model.AssistantRoleAssistant, Content: mustJSON(map[string]any{"text": ev.Text})}
@@ -1626,6 +1705,30 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 		content := map[string]any{"approval_id": ev.ApprovalID, "tool": ev.Tool, "summary": ev.Summary, "outcome": ""}
 		if len(ev.Input) > 0 {
 			content["input"] = ev.Input
+		}
+		if r := st.run; r != nil && r.turnGen == st.turnGen && st.turnInFlight {
+			// A run has nobody to ask: the unattended rule answers.
+			d := assistant.DecideUnattended(ev.Tool, ev.Input)
+			ev.Auto, ev.Reason, ev.ReasonParams = true, d.Reason, d.Params
+			content["auto"] = true
+			if d.Reason != "" {
+				content["reason"] = d.Reason
+			}
+			if len(d.Params) > 0 {
+				content["reason_params"] = d.Params
+			}
+			autoApproval = true
+			approvalID := ev.ApprovalID
+			answer = func() {
+				a := assistant.ApprovalAnswer{Allow: d.Allow, Message: d.Message()}
+				if err := s.runner.Answer(s.bg, conv, approvalID, a); err != nil {
+					log.Ctx(ctx).Error().Err(err).Str("approval", approvalID).Msg("answering a run's approval")
+				}
+			}
+			if !d.Allow {
+				refusedRun = r.id
+				refusal = &model.AssistantRunRefusal{Tool: ev.Tool, Reason: d.Reason, Params: d.Params}
+			}
 		}
 		msg = &model.AssistantMessage{Role: model.AssistantRoleApproval, Content: mustJSON(content)}
 	case assistant.EventError:
@@ -1660,13 +1763,23 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 	case assistant.EventTextDone:
 		st.partial.Reset()
 	case assistant.EventApprovalRequested:
-		st.pending = append(st.pending, ev)
+		if !autoApproval { // an auto approval is never pending
+			st.pending = append(st.pending, ev)
+		}
 	case assistant.EventApprovalResolved:
 		st.pending = removeApproval(st.pending, ev.ApprovalID)
+	case assistant.EventError:
+		if r := st.run; r != nil && r.turnGen == st.turnGen && r.errCode == "" {
+			r.errCode = cmp.Or(ev.Code, assistant.ErrCodeTurnFailed)
+		}
 	case assistant.EventTurnDone:
 		st.turnInFlight = false
 		st.partial.Reset()
 		st.pending = nil
+		if r := st.run; r != nil && r.turnGen == st.turnGen {
+			ended = r
+		}
+		st.run = nil
 	}
 	s.mu.Unlock()
 	s.hub.publish(conv, ev)
@@ -1680,8 +1793,11 @@ func (s *AssistantService) handle(ctx context.Context, conv uuid.UUID, gen int, 
 
 // processGone cleans up after a process ends. When the runner lost it
 // (crashed) with this process's turn still in flight, it closes the turn with
-// a claude_crashed error. It revokes the stored key unless the conversation
-// is live again, which only a later Send can cause and whose key it then is.
+// a claude_crashed error, ending a run's turn as well. It revokes the stored
+// key unless the conversation is live again, which only a later Send can
+// cause and whose key it then is. A Send that started a new process and its
+// consumer after this one ended (a run stops the live process before its
+// turn) owns the turn in flight and the stored key, so this does nothing.
 func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, crashed bool, last int64, inFlight bool, turnGen int) {
 	lock := s.convLock(conv)
 	lock.Lock()
@@ -1691,13 +1807,23 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 
 	s.mu.Lock()
 	st := s.states[conv]
+	if st != nil && st.consumer != nil {
+		s.mu.Unlock()
+		view.Unlock()
+		return
+	}
 	crash := crashed && inFlight && st != nil && st.turnGen == turnGen && st.turnInFlight
 	var user uuid.UUID
+	var ended *assistantRunMark
 	if crash {
 		st.turnInFlight = false
 		st.partial.Reset()
 		st.pending = nil
 		user = st.user
+		if r := st.run; r != nil && r.turnGen == turnGen {
+			ended = r
+		}
+		st.run = nil
 	}
 	s.mu.Unlock()
 	if crash {
@@ -1711,6 +1837,7 @@ func (s *AssistantService) processGone(ctx context.Context, conv uuid.UUID, cras
 		s.hub.publish(conv, assistant.Event{Seq: last + 2, Type: assistant.EventTurnDone, At: at})
 	}
 	view.Unlock()
+	s.runTurnEnded(conv, ended, assistant.ErrCodeClaudeCrashed)
 	if live, err := s.runner.Live(ctx); err == nil && isLive(live, conv) {
 		return
 	}

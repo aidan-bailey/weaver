@@ -25,6 +25,7 @@ import {
   onPick,
   onRouteChange,
   onSelect,
+  onTabsListed,
   onViewChosen,
   type DockView,
   type TabState,
@@ -45,6 +46,7 @@ import {
   dockHalves,
   dockPrefs,
   dockRendered,
+  draftShown,
   refOfDockItem,
 } from '@/utils/dock'
 import {
@@ -122,7 +124,16 @@ export function DockProvider({ children }: { children: ReactNode }) {
 
   const [extras, setExtras] = useState<AssistantPageExtras>({})
 
-  const tabsQuery = useAssistantTabs(halves.assistant, open)
+  // The state is read inside async callbacks and effects that must not re-run when it changes, so a
+  // ref mirrors it; commit() updates both.
+  const [tabState, setTabState] = useState<TabState>(initialTabState)
+  const stateRef = useRef(tabState)
+  const commit = useCallback((next: TabState) => {
+    stateRef.current = next
+    setTabState(next)
+  }, [])
+
+  const tabsQuery = useAssistantTabs(halves.assistant, open, draftShown(halves, kept, tabState))
   const tabs = tabsQuery.data ?? NO_TABS
   // General's conversation id is the user's id, so General works before (or without) the chat list.
   const generalId = tabs.find((t) => t.kind === 'general')?.id ?? user?.id ?? null
@@ -133,15 +144,6 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const agentsQuery = useMyAgentSessions(halves.agents && open)
   const agents = halves.agents && open ? agentsQuery.data : undefined
   const agentsError = agentsQuery.data ? null : agentsQuery.error
-
-  // The state is read inside async callbacks and effects that must not re-run when it changes, so a
-  // ref mirrors it; commit() updates both.
-  const [tabState, setTabState] = useState<TabState>(initialTabState)
-  const stateRef = useRef(tabState)
-  const commit = useCallback((next: TabState) => {
-    stateRef.current = next
-    setTabState(next)
-  }, [])
 
   const display = useMemo(() => dockDisplay(halves, kept, tabState, tabs, onWorkspace), [halves, kept, tabState, tabs, onWorkspace])
   const rendered = dockRendered(halves, open, display.view, onWorkspace)
@@ -230,6 +232,13 @@ export function DockProvider({ children }: { children: ReactNode }) {
     // A failed visit's lookup leaves what was shown, as it was.
     if (step.lookup) lookUp(step.lookup).catch(() => {})
   }, [anyHalf, assistantHalf, routeKey, commit, lookUp])
+
+  // A chat that appears for the draft's item (a run's, made after the lookup answered none) replaces
+  // the draft.
+  useEffect(() => {
+    const next = onTabsListed(stateRef.current, tabs)
+    if (next !== stateRef.current) commit(next)
+  }, [tabs, commit])
 
   // The assistant view asks for a bare item's chat when it shows it ("Asking for a chat"); the agent
   // view asks for nothing.

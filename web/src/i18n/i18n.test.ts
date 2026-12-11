@@ -134,6 +134,8 @@ const SAME_VALUE_ALLOWED = new Set([
   'admin.workflowActions.fields.relations', // fr: "Relations" is the French word too
   'admin.workflowActions.fields.repositories', // de: the loanword "Repositories", as in repositories.url
   'admin.workflowActions.prompt', // de, es, fr, pt: "Prompt" is the loanword, as in admin.workflowActions.noPrompt
+  'admin.workflowActions.skillName', // de: "Skill" is the loanword, as in assistant.skills.shared
+  'assistant.actionCard.skillName', // de: "Skill" is the loanword, as in assistant.skills.shared
   'issues.sync.repoError', // "{{repo}}: {{error}}": format only, the words are in the error
   'issues.filter.repository', // de: "Repository" is the German loanword, as in repositories.url
   'issues.filter.label', // de: "Label" is the German loanword, as in workitems.form.labels

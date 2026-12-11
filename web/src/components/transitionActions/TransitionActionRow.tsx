@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/Badge'
 import { Toggle } from '@/components/ui/Toggle'
 import { Tooltip } from '@/components/ui/Tooltip'
 import type { TransitionAction } from '@/api/transitionActions'
-import { promptSummary } from '@/utils/transitionActions'
+import { promptSummary, usesSession } from '@/utils/transitionActions'
 
 interface TransitionActionRowProps {
   action: TransitionAction
@@ -50,7 +50,13 @@ export function TransitionActionRow({
           <span className="text-sm font-medium text-gray-900 dark:text-gray-100">
             {t(`admin.workflowActions.types.${action.action_type}`)}
           </span>
-          <Badge>{t(`admin.workflowActions.policies.${action.session_policy}`)}</Badge>
+          {usesSession(action.action_type) ? (
+            <Badge>{t(`admin.workflowActions.policies.${action.session_policy}`)}</Badge>
+          ) : (
+            <Badge>
+              <span className="font-mono">/{action.skill_name}</span>
+            </Badge>
+          )}
           {action.allow_home_repo && <Badge>{t('admin.workflowActions.homeRepoBadge')}</Badge>}
           {!action.enabled && <Badge color="yellow">{t('admin.workflowActions.off')}</Badge>}
         </div>

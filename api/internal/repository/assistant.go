@@ -55,6 +55,14 @@ const getItemRefQuery = `SELECT wi.id, n.slug, p.key, wi.item_number, wi.title
 	JOIN namespaces n ON n.id = p.namespace_id
 	WHERE c.id = $1 AND wi.deleted_at IS NULL AND p.deleted_at IS NULL`
 
+// getItemRefByWorkItemQuery finds an item's ref by its id, for a run that has
+// no conversation yet. A soft-deleted item or project yields no row.
+const getItemRefByWorkItemQuery = `SELECT wi.id, n.slug, p.key, wi.item_number, wi.title
+	FROM work_items wi
+	JOIN projects p ON p.id = wi.project_id
+	JOIN namespaces n ON n.id = p.namespace_id
+	WHERE wi.id = $1 AND wi.deleted_at IS NULL AND p.deleted_at IS NULL`
+
 // ensureItemConversationQuery creates the user's conversation on an item, or
 // reopens the existing one. The no-op DO UPDATE makes RETURNING yield the
 // existing row on conflict. The uniqueness rule is a partial index that exempts
@@ -211,6 +219,21 @@ func (r *AssistantRepository) GetItemRef(ctx context.Context, conversationID uui
 	}
 	if err != nil {
 		return nil, fmt.Errorf("getting assistant item ref: %w", err)
+	}
+	return &ref, nil
+}
+
+// GetItemRefByWorkItem returns the item's ref, or model.ErrNotFound when the
+// item or its project is missing or soft-deleted.
+func (r *AssistantRepository) GetItemRefByWorkItem(ctx context.Context, workItemID uuid.UUID) (*model.AssistantItemRef, error) {
+	var ref model.AssistantItemRef
+	err := r.db.QueryRowContext(ctx, getItemRefByWorkItemQuery, workItemID).
+		Scan(&ref.WorkItemID, &ref.Namespace, &ref.ProjectKey, &ref.Number, &ref.Title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, model.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting assistant item ref by work item: %w", err)
 	}
 	return &ref, nil
 }

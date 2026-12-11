@@ -69,6 +69,24 @@ describe('parseTransitionActionsSave', () => {
     expect(parse({ ...at, actions: [fields] })?.actions).toEqual([{ kind: 'create', fields }])
   })
 
+  it('parses a skill action with its skill name, for a create and for a change', () => {
+    const fields = { action_type: 'run_assistant_skill', skill_name: 'triage', prompt: 'Focus on bugs' }
+    expect(parse({ ...at, actions: [fields] })?.actions).toEqual([{ kind: 'create', fields }])
+    expect(parse({ ...at, actions: [{ id: A, skill_name: 'triage' }] })?.actions).toEqual([
+      { kind: 'update', id: A, patch: { skill_name: 'triage' } },
+    ])
+    expect(parse({ ...at, actions: [{ id: A, skill_name: null }] })?.actions).toEqual([
+      { kind: 'update', id: A, patch: { skill_name: null } },
+    ])
+  })
+
+  it('returns null for a skill name that is not a string or null, so the card shows the summary', () => {
+    for (const skill_name of [5, true, ['triage'], { name: 'triage' }]) {
+      expect(parse({ ...at, actions: [{ action_type: 'run_assistant_skill', skill_name }] })).toBeNull()
+      expect(parse({ ...at, actions: [{ id: A, skill_name }] })).toBeNull()
+    }
+  })
+
   it('returns null for a create without an action type', () => {
     expect(parse({ ...at, actions: [{ prompt: 'hi' }] })).toBeNull()
   })
@@ -148,6 +166,14 @@ describe('patchSettings', () => {
     expect(patchSettings({ allow_home_repo: true, enabled: true })).toEqual([
       { field: 'enabled', value: true },
       { field: 'allow_home_repo', value: true },
+    ])
+  })
+
+  it('puts the skill name right after the action type', () => {
+    expect(patchSettings({ enabled: true, skill_name: 'triage', action_type: 'run_assistant_skill' })).toEqual([
+      { field: 'action_type', value: 'run_assistant_skill' },
+      { field: 'skill_name', value: 'triage' },
+      { field: 'enabled', value: true },
     ])
   })
 })

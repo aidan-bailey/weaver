@@ -771,6 +771,118 @@ func TestTransitionTrigger_NowDefaultsToTheWallClock(t *testing.T) {
 	}
 }
 
+// --- run_assistant_skill ---
+
+type fakeTriggerRuns struct {
+	calls   []AssistantRunEnqueue
+	outcome string
+	runID   uuid.UUID
+	err     error
+}
+
+func (f *fakeTriggerRuns) Enqueue(_ context.Context, _ *model.AuthInfo, in AssistantRunEnqueue) (string, uuid.UUID, error) {
+	f.calls = append(f.calls, in)
+	if f.err != nil {
+		return "", uuid.Nil, f.err
+	}
+	return f.outcome, f.runID, nil
+}
+
+func trigSkill(prompt string) model.TransitionAction {
+	a := trigAction(model.TransitionActionRunAssistantSkill, model.SessionPolicyItemChat)
+	skill := "triage"
+	a.SkillName = &skill
+	if prompt != "" {
+		a.Prompt = &prompt
+	}
+	return a
+}
+
+func TestTransitionTrigger_AssistantSkillEnqueues(t *testing.T) {
+	tt := newTriggerTest()
+	runs := &fakeTriggerRuns{outcome: model.AssistantRunOutcomeQueued, runID: uuid.New()}
+	tt.svc.SetAssistantRuns(runs)
+	a := trigSkill("focus on {{priority}}")
+	tt.renderer.out = map[uuid.UUID]string{a.ID: "focus on high"}
+	tt.setActions(trigPrompt(model.SessionPolicyReuse), a)
+	tt.sessions.fn = nil
+
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v, want none", ws)
+	}
+	if len(runs.calls) != 1 {
+		t.Fatalf("Enqueue calls = %d, want 1", len(runs.calls))
+	}
+	got := runs.calls[0]
+	if got.Extra != "focus on high" || got.ActionNumber != 2 || got.Action.ID != a.ID ||
+		got.Item != tt.move.Item || got.From != "open" || got.To != "in_progress" ||
+		got.FromName != "Open" || got.ToName != "In Progress" {
+		t.Fatalf("Enqueue input = %+v", got)
+	}
+	// Only the prompt_session action reached the session executor and the recorder.
+	if ids := tt.sessions.ids(); len(ids) != 1 || ids[0] == a.ID {
+		t.Fatalf("session dispatches = %v, want the prompt action only", ids)
+	}
+	if len(tt.recorder.inputs) != 1 {
+		t.Fatalf("RecordRun calls = %d, want 1 (the prompt action)", len(tt.recorder.inputs))
+	}
+	var runEvents []model.WorkItemEvent
+	for _, e := range tt.itemEvents() {
+		if e.EventType == transitionActionRunEvent && e.Metadata["action_id"] == a.ID.String() {
+			runEvents = append(runEvents, e)
+		}
+	}
+	if len(runEvents) != 1 {
+		t.Fatalf("run events for the skill action = %d, want 1", len(runEvents))
+	}
+	md := runEvents[0].Metadata
+	if md["outcome"] != "queued" || md["run_id"] != runs.runID.String() || md["action_number"] != 2 {
+		t.Fatalf("event metadata = %+v", md)
+	}
+}
+
+func TestTransitionTrigger_AssistantSkillOnlyAction(t *testing.T) {
+	tt := newTriggerTest()
+	runs := &fakeTriggerRuns{outcome: model.AssistantRunOutcomeQueued, runID: uuid.New()}
+	tt.svc.SetAssistantRuns(runs)
+	tt.setActions(trigSkill(""))
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	if len(tt.sessions.calls) != 0 || len(tt.recorder.inputs) != 0 {
+		t.Fatal("a skill action reached the session executor or RecordRun")
+	}
+	if len(runs.calls) != 1 || runs.calls[0].ActionNumber != 1 {
+		t.Fatalf("Enqueue calls = %+v", runs.calls)
+	}
+}
+
+func TestTransitionTrigger_AssistantSkillWithoutRunsFails(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigSkill(""))
+	wantReason(t, tt.run(context.Background()), "assistant_unavailable")
+	if len(tt.sessions.calls) != 0 {
+		t.Fatal("the session executor was called")
+	}
+}
+
+func TestTransitionTrigger_AssistantSkillEnqueueErrorBecomesReason(t *testing.T) {
+	tt := newTriggerTest()
+	runs := &fakeTriggerRuns{err: errTransitionActionNeedsAdmin}
+	tt.svc.SetAssistantRuns(runs)
+	tt.setActions(trigSkill(""))
+	wantReason(t, tt.run(context.Background()), "transition_action_needs_admin")
+	var failed int
+	for _, e := range tt.itemEvents() {
+		if e.EventType == transitionActionFailedEvent && e.Metadata["reason"] == "transition_action_needs_admin" {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("failed events = %d, want 1: %+v", failed, tt.itemEvents())
+	}
+}
+
 // recordingRecorder passes each run to the real recorder and keeps the input.
 type recordingRecorder struct {
 	inner  TriggerRecorder

@@ -319,8 +319,10 @@ type asvRunner struct {
 	sendErrs  []error // consumed one per SendTurn
 	sendDelay time.Duration
 	answerErr error
+	answers   []asvAnswer // every Answer call, in order
 	stops     int
 	stopped   []uuid.UUID
+	onStop    func(uuid.UUID) // called after Stop records the call, outside mu
 	afters    []int64
 	stream    chan assistant.Event               // events of conversations with no stream of their own
 	streams   map[uuid.UUID]chan assistant.Event // per conversation
@@ -416,16 +418,36 @@ func (r *asvRunner) lastAfter() int64 {
 	return r.afters[len(r.afters)-1]
 }
 
-func (r *asvRunner) Answer(context.Context, uuid.UUID, string, assistant.ApprovalAnswer) error {
+// asvAnswer is one recorded asvRunner.Answer call.
+type asvAnswer struct {
+	conv     uuid.UUID
+	approval string
+	answer   assistant.ApprovalAnswer
+}
+
+func (r *asvRunner) Answer(_ context.Context, conv uuid.UUID, approvalID string, a assistant.ApprovalAnswer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.answers = append(r.answers, asvAnswer{conv, approvalID, a})
 	return r.answerErr
+}
+
+func (r *asvRunner) answersCopy() []asvAnswer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]asvAnswer(nil), r.answers...)
 }
 
 func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.stops++
 	r.stopped = append(r.stopped, id)
 	delete(r.live, id)
+	onStop := r.onStop
+	r.mu.Unlock()
+	if onStop != nil {
+		onStop(id)
+	}
 	return nil
 }
 

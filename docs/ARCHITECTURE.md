@@ -945,10 +945,12 @@ a turn finds on the other value.
     generation) before `SendTurn`, so the turn's first approval is already the run's, and the stored
     user message carries a `run` object beside `text` and `skill`. The row turns `running` just before
     the turn is sent, so a second pass cannot send it too. If the chat or runner cannot take the turn
-    (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`; any
-    other start error ends the run as `failed`, with the failure comment and event. When the turn ends the consumer calls `RunTurnEnded`: the row is marked `done`,
-    or `failed` with the turn's first error code, and the process is stopped unless the mover is using
-    the chat. A chat reset, closed or stopped mid-run ends the run with the code `chat_stopped`.
+    (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`,
+    and an unreachable runner ends the pass there; any other start error ends the run as `failed`,
+    with the failure comment and event. When the turn ends the consumer calls `RunTurnEnded`: the
+    row is marked `done`, or `failed` with the turn's first error code, and the process is stopped
+    unless the mover is using the chat, even when the run had already ended. A chat reset, closed or
+    stopped mid-run ends the run with the code `chat_stopped`.
     The timeout and the turn-end hook both end a run with `WHERE state = 'running'`, so whichever
     writes first wins and the other leaves the row: the timeout marks the run `failed` before it stops
     the process, which makes the runner end the turn and call a hook that then finds nothing to do.
@@ -958,14 +960,16 @@ a turn finds on the other value.
     refusal's reason, publishes the event with the decision, and answers the runner outside the view
     lock; the refusal's English text goes to the model as the deny message
     (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list. The rule
-    allows `update_items` and `create_items` unless a call names `status`, `assignee` or `due_date`
-    or a field the rule has not classified, allows `split_item` and `relate_items`, allows
-    `add_comments` without `edits`, and refuses every other tool (`log_time`, `update_project`,
-    `save_transition_actions`, `delete`) and any call whose input is missing or not a JSON object. It
-    works on field allowlists, so a field added to a tool later is refused until it is classified.
-    The panel cannot answer a run's approval: `AssistantService.Answer` answers
-    `assistant_approval_gone` while a run's turn is in flight, since a click on "Approve for this
-    chat" would put the run's process into approve-all mode. The runner alone denies, without raising
+    allows `update_items` and `create_items` unless a call has a top-level key besides `updates` or
+    `items`, or names `status`, `assignee` or `due_date` or a field the rule has not classified;
+    allows `add_comments` without `edits` or any other top-level key; and refuses a call of these
+    three whose input is missing or not a JSON object. It allows `split_item` and `relate_items`
+    whatever the input, and refuses every other tool (`log_time`, `update_project`,
+    `save_transition_actions`, `delete`). It works on field allowlists, so a field added to a tool
+    later is refused until it is classified. The panel cannot answer a run's approval:
+    `AssistantService.Answer` answers `assistant_approval_gone` while the chat carries a run's mark
+    (a reattached run has one before its consumer resumes), since a click on "Approve for this chat"
+    would put the run's process into approve-all mode. The runner alone denies, without raising
     a card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
     call and `refused` does not list it.
   - **Failures.** A run that fails leaves an English internal comment by the mover and a

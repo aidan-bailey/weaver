@@ -112,6 +112,33 @@ func TestSaveTransitionActions_RefusesANonStringSkillName(t *testing.T) {
 	}
 }
 
+func TestSaveTransitionActions_SendsAllowHomeRepoOnlyWhenGiven(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.data("POST "+testActionsRoute, map[string]any{"id": "a2", "transition_id": "t1", "action_type": "start_session"})
+	api.data("PATCH "+testActionsRoute+"/a1", map[string]any{"id": "a1", "transition_id": "t1", "action_type": "start_session"})
+
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow": "default", "transition": "t1",
+		"actions": []any{
+			map[string]any{"action_type": "start_session", "prompt": "go", "allow_home_repo": true},
+			map[string]any{"id": "a1", "enabled": false},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	wantJSONBody(t, onlyOne(t, api, "POST "+testActionsRoute), map[string]any{"action_type": "start_session", "prompt": "go", "allow_home_repo": true})
+	wantJSONBody(t, onlyOne(t, api, "PATCH "+testActionsRoute+"/a1"), map[string]any{"enabled": false})
+
+	if text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow": "default", "transition": "t1",
+		"actions": []any{map[string]any{"id": "a1", "allow_home_repo": "yes"}},
+	}); !isErr {
+		t.Errorf("a non-boolean allow_home_repo was accepted: %s", text)
+	}
+}
+
 func TestSaveTransitionActions_TransitionByIDOrDisplayName(t *testing.T) {
 	api := newFakeAPI(t)
 	serveTransitionWorkflow(api)

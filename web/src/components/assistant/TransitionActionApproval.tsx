@@ -26,6 +26,7 @@ const FIELD_LABEL_KEY: Record<SettingField, string> = {
   context_fields: 'admin.workflowActions.contextFields',
   enabled: 'admin.workflowActions.enabled',
   post_output_as_comment: 'admin.workflowActions.postOutputAsComment',
+  allow_home_repo: 'admin.workflowActions.allowHomeRepo',
 }
 
 function settingValue(t: TFunction, field: SettingField, value: unknown): string {
@@ -126,6 +127,11 @@ function ActionBlock({ edit }: { edit: ActionEdit }): ReactElement {
           <Row label={t('admin.workflowActions.postOutputAsComment')}>
             {f.post_output_as_comment ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
           </Row>
+          {(f.action_type === 'start_session' || f.allow_home_repo) && (
+            <Row label={t('admin.workflowActions.allowHomeRepo')}>
+              {f.allow_home_repo ? t('assistant.actionCard.on') : t('assistant.actionCard.off')}
+            </Row>
+          )}
           {f.prompt ? (
             <Prompt>
               <PromptText text={f.prompt} />

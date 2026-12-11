@@ -283,6 +283,20 @@ func (c *Client) Turns(ctx context.Context, id int64, query url.Values) (json.Ra
 	return json.RawMessage(data), nil
 }
 
+// mockupPagePath is the session's brainstorm-companion page. The path is
+// loom's to name; a different one is changed here alone.
+const mockupPagePath = "/mockup/page"
+
+// Mockup returns the brainstorm companion's current page as loom answers it
+// ({screen, changed, html}), unchanged.
+func (c *Client) Mockup(ctx context.Context, id int64) (json.RawMessage, error) {
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, mockupPagePath), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data), nil
+}
+
 // Send queues body ({text}) as the person's message.
 func (c *Client) Send(ctx context.Context, id int64, body json.RawMessage) error {
 	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/send"), nil, body)

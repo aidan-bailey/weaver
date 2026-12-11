@@ -15,7 +15,7 @@ import {
   agentRepoChoices,
   agentSelectedAccount,
   agentSelectedLaunchValue,
-  agentStartBlocked,
+  agentStartView,
   repoDisplayName,
 } from '@/utils/agentSession'
 import { agentEnvOwnerText, agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
@@ -34,15 +34,19 @@ interface StartAgentModalProps {
 
 export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, onClose, onStarted }: StartAgentModalProps): ReactElement {
   const { t } = useTranslation()
-  const { data: repos, isLoading } = useItemRepos(projectKey, itemNumber, namespace)
+  const { data: repos, error: reposError } = useItemRepos(projectKey, itemNumber, namespace)
   const choices = agentRepoChoices(repos ?? [])
   const [repoId, setRepoId] = useState('')
   const selected = repoId || choices.preselect
+  // An item with one linked repository starts there. With none or several the API resolves the repository
+  // (the project's home repository), so the launch options are read with no repository and the resolved one
+  // is used only to send the start and key the env picks, never fed back into the hook.
+  const resolve = repos !== undefined && repos.length !== 1
   // The account picker shows only with two or more accounts from loom, and the model and effort pickers
   // with any values loom offers; loading or a failure hides them all, and the start then leaves each
   // to the workspace's setting. While a picker shows, its selection is sent, the default included.
   // The fetch time stands in for "now" when judging a stale sample (Date.now() in render is impure).
-  const launch = useAgentLaunchOptions(projectKey, itemNumber, selected, namespace)
+  const launch = useAgentLaunchOptions(projectKey, itemNumber, resolve ? '' : selected, namespace, resolve)
   const accounts = agentAccountChoices(launch.data, launch.dataUpdatedAt)
   const [account, setAccount] = useState('')
   const selectedAccount = agentSelectedAccount(accounts, account)
@@ -55,14 +59,19 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   // The ticked variables follow the repository: picks made on another repository no longer apply, and
   // until the user picks, the repository's defaults are ticked. While the launch options load or fail,
   // there is no section and no `env` is sent, so the session gets the repository's defaults.
+  const view = agentStartView(repos?.length, resolve ? launch.data?.repository : undefined, launch.error, reposError)
+  const homeRepo = view === 'home' ? launch.data?.repository : undefined
+  // The repository the start runs in: in the home view the one the dialog shows, so a home repository
+  // changed while the dialog was open makes the API refuse (agent_repo_not_home) instead of running elsewhere.
+  const startRepoId = homeRepo?.id ?? selected
   const [envPicks, setEnvPicks] = useState<{ repo: string; names: string[] } | null>(null)
   const envOptions = launch.data?.env ?? []
-  const envSelection = agentEnvSelection(envOptions, envPicks?.repo === selected ? envPicks.names : null)
+  const envSelection = agentEnvSelection(envOptions, envPicks?.repo === startRepoId ? envPicks.names : null)
   const [instructions, setInstructions] = useState('')
   const [error, setError] = useState('')
   const start = useStartAgentSession(projectKey, itemNumber, namespace)
   const [splitting, setSplitting] = useState(false)
-  const blocked = agentStartBlocked(repos ?? [])
+  const repoCount = repos?.length ?? 0
 
   // Awaited, not a per-call onSuccess: the start's refetch turns the header's
   // Start button into the session badge, which unmounts this modal before the
@@ -72,7 +81,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
     setError('')
     try {
       await start.mutateAsync({
-        source_repository_id: selected || undefined,
+        source_repository_id: startRepoId || undefined,
         instructions: instructions.trim() || undefined,
         account: selectedAccount || undefined,
         model: selectedModel || undefined,
@@ -90,9 +99,9 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
     return <SplitWorkItemModal projectKey={projectKey} itemNumber={itemNumber} namespace={namespace} displayId={displayId} onClose={onClose} />
   }
 
-  if (blocked) {
-    // An agent works in one repository: offer to split the item instead.
-    const count = repos!.length
+  if (view === 'split') {
+    // An agent works in one repository and no home repository is set: offer to split the item instead.
+    const count = repoCount
     return (
       <Modal open onClose={onClose} title={t('agent.startTitle', { displayId })}>
         <div className="space-y-4">
@@ -115,10 +124,26 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   return (
     <Modal open onClose={onClose} title={t('agent.startTitle', { displayId })}>
       <form onSubmit={(e) => void submit(e)} className="space-y-4">
-        {isLoading ? (
+        {view === 'loading' ? (
           <Spinner />
-        ) : choices.usable.length === 0 ? (
+        ) : view === 'none' || (view === 'single' && choices.usable.length === 0) ? (
           <p className={`text-sm ${MUTED}`}>{t('agent.noRepositories')}</p>
+        ) : view === 'error' ? (
+          <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(reposError ?? launch.error, t, 'agent.startFailed')}</p>
+        ) : homeRepo ? (
+          <div className="space-y-2">
+            <p className="text-sm text-gray-700 dark:text-gray-300">{t('agent.homeRepoRuns', { name: repoDisplayName(homeRepo) })}</p>
+            {repoCount > 1 && (
+              <>
+                <p className="text-sm text-gray-700 dark:text-gray-300">{t('agent.homeRepoLinked', { count: repoCount })}</p>
+                <ul className="list-disc space-y-1 pl-5 text-sm text-gray-700 dark:text-gray-300">
+                  {repos!.map((r) => (
+                    <li key={r.id} className="font-mono text-xs">{repoDisplayName(r)}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
         ) : (
           <Select label={t('agent.repository')} value={selected} onChange={(e) => setRepoId(e.target.value)} required>
             {choices.preselect === '' && <option value="" disabled>{t('agent.repository')}</option>}
@@ -166,7 +191,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
                       type="checkbox"
                       aria-label={o.name}
                       checked={envSelection.includes(o.name)}
-                      onChange={() => setEnvPicks({ repo: selected, names: toggleAgentEnvPick(envSelection, o.name, envOptions) })}
+                      onChange={() => setEnvPicks({ repo: startRepoId, names: toggleAgentEnvPick(envSelection, o.name, envOptions) })}
                       className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800"
                     />
                     <span className="min-w-0 truncate font-mono text-xs text-gray-900 dark:text-gray-100">{o.name}</span>
@@ -188,7 +213,10 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
         {error && <p className={`text-sm ${ERROR_TEXT}`}>{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
-          <Button type="submit" disabled={start.isPending || selected === ''}>
+          {(view === 'home' || view === 'error') && repoCount > 1 && (
+            <Button type="button" variant="secondary" onClick={() => setSplitting(true)}>{t('agent.splitInto', { count: repoCount })}</Button>
+          )}
+          <Button type="submit" disabled={start.isPending || startRepoId === '' || (view !== 'single' && view !== 'home')}>
             {start.isPending ? t('agent.starting') : t('agent.start')}
           </Button>
         </div>

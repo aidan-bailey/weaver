@@ -44,6 +44,7 @@ type createTransitionActionRequest struct {
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       string   `json:"session_policy"`
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
+	AllowHomeRepo       *bool    `json:"allow_home_repo"`
 	Enabled             *bool    `json:"enabled"`
 	SkillName           *string  `json:"skill_name"`
 }
@@ -57,6 +58,7 @@ type updateTransitionActionRequest struct {
 	ContextFields       []string `json:"context_fields"`
 	SessionPolicy       *string  `json:"session_policy"`
 	PostOutputAsComment *bool    `json:"post_output_as_comment"`
+	AllowHomeRepo       *bool    `json:"allow_home_repo"`
 	Enabled             *bool    `json:"enabled"`
 	SkillName           *string  `json:"skill_name"`
 }
@@ -74,6 +76,7 @@ type transitionActionResponse struct {
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
 	SkillName           *string    `json:"skill_name"`
+	AllowHomeRepo       bool       `json:"allow_home_repo"`
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
 	CreatedBy           *uuid.UUID `json:"created_by"`
@@ -95,6 +98,7 @@ func toTransitionActionResponse(a *model.TransitionAction) transitionActionRespo
 		SessionPolicy:       a.SessionPolicy,
 		PostOutputAsComment: a.PostOutputAsComment,
 		SkillName:           a.SkillName,
+		AllowHomeRepo:       a.AllowHomeRepo,
 		Enabled:             a.Enabled,
 		Position:            a.Position,
 		CreatedBy:           a.CreatedBy,
@@ -145,6 +149,7 @@ func (h *TransitionActionHandler) Create(w http.ResponseWriter, r *http.Request)
 			ContextFields:       req.ContextFields,
 			SessionPolicy:       req.SessionPolicy,
 			PostOutputAsComment: req.PostOutputAsComment,
+			AllowHomeRepo:       req.AllowHomeRepo,
 			Enabled:             req.Enabled,
 			SkillName:           req.SkillName,
 		})
@@ -177,6 +182,7 @@ func (h *TransitionActionHandler) Update(w http.ResponseWriter, r *http.Request)
 			ContextFields:       req.ContextFields,
 			SessionPolicy:       req.SessionPolicy,
 			PostOutputAsComment: req.PostOutputAsComment,
+			AllowHomeRepo:       req.AllowHomeRepo,
 			Enabled:             req.Enabled,
 			SkillName:           req.SkillName,
 		})

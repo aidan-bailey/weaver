@@ -609,8 +609,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   undoes the ones before it. Only the item's assignee may start one, whatever their role
   (`agent_not_assignee` otherwise). The Start dialog reads loom's accounts, default account,
   plan usage, and model and effort choices with their defaults through
-  `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace), and
-  a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
+  `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace, plus
+  the resolved `repository` a start would run in, with `home` true when it is the project's home
+  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
   row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
   set none of the three, so they run on the workspace's settings. Once loom has the session, `WorkItemService.StartProgress`
   (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
@@ -626,12 +627,25 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   answers 2xx does it revoke the bot's other `loom memory sync` keys, since loom pauses its sync
   on a 401. The worker never runs it: two processes would revoke each other's keys.
 - A start needs exactly one linked repository (`agent_multiple_repos` otherwise): a session works
-  in one repository's worktree. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
+  in one repository's worktree. An item with none or several runs in the project's home
+  repository instead when the start allows it (`StartAgentInput.AllowHomeRepo`; the hand-start
+  handler always does), and `pickRepo` refuses with `agent_repo_not_home` when the caller named
+  another repository. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,
   each blocking the original and taking its repository link; a failed step undoes the earlier
-  ones (no transaction).
+  ones (no transaction). The home repository is `projects.home_source_repository_id`
+  (`PUT …/projects/{projectKey}/home-repository`); it is cleared three ways: unassigning the
+  repository from the project (the composite foreign key to the project's repository assignments,
+  `ON DELETE SET NULL`), moving the project to another namespace (which clears every assignment,
+  through the same key), and deleting the repository (`DeleteRepo` clears it in its transaction).
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
+- `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
+  and differs from the other routes in two ways: a loom 404 (an older loom without the route, or a session that isn't this token's; no screen is a 409) becomes
+  `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
+  frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
+  workspace shows it in a third column beside the chat (`AgentMockup`, `web/src/components/agent/AgentMockup.tsx`),
+  widened over the turn list, or behind a button below the `xl` breakpoint.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. A relay that meets a 404 ends the row at once.
@@ -692,10 +706,22 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   given up; a working agent never loses its reply, and a wait without loom's status never times out. A close holds its pause
   while the session has a pending run and loom reports Ready, capped at the wrap-up budget plus
   2 minutes.
+- The worker's `loom.queued_starts` periodic task (`QueuedStartService.Advance`,
+  `api/internal/service/agent_session_queued_start.go`, 15 s, its own task so a start's 60 s loom
+  create never holds up `loom.close`) starts the sessions that a status move queued. A start whose
+  item's session is closing is not refused: it is queued in `agent_session_queued_starts`, one row
+  per item (state `queued`, `starting` or `failed`), and a later `end_session` action cancels a queued
+  row. Once the old session has ended the task starts the new one as the person who moved the item,
+  with the rendered prompt, and records the run on the item's Activity tab ("ran action N"). A close
+  that fails for good fails the waiting start in the same statement, and the task records its
+  `transition_action_failed` event, as it does for an item moved on, a mover who is no longer
+  active, or a start that was interrupted. The Agent tab shows a queued or failed start
+  (`web/src/components/agent/AgentQueuedStart.tsx`). E2E: `a move that ends the session and starts a
+  new one starts it once the close is done` in `test/e2e/tests/workitems/transition-actions-trigger.spec.ts`.
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
-  `prompted`, `close_requested`, `noop`) with the row ID and, for a prompt, the send time and
+  `prompted`, `close_requested`, `queued`, `noop`) with the row ID and, for a prompt, the send time and
   loom's prior `since` and status, for output collection; a final prompt's send is read from the
   row's `close_prompt_sent_at` and `close_prompt_since`, and a row that moved past `wrapping_up`, or
   ended, with `close_prompt_sent_at` still NULL means the worker dropped the prompt. A triggered start renders the prompt as
@@ -711,6 +737,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   disconnects does not cut a dispatch off. The first failure comes back as a
   `transition_action_failed` warning in the PATCH response, and each action leaves a
   `transition_action_run` or `transition_action_failed` item event.
+- A `start_session` action that finds the item's session closing (an earlier `end_session` action
+  of the same move, or a close already running) does not fail: it queues the start in
+  `agent_session_queued_starts` and leaves a `transition_action_run` event saying it is queued, and
+  the worker's `loom.queued_starts` task runs it once the old session has ended (see the agent session
+  section). A failed close fails the queued start instead.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s
@@ -1158,22 +1189,52 @@ that contrasts with the fill (`agentInk`). A session change restyles its node al
 The tooltip and the selection card say the state in words, as the List's agent indicator does
 (`agentStateLines`, `web/src/utils/agentSession.ts`).
 
-A click on a node selects it (`WorkItemGraphView`'s `selection` state, drawn by the canvas as a
-`selected` Sigma state with a ring); a double-click opens the item, Escape or a click on the empty
-canvas clears the selection. The selection card (`GraphSelectionCard`,
-`web/src/components/workitems/graph/GraphSelectionCard.tsx`) hangs beside the node and follows the
-camera through style writes on every frame, never a render. A loaded item's card shows its status,
-priority and Blocked chip, **Mark done**, a **Move to** menu of its type's workflow transitions
-(`cardMoves` in `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard), and the
-agent control (`AgentButton`); a stand-in shows its identity and the link only. Moves run in one
-view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), so a pending move, its
-transition-action warnings and its error outlive a change of selection; it asks the start-blocked
-confirm for a blocked item entering in progress, and saves with `updateWorkItem`. A node of the
-All-namespaces page can belong to any namespace, so the card's reads (workflow, members), the
-confirm's blocker list, the move and its invalidations all carry the node's namespace
-(`paneNamespace`). A selection also shows the item in the Assistant and Agents dock through `showItem`
-(`web/src/contexts/DockContext.tsx`): it selects the item on the view the dock shows now, opens a
-closed dock from `lg` up, and never asks the chat lookup, which reopens a closed chat.
+A click on a node makes it the current item (drawn by the canvas as a `selected` Sigma state with a
+ring); a double-click opens the item, Escape or a click on the empty canvas clears the current item,
+and Shift-click pins or unpins a node's card (a Shift double-click is ignored). The open cards are
+one pure model, `web/src/utils/workItemGraphCards.ts`: the current item, the pinned cards with their
+positions, and each card's `details` flag, with one function per event (`selectCard`,
+`toggleShiftCard`, `pinCard`, `unpinCard`, `activateCard`, `raiseCard`, `closeCard`, `clearCurrent`,
+`closePinned`, `moveCard`, `setCardDetails`, `syncCards`). `WorkItemGraphView` holds that state and
+syncs it on each load, so a refresh drops a card whose item left the graph. `GraphCardLayer`
+(`web/src/components/workitems/graph/GraphCardLayer.tsx`) draws every card, the ring around the
+current dot and a tie line from each pinned card to its dot. The current card hangs beside its node
+and follows the camera through style writes on every frame, never a render: the canvas calls
+`onFrame(locate)` with a locator for any node's screen point, and the layer's `place(locate)`
+positions the cards. A pinned card stays where it
+was left, drags by its header, is clamped to the canvas, and is pushed back inside when the canvas
+shrinks. One `ResizeObserver` caches the cards' sizes and sets `--card-max-h`. The toolbar's **Close
+all** ("Close pinned (N)") closes the pinned cards, and a closing card hands focus back to the
+stage (`work-item-graph-stage`) when it held it.
+
+A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
+sized by its `w-80` class and named by its ID and title) shows its type, status and priority badges, a Blocked chip,
+**Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so the Items page saves its list filter first (ADEVT-694)),
+**Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
+`web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load
+shows its error with Retry) and the agent control (`AgentButton`); a stand-in shows its identity and
+the link only. A **Details** toggle opens `GraphCardDetails`
+(`web/src/components/workitems/graph/GraphCardDetails.tsx`), whose data comes from three places:
+the graph rows (`GraphNode.detail` copies the row's description, repositories, people, dates and
+labels, null on a stand-in), the agent session (`useAgentSession`, with `AgentButton`'s options so
+both share one query, shown for a live session only) and two requests made only while Details is
+open and only for the item's own card: `useComments` (the latest comment, `latestComment` in
+`web/src/utils/workItemGraphDetails.ts`) and, when the item has a milestone, `useMilestones`.
+Whether a new card opens with Details is the `graphCardDetails` user preference (default off); the
+view keeps the last toggle in local state until a reload, since the preference's save invalidates
+only once it succeeds. Times show relative and local (`relativeTime`, `localDate`,
+`web/src/utils/relativeTime.ts`).
+
+Moves run in one view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), and the
+Start agent dialog (`StartAgentModal`) lives in the view as well, so a pending move, its
+transition-action warnings, its error and an open modal outlive their card. The hook asks the
+start-blocked confirm for a blocked item entering in progress and saves with `updateWorkItem`. A
+node of the All-namespaces page can belong to any namespace, so each card's reads (workflow,
+members, comments, milestones), the confirm's blocker list, the move and its invalidations all carry
+the node's namespace (`paneNamespace`). Selecting a node also shows the item in the Assistant and
+Agents dock through `showItem` (`web/src/contexts/DockContext.tsx`): it selects the item on the view
+the dock shows now, opens a closed dock from `lg` up, and never asks the chat lookup, which reopens
+a closed chat.
 
 ### Transition actions
 
@@ -1184,6 +1245,11 @@ manages them for system admins under
 `/api/v1/admin/workflows/{workflowId}/transitions/{transitionId}/actions` (list, create, `PATCH`
 and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project_id IS NULL`).
 
+- `allow_home_repo` (a `start_session` action only; a CHECK and `transition_action_home_repo_type`
+  hold it) lets the action's start run in the project's home repository on an item linked to no
+  repository or several; without it such an item's start fails, as it did before the setting
+  existed. A start queued behind a closing session keeps the switch in its
+  `agent_session_queued_starts` row (`allow_home_repo`), and the worker's start passes it on.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
   `run_assistant_skill` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions

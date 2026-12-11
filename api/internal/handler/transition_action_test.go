@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -638,5 +639,42 @@ func TestTransitionActionHandler_OptionsNonAdminWithoutMiddleware(t *testing.T) 
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTransitionActionHandler_HomeRepoSwitch(t *testing.T) {
+	e := newTransitionActionEnv(t)
+	a := e.create(t, `{"action_type":"start_session","prompt":"go","allow_home_repo":true}`)
+	if !a.AllowHomeRepo {
+		t.Fatalf("created %+v, want allow_home_repo echoed", a)
+	}
+	if off := e.create(t, `{"action_type":"start_session","prompt":"go"}`); off.AllowHomeRepo {
+		t.Error("the switch defaults to off")
+	}
+
+	w := e.do(t, e.admin, http.MethodGet, e.base(), "")
+	var list struct{ Data []transitionActionResponse }
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 2 || !list.Data[0].AllowHomeRepo || list.Data[1].AllowHomeRepo {
+		t.Fatalf("list %+v", list.Data)
+	}
+	if !strings.Contains(w.Body.String(), `"allow_home_repo":true`) {
+		t.Errorf("body lacks allow_home_repo: %s", w.Body.String())
+	}
+
+	// Another action type cannot carry the switch.
+	w = e.do(t, e.admin, http.MethodPost, e.base(), `{"action_type":"prompt_session","prompt":"x","allow_home_repo":true}`)
+	if w.Code != http.StatusBadRequest || errorKeyOf(t, w) != "transition_action_home_repo_type" {
+		t.Fatalf("expected 400 transition_action_home_repo_type, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// A patch switches it off.
+	w = e.do(t, e.admin, http.MethodPatch, e.base()+"/"+a.ID.String(), `{"allow_home_repo":false}`)
+	var upd struct{ Data transitionActionResponse }
+	_ = json.Unmarshal(w.Body.Bytes(), &upd)
+	if w.Code != http.StatusOK || upd.Data.AllowHomeRepo {
+		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
 	}
 }

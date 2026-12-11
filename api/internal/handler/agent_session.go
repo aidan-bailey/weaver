@@ -125,6 +125,24 @@ type agentSessionViewResponse struct {
 	Session   agentSessionResponse `json:"session"`
 	Loom      json.RawMessage      `json:"loom"`
 	LoomError string               `json:"loom_error,omitempty"`
+	// QueuedStart is always present: null unless a start waits for the
+	// session to close, or one failed since.
+	QueuedStart *queuedStartResponse `json:"queued_start"`
+}
+
+// queuedStartResponse is the part of a queued start the Agent tab shows.
+type queuedStartResponse struct {
+	State       string    `json:"state"`
+	ToStatus    string    `json:"to_status"`
+	RequestedAt time.Time `json:"requested_at"`
+	Error       *string   `json:"error"`
+}
+
+func toQueuedStartResponse(q *model.AgentQueuedStart) *queuedStartResponse {
+	if q == nil {
+		return nil
+	}
+	return &queuedStartResponse{State: q.State, ToStatus: q.ToStatus, RequestedAt: q.CreatedAt.UTC(), Error: q.Error}
 }
 
 // agentChatResponse is one archived chat's index row.
@@ -209,7 +227,18 @@ type agentEnvOptionResponse struct {
 // reach of a session.
 type agentLaunchOptionsResponse struct {
 	loom.LaunchDefaults
-	Env []agentEnvOptionResponse `json:"env"`
+	Env        []agentEnvOptionResponse      `json:"env"`
+	Repository agentLaunchRepositoryResponse `json:"repository"`
+}
+
+// agentLaunchRepositoryResponse is the repository a session started now would
+// run in; Home is true when it is the project's home repository, not the
+// item's linked one. It names its fields, never the model.SourceRepo.
+type agentLaunchRepositoryResponse struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	FullName string    `json:"full_name"`
+	Home     bool      `json:"home"`
 }
 
 // Get handles GET /api/v1/{namespace}/projects/{projectKey}/items/{itemNumber}/agent-session
@@ -225,6 +254,7 @@ func (h *AgentSessionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	writeData(w, http.StatusOK, agentSessionViewResponse{
 		Session: toAgentSessionResponse(view.Session), Loom: view.Loom, LoomError: view.LoomError,
+		QueuedStart: toQueuedStartResponse(view.QueuedStart),
 	})
 }
 
@@ -311,7 +341,10 @@ func (h *AgentSessionHandler) Start(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	in := service.StartAgentInput{Instructions: req.Instructions, Account: req.Account, Model: req.Model, Effort: req.Effort}
+	in := service.StartAgentInput{
+		Instructions: req.Instructions, Account: req.Account, Model: req.Model, Effort: req.Effort,
+		AllowHomeRepo: true, // a person chose to start this by hand
+	}
 	if req.SourceRepositoryID != nil {
 		id, ok := parseOptionalUUID(w, req.SourceRepositoryID, "invalid source_repository_id")
 		if !ok {
@@ -351,7 +384,13 @@ func (h *AgentSessionHandler) LaunchOptions(w http.ResponseWriter, r *http.Reque
 		handleAgentSessionError(w, r, err, "failed to read loom launch defaults")
 		return
 	}
-	resp := agentLaunchOptionsResponse{LaunchDefaults: opts.LaunchDefaults, Env: make([]agentEnvOptionResponse, 0, len(opts.Env))}
+	resp := agentLaunchOptionsResponse{
+		LaunchDefaults: opts.LaunchDefaults, Env: make([]agentEnvOptionResponse, 0, len(opts.Env)),
+		Repository: agentLaunchRepositoryResponse{ID: opts.Repo.ID, Name: opts.Repo.Name, Home: opts.HomeRepo},
+	}
+	if opts.Repo.FullName != nil {
+		resp.Repository.FullName = *opts.Repo.FullName
+	}
 	for _, o := range opts.Env {
 		resp.Env = append(resp.Env, agentEnvOptionResponse{Name: o.Name, Secret: o.Secret, Owner: o.Scope, Default: o.Default})
 	}
@@ -367,6 +406,21 @@ func (h *AgentSessionHandler) Turns(w http.ResponseWriter, r *http.Request) {
 	raw, err := h.svc.Turns(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber, r.URL.Query())
 	if err != nil {
 		handleAgentSessionError(w, r, err, "failed to read agent session turns")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
+// Mockup handles GET …/agent-session/mockup: the companion's page, as loom
+// answers it. Nothing here logs the body.
+func (h *AgentSessionHandler) Mockup(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Mockup(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session mockup")
 		return
 	}
 	writeData(w, http.StatusOK, raw)

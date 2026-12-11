@@ -80,6 +80,38 @@ export async function stubWeaver(request: APIRequestContext): Promise<StubWeaver
   return res.json();
 }
 
+/** The loom session behind the item's agent session (GET .../agent-session as testUser). */
+export async function loomSessionId(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+): Promise<number> {
+  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`, {
+    headers: { Authorization: `Bearer ${testUser.token}` },
+  });
+  if (!res.ok()) throw new Error(`Agent session read failed (${res.status()}): ${await res.text()}`);
+  const id = (await res.json()).data.session.loom_session_id;
+  if (!id) throw new Error(`${projectKey}-${itemNumber} has no loom session`);
+  return id;
+}
+
+/** Gives the stub's session a brainstorm companion screen, changed now; `refuse` makes loom refuse to serve its page (409). */
+export async function setStubMockup(
+  request: APIRequestContext,
+  id: number,
+  mockup: { screen: string; html: string; refuse?: string },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/mockup`, { data: mockup });
+  if (!res.ok()) throw new Error(`Stub mockup set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's brainstorm companion away. */
+export async function clearStubMockup(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/mockup`);
+  if (!res.ok()) throw new Error(`Stub mockup clear failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Replies to the item's agent session as the user does (POST .../agent-session/send). */
 export async function sendAgentReply(
   request: APIRequestContext,
@@ -95,6 +127,36 @@ export async function sendAgentReply(
   if (!res.ok()) throw new Error(`Agent reply failed (${res.status()}): ${await res.text()}`);
 }
 
+/** Makes the loom agent bot a member of the project, so an agent can be started on its items. */
+export async function addAgentBot(
+  request: APIRequestContext,
+  testUser: TestUser,
+  project: { key: string },
+  namespace = 'default',
+): Promise<void> {
+  const botId = await ensureLoomAgent(request, getAdminToken());
+  await api.addMemberInNamespace(request, testUser.token, project.key, botId, 'member', namespace);
+}
+
+/** A repository mapped to a loom workspace (the stub's by default) and assigned to the project. */
+export async function createWorkspaceRepo(
+  request: APIRequestContext,
+  testUser: TestUser,
+  project: { key: string },
+  namespace = 'default',
+  workspace = LOOM_WORKSPACE,
+) {
+  const adminToken = getAdminToken();
+  const suffix = randomUUID().slice(0, 8);
+  const repo = await api.createNamespaceRepository(request, adminToken, namespace, {
+    url: `https://git.example.test/e2e/agent-${suffix}`,
+    name: `agent-repo-${suffix}`,
+  });
+  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: workspace });
+  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, namespace);
+  return repo;
+}
+
 /**
  * A repository mapped to the stub's workspace, assigned to the project, the bot a member, and an item linked to it
  * and assigned to testUser (only the assignee may start an agent). `namespace` is the project's namespace.
@@ -106,16 +168,8 @@ export async function setUpAgentItem(
   namespace = 'default',
   workspace = LOOM_WORKSPACE,
 ) {
-  const adminToken = getAdminToken();
-  const botId = await ensureLoomAgent(request, adminToken);
-  await api.addMemberInNamespace(request, testUser.token, project.key, botId, 'member', namespace);
-  const suffix = randomUUID().slice(0, 8);
-  const repo = await api.createNamespaceRepository(request, adminToken, namespace, {
-    url: `https://git.example.test/e2e/agent-${suffix}`,
-    name: `agent-repo-${suffix}`,
-  });
-  await api.updateNamespaceRepository(request, adminToken, namespace, repo.id, { loom_workspace: workspace });
-  await api.assignProjectRepository(request, testUser.token, project.key, repo.id, namespace);
+  await addAgentBot(request, testUser, project, namespace);
+  const repo = await createWorkspaceRepo(request, testUser, project, namespace, workspace);
   const item = await api.createWorkItem(request, testUser.token, project.key, {
     title: 'Fix login redirect', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
   }, namespace);

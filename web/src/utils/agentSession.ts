@@ -1,7 +1,8 @@
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentLaunchRepo, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
+import { getErrorKey } from '@/utils/apiError'
 import { namespacedKey } from '@/utils/namespacedKey'
 
 /** What the header badge and the Agents dock show for a session. */
@@ -119,9 +120,15 @@ export function groupArchiveChats(chats: AgentChat[]): ArchiveChatGroup[] {
   return [...groups.values(), ...orphans.values()]
 }
 
-/** agentPollMs is the refetch interval for an item's session view; false stops polling. */
+/**
+ * agentPollMs is the refetch interval for an item's session view; false stops polling. An ended
+ * session keeps polling while a queued start waits on the worker, which starts the next session or
+ * fails the start without any request of the user's.
+ */
 export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean): number | false {
-  if (!view || !isLive(view.session)) return false
+  if (!view) return false
+  const startPending = view.queued_start?.state === 'queued' || view.queued_start?.state === 'starting'
+  if (!isLive(view.session) && !startPending) return false
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
 }
 
@@ -282,9 +289,24 @@ export function loomSessionUrl(webUrl: string, loomSessionId: number | null): st
   return `${webUrl.replace(/\/+$/, '')}/#/s/${loomSessionId}`
 }
 
-/** agentStartBlocked: an agent works in one repository, so an item linked to more than one can't start one. */
-export function agentStartBlocked(repos: WorkItemRepo[]): boolean {
-  return repos.length > 1
+/**
+ * The Start dialog's view: `single` for one linked repository; for none or several, `home` once the API names
+ * the project's home repository, `split` when it refuses an item with several, `none` when it refuses one
+ * with none, `error` for any other refusal (or a repository that is not the home one) or when the item's
+ * repositories failed to load (`reposError`), and `loading` before the item's repositories or the answer arrive.
+ */
+export type AgentStartView = 'loading' | 'single' | 'home' | 'split' | 'none' | 'error'
+
+export function agentStartView(repoCount: number | undefined, launchRepo: AgentLaunchRepo | undefined, launchError: unknown, reposError?: unknown): AgentStartView {
+  if (reposError) return 'error'
+  if (repoCount === undefined) return 'loading'
+  if (repoCount === 1) return 'single'
+  if (launchRepo) return launchRepo.home ? 'home' : 'error'
+  if (!launchError) return 'loading'
+  const key = getErrorKey(launchError)
+  if (key === 'agent_multiple_repos') return 'split'
+  if (key === 'agent_repo_not_linked') return 'none'
+  return 'error'
 }
 
 /** agentStartableBy: only the item's assignee may start an agent on it, so an unassigned item can't start one. */

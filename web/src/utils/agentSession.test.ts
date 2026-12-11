@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
 import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
@@ -19,7 +20,7 @@ import {
   liveJobCount,
   canReply,
   closeStepKey,
-  agentStartBlocked,
+  agentStartView,
   defaultSplitTitle,
   repoDisplayName,
   isLive,
@@ -92,6 +93,18 @@ describe('isLive and agentPollMs', () => {
     expect(agentPollMs(null, true)).toBe(false)
     expect(agentPollMs(undefined, false)).toBe(false)
   })
+  it('keeps polling an ended session while a queued start waits on the worker', () => {
+    const ended = row({ ended_at: 'x' })
+    const withStart = (state: 'queued' | 'starting' | 'failed' | null): AgentSessionView => ({
+      session: ended,
+      loom: null,
+      queued_start: state && { state, to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: state === 'failed' ? 'queued_start_item_moved' : null },
+    })
+    expect(agentPollMs(withStart('queued'), true)).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(withStart('starting'), false)).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(withStart('failed'), true)).toBe(false)
+    expect(agentPollMs(withStart(null), true)).toBe(false)
+  })
 })
 
 describe('agentRepoChoices', () => {
@@ -130,12 +143,48 @@ describe('loomSessionUrl', () => {
   })
 })
 
-describe('agentStartBlocked', () => {
-  it('blocks a start with more than one linked repository, whatever their workspaces', () => {
-    expect(agentStartBlocked([])).toBe(false)
-    expect(agentStartBlocked([repo('a', 'weaver')])).toBe(false)
-    expect(agentStartBlocked([repo('a', 'weaver'), repo('b', 'weaver')])).toBe(true)
-    expect(agentStartBlocked([repo('a', 'weaver'), repo('b', null)])).toBe(true)
+describe('agentStartView', () => {
+  const home = { id: 'h', name: 'home', full_name: 'org/home', home: true }
+  const refused = (key: string) => new AxiosError('refused', 'ERR_BAD_REQUEST', undefined, undefined, {
+    status: 422, statusText: '', headers: {}, config: { headers: new AxiosHeaders() },
+    data: { error: { error_key: key } },
+  })
+
+  it('loads until the item\'s repositories are known', () => {
+    expect(agentStartView(undefined, undefined, null)).toBe('loading')
+    expect(agentStartView(undefined, home, null)).toBe('loading')
+  })
+
+  it('is error, not loading, when the item\'s repositories failed to load', () => {
+    expect(agentStartView(undefined, undefined, null, new Error('network'))).toBe('error')
+    expect(agentStartView(undefined, home, null, refused('agent_repo_no_workspace'))).toBe('error')
+  })
+
+  it('is single for one linked repository, whatever the launch says', () => {
+    expect(agentStartView(1, undefined, null)).toBe('single')
+    expect(agentStartView(1, home, null)).toBe('single')
+    expect(agentStartView(1, undefined, refused('agent_multiple_repos'))).toBe('single')
+  })
+
+  it('is home for none or several repositories once the home repository is named', () => {
+    expect(agentStartView(0, home, null)).toBe('home')
+    expect(agentStartView(2, home, null)).toBe('home')
+  })
+
+  it('maps the API refusal to split, none or error', () => {
+    expect(agentStartView(2, undefined, refused('agent_multiple_repos'))).toBe('split')
+    expect(agentStartView(0, undefined, refused('agent_repo_not_linked'))).toBe('none')
+    expect(agentStartView(2, undefined, refused('agent_repo_no_workspace'))).toBe('error')
+    expect(agentStartView(0, undefined, new Error('network'))).toBe('error')
+  })
+
+  it('loads while there is neither a repository nor an error', () => {
+    expect(agentStartView(0, undefined, null)).toBe('loading')
+    expect(agentStartView(2, undefined, undefined)).toBe('loading')
+  })
+
+  it('refuses a resolved repository that is not the home one', () => {
+    expect(agentStartView(2, { ...home, home: false }, null)).toBe('error')
   })
 })
 
@@ -379,7 +428,8 @@ describe('the Start dialog account picker', () => {
   })
   const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
     account: 'work', accounts: ['default', 'work', 'spare'], model: 'default', models: [], effort: 'default', efforts: [],
-    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, env: [], ...over,
+    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, env: [],
+    repository: { id: 'r', name: 'weaver', full_name: null, home: false }, ...over,
   })
   const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
     name: 'work', isDefault: false, usage: entry('work'), stale: false, ...over,

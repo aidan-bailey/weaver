@@ -30,6 +30,7 @@ func saveTransitionActionsTool(string) mcp.Tool {
 "skill_name":{"type":"string","description":"Shared skill name, no slash; run_assistant_skill only"},
 "context_fields":{"type":"array","items":{"type":"string"}},
 "post_output_as_comment":{"type":"boolean"},
+"allow_home_repo":{"type":"boolean","description":"start_session only: on an item linked to no repository or several, run in the project's home repository. Off by default; leave off when the work needs the item's own repository."},
 "enabled":{"type":"boolean"}}}},
 "order":{"type":"array","items":{"type":"string"},"description":"Every action ID of the transition, in the new run order"}}}`)
 }

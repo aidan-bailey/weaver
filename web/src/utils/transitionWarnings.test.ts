@@ -19,6 +19,8 @@ const dict: Record<string, string> = {
   'workitems.transitionWarning.lookupFailed':
     'Moved from {{from}} to {{to}}, but its actions could not run: {{reason}}',
   'activity.transitionActionRun': 'ran action {{number}} ({{action}}) on {{from}} → {{to}}',
+  'activity.transitionActionQueued':
+    'queued action {{number}} ({{action}}) on {{from}} → {{to}}; it starts once the current session has closed',
   'activity.transitionActionFailed': 'action {{number}} ({{action}}) failed on {{from}} → {{to}}: {{reason}}',
   'workitems.statuses.done': 'Erledigt',
   'admin.workflowActions.types.prompt_session': 'Prompt session',
@@ -160,6 +162,23 @@ describe('formatTransitionActionEvent', () => {
     ).toBe(
       'action 1 (Prompt session) failed on In Progress → In Review: This item has no active agent session to prompt.',
     )
+  })
+
+  it('says queued for a run the worker has yet to start, and ran once it has', () => {
+    const base = {
+      from: 'in_progress',
+      to: 'in_review',
+      from_name: 'In Progress',
+      to_name: 'In Review',
+      action_type: 'start_session',
+      action_number: 2,
+    }
+    expect(
+      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, outcome: 'queued' } }, t),
+    ).toBe('queued action 2 (Start session) on In Progress → In Review; it starts once the current session has closed')
+    expect(
+      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, outcome: 'started' } }, t),
+    ).toBe('ran action 2 (Start session) on In Progress → In Review')
   })
 
   it('translates built-in status names in events', () => {

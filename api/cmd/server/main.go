@@ -355,6 +355,7 @@ func main() {
 		Members:           projectMemberRepo,
 		Items:             workItemRepo,
 		RepoLinks:         workItemSourceRepoRepo,
+		HomeRepos:         projectSourceRepoRepo,
 		ProjectNamespaces: projectRepo,
 		Namespaces:        namespaceRepo,
 		NSMembers:         namespaceMemberRepo,
@@ -362,6 +363,7 @@ func main() {
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
 		Env:               agentEnvService,
+		QueuedStarts:      repository.NewAgentQueuedStartRepository(db),
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
 		WrapUpProjects:    projectRepo,
@@ -1047,6 +1049,7 @@ func main() {
 							r.Post("/", sourceRepos.AssignProject)
 							r.Delete("/{repoId}", sourceRepos.UnassignProject)
 						})
+						r.Put("/home-repository", sourceRepos.SetProjectHome)
 						r.Route("/"+handler.PathIssues, func(r chi.Router) {
 							r.Get("/", githubIssues.List)
 							r.Get("/summary", githubIssues.Summary)
@@ -1119,6 +1122,7 @@ func main() {
 									r.Get("/", agentSessions.Get)
 									r.Post("/", agentSessions.Start)
 									r.Get("/turns", agentSessions.Turns)
+									r.Get("/mockup", agentSessions.Mockup)
 									r.Get("/launch-options", agentSessions.LaunchOptions)
 									r.Post("/send", agentSessions.Send)
 									r.Post("/asks/{ask}/answer", agentSessions.Answer)

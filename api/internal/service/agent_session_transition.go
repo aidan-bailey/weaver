@@ -21,6 +21,9 @@ const (
 	DispatchPrompted       = "prompted"
 	DispatchCloseRequested = "close_requested"
 	DispatchNoop           = "noop"
+	// DispatchQueued: the item's session is closing, so the start waits for
+	// it to close (RowID is the closing row).
+	DispatchQueued = "queued"
 )
 
 // SessionDispatch is what one transition action did to the item's agent
@@ -37,6 +40,15 @@ type SessionDispatch struct {
 	// it sends the prompt. A row that moved past wrapping_up, or ended, with
 	// close_prompt_sent_at still NULL means the worker dropped the prompt.
 	FinalPrompt bool
+}
+
+// ActionMove is the move a transition action runs for: what a queued start
+// stores to start the session later and to record its events as the trigger does.
+type ActionMove struct {
+	WorkflowID       uuid.UUID
+	From, To         string
+	FromName, ToName string // display names, as the trigger's events carry them
+	ActionNumber     int    // 1-based place in the move's actions
 }
 
 func errAgentSessionStarting() error {
@@ -78,8 +90,13 @@ func hasErrorKey(err error, key string) bool {
 // checked is the assignee. prompt is trimmed; only an end_session may leave it
 // blank. A start leaves the item's status alone. Each call makes at most one
 // start attempt and one fallback step, so two quick moves cannot loop.
+//
+// A start finding the item's session closing is queued, not refused, when the
+// service has a queue: the worker starts it once the close ends, and an
+// end_session action cancels a start still queued. move is what the queued
+// start stores.
 func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *model.AuthInfo,
-	projectKey string, itemNumber int, action model.TransitionAction, prompt string) (*SessionDispatch, error) {
+	projectKey string, itemNumber int, action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
 	// A skill action runs in the assistant's chat, through the trigger's run
 	// queue; a path that skips that branch must not start a loom session for it.
 	if action.ActionType == model.TransitionActionRunAssistantSkill {
@@ -116,11 +133,19 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	}
 
 	start := func() (*SessionDispatch, error) {
-		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment)
+		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment, action.AllowHomeRepo)
 	}
 	switch {
 	case action.ActionType == model.TransitionActionEndSession:
+		if s.queuedStarts != nil {
+			if err := s.queuedStarts.CancelQueued(ctx, item.ID); err != nil {
+				return nil, fmt.Errorf("cancelling the queued start: %w", err)
+			}
+		}
 		return s.requestTransitionClose(ctx, info, row, sent)
+
+	case action.ActionType == model.TransitionActionStartSession && row != nil && row.Closing() && s.queuedStarts != nil:
+		return s.queueStart(ctx, info, item.ID, row.ID, action, prompt, move)
 
 	case action.SessionPolicy == model.SessionPolicyNew:
 		switch {
@@ -166,6 +191,40 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	}
 }
 
+// queueStart queues the start of a new session behind the closing row,
+// replacing the item's queued or failed start. A start already under way
+// (starting) is refused with agent_session_starting. The start's task is the
+// trimmed prompt, without the post-output note: the worker's start adds the
+// note to its template.
+func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthInfo, itemID, closingID uuid.UUID,
+	action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
+	q := &model.AgentQueuedStart{
+		ID:             uuid.Must(uuid.NewV7()),
+		WorkItemID:     itemID,
+		AfterSessionID: closingID,
+		Prompt:         prompt,
+		PostOutput:     action.PostOutputAsComment,
+		AllowHomeRepo:  action.AllowHomeRepo,
+		ActionID:       nilIfZero(action.ID),
+		ActionType:     action.ActionType,
+		ActionPosition: action.Position,
+		ActionNumber:   move.ActionNumber,
+		WorkflowID:     nilIfZero(move.WorkflowID),
+		FromStatus:     move.From,
+		ToStatus:       move.To,
+		FromName:       move.FromName,
+		ToName:         move.ToName,
+		RequestedBy:    info.UserID,
+	}
+	if err := s.queuedStarts.Upsert(ctx, q); err != nil {
+		if errors.Is(err, model.ErrConflict) {
+			return nil, errAgentSessionStarting()
+		}
+		return nil, fmt.Errorf("queuing the start: %w", err)
+	}
+	return &SessionDispatch{RowID: closingID, Outcome: DispatchQueued}, nil
+}
+
 // activeRow is the item's active session row, or nil when it has none.
 func (s *AgentSessionService) activeRow(ctx context.Context, itemID uuid.UUID) (*model.LoomSession, error) {
 	row, err := s.sessions.LatestForItem(ctx, itemID)
@@ -190,11 +249,13 @@ func postOutputNote(displayID string) string {
 }
 
 // startForTransition starts the item's session with prompt as its task. With
-// postOutput its prompt tells the agent that Weaver posts the reply.
+// postOutput its prompt tells the agent that Weaver posts the reply. With
+// allowHome an item linked to no repository or several runs in the project's
+// home repository.
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
-	projectKey string, itemNumber int, prompt string, postOutput bool) (*SessionDispatch, error) {
+	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, SkipStartProgress: true})
+	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome, SkipStartProgress: true})
 	if err != nil {
 		return nil, err
 	}

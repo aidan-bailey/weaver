@@ -21,6 +21,13 @@ export type GraphItem = Pick<
   | 'blocker_summary'
   | 'priority'
   | 'assignee_id'
+  | 'description'
+  | 'label_details'
+  | 'milestone_id'
+  | 'due_date'
+  | 'created_at'
+  | 'updated_at'
+  | 'repositories'
 > & { namespace_slug?: string }
 
 /** One page of a list fetched with `include=relations`. */

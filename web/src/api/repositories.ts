@@ -1,4 +1,5 @@
 import { api, nsPrefix } from './client'
+import type { Project } from './projects'
 
 interface DataResponse<T> {
   data: T
@@ -130,6 +131,14 @@ export async function assignProjectRepo(projectKey: string, repoId: string) {
 
 export async function unassignProjectRepo(projectKey: string, repoId: string) {
   await api.delete(`${nsPrefix()}/projects/${projectKey}/repositories/${repoId}`)
+}
+
+/** Sets the project's home repository, or clears it with null. Returns the updated project. */
+export async function setProjectHomeRepo(projectKey: string, repoId: string | null, namespace?: string) {
+  const res = await api.put<{ data: Project }>(`${nsPrefix(namespace)}/projects/${projectKey}/home-repository`, {
+    source_repository_id: repoId,
+  })
+  return res.data.data
 }
 
 // --- Work item links ---

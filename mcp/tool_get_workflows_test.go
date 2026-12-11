@@ -50,7 +50,7 @@ func gwServe(api *fakeAPI, prompt string) {
 	})
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransOne+"/actions", []map[string]any{
 		{"id": gwAction, "transition_id": gwTransOne, "action_type": "start_session", "prompt": prompt, "context_fields": []string{"title"},
-			"session_policy": "reuse_or_new", "post_output_as_comment": true, "enabled": true, "position": 0},
+			"session_policy": "reuse_or_new", "post_output_as_comment": true, "allow_home_repo": true, "enabled": true, "position": 0},
 		{"id": gwSkillAction, "transition_id": gwTransOne, "action_type": "run_assistant_skill", "prompt": nil, "context_fields": []string{},
 			"session_policy": "item_chat", "skill_name": "triage", "post_output_as_comment": false, "enabled": true, "position": 1},
 	})
@@ -93,7 +93,7 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 	for _, want := range []string{
 		"## Engineering", "The default workflow.", "- open (Open, todo)",
 		"#### open → doing\n\nTransition ID: " + gwTransOne, "#### doing → done\n\nTransition ID: " + gwTransTwo, "Name: Finish",
-		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "````\n" + prompt + "\n````", "No actions",
+		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "may run in the home repository: true", "````\n" + prompt + "\n````", "No actions",
 		"## Support", "A project workflow: actions can't attach to it",
 		"start_session: new, reuse_or_new", "end_session: end (prompt optional)",
 		"run_assistant_skill: item_chat (prompt optional) (skill required)", "skill /triage", "Action " + gwSkillAction + ": run_assistant_skill", "Prompt limit: 20000 characters",
@@ -104,6 +104,9 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 	}
 	if n := strings.Count(text, "## Rules"); n != 1 {
 		t.Errorf("the rules print %d times, want once:\n%s", n, text)
+	}
+	if n := strings.Count(text, "may run in the home repository"); n != 1 {
+		t.Errorf("the home-repository switch prints %d times, want once (start_session only):\n%s", n, text)
 	}
 	if n := len(api.sent("GET /api/v1/admin/workflows/" + gwEngineering + "/transitions/")); n != 2 {
 		t.Errorf("read %d transitions' actions, want 2 (none for the project workflow)", n)

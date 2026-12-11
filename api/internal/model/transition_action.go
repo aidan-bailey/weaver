@@ -68,7 +68,8 @@ type TransitionAction struct {
 	ContextFields       []string   `json:"context_fields"`
 	SessionPolicy       string     `json:"session_policy"`
 	PostOutputAsComment bool       `json:"post_output_as_comment"`
-	SkillName           *string    `json:"skill_name"` // nil unless run_assistant_skill
+	SkillName           *string    `json:"skill_name"`      // nil unless run_assistant_skill
+	AllowHomeRepo       bool       `json:"allow_home_repo"` // start_session only: run in the project's home repository when the item has none or several
 	Enabled             bool       `json:"enabled"`
 	Position            int        `json:"position"`
 	CreatedBy           *uuid.UUID `json:"created_by,omitempty"`

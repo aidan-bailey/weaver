@@ -101,6 +101,7 @@ type LoomClient interface {
 	Create(ctx context.Context, req loom.CreateRequest) (int64, error)
 	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
+	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -123,6 +124,12 @@ type AgentWorkItems interface {
 // AgentRepoLinks lists a work item's linked repositories.
 type AgentRepoLinks interface {
 	ListByWorkItem(ctx context.Context, workItemID, projectID uuid.UUID) ([]model.WorkItemSourceRepo, error)
+}
+
+// AgentHomeRepos reads a project's home repository: model.ErrNotFound when
+// none is set (or it is deleted or outside the project's namespace).
+type AgentHomeRepos interface {
+	HomeRepo(ctx context.Context, projectID uuid.UUID) (*model.SourceRepo, error)
 }
 
 // AgentNamespaceResolver resolves a project's namespace slug.
@@ -187,15 +194,22 @@ type AgentSessionEnvOptions interface {
 type AgentLaunchOptions struct {
 	loom.LaunchDefaults
 	Env []AgentEnvOption
+	// Repo is the repository a session started now would run in; HomeRepo
+	// says it is the project's home repository, not the item's linked one.
+	Repo     model.SourceRepo
+	HomeRepo bool
 }
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
-// interface would not compare equal to nil. The worker sets only Sessions,
-// Chats, Storage, Loom, KeyRevoker, Milestones, WrapUpItems and WrapUpProjects;
-// Now defaults to time.Now. A close without Milestones, WrapUpItems or
-// WrapUpProjects skips the wrap-up rather than block. Leave Env nil and no
-// variable is in reach of a session.
+// interface would not compare equal to nil. The worker sets every field except
+// QueuedStarts and Now: it starts sessions only for queued starts and runs
+// closes, and never applies a transition action. Now defaults to time.Now. A
+// close without Milestones, WrapUpItems or WrapUpProjects skips the wrap-up
+// rather than block. Without QueuedStarts, a start_session action that finds
+// the session closing fails instead of queueing. Leave Env nil and no variable
+// is in reach of a session. Leave HomeRepos nil and no project has a home
+// repository: such an item is refused as before.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
@@ -205,6 +219,7 @@ type AgentSessionDeps struct {
 	Members           AgentProjectMembers
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
+	HomeRepos         AgentHomeRepos
 	ProjectNamespaces AgentNamespaceResolver
 	Namespaces        SourceRepoNamespaceLookup
 	NSMembers         SourceRepoNamespaceMembers
@@ -218,8 +233,9 @@ type AgentSessionDeps struct {
 	Milestones        AgentMilestones
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
-	BaseURL           string           // Weaver's web URL, for the item link in the prompt
-	Now               func() time.Time // defaults to time.Now
+	QueuedStarts      AgentQueuedStartRepository // optional: unset, a start on a closing session fails with agent_session_closing
+	BaseURL           string                     // Weaver's web URL, for the item link in the prompt
+	Now               func() time.Time           // defaults to time.Now
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -233,6 +249,7 @@ type AgentSessionService struct {
 	members           AgentProjectMembers
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
+	homeRepos         AgentHomeRepos
 	projectNamespaces AgentNamespaceResolver
 	namespaces        SourceRepoNamespaceLookup
 	nsMembers         SourceRepoNamespaceMembers
@@ -247,8 +264,10 @@ type AgentSessionService struct {
 	milestones        AgentMilestones
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
+	queuedStarts      AgentQueuedStartRepository
 	itemProgress      AgentItemProgress
 	outputHold        AgentOutputHold
+	closeFailures     AgentCloseFailures
 	now               func() time.Time
 }
 
@@ -260,10 +279,10 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	return &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
 	}
 }
 
@@ -277,6 +296,18 @@ func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgr
 // the session has an agent output run to collect, the pause waits. It is a
 // setter for the reason SetItemProgress is; left nil, a close never waits.
 func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
+
+// AgentCloseFailures hears of a close that failed for good, after the row is
+// an ordinary active session again (*QueuedStartService, which records the
+// failed event of the start that was waiting on it).
+type AgentCloseFailures interface {
+	CloseFailed(ctx context.Context, row *model.LoomSession)
+}
+
+// SetCloseFailures sets what hears of a failed close. It is a setter because
+// the queued start service is built from this service's collaborators; left
+// nil, a failed close tells no one.
+func (s *AgentSessionService) SetCloseFailures(f AgentCloseFailures) { s.closeFailures = f }
 
 // Enabled reports whether the loom integration is configured.
 func (s *AgentSessionService) Enabled() bool {
@@ -319,6 +350,11 @@ func errAgentSessionGone() error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_session_gone", "loom no longer has this agent session", nil)
 }
 
+// errAgentMockupUnavailable is loom answering 404 to the mockup read.
+func errAgentMockupUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_mockup_unavailable", "loom can't serve this session's mockup", nil)
+}
+
 func errAgentSessionActive() error {
 	return model.NewKeyedError(model.ErrConflict, "agent_session_active", "this work item already has an active agent session", nil)
 }
@@ -343,6 +379,11 @@ func errAgentMultipleRepos(n int) error {
 	return model.NewKeyedError(model.ErrUnprocessable, "agent_multiple_repos",
 		"this work item is linked to more than one repository; split it into one work item per repository",
 		map[string]string{"count": fmt.Sprint(n)})
+}
+
+func errAgentRepoNotHome() error {
+	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_not_home",
+		"The repository this session would run in has changed. Close this dialog and start again.", nil)
 }
 
 func errAgentRepoNoWorkspace() error {
@@ -445,13 +486,18 @@ func (s *AgentSessionService) projectFor(ctx context.Context, info *model.AuthIn
 // --- start ---
 
 // StartAgentInput is a start request: the repository (optional; the item must
-// have exactly one linked repository, with a loom workspace), the Start
+// have exactly one linked repository, with a loom workspace, unless
+// AllowHomeRepo lets the project's home repository stand in), the Start
 // dialog's extra instructions, account, model and effort, and, for a start a
 // workflow transition triggers, the rendered prompt that is the agent's task
 // and whether to leave the item's status alone.
 type StartAgentInput struct {
 	SourceRepositoryID *uuid.UUID
-	Instructions       string
+	// AllowHomeRepo lets an item linked to no repository, or to several, run
+	// in the project's home repository. Set it only on a path whose caller
+	// agreed to that: the hand-start dialog, or an action with its switch on.
+	AllowHomeRepo bool
+	Instructions  string
 	// Account is loom's name for the account the session runs on, chosen in
 	// the Start dialog; "" leaves it to the workspace's default. Workflow
 	// starts never set it.
@@ -515,10 +561,11 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	if len(launchModel) > agentMaxLaunchOption || len(launchEffort) > agentMaxLaunchOption {
 		return nil, errAgentLaunchOptionTooLong()
 	}
-	repo, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID)
+	picked, err := s.pickRepo(ctx, project, item, in.SourceRepositoryID, in.AllowHomeRepo)
 	if err != nil {
 		return nil, err
 	}
+	repo := &picked.Repo
 	options, err := s.envOptions(ctx, project, repo)
 	if err != nil {
 		return nil, err
@@ -537,10 +584,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	}
 
 	displayID := fmt.Sprintf("%s-%d", project.Key, item.ItemNumber)
-	repoName := repo.Name
-	if repo.FullName != nil && *repo.FullName != "" {
-		repoName = *repo.FullName
-	}
+	repoName := agentRepoName(repo)
 	data := agentPromptData{
 		DisplayID:        displayID,
 		Title:            item.Title,
@@ -550,6 +594,14 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		Instructions:     instructions,
 		TransitionPrompt: transitionPrompt,
 		PostOutput:       in.PostOutput && transitionPrompt != "",
+		HomeRepo:         picked.Home,
+	}
+	for i := range picked.Linked {
+		l := agentPromptRepo{Name: agentRepoName(&picked.Linked[i])}
+		if b := picked.Linked[i].DefaultBranch; b != nil {
+			l.DefaultBranch = *b
+		}
+		data.LinkedRepos = append(data.LinkedRepos, l)
 	}
 	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
@@ -638,8 +690,9 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 }
 
 // LaunchOptions returns loom's accounts, default account and plan usage for
-// the loom workspace of the item's repository (repoID, optional, as for
-// Start), for the Start dialog's account picker, and in Env the variables in
+// the loom workspace of the repository a hand start would run in (repoID,
+// optional, as for Start, with the home repository allowed), and that
+// repository, for the Start dialog's account picker, and in Env the variables in
 // reach of a session there: the effective list (a repository's variable over
 // a project's over a namespace's of one name), each marked Default when the
 // session gets it without a pick. Requires project owner/admin/member; unlike
@@ -653,10 +706,11 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.pickRepo(ctx, project, item, repoID)
+	picked, err := s.pickRepo(ctx, project, item, repoID, true)
 	if err != nil {
 		return nil, err
 	}
+	repo := &picked.Repo
 	env, err := s.envOptions(ctx, project, repo)
 	if err != nil {
 		return nil, err
@@ -668,7 +722,7 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 		}
 		return nil, loomError(err)
 	}
-	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env}, nil
+	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Repo: picked.Repo, HomeRepo: picked.Home}, nil
 }
 
 // envOptions lists the variables in reach of a session in repo: none when no
@@ -692,26 +746,70 @@ func optionalString(s string) *string {
 	return &s
 }
 
-// pickRepo returns the repository to run in: the item's only linked
-// repository, which must have a loom workspace and, when id is set, be id. An
-// item linked to more than one repository is refused: a session works in one
-// repository, so such an item is split into one item per repository first.
-func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
+// resolvedRepo is the repository a session runs in. Home says it is the
+// project's home repository, which stood in because the item has no linked
+// repository or several; Linked is the item's linked repositories, in
+// ListByWorkItem's order, and is set only then.
+type resolvedRepo struct {
+	Repo   model.SourceRepo
+	Home   bool
+	Linked []model.SourceRepo
+}
+
+// agentRepoName is a repository's full name when it has one, else its name.
+func agentRepoName(r *model.SourceRepo) string {
+	if r.FullName != nil && *r.FullName != "" {
+		return *r.FullName
+	}
+	return r.Name
+}
+
+// pickRepo returns the repository to run in, which must have a loom workspace.
+// An item linked to exactly one repository runs there, and id, when set, must
+// be it. An item linked to none, or to more than one, is refused (a session
+// works in one repository, so such an item is split into one item per
+// repository first), unless allowHome is set and the project has a home
+// repository: the session then runs there, and id, when set, must be it.
+func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID, allowHome bool) (*resolvedRepo, error) {
 	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
 	if err != nil {
 		return nil, fmt.Errorf("listing work item repositories: %w", err)
 	}
+	if len(links) == 1 {
+		repo := links[0].SourceRepo
+		if id != nil && repo.ID != *id {
+			return nil, errAgentRepoNotLinked()
+		}
+		if repo.LoomWorkspace == nil || *repo.LoomWorkspace == "" {
+			return nil, errAgentRepoNoWorkspace()
+		}
+		return &resolvedRepo{Repo: repo}, nil
+	}
+	refusal := errAgentRepoNotLinked()
 	if len(links) > 1 {
-		return nil, errAgentMultipleRepos(len(links))
+		refusal = errAgentMultipleRepos(len(links))
 	}
-	if len(links) == 0 || (id != nil && links[0].ID != *id) {
-		return nil, errAgentRepoNotLinked()
+	if !allowHome || s.homeRepos == nil {
+		return nil, refusal
 	}
-	repo := links[0].SourceRepo
-	if repo.LoomWorkspace == nil || *repo.LoomWorkspace == "" {
+	home, err := s.homeRepos.HomeRepo(ctx, project.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		return nil, refusal
+	}
+	if err != nil {
+		return nil, fmt.Errorf("getting the project's home repository: %w", err)
+	}
+	if id != nil && home.ID != *id {
+		return nil, errAgentRepoNotHome()
+	}
+	if home.LoomWorkspace == nil || *home.LoomWorkspace == "" {
 		return nil, errAgentRepoNoWorkspace()
 	}
-	return &repo, nil
+	out := &resolvedRepo{Repo: *home, Home: true}
+	for i := range links {
+		out.Linked = append(out.Linked, links[i].SourceRepo)
+	}
+	return out, nil
 }
 
 // agentUser returns the bot user, which must exist, be active and be an
@@ -799,6 +897,9 @@ type AgentSessionView struct {
 	Session   *model.LoomSession
 	Loom      json.RawMessage
 	LoomError string
+	// QueuedStart is the start waiting for this session to close, or the one
+	// that failed since; see queuedStartFor. Nil otherwise.
+	QueuedStart *model.AgentQueuedStart
 }
 
 // Get returns the item's active session, else its latest ended one, reading
@@ -813,7 +914,7 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 	if err != nil {
 		return nil, err
 	}
-	view := &AgentSessionView{Session: row}
+	view := &AgentSessionView{Session: row, QueuedStart: s.queuedStartFor(ctx, item, row)}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
 		return view, nil
 	}
@@ -835,6 +936,36 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
 	}
 	return view, nil
+}
+
+// queuedStartFor is the item's queued start as the Agent tab shows it: a
+// queued or starting one only while it waits on the latest session (a hand
+// Start after the move supersedes it, and the worker drops the row on its next
+// run), or a failed one only while it still explains the
+// item, which is still in the status the move put it in and failed after the
+// latest session began (a newer start or a move away hides it). A failed
+// lookup is logged and shows nothing: the session still shows.
+func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.WorkItem, latest *model.LoomSession) *model.AgentQueuedStart {
+	if s.queuedStarts == nil {
+		return nil
+	}
+	q, err := s.queuedStarts.GetForItem(ctx, item.ID)
+	if err != nil {
+		if !errors.Is(err, model.ErrNotFound) {
+			log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Msg("reading the item's queued agent session start")
+		}
+		return nil
+	}
+	if q.State != model.AgentQueuedStartFailed {
+		if q.AfterSessionID != latest.ID {
+			return nil
+		}
+		return q
+	}
+	if item.Status != q.ToStatus || q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt) {
+		return nil
+	}
+	return q
 }
 
 // ListForProject returns each of the project's work items' latest session,
@@ -949,6 +1080,28 @@ func (s *AgentSessionService) Turns(ctx context.Context, info *model.AuthInfo, p
 	raw, err := s.loom.Turns(ctx, *row.LoomSessionID, pass)
 	if err != nil {
 		return nil, s.relayError(ctx, row, err)
+	}
+	return raw, nil
+}
+
+// Mockup relays the brainstorm companion's current page of the active
+// session, loom's JSON unchanged. Requires owner/admin/member/viewer.
+//
+// It never ends the row: unlike Turns it does not use relayError, because a
+// 404 here may be a loom that lacks the mockup route while the session is
+// live. loom.ErrNotFound is agent_mockup_unavailable; a session that is really
+// gone is ended by the session read the page polls.
+func (s *AgentSessionService) Mockup(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.loom.Mockup(ctx, *row.LoomSessionID)
+	if errors.Is(err, loom.ErrNotFound) {
+		return nil, errAgentMockupUnavailable()
+	}
+	if err != nil {
+		return nil, loomError(err)
 	}
 	return raw, nil
 }

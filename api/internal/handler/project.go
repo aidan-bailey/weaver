@@ -63,6 +63,7 @@ type projectResponse struct {
 	Description             *string                     `json:"description,omitempty"`
 	Namespace               *string                     `json:"namespace,omitempty"`
 	DefaultWorkflowID       *uuid.UUID                  `json:"default_workflow_id,omitempty"`
+	HomeSourceRepositoryID  *uuid.UUID                  `json:"home_source_repository_id,omitempty"`
 	AllowedComplexityValues []int                       `json:"allowed_complexity_values"`
 	BusinessHours           *model.BusinessHoursConfig  `json:"business_hours,omitempty"`
 	AvailableRoles          []string                    `json:"available_roles"`
@@ -102,6 +103,7 @@ func toProjectResponse(p *model.Project) projectResponse {
 		Key:                     p.Key,
 		Description:             p.Description,
 		DefaultWorkflowID:       p.DefaultWorkflowID,
+		HomeSourceRepositoryID:  p.HomeSourceRepositoryID,
 		AllowedComplexityValues: acv,
 		BusinessHours:           p.BusinessHours,
 		AvailableRoles:          model.AvailableProjectRoles(),

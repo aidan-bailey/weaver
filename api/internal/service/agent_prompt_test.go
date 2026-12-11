@@ -302,3 +302,50 @@ func TestAgentEnvPromptList(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderAgentPrompt_HomeRepo(t *testing.T) {
+	d := goldenPromptData()
+	d.RepoName, d.HomeRepo = "acme/home", true
+	got, err := renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"- Repository: acme/home (default branch: main), the project's home repository\n",
+		"\n\n## Repositories\n\nYou work in acme/home, the project's home repository, because this item is linked to no repository.\n\n## Labels\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no linked repository: lacks %q:\n%s", want, got)
+		}
+	}
+
+	d.LinkedRepos = []agentPromptRepo{{Name: "acme/a", DefaultBranch: "main"}, {Name: "acme/b"}}
+	got, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "\n\n## Repositories\n\nYou work in acme/home, the project's home repository, because this item is linked to 2 repositories. " +
+		"Read them with the weaver MCP tools read_code and search_code:\n\n- acme/a (default branch: main)\n- acme/b\n\n## Labels\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("two linked repositories: lacks %q:\n%s", want, got)
+	}
+
+	// The section follows the description's cut note and precedes the labels, and a
+	// prompt without labels still has one blank line either side.
+	d.Labels = nil
+	d.DescriptionCut = true
+	got, err = renderAgentPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "get_items.)\n\n## Repositories\n\n") || !strings.Contains(got, "- acme/b\n\n## How to work\n") {
+		t.Errorf("no labels, cut description:\n%s", got)
+	}
+
+	// Not the home repository: no section, no suffix.
+	d = goldenPromptData()
+	got, _ = renderAgentPrompt(d)
+	if strings.Contains(got, "home repository") || strings.Contains(got, "## Repositories") {
+		t.Errorf("a linked-repository prompt mentions the home repository:\n%s", got)
+	}
+}

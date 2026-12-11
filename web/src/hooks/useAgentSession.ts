@@ -5,6 +5,7 @@ import {
   closeAgentSession,
   copyAgentNow,
   getAgentLaunchOptions,
+  getAgentMockup,
   getAgentSession,
   getArchivedChat,
   getAgentTurns,
@@ -29,6 +30,7 @@ import {
   agentSessionQueryKey,
   sessionsByItem,
 } from '@/utils/agentSession'
+import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
 import { mergeTurns, turnsQuery, type HeldTurns, type TurnsLoad } from '@/utils/loomTurns'
@@ -136,12 +138,13 @@ export function useNeedsYouCount(): number | undefined {
 /**
  * useAgentLaunchOptions reads loom's accounts and their usage for the Start dialog, per repository.
  * A failure is final (no retry): the dialog then hides the picker and loom uses its default account.
+ * With `resolve` and no repository, it asks the API which repository a start would run in (the home repository).
  */
-export function useAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string) {
+export function useAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string, resolve = false) {
   return useQuery({
     queryKey: [...agentSessionQueryKey(projectKey, itemNumber, namespace), 'launch-options', repoId],
     queryFn: () => getAgentLaunchOptions(projectKey, itemNumber, repoId, namespace),
-    enabled: repoId !== '',
+    enabled: repoId !== '' || resolve,
     retry: false,
   })
 }
@@ -230,6 +233,24 @@ export function useArchivedChat(
     queryFn: () => getArchivedChat(projectKey, itemNumber, sessionId, chatId, namespace),
     enabled: !!sessionId && !!chatId,
     staleTime: Infinity,
+  })
+}
+
+/**
+ * The session's companion page for the screen `screen` stamped `changed`. Both are in the key, so a rewritten screen
+ * reads again and nothing else does: no polling, no refetch on focus or reconnect, no retry. Only the reload
+ * button's `refetch` reads it again. It has no `enabled` flag: it runs while its component is mounted, and the
+ * component mounts only while a frame shows.
+ */
+export function useAgentMockup(projectKey: string, itemNumber: number, opts: { screen: string; changed: string; namespace?: string }) {
+  return useQuery({
+    queryKey: agentMockupQueryKey(projectKey, itemNumber, opts.screen, opts.changed, opts.namespace),
+    queryFn: () => getAgentMockup(projectKey, itemNumber, opts.namespace),
+    staleTime: Infinity,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 }
 

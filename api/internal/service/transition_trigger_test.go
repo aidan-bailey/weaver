@@ -47,6 +47,7 @@ func (f *fakeTriggerRenderer) RenderTransitionPrompt(_ context.Context, _ *model
 type triggerCall struct {
 	ActionID uuid.UUID
 	Prompt   string
+	Move     ActionMove
 	Deadline time.Time
 	Canceled bool // the context was already canceled when called
 }
@@ -57,9 +58,9 @@ type fakeTriggerSessions struct {
 }
 
 func (f *fakeTriggerSessions) ApplyTransitionAction(ctx context.Context, _ *model.AuthInfo, _ string, _ int,
-	action model.TransitionAction, prompt string) (*SessionDispatch, error) {
+	action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
 	dl, _ := ctx.Deadline()
-	f.calls = append(f.calls, triggerCall{ActionID: action.ID, Prompt: prompt, Deadline: dl, Canceled: ctx.Err() != nil})
+	f.calls = append(f.calls, triggerCall{ActionID: action.ID, Prompt: prompt, Move: move, Deadline: dl, Canceled: ctx.Err() != nil})
 	if f.fn != nil {
 		return f.fn(ctx, action, prompt)
 	}
@@ -879,5 +880,63 @@ func TestTransitionTrigger_AssistantSkillEnqueueErrorBecomesReason(t *testing.T)
 	}
 	if failed != 1 {
 		t.Fatalf("failed events = %d, want 1: %+v", failed, tt.itemEvents())
+	}
+}
+
+// recordingRecorder passes each run to the real recorder and keeps the input.
+type recordingRecorder struct {
+	inner  TriggerRecorder
+	inputs []TransitionRunInput
+}
+
+func (r *recordingRecorder) RecordRun(ctx context.Context, in TransitionRunInput) error {
+	r.inputs = append(r.inputs, in)
+	return r.inner.RecordRun(ctx, in)
+}
+
+// A move that ends the session and starts a new one: the end requests the
+// close and the start queues behind it. Both are recorded runs; neither
+// warns, and the queued one leaves nothing for the output service to collect.
+func TestTransitionTrigger_EndThenStartQueues(t *testing.T) {
+	tt := newTriggerTest()
+	runs := newToFakeRuns()
+	rec := &recordingRecorder{inner: NewTransitionOutputService(TransitionOutputDeps{Runs: runs})}
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.Recorder = rec })
+	end := trigAction(model.TransitionActionEndSession, model.SessionPolicyEnd)
+	start := trigAction(model.TransitionActionStartSession, model.SessionPolicyNew)
+	start.PostOutputAsComment = true
+	tt.setActions(end, start)
+	closing := uuid.New()
+	tt.sessions.fn = func(_ context.Context, a model.TransitionAction, _ string) (*SessionDispatch, error) {
+		if a.ID == end.ID {
+			return &SessionDispatch{RowID: closing, Outcome: DispatchCloseRequested}, nil
+		}
+		return &SessionDispatch{RowID: closing, Outcome: DispatchQueued}, nil
+	}
+
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+
+	evs := tt.itemEvents()
+	if len(evs) != 2 || evs[0].EventType != "transition_action_run" || evs[1].EventType != "transition_action_run" ||
+		evs[0].Metadata["outcome"] != DispatchCloseRequested || evs[1].Metadata["outcome"] != DispatchQueued {
+		t.Fatalf("events = %+v", evs)
+	}
+	if len(tt.sessions.calls) != 2 {
+		t.Fatalf("dispatches = %d, want 2", len(tt.sessions.calls))
+	}
+	for i, c := range tt.sessions.calls {
+		want := ActionMove{WorkflowID: tt.move.WorkflowID, From: "open", To: "in_progress",
+			FromName: "Open", ToName: "In Progress", ActionNumber: i + 1}
+		if c.Move != want {
+			t.Errorf("action %d move = %+v, want %+v", i+1, c.Move, want)
+		}
+	}
+	if len(rec.inputs) != 2 || rec.inputs[1].Dispatch == nil || rec.inputs[1].Dispatch.Outcome != DispatchQueued {
+		t.Fatalf("RecordRun inputs = %+v", rec.inputs)
+	}
+	if len(runs.created) != 0 {
+		t.Fatalf("stored runs = %d, want 0", len(runs.created))
 	}
 }

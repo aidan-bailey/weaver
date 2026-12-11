@@ -85,6 +85,14 @@ export function skillNameError(type: TransitionActionType, name: string): string
   return SKILL_NAME_PATTERN.test(name) ? null : 'admin.workflowActions.skillNameInvalid'
 }
 
+/**
+ * Whether a request may carry `allow_home_repo: true`: only a start_session action takes the switch,
+ * and the server refuses it on any other type, so a type change away from start_session sends false.
+ */
+export function actionAllowsHomeRepo(actionType: string, checked: boolean): boolean {
+  return actionType === 'start_session' && checked
+}
+
 /** Length in code points, which is how the server counts a prompt's runes. */
 export function promptLength(prompt: string): number {
   return Array.from(prompt).length

@@ -905,3 +905,48 @@ func TestTransitionActionService_OptionsNonAdmin(t *testing.T) {
 		}
 	}
 }
+
+func TestTransitionAction_HomeRepoSwitch(t *testing.T) {
+	ctx := context.Background()
+	f := newTransitionActionFixture()
+
+	on := startInput("start")
+	on.AllowHomeRepo = ptr(true)
+	a := f.create(t, on)
+	if !a.AllowHomeRepo || !f.repo.actions[a.ID].AllowHomeRepo {
+		t.Fatalf("start_session created with the switch on: %+v", a)
+	}
+	if off := f.create(t, startInput("start")); off.AllowHomeRepo {
+		t.Error("the switch defaults to off")
+	}
+
+	prompt := "prompt"
+	_, err := f.svc.Create(ctx, f.admin, f.workflowID, f.transitionID, CreateTransitionActionInput{
+		ActionType: model.TransitionActionPromptSession, Prompt: &prompt, AllowHomeRepo: ptr(true)})
+	wantKey(t, err, model.ErrValidation, "transition_action_home_repo_type")
+
+	// Changing the type while the switch stays on is refused...
+	_, err = f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType: ptr(model.TransitionActionPromptSession), SessionPolicy: ptr(model.SessionPolicyReuse)})
+	wantKey(t, err, model.ErrValidation, "transition_action_home_repo_type")
+	if stored := f.repo.actions[a.ID]; stored.ActionType != model.TransitionActionStartSession {
+		t.Error("a refused update changed the stored action")
+	}
+
+	// ...and accepted when the same patch turns the switch off.
+	got, err := f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, a.ID, UpdateTransitionActionInput{
+		ActionType: ptr(model.TransitionActionPromptSession), SessionPolicy: ptr(model.SessionPolicyReuse), AllowHomeRepo: ptr(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ActionType != model.TransitionActionPromptSession || got.AllowHomeRepo {
+		t.Errorf("got %+v", got)
+	}
+
+	// An update that omits the switch keeps it.
+	kept := f.create(t, on)
+	got, err = f.svc.Update(ctx, f.admin, f.workflowID, f.transitionID, kept.ID, UpdateTransitionActionInput{Enabled: ptr(false)})
+	if err != nil || !got.AllowHomeRepo {
+		t.Fatalf("omitted switch: %+v, %v", got, err)
+	}
+}

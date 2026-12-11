@@ -63,6 +63,7 @@ describe('parseTransitionActionsSave', () => {
       prompt: 'Work on {{display_id}}',
       context_fields: ['title', 'description'],
       post_output_as_comment: true,
+      allow_home_repo: true,
       enabled: true,
     }
     expect(parse({ ...at, actions: [fields] })?.actions).toEqual([{ kind: 'create', fields }])
@@ -144,6 +145,7 @@ describe('parseTransitionActionsSave', () => {
       { ...good, context_fields: 'title' },
       { ...good, context_fields: ['title', 4] },
       { ...good, post_output_as_comment: 'yes' },
+      { ...good, allow_home_repo: 'yes' },
       { ...good, enabled: 'yes' },
     ]
     for (const action of bad) {
@@ -161,6 +163,10 @@ describe('patchSettings', () => {
       { field: 'enabled', value: false },
     ])
     expect(patchSettings({ prompt: 'p' })).toEqual([])
+    expect(patchSettings({ allow_home_repo: true, enabled: true })).toEqual([
+      { field: 'enabled', value: true },
+      { field: 'allow_home_repo', value: true },
+    ])
   })
 
   it('puts the skill name right after the action type', () => {

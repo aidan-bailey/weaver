@@ -91,12 +91,24 @@ export interface NeedsYouSession extends ActiveAgentSession {
   can_answer: boolean
 }
 
+/** A start waiting for the item's closing session to close, or one that failed since (the API hides a stale failure). */
+export interface AgentQueuedStart {
+  state: 'queued' | 'starting' | 'failed'
+  to_status: string
+  /** When the move queued it (UTC). */
+  requested_at: string
+  /** An `errors.*` key, set when the state is `failed`. */
+  error: string | null
+}
+
 /** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
 export interface AgentSessionView {
   session: AgentSession
   loom: Session | null
   /** An error key when loom could not be read; the row then holds the last known state. */
   loom_error?: string
+  /** The next session's start, when a status move queued one. Absent from the close responses. */
+  queued_start?: AgentQueuedStart | null
 }
 
 export interface LoomWorkspace {
@@ -140,6 +152,14 @@ export interface AgentAccountUsage {
   at: string
 }
 
+/** The repository a hand start would run in; `home` marks the project's home repository. `full_name` is '' when it has none. */
+export interface AgentLaunchRepo {
+  id: string
+  name: string
+  full_name: string | null
+  home: boolean
+}
+
 /**
  * What the Start dialog's account, model and effort pickers offer: loom's default account, its accounts and
  * their usage, and its default model and effort with the values it takes for each.
@@ -156,6 +176,8 @@ export interface AgentLaunchOptions {
   usage_stale_after_s: number
   /** The variables in reach of the repository, sorted by name. */
   env: AgentEnvOption[]
+  /** The repository a start would run in: the one asked for, else the one the item resolves to (the home repository). */
+  repository: AgentLaunchRepo
 }
 
 const sessionPath = (projectKey: string, itemNumber: number, namespace?: string) =>
@@ -208,7 +230,8 @@ export async function listMyAgentSessions(): Promise<MyAgentSession[]> {
 /** Loom's accounts and their usage for the workspace of the item's repository. */
 export async function getAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string) {
   const res = await api.get<DataResponse<AgentLaunchOptions>>(`${sessionPath(projectKey, itemNumber, namespace)}/launch-options`, {
-    params: { source_repository_id: repoId },
+    // No repository asks the API to resolve one (the home repository, for an item with none or several).
+    params: repoId === '' ? {} : { source_repository_id: repoId },
   })
   return res.data.data
 }
@@ -256,6 +279,19 @@ export function archiveZipURL(projectKey: string, itemNumber: number, sessionId:
 
 export async function getAgentTurns(projectKey: string, itemNumber: number, params: TurnsParams, namespace?: string) {
   const res = await api.get<DataResponse<Turns>>(`${sessionPath(projectKey, itemNumber, namespace)}/turns`, { params })
+  return res.data.data
+}
+
+/** The page of the session's brainstorm companion: the screen's file, its change stamp and its HTML. */
+export interface MockupPage {
+  screen: string
+  changed: string
+  html: string
+}
+
+/** The session's brainstorm companion page (session-written HTML: draw it only through `mockupFrameProps`). */
+export async function getAgentMockup(projectKey: string, itemNumber: number, namespace?: string): Promise<MockupPage> {
+  const res = await api.get<DataResponse<MockupPage>>(`${sessionPath(projectKey, itemNumber, namespace)}/mockup`)
   return res.data.data
 }
 

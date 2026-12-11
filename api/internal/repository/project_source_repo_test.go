@@ -36,3 +36,17 @@ func TestUserProjectWriteAccessQuery_ExcludesViewerAndCustomer(t *testing.T) {
 		}
 	}
 }
+
+// TestHomeRepoQuery_Shape pins what makes a home repository usable: live, and
+// in the project's current namespace. TestDB_HomeRepo_ClearedWithItsAssignment
+// runs the query against Postgres.
+func TestHomeRepoQuery_Shape(t *testing.T) {
+	requireAll(t, "homeRepoQuery", homeRepoQuery,
+		"sr.id = p.home_source_repository_id",
+		"sr.deleted_at IS NULL",
+		"sr.namespace_id = p.namespace_id",
+		"p.deleted_at IS NULL",
+	)
+	requireAll(t, "setHomeRepoQuery", setHomeRepoQuery, "WHERE id = $1 AND deleted_at IS NULL")
+	requireAll(t, "clearHomeRepoQuery", clearHomeRepoQuery, "home_source_repository_id = NULL", "WHERE home_source_repository_id = $1")
+}

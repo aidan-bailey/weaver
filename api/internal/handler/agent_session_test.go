@@ -231,8 +231,19 @@ func (f ashItems) GetByProjectAndNumber(_ context.Context, _ uuid.UUID, n int) (
 
 type ashLinks struct{ links []model.WorkItemSourceRepo }
 
-func (f ashLinks) ListByWorkItem(context.Context, uuid.UUID, uuid.UUID) ([]model.WorkItemSourceRepo, error) {
+func (f *ashLinks) ListByWorkItem(context.Context, uuid.UUID, uuid.UUID) ([]model.WorkItemSourceRepo, error) {
 	return f.links, nil
+}
+
+// ashHome is the project's home repository: nil is none set.
+type ashHome struct{ repo *model.SourceRepo }
+
+func (f *ashHome) HomeRepo(context.Context, uuid.UUID) (*model.SourceRepo, error) {
+	if f.repo == nil {
+		return nil, model.ErrNotFound
+	}
+	r := *f.repo
+	return &r, nil
 }
 
 type ashNS struct{}
@@ -285,6 +296,9 @@ type ashLoom struct {
 	answerErr  error
 	sent       string
 	turnsQuery url.Values
+	turnsErr   error
+	mockupRaw  string
+	mockupErr  error
 	launch     loom.LaunchDefaults
 	launchErr  error
 	created    []loom.CreateRequest
@@ -308,7 +322,16 @@ func (f *ashLoom) Session(context.Context, int64) (json.RawMessage, loom.Session
 }
 func (f *ashLoom) Turns(_ context.Context, _ int64, q url.Values) (json.RawMessage, error) {
 	f.turnsQuery = q
+	if f.turnsErr != nil {
+		return nil, f.turnsErr
+	}
 	return json.RawMessage(`{"turns":[{"id":1}],"earlier":null}`), nil
+}
+func (f *ashLoom) Mockup(context.Context, int64) (json.RawMessage, error) {
+	if f.mockupErr != nil {
+		return nil, f.mockupErr
+	}
+	return json.RawMessage(f.mockupRaw), nil
 }
 func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
 	f.sent = string(b)
@@ -333,6 +356,8 @@ type ashEnv struct {
 	members ashMembers
 	nsRoles ashNSMembers
 	repo    model.SourceRepo
+	links   *ashLinks
+	home    *ashHome
 	// sessions is the fake the service reads rows from.
 	sessions *ashSessions
 	chats    *ashChats
@@ -345,6 +370,22 @@ type ashEnv struct {
 	nsID      uuid.UUID
 	projectID uuid.UUID
 	minted    int // API keys minted
+	// queued is the queued starts the service reads, by work item.
+	queued *ashQueuedStarts
+}
+
+// ashQueuedStarts is the one method of the queued-start repository that the
+// item's GET reads; any other call panics on the nil embedded interface.
+type ashQueuedStarts struct {
+	service.AgentQueuedStartRepository
+	rows map[uuid.UUID]*model.AgentQueuedStart
+}
+
+func (f *ashQueuedStarts) GetForItem(_ context.Context, id uuid.UUID) (*model.AgentQueuedStart, error) {
+	if r := f.rows[id]; r != nil {
+		return r, nil
+	}
+	return nil, model.ErrNotFound
 }
 
 func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
@@ -364,10 +405,12 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	for _, r := range extra {
 		links = append(links, model.WorkItemSourceRepo{SourceRepo: r})
 	}
+	e.links, e.home = &ashLinks{links}, &ashHome{}
 	e.sessions = &ashSessions{rows: map[uuid.UUID]*model.LoomSession{}}
 	e.chats = &ashChats{rows: map[uuid.UUID][]model.LoomSessionChat{}}
 	e.store = &ashStorage{objects: map[string][]byte{}}
 	e.item = item
+	e.queued = &ashQueuedStarts{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.envStore, e.nsID, e.projectID = newFakeAgentEnvStore(), ns.ID, project.ID
 	cipher, err := crypto.NewEncryptor(bytes.Repeat([]byte("k"), 32))
 	if err != nil {
@@ -376,11 +419,12 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.cipher = cipher
 	deps := service.AgentSessionDeps{
 		Sessions: e.sessions, Chats: e.chats, Storage: e.store, Projects: ashProjects{project},
-		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{links},
+		Members: e.members, Items: ashItems{item}, RepoLinks: e.links, HomeRepos: e.home,
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
 		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
 		Env:            service.NewAgentEnvService(service.AgentEnvDeps{Store: e.envStore, Cipher: cipher}),
 		AgentWeaverURL: "http://localhost:8080", AgentMCPCommand: "weaver-mcp", BaseURL: "http://weaver.test",
+		QueuedStarts: e.queued,
 	}
 	if withLoom {
 		deps.Loom = e.loom
@@ -420,6 +464,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/", e.h.Get)
 		r.Post("/", e.h.Start)
 		r.Get("/turns", e.h.Turns)
+		r.Get("/mockup", e.h.Mockup)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
@@ -538,6 +583,63 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusOK || view.LoomError != "loom_unreachable" || string(view.Loom) != "null" {
 		t.Fatalf("get with loom down: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The GET always carries queued_start: null without a row or with one waiting
+// on an older session, and with a queued row its state, target status, request time (UTC) and error.
+func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.starter(model.ProjectRoleMember)
+	w := e.serve(http.MethodPost, ashBase+"/", `{}`, member)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	get := func() map[string]json.RawMessage {
+		t.Helper()
+		w := e.serve(http.MethodGet, ashBase+"/", "", member)
+		var view map[string]json.RawMessage
+		srData(t, w, &view)
+		if w.Code != http.StatusOK {
+			t.Fatalf("get: %d %s", w.Code, w.Body.String())
+		}
+		return view
+	}
+	if raw, ok := get()["queued_start"]; !ok || string(raw) != "null" {
+		t.Fatalf("queued_start without a row: %q, present %v", raw, ok)
+	}
+
+	var session struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(get()["session"], &session); err != nil || session.ID == uuid.Nil {
+		t.Fatalf("session %v: %v", session, err)
+	}
+
+	// A row waiting on an older session than the latest is not shown.
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, AfterSessionID: uuid.New(), State: model.AgentQueuedStartQueued, ToStatus: "design",
+	}
+	if raw := get()["queued_start"]; string(raw) != "null" {
+		t.Fatalf("queued_start for an older session: %s", raw)
+	}
+
+	zone := time.FixedZone("x", 3600)
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, AfterSessionID: session.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
+		CreatedAt: time.Date(2026, 12, 11, 13, 0, 0, 0, zone),
+	}
+	var qs struct {
+		State       string  `json:"state"`
+		ToStatus    string  `json:"to_status"`
+		RequestedAt string  `json:"requested_at"`
+		Error       *string `json:"error"`
+	}
+	if err := json.Unmarshal(get()["queued_start"], &qs); err != nil {
+		t.Fatal(err)
+	}
+	if qs.State != "queued" || qs.ToStatus != "design" || qs.RequestedAt != "2026-12-11T12:00:00Z" || qs.Error != nil {
+		t.Fatalf("queued_start %+v", qs)
 	}
 }
 
@@ -709,6 +811,114 @@ func TestAgentSessionHandler_StartMultipleRepos(t *testing.T) {
 	}
 	if key := ashErrorKey(t, w); key != "agent_multiple_repos" {
 		t.Fatalf("error key %q", key)
+	}
+}
+
+// setHome makes a repository with a workspace the project's home and returns it.
+func (e *ashEnv) setHome() *model.SourceRepo {
+	ws, full := "home-ws", "acme/home"
+	e.home.repo = &model.SourceRepo{ID: uuid.New(), NamespaceID: e.nsID, Name: "home", FullName: &full, LoomWorkspace: &ws}
+	return e.home.repo
+}
+
+func TestAgentSessionHandler_StartHomeRepo(t *testing.T) {
+	ws := "weaver"
+	two := model.SourceRepo{ID: uuid.New(), Name: "web", LoomWorkspace: &ws}
+	cases := []struct {
+		name  string
+		extra []model.SourceRepo
+		none  bool
+		key   string // the refusal without a home repository
+	}{
+		{name: "no links", none: true, key: "agent_repo_not_linked"},
+		{name: "two links", extra: []model.SourceRepo{two}, key: "agent_multiple_repos"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newASHEnv(t, true, c.extra...)
+			if c.none {
+				e.links.links = nil
+			}
+			member := e.starter(model.ProjectRoleMember)
+
+			// No home repository: today's refusals.
+			w := e.serve(http.MethodPost, ashBase, `{}`, member)
+			if w.Code != http.StatusUnprocessableEntity || ashErrorKey(t, w) != c.key {
+				t.Fatalf("without a home: %d %s", w.Code, w.Body.String())
+			}
+
+			// A home repository: the session runs there.
+			home := e.setHome()
+			w = e.serve(http.MethodPost, ashBase, `{"source_repository_id":"`+uuid.New().String()+`"}`, member)
+			if w.Code != http.StatusUnprocessableEntity || ashErrorKey(t, w) != "agent_repo_not_home" {
+				t.Fatalf("another repository: %d %s", w.Code, w.Body.String())
+			}
+			if len(e.sessions.rows) != 0 {
+				t.Fatalf("a refused start recorded %d rows", len(e.sessions.rows))
+			}
+			w = e.serve(http.MethodPost, ashBase, `{}`, member)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("with a home: %d %s", w.Code, w.Body.String())
+			}
+			var row *model.LoomSession
+			for _, r := range e.sessions.rows {
+				row = r
+			}
+			if row == nil || row.SourceRepositoryID == nil || *row.SourceRepositoryID != home.ID || row.LoomWorkspace != "home-ws" {
+				t.Fatalf("row %+v", row)
+			}
+		})
+	}
+}
+
+func TestAgentSessionHandler_LaunchOptionsRepository(t *testing.T) {
+	type repoJSON struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		FullName string `json:"full_name"`
+		Home     bool   `json:"home"`
+	}
+	read := func(t *testing.T, e *ashEnv, target string) repoJSON {
+		t.Helper()
+		w := e.serve(http.MethodGet, target, "", e.user(model.ProjectRoleMember))
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Data struct {
+				Repository repoJSON `json:"repository"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Data.Repository
+	}
+
+	ws := "weaver"
+	e := newASHEnv(t, true, model.SourceRepo{ID: uuid.New(), Name: "web", LoomWorkspace: &ws})
+	home := e.setHome()
+	got := read(t, e, ashBase+"/launch-options")
+	if !got.Home || got.ID != home.ID.String() || got.Name != "home" || got.FullName != "acme/home" {
+		t.Errorf("two links with a home: %+v", got)
+	}
+
+	e = newASHEnv(t, true)
+	e.setHome()
+	got = read(t, e, ashBase+"/launch-options")
+	if got.Home || got.ID != e.repo.ID.String() || got.Name != "weaver" || got.FullName != "" {
+		t.Errorf("one link: %+v", got)
+	}
+
+	// The response names its fields: nothing of model.SourceRepo leaks.
+	w := e.serve(http.MethodGet, ashBase+"/launch-options", "", e.user(model.ProjectRoleMember))
+	var raw struct {
+		Data struct {
+			Repository map[string]any `json:"repository"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || len(raw.Data.Repository) != 4 {
+		t.Errorf("repository fields %v (%v), want exactly id, name, full_name, home", raw.Data.Repository, err)
 	}
 }
 
@@ -1485,5 +1695,102 @@ func TestAgentSessionStart_AgentBotCantPickEnv(t *testing.T) {
 	}
 	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "CLASH,N_DEF,R_ONLY" {
 		t.Fatalf("a bot start gets the defaults: %q", got)
+	}
+}
+
+// --- mockup ---
+
+const ashMockupPage = `{"screen":"layout.html","changed":"2026-12-11T10:00:00Z","html":"<h2>hi</h2>"}`
+
+func TestAgentSessionHandler_Mockup(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("mockup before start: %d %s", w.Code, w.Body.String())
+	}
+
+	e.startAgent(t)
+	e.loom.mockupRaw = ashMockupPage
+	w = e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+	var page struct {
+		Screen string `json:"screen"`
+		HTML   string `json:"html"`
+	}
+	srData(t, w, &page)
+	if w.Code != http.StatusOK || page.Screen != "layout.html" || page.HTML != "<h2>hi</h2>" {
+		t.Fatalf("mockup: %d %s", w.Code, w.Body.String())
+	}
+
+	// A user with no project role is refused as the turns route refuses them.
+	stranger := e.user("")
+	turns := e.serve(http.MethodGet, ashBase+"/turns", "", stranger)
+	w = e.serve(http.MethodGet, ashBase+"/mockup", "", stranger)
+	if w.Code == http.StatusOK || w.Code != turns.Code {
+		t.Fatalf("stranger: mockup %d, turns %d", w.Code, turns.Code)
+	}
+}
+
+func TestAgentSessionHandler_Mockup_LoomErrors(t *testing.T) {
+	rejected := &loom.RejectedError{Status: 409, Message: "no brainstorm companion is running in this session's worktree"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"unreachable", loom.ErrUnreachable, http.StatusServiceUnavailable, "loom_unreachable"},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.startAgent(t)
+			if tc.wantStatus == 0 {
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", viewer)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for ErrUnauthorized: %d %s", turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.mockupErr = tc.err
+			w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("mockup: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the mockup route answers 404 for a session that is live, so
+// the read must not end the row the way the turns route does.
+func TestAgentSessionHandler_Mockup_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.mockupErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_mockup_unavailable" {
+		t.Fatalf("mockup: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", viewer)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -3,14 +3,16 @@ import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft } from 'lucide-react'
 import { AgentItemHeader } from '@/components/agent/AgentItemHeader'
+import { AgentMockup } from '@/components/agent/AgentMockup'
 import { AgentRail } from '@/components/agent/AgentRail'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
 import { Spinner } from '@/components/ui/Spinner'
 import { useDockHalves } from '@/hooks/useDock'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
-import { LG_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
+import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
+import { mockupForm, mockupOf, nextWidenedFor } from '@/utils/agentMockup'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
 import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
 
@@ -38,7 +40,18 @@ export function AgentWorkspacePage() {
   const chatColumn = !!selection || (isLg && (!!shown || (rows === undefined && !error)))
   // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
   // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
-  useRefreshStaleAgentRows(available && chatColumn ? shown : null, rows)
+  // It returns that view, so the mockup below reads it from the same query as the pane: no second request.
+  const view = useRefreshStaleAgentRows(available && chatColumn ? shown : null, rows)
+  const mockup = mockupOf(view)
+  const isXl = useMediaQuery(XL_MEDIA_QUERY)
+  // The item whose mockup is widened over its chat. It holds only while that item is shown and still has a mockup.
+  const itemKey = shown ? `${shown.namespace}/${shown.projectKey}-${shown.itemNumber}` : null
+  const [widenedFor, setWidenedFor] = useState<string | null>(null)
+  const keptWidened = nextWidenedFor(widenedFor, itemKey, mockup !== null)
+  useEffect(() => {
+    if (keptWidened !== widenedFor) setWidenedFor(keptWidened)
+  }, [keptWidened, widenedFor])
+  const form = mockupForm(mockup !== null, isXl, keptWidened !== null)
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
@@ -92,6 +105,7 @@ export function AgentWorkspacePage() {
                   rowTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title}
                   descriptionOpen={descriptionOpen}
                   onToggleDescription={() => setDescriptionOpen((o) => !o)}
+                  mockupButton={mockup && form === 'button' ? { fresh: mockup.fresh, onClick: () => setWidenedFor(itemKey) } : undefined}
                 />
                 <div className="flex min-h-0 flex-1 flex-col">
                   <AgentSessionPane
@@ -99,6 +113,17 @@ export function AgentWorkspacePage() {
                     namespace={shown.namespace}
                     projectKey={shown.projectKey}
                     itemNumber={shown.itemNumber}
+                    cover={
+                      mockup && form === 'widened' ? (
+                        <AgentMockup
+                          item={shown}
+                          mockup={mockup}
+                          widened
+                          onToggleWidened={() => setWidenedFor(null)}
+                          className="flex min-h-48 flex-1 flex-col"
+                        />
+                      ) : undefined
+                    }
                   />
                 </div>
               </>
@@ -108,6 +133,15 @@ export function AgentWorkspacePage() {
               </div>
             )}
           </div>
+        )}
+        {chatColumn && shown && mockup && form === 'beside' && (
+          <AgentMockup
+            item={shown}
+            mockup={mockup}
+            widened={false}
+            onToggleWidened={() => setWidenedFor(itemKey)}
+            className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
+          />
         )}
       </div>
     </>

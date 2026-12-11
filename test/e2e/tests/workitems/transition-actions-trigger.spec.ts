@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { setUpAgentItem, stubSessions } from '../../lib/loom';
+import { createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 
 // A person's move across a workflow transition runs that transition's agentic
 // actions (through the loom stub here) and reports the first failure as a
@@ -24,6 +24,7 @@ async function createExampleWorkflow(request: APIRequestContext) {
     transitions: [
       { from_status: 'open', to_status: 'in_progress', name: 'Start Work' },
       { from_status: 'open', to_status: 'done', name: 'Skip to Done' },
+      { from_status: 'in_progress', to_status: 'open', name: 'Reopen' },
       { from_status: 'in_progress', to_status: 'in_review', name: 'Submit for Review' },
       { from_status: 'in_review', to_status: 'done', name: 'Approve' },
     ],
@@ -107,6 +108,126 @@ test.describe('Transition actions on a person\'s move', () => {
         await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
         await page.getByRole('button', { name: 'Activity', exact: true }).click();
         await expect(page.getByText('ran action 1 (Start session) on Open → In Progress')).toBeVisible({ timeout: 10000 });
+      },
+    );
+  });
+
+  /** The project's home repository, and an item linked to none and one linked to two repositories (the item setUpAgentItem made links one). */
+  async function setUpHomeItems(
+    request: APIRequestContext,
+    testUser: TestUser,
+    testProject: TestProject,
+    first: { id: string; name: string },
+  ) {
+    const home = await createWorkspaceRepo(request, testUser, testProject);
+    const second = await createWorkspaceRepo(request, testUser, testProject);
+    expect((await api.setProjectHomeRepository(request, testUser.token, testProject.key, home.id)).status).toBe(200);
+    const newItem = async (title: string, repository_ids: string[]) => {
+      const item = await api.createWorkItem(request, testUser.token, testProject.key, { title, type: 'task', repository_ids, assignee_id: testUser.id });
+      return { title, displayId: `${testProject.key}-${item.item_number}` };
+    };
+    const none = await newItem('No repository item', []);
+    const two = await newItem('Two repositories item', [first.id, second.id]);
+    return { home, second, none, two };
+  }
+
+  test('a start with the home-repository switch runs on items with none and two repositories', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.', allow_home_repo: true } }],
+      async ({ repo }) => {
+        const { home, second, none, two } = await setUpHomeItems(request, testUser, testProject, repo);
+        await openBoard(page, testProject.key);
+        for (const item of [none, two]) {
+          await expect(card(page, item.title)).toBeVisible({ timeout: 10000 });
+          await moveCard(page, item.title, 'In Progress');
+          await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: item.title })).toBeVisible({ timeout: 10000 });
+          await expect.poll(async () => (await sessionsFor(request, item.displayId)).length, { timeout: 15000 }).toBe(1);
+          await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+        }
+
+        const [sentNone] = await sessionsFor(request, none.displayId);
+        const [sentTwo] = await sessionsFor(request, two.displayId);
+        for (const sent of [sentNone, sentTwo]) {
+          expect(sent.created.workspace).toBe(LOOM_WORKSPACE);
+          expect(sent.created.prompt).toContain("the project's home repository");
+          expect(sent.created.prompt).toContain(home.name);
+        }
+        expect(sentNone.created.prompt).toContain('linked to no repository');
+        expect(sentTwo.created.prompt).toContain('linked to 2 repositories');
+        expect(sentTwo.created.prompt).toContain(repo.name);
+        expect(sentTwo.created.prompt).toContain(second.name);
+      },
+    );
+  });
+
+  test('a start without the switch is refused on both items', async ({ page, request, testUser, testProject }) => {
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.' } }],
+      async ({ repo }) => {
+        // The project has a home repository, so only the missing switch can refuse the starts.
+        const { none, two } = await setUpHomeItems(request, testUser, testProject, repo);
+        await openBoard(page, testProject.key);
+        for (const item of [none, two]) {
+          await expect(card(page, item.title)).toBeVisible({ timeout: 10000 });
+          await moveCard(page, item.title, 'In Progress');
+          await expect(warning(page)).toContainText('Moved from Open to In Progress, but action 1 of 1 (Start session) failed', { timeout: 15000 });
+          await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: item.title })).toBeVisible({ timeout: 10000 });
+          expect(await sessionsFor(request, item.displayId)).toHaveLength(0);
+          await page.reload();
+          await expect(column(page, 'Open')).toBeVisible({ timeout: 10000 });
+        }
+      },
+    );
+  });
+
+  test('a move that ends the session and starts a new one starts it once the close is done', async ({ page, request, testUser, testProject }) => {
+    // The old session closes on the worker's 30 s ticks (final prompt, wrap-up, then pause, copy, archive, kill),
+    // and the queued start runs on a 15 s tick after that.
+    test.setTimeout(240000);
+    await withWorkflow(
+      request, testUser, testProject,
+      [
+        { from: 'open', to: 'in_progress', input: { action_type: 'end_session', session_policy: 'end', prompt: 'Push your branch and say where it is.' } },
+        { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the next stage of {{display_id}}.' } },
+      ],
+      async ({ item, displayId }) => {
+        // The old session is Ready, so it takes the final prompt and the wrap-up. Starting it by hand moved the
+        // item to In Progress; put it back to Open so the board's move is Open -> In Progress (Reopen has no actions).
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        await driveAgent(request, testUser, testProject.key, item.item_number, 'finished');
+        await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'open' });
+
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+        // Wait for the PATCH that runs the actions: leaving the page first would cancel it mid-run.
+        const moved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/items/${item.item_number}`));
+        await moveCard(page, 'Fix login redirect', 'In Progress');
+        expect((await moved).status()).toBe(200);
+        await expect(column(page, 'In Progress').locator('div[draggable]').filter({ hasText: 'Fix login redirect' })).toBeVisible({ timeout: 10000 });
+        await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+        await expect(page.getByText('A new session starts once this one has closed.')).toBeVisible({ timeout: 15000 });
+
+        await expect.poll(async () => (await sessionsFor(request, displayId)).length, { timeout: 210000 }).toBe(2);
+        // The stub lists sessions in no fixed order: tell them apart by what each was started with.
+        const sessions = await sessionsFor(request, displayId);
+        const second = sessions.find((s) => s.created.prompt.includes('Plan the next stage of'))!;
+        const first = sessions.find((s) => s !== second)!;
+        // The final prompt goes out as its own turn (with a reply hint after it), then the wrap-up.
+        const finalPrompt = first.replies.findIndex((r) => r.startsWith('Push your branch and say where it is.'));
+        expect(finalPrompt).toBeGreaterThanOrEqual(0);
+        expect(first.replies.findIndex((r, i) => i > finalPrompt && r.includes('Minors'))).toBeGreaterThan(finalPrompt);
+        expect(first.paused).toBe(true);
+        expect(first.killed).toBe(true);
+        expect(second.created.prompt).toContain(`Plan the next stage of ${displayId}.`);
+
+        await page.getByRole('button', { name: 'Activity', exact: true }).click();
+        await expect(page.getByText('queued action 2 (Start session) on Open → In Progress; it starts once the current session has closed')).toBeVisible({ timeout: 10000 });
+        await expect(page.getByText('ran action 2 (Start session) on Open → In Progress')).toBeVisible({ timeout: 10000 });
       },
     );
   });

@@ -1,4 +1,4 @@
-import { memo, useState, type ReactElement } from 'react'
+import { memo, useState, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -15,6 +15,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { AgentArchives } from './AgentArchives'
 import { AgentClosing } from './AgentClosing'
 import { AgentConversation } from './AgentConversation'
+import { AgentQueuedStart } from './AgentQueuedStart'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
@@ -25,6 +26,8 @@ interface AgentSessionPaneProps {
   namespace: string
   projectKey: string
   itemNumber: number
+  /** Shown in the conversation's place while the session is live (the Agents workspace's widened mockup); the dock passes none. */
+  cover?: ReactNode
 }
 
 /**
@@ -32,7 +35,7 @@ interface AgentSessionPaneProps {
  * conversation, asks and reply box. Key it by item, so its local state resets on a switch of item.
  * Memoized on its plain props, so the dock's re-render on each poll of its lists passes it by.
  */
-export const AgentSessionPane = memo(function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSessionPaneProps): ReactElement {
+export const AgentSessionPane = memo(function AgentSessionPane({ namespace, projectKey, itemNumber, cover }: AgentSessionPaneProps): ReactElement {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
@@ -112,7 +115,10 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   const archiveList = archiveCount > 0 && (
     <AgentArchives projectKey={projectKey} itemNumber={itemNumber} namespace={ns} archives={archives ?? []} />
   )
-  const earlierOpen = live && showEarlier && archiveCount > 0
+  // A cover (the widened mockup) wins over the earlier sessions: it is never mounted in a hidden container, and the
+  // earlier-sessions button is not offered under it. The choice is kept, so the list is back when the cover goes.
+  const covered = cover != null
+  const earlierOpen = live && showEarlier && archiveCount > 0 && !covered
   const link = loomSessionUrl(webUrl, session.loom_session_id)
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -125,7 +131,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
         {live && !closingNow && !isCloseFailed(session) && canManage && (
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}
-        {live && archiveCount > 0 && (
+        {live && archiveCount > 0 && !covered && (
           <Button variant="ghost" size="sm" aria-expanded={earlierOpen} onClick={() => setEarlierFor(showEarlier ? null : session.id)}>
             {earlierOpen ? t('agentDock.backToChat') : t('agentDock.earlier', { count: archiveCount })}
           </Button>
@@ -145,8 +151,10 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
       {live && (
         <AgentClosing projectKey={projectKey} itemNumber={itemNumber} namespace={ns} session={session} loom={loom} canManage={canManage} />
       )}
+      {live && <AgentQueuedStart queuedStart={view.queued_start} live />}
       {!live ? (
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
+          <AgentQueuedStart queuedStart={view.queued_start} live={false} />
           {session.close_step === 'failed' && session.close_error && (
             // A close_error's key may carry a {{message}} placeholder (loom_rejected) it has no value for.
             <p className={`text-sm ${ERROR_TEXT}`}>
@@ -170,6 +178,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
                 session={loom}
                 readOnly={closingNow || !roleKnown}
                 canAnswer={canManage || !roleKnown}
+                cover={cover}
                 replyDraft={{ initialText: getDraft(session.id), onTextChange: (text) => saveDraft(session.id, text) }}
               />
             ) : (

@@ -76,7 +76,7 @@ func (skillTriggerRenderer) RenderTransitionPrompt(context.Context, *model.AuthI
 type skillTriggerSessions struct{ t *testing.T }
 
 func (f skillTriggerSessions) ApplyTransitionAction(context.Context, *model.AuthInfo, string, int,
-	model.TransitionAction, string) (*service.SessionDispatch, error) {
+	model.TransitionAction, string, service.ActionMove) (*service.SessionDispatch, error) {
 	f.t.Error("a skill action reached the session executor")
 	return nil, nil
 }

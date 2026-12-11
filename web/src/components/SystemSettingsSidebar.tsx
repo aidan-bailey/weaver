@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useSidebar } from '@/contexts/SidebarContext'
 import { useNavigationGuard } from '@/contexts/NavigationGuardContext'
 import { systemSettingsNavItems } from '@/utils/sidebarNav'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useRevealActiveNavRow } from '@/hooks/useRevealActiveNavRow'
 import { placeSidebarTooltip, SIDEBAR_COLUMN_CLASS, SIDEBAR_SCROLL_CLASS, SIDEBAR_TOOLTIP_CLASS } from '@/components/ui/sidebarFrame'
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
@@ -12,7 +13,8 @@ export function SystemSettingsSidebar() {
   const { collapsed, toggleCollapsed } = useSidebar('settings')
   const { guardRef, guardedNavigate } = useNavigationGuard()
   // Shared with the command palette's navigation catalog — see @/utils/sidebarNav
-  const navItems = systemSettingsNavItems(t)
+  const { enabled: loomEnabled } = useLoomSettings()
+  const navItems = systemSettingsNavItems(t, { agentEnv: loomEnabled })
 
   const navListRef = useRevealActiveNavRow()
 

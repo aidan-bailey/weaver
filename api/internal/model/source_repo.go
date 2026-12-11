@@ -60,6 +60,9 @@ type SourceRepo struct {
 	SyncError     *string
 	LastSyncedAt  *time.Time // time of the last sync attempt, successful or not
 	LoomWorkspace *string    // the loom workspace name agent sessions use; nil when unmapped
+	// CodeIntelligence is the admin's switch to index the repository's mirror
+	// for code intelligence; the service lists only repositories it is on for.
+	CodeIntelligence bool
 	// AuthSource is one of SourceRepoAuth*, set by SourceRepoService on the
 	// repositories it returns; empty where it was not computed.
 	AuthSource string
@@ -69,6 +72,14 @@ type SourceRepo struct {
 	CreatedBy uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// CodeIntelligenceRepo is a repository the code intelligence service indexes:
+// its ID and the name the service shows (the provider's full name, else the
+// catalog name).
+type CodeIntelligenceRepo struct {
+	ID   uuid.UUID
+	Name string
 }
 
 // HasToken reports whether an access token is stored for the repository.

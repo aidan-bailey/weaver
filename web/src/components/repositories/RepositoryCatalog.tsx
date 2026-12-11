@@ -9,6 +9,8 @@ import { RepositorySummary } from '@/components/repositories/RepositorySummary'
 import { RepositoryFormModal } from '@/components/repositories/RepositoryFormModal'
 import { GitHubRepoPickerModal } from '@/components/repositories/GitHubRepoPickerModal'
 import { useNamespaceGitHubInstallations } from '@/hooks/useGitHubApp'
+import { useAuth } from '@/contexts/AuthContext'
+import { usePublicSettings } from '@/hooks/useSystemSettings'
 import { useLoomSettings, useLoomWorkspaces } from '@/hooks/useAgentSession'
 import {
   useNamespaceRepos,
@@ -43,6 +45,10 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
   const [formOpen, setFormOpen] = useState(false)
   const { enabled: loomEnabled } = useLoomSettings()
   const showLoom = loomEnabled && canManage
+  const { user } = useAuth()
+  const { data: publicSettings } = usePublicSettings()
+  // Only a system administrator may set it, and only where Serena is configured.
+  const showCodeIntelligence = publicSettings?.code_intelligence_available === true && user?.global_role === 'admin'
   const loomWorkspaces = useLoomWorkspaces(slug, showLoom && formOpen)
   const [editing, setEditing] = useState<SourceRepo | null>(null)
   const [formError, setFormError] = useState('')
@@ -157,6 +163,7 @@ export function RepositoryCatalog({ slug, canManage, description }: RepositoryCa
           error={formError}
           loomWorkspaces={showLoom ? (loomWorkspaces.data ?? []) : undefined}
           loomWorkspacesError={loomWorkspaces.isError}
+          showCodeIntelligence={showCodeIntelligence}
         />
       )}
 

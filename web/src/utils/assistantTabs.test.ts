@@ -12,6 +12,7 @@ import {
   onLookupFailed,
   onPick,
   onRouteChange,
+  onSelect,
   onViewChosen,
   routeItem,
   shownRef,
@@ -272,6 +273,45 @@ describe('onPick', () => {
   it('picking the row whose chat is already being asked for sends no second lookup', () => {
     const step = onPick(st({ activeId: 'b', want: refA }), refA, null, PICK)
     expect(step).toEqual({ state: st({ activeId: 'b', want: refA, wantFrom: 'pick' }), lookup: null })
+  })
+})
+
+describe('onSelect', () => {
+  it('shows an open chat on either view', () => {
+    for (const view of ['assistant', 'agent'] as const) {
+      expect(onSelect(initialTabState, refA, 'c1', view)).toEqual({ ...initialTabState, activeId: 'c1' })
+    }
+  })
+  it('makes a pick draft on the assistant view, keeping the active chat underneath', () => {
+    expect(onSelect({ ...initialTabState, activeId: 'c9' }, refA, null, 'assistant')).toEqual({
+      ...initialTabState,
+      activeId: 'c9',
+      draft: refA,
+      draftFrom: 'pick',
+    })
+  })
+  it('replaces a draft, a pending lookup and a bare item of another item', () => {
+    const want = { ...initialTabState, want: refB, wantFrom: 'pick' as const }
+    expect(onSelect(want, refA, null, 'assistant')).toEqual({ ...initialTabState, draft: refA, draftFrom: 'pick' })
+    const visit = { ...initialTabState, activeId: null, draft: refB, draftFrom: 'route' as const, beforeDraft: 'c2' }
+    expect(onSelect(visit, refA, null, 'assistant')).toEqual({ ...initialTabState, activeId: 'c2', draft: refA, draftFrom: 'pick' })
+    const bare = { ...initialTabState, bare: refB }
+    expect(onSelect(bare, refA, null, 'assistant')).toEqual({ ...initialTabState, draft: refA, draftFrom: 'pick' })
+  })
+  it('keeps the same item shown as a draft, turning a visit into a pick', () => {
+    const visit = { ...initialTabState, activeId: null, draft: refA, draftFrom: 'route' as const, beforeDraft: 'c2' }
+    expect(onSelect(visit, refA, null, 'assistant')).toEqual({ ...visit, draftFrom: 'pick', beforeDraft: null })
+  })
+  it('shows the item bare on the agent view', () => {
+    expect(onSelect({ ...initialTabState, activeId: 'c9' }, refA, null, 'agent')).toEqual({ ...initialTabState, bare: refA })
+  })
+  it('keeps the override', () => {
+    expect(onSelect({ ...initialTabState, override: 'assistant' }, refA, null, 'assistant').override).toBe('assistant')
+    expect(onSelect({ ...initialTabState, override: 'agent' }, refA, 'c1', 'agent').override).toBe('agent')
+    expect(onSelect({ ...initialTabState, override: 'agent' }, refA, null, 'agent').override).toBe('agent')
+  })
+  it('never leaves a want behind', () => {
+    for (const view of ['assistant', 'agent'] as const) expect(onSelect(initialTabState, refA, null, view).want).toBeNull()
   })
 })
 

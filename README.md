@@ -81,10 +81,11 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 
 ### Integrations & Monitoring
 
-- **MCP server** for AI/LLM integration: 21 tools that read and change many things per call
+- **MCP server** for AI/LLM integration: 22 tools that read and change many things per call
 - **Prometheus metrics** endpoint with resource count gauges
 - **Loom agent sessions** (optional): start a [loom](https://github.com/aidan-bailey/loom) agent from a work item, then answer its questions and reply in the Agents panel, beside any page
 - **AI assistant** (optional, admins only): a chat panel on the right of every page that reads and changes Weaver through its MCP tools, using Claude Code signed in to your own Claude account; it sees the page you're on and asks before every change. Setup: [MANUAL_INSTALL.md § 10](MANUAL_INSTALL.md#10-ai-assistant-optional)
+- **Code intelligence** (optional): a service that runs Serena language servers over the default branch of the mirrored repositories an admin switches on, so symbol lookups cost memory once per repository. Setup and the trust warning: [MANUAL_INSTALL.md § 12](MANUAL_INSTALL.md#12-code-intelligence-serena-optional)
 
 ### Customization & UI
 
@@ -133,7 +134,7 @@ without losing attachments.
 
 ## MCP Server
 
-Weaver includes an [MCP server](https://modelcontextprotocol.io/) with 21 tools for AI/LLM integration — find, read and change work items, comments, relations, attachments, time entries, the inbox, projects, milestones, queues, repository code and memories from any MCP-compatible client. Each tool takes lists, so one call reads or changes many things, and takes names (`TF-141`, `acme/TF-141`, an email, a milestone's name) where an ID would need a lookup first.
+Weaver includes an [MCP server](https://modelcontextprotocol.io/) with 22 tools for AI/LLM integration — find, read and change work items, comments, relations, attachments, time entries, the inbox, projects, milestones, queues, repository code and memories from any MCP-compatible client. Each tool takes lists, so one call reads or changes many things, and takes names (`TF-141`, `acme/TF-141`, an email, a milestone's name) where an ID would need a lookup first.
 
 **Downloads** — available on the [Releases](https://github.com/aidan-bailey/weaver/releases) page:
 

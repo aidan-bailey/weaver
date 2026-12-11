@@ -196,18 +196,22 @@ func (r *ProjectRepository) Update(ctx context.Context, project *model.Project) 
 	return nil
 }
 
-// Delete soft-deletes a project by setting deleted_at.
-func (r *ProjectRepository) Delete(ctx context.Context, id uuid.UUID) error {
-	result, err := r.db.ExecContext(ctx,
-		`UPDATE projects SET deleted_at = now(), updated_at = now()
-		 WHERE id = $1 AND deleted_at IS NULL`, id)
-	if err != nil {
-		return fmt.Errorf("deleting project: %w", err)
-	}
+// deleteProjectQuery soft-deletes the project and, in the same statement, hard-
+// deletes its environment variables: a deleted project keeps no secrets. It
+// returns the number of projects deleted.
+const deleteProjectQuery = `WITH gone AS (
+		UPDATE projects SET deleted_at = now(), updated_at = now()
+		WHERE id = $1 AND deleted_at IS NULL RETURNING id
+	), env AS (
+		DELETE FROM agent_env_vars WHERE project_id IN (SELECT id FROM gone)
+	) SELECT count(*) FROM gone`
 
-	n, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("checking rows affected: %w", err)
+// Delete soft-deletes a project by setting deleted_at, and deletes its agent
+// environment variables with it.
+func (r *ProjectRepository) Delete(ctx context.Context, id uuid.UUID) error {
+	var n int
+	if err := r.db.QueryRowContext(ctx, deleteProjectQuery, id).Scan(&n); err != nil {
+		return fmt.Errorf("deleting project: %w", err)
 	}
 	if n == 0 {
 		return model.ErrNotFound

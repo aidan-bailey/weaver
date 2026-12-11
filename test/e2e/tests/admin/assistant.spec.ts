@@ -5,6 +5,7 @@ import * as api from '../../lib/api';
 import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
+import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -256,6 +257,47 @@ async function toBoard(page: Page): Promise<void> {
   await expect(page).toHaveURL(/view=board/);
 }
 
+/** Every send's POST, whichever chat it goes to. */
+const SENDS = '**/api/v1/assistant/conversations/*/messages';
+
+/**
+ * Holds requests to `url` with `method` at the network until released (any other method falls through):
+ * `reached` resolves when the first arrives. A released request goes on to the server, or gets `answer`.
+ */
+async function hold(page: Page, url: string, method: string, answer?: { status: number; body: string }) {
+  let reach = () => {};
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    if (route.request().method() !== method) return route.fallback();
+    reach();
+    await released;
+    if (answer) await route.fulfill({ status: answer.status, contentType: 'application/json', body: answer.body });
+    else await route.continue();
+  });
+  return { reached, release };
+}
+
+/** The next transcript load (GET /assistant/conversations/<id>); arm it before what sends it. */
+function transcriptLoad(page: Page) {
+  return page.waitForResponse(
+    (r) => r.request().method() === 'GET' && /^\/api\/v1\/assistant\/conversations\/[^/]+$/.test(new URL(r.url()).pathname),
+  );
+}
+
+/** Sends `n` messages to General through the API, each after the last turn ended; each turn stores three messages. */
+async function seedTurns(request: APIRequestContext, n: number): Promise<void> {
+  const headers = { Authorization: `Bearer ${specAdmin().token}` };
+  for (let i = 1; i <= n; i++) {
+    const res = await request.post(`${BASE_URL}/api/v1/assistant/conversation/messages`, { headers, data: { text: `message ${i}` } });
+    expect(res.status()).toBe(201);
+    await expect
+      .poll(async () => (await (await request.get(`${BASE_URL}/api/v1/assistant/conversation`, { headers })).json()).data.turn_in_flight, { timeout: 10000 })
+      .toBe(false);
+  }
+}
+
 test.describe('AI assistant (admin)', () => {
   test.beforeAll(async ({ request }) => {
     const suffix = randomUUID().slice(0, 8);
@@ -466,6 +508,73 @@ test.describe('AI assistant (admin)', () => {
     await openList(panel);
     await expect(list.getByTestId('dock-row')).toHaveCount(1);
     await expect(row(list, 'general')).toHaveAttribute('aria-current', 'true');
+  });
+
+  test('the dock follows the selection, keeps its view, and creates no chat', async ({ page, request }) => {
+    await freshChat(request);
+    const one = await itemIn(request, 'Graph one');
+    const two = await itemIn(request, 'Graph two', one.key);
+    const three = await itemIn(request, 'Graph three', one.key);
+    // Lines, so the graph draws all three.
+    for (const other of [two, three]) {
+      await api.createRelation(request, specAdmin().token, one.key, other.number, { target_display_id: one.displayId, relation_type: 'relates_to' });
+    }
+    // Item two had a chat, now closed: a selection must not reopen it.
+    await openItemChat(request, two.key, two.number);
+    await closeItemChats(request);
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    const itemChats = async () => {
+      const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
+      expect(res.ok()).toBe(true);
+      return ((await res.json()).data as { id: string; kind: string }[]).filter((c) => c.kind === 'item').map((c) => c.id);
+    };
+    expect(await itemChats()).toEqual([]);
+
+    const chatRequests: string[] = [];
+    page.on('request', (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.startsWith('/api/v1/assistant/conversations/items')) chatRequests.push(`${r.method()} ${path}`);
+    });
+    await page.goto(`/d/projects/${one.key}/graph`);
+    await waitReady(page);
+    const panel = page.getByTestId('dock');
+    await expect(panel).toBeHidden();
+
+    // A closed dock opens on its kept view, the Assistant's, with the item as a draft.
+    await selectNode(page, one.displayId);
+    await expect(panel).toBeVisible();
+    await expect(topLine(panel)).toHaveText(`${one.displayId} Graph one`);
+    await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${one.displayId}`);
+
+    await selectNode(page, two.displayId);
+    await expect(topLine(panel)).toHaveText(`${two.displayId} Graph two`);
+    // A selection made with the list open closes it, so the item shows. The card's Close clears the
+    // selection first, so no card covers the next node and no Escape reaches the list.
+    await page.getByTestId('work-item-graph-card').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByTestId('work-item-graph-card')).toBeHidden();
+    await expect(topLine(panel)).toHaveText(`${two.displayId} Graph two`);
+    await openList(panel);
+    await clickNode(page, three.displayId);
+    await expect.poll(() => selectedNode(page)).toBe(three.displayId);
+    await expect(panel.getByTestId('dock-list')).toBeHidden();
+    await expect(topLine(panel)).toHaveText(`${three.displayId} Graph three`);
+
+    // The view the user chose stays.
+    await switchOf(panel).agent.click();
+    await expect(switchOf(panel).agent).toHaveAttribute('aria-pressed', 'true');
+    await selectNode(page, one.displayId);
+    await expect(topLine(panel)).toHaveText(`${one.displayId} Graph one`);
+    await expect(switchOf(panel).agent).toHaveAttribute('aria-pressed', 'true');
+
+    // Clearing the selection leaves the dock on its item.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    await expect(topLine(panel)).toHaveText(`${one.displayId} Graph one`);
+
+    await page.waitForTimeout(2000);
+    expect(chatRequests).toEqual([]);
+    expect(await itemChats()).toEqual([]);
   });
 
   test('an item chat keeps its own history and context while the user works elsewhere', async ({ page, request }) => {
@@ -744,15 +853,8 @@ test.describe('AI assistant (admin)', () => {
 
   test('a long conversation loads its earlier messages', async ({ page, request }) => {
     await freshChat(request);
-    const headers = { Authorization: `Bearer ${specAdmin().token}` };
     // Each stub turn stores three messages (yours, a tool card, the reply): 18 turns pass one page of 50.
-    for (let i = 1; i <= 18; i++) {
-      const res = await request.post(`${BASE_URL}/api/v1/assistant/conversation/messages`, { headers, data: { text: `message ${i}` } });
-      expect(res.status()).toBe(201);
-      await expect
-        .poll(async () => (await (await request.get(`${BASE_URL}/api/v1/assistant/conversation`, { headers })).json()).data.turn_in_flight, { timeout: 10000 })
-        .toBe(false);
-    }
+    await seedTurns(request, 18);
 
     await page.goto('/admin/integrations');
     await page.getByTestId('assistant-toggle').click();
@@ -1212,6 +1314,188 @@ test.describe('AI assistant (admin)', () => {
     await expect(failed).toHaveCount(0);
   });
 
+  test('a sent message shows and the box empties before the send returns; a switch away and back keeps it once', async ({ page, request }) => {
+    await freshChat(request);
+    const b = await itemIn(request, 'Switch target');
+    await openItemChat(request, b.key, b.number);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    await expect(topLine(panel)).toHaveText('General');
+    const input = panel.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+
+    const send = await hold(page, SENDS, 'POST');
+    await input.fill('held message');
+    await panel.getByTestId('assistant-send').click();
+    await send.reached;
+    const mine = panel.getByTestId('assistant-user-message').filter({ hasText: 'held message' });
+    await expect(mine).toHaveCount(1);
+    await expect(input).toHaveValue('');
+
+    // Another chat shows none of it; back on General, its reload keeps it, once.
+    let loaded = transcriptLoad(page);
+    await pick(panel, b.displayId);
+    await loaded;
+    await expect(topLine(panel)).toHaveText(`${b.displayId} Switch target`);
+    await expect(mine).toHaveCount(0);
+    loaded = transcriptLoad(page);
+    await pick(panel, 'general');
+    await loaded;
+    await expect(mine).toHaveCount(1);
+
+    send.release();
+    const replies = panel.getByText('Stub reply.', { exact: true });
+    await expect(replies).toHaveCount(1, { timeout: 15000 });
+    await expect(mine).toHaveCount(1);
+    // Stored now: another switch away and back reads it from the server, still once.
+    loaded = transcriptLoad(page);
+    await pick(panel, b.displayId);
+    await loaded;
+    loaded = transcriptLoad(page);
+    await pick(panel, 'general');
+    await loaded;
+    await expect(replies).toHaveCount(1);
+    await expect(mine).toHaveCount(1);
+    await page.unroute(SENDS);
+  });
+
+  test('a failed send takes its message off and puts the text, its tag and the error back', async ({ page, request }) => {
+    const seen = await freshChat(request);
+    const key = projectKey();
+    const word = 'tagf' + randomUUID().replace(/[^a-f]/g, '').slice(0, 6);
+    await api.createProject(request, specAdmin().token, key, `Assistant ${key}`);
+    itemProjects.push(key);
+    const item = await api.createWorkItem(request, specAdmin().token, key, { title: `${word} beta`, type: 'task' });
+    await page.goto(`/d/projects/${key}/items`);
+    const panel = await openPanel(page);
+    const input = panel.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await input.pressSequentially(`@${word}`);
+    await expect(panel.getByTestId('assistant-tag-option')).toHaveCount(1, { timeout: 10000 });
+    await expect(panel.getByRole('listbox', { name: 'Tags', exact: true })).toHaveAttribute('aria-busy', 'false');
+    await input.press('Enter');
+    const label = `@${key}-${item.item_number}`;
+    await expect(input).toHaveValue(`${label} `);
+    await input.pressSequentially('check this');
+    const text = `${label} check this`;
+    await expect(input).toHaveValue(text);
+
+    const send = await hold(page, SENDS, 'POST', { status: 500, body: '{"error":{"code":"INTERNAL_ERROR","message":"The send broke."}}' });
+    await panel.getByTestId('assistant-send').click();
+    await send.reached;
+    const mine = panel.getByTestId('assistant-user-message');
+    await expect(mine).toHaveText([text]);
+    await expect(input).toHaveValue('');
+    await expect(panel.getByTestId('assistant-tag-chip')).toHaveCount(0);
+
+    send.release();
+    await expect(panel.getByTestId('assistant-input-error')).toContainText('The send broke.');
+    await expect(input).toHaveValue(text);
+    await expect(panel.getByTestId('assistant-tag-chip')).toContainText(label);
+    await expect(mine).toHaveCount(0);
+
+    // The tag came back as picked: sent again, its item reaches the assistant.
+    await page.unroute(SENDS);
+    await expect(input).toBeEnabled({ timeout: 15000 });
+    await panel.getByTestId('assistant-send').click();
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+    const turns = await adminTurns(request, seen);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].text).toContain(`### Work item default/${key}-${item.item_number}: ${word} beta`);
+  });
+
+  test("an item chat's first message never gives way to a spinner", async ({ page, request }) => {
+    await freshChat(request);
+    const item = await itemIn(request, 'First words target');
+    await page.goto(item.url);
+    const panel = await openPanel(page);
+    await expect(topLine(panel)).toHaveText(`${item.displayId} First words target`);
+    const input = panel.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+
+    const send = await hold(page, SENDS, 'POST');
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/assistant/conversations/items'));
+    await input.fill('first words');
+    await panel.getByTestId('assistant-send').click();
+    const id = ((await (await created).json()).data as { id: string }).id;
+    await send.reached;
+    const mine = panel.getByTestId('assistant-user-message').filter({ hasText: 'first words' });
+    await expect(mine).toHaveCount(1);
+    await expect(input).toHaveValue('');
+
+    // The new chat takes over once the send returns: hold its first load to see what shows meanwhile.
+    const chat = `**/api/v1/assistant/conversations/${id}`;
+    const load = await hold(page, chat, 'GET');
+    send.release();
+    await load.reached;
+    await expect(mine).toHaveCount(1);
+    await expect(panel.getByTestId('assistant-loading')).toHaveCount(0);
+    await expect(topLine(panel)).toHaveText(`${item.displayId} First words target`);
+    load.release();
+    await expect(panel.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+    await expect(mine).toHaveCount(1);
+    await page.unroute(SENDS);
+    await page.unroute(chat);
+  });
+
+  test('a message sent while scrolled up comes into view', async ({ page, request }) => {
+    await freshChat(request);
+    await seedTurns(request, 10);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    await expect(panel.getByTestId('assistant-user-message').last()).toHaveText('message 10', { timeout: 10000 });
+    const list = panel.getByTestId('assistant-messages');
+    await expect.poll(() => list.evaluate((el) => el.scrollHeight > el.clientHeight + 200)).toBe(true);
+    await list.evaluate((el) => el.scrollTo(0, 0));
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(panel.getByTestId('assistant-user-message').first()).toBeInViewport();
+
+    const send = await hold(page, SENDS, 'POST');
+    const input = panel.getByTestId('assistant-input');
+    await input.fill('look here');
+    await panel.getByTestId('assistant-send').click();
+    await send.reached;
+    await expect(panel.getByTestId('assistant-user-message').filter({ hasText: 'look here' })).toBeInViewport();
+    send.release();
+    const replies = panel.getByText('Stub reply.', { exact: true });
+    await expect(replies).toHaveCount(11, { timeout: 15000 });
+    await expect(replies.last()).toBeInViewport();
+    await page.unroute(SENDS);
+  });
+
+  test("the temp chat's first message shows at once and no spinner replaces it", async ({ page, request }) => {
+    await freshChat(request);
+    await page.goto('/admin/integrations');
+    const panel = await openPanel(page);
+    const temp = await openTempChat(page, panel);
+    const input = temp.getByTestId('assistant-input');
+    await expect(input).toBeEnabled({ timeout: 15000 });
+
+    const send = await hold(page, SENDS, 'POST');
+    const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/assistant/conversations/temp'));
+    await input.fill('temp words');
+    await temp.getByRole('button', { name: 'Send', exact: true }).click();
+    const id = ((await (await created).json()).data as { id: string }).id;
+    await send.reached;
+    const mine = temp.getByTestId('assistant-user-message').filter({ hasText: 'temp words' });
+    await expect(mine).toHaveCount(1);
+    await expect(input).toHaveValue('');
+
+    const chat = `**/api/v1/assistant/conversations/${id}`;
+    const load = await hold(page, chat, 'GET');
+    send.release();
+    await load.reached;
+    await expect(mine).toHaveCount(1);
+    await expect(temp.getByTestId('assistant-loading')).toHaveCount(0);
+    load.release();
+    await expect(temp.getByText('Stub reply.', { exact: true })).toHaveCount(1, { timeout: 15000 });
+    await expect(mine).toHaveCount(1);
+    await page.unroute(SENDS);
+    await page.unroute(chat);
+    await temp.getByRole('button', { name: 'Close temp chat', exact: true }).click();
+    await expect(temp).toBeHidden();
+  });
+
   test("a link on Weaver's configured URL opens in the app on the origin in use", async ({ browser, request }) => {
     await freshChat(request);
     const key = projectKey();
@@ -1368,6 +1652,7 @@ test.describe('AI assistant (admin)', () => {
     await panel.getByTestId('assistant-send').click();
     await expect(panel.getByTestId('assistant-input-error')).toContainText(`/no-such-${suffix}`, { timeout: 10000 });
     await expect(input).toHaveValue(text);
+    await expect(panel.getByTestId('assistant-user-message')).toHaveCount(0);
     expect(await adminTurns(request, seen)).toHaveLength(0);
   });
 

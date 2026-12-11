@@ -24,6 +24,8 @@ interface AssistantMessageListProps {
   /** Loads the messages before the first one; null when there are none. */
   onLoadOlder: (() => void) | null
   olderStatus: 'idle' | 'loading' | 'failed'
+  /** Bumped by each send: the list scrolls to its end and follows new content again, wherever it was scrolled. */
+  sentCount: number
   /** Weaver's configured web URL (BASE_URL): links on it open in the app too. */
   webUrl?: string
 }
@@ -84,7 +86,7 @@ function AssistantBubble({ text, components }: { text: string; components: Compo
 }
 
 /** The transcript, kept scrolled to the newest content unless the user scrolled up. */
-export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, webUrl }: AssistantMessageListProps): ReactElement {
+export function AssistantMessageList({ items, partial, turnInFlight, answering, onAnswer, onRetry, onLoadOlder, olderStatus, sentCount, webUrl }: AssistantMessageListProps): ReactElement {
   const { t } = useTranslation()
   const components = useMarkdownComponents(webUrl)
   const scroller = useRef<HTMLDivElement>(null)
@@ -94,6 +96,14 @@ export function AssistantMessageList({ items, partial, turnInFlight, answering, 
     const el = scroller.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [items, partial, turnInFlight])
+
+  // A send brings its message into view, even from far up the transcript.
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (sentCount === 0 || !el) return
+    stick.current = true
+    el.scrollTop = el.scrollHeight
+  }, [sentCount])
 
   const onScroll = () => {
     const el = scroller.current

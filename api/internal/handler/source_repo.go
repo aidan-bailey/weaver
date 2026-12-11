@@ -35,6 +35,8 @@ type updateSourceRepoRequest struct {
 	Name          *string         `json:"name,omitempty"`
 	Token         *string         `json:"token,omitempty"`
 	LoomWorkspace json.RawMessage `json:"loom_workspace,omitempty"`
+	// CodeIntelligence is a system administrator's switch; absent leaves it.
+	CodeIntelligence *bool `json:"code_intelligence,omitempty"`
 }
 
 type sourceRepoIDRequest struct {
@@ -61,6 +63,9 @@ type sourceRepoResponse struct {
 	SyncError     *string    `json:"sync_error"`
 	LastSyncedAt  *time.Time `json:"last_synced_at"`
 	LoomWorkspace *string    `json:"loom_workspace"`
+	// CodeIntelligence says the repository's mirror is served to the code
+	// intelligence service; false by default.
+	CodeIntelligence bool `json:"code_intelligence"`
 	// Mirror is set on catalog and project responses and left out of work
 	// item responses; status "none" means no project links the repository.
 	Mirror    *mirrorResponse `json:"mirror,omitempty"`
@@ -101,25 +106,26 @@ func utcPtr(t *time.Time) *time.Time {
 
 func toSourceRepoResponse(r *model.SourceRepo) sourceRepoResponse {
 	resp := sourceRepoResponse{
-		ID:            r.ID,
-		NamespaceID:   r.NamespaceID,
-		Name:          r.Name,
-		URL:           r.URL,
-		Provider:      r.Provider,
-		HasToken:      r.HasToken(),
-		Auth:          r.AuthSource,
-		FullName:      r.FullName,
-		Description:   r.Description,
-		DefaultBranch: r.DefaultBranch,
-		Visibility:    r.Visibility,
-		Archived:      r.Archived,
-		Stars:         r.Stars,
-		SyncStatus:    r.SyncStatus,
-		SyncError:     r.SyncError,
-		LoomWorkspace: r.LoomWorkspace,
-		Mirror:        toMirrorResponse(r.Mirror),
-		CreatedAt:     r.CreatedAt.UTC(),
-		UpdatedAt:     r.UpdatedAt.UTC(),
+		ID:               r.ID,
+		NamespaceID:      r.NamespaceID,
+		Name:             r.Name,
+		URL:              r.URL,
+		Provider:         r.Provider,
+		HasToken:         r.HasToken(),
+		Auth:             r.AuthSource,
+		FullName:         r.FullName,
+		Description:      r.Description,
+		DefaultBranch:    r.DefaultBranch,
+		Visibility:       r.Visibility,
+		Archived:         r.Archived,
+		Stars:            r.Stars,
+		SyncStatus:       r.SyncStatus,
+		SyncError:        r.SyncError,
+		LoomWorkspace:    r.LoomWorkspace,
+		CodeIntelligence: r.CodeIntelligence,
+		Mirror:           toMirrorResponse(r.Mirror),
+		CreatedAt:        r.CreatedAt.UTC(),
+		UpdatedAt:        r.UpdatedAt.UTC(),
 	}
 	if r.LastSyncedAt != nil {
 		t := r.LastSyncedAt.UTC()
@@ -209,7 +215,7 @@ func (h *SourceRepoHandler) UpdateNamespace(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
 		return
 	}
-	input := service.UpdateSourceRepoInput{Name: req.Name, Token: req.Token}
+	input := service.UpdateSourceRepoInput{Name: req.Name, Token: req.Token, CodeIntelligence: req.CodeIntelligence}
 	if req.LoomWorkspace != nil {
 		input.LoomWorkspaceSet = true
 		if string(req.LoomWorkspace) != "null" {
@@ -355,6 +361,10 @@ func handleSourceRepoError(w http.ResponseWriter, r *http.Request, err error, lo
 	case errors.Is(err, model.ErrNotFound):
 		writeError(w, http.StatusNotFound, CodeNotFound, "repository not found")
 	case errors.Is(err, model.ErrForbidden):
+		if key, _ := model.ErrorKey(err); key != "" {
+			writeErrorFromService(w, http.StatusForbidden, CodeForbidden, err)
+			return
+		}
 		writeError(w, http.StatusForbidden, CodeForbidden, "insufficient permissions")
 	case errors.Is(err, model.ErrValidation):
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)

@@ -264,7 +264,11 @@ test.describe('Milestone Dashboard', () => {
     await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
 
     await page.waitForURL(/\/milestones$/);
-    await expect(page.getByText('Delete From Settings')).not.toBeVisible();
+    // The URL changes before React commits the list, so the dashboard's heading and breadcrumb can still be
+    // on screen, and not.toBeVisible() fails at once on two matches. The empty state shows only once the
+    // list's query has answered; then the name must be gone.
+    await expect(page.getByText('No milestones yet.')).toBeVisible();
+    await expect(page.getByText('Delete From Settings')).toHaveCount(0);
   });
 
   test('work item links navigate to detail page', async ({ request, testUser, testProject, page }) => {

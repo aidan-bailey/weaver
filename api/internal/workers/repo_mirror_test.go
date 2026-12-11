@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/aidan-bailey/weaver/internal/codeintel/manifest"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
@@ -34,6 +35,8 @@ type fakeMirrorStore struct {
 	prunable    []uuid.UUID
 	ids         map[uuid.UUID]bool
 	deleted     []uuid.UUID
+	codeIntel   []model.CodeIntelligenceRepo
+	codeIntelEr error
 }
 
 func newFakeMirrorStore(claims ...*model.MirrorClaim) *fakeMirrorStore {
@@ -78,6 +81,10 @@ func (s *fakeMirrorStore) Delete(_ context.Context, id uuid.UUID) error {
 
 func (s *fakeMirrorStore) ListIDs(context.Context) (map[uuid.UUID]bool, error) {
 	return s.ids, s.idsErr
+}
+
+func (s *fakeMirrorStore) ListCodeIntelligence(context.Context) ([]model.CodeIntelligenceRepo, error) {
+	return s.codeIntel, s.codeIntelEr
 }
 
 func (s *fakeMirrorStore) result(id uuid.UUID) (model.MirrorSyncResult, bool) {
@@ -411,5 +418,79 @@ func TestMirrorTask_FinishedSyncClaimsNextDue(t *testing.T) {
 		if _, ok := store.result(claim.Repo.ID); !ok {
 			t.Errorf("mirror %s never synced after one tick", claim.Repo.ID)
 		}
+	}
+}
+
+func TestMirrorTask_WritesList(t *testing.T) {
+	a := model.CodeIntelligenceRepo{ID: uuid.MustParse("00000000-0000-4000-8000-000000000001"), Name: "acme/api"}
+	b := model.CodeIntelligenceRepo{ID: uuid.MustParse("00000000-0000-4000-8000-000000000002"), Name: "acme/web"}
+
+	t.Run("two repositories", func(t *testing.T) {
+		store := newFakeMirrorStore()
+		store.codeIntel = []model.CodeIntelligenceRepo{b, a}
+		cfg := testMirrorCfg(t.TempDir())
+		task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop())
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		got, err := manifest.Read(cfg.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []manifest.Repository{{ID: a.ID, Name: a.Name}, {ID: b.ID, Name: b.Name}}
+		if got.Version != manifest.Version || len(got.Repositories) != 2 || got.Repositories[0] != want[0] || got.Repositories[1] != want[1] {
+			t.Errorf("list = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("none", func(t *testing.T) {
+		store := newFakeMirrorStore()
+		cfg := testMirrorCfg(t.TempDir())
+		task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop())
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		got, err := manifest.Read(cfg.Dir)
+		if err != nil || got.Version != manifest.Version || got.Repositories == nil || len(got.Repositories) != 0 {
+			t.Errorf("list = %+v, %v; want a written, empty list", got, err)
+		}
+	})
+}
+
+func TestMirrorTask_ListSurvivesPrune(t *testing.T) {
+	store := newFakeMirrorStore() // knows no mirrors
+	cfg := testMirrorCfg(t.TempDir())
+	task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop())
+	for i := 0; i < 2; i++ {
+		if err := task.Run(context.Background()); err != nil {
+			t.Fatalf("Run %d: %v", i, err)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.Dir, manifest.FileName)); err != nil {
+			t.Fatalf("after Run %d the list is gone: %v", i, err)
+		}
+	}
+}
+
+func TestMirrorTask_ListErrorDoesNotStopSyncs(t *testing.T) {
+	boom := errors.New("db down")
+	claim := mirrorClaim()
+	store := newFakeMirrorStore(claim)
+	store.codeIntelEr = boom
+	cfg := testMirrorCfg(t.TempDir())
+	task := newTestMirrorTask(store, &fakeMirrorGit{}, fakeCreds{}, cfg, zerolog.Nop())
+
+	err := task.Run(context.Background())
+	task.wait()
+	if !errors.Is(err, boom) {
+		t.Fatalf("Run error = %v, want it to wrap the list error", err)
+	}
+	if store.claimCalls == 0 {
+		t.Error("the due mirror was never claimed")
+	}
+	if _, ok := store.result(claim.Repo.ID); !ok {
+		t.Error("the claimed mirror's sync was not recorded")
+	}
+	if _, err := os.Stat(filepath.Join(cfg.Dir, manifest.FileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a list was written despite the error: %v", err)
 	}
 }

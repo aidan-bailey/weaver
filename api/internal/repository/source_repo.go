@@ -17,7 +17,7 @@ import (
 // order scanSourceRepo reads them.
 const sourceRepoColumns = `sr.id, sr.namespace_id, sr.name, sr.url, sr.provider, sr.token_enc,
 	sr.full_name, sr.description, sr.default_branch, sr.visibility, sr.archived, sr.stars,
-	sr.sync_status, sr.sync_error, sr.last_synced_at, sr.loom_workspace, sr.created_by, sr.created_at, sr.updated_at`
+	sr.sync_status, sr.sync_error, sr.last_synced_at, sr.loom_workspace, sr.code_intelligence, sr.created_by, sr.created_at, sr.updated_at`
 
 // sourceRepoScanner is satisfied by *sql.Row and *sql.Rows.
 type sourceRepoScanner interface {
@@ -34,7 +34,7 @@ func scanSourceRepo(s sourceRepoScanner, r *model.SourceRepo, extra ...any) erro
 
 	dest := []any{&r.ID, &r.NamespaceID, &r.Name, &r.URL, &r.Provider, &tokenEnc,
 		&fullName, &description, &defaultBranch, &visibility, &archived, &stars,
-		&r.SyncStatus, &syncError, &lastSynced, &loomWorkspace, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt}
+		&r.SyncStatus, &syncError, &lastSynced, &loomWorkspace, &r.CodeIntelligence, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt}
 	if err := s.Scan(append(dest, extra...)...); err != nil {
 		return err
 	}
@@ -233,15 +233,20 @@ func (r *SourceRepoRepository) ListAcross(ctx context.Context, catalogNamespaceI
 	return result, hasMore, nil
 }
 
-// Update writes the fields a client can change (name, token) and the sync
-// status the service resets alongside a token change.
+// updateSourceRepoQuery is SourceRepoRepository.Update's statement.
+const updateSourceRepoQuery = `UPDATE source_repositories
+	 SET name = $2, token_enc = $3, sync_status = $4, sync_error = $5, loom_workspace = $6,
+	     code_intelligence = $7, updated_at = now()
+	 WHERE id = $1 AND deleted_at IS NULL
+	 RETURNING updated_at`
+
+// Update writes the fields a client can change (name, token, loom workspace,
+// code intelligence) and the sync status the service resets alongside a token
+// change.
 func (r *SourceRepoRepository) Update(ctx context.Context, repo *model.SourceRepo) error {
-	err := r.db.QueryRowContext(ctx,
-		`UPDATE source_repositories
-		 SET name = $2, token_enc = $3, sync_status = $4, sync_error = $5, loom_workspace = $6, updated_at = now()
-		 WHERE id = $1 AND deleted_at IS NULL
-		 RETURNING updated_at`,
+	err := r.db.QueryRowContext(ctx, updateSourceRepoQuery,
 		repo.ID, repo.Name, repo.TokenEnc, repo.SyncStatus, repo.SyncError, repo.LoomWorkspace,
+		repo.CodeIntelligence,
 	).Scan(&repo.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -259,9 +264,11 @@ const softDeleteSourceRepoQuery = `UPDATE source_repositories SET deleted_at = n
 
 // SoftDelete sets deleted_at; the repository's links stop showing everywhere.
 // No service path calls it: delete a repository through
-// LabelRepository.DeleteRepo, which deletes the repository's labels in the
-// same transaction. This one keeps them, attached to items and hidden but
-// counted by nothing that cleans them up.
+// LabelRepository.DeleteRepo, which deletes the repository's labels, agent
+// environment variables and default names in the same transaction. This one
+// leaves them all in place: the labels attached to items and hidden but
+// counted by nothing that cleans them up, the variables and defaults
+// encrypted and unreachable.
 func (r *SourceRepoRepository) SoftDelete(ctx context.Context, id uuid.UUID) error {
 	result, err := r.db.ExecContext(ctx, softDeleteSourceRepoQuery, id)
 	if err != nil {

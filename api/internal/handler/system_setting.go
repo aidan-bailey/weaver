@@ -26,6 +26,7 @@ type SystemSettingHandler struct {
 	maxUploadSize int64
 	loomEnabled   bool
 	loomWebURL    string
+	codeIntelOn   bool
 	assistantOn   func(ctx context.Context) bool
 }
 
@@ -38,6 +39,10 @@ func NewSystemSettingHandler(settings *service.SystemSettingService, encryptor *
 
 // SetLoomEnabled makes GetPublic report whether the loom integration is configured.
 func (h *SystemSettingHandler) SetLoomEnabled(on bool) { h.loomEnabled = on }
+
+// SetCodeIntelligenceAvailable makes GetPublic report whether the Serena
+// service is configured (SERENA_URL and SERENA_TOKEN).
+func (h *SystemSettingHandler) SetCodeIntelligenceAvailable(on bool) { h.codeIntelOn = on }
 
 // SetAssistantAvailable makes GetPublic report assistant_available from fn
 // (configured and switched on).
@@ -171,6 +176,9 @@ func (h *SystemSettingHandler) GetPublic(w http.ResponseWriter, r *http.Request)
 	webURL, _ := json.Marshal(h.loomWebURL)
 	settings["loom_web_url"] = json.RawMessage(webURL)
 	settings["assistant_available"] = json.RawMessage(strconv.FormatBool(h.assistantOn != nil && h.assistantOn(r.Context())))
+
+	// code_intelligence_available comes from env config (SERENA_URL, SERENA_TOKEN).
+	settings["code_intelligence_available"] = json.RawMessage(strconv.FormatBool(h.codeIntelOn))
 
 	writeData(w, http.StatusOK, settings)
 }

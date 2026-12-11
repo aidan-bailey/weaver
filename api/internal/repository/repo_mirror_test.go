@@ -90,3 +90,16 @@ func TestRequestSyncQuery_OnlyWhenWanted(t *testing.T) {
 		}
 	}
 }
+
+func TestListCodeIntelligenceQuery_Shape(t *testing.T) {
+	for _, want := range []string{
+		"sr.code_intelligence",
+		mirrorWantedSQL,
+		"COALESCE(NULLIF(sr.full_name, ''), sr.name)",
+		"ORDER BY sr.id",
+	} {
+		if !strings.Contains(listCodeIntelligenceQuery, want) {
+			t.Errorf("listCodeIntelligenceQuery lacks %q", want)
+		}
+	}
+}

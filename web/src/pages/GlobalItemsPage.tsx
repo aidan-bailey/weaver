@@ -27,6 +27,7 @@ import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import type { GlobalWorkItem } from '@/api/global'
+import type { GraphNode } from '@/utils/workItemGraph'
 import { sessionsByItem } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { DEFAULT_ORDER, DEFAULT_SORT, categoryStatus, type ItemsViewMode } from '@/utils/globalItemsParams'
@@ -74,6 +75,11 @@ export function GlobalItemsPage() {
 
   function itemHref(item: GlobalWorkItem): string {
     return itemPath(item.namespace_slug, item.project_key, item.item_number)
+  }
+
+  /** A node's item page, through its own namespace. */
+  function nodeHref(node: GraphNode): string {
+    return itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
   }
 
   function openItem(item: GlobalWorkItem) {
@@ -197,8 +203,9 @@ export function GlobalItemsPage() {
           query={graphQuery}
           layoutKey={graphLayoutKey(graphSource)}
           namespaceSlug={activeSlug ?? 'default'}
+          hrefFor={nodeHref}
           onOpen={(node, newTab) => {
-            const href = itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+            const href = nodeHref(node)
             if (newTab) openInNewWindow(href)
             else navigate(href)
           }}

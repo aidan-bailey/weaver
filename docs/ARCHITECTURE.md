@@ -158,6 +158,171 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
   off. E2E points `https://github.com/` and `https://git.weaver-e2e.test/` at the GitHub stub's
   git fixture through `/etc/gitconfig` (`test/e2e/fixtures/git/`).
 
+#### Code intelligence
+
+An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts
+of the mirrored repositories, so their memory is spent once per repository however many sessions
+ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). Nothing in
+the API queries it yet.
+
+- **The switch.** `source_repositories.code_intelligence` (default false) is set by
+  `PATCH /api/v1/namespaces/{slug}/repositories/{repoId}` with a boolean `code_intelligence`, and
+  every repository response carries it (`toSourceRepoResponse`). Only a system administrator may
+  send it: anyone else gets 403 `code_intelligence_admin_only` and nothing else in that request
+  changes (`SourceRepoService.UpdateNamespaceRepo`). The API stores it whether or not the service
+  is configured. `RepositoryFormModal` offers the switch to an administrator when
+  `code_intelligence_available` is true, and `RepositorySummary` shows a badge on every
+  repository whose switch is on.
+- **Availability.** `config.LoadSerena` reads `SERENA_URL` and `SERENA_TOKEN`, both or neither.
+  `GET /api/v1/settings/public` always carries `code_intelligence_available`, false when they are
+  unset.
+- **The list.** At the start of every run (before the prune), `MirrorTask.writeList` writes
+  `<MIRROR_DIR>/code-intelligence.json` with the wanted repositories whose switch is on
+  (`ListCodeIntelligence`): `{"version": 1, "repositories": [{"id", "name"}]}`, sorted by id, `name`
+  being for logs only. The format lives in `api/internal/codeintel/manifest`, which the worker and
+  the service both import. It goes to `code-intelligence.json.new` and is renamed into place, only
+  when its content changes; the prune ignores both names. A failed write is returned with the
+  run's other errors and stops no sync. It is written whether or not the service runs.
+- **The supervisor** (`api/cmd/serena`, logic in `api/internal/codeintel`) is the only process in
+  the `serena` compose service (profile `serena`, `docker/Dockerfile.serena`). Every
+  `SERENA_POLL_INTERVAL` (default 30s) it reads the list (a missing file is an empty list; a
+  malformed one changes nothing and is logged) and moves each listed repository toward a ready
+  instance at its mirror's default-branch head, one repository at a time:
+  - A listed repository with a head but no checkout is cloned (`git clone --shared --no-checkout`
+    from the read-only mirror, then a detached checkout of the head), prepared and started. A new
+    head stops the instance, fetches into the checkout (untracked files such as `node_modules` stay),
+    prepares and starts it again. A checkout git cannot update is deleted and cloned again.
+  - A repository that is no longer listed, or whose mirror directory is gone, loses its instance,
+    checkout and instance directory. A listed repository whose mirror has no head yet waits.
+  - The supervisor follows the mirror, not the upstream: a new upstream commit reaches the
+    service only after the worker fetches it (when the mirror's last attempt is older than
+    `MIRROR_SYNC_INTERVAL`, or on a **Sync** request, which the worker claims at its next
+    `MIRROR_POLL_INTERVAL` tick) and one more pass, so the delay is up to
+    `MIRROR_SYNC_INTERVAL` + `MIRROR_POLL_INTERVAL` + `SERENA_POLL_INTERVAL`. A switch change
+    takes only the last two, since the worker rewrites the list on every run.
+  - A repository that fails is retried with backoff (10s, doubling to 5m; a new head resets it),
+    and an instance that exits by itself counts as a failure.
+- **States** (`/status`): `preparing` (checkout or dependencies under way), `starting` (Serena
+  launched, not yet verified), `ready`, `error` (with a reason, retried) and `unsupported` (no
+  language qualifies, so no instance). **Ready means usable.** An instance is `ready` only once
+  `initialize` and the tool list over MCP return exactly `get_symbols_overview`, `find_symbol` and
+  `find_referencing_symbols` (any other list is an `error` at once), and then, when a candidate
+  file exists, a `get_symbols_overview` call succeeds: Serena serves the tool list while it starts its language
+  servers in the background and keeps serving it when they failed. The supervisor tries up to
+  three tracked source files of the main language, shallowest first and never a tracked file the
+  checkout's `.gitignore` matches (Serena refuses those), and counts the language servers as
+  failed only when every candidate got a tool error. With no candidate (every source file is
+  vendored, in a dot-directory or ignored) the tool list alone decides. That failure drops the last language and
+  retries, as under Languages. The readiness deadline is five minutes per attempt.
+- **Languages.** From the checkout's tracked files: Go files give `go`, TypeScript files (.ts and .tsx) give
+  `typescript`, Python files give `python`; a language counts from five files, most files first. When an
+  instance with several languages does not start (Serena fails an activation when any listed server
+  cannot), the supervisor starts it again without the least common one, down to the most common
+  alone; `languages_dropped` records what was left out, and the full list is tried again at the
+  next commit.
+- **Dependencies** run after a checkout changes, each step under a timeout, and a failed one is
+  recorded (`dependencies.<kind>: failed`) while the instance still starts. Go: `go mod download`
+  per tracked go.mod without a `vendor/modules.txt` beside it (`GOTOOLCHAIN=auto`, so a go.mod
+  asking for a newer Go downloads that toolchain). Node: `npm ci` (with a `package-lock.json`) or
+  `npm install --no-package-lock`, both with `--ignore-scripts` and `--git=/nonexistent/git`, so a
+  repository with npm git dependencies fails its node step. Python: a `.venv` per directory with a
+  pyproject.toml or requirements.txt, from wheels only, without building or installing the
+  project, and a requirements file asking for an editable install, directly or through an include,
+  is refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
+  none of its manifests changed and its last run succeeded, unless the checkout was made again (a
+  failed update re-clones it, and a fresh checkout holds no `node_modules` or `.venv`):
+  `instances/<id>/state.json` keeps the commit and results, so a container restart starts
+  instances from the existing checkouts without reinstalling. A repository with no supported
+  language runs no installer. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
+  three directories deep are not planned. Caches (Go modules, npm, uv) are shared under
+  `/var/lib/serena/cache`. Pyright finds a `.venv` only as described under Pyright and the venv below.
+- **Serena's configuration** is the supervisor's, never the repository's: before each start it
+  writes a `SERENA_HOME` of its own at `/var/lib/serena/instances/<id>`
+  (`agent_interface: tools`, no dashboard), a context with `single_project: true` and
+  `fixed_tools` the three tools, and `.serena/project.yml` in the checkout (language servers,
+  `read_only: true`, `agent_interface: tools`, `vendor/` and `node_modules/` ignored), overwriting
+  a committed one and deleting `.serena/project.local.yml`. The generated serena_config.yml
+  trusts no project (`trusted_project_path_patterns: []`), so Serena refuses a symlink committed
+  to a repository that points outside its checkout; with Serena's default (trust everything) it
+  followed such a link and returned the symbols of the file behind it. The empty list also
+  keeps Serena from running the repository's own `node_modules/typescript` as the TypeScript
+  server (Serena 2.1.0 pins its own copy only for an untrusted project).
+  Gopls and TypeScript's language server are in the image under
+  `/opt/serena/language_servers` (read-only; `SERENA_LS_DIR`). Each instance's
+  `SERENA_HOME/language_servers` (and its `static`) is a real directory of the instance's own whose
+  entries are one symlink per server into that tree, because Serena makes a directory there for a
+  server it fetches itself. Python's (Pyright) is not in the image: the first Python repository
+  fetches it, through `uvx` and from the network, into the service's `HOME` and uv cache on the
+  `serena_data` volume when it starts.
+- **Pyright and the venv.** Pyright runs under `uvx`, whose own interpreter it asks for its search
+  paths, so it does not see the `.venv` the installer made. When the installer made a `.venv` at
+  the checkout root, `WritePyrightConfig` writes `pyrightconfig.json` there, naming it
+  (`{"venvPath": ".", "venv": ".venv"}`), afresh on every preparation. It writes nothing when the
+  repository tracks its own `pyrightconfig.json`, has Pyright settings in its root
+  pyproject.toml, or tracks anything under `.venv`, and nothing for a repository whose virtual
+  environments are all in subdirectories. In those cases third-party Python imports are unresolved
+  and symbols inside the repository still resolve; this repository is one (its only Python
+  manifest is under `graphiti/`). Go and TypeScript resolve their dependencies without help.
+- **Symbolic links in a repository.** Git checks a tracked symlink out as a plain file holding
+  the link's target (`core.symlinks=false` in `Git.env`, on clone and on every head move), so a
+  repository cannot plant `node_modules -> ../<another checkout>` or `.venv -> ../../cache` for an
+  installer to empty or fill. The installer also refuses a step when a symlink stands at its
+  directory (or one above it in the checkout), `node_modules` or `.venv`. The supervisor's own
+  writes at repository-relative paths are covered separately: `.serena` and its two files are
+  replaced when they are not plain, and `pyrightconfig.json` is created exclusively without
+  following links. Git also runs with no hooks (`core.hooksPath=/dev/null`), no file system
+  monitor and only the `file` transport.
+- **Isolation between repositories is partial.** All switched-on checkouts live in one container
+  under one user. Serena's own file access stays inside each checkout (see the trust setting), but
+  the language servers read what a repository's build configuration names: a Python wheel that
+  ships a `.pth` file (shown), a Go `replace` with an absolute path or a tsconfig path (the same
+  kind, not tried) can bring another switched-on repository's checkout into a language server's
+  reach, so a caller who may query one repository could learn symbols of another. The installer
+  route is the same: a requirement naming a local or `file://` wheel is installed (the supervisor
+  reads that file from the container), and the wheel's `.pth` then steers Pyright. Turning the
+  switch on is therefore for repositories whose committers may read every switched-on one.
+- **Children** (git, installers, Serena) run as the service's unprivileged user, each in its own
+  process group, with an environment built from scratch (`PATH`, `HOME`, cache locations): the
+  token is in none of their environments. They run as the supervisor's own user, so the
+  supervisor makes itself non-dumpable at startup (`prctl(PR_SET_DUMPABLE, 0)`), which makes its
+  `/proc/<pid>/environ` unreadable to them; that does not hold against root or a process with
+  `CAP_SYS_PTRACE`, and the compose service drops every capability and sets `no-new-privileges`.
+  The token is still readable in Docker's init (pid 1 with `init: true`) and in any process
+  started by `docker exec`, both dumpable and carrying the container's environment; that grants a
+  process in the container nothing it cannot already reach, since every instance listens on
+  loopback without authentication and every checkout is a file the same user reads, while the
+  token opens only the supervisor on the `serena` network.
+  Without an init the supervisor would be PID 1, which does not reap what it did not start, so
+  the compose service sets `init: true`. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
+  that its children inherit, so a language server left behind by a crashed Serena is found and
+  killed. Memory (`rss_bytes`) and stopping cover the instance's whole process tree, read from
+  `/proc`.
+- **What it answers** on `:9140`: `GET /health` (no auth; 200 after the first pass) and, with
+  `Authorization: Bearer <SERENA_TOKEN>` (constant-time compare; the service refuses to start
+  without a token), `GET /status` (per repository: `id`, `name`, `state`, `branch`, `commit`,
+  `languages`, `languages_dropped`, `dependencies`, `rss_bytes` (0 unless the repository is
+  `ready`), `since`, `error`) and
+  `/repos/<id>/mcp`, a streaming reverse proxy to that repository's instance whose responses carry
+  `X-Weaver-Commit: <sha>`. A repository that is not `ready` answers 503 with `Retry-After`, and an
+  unlisted id 404. The supervisor logs each instance's `rss_bytes` when it becomes ready and every
+  ten minutes.
+- **Mirrors.** The service reads the mirrors as uid 10001 through a read-only mount, so the mirror
+  directory (`<MIRROR_DIR>/<id>.git`) is mode 0755 (`gitmirror.mirrorDirMode`: `os.MkdirTemp`
+  makes 0700 and a rename keeps it); `Ensure` sets it on a new mirror and every `Fetch` on an
+  older one. What git writes inside follows the worker's umask (0022 in the image).
+- **Network.** The service joins only the `serena` network, which `api` also joins; it publishes no
+  port and has no `env_file`, so it reaches the internet (for dependencies) and `api`, and not
+  Postgres, NATS or object storage in the production compose file, which publishes only `web`.
+  Anything an install publishes on the host (the dev override publishes Postgres, NATS, MinIO, graphiti,
+  Ollama and Mailpit on every interface) is reachable from the service through the network's gateway. It mounts `repomirrors` read-only and keeps its own
+  `serena_data` volume (`/var/lib/serena`: `checkouts/<id>`, `instances/<id>`, `cache/`, `home/`).
+  `SERENA_MEMORY_LIMIT` caps the whole container.
+- Pins in `docker/Dockerfile.serena`: Serena 2.1.0 (`serena-agent` on PyPI), uv 0.13.0 and gopls
+  v0.21.1 (the newest that builds on the image's Go 1.25). The image has no C compiler, so cgo
+  packages do not type-check fully, and Python source distributions are refused anyway.
+- The check against the real service is a procedure:
+  [`docs/claude/checking-the-serena-service.md`](claude/checking-the-serena-service.md).
+
 #### GitHub issues
 
 The worker keeps a read-only copy of the issues and comments of every wanted GitHub repository
@@ -552,6 +717,66 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   otherwise (the item header's badge, the dock's list, the Feed's list). The conversation components in
   `web/src/components/agent/` are ported from loom's web app.
 
+#### Agent environment variables
+
+A namespace, a project or a repository owns named variables (`agent_env_vars`, one row per name
+and owner, secret or plain), and a start writes the ones picked for the session into its worktree
+as `.env`. `AgentEnvService` (`api/internal/service/agent_env.go`) owns the rules and
+`AgentEnvHandler` (`api/internal/handler/agent_env.go`) the routes.
+
+- **Where values live.** Every value, secret or not, is stored encrypted with the instance key
+  (`value_enc`); `secret` only decides whether a response shows it, and a secret's value appears in
+  no response of the management routes. Limits: 100 variables per owner, 300 default names per
+  repository, 300 picked names per start, names of at most 128 bytes (`^[A-Za-z_][A-Za-z0-9_]*$`,
+  case-sensitive) and values of at most 8,192 bytes with no control character. Deleting a project
+  or repository deletes its variables for good.
+- **Managing.** `…/agent-env` (`GET`, `POST`, `PATCH …/{name}`, `DELETE …/{name}`) sits under
+  `/api/v1/namespaces/{slug}`, `/api/v1/{namespace}/projects/{projectKey}` and
+  `/api/v1/namespaces/{slug}/repositories/{repoId}`; a repository also has
+  `…/agent-env-defaults` (`GET` lists its default names and the candidate names in reach, `PUT`
+  replaces the set). The roles that manage the owner's labels may call them; a system API key and
+  the agent bot get 403. The bot can't choose a session's variables either: its start with `env`
+  is refused with 403 (`agent_env_agent_refused`), and without `env` it gets the repository's
+  defaults. The web app manages them in the Agent environment tab of Namespace and
+  Project Settings and in System Settings → Agent environment (`/admin/agent-env`) for the
+  default namespace.
+- **Names are fixed at start, values resolved at each read.** The launch options' `env` lists
+  every variable in reach (names, owner kind and whether it is ticked by default, never a value):
+  the repository's own variables, and a namespace's or project's only where the repository's
+  default names include the name. On a name clash the repository's value wins, then the project's,
+  then the namespace's. A start's optional `env` names the picks; absent, the session gets the
+  defaults, as a workflow's start does. The picked names go on the session row
+  (`loom_sessions.env_names`), and the MCP server's `env` gets `WEAVER_ENV_FILE=.env`, the switch
+  that makes `weaver-mcp` ask for variables. The prompt names them (names only). A running
+  session's names resolve against its project's namespace at read time, so after the project moves
+  namespace the session reads the new namespace's values for those names.
+- **The session route.** `GET /api/v1/user/agent-env` accepts only the `wvk_` key stored as a live
+  session's `api_key_id` (found through its index); any other caller gets 404. It resolves each
+  picked name against the owners as they are now and answers `variables` (name and value, no
+  caching) and `missing` (picked names nothing defines any more). A value that fails to decrypt
+  fails the request with 500, and a read logs the session row and a count, never a value.
+- **The `.env` block.** `weaver-mcp` (`mcp/agent_env.go`) writes one delimited block between the
+  markers `# >>> weaver agent env: managed by Weaver, edits inside are overwritten >>>` and
+  `# <<< weaver agent env <<<` and leaves the rest of the file alone: it replaces an existing
+  block, appends otherwise, and removes the block (and a file left empty) when there are no
+  variables. The write goes through a temporary file beside the target, `.env.weaver-*.tmp`,
+  renamed over it, mode 0600, and refuses a symlink or directory. It runs at startup, bounded at 10
+  seconds and never stopping the server, and again through the `write_env_file` tool. A value is
+  written bare, in single quotes or in double quotes with `\`, `"`, `$` and `` ` `` escaped, as a
+  POSIX shell reads it; Node's dotenv keeps those backslashes and python-dotenv keeps the one
+  before `$` and `` ` `` (and drops one of `\\` inside single quotes), so such a value reads back
+  with extra or fewer backslashes in those parsers.
+- **Git rules.** Outside a git work tree the file is written with no git step. Inside one,
+  `weaver-mcp` refuses a path git tracks (a tracked `.env` would carry the values into the next
+  commit) and a directory git places inside a repository but not in a work tree (inside `.git`, a
+  bare repository). It then asks `git check-ignore` about the path and about the temporary
+  file's name, which holds every value until the rename and would be committed if a killed write
+  left it behind. Each one not already ignored gets a line in the repository's `info/exclude`,
+  anchored at the work tree's root through `git rev-parse --show-prefix` (`/.env` and
+  `/.env.weaver-*.tmp` at the root, `/sub/.env` from `sub/`), and git is asked again: a path it
+  still doesn't ignore (a `.gitignore` negation outranks the exclude file) is refused, file
+  untouched. So loom's `git add .` never commits either. When git's answer is unknown it refuses.
+
 ### AI assistant
 
 Optional (`ASSISTANT_*`, `api/internal/config/assistant.go`, plus the `assistant_enabled` system
@@ -737,7 +962,9 @@ sub-item hierarchy: they never change a parent, a child or a progress rollup. Mi
 Blocked state is computed on read, never stored. An *open* item is one whose category is not
 `done` or `cancelled`; an item is *blocked* when it is open and has an open blocker, and *ready*
 when it is in `todo` with none. `blocker_summary.open` and `sub_item_summary.blocked` are filled
-in batches by `enrichWorkItemsWithHierarchy` (`api/internal/service/sub_item.go`), and the list
+in batches by `enrichWorkItemsWithHierarchy` (`api/internal/service/sub_item.go`); the sub-items
+endpoint's rows (`model.SubItemDetail`) get their own `blocker_summary` from
+`attachSubItemBlockerSummaries` in the same file, since they aren't work items. The list
 filter `dependency=blocked|ready` (`is:blocked` / `is:ready` in search) runs the same tests in
 SQL. Creating a blocking link walks the existing edges with a recursive CTE and rejects a link
 that would close a loop (`relation_cycle`) or whose chain passes `model.MaxBlockingPathDepth`
@@ -843,6 +1070,23 @@ edges, states (can start, blocked, ready to close) and stand-ins for parents a f
 The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
+A click on a node selects it (`WorkItemGraphView`'s `selection` state, drawn by the canvas as a
+`selected` Sigma state with a ring); a double-click opens the item, Escape or a click on the empty
+canvas clears the selection. The selection card (`GraphSelectionCard`,
+`web/src/components/workitems/graph/GraphSelectionCard.tsx`) hangs beside the node and follows the
+camera through style writes on every frame, never a render. A loaded item's card shows its status,
+priority and Blocked chip, **Mark done**, a **Move to** menu of its type's workflow transitions
+(`cardMoves` in `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard), and the
+agent control (`AgentButton`); a stand-in shows its identity and the link only. Moves run in one
+view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), so a pending move, its
+transition-action warnings and its error outlive a change of selection; it asks the start-blocked
+confirm for a blocked item entering in progress, and saves with `updateWorkItem`. A node of the
+All-namespaces page can belong to any namespace, so the card's reads (workflow, members), the
+confirm's blocker list, the move and its invalidations all carry the node's namespace
+(`paneNamespace`). A selection also shows the item in the Assistant and Agents dock through `showItem`
+(`web/src/contexts/DockContext.tsx`): it selects the item on the view the dock shows now, opens a
+closed dock from `lg` up, and never asks the chat lookup, which reopens a closed chat.
 
 ### Transition actions
 
@@ -1005,6 +1249,9 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
   what was left out and the call that returns it: Claude Code saves a longer result to a file,
   which the assistant has no tool to read.
 - **Every destructive call is `delete`**, one kind of target per call.
+- **`write_env_file`** (kind `local`, `agent` set only) rewrites the session's `.env` block, and
+  the server also writes it before serving when `WEAVER_ENV_FILE` is set (see "Agent environment
+  variables" under Loom agent sessions).
 
 ## Services and ports
 
@@ -1019,6 +1266,7 @@ calls a running Weaver instance over HTTP, configured by `WEAVER_URL` and `WEAVE
 | Ollama (`semantic-search` and `graphiti` profiles) | 11434 | - |
 | Graphiti service (`graphiti` profile) | 8000 (published by `docker-compose.override.yml`, for an API on the host) | internal only |
 | FalkorDB (`graphiti` profile) | internal only | internal only |
+| Serena supervisor (`serena` profile) | internal only (`:9140` on the `serena` network) | internal only |
 
 The API is not exposed directly in Docker: all API traffic goes through the nginx
 container's `/api` reverse proxy. Port 8080 is used only when running the API locally with

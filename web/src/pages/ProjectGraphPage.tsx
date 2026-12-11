@@ -26,6 +26,7 @@ import { GRAPH_PAGE_CLASS, WorkItemGraphView } from '@/components/workitems/grap
 import { itemPath } from '@/utils/globalView'
 import { openInNewWindow } from '@/utils/middleClick'
 import type { Label } from '@/api/labelTypes'
+import type { GraphNode } from '@/utils/workItemGraph'
 
 const NO_LABELS: Label[] = []
 
@@ -39,6 +40,13 @@ export function ProjectGraphPage() {
   const navigate = useNavigate()
   const { p } = useNamespacePath()
   const { activeNamespace } = useNamespaceContext()
+
+  /** A node's item page: this project's under the URL's namespace, any other through its own. */
+  function nodeHref(node: GraphNode): string {
+    return !node.standIn && node.projectKey === projectKey
+      ? p(`/projects/${projectKey}/items/${node.itemNumber}`)
+      : itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+  }
 
   const { statuses } = useProjectWorkflow(projectKey)
   const { data: allStatuses } = useAvailableStatuses(projectKey)
@@ -145,11 +153,9 @@ export function ProjectGraphPage() {
         query={graphQuery}
         layoutKey={graphLayoutKey(graphSource)}
         namespaceSlug={activeNamespace?.slug ?? 'default'}
+        hrefFor={nodeHref}
         onOpen={(node, newTab) => {
-          const inThisProject = !node.standIn && node.projectKey === projectKey
-          const href = inThisProject
-            ? p(`/projects/${projectKey}/items/${node.itemNumber}`)
-            : itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+          const href = nodeHref(node)
           if (newTab) openInNewWindow(href)
           else navigate(href)
         }}

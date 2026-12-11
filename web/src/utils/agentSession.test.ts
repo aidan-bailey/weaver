@@ -47,7 +47,7 @@ const row = (over: Partial<AgentSession> = {}): AgentSession => ({
 const repo = (id: string, ws: string | null): WorkItemRepo => ({
   id, namespace_id: 'n', name: id, url: `https://github.com/a/${id}`, provider: 'github', has_token: false,
   full_name: `a/${id}`, description: null, default_branch: 'main', visibility: null, archived: null, stars: null,
-  sync_status: 'ok', sync_error: null, last_synced_at: null, loom_workspace: ws, created_at: '', updated_at: '',
+  sync_status: 'ok', sync_error: null, last_synced_at: null, loom_workspace: ws, code_intelligence: false, created_at: '', updated_at: '',
   assigned: true, linked_by: 'u', linked_at: '',
 })
 
@@ -361,7 +361,7 @@ describe('the Start dialog account picker', () => {
   })
   const opts = (over: Partial<AgentLaunchOptions> = {}): AgentLaunchOptions => ({
     account: 'work', accounts: ['default', 'work', 'spare'], model: 'default', models: [], effort: 'default', efforts: [],
-    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, ...over,
+    usage: [entry('work'), entry('default', { at: ago(3600) })], usage_stale_after_s: 240, env: [], ...over,
   })
   const option = (over: Partial<AgentAccountOption> = {}): AgentAccountOption => ({
     name: 'work', isDefault: false, usage: entry('work'), stale: false, ...over,

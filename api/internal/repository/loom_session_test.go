@@ -146,9 +146,9 @@ func TestLoomSessionColumns_IncludeModelEffort(t *testing.T) {
 }
 
 // Create runs only against Postgres; this pins that the insert writes the
-// start's model and effort beside the row's other fields.
+// start's model, effort and env names beside the row's other fields.
 func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
-	for _, want := range []string{"model, effort)", "$8, $9)"} {
+	for _, want := range []string{"model, effort, env_names)", "$8, $9, $10)"} {
 		if !strings.Contains(createLoomSessionQuery, want) {
 			t.Errorf("createLoomSessionQuery lacks %q", want)
 		}

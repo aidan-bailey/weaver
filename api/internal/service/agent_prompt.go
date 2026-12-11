@@ -18,6 +18,8 @@ const (
 	loomMaxPromptBytes = 64 << 10
 	// agentPromptCutSlack covers the cut note added when the description is cut.
 	agentPromptCutSlack = 256
+	// agentEnvPromptMax is how many variable names the prompt lists.
+	agentEnvPromptMax = 50
 )
 
 //go:embed agent_prompt.tmpl
@@ -42,6 +44,18 @@ type agentPromptData struct {
 	// PostOutput is set when Weaver posts the agent's reply as a comment, so
 	// the agent is told to reply in the session instead of commenting.
 	PostOutput bool
+	// EnvList is the names of the variables written to the worktree's .env,
+	// joined with ", " and cut at agentEnvPromptMax names; EnvMore counts the
+	// names the list leaves out. Never values.
+	EnvList string
+	EnvMore int
+}
+
+// agentEnvPromptList is the prompt's list of variable names: the first
+// agentEnvPromptMax of names joined with ", ", and how many it leaves out.
+func agentEnvPromptList(names []string) (list string, more int) {
+	listed := names[:min(len(names), agentEnvPromptMax)]
+	return strings.Join(listed, ", "), len(names) - len(listed)
 }
 
 // agentPromptLabel is one label of the item, as the prompt lists it.

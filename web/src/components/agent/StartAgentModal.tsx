@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Modal } from '@/components/ui/Modal'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
 import { Spinner } from '@/components/ui/Spinner'
@@ -17,9 +18,10 @@ import {
   agentStartBlocked,
   repoDisplayName,
 } from '@/utils/agentSession'
+import { agentEnvOwnerText, agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
 import { getLocalizedError } from '@/utils/apiError'
 import { SplitWorkItemModal } from './SplitWorkItemModal'
-import { ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
+import { BORDER, ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
 
 interface StartAgentModalProps {
   projectKey: string
@@ -50,6 +52,12 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   const efforts = agentLaunchChoices(launch.data?.efforts, launch.data?.effort)
   const [effort, setEffort] = useState('')
   const selectedEffort = agentSelectedLaunchValue(efforts, effort)
+  // The ticked variables follow the repository: picks made on another repository no longer apply, and
+  // until the user picks, the repository's defaults are ticked. While the launch options load or fail,
+  // there is no section and no `env` is sent, so the session gets the repository's defaults.
+  const [envPicks, setEnvPicks] = useState<{ repo: string; names: string[] } | null>(null)
+  const envOptions = launch.data?.env ?? []
+  const envSelection = agentEnvSelection(envOptions, envPicks?.repo === selected ? envPicks.names : null)
   const [instructions, setInstructions] = useState('')
   const [error, setError] = useState('')
   const start = useStartAgentSession(projectKey, itemNumber, namespace)
@@ -69,6 +77,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
         account: selectedAccount || undefined,
         model: selectedModel || undefined,
         effort: selectedEffort || undefined,
+        env: launch.data ? envSelection : undefined,
       })
     } catch (err) {
       setError(getLocalizedError(err, t, 'agent.startFailed'))
@@ -145,6 +154,29 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
               </Select>
             )}
           </div>
+        )}
+        {envOptions.length > 0 && (
+          <fieldset className="space-y-1">
+            <legend className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('agent.environment')}</legend>
+            <ul className={`divide-y divide-gray-200 rounded-lg border dark:divide-gray-700 ${BORDER}`}>
+              {envOptions.map((o) => (
+                <li key={o.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                  <label className="flex min-w-0 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      aria-label={o.name}
+                      checked={envSelection.includes(o.name)}
+                      onChange={() => setEnvPicks({ repo: selected, names: toggleAgentEnvPick(envSelection, o.name, envOptions) })}
+                      className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800"
+                    />
+                    <span className="min-w-0 truncate font-mono text-xs text-gray-900 dark:text-gray-100">{o.name}</span>
+                  </label>
+                  {o.secret && <Badge>{t('agentEnv.manager.secretBadge')}</Badge>}
+                  <span className={`text-xs ${MUTED}`}>{agentEnvOwnerText(t, o.owner, projectKey)}</span>
+                </li>
+              ))}
+            </ul>
+          </fieldset>
         )}
         <div className="space-y-1">
           <label htmlFor="agent-instructions" className="block text-sm font-medium text-gray-700 dark:text-gray-300">

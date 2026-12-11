@@ -30,7 +30,7 @@ export interface WorkItemGraphCanvasProps {
   colors: WorkItemGraphColors
   /** Whether the nodes with no line show; the camera refits to what shows when it changes. */
   showUnlinked: boolean
-  /** A new `seq` moves the camera to the node and highlights it (`null`: no request yet). */
+  /** A new `seq` moves the camera to the node (`null`: no request yet); the view selects it. */
   focusRequest: { nodeId: string; seq: number } | null
   /** A new value refits the camera to the shown nodes. */
   fitSeq: number
@@ -38,8 +38,18 @@ export interface WorkItemGraphCanvasProps {
   label: string
   /** The node under the pointer with its position in pixels from the canvas's top-left; null when it leaves or the camera moves. */
   onHover: (hover: { node: GraphNode; point: Point } | null) => void
-  /** `newTab` is set by Ctrl or Cmd with a click, and by a middle click. */
+  /** A double-click opens the item here; Ctrl or Cmd with a click, and a middle click, in a new tab (`newTab`). */
   onOpen: (node: GraphNode, newTab: boolean) => void
+  /** The selected node's ID (the view owns the selection), or null. */
+  selectedId: string | null
+  /** A left click on a node (no Ctrl or Cmd) gives that node; a click on the empty canvas gives null. */
+  onSelect: (node: GraphNode | null) => void
+  /**
+   * Where the selected node is, in pixels from the canvas's top-left, with its full radius; null when
+   * nothing is selected or the node is hidden or gone. Called synchronously, never through React state:
+   * when the selection changes, on every camera move, and after a resize, a merge or a visibility change.
+   */
+  onSelectedMove: (at: { point: Point; radius: number } | null) => void
   /** From `lg` up, take the parent's full height instead of 60% of the window; below `lg` nothing changes. */
   fill?: boolean
 }
@@ -61,11 +71,17 @@ export interface WorkItemGraphTestHandle {
     /** The colour the node is drawn in: a faded node's differs. */
     fill: string
     visible: boolean
+    /** The label attribute. */
+    label: string
+    /** The node has the `selected` state, which always draws its label. */
+    labelForced: boolean
   } | null
   /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
   viewportPoint(displayId: string): Point | null
-  /** Display IDs of the highlighted nodes (the hovered or focused one and its neighbours), sorted; [] with no highlight. */
+  /** Display IDs of the highlighted nodes (the hovered or selected one and its neighbours, and the selected one), sorted; [] with no highlight. */
   highlightedNodes(): string[]
+  /** The selected node's display ID, or null when nothing drawn is selected. */
+  selectedNode(): string | null
 }
 
 // Graphology's attribute types need index-signature-compatible object types, which interfaces are not.
@@ -86,7 +102,7 @@ interface EdgeExtras {
 type NodeAttrs = Flat<GraphNode & Point & NodePaint & NodeExtras>
 type EdgeAttrs = Flat<GraphEdge & EdgePaint & EdgeExtras>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
-type Handlers = Pick<WorkItemGraphCanvasProps, 'onHover' | 'onOpen'>
+type Handlers = Pick<WorkItemGraphCanvasProps, 'onHover' | 'onOpen' | 'onSelect' | 'onSelectedMove'>
 
 const NO_COLOR = 'transparent'
 
@@ -142,7 +158,8 @@ function paint(graph: Graph, model: WorkItemGraph, colors: WorkItemGraphColors) 
  * close), a gap in the canvas colour and a ring (can start, blocked), all in pixels. A line is
  * straight and directed with an arrowhead where `head` says, curved when parallel, dashed when it
  * relates items. A node or line with the `faded` state takes the faded colour and loses its label; a
- * `highlighted` one draws on the top depth layer.
+ * `highlighted` one draws on the top depth layer. A `selected` node draws there too, and always with
+ * its label.
  *
  * No style value is a function: colours come from the attributes `paint` sets, and the rest from
  * item state (`whenState`). Sigma then classes the styles as depending on item state only, so a
@@ -198,7 +215,7 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         ],
       },
     },
-    customNodeState: { hidden: false, highlighted: false, faded: false },
+    customNodeState: { hidden: false, highlighted: false, faded: false, selected: false },
     customEdgeState: { highlighted: false, faded: false },
     styles: {
       nodes: {
@@ -210,14 +227,17 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         haloColor: { whenState: 'faded', then: { attribute: 'fadedHaloColor' }, else: { attribute: 'haloColor' } },
         gapColor: { attribute: 'gapColor' },
         ringColor: { whenState: 'faded', then: { attribute: 'fadedRingColor' }, else: { attribute: 'ringColor' } },
-        depth: { whenState: 'highlighted', then: 'topNodes', else: 'nodes' },
+        // Highlighted or selected: an array `whenState` would need both states (Sigma ANDs its names).
+        depth: { whenState: 'highlighted', then: 'topNodes', else: { whenState: 'selected', then: 'topNodes', else: 'nodes' } },
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor' },
         labelSize: 11,
         labelFont: fontFamily,
-        labelDepth: { whenState: 'highlighted', then: 'topNodes', else: 'nodes' },
-        labelVisibility: { whenState: 'faded', then: 'hidden', else: 'auto' },
+        labelDepth: { whenState: 'highlighted', then: 'topNodes', else: { whenState: 'selected', then: 'topNodes', else: 'nodes' } },
+        labelVisibility: { whenState: 'selected', then: 'visible', else: { whenState: 'faded', then: 'hidden', else: 'auto' } },
         visibility: { whenState: 'hidden', then: 'hidden', else: 'visible' },
+        // A node takes a click; the cursor also tells the E2E spec that a hover has been resolved.
+        cursor: 'pointer',
       },
       edges: {
         path: 'straight',
@@ -262,11 +282,11 @@ function applyVisibility(graph: Graph, renderer: Renderer, model: WorkItemGraph,
   renderer.refresh({ skipIndexation: true })
 }
 
-/** What a focus has lit, with the hovered node and the pinned (found) one that drive it. */
+/** What a focus has lit, with the hovered node and the selected one that drive it. */
 interface FocusTracker {
   hovered: string | null
-  /** A node a Find request highlights until the next hover ends or the stage is clicked. */
-  pinned: string | null
+  /** The selected node, as last applied to the renderer's `selected` state. */
+  selected: string | null
   lit: { nodes: Set<string>; edges: Set<string> } | null
 }
 
@@ -283,16 +303,29 @@ function litAround(graph: Graph, id: string): FocusTracker['lit'] {
 }
 
 /**
- * Lights the neighbourhood of the hovered node, else of the pinned one, and fades the rest, through
- * the `highlighted` and `faded` states. With a focus every node and line is one or the other (hidden
- * nodes included, so a toggle needs no pass); without one, neither. A move from one focus to another
+ * The focus's lit set: the neighbourhood of the hovered node, else of the selected one, and the
+ * selected node itself whatever is hovered (it is never faded). Null when neither is drawn.
+ */
+function litFor(graph: Graph, tracker: FocusTracker): FocusTracker['lit'] {
+  const id = tracker.hovered ?? tracker.selected
+  const lit = id === null ? null : litAround(graph, id)
+  const selected = tracker.selected
+  if (selected === null || !graph.hasNode(selected) || lit?.nodes.has(selected)) return lit
+  const withSelected = lit ?? { nodes: new Set<string>(), edges: new Set<string>() }
+  withSelected.nodes.add(selected)
+  return withSelected
+}
+
+/**
+ * Lights the focus (`litFor`) and fades the rest, through the `highlighted` and `faded` states. With
+ * a focus every node and line is one or the other (hidden nodes included, so a toggle needs no pass);
+ * without one, neither. A move from one focus to another
  * touches only the items that enter or leave it. Lighting a focus from nothing, or clearing it,
  * touches every item once; so does `all`, which a change of the graph needs, since the diff can't
  * know about new items.
  */
 function syncFocus(graph: Graph, renderer: Renderer, tracker: FocusTracker, all = false) {
-  const id = tracker.hovered ?? tracker.pinned
-  const next = id === null ? null : litAround(graph, id)
+  const next = litFor(graph, tracker)
   const prev = tracker.lit
   tracker.lit = next
   if (all || prev === null || next === null) {
@@ -374,6 +407,11 @@ function mergeGraph(
 /** The canvas container: 60% of the window high, and never under 20rem. */
 const CONTAINER_CLASS = 'h-[60vh] min-h-80 w-full overflow-hidden rounded-lg'
 
+/** Sigma's double-click window: its `doubleClickTimeout` setting, left at its default. */
+const DOUBLE_CLICK_WINDOW_MS = 300
+/** How far from the first click, in screen pixels, the second click of a double-click may land. */
+const DOUBLE_CLICK_SLOP_PX = 5
+
 /**
  * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data
  * is merged in place without a new layout or a camera move. The unlinked nodes are laid out with the
@@ -388,6 +426,9 @@ export default function WorkItemGraphCanvas({
   label,
   onHover,
   onOpen,
+  selectedId,
+  onSelect,
+  onSelectedMove,
   fill = false,
 }: WorkItemGraphCanvasProps) {
   const { t } = useTranslation()
@@ -408,18 +449,20 @@ export default function WorkItemGraphCanvas({
   // (a Find on an unlinked item while nothing was drawn) is waiting for it.
   const focusSeqRef = useRef(0)
   // The latest props, for the handlers given to Sigma and the worker once.
-  const handlers = useRef<Handlers>({ onHover, onOpen })
+  const handlers = useRef<Handlers>({ onHover, onOpen, onSelect, onSelectedMove })
   const colorsRef = useRef(colors)
   const showUnlinkedRef = useRef(showUnlinked)
   const shownUnlinkedRef = useRef(showUnlinked)
-  const focusRef = useRef<FocusTracker>({ hovered: null, pinned: null, lit: null })
+  const focusRef = useRef<FocusTracker>({ hovered: null, selected: null, lit: null })
+  // Tells the view where the selected node is now (`onSelectedMove`); set while the renderer lives.
+  const reportSelectedRef = useRef<(() => void) | null>(null)
   const [laidOut, setLaidOut] = useState(false)
   // A failed layout is rethrown during render, so the view's error boundary shows Retry.
   const [layoutError, setLayoutError] = useState<Error | null>(null)
   if (layoutError) throw layoutError
 
   useEffect(() => {
-    handlers.current = { onHover, onOpen }
+    handlers.current = { onHover, onOpen, onSelect, onSelectedMove }
     showUnlinkedRef.current = showUnlinked
   })
 
@@ -508,9 +551,18 @@ export default function WorkItemGraphCanvas({
       }
     }
 
+    const reportSelected = () => {
+      const id = focusRef.current.selected
+      const point = id === null ? null : viewportOf(id)
+      handlers.current.onSelectedMove(id !== null && point ? { point, radius: g.getNodeAttribute(id, 'size') } : null)
+    }
+    reportSelectedRef.current = reportSelected
+
     const camera = renderer.getCamera()
     camera.on('updated', () => {
-      if (!live || !hoverShown) return
+      if (!live) return
+      reportSelected()
+      if (!hoverShown) return
       hoverShown = false
       handlers.current.onHover(null)
     })
@@ -534,21 +586,68 @@ export default function WorkItemGraphCanvas({
       showHover(node)
     })
     renderer.on('leaveNode', () => {
-      // The end of a hover also ends the highlight a Find request left.
+      // The selection's highlight stays: the focus falls back to it.
       focusRef.current.hovered = null
-      focusRef.current.pinned = null
       queueFocus()
       showHover(null)
     })
+    // The node a plain click selected, and where and when: the selection can open the dock, which
+    // narrows the canvas and moves every node before the second click of a double-click lands, so
+    // Sigma resolves that click against the new positions (empty canvas, or another node). A second
+    // click on the first one's screen point within the window opens the node the first one hit.
+    let lastClick: { node: string; x: number; y: number; at: number } | null = null
+    const pointOf = (original: MouseEvent | TouchEvent) =>
+      'clientX' in original ? { x: original.clientX, y: original.clientY } : null
+    const firstClickNode = (original: MouseEvent | TouchEvent) => {
+      const first = lastClick
+      lastClick = null
+      const point = pointOf(original)
+      if (!first || !point || performance.now() - first.at > DOUBLE_CLICK_WINDOW_MS) return null
+      if (Math.hypot(point.x - first.x, point.y - first.y) > DOUBLE_CLICK_SLOP_PX) return null
+      return nodeOf(first.node)
+    }
     renderer.on('clickStage', () => {
-      focusRef.current.pinned = null
-      queueFocus()
+      lastClick = null
+      handlers.current.onSelect(null)
     })
+    // A click on the empty canvas within the double-click window of a node click arrives as this
+    // alone; it clears the selection too, and Sigma's zoom on it stays, unless it is the second
+    // half of a double-click on a node that moved away under it.
+    renderer.on('doubleClickStage', ({ event, preventSigmaDefault }) => {
+      const original = event.original
+      const item = firstClickNode(original)
+      if (!item) {
+        handlers.current.onSelect(null)
+        return
+      }
+      // As on a node: no zoom, and nothing more with Ctrl or Cmd held.
+      preventSigmaDefault()
+      if (!original.ctrlKey && !original.metaKey) handlers.current.onOpen(item, false)
+    })
+    // The first click of a double-click arrives here and selects; Sigma reports the second as a
+    // double-click only.
     renderer.on('clickNode', ({ node, event }) => {
       const original = event.original
+      lastClick = null
       if ('button' in original && original.button !== 0) return
       const item = nodeOf(node)
-      if (item) handlers.current.onOpen(item, original.ctrlKey || original.metaKey)
+      if (!item) return
+      if (original.ctrlKey || original.metaKey) {
+        handlers.current.onOpen(item, true)
+        return
+      }
+      const point = pointOf(original)
+      if (point) lastClick = { node, ...point, at: performance.now() }
+      handlers.current.onSelect(item)
+    })
+    renderer.on('doubleClickNode', ({ node, event, preventSigmaDefault }) => {
+      // No zoom. With Ctrl or Cmd held, the first click has already opened a new tab.
+      preventSigmaDefault()
+      const original = event.original
+      const first = firstClickNode(original)
+      if (original.ctrlKey || original.metaKey) return
+      const item = first ?? nodeOf(node)
+      if (item) handlers.current.onOpen(item, false)
     })
     renderer.on('downNode', ({ node, event }) => {
       const original = event.original
@@ -562,6 +661,7 @@ export default function WorkItemGraphCanvas({
     const observer = new ResizeObserver(() => {
       renderer.resize()
       renderer.refresh({ skipIndexation: true })
+      reportSelected()
     })
     observer.observe(container)
 
@@ -582,6 +682,8 @@ export default function WorkItemGraphCanvas({
           standIn: a.standIn,
           fill: renderer.getNodeDisplayData(id)?.color ?? a.color,
           visible: !hidden,
+          label: a.label,
+          labelForced: renderer.getNodeState(id).selected,
         }
       },
       viewportPoint: (displayId) => {
@@ -590,6 +692,10 @@ export default function WorkItemGraphCanvas({
       },
       highlightedNodes: () =>
         [...(focusRef.current.lit?.nodes ?? [])].flatMap((id) => (g.hasNode(id) ? [g.getNodeAttribute(id, 'displayId')] : [])).sort(),
+      selectedNode: () => {
+        const id = focusRef.current.selected
+        return id !== null && g.hasNode(id) ? g.getNodeAttribute(id, 'displayId') : null
+      },
     }
     const host = container as HTMLDivElement & { workItemGraph?: WorkItemGraphTestHandle }
     host.workItemGraph = handle
@@ -600,10 +706,11 @@ export default function WorkItemGraphCanvas({
     drawnRef.current = null
     pendingRef.current = null
     layoutCountRef.current = 0
-    focusRef.current = { hovered: null, pinned: null, lit: null }
+    focusRef.current = { hovered: null, selected: null, lit: null }
     return () => {
       live = false
       respawnRef.current = null
+      reportSelectedRef.current = null
       worker.terminate()
       renderer.kill()
       observer.disconnect()
@@ -643,8 +750,12 @@ export default function WorkItemGraphCanvas({
     }
     mergeGraph(g, graph, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox())
     drawnRef.current = graph
+    // A node the merge added may be the selected one, and it starts without the state.
+    const selected = focusRef.current.selected
+    if (selected !== null && g.hasNode(selected)) renderer.setNodeState(selected, { selected: true })
     applyVisibility(g, renderer, graph, showUnlinkedRef.current)
     syncFocus(g, renderer, focusRef.current, true)
+    reportSelectedRef.current?.()
   }, [graph])
 
   useEffect(() => {
@@ -655,6 +766,7 @@ export default function WorkItemGraphCanvas({
     const model = drawnRef.current
     if (!g || !renderer || !model) return
     applyVisibility(g, renderer, model, showUnlinked)
+    reportSelectedRef.current?.()
     fitTo(renderer, shownIds(model, showUnlinked), true)
   }, [showUnlinked])
 
@@ -678,8 +790,6 @@ export default function WorkItemGraphCanvas({
     if (!g.hasNode(id) || renderer.getNodeState(id).hidden) return
     const display = renderer.getNodeDisplayData(id)
     if (!display) return
-    focusRef.current.pinned = id
-    syncFocus(g, renderer, focusRef.current)
     const camera = renderer.getCamera()
     // The camera works in the framed (normalised) space, which is where a node's display data is.
     void camera.animate(
@@ -687,6 +797,23 @@ export default function WorkItemGraphCanvas({
       { duration: FOCUS_DURATION_MS },
     )
   }, [focusRequest, laidOut])
+
+  // The selection: the `selected` state moves from the old node to the new one only. Not applied while
+  // the first layout is pending: `laidOut` (a dependency) runs this again after it.
+  useEffect(() => {
+    const g = graphRef.current
+    const renderer = rendererRef.current
+    if (!g || !renderer || drawnRef.current === null) return
+    const tracker = focusRef.current
+    const prev = tracker.selected
+    if (prev !== selectedId) {
+      if (prev !== null && g.hasNode(prev)) renderer.setNodeState(prev, { selected: false })
+      if (selectedId !== null && g.hasNode(selectedId)) renderer.setNodeState(selectedId, { selected: true })
+      tracker.selected = selectedId
+      syncFocus(g, renderer, tracker)
+    }
+    reportSelectedRef.current?.()
+  }, [selectedId, laidOut])
 
   useEffect(() => {
     colorsRef.current = colors

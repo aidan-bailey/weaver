@@ -78,12 +78,16 @@ func (m *Mirror) Ensure(ctx context.Context, dir, url string) error {
 	}
 
 	parent := filepath.Dir(dir)
-	if err := os.MkdirAll(parent, 0o750); err != nil {
+	if err := os.MkdirAll(parent, mirrorDirMode); err != nil {
 		return fmt.Errorf("creating mirror parent: %w", err)
 	}
 	tmp, err := os.MkdirTemp(parent, ".tmp-")
 	if err != nil {
 		return fmt.Errorf("creating temp mirror dir: %w", err)
+	}
+	if err := openToReaders(tmp); err != nil {
+		_ = os.RemoveAll(tmp)
+		return err
 	}
 	if err := m.initBare(ctx, tmp, url); err != nil {
 		_ = os.RemoveAll(tmp)
@@ -92,6 +96,28 @@ func (m *Mirror) Ensure(ctx context.Context, dir, url string) error {
 	if err := os.Rename(tmp, dir); err != nil {
 		_ = os.RemoveAll(tmp)
 		return fmt.Errorf("moving mirror into place: %w", err)
+	}
+	return nil
+}
+
+// mirrorDirMode is the mode of a mirror's top directory and its parent: the
+// Serena service reads the mirrors as another user through a read-only mount,
+// and os.MkdirTemp makes 0700. Everything git writes below follows the
+// process umask (files 0644 or 0444, directories 0755 under the usual 022).
+const mirrorDirMode = 0o755
+
+// openToReaders gives dir mirrorDirMode when it has another mode, as the
+// mirrors made before the mode was set (0700) have.
+func openToReaders(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("checking mirror dir: %w", err)
+	}
+	if fi.Mode().Perm() == mirrorDirMode {
+		return nil
+	}
+	if err := os.Chmod(dir, mirrorDirMode); err != nil {
+		return fmt.Errorf("opening mirror dir to readers: %w", err)
 	}
 	return nil
 }
@@ -118,8 +144,12 @@ func (m *Mirror) initBare(ctx context.Context, dir, url string) error {
 // empty. The upstream's host (after any insteadOf rewrite) must pass
 // checkHost before git connects. An upstream that redirects a URL without
 // .git (GitLab does) is retried once with .git appended, and the mirror
-// keeps that URL when it works.
+// keeps that URL when it works. A mirror made with a narrower mode than
+// mirrorDirMode is opened first.
 func (m *Mirror) Fetch(ctx context.Context, dir, token string) error {
+	if err := openToReaders(dir); err != nil {
+		return err
+	}
 	o, err := m.fetchRefs(ctx, dir, token)
 	if errors.Is(err, errRedirect) {
 		o, err = m.retryWithGitSuffix(ctx, dir, token, err)

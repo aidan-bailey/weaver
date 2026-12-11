@@ -943,8 +943,10 @@ a turn finds on the other value.
     "Approve for this chat" never carries over; the next turn resumes the stored Claude session, so
     the chat's history is kept. The conversation's state is marked as the run's (run ID and turn
     generation) before `SendTurn`, so the turn's first approval is already the run's, and the stored
-    user message carries a `run` object beside `text` and `skill`. The row turns `running` once the
-    turn is accepted. When the turn ends the consumer calls `RunTurnEnded`: the row is marked `done`,
+    user message carries a `run` object beside `text` and `skill`. The row turns `running` just before
+    the turn is sent, so a second pass cannot send it too. If the chat or runner cannot take the turn
+    (a turn in flight, a full live-chat cap, an unreachable runner) the row goes back to `queued`; any
+    other start error ends the run as `failed`, with the failure comment and event. When the turn ends the consumer calls `RunTurnEnded`: the row is marked `done`,
     or `failed` with the turn's first error code, and the process is stopped unless the mover is using
     the chat. A chat reset, closed or stopped mid-run ends the run with the code `chat_stopped`.
     The timeout and the turn-end hook both end a run with `WHERE state = 'running'`, so whichever

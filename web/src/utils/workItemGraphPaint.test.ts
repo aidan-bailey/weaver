@@ -7,6 +7,7 @@ import {
   HALO_PX,
   nodePaint,
   nodeSize,
+  priorityMark,
   RING_PX,
   workItemGraphColors,
 } from './workItemGraphPaint'
@@ -20,6 +21,8 @@ const node = (over: Partial<GraphNode> = {}): GraphNode => ({
   status: 'Open',
   category: 'todo',
   type: 'task',
+  priority: 'medium',
+  assigneeId: null,
   subItems: null,
   namespaceSlug: 'ns',
   projectKey: 'P',
@@ -29,6 +32,20 @@ const node = (over: Partial<GraphNode> = {}): GraphNode => ({
   blocked: false,
   readyToClose: false,
   ...over,
+})
+
+describe('priorityMark', () => {
+  it('marks critical and high only', () => {
+    expect(['critical', 'high', 'medium', 'low', null, 'other'].map(priorityMark)).toEqual(['‼', '!', '', '', '', ''])
+  })
+})
+
+describe('nodePaint label', () => {
+  it('leads the display ID with the priority mark', () => {
+    expect(nodePaint(colors, node({ displayId: 'ADEVT-1', priority: 'critical' })).label).toBe('‼ ADEVT-1')
+    expect(nodePaint(colors, node({ displayId: 'ADEVT-1', priority: 'high' })).label).toBe('! ADEVT-1')
+    expect(nodePaint(colors, node({ displayId: 'ADEVT-1', priority: 'medium' })).label).toBe('ADEVT-1')
+  })
 })
 
 describe('nodePaint', () => {

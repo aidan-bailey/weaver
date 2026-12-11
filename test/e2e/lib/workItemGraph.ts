@@ -16,6 +16,10 @@ export interface NodeState {
   standIn: boolean;
   fill: string;
   visible: boolean;
+  /** The label attribute (it may start with a priority mark). */
+  label: string;
+  /** The node is selected, which always draws its label. */
+  labelForced: boolean;
 }
 
 export interface GraphHandle {
@@ -31,6 +35,8 @@ export interface GraphHandle {
   viewportPoint(displayId: string): { x: number; y: number } | null;
   /** Display IDs of the highlighted nodes, sorted. */
   highlightedNodes(): string[];
+  /** The selected node's display ID, or null. */
+  selectedNode(): string | null;
 }
 
 type Handle = { workItemGraph?: GraphHandle };
@@ -68,6 +74,15 @@ export function highlightedNodes(page: Page) {
   return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.highlightedNodes());
 }
 
+export function selectedNode(page: Page) {
+  return canvas(page).evaluate((el) => (el as unknown as Handle).workItemGraph!.selectedNode());
+}
+
+/** The pointer is over a node: Sigma resolves the hover asynchronously and shows it through the canvas's cursor. */
+export function pointerOnNode(page: Page) {
+  return canvas(page).evaluate((el) => (el as HTMLElement).style.cursor === 'pointer');
+}
+
 /** The page point of a node, from the viewport point the handle reports and the canvas's box. */
 export async function nodePagePoint(page: Page, displayId: string) {
   await canvas(page).scrollIntoViewIfNeeded();
@@ -82,6 +97,58 @@ export async function nodePagePoint(page: Page, displayId: string) {
 export async function hoverNode(page: Page, displayId: string) {
   const { x, y } = await nodePagePoint(page, displayId);
   await page.mouse.move(x, y);
+}
+
+/**
+ * Sigma's double-click window (its `doubleClickTimeout` setting, 300 ms): a click within it of the
+ * previous one, anywhere on the canvas, is the second half of a double-click and no click at all.
+ */
+const DOUBLE_CLICK_WINDOW_MS = 350;
+
+/** A single left click on a node, which selects it; it waits out the double-click window first. */
+export async function clickNode(page: Page, displayId: string) {
+  const { x, y } = await nodePagePoint(page, displayId);
+  await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+  await page.mouse.click(x, y);
+}
+
+/** A double-click on a node, which opens it; it waits out the double-click window first. */
+export async function doubleClickNode(page: Page, displayId: string) {
+  const { x, y } = await nodePagePoint(page, displayId);
+  await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+  await page.mouse.dblclick(x, y);
+}
+
+/**
+ * A page point on the canvas away from the named nodes: whichever top corner (the legend sits along
+ * the bottom) lies farther from all of them, unless the selection card covers it; then the other
+ * corner, or the middle of the top edge.
+ */
+export async function emptyCanvasPoint(page: Page, avoid: string[]) {
+  await waitReady(page);
+  const box = await canvas(page).boundingBox();
+  expect(box, 'the graph has no box').not.toBeNull();
+  const points = await Promise.all(avoid.map((id) => viewportPoint(page, id)));
+  const inset = 12;
+  const clearance = (c: { x: number; y: number }) =>
+    Math.min(...points.flatMap((p) => (p ? [Math.hypot(p.x - c.x, p.y - c.y)] : [Infinity])));
+  const corners = [
+    { x: inset, y: inset },
+    { x: box!.width - inset, y: inset },
+  ].sort((a, b) => clearance(b) - clearance(a));
+  const candidates = [...corners, { x: box!.width / 2, y: inset }].map((c) => ({ x: box!.x + c.x, y: box!.y + c.y }));
+  for (const c of candidates) {
+    const onCanvas = await canvas(page).evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), c);
+    if (onCanvas) return c;
+  }
+  return candidates[0];
+}
+
+/** A single left click on the empty canvas, which clears the selection; it waits out the double-click window first. */
+export async function clickEmptyCanvas(page: Page, avoid: string[]) {
+  const { x, y } = await emptyCanvasPoint(page, avoid);
+  await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+  await page.mouse.click(x, y);
 }
 
 /** Transition a work item to done through valid workflow steps. */
@@ -101,4 +168,37 @@ export async function createBlockedPair(request: APIRequestContext, token: strin
     relation_type: 'blocked_by',
   });
   return { blocker, blocked };
+}
+
+/** The selection card beside the selected node (`GraphSelectionCard`). */
+export function selectionCard(page: Page) {
+  return page.getByTestId('work-item-graph-card');
+}
+
+/**
+ * Selects a node with a click and waits for its card. When the open card (or anything else) covers
+ * the node, Escape clears the selection first, so the click reaches the canvas.
+ */
+export async function selectNode(page: Page, displayId: string) {
+  const { x, y } = await nodePagePoint(page, displayId);
+  const reachable = await canvas(page).evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), { x, y });
+  if (!reachable) {
+    await page.keyboard.press('Escape');
+    await expect(selectionCard(page)).toBeHidden();
+  }
+  await clickNode(page, displayId);
+  await expect.poll(() => selectedNode(page)).toBe(displayId);
+  await expect(selectionCard(page)).toContainText(displayId);
+}
+
+/**
+ * Selects a node through Find (which also moves the camera to it) and waits for its card: for a
+ * graph whose layout may draw two nodes over each other, where a click could pick the other one.
+ */
+export async function findNode(page: Page, displayId: string) {
+  const find = page.getByRole('combobox', { name: 'Find an item', exact: true });
+  await find.fill(displayId);
+  await find.press('Enter');
+  await expect.poll(() => selectedNode(page)).toBe(displayId);
+  await expect(selectionCard(page)).toContainText(displayId);
 }

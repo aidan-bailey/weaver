@@ -22,6 +22,8 @@ const item = (n: number | string, over: Partial<GraphItem> = {}): GraphItem => (
   parent: null,
   sub_item_summary: null,
   blocker_summary: { open: 0 },
+  priority: 'medium',
+  assignee_id: null,
   ...over,
 })
 
@@ -121,6 +123,8 @@ describe('buildWorkItemGraph', () => {
           item_number: 1,
           sub_item_summary: { total: 3, completed: 3 },
           namespace_slug: 'ops',
+          priority: 'high',
+          assignee_id: 'u1',
         }),
         item(2, { status_category: undefined, blocker_summary: { open: 2 } }),
       ],
@@ -136,6 +140,8 @@ describe('buildWorkItemGraph', () => {
       status: 'In Progress',
       category: 'in_progress',
       type: 'bug',
+      priority: 'high',
+      assigneeId: 'u1',
       subItems: { total: 3, completed: 3 },
       namespaceSlug: 'ops',
       projectKey: 'P',
@@ -153,7 +159,14 @@ describe('buildWorkItemGraph', () => {
       blocked: true,
       canStart: false,
       standIn: false,
+      priority: 'medium',
+      assigneeId: null,
     })
+  })
+
+  it('gives an item without an assignee a null assigneeId', () => {
+    const g = build([item(1, { assignee_id: undefined })])
+    expect(g.nodes.get('i1')?.assigneeId).toBeNull()
   })
 
   it("draws a stand-in parent in the child's namespace and the parent's project", () => {
@@ -165,6 +178,8 @@ describe('buildWorkItemGraph', () => {
       itemNumber: 9,
       displayId: 'Q-9',
       type: null,
+      priority: null,
+      assigneeId: null,
       subItems: null,
       category: 'done',
       canStart: false,
@@ -190,6 +205,8 @@ describe('buildWorkItemGraph', () => {
       projectKey: 'R',
       displayId: 'R-1',
       category: 'in_progress',
+      priority: null,
+      assigneeId: null,
       subItems: null,
       canStart: false,
       blocked: false,

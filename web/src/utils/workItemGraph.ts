@@ -18,6 +18,10 @@ export interface GraphNode extends NodeStates {
   category: string
   /** Null on a stand-in parent, whose summary carries no type. */
   type: string | null
+  /** Null on a stand-in, which carries no priority. */
+  priority: string | null
+  /** The assignee's user ID; null when unassigned, and on a stand-in. */
+  assigneeId: string | null
   /** The sub-item rollup; null on a stand-in, which isn't loaded. */
   subItems: { total: number; completed: number } | null
   namespaceSlug: string
@@ -90,6 +94,8 @@ function itemNode(item: GraphItem, home: string): GraphNode {
     status: item.status,
     category,
     type: item.type,
+    priority: item.priority,
+    assigneeId: item.assignee_id ?? null,
     subItems,
     namespaceSlug: item.namespace_slug ?? home,
     projectKey: item.project_key,
@@ -107,6 +113,8 @@ function relatedNode(r: RelatedItem): GraphNode {
     status: r.status,
     category: r.status_category,
     type: r.type,
+    priority: null,
+    assigneeId: null,
     subItems: null,
     namespaceSlug: r.namespace_slug,
     projectKey: r.project_key,
@@ -124,6 +132,8 @@ function parentNode(parent: NonNullable<GraphItem['parent']>, child: GraphNode):
     status: parent.status,
     category: parent.status_category,
     type: null,
+    priority: null,
+    assigneeId: null,
     subItems: null,
     namespaceSlug: child.namespaceSlug,
     projectKey: parent.project_key,

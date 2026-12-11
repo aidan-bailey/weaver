@@ -896,3 +896,54 @@ func TestIssueSyncSettings_UnauthenticatedIs401(t *testing.T) {
 		}
 	}
 }
+
+// assistant_context7 decides whether a claude process can reach Context7, so
+// only a JSON boolean is stored.
+func TestSystemSettingSetHandler_AssistantContext7(t *testing.T) {
+	cases := []struct {
+		body   string
+		status int
+	}{
+		{`{"value":true}`, http.StatusOK},
+		{`{"value":false}`, http.StatusOK},
+		{`{"value":"true"}`, http.StatusBadRequest},
+		{`{"value":1}`, http.StatusBadRequest},
+		{`{"value":null}`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.body, func(t *testing.T) {
+			h, repo := systemSettingTestSetup(t)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings/assistant_context7", bytes.NewBufferString(tc.body))
+			req = req.WithContext(withChiParam(sysAdminCtx(), "key", "assistant_context7"))
+			w := httptest.NewRecorder()
+
+			h.Set(w, req)
+
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			stored, ok := repo.settings["assistant_context7"]
+			if tc.status == http.StatusOK {
+				var sent struct {
+					Value json.RawMessage `json:"value"`
+				}
+				_ = json.Unmarshal([]byte(tc.body), &sent)
+				if !ok || string(stored.Value) != string(sent.Value) {
+					t.Fatalf("stored %v, want %s", stored, sent.Value)
+				}
+				return
+			}
+			var resp struct {
+				Error struct {
+					ErrorKey string `json:"error_key"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.Error.ErrorKey != "assistant_context7_invalid" {
+				t.Fatalf("error_key %q, want assistant_context7_invalid (%v): %s", resp.Error.ErrorKey, err, w.Body.String())
+			}
+			if ok {
+				t.Fatalf("a refused value was stored: %s", stored.Value)
+			}
+		})
+	}
+}

@@ -172,6 +172,22 @@ test.describe('Blocking dependencies in the UI', () => {
     await expect(rollup).toContainText('1 blocked');
   });
 
+  test('badge on a blocked sub-item row', async ({ request, testUser, testProject, page }) => {
+    const epic = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Child badge epic', type: 'epic' });
+    const { b } = await blockedPair(request, testUser.token, testProject.key, 'Child badge');
+    await api.linkSubItem(request, testUser.token, testProject.key, epic.item_number, { child_display_id: b.display_id });
+    await api.createSubItem(request, testUser.token, testProject.key, epic.item_number, { title: 'Child badge free C' });
+
+    await page.goto(`/d/projects/${testProject.key}/items/${epic.item_number}`);
+    await dismissWelcomeModal(page);
+    const section = page.locator('#sub-items-section');
+    const rowB = section.locator('div[draggable]').filter({ hasText: 'Child badge blocked B' });
+    const rowC = section.locator('div[draggable]').filter({ hasText: 'Child badge free C' });
+    await expect(badge(rowB)).toHaveText('Blocked', { timeout: 10000 });
+    await expect(rowC).toBeVisible();
+    await expect(badge(rowC)).toHaveCount(0);
+  });
+
   test('adding and removing a blocker updates the badge without a reload', async ({ request, testUser, testProject, page }) => {
     const a = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Live blocker A', type: 'task' });
     const b = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Live blocked B', type: 'task' });

@@ -7,7 +7,7 @@ import type { AssistantStoredTag, AssistantTab } from '@/api/assistantTypes'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
 import { useSkillsInEffect } from '@/hooks/useAssistantSkills'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockLists } from '@/hooks/useDock'
 import { useWorkflow } from '@/hooks/useWorkflows'
 import {
   useAnswerAssistantApproval,
@@ -21,8 +21,7 @@ import { contextLabel, pageContextFromLocation } from '@/utils/assistantContext'
 import type { LiveTabState } from '@/utils/assistantList'
 import { itemKey } from '@/utils/assistantTabs'
 import { skillContextFor } from '@/utils/assistantSkills'
-import { SEND_ERRORS_UNDER_BOX } from '@/utils/assistantTags'
-import { addOptimisticUser, lastUserTurn } from '@/utils/assistantTranscript'
+import { drawSend, lastUserTurn, newSendKey } from '@/utils/assistantTranscript'
 import { getErrorKey, getLocalizedError } from '@/utils/apiError'
 import { AssistantInput } from './AssistantInput'
 import { AssistantMessageList } from './AssistantMessageList'
@@ -43,7 +42,8 @@ interface AssistantChatPaneProps {
 /** The dock's assistant view: the chat for the item it shows, or General, with its input. */
 export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPaneProps): ReactElement {
   const { t } = useTranslation()
-  const { extras, tabs, tabState, adoptDraft, generalId, tabsError, retryTabs, prefill, clearPrefill } = useDock()
+  const { extras, tabs, tabState, generalId, tabsError, prefill } = useDockLists()
+  const { adoptDraft, retryTabs, clearPrefill } = useDockActions()
   const location = useLocation()
   const status = useAssistantStatus(active)
 
@@ -64,10 +64,12 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
     : shownTab?.kind === 'item'
       ? shownTab.item?.display_id
       : undefined
-  const { state: loadedState, setState, error: loadError, reload, loadOlder, olderStatus } = useAssistantConversation(active, conversationId)
+  const { state: loadedState, error: loadError, reload, loadOlder, olderStatus, beginSend, confirmSend, dropSend } =
+    useAssistantConversation(active, conversationId)
   // The draft's first message is on screen from the send until its real tab
-  // takes over, and only on the draft of the item it was sent from.
-  const [draftPending, setDraftPending] = useState<{ item: string; text: string; tags: AssistantStoredTag[] } | null>(null)
+  // takes over (where it is a send of that chat), and only on the draft of the
+  // item it was sent from.
+  const [draftPending, setDraftPending] = useState<{ item: string; key: string; text: string; tags: AssistantStoredTag[] } | null>(null)
   // It dies with the draft: once the real tab took over (or the draft went
   // away), a later draft of the same item must not show it again.
   const hasPending = draftPending !== null
@@ -76,7 +78,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   }, [draft, hasPending])
   const pending = draft && draftPending?.item === itemKey(draft) ? draftPending : null
   const state = useMemo(
-    () => (loadedState && pending !== null ? addOptimisticUser(loadedState, pending.text, pending.tags) : loadedState),
+    () => (loadedState && pending !== null ? drawSend(loadedState, pending) : loadedState),
     [loadedState, pending],
   )
   const send = useSendAssistantMessage()
@@ -84,8 +86,10 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   const answer = useAnswerAssistantApproval()
   const newChat = useNewAssistantChat()
   const [actionError, setActionError] = useState<string | null>(null)
-  // An unknown /skill shows under the input, where the text it is about stays.
-  const [skillError, setSkillError] = useState<string | null>(null)
+  // A failed send shows under the box, where its text is put back.
+  const [sendError, setSendError] = useState<string | null>(null)
+  // Each send bumps it, so the transcript scrolls to the message.
+  const [sentCount, setSentCount] = useState(0)
   // Both errors belong to the chat they came from: the pane stays mounted across picks, so showing
   // another chat drops them. A chat is its item (a draft and the chat its first send creates are one),
   // or General; null while the shown chat is not listed yet, which keeps them as they are.
@@ -100,7 +104,7 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
   if (errorsFor !== null && errorsShownFor !== errorsFor) {
     setErrorsShownFor(errorsFor)
     setActionError(null)
-    setSkillError(null)
+    setSendError(null)
   }
   const [confirmNew, setConfirmNew] = useState(false)
   const [tempOpen, setTempOpen] = useState(false)
@@ -145,26 +149,24 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
 
   const lastUser = useMemo(() => lastUserTurn(state?.items ?? []), [state])
 
+  // Shown under the box, where the failed message's text is back. A turn already running (another tab) says
+  // nothing: the reload shows it.
   const reportSendError = (err: unknown) => {
-    const key = getErrorKey(err)
-    if (key && SEND_ERRORS_UNDER_BOX.includes(key)) {
-      setSkillError(getLocalizedError(err, t, 'assistant.sendFailed'))
-    } else if (key !== 'assistant_turn_in_flight') {
-      setActionError(getLocalizedError(err, t, 'assistant.sendFailed'))
-    }
+    if (getErrorKey(err) !== 'assistant_turn_in_flight') setSendError(getLocalizedError(err, t, 'assistant.sendFailed'))
   }
 
-  /** Resolves true when the message was accepted, so the input can clear. */
+  /** Resolves true when the message was accepted; on false the box puts the text back. */
   const doSend = async (text: string, tagged: AssistantStoredTag[] = []): Promise<boolean> => {
+    setSentCount((n) => n + 1)
     const tags = tagged.map((tag) => tag.ref)
     setActionError(null)
-    setSkillError(null)
+    setSendError(null)
     if (draft) {
-      // The draft's first message creates the item's chat. The real tab takes
-      // over once the message is stored, so its load shows it; after a failed
-      // send the chat still exists, so it takes over then too.
+      // The draft's first message creates the item's chat, then is a send of
+      // that chat, so the real tab shows it while it loads. After a failed send
+      // the chat still exists, so it takes over then too.
       let tab: AssistantTab
-      setDraftPending({ item: itemKey(draft), text, tags: tagged })
+      setDraftPending({ item: itemKey(draft), key: newSendKey(), text, tags: tagged })
       try {
         tab = await createItemChat.mutateAsync(draft)
       } catch (err) {
@@ -172,11 +174,15 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
         reportSendError(err)
         return false
       }
+      const key = beginSend(tab.id, text, tagged)
       let sent = true
       try {
-        await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
+        const m = await send.mutateAsync({ conversationId: tab.id, text, context: null, tags })
+        confirmSend(key, m.id)
       } catch (err) {
         sent = false
+        dropSend(key)
+        setDraftPending(null)
         reportSendError(err)
       }
       adoptDraft(tab)
@@ -186,13 +192,15 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
     // An item's chat is about that item; only General sends the page.
     const context = shownTab?.kind === 'item' || dropped ? null : pc
     setDroppedFor(null)
-    setState((s) => addOptimisticUser(s, text, tagged))
+    const key = beginSend(conversationId, text, tagged)
     try {
-      await send.mutateAsync({ conversationId, text, context, tags })
+      const m = await send.mutateAsync({ conversationId, text, context, tags })
+      confirmSend(key, m.id)
       return true
     } catch (err) {
+      dropSend(key)
       reportSendError(err)
-      reload() // drops the optimistic message, or shows the turn already running
+      reload() // shows the real turn state, or the turn already running
       return false
     }
   }
@@ -265,12 +273,13 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             onRetry={lastUser?.text && !turnInFlight ? () => void doSend(lastUser.text, lastUser.tags) : null}
             onLoadOlder={state.olderCursor ? () => void loadOlder() : null}
             olderStatus={olderStatus}
+            sentCount={sentCount}
             webUrl={status.data?.web_url}
           />
         ) : loadError ? (
           <p className="flex-1 px-4 py-6 text-sm text-red-600 dark:text-red-400">{getLocalizedError(loadError, t, 'assistant.loadFailed')}</p>
         ) : (
-          <div className="flex flex-1 items-center justify-center">
+          <div className="flex flex-1 items-center justify-center" data-testid="assistant-loading">
             <Spinner />
           </div>
         )}
@@ -309,8 +318,8 @@ export function AssistantChatPane({ active, onLiveBusy, pin }: AssistantChatPane
             busy={turnInFlight}
             disabled={!state || waitingForTabs || signedOut || unreachable}
             onSend={doSend}
-            error={skillError}
-            onEdit={() => setSkillError(null)}
+            error={sendError}
+            onEdit={() => setSendError(null)}
             skills={skills}
             prefill={prefill}
             onPrefillApplied={clearPrefill}

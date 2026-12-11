@@ -19,6 +19,8 @@ export type GraphItem = Pick<
   | 'parent'
   | 'sub_item_summary'
   | 'blocker_summary'
+  | 'priority'
+  | 'assignee_id'
 > & { namespace_slug?: string }
 
 /** One page of a list fetched with `include=relations`. */

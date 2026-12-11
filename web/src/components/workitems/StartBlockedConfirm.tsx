@@ -5,10 +5,13 @@ import { listBlockers } from '@/api/workitems'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Spinner } from '@/components/ui/Spinner'
+import { namespacedKey } from '@/utils/namespacedKey'
 
 interface ConfirmOptions {
   projectKey: string
   itemNumber: number
+  /** The item's namespace when it isn't the active one. */
+  namespace?: string
   /** Set for a bulk change: how many of the selected items are blocked. */
   count?: number
 }
@@ -45,8 +48,8 @@ export function useStartBlockedConfirm(): {
 
   const single = pending != null && pending.count == null
   const { data: blockers, isLoading } = useQuery({
-    queryKey: ['work-item-blockers', pending?.projectKey, pending?.itemNumber],
-    queryFn: () => listBlockers(pending!.projectKey, pending!.itemNumber),
+    queryKey: namespacedKey(['work-item-blockers', pending?.projectKey, pending?.itemNumber], pending?.namespace),
+    queryFn: () => listBlockers(pending!.projectKey, pending!.itemNumber, pending!.namespace),
     enabled: single,
     staleTime: 0,
   })

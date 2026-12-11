@@ -24,6 +24,7 @@ import {
   onLookupFailed,
   onPick,
   onRouteChange,
+  onSelect,
   onViewChosen,
   type DockView,
   type TabState,
@@ -46,7 +47,17 @@ import {
   dockRendered,
   refOfDockItem,
 } from '@/utils/dock'
-import { DockContext, type AssistantPageExtras, type AssistantPrefill, type DockContextValue } from './dockContext'
+import {
+  DockActionsContext,
+  DockFrameContext,
+  DockHalvesContext,
+  DockListsContext,
+  type AssistantPageExtras,
+  type AssistantPrefill,
+  type DockActions,
+  type DockFrame,
+  type DockLists,
+} from './dockContext'
 
 const NO_TABS: AssistantTab[] = []
 
@@ -336,6 +347,22 @@ export function DockProvider({ children }: { children: ReactNode }) {
     [chooseView, commit, chatIdFor, setOpen],
   )
 
+  // A selection (the graph) shows the item on the view the dock shows now. It never calls chooseView,
+  // lookUp or openItemConversation: the lookup endpoint reopens a closed chat. A closed dock opens
+  // only from lg up, where it does not cover the page the selection came from.
+  const showItem = useCallback(
+    (item: DockItem) => {
+      const h = halvesRef.current
+      if (!h.assistant && !h.agents) return
+      const ref = refOfDockItem(item)
+      commit(onSelect(stateRef.current, ref, chatIdFor(ref), displayRef.current.view))
+      // The list would cover the item the selection shows.
+      setListOpenLocal(false)
+      if (!openRef.current && window.matchMedia('(min-width: 1024px)').matches) setOpen(true)
+    },
+    [commit, chatIdFor, setOpen],
+  )
+
   const setListOpen = useCallback((v: boolean) => setListOpenLocal(v), [])
   const toggleList = useCallback(() => {
     if (!openRef.current) setOpen(true)
@@ -416,20 +443,33 @@ export function DockProvider({ children }: { children: ReactNode }) {
     [savePref],
   )
 
-  const savedWidth = prefs.width
-  const value = useMemo<DockContextValue>(
+  // One value per context, so a poll that changes the lists re-renders only their readers.
+  const actions = useMemo<DockActions>(
     () => ({
-      halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent,
-      listOpen, setListOpen, toggleList, pickGeneral, pickRow, closeChat, adoptDraft,
-      extras, setExtras, tabs, tabState, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill,
-      agents, agentsError, getDraft, saveDraft, pinFolded, setPinFolded,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      adoptDraft, setExtras, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     }),
     [
-      halves, open, display, rendered, savedWidth, setOpen, toggleAssistant, toggleAgents, chooseView, showAgent,
-      listOpen, setListOpen, toggleList, pickGeneral, pickRow, closeChat, adoptDraft,
-      extras, tabs, tabState, unread, generalId, tabsError, retryTabs, prefill, openWithPrefill, clearPrefill,
-      agents, agentsError, getDraft, saveDraft, pinFolded, setPinFolded,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      adoptDraft, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     ],
   )
-  return <DockContext.Provider value={value}>{children}</DockContext.Provider>
+  const savedWidth = prefs.width
+  const frame = useMemo<DockFrame>(
+    () => ({ open, view: shownView, rendered, savedWidth, listOpen, pinFolded }),
+    [open, shownView, rendered, savedWidth, listOpen, pinFolded],
+  )
+  const lists = useMemo<DockLists>(
+    () => ({ display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError }),
+    [display, extras, tabs, tabState, unread, generalId, tabsError, prefill, agents, agentsError],
+  )
+  return (
+    <DockActionsContext.Provider value={actions}>
+      <DockHalvesContext.Provider value={halves}>
+        <DockFrameContext.Provider value={frame}>
+          <DockListsContext.Provider value={lists}>{children}</DockListsContext.Provider>
+        </DockFrameContext.Provider>
+      </DockHalvesContext.Provider>
+    </DockActionsContext.Provider>
+  )
 }

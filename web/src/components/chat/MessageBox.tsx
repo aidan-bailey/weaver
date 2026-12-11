@@ -1,0 +1,423 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { SendHorizontal } from 'lucide-react'
+import type { AssistantSkillsInEffect } from '@/api/assistantSkillTypes'
+import type { AssistantStoredTag, AssistantTagResult } from '@/api/assistantTypes'
+import { ERROR_TEXT, TEXT_INPUT } from '@/components/agent/styles'
+import { SkillPicker } from '@/components/assistant/SkillPicker'
+import { TagChips } from '@/components/assistant/TagChips'
+import { TagPicker } from '@/components/assistant/TagPicker'
+import { Button } from '@/components/ui/Button'
+import type { AssistantPrefill } from '@/contexts/dockContext'
+import { useAssistantTagSearch } from '@/hooks/useAssistantTags'
+import { getLocalizedError } from '@/utils/apiError'
+import { applySkillPick, pickerEntries, pickerQuery, type PickerEntry } from '@/utils/assistantSkills'
+import { addTagPick, applyTagPick, countedTags, orderTagResults, storedFromResult, tagKeyAction, tagQuery, tagResultsCurrent } from '@/utils/assistantTags'
+import { utf8Length } from '@/utils/loomAsks'
+import { MessageField, type MessageFieldHandle } from './MessageField'
+
+/** The namespace and project an `@` search is scoped to. */
+export interface TagContext {
+  namespace?: string
+  projectKey?: string
+}
+
+/** A draft to start from, and a callback that keeps each change of text. */
+export interface MessageDraft {
+  initialText: string
+  onTextChange: (text: string) => void
+}
+
+interface Look {
+  box: string
+  field: string
+  error: string
+  errorIsAlert: boolean
+  send: 'icon' | 'button'
+  testIds?: { field: string; send: string; error: string }
+}
+
+// Each chat's styling and test ids, as they were before the chats shared this box. The assistant's test ids
+// are E2E selectors; the agent chat's specs find the field and the button by their names.
+const LOOKS = {
+  assistant: {
+    box: 'space-y-1',
+    field:
+      'max-h-40 min-h-[2.75rem] flex-1 resize-y rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100',
+    error: `text-xs ${ERROR_TEXT}`,
+    errorIsAlert: true,
+    send: 'icon',
+    testIds: { field: 'assistant-input', send: 'assistant-send', error: 'assistant-input-error' },
+  },
+  agent: {
+    box: 'flex flex-col gap-2',
+    field: TEXT_INPUT,
+    error: `text-sm ${ERROR_TEXT}`,
+    errorIsAlert: false,
+    send: 'button',
+  },
+} satisfies Record<string, Look>
+
+export type MessageBoxLook = keyof typeof LOOKS
+
+const NO_TAG_CONTEXT: TagContext = {}
+
+interface MessageBoxProps {
+  look: MessageBoxLook
+  /** The field's accessible name. */
+  label: string
+  placeholder: string
+  /** The send button's name. */
+  sendLabel: string
+  /** A turn is running: the box waits for it. */
+  busy?: boolean
+  /** The chat cannot take messages (not signed in, unreachable). */
+  disabled?: boolean
+  /** Resolves true once the message was accepted; on false the box keeps its text (with `clearOnSend`, puts it back). `tags` is empty without the tag picker. */
+  onSend: (text: string, tags: AssistantStoredTag[]) => Promise<boolean>
+  /** Why the last send failed, shown under the box. */
+  error?: string | null
+  /** The text changed (typed, picked or prefilled). */
+  onEdit?: () => void
+  /** Offers the `/` skill picker; its skills are undefined while they load. */
+  skillPicker?: { skills: AssistantSkillsInEffect | undefined }
+  /** Offers the `@` tag picker, searching within this context. */
+  tagPicker?: { context: TagContext }
+  /** The most a message may hold, in UTF-8 bytes of its trimmed text, and what the box says past it. */
+  limit?: { bytes: number; message: string }
+  /** A kept draft: the box starts from it and reports each change (the agent dock keeps one across a switch of item). */
+  draft?: MessageDraft
+  /** A request to put in the box (it replaces the text and is never sent); applied once per seq. */
+  prefill?: AssistantPrefill | null
+  /** The prefill is in the box: the host drops it. */
+  onPrefillApplied?: (seq: number) => void
+  /**
+   * The host draws a sent message at once: Send empties the box, and a send that resolves false puts the text and
+   * its picks back, unless the box was typed in since.
+   */
+  clearOnSend?: boolean
+}
+
+/**
+ * The message box both dock chats render: Enter sends and Shift+Enter starts a new line; with the pickers on,
+ * `/` at the start opens the skill picker and `@` the tag picker. The text field sits behind `MessageField`.
+ */
+export function MessageBox({
+  look,
+  label,
+  placeholder,
+  sendLabel,
+  busy = false,
+  disabled = false,
+  onSend,
+  error = null,
+  onEdit,
+  skillPicker,
+  tagPicker,
+  limit,
+  draft,
+  prefill,
+  onPrefillApplied,
+  clearOnSend = false,
+}: MessageBoxProps): ReactElement {
+  const { t } = useTranslation()
+  const styles: Look = LOOKS[look]
+  const [text, setText] = useState(draft?.initialText ?? '')
+  const [caret, setCaret] = useState(0)
+  const [active, setActive] = useState(0)
+  // Escape closes the open picker (only one can be open) until the text changes again.
+  const [dismissed, setDismissed] = useState(false)
+  // What the person picked from the `@` popup; only those still written in the text count.
+  const [picks, setPicks] = useState<AssistantTagResult[]>([])
+  const field = useRef<MessageFieldHandle | null>(null)
+  const pickerBox = useRef<HTMLDivElement | null>(null)
+  const pendingCaret = useRef<number | null>(null)
+  // The ref stops a second send in the same tick; the state disables the button while one is out.
+  const sendingNow = useRef(false)
+  const [sending, setSending] = useState(false)
+  // The text now in the box, for a send that settles after more typing or after the box unmounted.
+  const latestText = useRef(text)
+  const blocked = busy || disabled
+  const appliedSeq = useRef<number | null>(null)
+  // Bumped by each prefill so the focus effect runs even when the text did not change.
+  const [focusRequest, setFocusRequest] = useState(0)
+  const focusPending = useRef(false)
+  // What had focus when the prefill arrived: a box that was blocked then only
+  // takes focus later if the admin has not moved on in the meantime.
+  const focusFrom = useRef<Element | null>(null)
+
+  // Every change of text goes through here, so the latest text and the kept draft follow it at once.
+  const write = useCallback(
+    (next: string) => {
+      latestText.current = next
+      setText(next)
+      draft?.onTextChange(next)
+    },
+    [draft],
+  )
+
+  const skills = skillPicker?.skills
+  const query = skillPicker ? pickerQuery(text, caret) : null
+  const open = !blocked && !dismissed && query !== null
+  // Shared before personal, so the arrow keys walk the rows in the order the picker draws them.
+  const entries = useMemo<PickerEntry[]>(() => {
+    if (query === null) return []
+    const all = pickerEntries(skills ?? { shared: [], personal: [] }, query)
+    return [...all.filter((e) => e.group === 'shared'), ...all.filter((e) => e.group === 'personal')]
+  }, [skills, query])
+  // The tag query is null whenever the skill query is not, so at most one popup is open.
+  const tq = query === null && tagPicker ? tagQuery(text, caret) : null
+  const tagOpen = !blocked && !dismissed && tq !== null
+  const tagSearch = useAssistantTagSearch(tagOpen ? tq.query : null, tagPicker?.context ?? NO_TAG_CONTEXT)
+  // Ordered against the query the rows were searched for, not the text typed since.
+  const tagResults = useMemo(() => orderTagResults(tagSearch.data ?? [], tagSearch.searched ?? ''), [tagSearch.data, tagSearch.searched])
+  // Rows and the "no matches" verdict are only trustworthy once the search has
+  // caught up with the typed query; until then the popup says it is searching.
+  const tagCurrent = tagResultsCurrent(tagOpen ? tq.query : null, tagSearch.searched, tagSearch)
+  const tagError = tagSearch.isError ? getLocalizedError(tagSearch.error, t, 'assistant.tags.searchFailed') : null
+  const anyOpen = open || tagOpen
+  // A press anywhere but the box and the picker closes the picker. A row's own
+  // press is inside the picker, so a pick still lands.
+  useEffect(() => {
+    if (!anyOpen) return
+    const close = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (target && (field.current?.element()?.contains(target) || pickerBox.current?.contains(target))) return
+      setDismissed(true)
+    }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [anyOpen])
+  const activeRow = Math.min(active, Math.max(open ? entries.length - 1 : tagResults.length - 1, 0))
+
+  // A pick moves the caret after the inserted command once the new text is in the box.
+  useLayoutEffect(() => {
+    if (pendingCaret.current === null || !field.current) return
+    field.current.setCaret(pendingCaret.current)
+    pendingCaret.current = null
+  }, [text])
+
+  // The box may mount together with the prefill (the panel was closed), and
+  // nothing restores an older draft over it. The caret goes to the end; the
+  // text has no space-free `/token` at the caret, so the skill picker stays shut.
+  useEffect(() => {
+    if (!prefill || appliedSeq.current === prefill.seq) return
+    appliedSeq.current = prefill.seq
+    write(prefill.text)
+    setPicks([])
+    setCaret(prefill.text.length)
+    setActive(0)
+    setDismissed(false)
+    focusPending.current = true
+    focusFrom.current = document.activeElement
+    setFocusRequest((n) => n + 1)
+    onEdit?.()
+    onPrefillApplied?.(prefill.seq)
+  }, [prefill, write, onEdit, onPrefillApplied])
+
+  // A disabled box cannot take focus: wait until the chat can take messages,
+  // and drop the request if focus went elsewhere (say a form's modal) meanwhile.
+  useEffect(() => {
+    if (!focusPending.current || blocked || !field.current) return
+    focusPending.current = false
+    const now = document.activeElement
+    const unmoved =
+      now === null ||
+      now === document.body ||
+      now === focusFrom.current ||
+      !!field.current.element()?.closest('aside')?.contains(now)
+    if (!unmoved) return
+    field.current.focusEnd()
+  }, [blocked, focusRequest])
+
+  const over = limit !== undefined && utf8Length(text.trim()) > limit.bytes
+  const sendOff = blocked || sending || over || !text.trim()
+
+  const submit = async () => {
+    const raw = text
+    const trimmed = raw.trim()
+    if (!trimmed || blocked || over || sendingNow.current) return
+    sendingNow.current = true
+    setSending(true)
+    const sentPicks = picks
+    const tags = countedTags(raw, picks).map(storedFromResult)
+    if (clearOnSend) {
+      write('')
+      setPicks([])
+      setCaret(0)
+    }
+    let sent = false
+    try {
+      sent = await onSend(trimmed, tags)
+      if (sent && !clearOnSend) {
+        // Clear only what was sent: text typed while the send was running stays, with the picks it holds, in
+        // the box and in the kept draft. The box may have unmounted mid-send (a hop to another agent): this
+        // render's `write` still clears the draft it kept.
+        if (latestText.current === raw) {
+          write('')
+          setPicks([])
+        }
+        setCaret(0)
+      }
+    } finally {
+      // The host drew the message and the box let it go: a failed send gets its text back, unless something
+      // was typed over it.
+      if (clearOnSend && !sent && latestText.current === '') {
+        pendingCaret.current = raw.length
+        write(raw)
+        setPicks(sentPicks)
+        setCaret(raw.length)
+      }
+      sendingNow.current = false
+      setSending(false)
+    }
+  }
+
+  const pick = (entry: PickerEntry) => {
+    const next = applySkillPick(text, entry.command)
+    pendingCaret.current = next.caret
+    write(next.text)
+    setCaret(next.caret)
+    setActive(0)
+    onEdit?.()
+  }
+
+  const pickTag = (r: AssistantTagResult) => {
+    if (!tq) return
+    const next = applyTagPick(text, tq.start, caret, r.label)
+    setPicks((p) => addTagPick(p, r))
+    pendingCaret.current = next.caret
+    write(next.text)
+    setCaret(next.caret)
+    setActive(0)
+    onEdit?.()
+  }
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    // An Enter that confirms an IME candidate is not a send.
+    if (e.nativeEvent.isComposing) return
+    if (tagOpen) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (tagResults.length === 0) return
+        e.preventDefault()
+        const step = e.key === 'ArrowDown' ? 1 : -1
+        setActive((activeRow + step + tagResults.length) % tagResults.length)
+        return
+      }
+      // Rows still on their way: Enter and Tab wait (sending now would drop the
+      // tag being typed). With nothing to pick, or after a failed search, Enter
+      // sends as usual and Tab keeps its normal job. Escape and a mouse pick of
+      // a visible row stay available throughout.
+      if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+        const action = tagKeyAction(tagCurrent, tagResults.length, tagSearch.isError)
+        if (action !== 'pass') {
+          e.preventDefault()
+          if (action === 'pick') pickTag(tagResults[activeRow])
+          return
+        }
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setDismissed(true)
+        return
+      }
+    }
+    if (open) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (entries.length === 0) return
+        e.preventDefault()
+        const step = e.key === 'ArrowDown' ? 1 : -1
+        setActive((activeRow + step + entries.length) % entries.length)
+        return
+      }
+      // With nothing to pick, Enter sends as usual: the server names an unknown skill.
+      const picks = (e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey
+      if (picks && entries.length > 0) {
+        e.preventDefault()
+        pick(entries[activeRow])
+        return
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        // A <Modal> around the input (the temp chat) closes on a document-level
+        // Escape; this one is the picker's alone.
+        e.stopPropagation()
+        setDismissed(true)
+        return
+      }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      void submit()
+    }
+  }
+
+  return (
+    <div className={styles.box}>
+      <TagChips tags={countedTags(text, picks)} />
+      <div className="relative flex items-end gap-2">
+        {anyOpen && (
+          <div ref={pickerBox} className="contents">
+            {open ? (
+              <SkillPicker entries={entries} active={activeRow} onPick={pick} />
+            ) : (
+              <TagPicker
+                results={tagResults}
+                active={activeRow}
+                loading={!tagCurrent}
+                error={tagError}
+                onPick={pickTag}
+              />
+            )}
+          </div>
+        )}
+        <MessageField
+          ref={field}
+          value={text}
+          onChange={(next, at) => {
+            write(next)
+            setCaret(at)
+            setActive(0)
+            setDismissed(false)
+            onEdit?.()
+          }}
+          onCaret={setCaret}
+          onKeyDown={onKeyDown}
+          disabled={blocked}
+          label={label}
+          placeholder={placeholder}
+          invalid={!!error}
+          className={styles.field}
+          testId={styles.testIds?.field}
+        />
+        {styles.send === 'icon' ? (
+          <button
+            type="button"
+            onClick={() => void submit()}
+            disabled={sendOff}
+            aria-label={sendLabel}
+            className="rounded-md bg-indigo-600 p-2 text-white hover:bg-indigo-700 disabled:opacity-50"
+            data-testid={styles.testIds?.send}
+          >
+            <SendHorizontal className="h-4 w-4" />
+          </button>
+        ) : (
+          <Button disabled={sendOff} onClick={() => void submit()} data-testid={styles.testIds?.send}>
+            {sendLabel}
+          </Button>
+        )}
+      </div>
+      {over && (
+        <p role="alert" className={`text-xs ${ERROR_TEXT}`}>
+          {limit.message}
+        </p>
+      )}
+      {error && (
+        <p className={styles.error} role={styles.errorIsAlert ? 'alert' : undefined} data-testid={styles.testIds?.error}>
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}

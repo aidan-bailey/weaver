@@ -93,6 +93,21 @@ export function prependOlder(s: TranscriptState, v: AssistantConversationView): 
   return { ...s, items: [...older, ...s.items], olderCursor: v.next_cursor }
 }
 
+/**
+ * A reloaded newest page with the earlier messages `prev` had loaded put back before it, so a reload
+ * (the dock switching back to the assistant, a dropped stream) keeps what the user scrolled up to read.
+ * Only when the page starts on a message `prev` holds after earlier ones, so nothing is missing in
+ * between; otherwise (a new chat, more new messages than a page) the page as it is. Like
+ * `prependOlder`, a kept approval is never answerable.
+ */
+export function keepOlder(prev: TranscriptState | null, fresh: TranscriptState): TranscriptState {
+  const first = fresh.items[0]
+  const at = prev && first ? prev.items.findIndex((i) => i.key === first.key) : -1
+  if (!prev || at <= 0) return fresh
+  const older = prev.items.slice(0, at).map((i) => (i.role === 'approval' ? { ...i, pending: false } : i))
+  return { ...fresh, items: [...older, ...fresh.items], olderCursor: prev.olderCursor }
+}
+
 /** Applies one streamed event; events at or before lastSeq are ignored. */
 export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): TranscriptState {
   if (e.seq <= s.lastSeq) return s
@@ -138,13 +153,75 @@ export function applyAssistantEvent(s: TranscriptState, e: AssistantEvent): Tran
   return next
 }
 
-let optimisticId = 0
+/**
+ * A message this browser sent that no loaded transcript holds yet. The server
+ * stores a message only after its turn starts, and a reload replaces the whole
+ * transcript, so the sends live apart from it and are drawn back into each load.
+ */
+export interface PendingSend {
+  /** Local, and the drawn message's item key. */
+  key: string
+  /** The conversation it was sent to. */
+  chat: string
+  text: string
+  tags: AssistantStoredTag[]
+  /** The stored message's id, once the send returned. */
+  id?: string
+}
 
-/** Shows the user's message at once and marks the turn in flight. */
-export function addOptimisticUser(s: TranscriptState, text: string, tags: AssistantStoredTag[] = []): TranscriptState {
-  optimisticId += 1
-  const item: TranscriptItem = { key: `local-${optimisticId}`, role: 'user', text, ...(tags.length ? { tags } : {}) }
+let sendSeq = 0
+
+/** A fresh key for a send. */
+export function newSendKey(): string {
+  sendSeq += 1
+  return `send-${sendSeq}`
+}
+
+/** Draws a send at the end of the transcript and marks the turn in flight. */
+export function drawSend(s: TranscriptState, send: Pick<PendingSend, 'key' | 'text' | 'tags'>): TranscriptState {
+  const item: TranscriptItem = { key: send.key, role: 'user', text: send.text, ...(send.tags.length ? { tags: send.tags } : {}) }
   return { ...s, turnInFlight: true, items: [...s.items, item] }
+}
+
+/**
+ * A freshly loaded transcript with the sends it does not hold drawn at its
+ * end, so the reply streams in below them. `held` names the sends whose stored
+ * message the load holds or has passed: they are confirmed and can go. A send
+ * is matched by its stored id alone, never by its text, so one with no id yet
+ * is always drawn. Stored ids are UUIDv7, which sort by time, and a load is the
+ * newest page by id: a load with a later message was read after the send was
+ * stored, so the send is on the page or above it (a long turn pushed it off).
+ */
+export function withUnconfirmed(loaded: TranscriptState, sends: PendingSend[]): { state: TranscriptState; held: string[] } {
+  const ids = new Set(loaded.items.map((i) => i.key))
+  const newest = loaded.items.reduce((max, i) => (i.key > max ? i.key : max), '')
+  const held: string[] = []
+  let state = loaded
+  for (const send of sends) {
+    if (send.id !== undefined && (ids.has(send.id) || send.id < newest)) held.push(send.key)
+    else state = drawSend(state, send)
+  }
+  return { state, held }
+}
+
+/**
+ * The send `key` came back stored as `messageId`, but a load that read after
+ * the store already holds that message: the transcript without the drawn copy,
+ * or null when the transcript does not hold it.
+ */
+export function takeHeldSend(s: TranscriptState, key: string, messageId: string): TranscriptState | null {
+  if (!s.items.some((i) => i.key === messageId)) return null
+  return { ...s, items: s.items.filter((i) => i.key !== key) }
+}
+
+/**
+ * A turn of `chat` ended: its confirmed sends' Send calls returned, so their
+ * messages are stored, and a later load holds them or has passed them. They
+ * can go. The list comes back as it was when there is nothing to drop.
+ */
+export function dropConfirmed(sends: PendingSend[], chat: string): PendingSend[] {
+  const done = (s: PendingSend) => s.chat === chat && s.id !== undefined
+  return sends.some(done) ? sends.filter((s) => !done(s)) : sends
 }
 
 /** The last user message with its tags, which Retry sends again; null when there is none. */

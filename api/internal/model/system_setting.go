@@ -63,6 +63,9 @@ const (
 	// processes use: "subscription" (the default, and what unset means) or
 	// "api_key" (ASSISTANT_ANTHROPIC_API_KEY on the assistant container).
 	SettingAssistantAuth = "assistant_auth"
+	// SettingAssistantContext7 (a JSON bool; unset means off) gives new
+	// assistant processes Context7's library docs lookups, run without asking.
+	SettingAssistantContext7 = "assistant_context7"
 )
 
 // SMTPEncryption constants for the Encryption field of SMTPConfig.

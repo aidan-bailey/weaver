@@ -32,6 +32,7 @@ export interface SubItemDetail {
   assignee_display_name?: string | null
   position: number
   sub_item_summary?: SubItemSummary | null
+  blocker_summary?: BlockerSummary
 }
 
 export interface SubItemListResponse {
@@ -448,8 +449,8 @@ export interface BlockerList {
 }
 
 /** The item's open blockers the caller can read, plus a count of those it can't. */
-export async function listBlockers(projectKey: string, itemNumber: number) {
-  const res = await api.get<DataResponse<BlockerList>>(`${nsPrefix()}/projects/${projectKey}/items/${itemNumber}/blockers`)
+export async function listBlockers(projectKey: string, itemNumber: number, namespace?: string) {
+  const res = await api.get<DataResponse<BlockerList>>(`${nsPrefix(namespace)}/projects/${projectKey}/items/${itemNumber}/blockers`)
   return res.data.data
 }
 

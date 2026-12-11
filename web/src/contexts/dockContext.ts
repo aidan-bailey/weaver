@@ -15,16 +15,14 @@ export interface AssistantPrefill {
   seq: number
 }
 
-export interface DockContextValue {
-  /** What the user has: the assistant, their agents, both, or neither (dockHalves). */
-  halves: DockHalves
-  open: boolean
-  /** Which view shows and what it shows (dockDisplay). */
-  display: DockDisplay
-  /** The dock is on screen: AppShell mounts it only then (dockRendered). */
-  rendered: boolean
-  /** The saved width (or the old dock's, carried over); null for the default. */
-  savedWidth: number | null
+/**
+ * The dock's state, split by how often it changes so a component re-renders only for what it reads:
+ * the actions never change, the halves change with the user and settings, the frame with a click, and
+ * the lists with each poll.
+ */
+
+/** Every way to change the dock; stable for the provider's life. */
+export interface DockActions {
   /** Shows or hides the dock and saves dock_open. */
   setOpen: (open: boolean) => void
   /** ✦ and Ctrl+.: closes the dock while it shows the assistant view, else opens it there. */
@@ -35,8 +33,8 @@ export interface DockContextValue {
   chooseView: (view: DockView) => void
   /** A way in naming an item's agent (?tab=agent, the header's badge, Start agent): the dock opens on its agent view; null keeps the item shown. */
   showAgent: (item: DockItem | null) => void
-  /** Whether the list of chats and agents is open over the item view. */
-  listOpen: boolean
+  /** A selection naming an item (the graph): the dock shows it on the view it shows now and opens from `lg` up; never asks for, creates or reopens the item's chat. */
+  showItem: (item: DockItem) => void
   setListOpen: (open: boolean) => void
   /** Ctrl+/: opens the dock on its list, or closes the list when it shows. */
   toggleList: () => void
@@ -51,9 +49,42 @@ export interface DockContextValue {
   closeChat: (id: string) => Promise<void>
   /** The draft's first send created its conversation: show the real chat. */
   adoptDraft: (tab: AssistantTab) => void
+  /** Sets what pages add to General's context; pages call it through useAssistantPageExtras. */
+  setExtras: (e: AssistantPageExtras) => void
+  retryTabs: () => void
+  /** Opens the dock on General and types `text` into its box; never sends. */
+  openWithPrefill: (text: string) => void
+  /** The box took the prefill: drops it, unless a newer one replaced it. */
+  clearPrefill: (seq: number) => void
+  /** The kept reply draft for a Weaver agent session ID; '' when none. */
+  getDraft: (sessionId: string) => string
+  /** Keeps (or, for '', forgets) a reply draft until a reload. */
+  saveDraft: (sessionId: string, text: string) => void
+  /** Folds or unfolds the pin and saves dock_pin_folded. */
+  setPinFolded: (folded: boolean) => void
+}
+
+/** The dock's frame: plain values that change only with the user's clicks and preferences. */
+export interface DockFrame {
+  open: boolean
+  /** The view that shows (dockDisplay's view). */
+  view: DockView
+  /** The dock is on screen: AppShell mounts it only then (dockRendered). */
+  rendered: boolean
+  /** The saved width (or the old dock's, carried over); null for the default. */
+  savedWidth: number | null
+  /** Whether the list of chats and agents is open over the item view. */
+  listOpen: boolean
+  /** The pin over the assistant view is folded to one line: one preference for every item (dock_pin_folded). */
+  pinFolded: boolean
+}
+
+/** What the dock shows: the chat and agent lists and what follows from them; changes with each poll. */
+export interface DockLists {
+  /** Which view shows and what it shows (dockDisplay). */
+  display: DockDisplay
   /** What pages add to General's context (the active saved search). */
   extras: AssistantPageExtras
-  setExtras: (e: AssistantPageExtras) => void
   /** The caller's open chats (General and one per work item). */
   tabs: AssistantTab[]
   /** Which item the dock shows, and how its chat stands. */
@@ -64,26 +95,17 @@ export interface DockContextValue {
   generalId: string | null
   /** The chat list's load error, while it has no data to show. */
   tabsError: unknown
-  retryTabs: () => void
   /** A request waiting to be typed into the message box; seq grows with each one. */
   prefill: AssistantPrefill | null
-  /** Opens the dock on General and types `text` into its box; never sends. */
-  openWithPrefill: (text: string) => void
-  /** The box took the prefill: drops it, unless a newer one replaced it. */
-  clearPrefill: (seq: number) => void
   /** The user's agents in the server's order; undefined until loaded, and while the dock is closed. */
   agents: MyAgentSession[] | undefined
   /** The agents list's load error, while it has no data. */
   agentsError: unknown
-  /** The kept reply draft for a Weaver agent session ID; '' when none. */
-  getDraft: (sessionId: string) => string
-  /** Keeps (or, for '', forgets) a reply draft until a reload. */
-  saveDraft: (sessionId: string, text: string) => void
-  /** The pin over the assistant view is folded to one line: one preference for every item (dock_pin_folded). */
-  pinFolded: boolean
-  /** Folds or unfolds the pin and saves dock_pin_folded. */
-  setPinFolded: (folded: boolean) => void
 }
 
-/** The dock's state; provided by DockProvider. */
-export const DockContext = createContext<DockContextValue | null>(null)
+/** Provided by DockProvider; read through the hooks in hooks/useDock.ts. */
+export const DockActionsContext = createContext<DockActions | null>(null)
+/** What the user has: the assistant, their agents, both, or neither (dockHalves). */
+export const DockHalvesContext = createContext<DockHalves | null>(null)
+export const DockFrameContext = createContext<DockFrame | null>(null)
+export const DockListsContext = createContext<DockLists | null>(null)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -269,6 +270,12 @@ func (c *Client) nsPrefix() string {
 // --- API methods ---
 
 func (c *Client) doRequest(method, path string, body interface{}) ([]byte, error) {
+	return c.doRequestContext(context.Background(), method, path, body)
+}
+
+// doRequestContext is doRequest bound to ctx: cancelling it abandons the
+// request, which the client's own timeout cannot shorten.
+func (c *Client) doRequestContext(ctx context.Context, method, path string, body interface{}) ([]byte, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -278,7 +285,7 @@ func (c *Client) doRequest(method, path string, body interface{}) ([]byte, error
 		bodyReader = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequest(method, c.baseURL+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}

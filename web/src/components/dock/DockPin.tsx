@@ -6,7 +6,7 @@ import { NeedsYouAnswer } from '@/components/agent/NeedsYouAnswer'
 import { AGENT_DOT } from '@/components/agent/styles'
 import { Button } from '@/components/ui/Button'
 import { useAgentSession } from '@/hooks/useAgentSession'
-import { useDock } from '@/hooks/useDock'
+import { useDockActions, useDockFrame } from '@/hooks/useDock'
 import { AGENT_BADGE_COLOR, AGENT_POLL_OPEN_MS, agentBadge } from '@/utils/agentSession'
 import { pinFoldedLabelKey, pinQuestion } from '@/utils/dock'
 import { stillWaiting } from '@/utils/needsYou'
@@ -26,7 +26,8 @@ interface DockPinProps {
  */
 export function DockPin({ row, namespace }: DockPinProps): ReactElement | null {
   const { t } = useTranslation()
-  const { pinFolded, setPinFolded, getDraft, saveDraft } = useDock()
+  const { pinFolded } = useDockFrame()
+  const { setPinFolded, getDraft, saveDraft } = useDockActions()
   const { data: view, isError: readFailed } = useAgentSession(row.project_key, row.item_number, {
     enabled: true,
     tabOpen: true,

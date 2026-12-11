@@ -289,6 +289,7 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
    | `ASSISTANT_TOKEN` | A long random secret, e.g. `openssl rand -hex 32` |
    | `ASSISTANT_MODEL` | Optional; a model alias (`opus`, `sonnet`, `haiku`, `opus[1m]`) or full model ID. Default `opus`; the AI assistant card under System Settings → Features overrides it |
    | `ASSISTANT_EFFORT` | Optional; `low`, `medium`, `high`, `xhigh` or `max`. Default `medium`; the AI assistant card under System Settings → Features overrides it |
+   | `ASSISTANT_CONTEXT7_API_KEY` | Optional; a Context7 key (`ctx7sk-…`) that raises the rate limit of the assistant's library docs lookups. Only the assistant container reads it |
 
    Use `ASSISTANT_TOKEN`, not `ASSISTANT_TOKEN_FILE`: Compose passes the same value to the API and the container, and the container reads only `ASSISTANT_TOKEN`.
 
@@ -296,7 +297,7 @@ A chat panel for **system admins** that reads and changes Weaver through its MCP
 3. **Give Claude Code a credential**, one or both of:
    - **Your subscription:** sign Claude Code in once with `docker compose exec assistant claude auth login`. The login lives in the `assistant_claude` volume. Don't put a claude.ai credential (such as `CLAUDE_CODE_OAUTH_TOKEN`) in `.env`: the API and worker load all of `.env`, and Weaver must never hold one.
    - **An Anthropic API key** from the Claude Console: set `ASSISTANT_ANTHROPIC_API_KEY` in `.env`, then `docker compose up -d assistant`. Compose passes it to the assistant container alone; the API and worker load it with the rest of `.env` but never use it. An API key isn't a claude.ai login, so Anthropic's terms let a third-party app use it where they forbid one handling a login.
-4. **Turn it on** in **System Settings → Features → AI assistant**: the card shows the runner reachable, whether Claude Code is signed in and whether a key is set, and the model and effort in use. With a key set, **Use the API key** switches chats from the subscription to the key and back. Switching stops running chats, and each picks up on its next message. Claude Code doesn't check a key until a chat uses it, so a wrong key shows up on the first message. The ✦ button (or **Ctrl+.**) then opens the panel.
+4. **Turn it on** in **System Settings → Features → AI assistant**: the card shows the runner reachable, whether Claude Code is signed in and whether a key is set, and the model and effort in use. With a key set, **Use the API key** switches chats from the subscription to the key and back. Switching stops running chats, and each picks up on its next message. Claude Code doesn't check a key until a chat uses it, so a wrong key shows up on the first message. **Look up library docs (Context7)** lets new chats look up third-party library and tool docs on Context7 without asking for approval. The assistant's search text leaves your install for Context7, so the switch is off by default. Switching it stops running chats too. The ✦ button (or **Ctrl+.**) then opens the panel.
 
 Each conversation's Claude Code process gets its own Weaver API key for the admin, revoked when the process stops (and expiring after 24 hours at the latest). Turning the setting off stops every running conversation.
 

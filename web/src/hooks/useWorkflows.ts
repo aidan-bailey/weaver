@@ -47,6 +47,7 @@ export function useTransitionsMap(workflowId: string) {
  * Resolves the effective workflow for a project and optional work item type.
  * Uses project-level endpoints accessible to all project members.
  * Priority: type-specific mapping > project default > first available default.
+ * `ready` is true once the workflow returned is the resolved one, loaded.
  */
 export function useProjectWorkflow(projectKey: string, workItemType?: string, namespaceSlug?: string) {
   const { data: project } = useProject(projectKey, namespaceSlug)
@@ -84,6 +85,8 @@ export function useProjectWorkflow(projectKey: string, workItemType?: string, na
     workflow: workflowQuery.data,
     statuses: workflowQuery.data?.statuses ?? [],
     transitionsMap,
+    // Until the type mapping loads, the workflow above is the project default's, which may not be the type's.
+    ready: (!workItemType || typeWorkflows !== undefined) && workflowQuery.data !== undefined,
   }
 }
 

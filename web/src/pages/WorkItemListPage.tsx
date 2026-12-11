@@ -44,6 +44,7 @@ import { itemPath } from '@/utils/globalView'
 import type { Label, LabelChange } from '@/api/labelTypes'
 import { listWorkItems, type WorkItem } from '@/api/workitems'
 import type { WorkflowStatus } from '@/api/workflows'
+import type { GraphNode } from '@/utils/workItemGraph'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { useAssistantPageExtras } from '@/hooks/useDock'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
@@ -238,6 +239,13 @@ export function WorkItemListPage() {
 
   function itemHref(item: WorkItem): string {
     return p(`/projects/${projectKey}/items/${item.item_number}`)
+  }
+
+  /** A node's item page: this project's under the URL's namespace, any other through its own. */
+  function nodeHref(node: GraphNode): string {
+    return !node.standIn && node.projectKey === projectKey
+      ? p(`/projects/${projectKey}/items/${node.itemNumber}`)
+      : itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
   }
 
   /** Remember the row and the filters, then open the item: shared by a row click, the title link and Enter. */
@@ -462,11 +470,9 @@ export function WorkItemListPage() {
           query={graphQuery}
           layoutKey={graphLayoutKey(graphSource)}
           namespaceSlug={activeNamespace?.slug ?? 'default'}
+          hrefFor={nodeHref}
           onOpen={(node, newTab) => {
-            const inThisProject = !node.standIn && node.projectKey === projectKey
-            const href = inThisProject
-              ? p(`/projects/${projectKey}/items/${node.itemNumber}`)
-              : itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+            const href = nodeHref(node)
             if (newTab) {
               openInNewWindow(href)
             } else {

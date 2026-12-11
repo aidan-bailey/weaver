@@ -239,6 +239,7 @@ async function turn(res, id, body) {
     model: body.model ?? '',
     effort: body.effort ?? '',
     auth: body.auth ?? '',
+    context7: body.context7 === true,
     started,
     key_email: '',
   }
@@ -316,6 +317,7 @@ const server = http.createServer(async (req, res) => {
         model: process.env.ASSISTANT_MODEL || 'opus',
         effort: process.env.ASSISTANT_EFFORT || 'medium',
         api_key_set: true,
+        context7_key_set: true,
       })
     }
     if (req.method === 'GET' && path === '/v1/conversations') {

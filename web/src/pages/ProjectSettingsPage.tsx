@@ -774,7 +774,6 @@ export function ProjectSettingsPage() {
         <AgentEnvManager
           scopeRef={{ scope: 'project', namespace: activeNamespace?.slug ?? 'default', projectKey: project.key }}
           title={t('agentEnv.manager.title', { name: project.key })}
-          name={project.key}
         />
       )}
 

@@ -30,7 +30,9 @@ export function useAgentEnv(ref: AgentEnvScopeRef) {
 
 /**
  * A variable write changes more than its own list: the candidates and "overridden" flags of the
- * repositories below it, and the variables a start offers. So it refreshes every agent env query.
+ * repositories below it. So it refreshes every agent env query. The variables a start offers are
+ * launch options, under the agent session's query key, which this leaves alone: the Start dialog
+ * fetches them afresh each time it opens.
  */
 function useInvalidateAgentEnv() {
   const qc = useQueryClient()

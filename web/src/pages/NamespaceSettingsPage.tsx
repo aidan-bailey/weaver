@@ -33,6 +33,7 @@ import { LabelManagerSwitch } from '@/components/labels/LabelManagerSwitch'
 import { AgentEnvOwnerSwitch } from '@/components/agentEnv/AgentEnvOwnerSwitch'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useNamespaceRepos } from '@/hooks/useRepositories'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 
 const ROLE_OPTIONS = ['admin', 'member'] as const
 const ROLE_BADGE_COLORS: Record<string, 'indigo' | 'blue' | 'green' | 'gray' | 'yellow'> = {
@@ -91,6 +92,15 @@ export function NamespaceSettingsPage() {
       params.set('tab', tab)
     }
     setSearchParams(params, { replace: true })
+  }
+  // The agent env tab's unsaved defaults checklist: leaving the tab, or switching its owner, asks first.
+  const [agentEnvDirty, setAgentEnvDirty] = useState(false)
+  const { guard, modal: discardModal } = useDirtyGuard(agentEnvDirty)
+  function switchTab(tab: string) {
+    guard(() => {
+      setAgentEnvDirty(false)
+      setActiveTab(tab)
+    })
   }
 
   const { enabled: loomEnabled } = useLoomSettings()
@@ -242,7 +252,7 @@ export function NamespaceSettingsPage() {
             <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('namespaces.settingsDescription')}</p>
           </div>
 
-          <Tabs tabs={tabs} activeTab={effectiveTab} onTabChange={setActiveTab} />
+          <Tabs tabs={tabs} activeTab={effectiveTab} onTabChange={switchTab} />
 
           {/* ───── General tab ───── */}
           {effectiveTab === 'general' && (
@@ -502,7 +512,10 @@ export function NamespaceSettingsPage() {
           )}
 
           {/* ───── Agent environment tab ───── */}
-          {effectiveTab === 'agentEnv' && <NamespaceAgentEnvTab slug={slug ?? ''} name={namespace.display_name} />}
+          {effectiveTab === 'agentEnv' && (
+            <NamespaceAgentEnvTab slug={slug ?? ''} name={namespace.display_name} guard={guard} onDirtyChange={setAgentEnvDirty} />
+          )}
+          {discardModal}
 
           {/* ───── Assistant skills tab ───── */}
           {effectiveTab === 'assistantSkills' && (
@@ -600,7 +613,17 @@ function NamespaceLabelsTab({ slug, name, canManage }: { slug: string; name: str
 }
 
 /** The namespace's agent environment variables, with a switch to those of each of its repositories. */
-function NamespaceAgentEnvTab({ slug, name }: { slug: string; name: string }) {
+function NamespaceAgentEnvTab({
+  slug,
+  name,
+  guard,
+  onDirtyChange,
+}: {
+  slug: string
+  name: string
+  guard: (action: () => void) => void
+  onDirtyChange: (dirty: boolean) => void
+}) {
   const { t } = useTranslation()
   const { data: repos } = useNamespaceRepos(slug)
   const options = [
@@ -612,5 +635,5 @@ function NamespaceAgentEnvTab({ slug, name }: { slug: string; name: string }) {
       scopeRef: { scope: 'repository', namespace: slug, repositoryId: repo.id } as const,
     })),
   ]
-  return <AgentEnvOwnerSwitch options={options} />
+  return <AgentEnvOwnerSwitch options={options} guard={guard} onDirtyChange={onDirtyChange} />
 }

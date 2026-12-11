@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { useAgentEnvDefaults, useSetAgentEnvDefaults } from '@/hooks/useAgentEnv'
 import { getLocalizedError } from '@/utils/apiError'
-import { defaultsRows, sameNames, sortedToggle, type DefaultsRow } from '@/utils/agentEnv'
+import { agentEnvOwnerText, defaultsRows, sameNames, sortedToggle } from '@/utils/agentEnv'
 
 interface AgentEnvDefaultsEditorProps {
   slug: string
@@ -61,17 +61,6 @@ export function AgentEnvDefaultsEditor({ slug, repositoryId, name, ownNames, onD
     }
   }
 
-  function ownerText(owner: DefaultsRow['owners'][number]): string {
-    switch (owner.owner) {
-      case 'namespace':
-        return t('agentEnv.owner.namespace')
-      case 'project':
-        return t('agentEnv.owner.project', { key: owner.projectKey ?? '' })
-      case 'repository':
-        return t('agentEnv.owner.repository')
-    }
-  }
-
   // A stored name nothing defines stays listed, ticked, until its Remove is pressed.
   const rows = data
     ? defaultsRows(data.candidates, stored, ownNames).filter((row) => !row.missing || names.includes(row.name))
@@ -112,7 +101,7 @@ export function AgentEnvDefaultsEditor({ slug, repositoryId, name, ownNames, onD
               </label>
               {row.owners.length > 0 && (
                 <span className="shrink-0 text-xs text-gray-500 dark:text-gray-400">
-                  {row.owners.map(ownerText).join(', ')}
+                  {row.owners.map((o) => agentEnvOwnerText(t, o.owner, o.projectKey)).join(', ')}
                 </span>
               )}
               {row.missing && (

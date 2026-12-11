@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AgentEnvOwnerSwitch } from '@/components/agentEnv/AgentEnvOwnerSwitch'
+import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { useNamespaceRepos } from '@/hooks/useRepositories'
 
 /**
@@ -9,6 +11,8 @@ import { useNamespaceRepos } from '@/hooks/useRepositories'
 export function SystemAgentEnvPage() {
   const { t } = useTranslation()
   const { data: repos } = useNamespaceRepos('default')
+  const [dirty, setDirty] = useState(false)
+  const { guard, modal } = useDirtyGuard(dirty)
 
   const options = [
     {
@@ -31,7 +35,8 @@ export function SystemAgentEnvPage() {
         <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">{t('admin.sidebar.agentEnv')}</h2>
         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">{t('agentEnv.admin.description')}</p>
       </div>
-      <AgentEnvOwnerSwitch options={options} />
+      <AgentEnvOwnerSwitch options={options} guard={guard} onDirtyChange={setDirty} />
+      {modal}
     </div>
   )
 }

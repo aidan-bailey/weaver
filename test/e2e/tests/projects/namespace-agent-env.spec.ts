@@ -213,6 +213,46 @@ test.describe('Agent environment in settings', () => {
     }
   });
 
+  test('leaving the tab with an unsaved defaults checklist asks first', async ({ page, request }) => {
+    const adminToken = getAdminToken();
+    const suffix = uniqueSuffix();
+    const slug = `ns-env-${suffix}`;
+    await api.createNamespace(request, adminToken, slug, 'Guard Env NS');
+    try {
+      const repo = await api.createNamespaceRepository(request, adminToken, slug, {
+        url: `https://git.example.test/env/${suffix}`,
+        name: `repo-${suffix}`,
+      });
+      await api.createAgentEnvVar(request, adminToken, `/namespaces/${slug}/agent-env`, {
+        name: 'NS_URL',
+        value: 'https://example.test/a',
+        secret: false,
+      });
+
+      await page.goto(`/${slug}/settings?tab=agentEnv`);
+      await page.getByRole('button', { name: repo.name, exact: true }).click();
+      const defaults = page.getByRole('region', { name: `Also given by default to agents on ${repo.name}` });
+      await defaults.getByRole('checkbox', { name: 'NS_URL', exact: true }).check();
+
+      // Keep editing stays on the tab with the tick in place.
+      await page.getByRole('button', { name: 'General', exact: true }).click();
+      const prompt = page.getByRole('dialog');
+      await expect(prompt.getByRole('heading', { name: 'Discard unsaved changes?', exact: true })).toBeVisible();
+      await prompt.getByRole('button', { name: 'Keep editing', exact: true }).click();
+      await expect(prompt).not.toBeVisible();
+      await expect(defaults.getByRole('checkbox', { name: 'NS_URL', exact: true })).toBeChecked();
+      expect(new URL(page.url()).searchParams.get('tab')).toBe('agentEnv');
+
+      // Discard leaves the tab.
+      await page.getByRole('button', { name: 'General', exact: true }).click();
+      await prompt.getByRole('button', { name: 'Discard changes', exact: true }).click();
+      await expect(page.getByRole('textbox', { name: 'Display name', exact: true })).toBeVisible();
+      expect(new URL(page.url()).searchParams.get('tab')).toBeNull();
+    } finally {
+      await api.deleteNamespace(request, adminToken, slug).catch(() => {});
+    }
+  });
+
   test("a project's variables", async ({ page, request }) => {
     const adminToken = getAdminToken();
     const suffix = uniqueSuffix();

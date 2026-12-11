@@ -16,8 +16,8 @@ interface AgentEnvManagerProps {
   scopeRef: AgentEnvScopeRef
   /** The heading above the list. */
   title: string
-  /** The owner's name, which a repository's defaults checklist names in its heading. */
-  name: string
+  /** The repository's name, which its defaults checklist names in its heading; only the repository scope uses it. */
+  name?: string
   /** Called with whether the repository's defaults checklist holds unsaved changes; pass a stable function. */
   onDirtyChange?: (dirty: boolean) => void
 }
@@ -64,15 +64,17 @@ export function AgentEnvManager({ scopeRef, title, name, onDirtyChange }: AgentE
     setError(null)
     try {
       const existing = dialog.variable
+      let sent = true
       if (existing) {
         const patch = agentEnvPatch(existing, form)
-        // Nothing changed: there is nothing to send.
-        if (Object.keys(patch).length > 0) await update.mutateAsync({ name: existing.name, patch })
+        // Nothing changed: there is nothing to send, and nothing was saved.
+        sent = Object.keys(patch).length > 0
+        if (sent) await update.mutateAsync({ name: existing.name, patch })
       } else {
         await create.mutateAsync(form)
       }
       setDialog(null)
-      flashSaved(form.name)
+      if (sent) flashSaved(form.name)
     } catch (err) {
       setError(getLocalizedError(err, t, 'agentEnv.form.saveFailed'))
     }
@@ -154,12 +156,13 @@ export function AgentEnvManager({ scopeRef, title, name, onDirtyChange }: AgentE
         </ul>
       )}
 
-      {scopeRef.scope === 'repository' && variables && (
+      {/* The checklist stands on its own query, so a failed variable list doesn't hide it. */}
+      {scopeRef.scope === 'repository' && (variables || isError) && (
         <AgentEnvDefaultsEditor
           slug={scopeRef.namespace}
           repositoryId={scopeRef.repositoryId}
-          name={name}
-          ownNames={variables.map((v) => v.name)}
+          name={name ?? ''}
+          ownNames={variables?.map((v) => v.name) ?? []}
           onDirtyChange={onDirtyChange}
         />
       )}

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentEnvCandidate, AgentEnvOption, AgentEnvVar } from '@/api/agentEnvTypes'
-import { agentEnvFormError, agentEnvPatch, agentEnvSelection, defaultsRows, sameNames, sortedToggle, toggleAgentEnvPick } from './agentEnv'
+import type { TFunction } from 'i18next'
+import {
+  agentEnvFormError,
+  agentEnvOwnerText,
+  agentEnvPatch,
+  agentEnvSelection,
+  defaultsRows,
+  sameNames,
+  sortedToggle,
+  toggleAgentEnvPick,
+} from './agentEnv'
 
 const plain: AgentEnvVar = { name: 'URL', secret: false, value: 'https://a', created_at: '', updated_at: '' }
 const secret: AgentEnvVar = { name: 'TOKEN', secret: true, created_at: '', updated_at: '' }
@@ -149,5 +159,26 @@ describe('toggleAgentEnvPick', () => {
 
   it('ignores a name that is not an option', () => {
     expect(toggleAgentEnvPick(['B'], 'Z', options)).toEqual(['B'])
+  })
+})
+
+describe('agentEnvOwnerText', () => {
+  const EN: Record<string, string> = {
+    'agentEnv.owner.namespace': 'Namespace',
+    'agentEnv.owner.project': 'Project {{key}}',
+    'agentEnv.owner.repository': 'Repository',
+  }
+  const t = ((key: string, vars?: Record<string, string>) =>
+    (EN[key] ?? key).replace(/\{\{(\w+)\}\}/g, (_, v: string) => vars?.[v] ?? '')) as unknown as TFunction
+
+  it('names each owner kind', () => {
+    expect(agentEnvOwnerText(t, 'namespace')).toBe('Namespace')
+    expect(agentEnvOwnerText(t, 'project', 'PROJ')).toBe('Project PROJ')
+    expect(agentEnvOwnerText(t, 'repository')).toBe('Repository')
+  })
+
+  it('ignores a project key on the other kinds, and tolerates a missing one', () => {
+    expect(agentEnvOwnerText(t, 'namespace', 'PROJ')).toBe('Namespace')
+    expect(agentEnvOwnerText(t, 'project')).toBe('Project ')
   })
 })

@@ -1,4 +1,5 @@
 // Pure rules of the agent environment forms. Kept free of `@/api/client` so a unit test can import it.
+import type { TFunction } from 'i18next'
 import type { AgentEnvCandidate, AgentEnvOption, AgentEnvPatch, AgentEnvVar } from '@/api/agentEnvTypes'
 
 /** What the Add/Edit dialog holds. */
@@ -112,6 +113,18 @@ export function defaultsRows(candidates: AgentEnvCandidate[], storedNames: strin
  */
 export function agentEnvSelection(options: AgentEnvOption[], picks: string[] | null): string[] {
   return options.filter((o) => (picks ? picks.includes(o.name) : o.default)).map((o) => o.name)
+}
+
+/** Who defines a variable, in words: "Namespace", "Project {key}" or "Repository". */
+export function agentEnvOwnerText(t: TFunction, owner: AgentEnvOption['owner'], projectKey?: string): string {
+  switch (owner) {
+    case 'namespace':
+      return t('agentEnv.owner.namespace')
+    case 'project':
+      return t('agentEnv.owner.project', { key: projectKey ?? '' })
+    case 'repository':
+      return t('agentEnv.owner.repository')
+  }
 }
 
 /** `selection` with `name` added, or removed when it is there, in the options' order; a name that is not an option changes nothing. */

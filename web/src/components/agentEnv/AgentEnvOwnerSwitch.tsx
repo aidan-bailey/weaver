@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Select } from '@/components/ui/Select'
 import type { AgentEnvScopeRef } from '@/api/agentEnvTypes'
-import { useDirtyGuard } from '@/hooks/useDirtyGuard'
 import { AgentEnvManager } from './AgentEnvManager'
 
 export interface AgentEnvOwnerOption {
@@ -17,22 +16,29 @@ export interface AgentEnvOwnerOption {
 /** Up to this many options show as a row of buttons; more as a select. */
 const MAX_SEGMENTS = 5
 
+interface AgentEnvOwnerSwitchProps {
+  options: AgentEnvOwnerOption[]
+  /** The page's `useDirtyGuard` guard: a switch runs through it. */
+  guard: (action: () => void) => void
+  /** Called with whether a repository's defaults checklist holds unsaved changes; pass a stable function. */
+  onDirtyChange: (dirty: boolean) => void
+}
+
 /**
  * The variable manager of one owner at a time, chosen from `options`. Each switch starts the manager
- * afresh, and asks first while a repository's defaults checklist holds unsaved changes.
+ * afresh, and asks first, through the page's guard, while a repository's defaults checklist holds
+ * unsaved changes. The page owns the guard, so its own navigation (a tab switch) asks too.
  */
-export function AgentEnvOwnerSwitch({ options }: { options: AgentEnvOwnerOption[] }) {
+export function AgentEnvOwnerSwitch({ options, guard, onDirtyChange }: AgentEnvOwnerSwitchProps) {
   const { t } = useTranslation()
   const [selectedKey, setSelectedKey] = useState(options[0]?.key)
-  const [dirty, setDirty] = useState(false)
-  const { guard, modal } = useDirtyGuard(dirty)
   const selected = options.find((o) => o.key === selectedKey) ?? options[0]
   if (!selected) return null
 
   function select(key: string) {
     if (key === selected?.key) return
     guard(() => {
-      setDirty(false)
+      onDirtyChange(false)
       setSelectedKey(key)
     })
   }
@@ -76,10 +82,9 @@ export function AgentEnvOwnerSwitch({ options }: { options: AgentEnvOwnerOption[
         key={selected.key}
         scopeRef={selected.scopeRef}
         title={t('agentEnv.manager.title', { name: selected.name })}
-        name={selected.name}
-        onDirtyChange={setDirty}
+        name={selected.scopeRef.scope === 'repository' ? selected.name : undefined}
+        onDirtyChange={onDirtyChange}
       />
-      {modal}
     </div>
   )
 }

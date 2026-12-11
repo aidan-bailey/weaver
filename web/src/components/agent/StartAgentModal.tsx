@@ -18,7 +18,7 @@ import {
   agentStartBlocked,
   repoDisplayName,
 } from '@/utils/agentSession'
-import { agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
+import { agentEnvOwnerText, agentEnvSelection, toggleAgentEnvPick } from '@/utils/agentEnv'
 import { getLocalizedError } from '@/utils/apiError'
 import { SplitWorkItemModal } from './SplitWorkItemModal'
 import { BORDER, ERROR_TEXT, MUTED, TEXT_INPUT } from './styles'
@@ -172,13 +172,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
                     <span className="min-w-0 truncate font-mono text-xs text-gray-900 dark:text-gray-100">{o.name}</span>
                   </label>
                   {o.secret && <Badge>{t('agentEnv.manager.secretBadge')}</Badge>}
-                  <span className={`text-xs ${MUTED}`}>
-                    {o.owner === 'project'
-                      ? t('agentEnv.owner.project', { key: projectKey })
-                      : o.owner === 'namespace'
-                        ? t('agentEnv.owner.namespace')
-                        : t('agentEnv.owner.repository')}
-                  </span>
+                  <span className={`text-xs ${MUTED}`}>{agentEnvOwnerText(t, o.owner, projectKey)}</span>
                 </li>
               ))}
             </ul>

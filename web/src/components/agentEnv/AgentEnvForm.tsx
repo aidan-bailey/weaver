@@ -35,6 +35,8 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
   const [reveal, setReveal] = useState(false)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  // The server's error answers the form as it was sent: an edit hides it until the next save.
+  const [editedSinceSave, setEditedSinceSave] = useState(false)
 
   const dirty = form.name !== initial.name || form.value !== initial.value || form.secret !== initial.secret
   const masked = form.secret && !reveal
@@ -50,10 +52,18 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
     if (pending) return
     const key = agentEnvFormError(form, existing)
     setFormError(key ? t(key) : null)
-    if (!key) onSubmit(form)
+    if (!key) {
+      setEditedSinceSave(false)
+      onSubmit(form)
+    }
   }
 
-  const shownError = formError ?? error
+  function edit(next: AgentEnvFormState) {
+    setForm(next)
+    setEditedSinceSave(true)
+  }
+
+  const shownError = formError ?? (editedSinceSave ? null : error)
 
   return (
     <Modal
@@ -87,7 +97,7 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
             autoComplete="off"
             className="font-mono"
             value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onChange={(e) => edit({ ...form, name: e.target.value })}
             disabled={pending}
           />
           <div className="flex items-center justify-between gap-3">
@@ -98,7 +108,7 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
               enabled={form.secret}
               label={t('agentEnv.form.secret')}
               disabled={pending}
-              onChange={(secret) => setForm({ ...form, secret })}
+              onChange={(secret) => edit({ ...form, secret })}
             />
           </div>
           <div className="space-y-1">
@@ -110,7 +120,7 @@ export function AgentEnvForm({ existing, error, pending, onSubmit, onClose }: Ag
               autoComplete="new-password"
               className="font-mono"
               value={form.value}
-              onChange={(e) => setForm({ ...form, value: e.target.value })}
+              onChange={(e) => edit({ ...form, value: e.target.value })}
               disabled={pending}
             />
             {existing?.secret && form.secret && (

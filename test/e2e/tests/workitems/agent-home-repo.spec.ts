@@ -163,7 +163,7 @@ test.describe('Agent home repository', () => {
       // The home repository moves under the open dialog: the start is refused, not run somewhere the dialog didn't show.
       expect((await api.setProjectHomeRepository(request, testUser.token, testProject.key, first.id)).status).toBe(200);
       await dialog.getByRole('button', { name: 'Start agent', exact: true }).click();
-      await expect(dialog.getByText("The project's home repository has changed. Close this dialog and start again.", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("The repository this session would run in has changed. Close this dialog and start again.", { exact: true })).toBeVisible();
       expect((await stubSessions(request)).some((x) => x.created.title.startsWith(`[${none.displayId}]`))).toBe(false);
     } finally {
       for (const r of [home, first, second]) await api.deleteNamespaceRepository(request, adminToken, 'default', r.id);

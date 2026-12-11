@@ -633,7 +633,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - `…/agent-session/mockup` (`AgentSessionHandler.Mockup`) relays the brainstorm companion's current page
-  and differs from the other routes in two ways: a loom 404 (an older loom, or no screen) becomes
+  and differs from the other routes in two ways: a loom 404 (an older loom without the route, or a session that isn't this token's; no screen is a 409) becomes
   `agent_mockup_unavailable` and never ends the row, and the web draws the HTML only from a string, in a sandboxed
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace shows it in a third column beside the chat (`AgentMockup`, `web/src/components/agent/AgentMockup.tsx`),

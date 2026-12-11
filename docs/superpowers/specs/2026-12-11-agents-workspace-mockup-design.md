@@ -152,12 +152,14 @@ loom item.
   `Mockup = {screen: string; changed: string; fresh: boolean}`.
 - `getAgentMockup(projectKey, itemNumber, namespace)` in `web/src/api/agentSessions.ts`, and a
   hook beside `useAgentSession`:
-  - query key: `namespacedKey(['projects', projectKey, 'items', itemNumber, 'agent-mockup',
-    changed], namespace)`, with the namespace from `paneNamespace`. The mockup's `changed` makes
-    a new screen a new entry, so the old page never shows under the new name. **The key is not
-    under `agentSessionQueryKey`'s prefix**: the reply, answer, start and close mutations
-    invalidate that prefix (`web/src/hooks/useAgentSession.ts`), which would re-read a page of up
-    to 1 MiB after every reply;
+  - query key: `namespacedKey(['agent-mockup', projectKey, itemNumber, screen, changed],
+    namespace)`, with the namespace from `paneNamespace`. The screen's file name and `changed`
+    make a new screen a new entry, so the old page never shows under the new name. **The key is
+    rooted outside `projects`, and so not under `agentSessionQueryKey`'s prefix either**: the
+    broad invalidations under `projects` (after each assistant turn, item edits, repository
+    changes, a namespace reset) and the reply, answer, start and close mutations' invalidation of
+    that prefix refetch every active query beneath them whatever its stale time, which would
+    re-read a page of up to 1 MiB and could replace a good frame with an error;
   - no refetch interval, no refetch on focus, `staleTime: Infinity`, no retry on a keyed 4xx;
   - enabled only while a frame is on screen.
 - The workspace page learns of the mockup from the session view it already polls
@@ -216,9 +218,11 @@ from xl, beside the chat (default)             widened
   hidden and the strip and frame show where it was. The item header, the pane's status line, the
   asks and the reply box stay where they are. The strip's widen button becomes "Show chat". The
   turn list is hidden, not unmounted, as the pane already does for earlier sessions, so its
-  scroll position and the reply draft survive.
+  scroll position and the reply draft survive. While the mockup covers the chat, the pane's earlier-sessions
+  list does not show and its toggle is not offered (the choice is kept, so the list is back after "Show chat"):
+  the frame is never mounted inside a hidden container.
 - **Below `xl`** there is no third column. While the shown agent has a mockup, the item header
-  shows a "Mockup" button (beside "Open item"), with a dot while the mockup is `fresh`. It opens
+  shows a "Mockup" button (beside "Open item"), with a dot while the mockup is `fresh` (the button's accessible name then reads "Mockup new"). It opens
   the widened form; "Show chat" returns.
 - **The widened state** is page state. It applies only to the mockup it was set on: it resets
   when the shown agent changes and when that agent's `mockup` goes null (the companion stopped or
@@ -339,4 +343,4 @@ relative-time helper if one fits.
 - The strip's styling and icons, the exact copy in each locale, and the tooltip pattern.
 - The stub hook's shape, and whether E2E drives it from `test/e2e/lib/loom.ts`.
 - Whether the keyed error's HTTP status needs anything beyond `model.ErrNotFound`'s mapping.
-- Which shows when the pane's earlier-sessions list is open and the user widens the mockup.
+- Which shows when the pane's earlier-sessions list is open and the user widens the mockup: the mockup (see Widened).

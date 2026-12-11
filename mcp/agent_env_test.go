@@ -336,7 +336,7 @@ func TestSyncEnvFile_GitCases(t *testing.T) {
 	}
 	exclude := func(dir string) string { return filepath.Join(dir, ".git", "info", "exclude") }
 
-	t.Run("an unignored file is excluded once", func(t *testing.T) {
+	t.Run("an unignored file and its temp name are excluded once", func(t *testing.T) {
 		dir := gitRepo(t)
 		for i := 0; i < 2; i++ {
 			if err := sync(t, dir); err != nil {
@@ -346,11 +346,16 @@ func TestSyncEnvFile_GitCases(t *testing.T) {
 		if got := readFile(t, filepath.Join(dir, ".env")); got != block {
 			t.Errorf("file = %q", got)
 		}
-		if n := strings.Count(readFile(t, exclude(dir)), "/.env\n"); n != 1 {
-			t.Errorf("exclude holds /.env %d times:\n%s", n, readFile(t, exclude(dir)))
+		got := readFile(t, exclude(dir))
+		for _, line := range []string{"/.env\n", "/.env.weaver-*.tmp\n"} {
+			if n := strings.Count(got, line); n != 1 {
+				t.Errorf("exclude holds %q %d times:\n%s", line, n, got)
+			}
 		}
+		// A temp file a killed write left behind is ignored too.
+		writeFile(t, filepath.Join(dir, ".env.weaver-123.tmp"), "A=a\n", 0o600)
 		if out := git(t, dir, "status", "--porcelain"); strings.Contains(out, ".env") {
-			t.Errorf("status lists .env: %s", out)
+			t.Errorf("status lists .env or a temp file: %s", out)
 		}
 	})
 	t.Run("an exclude file with no final newline gets its own line", func(t *testing.T) {
@@ -359,7 +364,7 @@ func TestSyncEnvFile_GitCases(t *testing.T) {
 		if err := sync(t, dir); err != nil {
 			t.Fatal(err)
 		}
-		if got := readFile(t, exclude(dir)); got != "*.log\n/.env\n" {
+		if got := readFile(t, exclude(dir)); got != "*.log\n/.env\n/.env.weaver-*.tmp\n" {
 			t.Errorf("exclude = %q", got)
 		}
 	})
@@ -375,9 +380,23 @@ func TestSyncEnvFile_GitCases(t *testing.T) {
 			t.Errorf("exclude = %q", got)
 		}
 	})
-	t.Run("an ignored file leaves the exclude file alone", func(t *testing.T) {
+	t.Run("an ignored file gets only the temp name's line", func(t *testing.T) {
 		dir := gitRepo(t)
 		writeFile(t, filepath.Join(dir, ".gitignore"), ".env\n", 0o644)
+		before, _ := os.ReadFile(exclude(dir))
+		if err := sync(t, dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(dir, ".env")); got != block {
+			t.Errorf("file = %q", got)
+		}
+		if got, want := readFile(t, exclude(dir)), string(before)+"/.env.weaver-*.tmp\n"; got != want {
+			t.Errorf("exclude = %q, want %q", got, want)
+		}
+	})
+	t.Run("an ignored file and temp name leave the exclude file alone", func(t *testing.T) {
+		dir := gitRepo(t)
+		writeFile(t, filepath.Join(dir, ".gitignore"), ".env\n.env.*\n", 0o644)
 		before, _ := os.ReadFile(exclude(dir))
 		if err := sync(t, dir); err != nil {
 			t.Fatal(err)
@@ -388,6 +407,39 @@ func TestSyncEnvFile_GitCases(t *testing.T) {
 		after, _ := os.ReadFile(exclude(dir))
 		if !bytes.Equal(before, after) {
 			t.Errorf("exclude changed to %q", after)
+		}
+	})
+	t.Run("from a subdirectory the lines name the subdirectory", func(t *testing.T) {
+		repo := gitRepo(t)
+		dir := filepath.Join(repo, "sub")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := sync(t, dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(dir, ".env")); got != block {
+			t.Errorf("file = %q", got)
+		}
+		got := readFile(t, exclude(repo))
+		if !strings.Contains(got, "/sub/.env\n") || !strings.Contains(got, "/sub/.env.weaver-*.tmp\n") || strings.Contains(got, "\n/.env\n") {
+			t.Errorf("exclude = %q", got)
+		}
+		writeFile(t, filepath.Join(dir, ".env.weaver-123.tmp"), "A=a\n", 0o600)
+		if out := git(t, repo, "status", "--porcelain", "--untracked-files=all"); strings.Contains(out, ".env") {
+			t.Errorf("status lists .env or a temp file: %s", out)
+		}
+	})
+	t.Run("a path the exclude line can't hide is refused", func(t *testing.T) {
+		dir := gitRepo(t)
+		// A .gitignore negation outranks the exclude file.
+		writeFile(t, filepath.Join(dir, ".gitignore"), "!.env\n", 0o644)
+		err := sync(t, dir)
+		if err == nil || !strings.Contains(err.Error(), "still does not ignore .env") {
+			t.Errorf("error = %v, want a refusal saying git still does not ignore .env", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(dir, ".env")); !os.IsNotExist(statErr) {
+			t.Errorf("a file was written: %v", statErr)
 		}
 	})
 	t.Run("a tracked file is refused and left alone", func(t *testing.T) {
@@ -411,15 +463,28 @@ func TestSyncEnvFile_GitCases(t *testing.T) {
 		if err := sync(t, wt); err != nil {
 			t.Fatal(err)
 		}
-		if got := readFile(t, exclude(main)); !strings.Contains(got, "/.env\n") {
+		if got := readFile(t, exclude(main)); !strings.Contains(got, "/.env\n") || !strings.Contains(got, "/.env.weaver-*.tmp\n") {
 			t.Errorf("main exclude = %q", got)
 		}
+		writeFile(t, filepath.Join(wt, ".env.weaver-123.tmp"), "A=a\n", 0o600)
 		if out := git(t, wt, "status", "--porcelain"); strings.Contains(out, ".env") {
-			t.Errorf("status in the worktree lists .env: %s", out)
+			t.Errorf("status in the worktree lists .env or a temp file: %s", out)
 		}
 	})
 	t.Run("outside a work tree it writes", func(t *testing.T) {
 		dir := plainDir(t)
+		if err := sync(t, dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(dir, ".env")); got != block {
+			t.Errorf("file = %q", got)
+		}
+	})
+	t.Run("outside a work tree it writes whatever the locale", func(t *testing.T) {
+		dir := plainDir(t)
+		t.Setenv("LC_ALL", "de_DE.UTF-8")
+		t.Setenv("LANG", "de_DE.UTF-8")
+		t.Setenv("LANGUAGE", "de")
 		if err := sync(t, dir); err != nil {
 			t.Fatal(err)
 		}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -24,6 +25,12 @@ import (
 const (
 	envBlockStart = "# >>> weaver agent env: managed by Weaver, edits inside are overwritten >>>"
 	envBlockEnd   = "# <<< weaver agent env <<<"
+	// envTempPattern names the temporary file a write renames over the target;
+	// it holds every value until the rename, so the git guard keeps it out of
+	// commits too, should the process die between the two.
+	envTempPattern = ".env.weaver-*.tmp"
+	// envTempProbe is a name envTempPattern matches, which git is asked about.
+	envTempProbe = ".env.weaver-probe.tmp"
 )
 
 // AgentEnvVariable is one variable the session may use.
@@ -135,9 +142,11 @@ func mergeEnvBlock(existing, block string) (string, error) {
 	}
 }
 
-// gitOutput runs git in dir and returns its stdout and stderr.
+// gitOutput runs git in dir and returns its stdout and stderr. LC_ALL=C keeps
+// git's messages in English, which guardEnvPath matches.
 func gitOutput(ctx context.Context, dir string, args ...string) (stdout, stderr string, err error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
 	err = cmd.Run()
@@ -154,9 +163,12 @@ func exitCode(err error) int {
 }
 
 // guardEnvPath decides whether rel, in dir, may be written without its values
-// reaching a commit. Outside a git work tree it may. A tracked path is refused.
-// An ignored one may. Otherwise it is added to the repository's exclude file.
-// Git missing or failing in a way that leaves the answer unknown is a refusal.
+// reaching a commit, and the same for the temporary file a write goes through
+// (envTempPattern, beside rel). Outside a git work tree it may. A tracked rel
+// is refused. Each path git does not already ignore gets a line, anchored at
+// the work tree's root, in the repository's exclude file, and is then asked
+// about again: a path still not ignored is refused. Git missing or failing in
+// a way that leaves the answer unknown is a refusal.
 func guardEnvPath(ctx context.Context, dir, rel string) error {
 	out, stderr, err := gitOutput(ctx, dir, "rev-parse", "--is-inside-work-tree")
 	if err != nil {
@@ -177,14 +189,33 @@ func guardEnvPath(ctx context.Context, dir, rel string) error {
 		return fmt.Errorf("refusing to write %s: git ls-files failed (%s)", rel, gitFailure(err, stderr))
 	}
 
-	_, stderr, err = gitOutput(ctx, dir, "check-ignore", "-q", "--", rel)
-	switch {
-	case err == nil:
+	// Each path to keep out of git, as git is asked about it and as the
+	// pattern its exclude line names, both relative to dir.
+	relDir := filepath.ToSlash(filepath.Dir(rel))
+	paths := []struct{ probe, pattern string }{
+		{filepath.ToSlash(rel), filepath.ToSlash(rel)},
+		{path.Join(relDir, envTempProbe), path.Join(relDir, envTempPattern)},
+	}
+	var unignored []struct{ probe, pattern string }
+	for _, p := range paths {
+		ignored, err := gitIgnores(ctx, dir, p.probe)
+		if err != nil {
+			return fmt.Errorf("refusing to write %s: %w", rel, err)
+		}
+		if !ignored {
+			unignored = append(unignored, p)
+		}
+	}
+	if len(unignored) == 0 {
 		return nil
-	case exitCode(err) != 1:
-		return fmt.Errorf("refusing to write %s: git check-ignore failed (%s)", rel, gitFailure(err, stderr))
 	}
 
+	// An exclude line is anchored at the work tree's root, and dir may be
+	// below it.
+	prefix, stderr, err := gitOutput(ctx, dir, "rev-parse", "--show-prefix")
+	if err != nil {
+		return fmt.Errorf("refusing to write %s: git could not place the directory in its work tree (%s)", rel, gitFailure(err, stderr))
+	}
 	excludePath, stderr, err := gitOutput(ctx, dir, "rev-parse", "--git-path", "info/exclude")
 	if err != nil {
 		return fmt.Errorf("refusing to write %s: git could not name its exclude file (%s)", rel, gitFailure(err, stderr))
@@ -192,10 +223,34 @@ func guardEnvPath(ctx context.Context, dir, rel string) error {
 	if !filepath.IsAbs(excludePath) {
 		excludePath = filepath.Join(dir, excludePath)
 	}
-	if err := excludeLine(excludePath, "/"+filepath.ToSlash(rel)); err != nil {
-		return fmt.Errorf("refusing to write %s: could not add it to %s: %w", rel, excludePath, err)
+	for _, p := range unignored {
+		if err := excludeLine(excludePath, "/"+prefix+p.pattern); err != nil {
+			return fmt.Errorf("refusing to write %s: could not add %s to %s: %w", rel, p.pattern, excludePath, err)
+		}
+	}
+	for _, p := range unignored {
+		ignored, err := gitIgnores(ctx, dir, p.probe)
+		if err != nil {
+			return fmt.Errorf("refusing to write %s: %w", rel, err)
+		}
+		if !ignored {
+			return fmt.Errorf("refusing to write %s: git still does not ignore %s after it was added to %s", rel, p.probe, excludePath)
+		}
 	}
 	return nil
+}
+
+// gitIgnores reports whether git, run in dir, ignores the path rel.
+func gitIgnores(ctx context.Context, dir, rel string) (bool, error) {
+	_, stderr, err := gitOutput(ctx, dir, "check-ignore", "-q", "--", rel)
+	switch {
+	case err == nil:
+		return true, nil
+	case exitCode(err) == 1:
+		return false, nil
+	default:
+		return false, fmt.Errorf("git check-ignore failed (%s)", gitFailure(err, stderr))
+	}
 }
 
 // gitFailure is a short reason for a failed git call.
@@ -348,10 +403,10 @@ func syncEnvFile(ctx context.Context, c *Client, dir, rel string) (envSyncResult
 	return res, nil
 }
 
-// replaceFile writes content to a temporary file beside path, mode 0600, and
-// renames it over path.
+// replaceFile writes content to a temporary file beside path (envTempPattern),
+// mode 0600, and renames it over path.
 func replaceFile(path, content string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".env-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), envTempPattern)
 	if err != nil {
 		return err
 	}

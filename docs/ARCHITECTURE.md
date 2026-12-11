@@ -950,7 +950,7 @@ a turn finds on the other value.
   chat on the item and applies a fixed list of changes without asking. The mover must be a system
   admin, at queue time and again at start; the chat is the one the mover would open, so its
   transcript is kept and the mover can read it and carry on.
-  - `assistant_runs` (migration `000091_create_assistant_runs`) is the queue. A run's `state` is
+  - `assistant_runs` (migration `000093_create_assistant_runs`) is the queue. A run's `state` is
     `queued`, `running`, `done`, `failed` or `cancelled`, with an error key in `reason`, the calls the
     rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`.
     A partial unique index on `(work_item_id, action_id)` where the state is `queued` holds the
@@ -1254,7 +1254,7 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
   `run_assistant_skill` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions
   need a prompt.
-- `run_assistant_skill` (migration `000090_transition_action_assistant_skill`) runs a shared
+- `run_assistant_skill` (migration `000092_transition_action_assistant_skill`) runs a shared
   assistant skill unattended, as the mover, in the mover's assistant chat on the item (see "AI
   assistant"). It names the skill in the nullable `skill_name` column, which the same CHECK arm
   requires for this type and forbids for every other. `skill_name` is a shared skill's name without

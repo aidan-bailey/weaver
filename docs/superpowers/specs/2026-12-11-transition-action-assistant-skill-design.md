@@ -112,10 +112,11 @@ in the mover's assistant chat on the item, applying a fixed list of changes with
 - `context_fields` must be empty: the item chat's own preamble already describes the item.
 - `post_output_as_comment` must be false: the skill posts its own hand-off.
 - Every other type must have `skill_name` NULL.
-- Migration `000090`:
-  - adds the column and recreates the `action_type` and `session_policy` CHECKs and the
+- Migrations `000092` and `000093` (built as `000090` and `000091`, renumbered when ADEVT-746 and
+  ADEVT-747 took those numbers on `main`):
+  - `000092` adds the column and recreates the `action_type` and `session_policy` CHECKs and the
     `workflow_transition_actions_type_policy` pairing CHECK with the new pair and the rules above;
-  - creates `assistant_runs` (section 3).
+  - `000093` creates `assistant_runs` (section 3).
   - Its down migration deletes the new type's actions first.
   - The two inline CHECKs are unnamed; the builder reads their generated names from a scratch
     database (`scripts/pg-scratch.sh`).

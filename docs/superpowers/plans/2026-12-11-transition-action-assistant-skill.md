@@ -158,7 +158,7 @@ Precedence:
 ### Task 2: The `run_assistant_skill` action type
 
 **Files:**
-- Create: `api/internal/database/migrations/000090_transition_action_assistant_skill.up.sql` and
+- Create: `api/internal/database/migrations/000092_transition_action_assistant_skill.up.sql` and
   its `.down.sql`
 - Modify:
   - `api/internal/model/transition_action.go`
@@ -186,7 +186,7 @@ Precedence:
     - `transition_action_context_fields_unsupported`, with param `type`;
     - `transition_action_post_output_unsupported`, with param `type`.
 
-Migration `000090` up:
+Migration `000092` up:
 - add `skill_name TEXT`;
 - drop and re-add the inline checks `workflow_transition_actions_action_type_check` and
   `workflow_transition_actions_session_policy_check` with the new values. Confirm both names on a
@@ -248,7 +248,7 @@ then restores the 000074 checks and drops the column.
     structs and to the response, passed through.
 - [ ] **Step 6: Check the migration and queries on a scratch database.**
   - Run `scripts/pg-scratch.sh` (guide: `docs/claude/checking-sql-against-postgres.md`) and apply
-    up to `000090`.
+    up to `000092`.
   - `PREPARE` the insert and update.
   - Confirm that a row with `action_type='run_assistant_skill', session_policy='item_chat', skill_name='triage'`
     inserts, and that the same row with `post_output_as_comment = true` is rejected.
@@ -264,7 +264,7 @@ then restores the 000074 checks and drops the column.
 
 **Files:**
 - Create:
-  - `api/internal/database/migrations/000091_create_assistant_runs.up.sql` and its `.down.sql`
+  - `api/internal/database/migrations/000093_create_assistant_runs.up.sql` and its `.down.sql`
   - `api/internal/model/assistant_run.go`
   - `api/internal/repository/assistant_run.go`
   - `api/internal/repository/assistant_run_test.go`
@@ -350,7 +350,7 @@ Indexes:
 - [ ] **Step 3: Implement** the migration, the model file, the repository, and the new query on
   `AssistantRepository`. Follow `transition_action_run.go`'s scanner and `exec` helper.
 - [ ] **Step 4: Check every new query on a scratch database.**
-  - Apply up to `000091` and `PREPARE` each query.
+  - Apply up to `000093` and `PREPARE` each query.
   - Enqueue the same `(item, action)` twice. The second returns no row.
   - `MarkRunning` the first, then enqueue again. A new row is inserted (a run behind a running one).
   - `Requeue` the first while the second is queued. It answers `model.ErrConflict`.

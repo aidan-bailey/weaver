@@ -245,3 +245,62 @@ func TestSerenaArgv(t *testing.T) {
 	wantEqual(t, "argv", SerenaArgv("/bin/serena", spec, "/h/ctx.yml", 9141),
 		[]string{"/bin/serena", "start-mcp-server", "--transport", "streamable-http", "--host", "127.0.0.1", "--port", "9141", "--project", "/data/checkouts/x", "--context", "/h/ctx.yml"})
 }
+
+func TestWriteSerenaFiles_LinksLanguageServers(t *testing.T) {
+	shared := filepath.Join(t.TempDir(), "language_servers")
+	check(t, os.MkdirAll(filepath.Join(shared, "static"), 0o755))
+	check(t, os.WriteFile(filepath.Join(shared, "static", "ls"), []byte("fetched"), 0o644))
+
+	t.Run("an instance home sees the shared directory", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = shared
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers"))
+		check(t, err)
+		wantEqual(t, "link target", to, shared)
+		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/ls"), "fetched")
+		// A second start leaves the link as it is.
+		_, err = WriteSerenaFiles(spec)
+		check(t, err)
+	})
+	t.Run("an earlier run's own directory is replaced, not written through", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = shared
+		own := filepath.Join(spec.Home, "language_servers", "static")
+		check(t, os.MkdirAll(own, 0o755))
+		check(t, os.WriteFile(filepath.Join(own, "old"), []byte("x"), 0o644))
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		if exists(filepath.Join(shared, "static", "old")) {
+			t.Error("the old directory's files reached the shared directory")
+		}
+		wantEqual(t, "file through the link", readFile(t, spec.Home, "language_servers/static/ls"), "fetched")
+	})
+	t.Run("a link to somewhere else is repointed", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = shared
+		check(t, os.MkdirAll(spec.Home, 0o700))
+		check(t, os.Symlink(t.TempDir(), filepath.Join(spec.Home, "language_servers")))
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		to, err := os.Readlink(filepath.Join(spec.Home, "language_servers"))
+		check(t, err)
+		wantEqual(t, "link target", to, shared)
+	})
+	t.Run("no directory leaves the home alone", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		_, err := WriteSerenaFiles(spec)
+		check(t, err)
+		if exists(filepath.Join(spec.Home, "language_servers")) {
+			t.Error("a language_servers entry exists")
+		}
+	})
+	t.Run("a missing directory is an error", func(t *testing.T) {
+		spec := testSpec(t, "go")
+		spec.LanguageServersDir = filepath.Join(t.TempDir(), "absent")
+		if _, err := WriteSerenaFiles(spec); err == nil {
+			t.Error("no error")
+		}
+	})
+}

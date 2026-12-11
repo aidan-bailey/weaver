@@ -17,7 +17,7 @@ func TestLoadSettings_Defaults(t *testing.T) {
 	if s.Token != "tok" || s.MirrorDir != "/mirrors" || s.PathEnv != "/usr/bin:/bin" {
 		t.Errorf("settings = %+v", s)
 	}
-	if s.PollInterval != 30*time.Second || s.DataDir != "/var/lib/serena" || s.Addr != ":9140" || s.SerenaBin != "serena" {
+	if s.PollInterval != 30*time.Second || s.DataDir != "/var/lib/serena" || s.Addr != ":9140" || s.SerenaBin != "serena" || s.LanguageServersDir != "" {
 		t.Errorf("defaults = %+v", s)
 	}
 }
@@ -26,11 +26,12 @@ func TestLoadSettings_Overrides(t *testing.T) {
 	s, err := loadSettings(env(map[string]string{
 		"SERENA_TOKEN": "tok", "MIRROR_DIR": "/m", "SERENA_POLL_INTERVAL": "5s",
 		"SERENA_DATA_DIR": "/data", "SERENA_ADDR": "127.0.0.1:1", "SERENA_BIN": "/opt/serena",
+		"SERENA_LS_DIR": "/opt/serena/language_servers",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.PollInterval != 5*time.Second || s.DataDir != "/data" || s.Addr != "127.0.0.1:1" || s.SerenaBin != "/opt/serena" {
+	if s.PollInterval != 5*time.Second || s.DataDir != "/data" || s.Addr != "127.0.0.1:1" || s.SerenaBin != "/opt/serena" || s.LanguageServersDir != "/opt/serena/language_servers" {
 		t.Errorf("settings = %+v", s)
 	}
 }

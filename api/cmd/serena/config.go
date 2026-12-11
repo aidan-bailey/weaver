@@ -46,6 +46,8 @@ func loadSettings(getenv func(string) string) (settings, error) {
 			SerenaBin:    val("SERENA_BIN", "serena"),
 			PathEnv:      getenv("PATH"),
 			PollInterval: poll,
+
+			LanguageServersDir: val("SERENA_LS_DIR", ""),
 		},
 		Addr: val("SERENA_ADDR", ":9140"),
 	}, nil

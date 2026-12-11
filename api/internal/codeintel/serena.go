@@ -24,6 +24,11 @@ type InstanceSpec struct {
 	Checkout  string
 	Home      string
 	Languages []string
+	// LanguageServersDir, when set, is a directory of language servers fetched
+	// ahead of time (what Serena keeps in SERENA_HOME/language_servers); the
+	// instance's home links to it, so an instance finds them instead of
+	// downloading them again. It must exist.
+	LanguageServersDir string
 }
 
 // serenaConfig is SERENA_HOME/serena_config.yml. The interface is "tools": the
@@ -89,6 +94,9 @@ func WriteSerenaFiles(spec InstanceSpec) (contextPath string, err error) {
 	if err := os.MkdirAll(spec.Home, 0o700); err != nil {
 		return "", fmt.Errorf("creating serena home: %w", err)
 	}
+	if err := linkLanguageServers(spec); err != nil {
+		return "", err
+	}
 	contextPath = filepath.Join(spec.Home, serenaContextFile)
 	if err := writeYAML(filepath.Join(spec.Home, serenaConfigFile), 0o600, serenaConfig{
 		AgentInterface: "tools",
@@ -135,6 +143,33 @@ func WriteSerenaFiles(spec InstanceSpec) (contextPath string, err error) {
 		return "", err
 	}
 	return contextPath, nil
+}
+
+// languageServersName is where Serena keeps its language servers under its home.
+const languageServersName = "language_servers"
+
+// linkLanguageServers makes <home>/language_servers a symlink to
+// spec.LanguageServersDir, replacing whatever else is there (an earlier run's
+// own downloads). It does nothing when the spec has no such directory.
+func linkLanguageServers(spec InstanceSpec) error {
+	if spec.LanguageServersDir == "" {
+		return nil
+	}
+	if fi, err := os.Stat(spec.LanguageServersDir); err != nil || !fi.IsDir() {
+		// A dangling link would make Serena's own makedirs fail, later and obscurely.
+		return fmt.Errorf("language servers directory %q is not a directory: %v", spec.LanguageServersDir, err)
+	}
+	link := filepath.Join(spec.Home, languageServersName)
+	if to, err := os.Readlink(link); err == nil && to == spec.LanguageServersDir {
+		return nil
+	}
+	if err := os.RemoveAll(link); err != nil {
+		return fmt.Errorf("replacing %s: %w", languageServersName, err)
+	}
+	if err := os.Symlink(spec.LanguageServersDir, link); err != nil {
+		return fmt.Errorf("linking %s: %w", languageServersName, err)
+	}
+	return nil
 }
 
 // writeYAML writes v as YAML to path, creating it new when it does not exist

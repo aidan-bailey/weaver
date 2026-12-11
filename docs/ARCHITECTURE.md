@@ -811,6 +811,23 @@ The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws 
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
 
+A click on a node selects it (`WorkItemGraphView`'s `selection` state, drawn by the canvas as a
+`selected` Sigma state with a ring); a double-click opens the item, Escape or a click on the empty
+canvas clears the selection. The selection card (`GraphSelectionCard`,
+`web/src/components/workitems/graph/GraphSelectionCard.tsx`) hangs beside the node and follows the
+camera through style writes on every frame, never a render. A loaded item's card shows its status,
+priority and Blocked chip, **Mark done**, a **Move to** menu of its type's workflow transitions
+(`cardMoves` in `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard), and the
+agent control (`AgentButton`); a stand-in shows its identity and the link only. Moves run in one
+view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), so a pending move, its
+transition-action warnings and its error outlive a change of selection; it asks the start-blocked
+confirm for a blocked item entering in progress, and saves with `updateWorkItem`. A node of the
+All-namespaces page can belong to any namespace, so the card's reads (workflow, members), the
+confirm's blocker list, the move and its invalidations all carry the node's namespace
+(`paneNamespace`). A selection also shows the item in the Agents dock through `showItem`
+(`web/src/contexts/DockContext.tsx`): it selects the item on the view the dock shows now, opens a
+closed dock from `lg` up, and never asks the chat lookup, which reopens a closed chat.
+
 ### Transition actions
 
 Agentic actions attached to a workflow transition (`workflow_transition_actions`, one row per

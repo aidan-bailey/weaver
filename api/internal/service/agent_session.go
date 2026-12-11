@@ -191,11 +191,13 @@ type AgentLaunchOptions struct {
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
-// interface would not compare equal to nil. The worker sets only Sessions,
-// Chats, Storage, Loom, KeyRevoker, Milestones, WrapUpItems and WrapUpProjects;
-// Now defaults to time.Now. A close without Milestones, WrapUpItems or
-// WrapUpProjects skips the wrap-up rather than block. Leave Env nil and no
-// variable is in reach of a session.
+// interface would not compare equal to nil. The worker sets every field except
+// QueuedStarts and Now: it starts sessions only for queued starts and runs
+// closes, and never applies a transition action. Now defaults to time.Now. A
+// close without Milestones, WrapUpItems or WrapUpProjects skips the wrap-up
+// rather than block. Without QueuedStarts, a start_session action that finds
+// the session closing fails instead of queueing. Leave Env nil and no variable
+// is in reach of a session.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository
@@ -218,8 +220,9 @@ type AgentSessionDeps struct {
 	Milestones        AgentMilestones
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
-	BaseURL           string           // Weaver's web URL, for the item link in the prompt
-	Now               func() time.Time // defaults to time.Now
+	QueuedStarts      AgentQueuedStartRepository // optional: unset, a start on a closing session fails with agent_session_closing
+	BaseURL           string                     // Weaver's web URL, for the item link in the prompt
+	Now               func() time.Time           // defaults to time.Now
 }
 
 // AgentSessionService starts loom agent sessions for work items, relays
@@ -247,8 +250,10 @@ type AgentSessionService struct {
 	milestones        AgentMilestones
 	wrapUpItems       AgentWrapUpItems
 	wrapUpProjects    AgentWrapUpProjects
+	queuedStarts      AgentQueuedStartRepository
 	itemProgress      AgentItemProgress
 	outputHold        AgentOutputHold
+	closeFailures     AgentCloseFailures
 	now               func() time.Time
 }
 
@@ -263,7 +268,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
 	}
 }
 
@@ -277,6 +282,18 @@ func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgr
 // the session has an agent output run to collect, the pause waits. It is a
 // setter for the reason SetItemProgress is; left nil, a close never waits.
 func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
+
+// AgentCloseFailures hears of a close that failed for good, after the row is
+// an ordinary active session again (*QueuedStartService, which records the
+// failed event of the start that was waiting on it).
+type AgentCloseFailures interface {
+	CloseFailed(ctx context.Context, row *model.LoomSession)
+}
+
+// SetCloseFailures sets what hears of a failed close. It is a setter because
+// the queued start service is built from this service's collaborators; left
+// nil, a failed close tells no one.
+func (s *AgentSessionService) SetCloseFailures(f AgentCloseFailures) { s.closeFailures = f }
 
 // Enabled reports whether the loom integration is configured.
 func (s *AgentSessionService) Enabled() bool {
@@ -799,6 +816,9 @@ type AgentSessionView struct {
 	Session   *model.LoomSession
 	Loom      json.RawMessage
 	LoomError string
+	// QueuedStart is the start waiting for this session to close, or the one
+	// that failed since; see queuedStartFor. Nil otherwise.
+	QueuedStart *model.AgentQueuedStart
 }
 
 // Get returns the item's active session, else its latest ended one, reading
@@ -813,7 +833,7 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 	if err != nil {
 		return nil, err
 	}
-	view := &AgentSessionView{Session: row}
+	view := &AgentSessionView{Session: row, QueuedStart: s.queuedStartFor(ctx, item, row)}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
 		return view, nil
 	}
@@ -835,6 +855,36 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 		log.Ctx(ctx).Warn().Err(err).Int64("loom_session_id", *row.LoomSessionID).Msg("reading a loom session")
 	}
 	return view, nil
+}
+
+// queuedStartFor is the item's queued start as the Agent tab shows it: a
+// queued or starting one only while it waits on the latest session (a hand
+// Start after the move supersedes it, and the worker drops the row on its next
+// run), or a failed one only while it still explains the
+// item, which is still in the status the move put it in and failed after the
+// latest session began (a newer start or a move away hides it). A failed
+// lookup is logged and shows nothing: the session still shows.
+func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.WorkItem, latest *model.LoomSession) *model.AgentQueuedStart {
+	if s.queuedStarts == nil {
+		return nil
+	}
+	q, err := s.queuedStarts.GetForItem(ctx, item.ID)
+	if err != nil {
+		if !errors.Is(err, model.ErrNotFound) {
+			log.Ctx(ctx).Error().Err(err).Str("work_item_id", item.ID.String()).Msg("reading the item's queued agent session start")
+		}
+		return nil
+	}
+	if q.State != model.AgentQueuedStartFailed {
+		if q.AfterSessionID != latest.ID {
+			return nil
+		}
+		return q
+	}
+	if item.Status != q.ToStatus || q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt) {
+		return nil
+	}
+	return q
 }
 
 // ListForProject returns each of the project's work items' latest session,

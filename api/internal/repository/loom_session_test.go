@@ -185,6 +185,9 @@ func TestCloseWriters_GuardEndedAndRequested(t *testing.T) {
 		if end := strings.Index(body[1:], "\n}\n"); end >= 0 {
 			body = body[:end+1]
 		}
+		if fn == "FailClose" {
+			body += failCloseQuery // the statement lives in a constant
+		}
 		if !strings.Contains(body, "ended_at IS NULL") {
 			t.Errorf("%s does not guard on ended_at IS NULL", fn)
 		}

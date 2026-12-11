@@ -269,6 +269,9 @@ services:
       LOOM_TOKEN: "e2e-loom-token"
       LOOM_AGENT_USER: "loom-agent@e2e.test"
       LOOM_AGENT_WEAVER_URL: "http://api:8080"
+      # The worker starts queued agent sessions: BASE_URL builds the item link in
+      # their prompts, as the API's does.
+      BASE_URL: "http://web:80"
       ASSISTANT_URL: "http://assistant-stub:7431"
       ASSISTANT_TOKEN: "e2e-assistant-token"
       OLLAMA_URL: "http://ollama-stub:11434"

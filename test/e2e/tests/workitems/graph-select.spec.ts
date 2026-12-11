@@ -167,6 +167,45 @@ test.describe('Graph selection card', () => {
     expect((await nodeState(page, blocked.display_id))!.label.startsWith('‼ ')).toBe(true);
   });
 
+  test('on a laptop screen with the dock open, the card and its open menu stay reachable inside the canvas', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const item = await itemIn(request, testUser, testProject.key, 'Reach every entry', ['in_progress', 'in_review']);
+    const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+    await relate(request, testUser, testProject.key, item, other);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, item.display_id);
+    // The selection opens the dock, which leaves the canvas a few hundred pixels tall.
+    await expect(page.getByTestId('dock')).toBeVisible();
+    const card = selectionCard(page);
+    // The stage: the box that holds the canvas and clips the card to it.
+    const stage = page.getByTestId('work-item-graph-selection').locator('..');
+    const stageScroll = () => stage.evaluate((el) => el.scrollTop);
+
+    const menu = await openMoveMenu(page);
+    const entries = menu.getByRole('menuitem');
+    await expect(entries).toHaveCount(2);
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');
+    expect(await stageScroll()).toBe(0);
+
+    // No taller than the canvas, and inside it.
+    const canvasBox = (await canvas(page).boundingBox())!;
+    await expect
+      .poll(async () => {
+        const box = (await card.boundingBox())!;
+        return box.y >= canvasBox.y - 1 && box.y + box.height <= canvasBox.y + canvasBox.height + 1;
+      })
+      .toBe(true);
+    // Every entry and Open item can take a click (the card scrolls inside itself if it must).
+    await entries.last().click({ trial: true });
+    await card.getByRole('link', { name: 'Open item', exact: true }).click({ trial: true });
+    expect(await stageScroll()).toBe(0);
+  });
+
   test('Mark done moves the item and restyles the node without a new layout', async ({ request, testUser, testProject, page }) => {
     const item = await itemIn(request, testUser, testProject.key, 'Finish me', ['in_progress', 'in_review']);
     const other = await itemIn(request, testUser, testProject.key, 'Stays open', []);

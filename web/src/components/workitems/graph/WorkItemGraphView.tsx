@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
@@ -333,10 +333,14 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
   // The selection's ring and card, moved by `placeSelection` on every camera frame without a render.
   const anchorRef = useRef<HTMLDivElement | null>(null)
 
+  // The stage's and the card's sizes, measured only when they change (`measureSelection`), so a
+  // camera frame does arithmetic and style writes and never forces a layout.
+  const sizesRef = useRef({ stageW: 0, stageH: 0, cardW: 0, cardH: 0 })
+
   /**
    * Puts the anchor on the selected node's point, its card hung toward the stage's middle, and shifts
    * the card back inside the stage where the stage is too small for it to hang clear of the node.
-   * Called on every camera frame: refs, DOM reads of the stage and card, and DOM writes only.
+   * Called on every camera frame: it reads refs and the cached sizes and writes styles, never a layout.
    */
   const placeSelection = useCallback(() => {
     const el = anchorRef.current
@@ -346,11 +350,9 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
       el.style.display = 'none'
       return
     }
-    const stage = stageRef.current
-    const width = stage?.clientWidth ?? 0
-    const height = stage?.clientHeight ?? 0
-    const left = at.point.x > width / 2
-    const above = at.point.y > height / 2
+    const { stageW, stageH, cardW, cardH } = sizesRef.current
+    const left = at.point.x > stageW / 2
+    const above = at.point.y > stageH / 2
     const off = at.radius + 10
     el.dataset.left = String(left)
     el.dataset.above = String(above)
@@ -359,15 +361,31 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
     el.style.setProperty('--sel-off', `${off}px`)
     el.style.transform = `translate(${at.point.x}px, ${at.point.y}px)`
     el.style.display = ''
-    const card = el.querySelector<HTMLElement>('[role="group"]')
-    if (!card || !stage) return
-    const w = card.offsetWidth
-    const h = card.offsetHeight
-    const x = left ? at.point.x - off - w : at.point.x + off
-    const y = above ? at.point.y - off - h : at.point.y + off
-    el.style.setProperty('--sel-dx', `${Math.max(0, Math.min(x, width - w)) - x}px`)
-    el.style.setProperty('--sel-dy', `${Math.max(0, Math.min(y, height - h)) - y}px`)
+    const x = left ? at.point.x - off - cardW : at.point.x + off
+    const y = above ? at.point.y - off - cardH : at.point.y + off
+    el.style.setProperty('--sel-dx', `${Math.max(0, Math.min(x, stageW - cardW)) - x}px`)
+    el.style.setProperty('--sel-dy', `${Math.max(0, Math.min(y, stageH - cardH)) - y}px`)
   }, [])
+
+  /**
+   * Measures the stage and the card, caps the card at the stage's height (it scrolls inside past
+   * that), and places it again. Runs from a ResizeObserver: on a new selection, a resize, and a change
+   * of the card's content (its menu opens, a move starts), never per camera frame.
+   */
+  const measureSelection = useCallback(() => {
+    const el = anchorRef.current
+    const stage = stageRef.current
+    if (!el || !stage) return
+    el.style.setProperty('--sel-max-h', `${stage.clientHeight}px`)
+    const card = el.querySelector<HTMLElement>('[role="group"]')
+    sizesRef.current = {
+      stageW: stage.clientWidth,
+      stageH: stage.clientHeight,
+      cardW: card?.offsetWidth ?? 0,
+      cardH: card?.offsetHeight ?? 0,
+    }
+    placeSelection()
+  }, [placeSelection])
 
   /** Selects a node (a click or Find) and shows it in the dock; clearing the selection leaves the dock alone. */
   const select = (node: GraphNode) => {
@@ -385,15 +403,20 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
     if (selection && !selectedNode) setSelection(null)
   }, [selection, selectedNode])
 
-  // The card changes size with no camera frame (its menu opens, a move starts): place it again then.
+  // The stage and the card change size with no camera frame (a resize, the card's menu opening, a move
+  // starting): measure them again then. An observer reports each element once when it starts.
   const selectedId = selectedNode?.id
-  useEffect(() => {
+  // A layout effect: the observer starts before the first paint, so its first report places a new card
+  // before it shows.
+  useLayoutEffect(() => {
+    const stage = stageRef.current
     const card = selectedId ? anchorRef.current?.querySelector('[role="group"]') : null
-    if (!card) return
-    const observer = new ResizeObserver(() => placeSelection())
+    if (!stage || !card) return
+    const observer = new ResizeObserver(() => measureSelection())
+    observer.observe(stage)
     observer.observe(card)
     return () => observer.disconnect()
-  }, [selectedId, placeSelection])
+  }, [selectedId, measureSelection])
 
   useEffect(() => {
     if (!hasSelection) return
@@ -443,8 +466,9 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
     const shown = hover && hover.layoutKey === layoutKey ? hover : null
     const shownNode = shown ? graph.nodes.get(shown.node.id) : undefined
     body = (
-      // Clips the selection card to the canvas; the stage holds no sticky chrome.
-      <div ref={stageRef} className={fill ? 'relative overflow-hidden lg:min-h-0 lg:flex-1' : 'relative overflow-hidden'}>
+      // Clips the selection card to the canvas without making the stage a scroller (`clip`, not `hidden`):
+      // nothing, a focused menu entry included, can scroll the canvas out of its box.
+      <div ref={stageRef} className={fill ? 'relative overflow-clip lg:min-h-0 lg:flex-1' : 'relative overflow-clip'}>
         <ChunkErrorBoundary message={t('workitems.graph.loadFailed')} retryLabel={t('workitems.graph.retry')}>
           <Suspense
             fallback={

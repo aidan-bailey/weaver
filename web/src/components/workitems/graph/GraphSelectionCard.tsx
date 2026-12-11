@@ -47,7 +47,7 @@ export interface GraphSelectionCardProps {
  * its agent control and a link to the item. A stand-in shows its identity and the link only, and
  * makes no request. The view places it; the card hangs toward the canvas's middle from the anchor
  * the view moves (`data-left` and `data-above` on the `group/sel` ancestor), shifted by `--sel-dx`
- * and `--sel-dy` to stay inside the canvas.
+ * and `--sel-dy` to stay inside the canvas, and no taller than it (`--sel-max-h`): past that it scrolls.
  */
 export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSelectionCardProps) {
   const { t } = useTranslation()
@@ -62,7 +62,7 @@ export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSe
       onWheel={stop}
       onDoubleClick={stop}
       onTouchStart={stop}
-      className="absolute z-10 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 left-(--sel-off) top-(--sel-off) group-data-[left=true]/sel:left-auto group-data-[left=true]/sel:right-(--sel-off) group-data-[above=true]/sel:top-auto group-data-[above=true]/sel:bottom-(--sel-off) translate-x-(--sel-dx) translate-y-(--sel-dy)"
+      className="absolute z-10 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 left-(--sel-off) top-(--sel-off) group-data-[left=true]/sel:left-auto group-data-[left=true]/sel:right-(--sel-off) group-data-[above=true]/sel:top-auto group-data-[above=true]/sel:bottom-(--sel-off) translate-x-(--sel-dx) translate-y-(--sel-dy) max-h-(--sel-max-h) overflow-y-auto overscroll-contain"
     >
       <div className="flex items-start justify-between gap-2">
         <span className="font-mono text-xs font-semibold text-gray-600 dark:text-gray-300">{current.displayId}</span>

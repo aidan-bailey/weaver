@@ -699,6 +699,27 @@ a turn finds on the other value.
   `assistant` tool set defines that parameter, so Claude Code sessions, loom agents and the MCPB
   bundle never see it.
 
+### Model provider
+
+The `model_provider` system setting holds the key Weaver's own features use to call a language model:
+`{provider, model, base_url, api_key}`, where `provider` is `anthropic`, `model` defaults to
+`claude-haiku-5-5` and `base_url` (optional, http or https) sends calls through a gateway. The key is stored
+as `crypto.Encryptor` ciphertext (the encryptor is keyed from `ENCRYPTION_KEY`, or derived from `JWT_SECRET`
+when that is unset), so changing that secret leaves the key unreadable until an admin enters it again.
+`GET`, `PUT` and `DELETE /api/v1/admin/settings/model_provider` (admin only) answer with the mask
+(`••••••••`) in the key's place, or `""` with `key_unreadable` true when it cannot be decrypted; a PUT that
+sends the mask keeps the stored key. The generic `GET /admin/settings` list masks it too, and the generic
+`PUT` and `DELETE /admin/settings/{key}` refuse it with `model_provider_generic_write`.
+`api/internal/modelprovider` reads it: `LoadConfig` returns `ErrNotConfigured` or `ErrKeyUnreadable`, and
+`Client.JSON` makes one structured-output call, returning an `*Error` whose `Kind` is `key_rejected`,
+`billing`, `no_such_model`, `rate_limited`, `unavailable`, `bad_request`, `refused` or `bad_output`; the first
+five are provider-level (`ProviderLevel()`: every call would fail alike), and an error carries the status and
+the provider's message, never the key. The client ignores the `ANTHROPIC_*` environment
+(`option.WithoutEnvironmentDefaults`) and sends the key in the `x-api-key` header, set with
+`option.WithHeader`, because the SDK's `option.WithAPIKey` sends `Authorization: Bearer`. The assistant
+container (`ASSISTANT_ANTHROPIC_API_KEY`) and the Graphiti service still take their keys from the environment.
+The card is on System Settings, Integrations (`web/src/components/modelProvider/ModelProviderCard.tsx`).
+
 ### Blocking dependencies
 
 `blocks` and `blocked_by` relations are two spellings of one edge, kept apart from the

@@ -30,8 +30,40 @@ var (
 	ErrKeyUnreadable = errors.New("model provider key cannot be decrypted")
 )
 
-// Config is the stored setting with the key in clear. Never log it.
+// Config is the stored setting with the key in clear. It prints, formats and
+// marshals with the key redacted, so a stray %v or a logger's Interface() call
+// cannot leak it; read APIKey directly where the key is needed.
 type Config struct{ Provider, Model, BaseURL, APIKey string }
+
+const redactedKey = "[redacted]"
+
+// redacted returns the config with a non-empty key replaced by a marker.
+func (c Config) redacted() Config {
+	if c.APIKey != "" {
+		c.APIKey = redactedKey
+	}
+	return c
+}
+
+// String formats the config without its key.
+func (c Config) String() string {
+	r := c.redacted()
+	return fmt.Sprintf("modelprovider.Config{Provider:%q Model:%q BaseURL:%q APIKey:%q}", r.Provider, r.Model, r.BaseURL, r.APIKey)
+}
+
+// GoString formats the config without its key, for %#v.
+func (c Config) GoString() string { return c.String() }
+
+// MarshalJSON encodes the config without its key.
+func (c Config) MarshalJSON() ([]byte, error) {
+	r := c.redacted()
+	return json.Marshal(struct {
+		Provider string `json:"provider"`
+		Model    string `json:"model"`
+		BaseURL  string `json:"base_url"`
+		APIKey   string `json:"api_key"`
+	}{r.Provider, r.Model, r.BaseURL, r.APIKey})
+}
 
 // LoadConfig reads the model_provider setting and decrypts its key.
 func LoadConfig(ctx context.Context, settings SettingsReader, dec Decryptor) (Config, error) {

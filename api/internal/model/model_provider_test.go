@@ -42,6 +42,7 @@ func TestModelProviderConfig_Validate(t *testing.T) {
 		{"url with fragment", ModelProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://gw.example/#x"}, "model_provider_base_url_invalid"},
 		{"url with empty fragment", ModelProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://gw.example/#"}, "model_provider_base_url_invalid"},
 		{"url with empty query", ModelProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://gw.example/?"}, "model_provider_base_url_invalid"},
+		{"url with port but no hostname", ModelProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://:8080"}, "model_provider_base_url_invalid"},
 		{"url without host", ModelProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://"}, "model_provider_base_url_invalid"},
 		{"url too long", ModelProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://gw.example/" + strings.Repeat("a", 500)}, "model_provider_base_url_invalid"},
 	}

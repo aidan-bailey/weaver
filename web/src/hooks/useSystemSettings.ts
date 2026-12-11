@@ -99,8 +99,12 @@ export function useSetModelProvider() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (config: ModelProviderConfig) => setModelProvider(config),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['system-settings', 'model_provider'] })
+    // The PUT answers in the GET's shape: seed the cache with it, and return the
+    // refetch so mutateAsync resolves with fresh data and the card never rebuilds
+    // its draft from the stale config.
+    onSuccess: (data) => {
+      qc.setQueryData(['system-settings', 'model_provider'], data)
+      return qc.invalidateQueries({ queryKey: ['system-settings', 'model_provider'] })
     },
   })
 }
@@ -109,9 +113,7 @@ export function useDeleteModelProvider() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => deleteModelProvider(),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['system-settings', 'model_provider'] })
-    },
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['system-settings', 'model_provider'] }),
   })
 }
 

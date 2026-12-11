@@ -43,6 +43,15 @@ describe('modelProviderForm', () => {
     expect(toPayload({ ...draftFrom(none), apiKey: ' sk-ant-1\n', keyTouched: true }, none).api_key).toBe('sk-ant-1')
   })
 
+  it('never sends the mask without a readable key behind it', () => {
+    expect(toPayload(draftFrom(none), none).api_key).toBe('')
+    expect(toPayload({ ...draftFrom(unreadable), model: 'x' }, unreadable).api_key).toBe('')
+  })
+
+  it('sends the mask for a stored key whose field was touched but left blank', () => {
+    expect(toPayload({ ...draftFrom(saved), model: 'x', apiKey: '  ', keyTouched: true }, saved).api_key).toBe(API_KEY_MASK)
+  })
+
   it('reports a draft as dirty only when it differs from what is saved', () => {
     expect(isDirty(draftFrom(saved), saved)).toBe(false)
     expect(isDirty({ ...draftFrom(saved), baseUrl: 'http://gw/' }, saved)).toBe(true)

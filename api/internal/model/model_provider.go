@@ -78,7 +78,7 @@ func validModelProviderBaseURL(raw string) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
-	return u.Host != "" && u.User == nil
+	return u.Hostname() != "" && u.User == nil
 }
 
 // ValidateModelProviderKey checks a plaintext API key: 1 to 512 bytes with no

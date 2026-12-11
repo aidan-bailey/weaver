@@ -708,8 +708,10 @@ as `crypto.Encryptor` ciphertext (the encryptor is keyed from `ENCRYPTION_KEY`, 
 when that is unset), so changing that secret leaves the key unreadable until an admin enters it again.
 `GET`, `PUT` and `DELETE /api/v1/admin/settings/model_provider` are admin only. `GET` and `PUT` answer with the
 mask (`••••••••`) in the key's place, or `""` with `key_unreadable` true when it cannot be decrypted, and `DELETE`
-answers 204; a PUT that sends the mask keeps the stored key. The generic `GET /admin/settings` list masks it too, and the generic
-`PUT` and `DELETE /admin/settings/{key}` refuse it with `model_provider_generic_write`.
+answers 204. A PUT that sends the mask or an empty key keeps the stored key, but only while that key still
+decrypts; otherwise the PUT is refused with `model_provider_key_required`. The generic `GET /admin/settings`
+list masks it too, and the generic `PUT` and `DELETE /admin/settings/{key}` refuse it with
+`model_provider_generic_write`.
 `api/internal/modelprovider` reads it: `LoadConfig` returns `ErrNotConfigured` or `ErrKeyUnreadable`, and
 `Client.JSON` makes one structured-output call, returning an `*Error` whose `Kind` is `key_rejected`,
 `billing`, `no_such_model`, `rate_limited`, `unavailable`, `bad_request`, `refused` or `bad_output`; the first

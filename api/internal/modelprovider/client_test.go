@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
@@ -295,6 +296,10 @@ func TestClient_ErrorsNeverCarryTheKey(t *testing.T) {
 			}
 			if s := fmt.Sprintf("%v %+v", err, err); strings.Contains(s, testKey) {
 				t.Errorf("error text carries the key: %s", s)
+			}
+			// The SDK's error holds the request, and the key is in its headers.
+			if errors.As(err, new(*anthropic.Error)) {
+				t.Errorf("err = %v wraps the SDK's *anthropic.Error, which holds the request and its key header", err)
 			}
 		})
 	}

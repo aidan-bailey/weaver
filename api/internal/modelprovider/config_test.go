@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aidan-bailey/weaver/internal/crypto"
@@ -133,4 +135,53 @@ func TestLoadConfig_DefaultsModel(t *testing.T) {
 	if got.Model != "claude-haiku-5-5" {
 		t.Errorf("Model = %q, want the default", got.Model)
 	}
+}
+
+func TestConfigAndClient_NeverPrintTheKey(t *testing.T) {
+	cfg := Config{Provider: "anthropic", Model: "claude-haiku-5-5", BaseURL: "https://gw.example", APIKey: testKey}
+	client := New(cfg)
+
+	for name, v := range map[string]any{"Config": cfg, "*Config": &cfg, "*Client": client} {
+		t.Run(name, func(t *testing.T) {
+			text := fmt.Sprintf("%v %+v %#v %s", v, v, v, v)
+			if strings.Contains(text, testKey) {
+				t.Errorf("formatted value carries the key: %s", text)
+			}
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), testKey) {
+				t.Errorf("JSON carries the key: %s", raw)
+			}
+		})
+	}
+
+	t.Run("Config keeps the other fields and marks the key", func(t *testing.T) {
+		text := fmt.Sprintf("%+v", cfg)
+		for _, want := range []string{"anthropic", "claude-haiku-5-5", "https://gw.example", "[redacted]"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%q lacks %q", text, want)
+			}
+		}
+		raw, _ := json.Marshal(cfg)
+		var got map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["model"] != "claude-haiku-5-5" || got["api_key"] != "[redacted]" {
+			t.Errorf("JSON = %s", raw)
+		}
+	})
+
+	t.Run("an empty key prints as empty", func(t *testing.T) {
+		raw, _ := json.Marshal(Config{Model: "m"})
+		var got map[string]string
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["api_key"] != "" {
+			t.Errorf("JSON = %s", raw)
+		}
+	})
 }

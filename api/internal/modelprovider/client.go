@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,7 +12,10 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
 )
 
-// DefaultRequestTimeout bounds one call to the provider.
+// DefaultRequestTimeout bounds each attempt at a call to the provider, not the
+// whole call: the SDK retries a failed attempt twice by default, so one JSON
+// call can take several times this plus backoff. A caller that needs a hard
+// bound passes a context with a deadline, or option.WithMaxRetries to New.
 const DefaultRequestTimeout = 2 * time.Minute
 
 // Client makes structured-output calls to the configured model.
@@ -20,6 +24,13 @@ type Client struct {
 	model  string
 	apiKey string
 }
+
+// String names the client's model and never prints the key, which the struct
+// holds in clear and in the SDK client's headers.
+func (c *Client) String() string { return fmt.Sprintf("modelprovider.Client{Model:%q}", c.model) }
+
+// GoString is String, for %#v.
+func (c *Client) GoString() string { return c.String() }
 
 // New builds a client for cfg. The SDK's environment defaults are off:
 // ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the like never change which key or

@@ -1095,15 +1095,15 @@ syncs it on each load, so a refresh drops a card whose item left the graph. `Gra
 (`web/src/components/workitems/graph/GraphCardLayer.tsx`) draws every card, the ring around the
 current dot and a tie line from each pinned card to its dot. The current card hangs beside its node
 and follows the camera through style writes on every frame, never a render: the canvas calls
-`onFrame(locate)` with a locator for any node's screen point, which replaces the old
-`onSelectedMove`, and the layer's `place(locate)` positions the cards. A pinned card stays where it
+`onFrame(locate)` with a locator for any node's screen point, and the layer's `place(locate)`
+positions the cards. A pinned card stays where it
 was left, drags by its header, is clamped to the canvas, and is pushed back inside when the canvas
 shrinks. One `ResizeObserver` caches the cards' sizes and sets `--card-max-h`. The toolbar's **Close
 all** ("Close pinned (N)") closes the pinned cards, and a closing card hands focus back to the
 stage (`work-item-graph-stage`) when it held it.
 
 A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
-320 px wide, named by its ID and title) shows its type, status and priority badges, a Blocked chip,
+sized by its `w-80` class and named by its ID and title) shows its type, status and priority badges, a Blocked chip,
 **Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so unsaved-changes guards apply),
 **Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
 `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load

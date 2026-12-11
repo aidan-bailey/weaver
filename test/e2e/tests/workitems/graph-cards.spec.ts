@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { reloadReadingPreferences } from '../../lib/preferences';
 import {
   clickNode,
   DOUBLE_CLICK_WINDOW_MS,
@@ -447,7 +448,8 @@ test.describe('Graph cards', () => {
     await expect(graphCard(page, b.display_id).getByTestId('work-item-graph-card-people')).toContainText('Unassigned');
 
     // So does a card after a reload: the choice is the user's preference.
-    await page.reload();
+    const prefs = await reloadReadingPreferences(page);
+    expect(prefs.find((p) => p.key === 'graphCardDetails')?.value).toBe(true);
     await waitReady(page);
     await selectNode(page, a.display_id);
     await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'true');
@@ -489,7 +491,9 @@ test.describe('Graph cards', () => {
         if (path.includes('/agent-session')) agentReads.push(path);
       });
       const settingsRead = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v1/settings/public'));
-      await page.goto(`/d/projects/${testProject.key}/graph`);
+      // The same graph page again, now with loom off; the saved Details choice comes with the reload.
+      const prefs = await reloadReadingPreferences(page);
+      expect(prefs.find((p) => p.key === 'graphCardDetails')?.value).toBe(true);
       await settingsRead;
       await waitReady(page);
       await selectNode(page, displayId);
@@ -525,5 +529,27 @@ test.describe('Graph cards', () => {
     await expect(card.getByTestId('work-item-graph-card-people')).toHaveCount(0);
     await expect(card).toContainText('Finish me');
     await expect(card.getByRole('link', { name: 'Open item', exact: true })).toBeVisible();
+  });
+
+  test("a click on Details on a pinned card that isn't current makes its item current", async ({ request, testUser, testProject, page }) => {
+    const a = await itemIn(request, testUser, testProject.key, 'Card A', []);
+    const b = await itemIn(request, testUser, testProject.key, 'Card B', []);
+    await relate(request, testUser, testProject.key, a, b);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, a.display_id);
+    await expect(page.getByTestId('dock')).toBeVisible();
+    await pin(page, a.display_id);
+    // Escape clears the current item and leaves the pinned card, which is then not current.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    const card = graphCard(page, a.display_id);
+    await expect(card).toHaveAttribute('data-current', 'false');
+
+    await detailsButton(page, a.display_id).click();
+    await expect.poll(() => selectedNode(page)).toBe(a.display_id);
+    await expect(card).toHaveAttribute('data-current', 'true');
+    await expect(detailsButton(page, a.display_id)).toHaveAttribute('aria-expanded', 'true');
+    await expect(card.getByTestId('work-item-graph-card-people')).toBeVisible();
   });
 });

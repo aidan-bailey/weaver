@@ -48,26 +48,53 @@ function Section({ name, heading, children }: { name: string; heading: string; c
   )
 }
 
-/** A section's request, still loading (a one-line placeholder) or failed (its error and Retry). */
-function Pending({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+/** The one-line placeholder of a part still loading, in a line of text. */
+function Loading() {
+  const { t } = useTranslation()
+  return (
+    <span role="status" className={MUTED}>
+      {t('workitems.graph.card.loading')}
+    </span>
+  )
+}
+
+/**
+ * A request still loading (a one-line placeholder) or failed (its error and Retry). A block of its own
+ * line, or `inline` after a label in a line of text.
+ */
+function Pending({ error, onRetry, inline = false }: { error: unknown; onRetry: () => void; inline?: boolean }) {
   const { t } = useTranslation()
   if (!error) {
-    return (
-      <p role="status" className={`text-xs ${MUTED}`}>
-        {t('workitems.graph.card.loading')}
+    return inline ? (
+      <Loading />
+    ) : (
+      <p className="text-xs">
+        <Loading />
       </p>
     )
   }
   return (
-    <div className="flex items-center justify-between gap-2">
+    <span className={`${inline ? 'inline-flex flex-wrap' : 'flex justify-between'} items-center gap-2`}>
       <span role="alert" className="min-w-0 text-xs text-red-700 dark:text-red-400">
         {getLocalizedError(error, t, 'workitems.graph.card.loadError')}
       </span>
       <Button size="sm" variant="secondary" onClick={onRetry}>
         {t('workitems.graph.retry')}
       </Button>
-    </div>
+    </span>
   )
+}
+
+/**
+ * A project member's name, as CommentList names a comment's author: the placeholder while the members
+ * load, and Unknown once they have (or failed to) and the user isn't among them.
+ */
+function MemberName({ projectKey, userId, ns }: { projectKey: string; userId: string | null; ns: string | undefined }) {
+  const { t } = useTranslation()
+  const { data: members, isError } = useMembers(projectKey, ns)
+  if (userId === null) return <>{t('common.unknown')}</>
+  if (!members && !isError) return <Loading />
+  return <>{members?.find((m) => m.user_id === userId)?.display_name ?? t('common.unknown')}</>
 }
 
 /**
@@ -83,6 +110,8 @@ function AgentDetail({ node, agent, ns }: { node: GraphNode; agent: NodeAgent; n
   if (!enabled) return null
   const loom = view?.loom ?? null
   const reason = view ? entryReason(agent.session, loom) : ''
+  // Loaded with nothing to say (loom unreachable, and no reason stored on the row): no section.
+  if (view && !loom?.since && !loom?.branch && !reason) return null
   return (
     <Section name="agent-detail" heading={t('workitems.graph.card.agentHeading')}>
       {view ? (
@@ -102,17 +131,16 @@ function AgentDetail({ node, agent, ns }: { node: GraphNode; agent: NodeAgent; n
 function LatestComment({ node, ns }: { node: GraphNode; ns: string | undefined }) {
   const { t, i18n } = useTranslation()
   const { data: comments, error, refetch } = useComments(node.projectKey, node.itemNumber, ns)
-  // As CommentList names an author.
-  const { data: members } = useMembers(node.projectKey, ns)
   const comment = comments ? latestComment(comments) : null
   if (comments && !comment) return null
-  const author = comment?.author_id ? (members?.find((m) => m.user_id === comment.author_id)?.display_name ?? t('common.unknown')) : t('common.unknown')
   return (
     <Section name="comment" heading={t('workitems.graph.card.commentHeading')}>
       {comment ? (
         <>
           <p className="text-xs">
-            <span className="font-medium text-gray-700 dark:text-gray-300">{author}</span>{' '}
+            <span className="font-medium text-gray-700 dark:text-gray-300">
+              <MemberName projectKey={node.projectKey} userId={comment.author_id} ns={ns} />
+            </span>{' '}
             <span className={MUTED}>{ago(comment.created_at, i18n.language)}</span>
           </p>
           <div className={`${MARKDOWN} ${CLAMP}`}>
@@ -169,8 +197,9 @@ function Description({ text }: { text: string }) {
       {overflows && (
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="text-xs font-medium text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300"
+          className="rounded text-xs font-medium text-indigo-600 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-indigo-400 dark:hover:text-indigo-300"
         >
           {t(expanded ? 'workitems.graph.card.showLess' : 'workitems.graph.card.showMore')}
         </button>
@@ -205,11 +234,8 @@ function Repositories({ repositories }: { repositories: WorkItemRepoSummary[] })
 /** The assignee by name (or Unassigned), when it was updated and created, and its due date when set. */
 function People({ node, detail, ns }: { node: GraphNode; detail: GraphNodeDetail; ns: string | undefined }) {
   const { t, i18n } = useTranslation()
-  const { data: members } = useMembers(node.projectKey, ns)
   const assignee =
-    node.assigneeId === null
-      ? t('userPicker.unassigned')
-      : (members?.find((m) => m.user_id === node.assigneeId)?.display_name ?? t('common.unknown'))
+    node.assigneeId === null ? t('userPicker.unassigned') : <MemberName projectKey={node.projectKey} userId={node.assigneeId} ns={ns} />
   const term = `${MUTED} whitespace-nowrap`
   const value = 'min-w-0 break-words text-gray-700 dark:text-gray-300'
   return (
@@ -237,14 +263,14 @@ function MilestoneName({ projectKey, milestoneId, ns }: { projectKey: string; mi
   const { t } = useTranslation()
   const { data: milestones, error, refetch } = useMilestones(projectKey, ns)
   return (
-    <div className="text-xs">
-      <span className={MUTED}>{t('workitems.graph.card.milestone')}</span>{' '}
+    <div className="flex flex-wrap items-center gap-x-1 text-xs">
+      <span className={MUTED}>{t('workitems.graph.card.milestone')}</span>
       {milestones ? (
-        <span className="break-words text-gray-700 dark:text-gray-300">
+        <span className="min-w-0 break-words text-gray-700 dark:text-gray-300">
           {milestones.find((m) => m.id === milestoneId)?.name ?? t('common.unknown')}
         </span>
       ) : (
-        <Pending error={error} onRetry={() => void refetch()} />
+        <Pending error={error} onRetry={() => void refetch()} inline />
       )}
     </div>
   )

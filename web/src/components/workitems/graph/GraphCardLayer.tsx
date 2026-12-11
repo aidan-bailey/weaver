@@ -359,6 +359,18 @@ export function GraphCardLayer({
     }, 0)
   }
 
+  /**
+   * Opens or shuts a card's Details from the state as it is now (the last committed cards, which a
+   * second quick click reads after the first's render), and tells the view, which remembers the choice.
+   */
+  const toggleDetails = (id: string) => {
+    const card = cardsRef.current.cards.find((c) => c.id === id)
+    if (!card) return
+    const open = !card.details
+    update((s) => setCardDetails(s, id, open))
+    onDetailsChange(open)
+  }
+
   /** The drag handle's listeners for a pinned card's header. */
   const dragHandle = (id: string) => ({
     onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
@@ -435,10 +447,7 @@ export function GraphCardLayer({
               update((s) => (card.pinned ? unpinCard(s, card.id) : pinCard(s, card.id, drawnAt.current.get(card.id) ?? { x: 0, y: 0 })))
             }
             details={card.details}
-            onDetailsToggle={() => {
-              update((s) => setCardDetails(s, card.id, !card.details))
-              onDetailsChange(!card.details)
-            }}
+            onDetailsToggle={() => toggleDetails(card.id)}
             onClose={() => update((s) => closeCard(s, card.id))}
             onOpen={() => onOpen(node)}
             onStartAgent={() => onStartAgent(node)}

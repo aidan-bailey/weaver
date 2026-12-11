@@ -22,15 +22,16 @@ const (
 	assistantRunQueuedBatch = 50
 )
 
-// Keys a run ends with, as translation keys. The run's turn ending adds
-// assistant_run_interrupted and assistant_run_turn_failed (param code), which
-// the turn-end hooks use.
+// Keys a run ends with, as translation keys. assistant_run_turn_failed carries
+// the turn's error code as the param code.
 const (
 	assistantRunTimedOut    = "assistant_run_timed_out"
 	assistantRunStartFailed = "assistant_run_start_failed"
 	assistantRunItemDeleted = "assistant_run_item_deleted"
 	assistantRunItemMoved   = "assistant_run_item_moved"
 	assistantRunSuperseded  = "assistant_run_superseded"
+	assistantRunInterrupted = "assistant_run_interrupted"
+	assistantRunTurnFailed  = "assistant_run_turn_failed"
 )
 
 // AssistantRunStore is the run queue (*repository.AssistantRunRepository).
@@ -67,6 +68,7 @@ type AssistantRunItemRefs interface {
 
 var (
 	_ AssistantRunChats = (*AssistantService)(nil)
+	_ AssistantRunHooks = (*AssistantRunService)(nil)
 
 	errTransitionActionNeedsAdmin = model.NewKeyedError(model.ErrForbidden, "transition_action_needs_admin",
 		"only a system admin's move can run an assistant skill", nil)
@@ -109,10 +111,6 @@ type AssistantRunService struct {
 	now         func() time.Time
 
 	wake chan struct{} // 1-buffered: a wake-up while one is pending is dropped
-
-	// noteHook, when set, hears every noteFailure call. It stands in for the
-	// note until the failure notes are written.
-	noteHook func(run *model.AssistantRun, key string, params map[string]string, started bool)
 }
 
 // NewAssistantRunService builds the service from d.
@@ -393,7 +391,10 @@ func (s *AssistantRunService) requeue(ctx context.Context, r *model.AssistantRun
 	case errors.Is(err, model.ErrConflict):
 		s.endRunning(ctx, r, model.AssistantRunCancelled, assistantRunSuperseded, nil, false)
 	default:
+		// Left running, the run would hold a slot with no turn behind it until
+		// the timeout.
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: requeuing a run")
+		s.endRunning(ctx, r, model.AssistantRunFailed, assistantRunStartFailed, nil, false)
 	}
 }
 
@@ -422,12 +423,174 @@ func (s *AssistantRunService) endRunning(ctx context.Context, r *model.Assistant
 	}
 }
 
+// RunTurnEnded ends the run whose turn ended: done for errCode "", failed with
+// the code otherwise. It acts only when this call ends the row; a run the
+// timeout or recovery ended already is left. Either way the chat is stopped
+// when idle, and the dispatcher woken to start what waited.
+func (s *AssistantRunService) RunTurnEnded(ctx context.Context, runID, conv uuid.UUID, errCode string) {
+	state, reason, params := model.AssistantRunDone, "", map[string]string(nil)
+	if errCode != "" {
+		state, reason, params = model.AssistantRunFailed, assistantRunTurnFailed, map[string]string{"code": errCode}
+	}
+	changed, err := s.runs.EndRunning(ctx, runID, state, reason, params, s.now())
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: ending a run whose turn ended")
+		return
+	}
+	if !changed {
+		return
+	}
+	if state == model.AssistantRunFailed {
+		run, err := s.runs.GetByID(ctx, runID)
+		if err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: loading a failed run to note it")
+		} else {
+			s.noteFailure(ctx, run, reason, params, true)
+		}
+	}
+	s.chats.StopIdleChat(ctx, conv) // false: the mover is using the chat; leave it
+	s.Wake()
+}
+
+// RunCallRefused records a call the run asked for and was refused, whether or
+// not the run has ended since.
+func (s *AssistantRunService) RunCallRefused(ctx context.Context, runID uuid.UUID, r model.AssistantRunRefusal) {
+	if err := s.runs.AddRefusal(ctx, runID, r); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: recording a refused call")
+	}
+}
+
+// Recover settles the runs a restart found running: a run whose turn the
+// runner still has in flight is reattached to it, and any other ends as
+// interrupted. Call it once at startup, before the dispatcher runs and before
+// the chats' consumers resume.
+func (s *AssistantRunService) Recover(ctx context.Context) error {
+	running, err := s.runs.ListRunning(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the running assistant runs: %w", err)
+	}
+	for i := range running {
+		r := &running[i]
+		if r.ConversationID != nil {
+			live, err := s.chats.RunInFlight(ctx, *r.ConversationID)
+			if err != nil {
+				log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: checking a run's turn after a restart")
+			}
+			if err == nil && live {
+				s.chats.ReattachRun(*r.ConversationID, r.ID)
+				continue
+			}
+		}
+		s.endRunning(ctx, r, model.AssistantRunFailed, assistantRunInterrupted, nil, true)
+	}
+	return nil
+}
+
 // noteFailure tells the run's item that run r failed with the reason key and
-// params; started says whether its turn had started. It only records the call
-// until the failure notes exist.
-func (s *AssistantRunService) noteFailure(_ context.Context, r *model.AssistantRun, key string, params map[string]string, started bool) {
-	if s.noteHook != nil {
-		s.noteHook(r, key, params, started)
+// params: an internal comment and a transition_action_failed event, both as
+// the mover. started says whether the run's turn had started, and so whether
+// the chat shows anything. A failure to post or record is logged, never retried.
+func (s *AssistantRunService) noteFailure(ctx context.Context, r *model.AssistantRun, key string, params map[string]string, started bool) {
+	logger := log.Ctx(ctx).With().Str("run", r.ID.String()).Logger()
+	info := &model.AuthInfo{UserID: r.UserID}
+	user, err := s.users.GetByID(ctx, r.UserID)
+	if err != nil {
+		logger.Error().Err(err).Msg("assistant runs: loading the mover to note a failure")
+	} else {
+		info = &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
+		s.postFailureComment(ctx, info, r, key, params, started)
+	}
+	s.recordFailureEvent(ctx, info, r, key, params)
+}
+
+func (s *AssistantRunService) postFailureComment(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string, params map[string]string, started bool) {
+	logger := log.Ctx(ctx).With().Str("run", r.ID.String()).Logger()
+	ref, err := s.itemRefs.GetItemRefByWorkItem(ctx, r.WorkItemID)
+	if err != nil {
+		logger.Error().Err(err).Msg("assistant runs: loading the item to note a failure")
+		return
+	}
+	body := fmt.Sprintf("**`/%[1]s` failed.** Moving this item from %[2]s to %[3]s ran `/%[1]s` in the mover's assistant chat on this item, and it failed: %[4]s.",
+		r.SkillName, r.FromName, r.ToName, s.failureSentence(r, key, params))
+	if started {
+		body += " The chat shows how far it got."
+	}
+	_, err = s.comments.CreateComment(ctx, info, ref.ProjectKey, ref.Number, CreateCommentInput{
+		ID:         uuid.Must(uuid.NewV7()),
+		Body:       body,
+		Visibility: model.VisibilityInternal,
+	})
+	if err != nil {
+		logger.Error().Err(err).Msg("assistant runs: posting the failure comment")
+	}
+}
+
+// failureSentence words why the run failed: the reason key, and for a failed
+// turn the code it reported.
+func (s *AssistantRunService) failureSentence(r *model.AssistantRun, key string, params map[string]string) string {
+	if key == assistantRunTurnFailed {
+		code := params["code"]
+		switch code {
+		case "usage_limit":
+			return "the assistant's Claude account reached its usage limit"
+		case "not_signed_in":
+			return "the assistant's Claude account is signed out"
+		case "claude_crashed":
+			return "the assistant's process stopped unexpectedly"
+		case "mcp_unavailable":
+			return "the assistant could not reach Weaver's tools"
+		case assistantRunChatStopped:
+			return "the chat was closed or reset while it ran"
+		}
+		return fmt.Sprintf("the assistant reported an error (%s)", code)
+	}
+	switch key {
+	case "transition_action_needs_admin":
+		return "only a system admin's move can run the assistant, and the mover no longer is one"
+	case errAssistantUnavailable.Key:
+		return "the AI assistant is not available"
+	case "assistant_skill_unknown":
+		return fmt.Sprintf("the skill /%s no longer exists for this item", r.SkillName)
+	case assistantRunTimedOut:
+		return "it was still running after " + durationWords(s.timeout) + " and was stopped"
+	case assistantRunInterrupted:
+		return "Weaver restarted while it was running"
+	}
+	return "it could not be started"
+}
+
+func (s *AssistantRunService) recordFailureEvent(ctx context.Context, info *model.AuthInfo, r *model.AssistantRun, key string, params map[string]string) {
+	actorID, actorType, md := eventActorFromAuthInfo(info)
+	meta := map[string]interface{}{
+		"from":          r.FromStatus,
+		"to":            r.ToStatus,
+		"from_name":     r.FromName,
+		"to_name":       r.ToName,
+		"action_type":   model.TransitionActionRunAssistantSkill,
+		"action_number": r.ActionNumber,
+	}
+	if r.ActionID != nil {
+		meta["action_id"] = r.ActionID.String()
+	}
+	for k, v := range md {
+		meta[k] = v
+	}
+	meta["reason"] = key
+	if len(params) > 0 {
+		meta["reason_params"] = params
+	}
+	meta["run_id"] = r.ID.String()
+	ev := &model.WorkItemEvent{
+		ID:         uuid.Must(uuid.NewV7()),
+		WorkItemID: r.WorkItemID,
+		ActorID:    actorID,
+		ActorType:  actorType,
+		EventType:  transitionActionFailedEvent,
+		Metadata:   meta,
+		Visibility: model.VisibilityInternal,
+	}
+	if err := s.events.Create(ctx, ev); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: recording the failure event")
 	}
 }
 

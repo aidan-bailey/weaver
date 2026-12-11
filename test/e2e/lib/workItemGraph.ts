@@ -106,7 +106,7 @@ export async function hoverNode(page: Page, displayId: string) {
  * Sigma's double-click window (its `doubleClickTimeout` setting, 300 ms): a click within it of the
  * previous one, anywhere on the canvas, is the second half of a double-click and no click at all.
  */
-const DOUBLE_CLICK_WINDOW_MS = 350;
+export const DOUBLE_CLICK_WINDOW_MS = 350;
 
 /** A single left click on a node, which selects it; it waits out the double-click window first. */
 export async function clickNode(page: Page, displayId: string) {

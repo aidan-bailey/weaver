@@ -4,6 +4,7 @@ import * as api from '../../lib/api';
 import { setUpAgentItem } from '../../lib/loom';
 import {
   clickNode,
+  DOUBLE_CLICK_WINDOW_MS,
   emptyCanvasPoint,
   graphCard,
   itemIn,
@@ -22,8 +23,6 @@ import {
 // current; Escape and Close all; and the focus going back to the canvas when a card closes (ADEVT-697).
 // Data is set up through the API; only the cards go through the page.
 
-const DOUBLE_CLICK_WINDOW_MS = 350;
-
 // Room for a few cards beside the open dock.
 test.use({ viewport: { width: 1600, height: 1000 } });
 
@@ -32,18 +31,36 @@ async function openGraph(page: Page, projectKey: string) {
   await waitReady(page);
 }
 
-/** Pins the item's card with its Pin button. */
+/** Pins the item's card with its Pin button, which a pinned card names Unpin. */
 async function pin(page: Page, displayId: string) {
   await graphCard(page, displayId).getByRole('button', { name: 'Pin', exact: true }).click();
   await expect(graphCard(page, displayId)).toHaveAttribute('data-pinned', 'true');
 }
 
-/** Drags a pinned card by its header (the display ID in it) by `dx` pixels, resting before the release. */
+/**
+ * Drags a pinned card by its header by `dx` pixels, resting before the release. It presses the
+ * display ID when nothing covers it, else the first uncovered point of the header off its buttons:
+ * the current item's card may hang over part of a pinned one.
+ */
 async function dragCard(page: Page, displayId: string, dx: number) {
-  const handle = graphCard(page, displayId).getByText(displayId, { exact: true });
-  const box = (await handle.boundingBox())!;
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
+  const start = await graphCard(page, displayId).evaluate((card, id) => {
+    const header = card.firstElementChild!;
+    const free = (x: number, y: number) => {
+      const el = document.elementFromPoint(x, y);
+      return !!el && header.contains(el) && !el.closest('button');
+    };
+    const label = [...header.querySelectorAll('span')].find((s) => s.textContent === id)?.getBoundingClientRect();
+    if (label && free(label.left + label.width / 2, label.top + label.height / 2)) {
+      return { x: label.left + label.width / 2, y: label.top + label.height / 2 };
+    }
+    const r = header.getBoundingClientRect();
+    for (let y = r.top + 2; y < r.bottom - 1; y += 4) {
+      for (let x = r.left + 2; x < r.right - 1; x += 4) if (free(x, y)) return { x, y };
+    }
+    return null;
+  }, displayId);
+  expect(start, `no free point on ${displayId}'s header`).not.toBeNull();
+  const { x, y } = start!;
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + dx, y, { steps: 10 });
@@ -74,6 +91,18 @@ async function clickCard(page: Page, displayId: string, title: string) {
   await page.mouse.click(point!.x, point!.y);
 }
 
+/**
+ * When the pinned card covers the dot, drags the card to the stage's far side from it, so a click on
+ * the dot reaches the canvas. The layout, and so where a card hangs, differs from run to run.
+ */
+async function uncover(page: Page, dotId: string, pinnedId: string) {
+  const dot = await nodePagePoint(page, dotId);
+  const covered = await graphCard(page, pinnedId).evaluate((card, p) => card.contains(document.elementFromPoint(p.x, p.y)), dot);
+  if (!covered) return;
+  const s = (await stage(page).boundingBox())!;
+  await dragCard(page, pinnedId, dot.x < s.x + s.width / 2 ? 3000 : -3000);
+}
+
 /** The tie line's end at the dot, as the SVG holds it, or null while the line is hidden. */
 function tieStart(page: Page, displayId: string) {
   return page
@@ -102,6 +131,7 @@ test.describe('Graph cards', () => {
     // The selection opens the dock, which narrows the canvas: pin once it has.
     await expect(page.getByTestId('dock')).toBeVisible();
     await pin(page, a.display_id);
+    await uncover(page, b.display_id, a.display_id);
     await clickNode(page, b.display_id);
     await expect.poll(() => selectedNode(page)).toBe(b.display_id);
     await expect(graphCard(page, a.display_id)).toBeVisible();
@@ -138,6 +168,11 @@ test.describe('Graph cards', () => {
     await selectNode(page, a.display_id);
     await expect(page.getByTestId('dock')).toBeVisible();
     await pin(page, a.display_id);
+    await expect(graphCard(page, a.display_id).getByRole('button', { name: 'Unpin', exact: true })).toBeVisible();
+    // B current, so a click on A's card would make A current: the click that ends a drag must not.
+    await uncover(page, b.display_id, a.display_id);
+    await clickNode(page, b.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(b.display_id);
     const card = graphCard(page, a.display_id);
     const stageBox = (await stage(page).boundingBox())!;
     const before = (await card.boundingBox())!;
@@ -148,8 +183,9 @@ test.describe('Graph cards', () => {
     const moved = (await card.boundingBox())!;
     expect(Math.abs(moved.x - before.x - dx)).toBeLessThanOrEqual(2);
     expect(Math.abs(moved.y - before.y)).toBeLessThanOrEqual(2);
-    // The drag kept the item current: the click that ends it is not a click on the card.
-    expect(await selectedNode(page)).toBe(a.display_id);
+    // The click that ends the drag is not a click on the card: B stays current.
+    expect(await selectedNode(page)).toBe(b.display_id);
+    await expect(card).toHaveAttribute('data-current', 'false');
 
     await dragCard(page, a.display_id, 3000);
     const far = (await card.boundingBox())!;
@@ -212,6 +248,9 @@ test.describe('Graph cards', () => {
     // Past the double-click window: an open would have navigated by now.
     await page.waitForTimeout(1000);
     expect(page.url()).toBe(url);
+    // The first click opened B's pinned card; the second, part of the double-click, did not close it.
+    await expect(graphCard(page, b.display_id)).toBeVisible();
+    await expect(graphCard(page, b.display_id)).toHaveAttribute('data-pinned', 'true');
   });
 
   test('Escape closes the unpinned card and leaves pinned ones; Close all closes them', async ({ request, testUser, testProject, page }) => {
@@ -223,6 +262,7 @@ test.describe('Graph cards', () => {
     await selectNode(page, b.display_id);
     await expect(page.getByTestId('dock')).toBeVisible();
     await pin(page, b.display_id);
+    await uncover(page, a.display_id, b.display_id);
     await clickNode(page, a.display_id);
     await expect.poll(() => selectedNode(page)).toBe(a.display_id);
     await expect(graphCard(page, a.display_id)).toBeVisible();
@@ -255,6 +295,7 @@ test.describe('Graph cards', () => {
       await openGraph(page, testProject.key);
       await selectNode(page, b);
       await pin(page, b);
+      await uncover(page, a.display_id, b);
       await clickNode(page, a.display_id);
       await expect.poll(() => selectedNode(page)).toBe(a.display_id);
       await expect(topLine).toHaveText(new RegExp(`^${a.display_id}( |$)`));
@@ -264,6 +305,7 @@ test.describe('Graph cards', () => {
       await expect(graphCard(page, a.display_id)).toBeHidden();
       await expect(topLine).toHaveText(new RegExp(`^${b}( |$)`));
 
+      await uncover(page, c.display_id, b);
       await shiftClickNode(page, c.display_id);
       await expect(graphCard(page, c.display_id)).toHaveAttribute('data-pinned', 'true');
       await graphCard(page, c.display_id).getByRole('button', { name: 'Close', exact: true }).click();
@@ -284,6 +326,7 @@ test.describe('Graph cards', () => {
     await selectNode(page, b.display_id);
     await expect(page.getByTestId('dock')).toBeVisible();
     await pin(page, b.display_id);
+    await uncover(page, a.display_id, b.display_id);
     await clickNode(page, a.display_id);
     await expect.poll(() => selectedNode(page)).toBe(a.display_id);
 

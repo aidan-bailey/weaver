@@ -7,6 +7,7 @@ import {
   canvas,
   clickNode,
   createBlockedPair,
+  DOUBLE_CLICK_WINDOW_MS,
   emptyCanvasPoint,
   layoutCount,
   nodePagePoint,
@@ -27,7 +28,6 @@ import {
 // admin-project spec may switch: that case is in tests/admin/assistant.spec.ts.
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
-const DOUBLE_CLICK_WINDOW_MS = 350;
 
 function graphPath(projectKey: string) {
   return `/d/projects/${projectKey}/graph`;

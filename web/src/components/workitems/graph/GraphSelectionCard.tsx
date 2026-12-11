@@ -86,15 +86,18 @@ export function GraphSelectionCard({
   headerProps,
   ref,
 }: GraphSelectionCardProps) {
-  const { t } = useTranslation()
   // The node as the graph holds it now: a settled move's refetch gives it its new status.
   const current = graph.nodes.get(node.id) ?? node
-  const controls = { pinned, onPinToggle, onClose, headerProps }
+  // Named by its ID and title, so several open cards read apart.
+  const nameId = useId()
+  const idId = `${nameId}-id`
+  const titleId = `${nameId}-title`
+  const controls = { pinned, onPinToggle, onClose, headerProps, idId }
   return (
     <div
       ref={ref}
       role="group"
-      aria-label={t('workitems.graph.card.label')}
+      aria-labelledby={`${idId} ${titleId}`}
       data-testid="work-item-graph-card"
       data-item={current.displayId}
       data-pinned={pinned}
@@ -104,29 +107,35 @@ export function GraphSelectionCard({
       {current.standIn ? (
         <>
           <CardHeader node={current} {...controls} />
-          <CardTitle node={current} />
+          <CardTitle node={current} id={titleId} />
           <CardState node={current} />
           <div className="flex flex-wrap items-start gap-2">
             <OpenItem href={href} onOpen={onOpen} />
           </div>
         </>
       ) : (
-        <LoadedCard node={current} href={href} move={move} agent={agent} onOpen={onOpen} onStartAgent={onStartAgent} controls={controls} />
+        <LoadedCard node={current} href={href} move={move} agent={agent} onOpen={onOpen} onStartAgent={onStartAgent} controls={controls} titleId={titleId} />
       )}
     </div>
   )
 }
 
-/** The header's own controls and the drag handle's listeners, which the card passes through. */
+/** The header's own controls, the drag handle's listeners and the ID span's id, which the card passes through. */
 interface HeaderControls {
   pinned: boolean
+  /** The display ID span's id: half the card's name. */
+  idId: string
   onPinToggle: () => void
   onClose: () => void
   headerProps?: HTMLAttributes<HTMLDivElement>
 }
 
-function CardTitle({ node }: { node: GraphNode }) {
-  return <p className="line-clamp-3 break-words font-medium text-gray-900 dark:text-gray-100">{node.title}</p>
+function CardTitle({ node, id }: { node: GraphNode; id: string }) {
+  return (
+    <p id={id} className="line-clamp-3 break-words font-medium text-gray-900 dark:text-gray-100">
+      {node.title}
+    </p>
+  )
 }
 
 /**
@@ -142,6 +151,7 @@ function CardHeader({
   onPinToggle,
   onClose,
   headerProps,
+  idId,
 }: {
   node: GraphNode
   statuses?: WorkflowStatus[]
@@ -153,7 +163,9 @@ function CardHeader({
   return (
     <div {...headerProps} className={`flex items-start gap-1.5 ${headerProps ? 'cursor-move touch-none select-none' : ''}`}>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
-        <span className="font-mono text-xs font-semibold text-gray-600 dark:text-gray-300">{node.displayId}</span>
+        <span id={idId} className="font-mono text-xs font-semibold text-gray-600 dark:text-gray-300">
+          {node.displayId}
+        </span>
         {node.type && <TypeBadge type={node.type} />}
         {pendingTo !== undefined ? (
           <span role="status" className={`inline-flex items-center gap-1.5 text-xs ${MUTED}`}>
@@ -171,8 +183,7 @@ function CardHeader({
         type="button"
         data-card-control
         onClick={onPinToggle}
-        aria-label={t('workitems.graph.card.pin')}
-        aria-pressed={pinned}
+        aria-label={t(pinned ? 'workitems.graph.card.unpin' : 'workitems.graph.card.pin')}
         className={pinned ? 'shrink-0 rounded text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300' : control}
       >
         <Pin className={`h-4 w-4 ${pinned ? 'fill-current' : ''}`} aria-hidden="true" />
@@ -247,6 +258,7 @@ function LoadedCard({
   onOpen,
   onStartAgent,
   controls,
+  titleId,
 }: {
   node: GraphNode
   href: string
@@ -255,6 +267,8 @@ function LoadedCard({
   onOpen: () => void
   onStartAgent: () => void
   controls: HeaderControls
+  /** The title's id: half the card's name. */
+  titleId: string
 }) {
   const { t } = useTranslation()
   const { user } = useAuth()
@@ -283,7 +297,7 @@ function LoadedCard({
   return (
     <>
       <CardHeader node={node} statuses={statuses} pendingTo={pending ? statusLabel(pendingTo) : undefined} {...controls} />
-      <CardTitle node={node} />
+      <CardTitle node={node} id={titleId} />
       <CardState node={node} agent={agent} />
       <div className="flex flex-wrap items-start gap-2">
         {canEdit && (

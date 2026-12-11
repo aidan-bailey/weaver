@@ -57,8 +57,8 @@ export interface GraphCardLayerProps {
 const DRAG_SLOP_PX = 4
 /** The ring's gap outside the node's edge. */
 const RING_GAP_PX = 3
-/** A card's size before any card has been measured: `w-72`, and a guess at a closed card's height. */
-const FALLBACK_CARD: Size = { w: 288, h: 160 }
+/** A new card's size before any closed card has been measured. */
+const FALLBACK_CARD: Size = { w: 320, h: 180 }
 
 /** A drag of a pinned card's header in progress. */
 interface Drag {
@@ -110,6 +110,8 @@ export function GraphCardLayer({
   // Measured by the observer only: the stage's size and each card's, by item ID.
   const stageSize = useRef<Size>({ w: 0, h: 0 })
   const sizes = useRef(new Map<string, Size>())
+  // The last closed card (Details shut) measured: a Shift-click's new card is placed as if it were this size.
+  const closedSize = useRef<Size>(FALLBACK_CARD)
   // Where each card is drawn now (its top-left in the stage), for Pin and the tie lines.
   const drawnAt = useRef(new Map<string, Point>())
   // The canvas's last frame, and the cards as last committed: `place` runs between renders.
@@ -121,7 +123,7 @@ export function GraphCardLayer({
   const swallowClick = useRef(false)
   // The card that last held the focus, so the focus can go back to the canvas when it closes.
   const focusedRef = useRef<string | null>(null)
-  // One ref callback per item for its card and its line, kept for the layer's life: a new callback each
+  // One ref callback per item for its card and its line, kept while the card is open: a new callback each
   // render would detach and attach the element again.
   const cardRefs = useRef(new Map<string, (el: HTMLDivElement | null) => (() => void) | undefined>())
   const lineRefs = useRef(new Map<string, (el: SVGLineElement | null) => (() => void) | undefined>())
@@ -216,7 +218,9 @@ export function GraphCardLayer({
           continue
         }
         const id = cardOf(cardEls.current, entry.target)
-        if (id !== null) sizes.current.set(id, size)
+        if (id === null) continue
+        sizes.current.set(id, size)
+        if (cardsRef.current.cards.find((c) => c.id === id)?.details === false) closedSize.current = size
       }
       layout()
     })
@@ -233,6 +237,9 @@ export function GraphCardLayer({
   // card waits for its first measure, hidden). A card with the focus that closed hands the focus to the canvas.
   useLayoutEffect(() => {
     cardsRef.current = cards
+    // The ref callbacks of items whose card (or line) has gone; their elements were detached in this commit.
+    for (const id of cardRefs.current.keys()) if (!cards.cards.some((c) => c.id === id)) cardRefs.current.delete(id)
+    for (const id of lineRefs.current.keys()) if (!cards.cards.some((c) => c.id === id && c.pinned)) lineRefs.current.delete(id)
     cards.cards.forEach((card, i) => {
       const el = cardEls.current.get(card.id)
       if (el) el.style.zIndex = String(i + 1)
@@ -252,10 +259,9 @@ export function GraphCardLayer({
       place,
       shiftToggle: (node) => {
         // The current item's card pins where it is drawn; a new card where it would hang, sized as the
-        // cards already measured (it has no size of its own yet).
+        // last closed card measured (it has no size of its own yet).
         const dot = locateRef.current?.(node.id) ?? null
-        const size = sizes.current.get(node.id) ?? sizes.current.values().next().value ?? FALLBACK_CARD
-        const at = drawnAt.current.get(node.id) ?? (dot ? hangPosition(dot, size, stageSize.current) : { x: 0, y: 0 })
+        const at = drawnAt.current.get(node.id) ?? (dot ? hangPosition(dot, closedSize.current, stageSize.current) : { x: 0, y: 0 })
         update((s) => toggleShiftCard(s, node.id, false, at))
       },
     }),
@@ -330,9 +336,20 @@ export function GraphCardLayer({
     const id = cardOf(cardEls.current, e.target)
     if (id !== null) focusedRef.current = id
   }
-  // The focus left the cards for somewhere else: closing a card no longer takes it.
+  // The focus left the cards, for another element or for nowhere: closing a card no longer takes it.
+  // Removing the focused card can fire this with no `relatedTarget` too, so a move to nowhere is judged
+  // once the task ends, and only while the card is still in the document.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
-    if (e.relatedTarget !== null && cardOf(cardEls.current, e.relatedTarget) === null) focusedRef.current = null
+    const id = cardOf(cardEls.current, e.target)
+    if (id === null) return
+    if (e.relatedTarget !== null) {
+      if (cardOf(cardEls.current, e.relatedTarget) === null && focusedRef.current === id) focusedRef.current = null
+      return
+    }
+    setTimeout(() => {
+      const el = cardEls.current.get(id)
+      if (focusedRef.current === id && el?.isConnected && !el.contains(document.activeElement)) focusedRef.current = null
+    }, 0)
   }
 
   /** The drag handle's listeners for a pinned card's header. */
@@ -365,7 +382,11 @@ export function GraphCardLayer({
       if (!drag || drag.id !== id || drag.pointerId !== e.pointerId) return
       dragRef.current = null
       if (!drag.moved) return
+      // Only the click this release fires (dispatched in the same task) is the drag's.
       swallowClick.current = true
+      setTimeout(() => {
+        swallowClick.current = false
+      }, 0)
       update((s) => moveCard(s, id, drag.at))
     },
     onPointerCancel: (e: PointerEvent<HTMLDivElement>) => {
@@ -392,24 +413,24 @@ export function GraphCardLayer({
         const node = graph.nodes.get(card.id)
         if (!node) return null
         return (
-            <GraphSelectionCard
-              key={card.id}
-              ref={cardRef(card.id)}
-              node={node}
-              graph={graph}
-              href={hrefFor(node)}
-              move={move}
-              agent={agents.get(node.id)}
-              pinned={card.pinned}
-              current={card.id === cards.current}
-              headerProps={card.pinned ? dragHandle(card.id) : undefined}
-              onPinToggle={() =>
-                update((s) => (card.pinned ? unpinCard(s, card.id) : pinCard(s, card.id, drawnAt.current.get(card.id) ?? { x: 0, y: 0 })))
-              }
-              onClose={() => update((s) => closeCard(s, card.id))}
-              onOpen={() => onOpen(node)}
-              onStartAgent={() => onStartAgent(node)}
-            />
+          <GraphSelectionCard
+            key={card.id}
+            ref={cardRef(card.id)}
+            node={node}
+            graph={graph}
+            href={hrefFor(node)}
+            move={move}
+            agent={agents.get(node.id)}
+            pinned={card.pinned}
+            current={card.id === cards.current}
+            headerProps={card.pinned ? dragHandle(card.id) : undefined}
+            onPinToggle={() =>
+              update((s) => (card.pinned ? unpinCard(s, card.id) : pinCard(s, card.id, drawnAt.current.get(card.id) ?? { x: 0, y: 0 })))
+            }
+            onClose={() => update((s) => closeCard(s, card.id))}
+            onOpen={() => onOpen(node)}
+            onStartAgent={() => onStartAgent(node)}
+          />
         )
       })}
       <div

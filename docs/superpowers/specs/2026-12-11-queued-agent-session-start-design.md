@@ -185,7 +185,17 @@ name=create_agent_session_queued_starts`):
 - `work_item_id`: unique, references `work_items` `ON DELETE CASCADE`
 - `after_session_id`: the closing `loom_sessions` row it waits for,
   `ON DELETE CASCADE`
-- `prompt` (text, not null) and `post_output` (bool)
+- `prompt` (text, not null) and `post_output` (bool): a snapshot of every
+  start input the action gives `Start`, taken at the move, never re-read
+  from the action (which may be edited or deleted meanwhile).
+  - ADEVT-747 (a parallel branch) adds `allow_home_repo` to
+    `start_session` actions, and `startForTransition` passes it to
+    `Start` as `StartAgentInput.AllowHomeRepo`. The queued row must
+    snapshot it too, as `allow_home_repo BOOLEAN NOT NULL DEFAULT false`,
+    and the worker must pass it on. Otherwise a queued start on an item
+    with no linked repository fails with `agent_repo_not_linked`.
+  - Whichever branch merges second adds the column and the pass-through,
+    and renumbers its migration (both take 000090).
 - the action snapshot for the output run and the events: `action_id`
   (`ON DELETE SET NULL`), `action_type`, `action_position`
 - `workflow_id` (`ON DELETE SET NULL`), `from_status`, `to_status`

@@ -30,6 +30,23 @@ Renaming or removing a tool is the same walk, plus two things a rename leaves be
 - **The API's user search leaves out the caller** (`UserRepository.Search`, `api/internal/repository/user.go`). A tool that looks a user up by name or email goes through `resolveUser`, which checks the caller too; one that calls `SearchUsers` itself never finds the person asking.
 - **A prompt file the tests do not list is not checked.** `api/internal/service/prompt_tools_test.go` names each text it scans; add a new prompt file to it.
 
+## An outside MCP server, or a setting the assistant's processes start with
+
+A `claude` process reads its `mcp.json`, argv and environment once, at start, so a setting that changes them (`assistant_auth`, `assistant_context7`) never reaches `mcp/toolset.json`, and nothing compiles across the places it touches:
+
+1. The key in `api/internal/model/system_setting.go`, refused when invalid beside `assistant_auth` in `SystemSettingService.Set`, with its keyed error in every locale.
+2. A field on `assistant.TurnRequest`, read once in `AssistantService.Send`, so the prompt and the tools agree, on the `ErrKeyRequired` retry too.
+3. `AssistantSettingStopsChats`, so saving it stops running chats. Deleting a setting runs no hook, so the card always saves a value.
+4. The runner: a field on `process`, compared in `retireStale` (`api/internal/assistant/runner/manager.go`). `StopAll` skips a runner it can't reach, so this check is what makes a switch hold; test both directions.
+5. A key the runner holds: drop it in `SubscriptionEnv` (`api/internal/assistant/runner/auth.go`) so no child process sees it, and report only a boolean in the status.
+6. The E2E stub's turn record and `StubTurn` (`test/e2e/lib/assistant.ts`), so a spec can check what the API sent.
+
+Traps:
+
+- **"Approve for this chat" covers an outside server's later tools.** `ClaudeArgs` allows the tools by name, so a new one asks, until the user approves for the chat: `RequestApproval` exempts only `AlwaysAskTools`.
+- **The assistant can't read a large result.** It runs with `--tools ""`, so it has no Read tool, and Claude Code saves an MCP result over 50,000 characters (or over MAX_MCP_OUTPUT_TOKENS, default 25,000 tokens) to a file. That is the only cap on an outside tool that takes no size limit.
+- **An HTTP entry needs `"type": "http"`.** Claude Code reads an entry without a type as stdio and skips it.
+
 ## What the gates won't tell you
 
 No test runs the server against a real API: the handler tests use a fake, and the E2E stub stands in for the server. After a change to what a tool sends or decodes, drive the built binary over stdio (the MCP initialize request, then one call per tool) against a running API with `WEAVER_URL` and `WEAVER_API_KEY` set, and read the results: a blank where a value belongs is a field the API names differently.

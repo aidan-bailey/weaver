@@ -328,6 +328,8 @@ type asvRunner struct {
 	after     int64 // TurnAccepted.After for the next turns
 	statusErr error
 	apiKeySet bool // what Status reports as APIKeySet
+	// context7KeySet is what Status reports as Context7KeySet.
+	context7KeySet bool
 }
 
 func newAsvRunner() *asvRunner {
@@ -341,7 +343,8 @@ func (r *asvRunner) Status(context.Context) (assistant.Status, error) {
 	if r.statusErr != nil {
 		return assistant.Status{}, r.statusErr
 	}
-	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium", APIKeySet: r.apiKeySet}, nil
+	return assistant.Status{SignedIn: true, Version: "2.1.334", Model: "opus", Effort: "medium", APIKeySet: r.apiKeySet,
+		Context7KeySet: r.context7KeySet}, nil
 }
 
 func (r *asvRunner) Live(context.Context) (assistant.LiveList, error) {
@@ -2935,10 +2938,95 @@ func TestAssistantSettingStopsChats(t *testing.T) {
 		{model.SettingAssistantEnabled, `false`, true},
 		{model.SettingAssistantEnabled, `true`, false},
 		{model.SettingAssistantModel, `"opus"`, false},
+		{model.SettingAssistantContext7, `true`, true},
+		{model.SettingAssistantContext7, `false`, true},
 	}
 	for _, tc := range cases {
 		if got := AssistantSettingStopsChats(tc.key, json.RawMessage(tc.value)); got != tc.want {
 			t.Errorf("%s=%s: %t, want %t", tc.key, tc.value, got, tc.want)
 		}
+	}
+}
+
+// Every turn carries the assistant_context7 setting, off when unset, in a
+// General chat and a temp chat alike, and the prompt's Library docs rules go
+// with it.
+func TestAssistant_SendCarriesContext7Setting(t *testing.T) {
+	cases := map[string]struct {
+		stored json.RawMessage
+		want   bool
+	}{
+		"unset": {nil, false},
+		"on":    {json.RawMessage(`true`), true},
+		"off":   {json.RawMessage(`false`), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			if tc.stored != nil {
+				e.settings.values[model.SettingAssistantContext7] = tc.stored
+			}
+			ctx := context.Background()
+			if _, err := e.svc.Send(ctx, e.admin, e.admin.UserID, "general", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.svc.Send(ctx, e.admin, e.tempConv(t, e.admin), "temp", nil); err != nil {
+				t.Fatal(err)
+			}
+			turns := e.runner.turnsCopy()
+			if len(turns) != 2 {
+				t.Fatalf("turns sent %d, want 2", len(turns))
+			}
+			for i, turn := range turns {
+				if turn.Context7 != tc.want || strings.Contains(turn.SystemPrompt, "Library docs:") != tc.want {
+					t.Fatalf("turn %d: context7 %t, Library docs in prompt %t; want %t", i, turn.Context7,
+						strings.Contains(turn.SystemPrompt, "Library docs:"), tc.want)
+				}
+			}
+		})
+	}
+}
+
+// An assistant_context7 that can't be read, or holds a value no longer valid,
+// counts as off: the chat still starts, and nothing reaches Context7.
+func TestAssistant_SendContext7UnreadableIsOff(t *testing.T) {
+	cases := map[string]func(e *asvEnv){
+		"read error":    func(e *asvEnv) { e.settings.errs[model.SettingAssistantContext7] = errors.New("db down") },
+		"invalid value": func(e *asvEnv) { e.settings.values[model.SettingAssistantContext7] = json.RawMessage(`"yes"`) },
+	}
+	for name, set := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newAsvEnv(t)
+			set(e)
+			if _, err := e.svc.Send(context.Background(), e.admin, e.admin.UserID, "hi", nil); err != nil {
+				t.Fatalf("the turn was refused: %v", err)
+			}
+			turns := e.runner.turnsCopy()
+			if len(turns) != 1 || turns[0].Context7 || strings.Contains(turns[0].SystemPrompt, "Library docs:") {
+				t.Fatalf("turns %+v, want one with Context7 off", turns)
+			}
+		})
+	}
+}
+
+func TestAssistant_StatusReportsContext7(t *testing.T) {
+	e := newAsvEnv(t)
+	st, err := e.svc.Status(context.Background(), e.admin)
+	if err != nil || st.Context7Setting || st.Context7KeySet {
+		t.Fatalf("unset: %+v %v", st, err)
+	}
+	e.settings.values[model.SettingAssistantContext7] = json.RawMessage(`true`)
+	e.runner.mu.Lock()
+	e.runner.context7KeySet = true
+	e.runner.mu.Unlock()
+	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || !st.Context7Setting || !st.Context7KeySet {
+		t.Fatalf("set: %+v %v", st, err)
+	}
+	// The setting still shows while the runner is down.
+	e.runner.mu.Lock()
+	e.runner.statusErr = assistant.ErrRunnerUnreachable
+	e.runner.mu.Unlock()
+	if st, err = e.svc.Status(context.Background(), e.admin); err != nil || st.Reachable || !st.Context7Setting {
+		t.Fatalf("unreachable: %+v %v", st, err)
 	}
 }

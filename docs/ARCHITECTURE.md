@@ -564,7 +564,13 @@ each turn, and the runner puts the key in a `claude` process's environment as `A
 mode only, stripping it otherwise (`api/internal/assistant/runner/auth.go`). Changing the setting stops
 every running process, and the runner itself restarts (resuming the session) any idle process a turn finds
 on the other credential, so a missed stop never leaves a chat on the old one. Weaver's database never holds
-either credential.
+either credential. The `assistant_context7` system setting (a boolean, off when unset) is the assistant's one
+route out of Weaver: the API sends it as `context7` with each turn, and only then does the runner add
+Context7's hosted HTTP server to the conversation's `mcp.json` and its `resolve-library-id` and `query-docs`
+tools to `--allowedTools`, so lookups run without asking (`api/internal/assistant/runner/args.go`). The optional
+key in `ASSISTANT_CONTEXT7_API_KEY` stays on the assistant container and reaches Claude Code only as that
+server's bearer token. Saving the setting stops every running process, and the runner restarts an idle process
+a turn finds on the other value.
 
 - Conversations are private to their user: one General chat (its id is the user's id) plus one chat
   per work item. The dock's top line names what it shows and opens its list: General, then one row

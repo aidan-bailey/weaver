@@ -74,6 +74,11 @@ async function clearAuthSetting(request: APIRequestContext): Promise<void> {
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_auth');
 }
 
+/** Deletes the assistant_context7 setting, so chats start without Context7's lookups. */
+async function clearContext7Setting(request: APIRequestContext): Promise<void> {
+  await api.deleteSystemSetting(request, getAdminToken(), 'assistant_context7');
+}
+
 /** Deletes the assistant_temp_model and assistant_temp_effort settings, so temp chats start on sonnet at high. */
 async function clearTempModelSettings(request: APIRequestContext): Promise<void> {
   await api.deleteSystemSetting(request, getAdminToken(), 'assistant_temp_model');
@@ -364,6 +369,35 @@ test.describe('AI assistant (admin)', () => {
     await say(panel, 'on the subscription', 2);
     turns = await adminTurns(request, seen);
     expect(turns[1]).toMatchObject({ auth: 'subscription', started: true });
+  });
+
+  test('the admin switches library docs on and off; each switch starts a fresh process with it', async ({ page, request }) => {
+    await clearContext7Setting(request);
+    const seen = await freshChat(request);
+    await page.goto('/admin/features');
+    const card = page.getByTestId('assistant-card');
+    await expect(card.getByText('Context7 key set', { exact: true })).toBeVisible({ timeout: 10000 });
+    const docs = card.getByRole('switch', { name: 'Look up library docs (Context7)', exact: true });
+    await expect(docs).toHaveAttribute('aria-checked', 'false');
+    await docs.click();
+    await expect(docs).toHaveAttribute('aria-checked', 'true');
+
+    let panel = await openPanel(page);
+    await say(panel, 'with docs', 1);
+    let turns = await adminTurns(request, seen);
+    expect(turns[0]).toMatchObject({ context7: true, started: true });
+    await page.getByTestId('assistant-toggle').click();
+    await expect(panel).toBeHidden();
+
+    // Switching off stops the running chat, off the request: wait for the stub to see it go.
+    await docs.click();
+    await expect(docs).toHaveAttribute('aria-checked', 'false');
+    await expect.poll(() => stubLive(request), { timeout: 10000 }).not.toContain(turns[0].conversation_id);
+
+    panel = await openPanel(page);
+    await say(panel, 'without docs', 2);
+    turns = await adminTurns(request, seen);
+    expect(turns[1]).toMatchObject({ context7: false, started: true });
   });
 
   test('chat on a work item: the agent gets the page and acts as the admin after approval', async ({ page, request }) => {

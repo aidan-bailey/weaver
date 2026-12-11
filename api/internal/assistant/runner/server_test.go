@@ -338,3 +338,23 @@ func TestServer_ApprovalAnswered(t *testing.T) {
 	}
 	r.waitFor(t, assistant.EventTurnDone, 1)
 }
+
+func TestServer_StatusReportsContext7KeySet(t *testing.T) {
+	for _, key := range []string{"", "ctx7sk-secret"} {
+		_, srv := newServerHarnessWith(t, time.Second, 0, func(c *Config) { c.Context7Key = key })
+		b, err := io.ReadAll(do(t, srv, "GET", "/v1/status", testToken, "").Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st assistant.Status
+		if err := json.Unmarshal(b, &st); err != nil {
+			t.Fatal(err)
+		}
+		if st.Context7KeySet != (key != "") || !strings.Contains(string(b), `"context7_key_set"`) {
+			t.Fatalf("key %q: status %s", key, b)
+		}
+		if key != "" && strings.Contains(string(b), key) {
+			t.Fatalf("the status carries the key: %s", b)
+		}
+	}
+}

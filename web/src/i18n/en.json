@@ -961,6 +961,8 @@
   "agent.accountStale": "stale",
   "agent.accountNoUsage": "no usage yet",
   "agent.noRepositories": "Link a repository that has a loom workspace to this item first.",
+  "agent.homeRepoRuns": "Runs in {{name}}, the project's home repository.",
+  "agent.homeRepoLinked": "This item is linked to {{count}} repositories:",
   "agent.instructions": "Extra instructions (optional)",
   "agent.instructionsHint": "Added to the agent's prompt under their own heading.",
   "agent.environment": "Environment",

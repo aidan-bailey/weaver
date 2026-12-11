@@ -1458,6 +1458,8 @@
   "agent.accountStale": "périmé",
   "agent.accountNoUsage": "aucune utilisation",
   "agent.noRepositories": "Liez d'abord à cet élément un dépôt qui a un espace de travail loom.",
+  "agent.homeRepoRuns": "S'exécute dans {{name}}, le dépôt principal du projet.",
+  "agent.homeRepoLinked": "Cet élément est lié à {{count}} dépôts :",
   "agent.instructions": "Instructions supplémentaires (facultatif)",
   "agent.instructionsHint": "Ajoutées au prompt de l'agent sous leur propre titre.",
   "agent.environment": "Environnement",

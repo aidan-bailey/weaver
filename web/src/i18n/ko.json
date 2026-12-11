@@ -1458,6 +1458,8 @@
   "agent.accountStale": "오래됨",
   "agent.accountNoUsage": "아직 사용량 없음",
   "agent.noRepositories": "먼저 loom 작업 공간이 있는 저장소를 이 항목에 연결하세요.",
+  "agent.homeRepoRuns": "프로젝트의 홈 저장소인 {{name}}에서 실행됩니다.",
+  "agent.homeRepoLinked": "이 항목은 {{count}}개의 저장소에 연결되어 있습니다:",
   "agent.instructions": "추가 지침 (선택)",
   "agent.instructionsHint": "에이전트 프롬프트에 별도 제목으로 추가됩니다.",
   "agent.environment": "환경",

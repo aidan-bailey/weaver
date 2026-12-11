@@ -1458,6 +1458,8 @@
   "agent.accountStale": "قديم",
   "agent.accountNoUsage": "لا استخدام بعد",
   "agent.noRepositories": "اربط أولًا بهذا العنصر مستودعًا له مساحة عمل loom.",
+  "agent.homeRepoRuns": "يعمل في {{name}}، المستودع الرئيسي للمشروع.",
+  "agent.homeRepoLinked": "هذا العنصر مرتبط بـ {{count}} مستودعات:",
   "agent.instructions": "تعليمات إضافية (اختياري)",
   "agent.instructionsHint": "تُضاف إلى موجّه الوكيل تحت عنوان خاص بها.",
   "agent.environment": "البيئة",

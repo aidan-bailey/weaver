@@ -1458,6 +1458,8 @@
   "agent.accountStale": "desatualizado",
   "agent.accountNoUsage": "sem uso ainda",
   "agent.noRepositories": "Primeiro vincule a este item um repositório que tenha um espaço de trabalho do loom.",
+  "agent.homeRepoRuns": "Executa em {{name}}, o repositório principal do projeto.",
+  "agent.homeRepoLinked": "Este item está vinculado a {{count}} repositórios:",
   "agent.instructions": "Instruções extras (opcional)",
   "agent.instructionsHint": "Adicionadas ao prompt do agente sob um título próprio.",
   "agent.environment": "Ambiente",

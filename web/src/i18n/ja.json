@@ -1458,6 +1458,8 @@
   "agent.accountStale": "古い",
   "agent.accountNoUsage": "使用状況なし",
   "agent.noRepositories": "まず、loom ワークスペースのあるリポジトリをこのアイテムにリンクしてください。",
+  "agent.homeRepoRuns": "プロジェクトのホームリポジトリ {{name}} で実行されます。",
+  "agent.homeRepoLinked": "この項目は {{count}} 件のリポジトリにリンクされています:",
   "agent.instructions": "追加の指示（任意）",
   "agent.instructionsHint": "エージェントのプロンプトに専用の見出し付きで追加されます。",
   "agent.environment": "環境",

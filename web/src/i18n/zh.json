@@ -1458,6 +1458,8 @@
   "agent.accountStale": "已过时",
   "agent.accountNoUsage": "暂无用量",
   "agent.noRepositories": "请先将一个有 loom 工作区的仓库关联到此事项。",
+  "agent.homeRepoRuns": "在项目的主仓库 {{name}} 中运行。",
+  "agent.homeRepoLinked": "此事项已关联 {{count}} 个仓库:",
   "agent.instructions": "附加说明（可选）",
   "agent.instructionsHint": "以单独的标题添加到代理的提示中。",
   "agent.environment": "环境",

@@ -1458,6 +1458,8 @@
   "agent.accountStale": "veraltet",
   "agent.accountNoUsage": "noch keine Nutzung",
   "agent.noRepositories": "Verknüpfe zuerst ein Repository mit Loom-Arbeitsbereich mit diesem Element.",
+  "agent.homeRepoRuns": "Läuft in {{name}}, dem Heimat-Repository des Projekts.",
+  "agent.homeRepoLinked": "Dieses Element ist mit {{count}} Repositories verknüpft:",
   "agent.instructions": "Zusätzliche Anweisungen (optional)",
   "agent.instructionsHint": "Wird dem Prompt des Agenten unter einer eigenen Überschrift hinzugefügt.",
   "agent.environment": "Umgebung",

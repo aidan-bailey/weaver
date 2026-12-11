@@ -136,12 +136,13 @@ export function useNeedsYouCount(): number | undefined {
 /**
  * useAgentLaunchOptions reads loom's accounts and their usage for the Start dialog, per repository.
  * A failure is final (no retry): the dialog then hides the picker and loom uses its default account.
+ * With `resolve` and no repository, it asks the API which repository a start would run in (the home repository).
  */
-export function useAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string) {
+export function useAgentLaunchOptions(projectKey: string, itemNumber: number, repoId: string, namespace?: string, resolve = false) {
   return useQuery({
     queryKey: [...agentSessionQueryKey(projectKey, itemNumber, namespace), 'launch-options', repoId],
     queryFn: () => getAgentLaunchOptions(projectKey, itemNumber, repoId, namespace),
-    enabled: repoId !== '',
+    enabled: repoId !== '' || resolve,
     retry: false,
   })
 }

@@ -287,8 +287,10 @@ the API queries it yet.
   supervisor makes itself non-dumpable at startup (`prctl(PR_SET_DUMPABLE, 0)`), which makes its
   `/proc/<pid>/environ` unreadable to them; that does not hold against root or a process with
   `CAP_SYS_PTRACE`, and the compose service drops every capability and sets `no-new-privileges`.
-  The supervisor is PID 1 and does not reap what it did not start, so the compose service sets
-  `init: true`. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
+  The supervisor is PID 1 and, as such, runs the serving supervisor as its only child and reaps
+  every process its instances leave behind (`initRun`, `api/cmd/serena/init_linux.go`); the
+  compose service sets no `init: true`, because Docker's init would hold the container's
+  environment, `SERENA_TOKEN` included, in a dumpable process that every child can read. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
   that its children inherit, so a language server left behind by a crashed Serena is found and
   killed. Memory (`rss_bytes`) and stopping cover the instance's whole process tree, read from
   `/proc`.

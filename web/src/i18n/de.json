@@ -2161,6 +2161,7 @@
   "workitems.graph.card.moveTo": "Verschieben nach",
   "workitems.graph.card.moving": "Wird nach {{status}} verschoben…",
   "workitems.graph.card.open": "Element öffnen",
+  "workitems.graph.card.workflowError": "Der Workflow dieses Elements konnte nicht geladen werden.",
   "workitems.bulk.assign": "Zuweisen...",
   "workitems.bulk.changeStatus": "Status ändern...",
   "workitems.bulk.milestone": "Meilenstein setzen...",

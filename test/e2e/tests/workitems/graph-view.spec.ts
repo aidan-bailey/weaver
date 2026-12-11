@@ -209,6 +209,20 @@ test.describe('Graph view', () => {
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
   });
 
+  test("Open item from the card saves the list's filter (ADEVT-694)", async ({ request, testUser, testProject, page }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+
+    await page.goto(`/d/projects/${testProject.key}/items?view=graph&status=backlog`);
+    await waitReady(page);
+    await clickNode(page, blocked.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
+
+    await page.getByTestId('work-item-graph-card').getByRole('link', { name: 'Open item', exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
+    const saved = await page.evaluate((k) => sessionStorage.getItem(k), `weaver_listParams_${testProject.key}`);
+    expect(saved).toContain('status=backlog');
+  });
+
   test('a selection made in List does not follow the user into Graph', async ({ request, testUser, testProject, page }) => {
     const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
 

@@ -2161,6 +2161,7 @@
   "workitems.graph.card.moveTo": "移動先",
   "workitems.graph.card.moving": "{{status}} に移動中…",
   "workitems.graph.card.open": "アイテムを開く",
+  "workitems.graph.card.workflowError": "この項目のワークフローを読み込めませんでした。",
   "workitems.bulk.assign": "担当者変更...",
   "workitems.bulk.changeStatus": "ステータス変更...",
   "workitems.bulk.milestone": "マイルストーン設定...",

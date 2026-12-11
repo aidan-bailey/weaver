@@ -539,6 +539,7 @@
   "workitems.graph.card.moveTo": "Move to",
   "workitems.graph.card.moving": "Moving to {{status}}…",
   "workitems.graph.card.open": "Open item",
+  "workitems.graph.card.workflowError": "This item's workflow didn't load.",
 
   "workitems.table.id": "ID",
   "workitems.table.type": "Type",

@@ -2161,6 +2161,7 @@
   "workitems.graph.card.moveTo": "Mover a",
   "workitems.graph.card.moving": "Moviendo a {{status}}…",
   "workitems.graph.card.open": "Abrir elemento",
+  "workitems.graph.card.workflowError": "No se pudo cargar el flujo de trabajo de este elemento.",
   "workitems.bulk.assign": "Asignar...",
   "workitems.bulk.changeStatus": "Cambiar estado...",
   "workitems.bulk.milestone": "Asignar hito...",

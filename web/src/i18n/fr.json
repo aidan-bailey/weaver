@@ -2161,6 +2161,7 @@
   "workitems.graph.card.moveTo": "Déplacer vers",
   "workitems.graph.card.moving": "Déplacement vers {{status}}…",
   "workitems.graph.card.open": "Ouvrir l’élément",
+  "workitems.graph.card.workflowError": "Le workflow de cet élément n'a pas pu être chargé.",
   "workitems.bulk.assign": "Assigner...",
   "workitems.bulk.changeStatus": "Changer le statut...",
   "workitems.bulk.milestone": "Définir le jalon...",

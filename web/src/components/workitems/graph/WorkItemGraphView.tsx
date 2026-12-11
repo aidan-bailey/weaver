@@ -9,9 +9,12 @@ import { Button } from '@/components/ui/Button'
 import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
 import { useLoomSettings } from '@/hooks/useAgentSession'
+import { StartAgentModal } from '@/components/agent/StartAgentModal'
+import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import { useGraphItemMove } from '@/hooks/useGraphItemMove'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
+import { paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { Point } from '@/utils/memoryGraphModel'
@@ -360,7 +363,11 @@ export function WorkItemGraphView({
 }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
-  const { showItem } = useDockActions()
+  const { showItem, showAgent } = useDockActions()
+  const { activeNamespace } = useNamespaceContext()
+  // The item whose Start agent dialog is open. The view owns the dialog, so it outlives the card
+  // that opened it: a refresh that drops the item takes the card away, not a dialog being filled in.
+  const [starting, setStarting] = useState<GraphNode | null>(null)
   const theme = useResolvedTheme()
   const colors = useMemo(() => workItemGraphColors(theme), [theme])
   const data = query.data
@@ -584,6 +591,8 @@ export function WorkItemGraphView({
               href={hrefFor(selectedNode)}
               move={move}
               agent={agents.get(selectedNode.id)}
+              onOpen={() => onOpen(selectedNode, false)}
+              onStartAgent={() => setStarting(selectedNode)}
               onClose={() => setSelection(null)}
             />
           </div>
@@ -604,6 +613,20 @@ export function WorkItemGraphView({
         </p>
       )}
       {move.dialog}
+      {starting && (
+        <StartAgentModal
+          key={starting.id}
+          projectKey={starting.projectKey}
+          itemNumber={starting.itemNumber}
+          namespace={paneNamespace(starting.namespaceSlug, activeNamespace?.slug)}
+          displayId={starting.displayId}
+          onClose={() => setStarting(null)}
+          onStarted={() => {
+            setStarting(null)
+            showAgent({ namespace: starting.namespaceSlug, projectKey: starting.projectKey, itemNumber: starting.itemNumber })
+          }}
+        />
+      )}
       {move.error !== undefined && (
         <div
           role="alert"

@@ -50,11 +50,17 @@ func runGit(t *testing.T, dir string, args ...string) string {
 func newMirror(t *testing.T) (dir string, commit func(files map[string]string) string) {
 	t.Helper()
 	root := t.TempDir()
-	dir = filepath.Join(root, "mirror.git")
+	return newMirrorAt(t, filepath.Join(root, "mirror.git"), filepath.Join(root, "work"))
+}
+
+// newMirrorAt is newMirror with the bare repository at dir and the scratch
+// working repository at work.
+func newMirrorAt(t *testing.T, dir, work string) (string, func(files map[string]string) string) {
+	t.Helper()
+	root := filepath.Dir(dir)
 	runGit(t, root, "init", "--bare", "--initial-branch=main", dir)
-	work := filepath.Join(root, "work")
 	runGit(t, root, "init", "--initial-branch=main", work)
-	commit = func(files map[string]string) string {
+	commit := func(files map[string]string) string {
 		t.Helper()
 		for name, content := range files {
 			p := filepath.Join(work, filepath.FromSlash(name))

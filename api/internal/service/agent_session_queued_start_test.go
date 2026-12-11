@@ -24,13 +24,17 @@ type qsStartCall struct {
 
 // qsStarter records its calls and returns err, or a new session row.
 type qsStarter struct {
-	calls []qsStartCall
-	err   error
-	row   *model.LoomSession
+	calls   []qsStartCall
+	err     error
+	row     *model.LoomSession
+	onStart func() // runs inside each call, before it returns
 }
 
 func (f *qsStarter) Start(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
 	f.calls = append(f.calls, qsStartCall{info: *info, projectKey: projectKey, itemNumber: itemNumber, in: in})
+	if f.onStart != nil {
+		f.onStart()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -51,6 +55,26 @@ func (f *qsItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, err
 		return it, nil
 	}
 	return nil, model.ErrNotFound
+}
+
+// qsFaults is a queue whose Delete or Fail returns an error while it is set.
+type qsFaults struct {
+	*asFakeQueue
+	deleteErr, failErr error
+}
+
+func (f *qsFaults) Delete(ctx context.Context, id uuid.UUID) error {
+	if f.deleteErr != nil {
+		return f.deleteErr
+	}
+	return f.asFakeQueue.Delete(ctx, id)
+}
+
+func (f *qsFaults) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	if f.failErr != nil {
+		return f.failErr
+	}
+	return f.asFakeQueue.Fail(ctx, id, key, at)
 }
 
 // qsClaimLost is a queue another worker always claims first.
@@ -192,6 +216,11 @@ func TestQueuedStart_Advance(t *testing.T) {
 		{name: "not-assignee", setup: func(x *qsTest) { x.starter.err = errAgentNotAssignee() }, starts: 1,
 			wantState: model.AgentQueuedStartFailed, wantKey: "agent_not_assignee",
 			wantEvents: []string{"transition_action_failed:agent_not_assignee"}},
+		// A hand Start won the race: a session already runs, which supersedes
+		// the queued start, so the row goes with no failed event.
+		{name: "agent-session-active", setup: func(x *qsTest) {
+			x.starter.err = model.NewKeyedError(model.ErrConflict, "agent_session_active", "already active", nil)
+		}, starts: 1},
 		{name: "unkeyed-start-error", setup: func(x *qsTest) { x.starter.err = fmt.Errorf("boom") }, starts: 1,
 			wantState: model.AgentQueuedStartFailed, wantKey: reasonTransitionDispatchError,
 			wantEvents: []string{"transition_action_failed:" + reasonTransitionDispatchError}},
@@ -266,6 +295,96 @@ func TestQueuedStart_Advance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One run spends at most queuedStartBudget: once a start has taken it past
+// that, the next due row is not claimed, and stays queued for the next run.
+func TestQueuedStart_BudgetStopsBeforeNextClaim(t *testing.T) {
+	x := newQSTest(t)
+	second, _, _ := x.addRow(2, "design")
+	x.starter.onStart = func() { x.now = x.now.Add(queuedStartBudget + time.Second) }
+	x.advance()
+
+	if len(x.starter.calls) != 1 || x.starter.calls[0].itemNumber != x.item.ItemNumber {
+		t.Fatalf("starts %+v, want only item 1", x.starter.calls)
+	}
+	if row := x.queue.rows[second.ID]; row == nil || row.State != model.AgentQueuedStartQueued {
+		t.Errorf("the second row %+v, want it still queued", row)
+	}
+}
+
+// A shutdown must not claim a row it will then fail.
+func TestQueuedStart_CanceledContextClaimsNothing(t *testing.T) {
+	x := newQSTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := x.service().Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if row := x.queue.rows[x.item.ID]; row == nil || row.State != model.AgentQueuedStartQueued {
+		t.Errorf("row %+v, want it still queued", row)
+	}
+	if len(x.starter.calls) != 0 {
+		t.Errorf("%d starts", len(x.starter.calls))
+	}
+}
+
+// A delete that fails after a successful start leaves the row starting. Past
+// agentStaleStart the stale rule finds the session the start created after the
+// claim and deletes the row quietly, without a second Start.
+func TestQueuedStart_DeleteFailsAfterStartThenStaleRuleDeletes(t *testing.T) {
+	x := newQSTest(t)
+	faults := &qsFaults{asFakeQueue: x.queue, deleteErr: errors.New("db down")}
+	x.queueDep = faults
+	x.starter.onStart = func() {
+		x.started.CreatedAt, x.started.StartedBy = x.now.Add(time.Second), &x.mover.ID
+		x.sessions.rows[x.started.ID] = x.started
+	}
+	x.advance()
+	if row := x.queue.rows[x.item.ID]; row == nil || row.State != model.AgentQueuedStartStarting {
+		t.Fatalf("row %+v, want it still starting", row)
+	}
+	eventsAfterStart := x.eventNames(x.item.ID)
+
+	faults.deleteErr = nil
+	x.now = x.now.Add(agentStaleStart + time.Minute)
+	x.advance()
+
+	if x.queue.rows[x.item.ID] != nil {
+		t.Error("the stale row was not deleted")
+	}
+	if len(x.starter.calls) != 1 {
+		t.Errorf("%d starts, want 1", len(x.starter.calls))
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != strings.Join(eventsAfterStart, ",") {
+		t.Errorf("events %v, want %v: deleting the stale row is quiet", got, eventsAfterStart)
+	}
+}
+
+// A row that cannot be deleted or marked failed is logged and left; its
+// failed event is not recorded, so the retry does not repeat it.
+func TestQueuedStart_StoreErrorsRecordNoEvent(t *testing.T) {
+	t.Run("a row that cannot be deleted does not record item-moved", func(t *testing.T) {
+		x := newQSTest(t)
+		x.queueDep = &qsFaults{asFakeQueue: x.queue, deleteErr: errors.New("db down")}
+		x.item.Status = "done"
+		x.advance()
+		if got := x.eventNames(x.item.ID); len(got) != 0 {
+			t.Errorf("events %v", got)
+		}
+		if row := x.queue.rows[x.item.ID]; row == nil || row.State != model.AgentQueuedStartQueued {
+			t.Errorf("row %+v, want it still queued", row)
+		}
+	})
+	t.Run("a row that cannot be failed records no failed event", func(t *testing.T) {
+		x := newQSTest(t)
+		x.queueDep = &qsFaults{asFakeQueue: x.queue, failErr: errors.New("db down")}
+		x.starter.err = errAgentNotAssignee()
+		x.advance()
+		if got := x.eventNames(x.item.ID); len(got) != 0 {
+			t.Errorf("events %v", got)
+		}
+	})
 }
 
 // A started session is recorded for its output and its event, both as the
@@ -355,6 +474,12 @@ func TestQueuedStart_ActionDeletedStillStarts(t *testing.T) {
 	}
 }
 
+// Coverage note: the other lookup-failure branches of advanceOne and
+// resolveStale (the old session, the item's latest session, the project, a
+// mover that fails to load for a reason other than not found) and the failure
+// of RecordRun are not tested. Each only logs and returns, leaving the row to
+// the next run, the way the work item lookup does here; a fake per lookup would
+// repeat this test without reaching new logic.
 func TestQueuedStart_OneRowFailureDoesNotStopOthers(t *testing.T) {
 	x := newQSTest(t)
 	second, _, _ := x.addRow(2, "design")
@@ -554,9 +679,10 @@ func TestQueuedStart_FailedCloseRecordsTheFailedStart(t *testing.T) {
 	}
 }
 
-// The Agent tab shows a queued or starting start, and a failed one only while
-// it still explains the item's state: the item is still in the status the
-// move put it in and the failure is newer than the latest session.
+// The Agent tab shows a queued or starting start only while it waits on the
+// latest session, and a failed one only while it still explains the item's
+// state: the item is still in the status the move put it in and the failure is
+// newer than the latest session.
 func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 	ctx := context.Background()
 	key := queuedStartItemMoved
@@ -573,6 +699,21 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 			}},
 		{name: "starting", status: "design", want: true,
 			row: func(e *asEnv) *model.AgentQueuedStart {
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartStarting}
+			}},
+		{name: "queued on an older session than the latest", status: "design", want: false,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				// A newer ended session began after the one the row waits on.
+				id := uuid.New()
+				e.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: e.item.ID,
+					CreatedAt: e.now.Add(time.Hour), EndedAt: &e.now}
+				return &model.AgentQueuedStart{State: model.AgentQueuedStartQueued}
+			}},
+		{name: "starting on an older session than the latest", status: "design", want: false,
+			row: func(e *asEnv) *model.AgentQueuedStart {
+				id := uuid.New()
+				e.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: e.item.ID,
+					CreatedAt: e.now.Add(time.Hour), EndedAt: &e.now}
 				return &model.AgentQueuedStart{State: model.AgentQueuedStartStarting}
 			}},
 		{name: "failed after the latest session, item still in to_status", status: "design", want: true,

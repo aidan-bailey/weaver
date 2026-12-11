@@ -39,6 +39,12 @@ const (
 // queuedStartBatch is how many due rows one Advance looks at.
 const queuedStartBatch = 50
 
+// queuedStartBudget is how long one loom.queued_starts run spends on due rows,
+// measured from the start of Advance. With loom slow, each start waits out its
+// 60 s create timeout, so without a budget a run takes minutes per due row.
+// Rows not reached stay as they are for the next run.
+const queuedStartBudget = 2 * time.Minute
+
 // QueuedStarter starts an agent session (*AgentSessionService).
 type QueuedStarter interface {
 	Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error)
@@ -97,14 +103,20 @@ func NewQueuedStartService(d QueuedStartDeps) *QueuedStartService {
 // leaves one whose old session is still closing for the next run. It returns an
 // error only when listing the due rows fails; a row's failure is recorded on
 // the row and logged, and the next row goes on. A start is never retried: the
-// first attempt may have reached loom.
+// first attempt may have reached loom. It stops before the next row once
+// queuedStartBudget has passed or ctx is done: a shutdown must not claim a row
+// it will then fail.
 func (s *QueuedStartService) Advance(ctx context.Context) error {
 	now := s.d.Now().UTC()
+	deadline := now.Add(queuedStartBudget)
 	rows, err := s.d.Queue.ListDue(ctx, now.Add(-agentStaleStart), queuedStartBatch)
 	if err != nil {
 		return fmt.Errorf("listing the queued agent session starts: %w", err)
 	}
 	for i := range rows {
+		if ctx.Err() != nil || !s.d.Now().Before(deadline) {
+			return nil
+		}
 		s.advanceOne(ctx, &rows[i])
 	}
 	return nil
@@ -206,6 +218,12 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 			logger.Error().Err(err).Msg("queued agent start: starting the session")
 			key = reasonTransitionDispatchError
 		}
+		if key == "agent_session_active" {
+			// A session already runs (a hand Start won the race): the start is
+			// superseded, which is no failure to report.
+			s.drop(base, q)
+			return
+		}
 		s.fail(base, q, key, params)
 		return
 	}
@@ -288,8 +306,10 @@ func (s *QueuedStartService) drop(ctx context.Context, q *model.AgentQueuedStart
 }
 
 // fail marks the row failed with key and records the failed event, as the
-// mover. The event follows only a stored failure, so a retry of a row that
-// could not be marked does not repeat it.
+// mover. The event follows a Fail call that did not error, so a retry of a row
+// that could not be marked does not repeat it. Fail also returns nil when no
+// row matched; with one worker that cannot happen, so the event is not
+// guarded against it.
 func (s *QueuedStartService) fail(ctx context.Context, q *model.AgentQueuedStart, key string, params map[string]string) {
 	if err := s.d.Queue.Fail(ctx, q.ID, key, s.d.Now().UTC()); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("reason", key).Msg("queued agent start: marking the row failed")

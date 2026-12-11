@@ -858,7 +858,9 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 }
 
 // queuedStartFor is the item's queued start as the Agent tab shows it: a
-// queued or starting one, or a failed one only while it still explains the
+// queued or starting one only while it waits on the latest session (a hand
+// Start after the move supersedes it, and the worker drops the row on its next
+// run), or a failed one only while it still explains the
 // item, which is still in the status the move put it in and failed after the
 // latest session began (a newer start or a move away hides it). A failed
 // lookup is logged and shows nothing: the session still shows.
@@ -874,6 +876,9 @@ func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.Wo
 		return nil
 	}
 	if q.State != model.AgentQueuedStartFailed {
+		if q.AfterSessionID != latest.ID {
+			return nil
+		}
 		return q
 	}
 	if item.Status != q.ToStatus || q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt) {

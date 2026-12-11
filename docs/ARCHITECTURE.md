@@ -696,7 +696,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `api/internal/service/agent_session_queued_start.go`, 15 s, its own task so a start's 60 s loom
   create never holds up `loom.close`) starts the sessions that a status move queued. A start whose
   item's session is closing is not refused: it is queued in `agent_session_queued_starts`, one row
-  per item (state `queued`, `starting` or `failed`), and a later end of that session cancels a queued
+  per item (state `queued`, `starting` or `failed`), and a later `end_session` action cancels a queued
   row. Once the old session has ended the task starts the new one as the person who moved the item,
   with the rendered prompt, and records the run on the item's Activity tab ("ran action N"). A close
   that fails for good fails the waiting start in the same statement, and the task records its
@@ -707,7 +707,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
-  `prompted`, `close_requested`, `noop`) with the row ID and, for a prompt, the send time and
+  `prompted`, `close_requested`, `queued`, `noop`) with the row ID and, for a prompt, the send time and
   loom's prior `since` and status, for output collection; a final prompt's send is read from the
   row's `close_prompt_sent_at` and `close_prompt_since`, and a row that moved past `wrapping_up`, or
   ended, with `close_prompt_sent_at` still NULL means the worker dropped the prompt. A triggered start renders the prompt as

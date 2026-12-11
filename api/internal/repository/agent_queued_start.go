@@ -177,8 +177,9 @@ const failQueuedStartQuery = `UPDATE agent_session_queued_starts
 	SET state = 'failed', error = $2, failed_at = $3, updated_at = $3
 	WHERE id = $1 AND state <> 'failed'`
 
-// Fail marks the row failed with the error key and the time. A row already
-// failed keeps its first reason.
+// Fail marks the row failed with the error key and the time. It fails a queued
+// or a starting row (the worker's error path fails the row it claimed), and a
+// row already failed keeps its first reason. It returns nil when no row matched.
 func (r *AgentQueuedStartRepository) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
 	if _, err := r.db.ExecContext(ctx, failQueuedStartQuery, id, key, at.UTC()); err != nil {
 		return fmt.Errorf("failing queued agent session start: %w", err)

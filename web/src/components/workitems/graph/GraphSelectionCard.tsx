@@ -1,23 +1,28 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Ban, Bot, ChevronDown, X } from 'lucide-react'
+import { Ban, Bot, ChevronDown, Pin, X } from 'lucide-react'
 import { AgentButton } from '@/components/agent/AgentButton'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
-import { Button } from '@/components/ui/Button'
+import { StatusBadge } from '@/components/workitems/StatusBadge'
+import { TypeBadge } from '@/components/workitems/TypeBadge'
+import { Button, buttonClass } from '@/components/ui/Button'
 import { Spinner } from '@/components/ui/Spinner'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { useAuth } from '@/contexts/AuthContext'
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { useDockActions } from '@/hooks/useDock'
 import type { GraphItemMove } from '@/hooks/useGraphItemMove'
+import type { WorkflowStatus } from '@/api/workflows'
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
 import { agentStateLines } from '@/utils/agentSession'
+import { getLocalizedError } from '@/utils/apiError'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import { cardMoves, markDoneMove, type CardMove } from '@/utils/workItemGraphActions'
 import type { NodeAgent } from '@/utils/workItemGraphAgents'
+import { GraphCardDetails } from './GraphCardDetails'
 
 /** The red Blocked chip of a node's tooltip and its selection card. */
 export function BlockedChip() {
@@ -40,74 +45,204 @@ export interface GraphSelectionCardProps {
   move: GraphItemMove
   /** The node's agent session, its badge and mark; none for an item without a session, or with loom off. */
   agent?: NodeAgent
+  /** Open item's plain click: the view's way to open the item (a double-click on the node takes it too). */
+  onOpen: () => void
+  /** Start agent's click: the view owns the dialog, so it outlives this card. */
+  onStartAgent: () => void
   onClose: () => void
+  /** The card floats where it was put instead of hanging beside its dot. */
+  pinned: boolean
+  /** The card's item is the current one: it has the ring, and the dock shows it. */
+  current: boolean
+  /** Pin's click: pins the card, or unpins a pinned one. */
+  onPinToggle: () => void
+  /** The card's Details part is open. A stand-in has none. */
+  details: boolean
+  /** Details' click: opens or closes the part. */
+  onDetailsToggle: () => void
+  /** The drag handle's listeners, spread on the header; given only to a pinned card. */
+  headerProps?: HTMLAttributes<HTMLDivElement>
+  /** The card's root, which the layer moves. */
+  ref?: Ref<HTMLDivElement>
 }
 
 /**
- * The card beside the selected node: its identity, its status moves (Mark done and a Move to menu),
- * its agent's state and control, and a link to the item. A stand-in shows its identity and the link only, and
- * makes no request. The view places it; the card hangs toward the canvas's middle from the anchor
- * the view moves (`data-left` and `data-above` on the `group/sel` ancestor), shifted by `--sel-dx`
- * and `--sel-dy` to stay inside the canvas, and no taller than it (`--sel-max-h`): past that it scrolls.
+ * A card for one item: a header with its identity, type, status and priority, Pin and Close, its
+ * title, its state and agent, an actions row (Mark done, a Move to menu, the agent's control, Open
+ * item and the Details toggle), and Details below it while open (`GraphCardDetails`). A stand-in
+ * shows its identity and Open item only, has no Details, and makes no request.
+ * `GraphCardLayer` positions it with a `transform` (beside its dot, or where it was pinned), and caps
+ * its height at the canvas's (`--card-max-h`): past that it scrolls. Pin and Close carry
+ * `data-card-control`, which tells the layer a click on them is not a click on the card.
  * It sits beside the canvas's container, not in it, so Sigma (which listens on that container) never
  * sees a press, a wheel turn or a double-click on the card, and needs no event stopped for it.
  */
-export function GraphSelectionCard({ node, graph, href, move, agent, onClose }: GraphSelectionCardProps) {
-  const { t } = useTranslation()
+export function GraphSelectionCard({
+  node,
+  graph,
+  href,
+  move,
+  agent,
+  onOpen,
+  onStartAgent,
+  onClose,
+  pinned,
+  current: isCurrent,
+  onPinToggle,
+  details,
+  onDetailsToggle,
+  headerProps,
+  ref,
+}: GraphSelectionCardProps) {
   // The node as the graph holds it now: a settled move's refetch gives it its new status.
   const current = graph.nodes.get(node.id) ?? node
+  // Named by its ID and title, so several open cards read apart.
+  const nameId = useId()
+  const idId = `${nameId}-id`
+  const titleId = `${nameId}-title`
+  const controls = { pinned, onPinToggle, onClose, headerProps, idId }
   return (
     <div
+      ref={ref}
       role="group"
-      aria-label={t('workitems.graph.card.label')}
+      aria-labelledby={`${idId} ${titleId}`}
       data-testid="work-item-graph-card"
-      className="absolute z-10 w-72 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 left-(--sel-off) top-(--sel-off) group-data-[left=true]/sel:left-auto group-data-[left=true]/sel:right-(--sel-off) group-data-[above=true]/sel:top-auto group-data-[above=true]/sel:bottom-(--sel-off) translate-x-(--sel-dx) translate-y-(--sel-dy) max-h-(--sel-max-h) overflow-y-auto overscroll-contain"
+      data-item={current.displayId}
+      data-pinned={pinned}
+      data-current={isCurrent}
+      className="pointer-events-auto absolute left-0 top-0 w-80 space-y-2 rounded-lg border border-gray-200 bg-white p-3 text-sm shadow-lg dark:border-gray-700 dark:bg-gray-800 max-h-(--card-max-h) overflow-y-auto overscroll-contain"
     >
-      <div className="flex items-start justify-between gap-2">
-        <span className="font-mono text-xs font-semibold text-gray-600 dark:text-gray-300">{current.displayId}</span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t('common.close')}
-          className="shrink-0 rounded text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-      <p className="line-clamp-3 break-words font-medium text-gray-900 dark:text-gray-100">{current.title}</p>
       {current.standIn ? (
-        <CardState node={current} status={t(`workitems.statuses.${current.status}`, { defaultValue: current.status })} />
+        <>
+          <CardHeader node={current} {...controls} />
+          <CardTitle node={current} id={titleId} />
+          <CardState node={current} />
+          <div className="flex flex-wrap items-start gap-2">
+            <OpenItem href={href} onOpen={onOpen} />
+          </div>
+        </>
       ) : (
-        <CardActions node={current} move={move} agent={agent} />
+        <LoadedCard
+          node={current}
+          href={href}
+          move={move}
+          agent={agent}
+          onOpen={onOpen}
+          onStartAgent={onStartAgent}
+          controls={controls}
+          titleId={titleId}
+          details={details}
+          onDetailsToggle={onDetailsToggle}
+        />
       )}
-      <div>
-        <Link to={href} className="text-sm font-medium text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300">
-          {t('workitems.graph.card.open')}
-        </Link>
-      </div>
     </div>
   )
 }
 
-/** The status line, the priority, the Blocked chip, the sub-item rollup and the agent's state. */
-function CardState({ node, status, pendingTo, agent }: { node: GraphNode; status: string; pendingTo?: string; agent?: NodeAgent }) {
+/** The header's own controls, the drag handle's listeners and the ID span's id, which the card passes through. */
+interface HeaderControls {
+  pinned: boolean
+  /** The display ID span's id: half the card's name. */
+  idId: string
+  onPinToggle: () => void
+  onClose: () => void
+  headerProps?: HTMLAttributes<HTMLDivElement>
+}
+
+function CardTitle({ node, id }: { node: GraphNode; id: string }) {
+  return (
+    <p id={id} className="line-clamp-3 break-words font-medium text-gray-900 dark:text-gray-100">
+      {node.title}
+    </p>
+  )
+}
+
+/**
+ * The display ID, the type (a stand-in has none), the status, the priority, Pin and Close. While a
+ * move is pending the status badge's place reads "Moving to …". A stand-in's badge colours by its
+ * category alone. A pinned card is dragged by its header (`headerProps`).
+ */
+function CardHeader({
+  node,
+  statuses,
+  pendingTo,
+  pinned,
+  onPinToggle,
+  onClose,
+  headerProps,
+  idId,
+}: {
+  node: GraphNode
+  statuses?: WorkflowStatus[]
+  /** The label of the status a move in flight is going to. */
+  pendingTo?: string
+} & HeaderControls) {
+  const { t } = useTranslation()
+  const control = 'shrink-0 rounded text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300'
+  return (
+    <div {...headerProps} className={`flex items-start gap-1.5 ${headerProps ? 'cursor-move touch-none select-none' : ''}`}>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span id={idId} className="font-mono text-xs font-semibold text-gray-600 dark:text-gray-300">
+          {node.displayId}
+        </span>
+        {node.type && <TypeBadge type={node.type} />}
+        {pendingTo !== undefined ? (
+          <span role="status" className={`inline-flex items-center gap-1.5 text-xs ${MUTED}`}>
+            <Spinner size="sm" />
+            {t('workitems.graph.card.moving', { status: pendingTo })}
+          </span>
+        ) : (
+          <span data-testid="work-item-graph-card-status" className="inline-flex">
+            <StatusBadge status={node.status} statuses={statuses} category={node.category} />
+          </span>
+        )}
+        {node.priority && <PriorityBadge priority={node.priority} />}
+      </div>
+      <button
+        type="button"
+        data-card-control
+        onClick={onPinToggle}
+        aria-label={t(pinned ? 'workitems.graph.card.unpin' : 'workitems.graph.card.pin')}
+        className={pinned ? 'shrink-0 rounded text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300' : control}
+      >
+        <Pin className={`h-4 w-4 ${pinned ? 'fill-current' : ''}`} aria-hidden="true" />
+      </button>
+      <button type="button" data-card-control onClick={onClose} aria-label={t('common.close')} className={control}>
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  )
+}
+
+/** Open item: a link to the item page that goes through the view's `onOpen` on a plain click, and is the browser's otherwise. */
+function OpenItem({ href, onOpen }: { href: string; onOpen: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <Link
+      to={href}
+      className={buttonClass('secondary', 'sm')}
+      onClick={(e) => {
+        // A modifier key or a non-primary button is the browser's: a new tab or window.
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+        e.preventDefault()
+        onOpen()
+      }}
+    >
+      {t('workitems.graph.card.open')}
+    </Link>
+  )
+}
+
+/** The Blocked chip, the sub-item rollup and the agent's state; nothing when there is none of them. */
+function CardState({ node, agent }: { node: GraphNode; agent?: NodeAgent }) {
   const { t } = useTranslation()
   const rollup = node.subItems
+  const hasRollup = rollup !== null && rollup.total > 0
+  if (!node.blocked && !hasRollup && !agent) return null
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      {pendingTo !== undefined ? (
-        <span role="status" className={`inline-flex items-center gap-1.5 ${MUTED}`}>
-          <Spinner size="sm" />
-          {t('workitems.graph.card.moving', { status: pendingTo })}
-        </span>
-      ) : (
-        <span data-testid="work-item-graph-card-status" className="text-gray-700 dark:text-gray-300">
-          {status}
-        </span>
-      )}
-      {node.priority && <PriorityBadge priority={node.priority} />}
       {node.blocked && <BlockedChip />}
-      {rollup && rollup.total > 0 && (
+      {hasRollup && (
         <span className={`basis-full text-xs ${MUTED}`}>
           {t('workitems.graph.progress', { completed: rollup.completed, total: rollup.total })}
         </span>
@@ -129,17 +264,43 @@ function CardState({ node, status, pendingTo, agent }: { node: GraphNode; status
 }
 
 /**
- * A loaded item's state and actions. Its requests carry the item's namespace (the All-namespaces
- * level shows items of other namespaces), and its moves come from the item type's workflow.
+ * A loaded item's card. Its requests carry the item's namespace (the All-namespaces level shows
+ * items of other namespaces), Details' included, and its moves come from the item type's workflow.
+ * The header's status badge and the moves share one workflow read, so a viewer's badge is coloured
+ * by the workflow too.
+ * It stays mounted while that read is in error, and says so in place of the moves.
  */
-function CardActions({ node, move, agent }: { node: GraphNode; move: GraphItemMove; agent?: NodeAgent }) {
+function LoadedCard({
+  node,
+  href,
+  move,
+  agent,
+  onOpen,
+  onStartAgent,
+  controls,
+  titleId,
+  details,
+  onDetailsToggle,
+}: {
+  node: GraphNode
+  href: string
+  move: GraphItemMove
+  agent?: NodeAgent
+  onOpen: () => void
+  onStartAgent: () => void
+  controls: HeaderControls
+  /** The title's id: half the card's name. */
+  titleId: string
+  details: boolean
+  onDetailsToggle: () => void
+}) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
   const { showAgent } = useDockActions()
   const ns = paneNamespace(node.namespaceSlug, activeNamespace?.slug)
   const { data: members } = useMembers(node.projectKey, ns)
-  const { statuses, transitionsMap, ready } = useProjectWorkflow(node.projectKey, node.type ?? undefined, ns)
+  const { statuses, transitionsMap, ready, error, retry } = useProjectWorkflow(node.projectKey, node.type ?? undefined, ns)
 
   // As the agent pane computes it: until the members load, only a global admin may act.
   const globalAdmin = user?.global_role === 'admin'
@@ -159,30 +320,55 @@ function CardActions({ node, move, agent }: { node: GraphNode; move: GraphItemMo
 
   return (
     <>
-      <CardState node={node} status={statusLabel(node.status)} pendingTo={pending ? statusLabel(pendingTo) : undefined} agent={agent} />
-      {canEdit && (
-        <div className="flex flex-wrap items-start gap-2">
-          {done && (
-            <DisabledHint hint={done.blockedBySubItems ? hint : undefined}>
-              <Button size="sm" disabled={pending || done.blockedBySubItems} onClick={() => onMove(done)}>
-                {t('workitems.graph.card.markDone')}
-              </Button>
-            </DisabledHint>
-          )}
-          {moves.length > 0 && (
-            <MoveMenu moves={moves} disabled={pending} statusLabel={statusLabel} hint={hint} onMove={onMove} />
-          )}
-          <AgentButton
-            projectKey={node.projectKey}
-            itemNumber={node.itemNumber}
-            displayId={node.displayId}
-            namespace={ns}
-            canStart={canEdit}
-            isAssignee={node.assigneeId !== null && node.assigneeId === user?.id}
-            onOpen={() => showAgent({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })}
-          />
-        </div>
-      )}
+      <CardHeader node={node} statuses={statuses} pendingTo={pending ? statusLabel(pendingTo) : undefined} {...controls} />
+      <CardTitle node={node} id={titleId} />
+      <CardState node={node} agent={agent} />
+      <div className="flex flex-wrap items-start gap-2">
+        {canEdit && (
+          <>
+            {!ready && error ? (
+              <div className="flex basis-full items-center justify-between gap-2">
+                <span role="alert" className="text-xs text-red-700 dark:text-red-400">
+                  {getLocalizedError(error, t, 'workitems.graph.card.workflowError')}
+                </span>
+                <Button size="sm" variant="secondary" onClick={retry}>
+                  {t('workitems.graph.retry')}
+                </Button>
+              </div>
+            ) : (
+              <>
+                {done && (
+                  <DisabledHint hint={done.blockedBySubItems ? hint : undefined}>
+                    <Button size="sm" disabled={pending || done.blockedBySubItems} onClick={() => onMove(done)}>
+                      {t('workitems.graph.card.markDone')}
+                    </Button>
+                  </DisabledHint>
+                )}
+                {moves.length > 0 && (
+                  <MoveMenu moves={moves} disabled={pending} statusLabel={statusLabel} hint={hint} onMove={onMove} />
+                )}
+              </>
+            )}
+            <AgentButton
+              projectKey={node.projectKey}
+              itemNumber={node.itemNumber}
+              displayId={node.displayId}
+              namespace={ns}
+              canStart={canEdit}
+              isAssignee={node.assigneeId !== null && node.assigneeId === user?.id}
+              onOpen={() => showAgent({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })}
+              onStart={onStartAgent}
+            />
+          </>
+        )}
+        <OpenItem href={href} onOpen={onOpen} />
+        {/* A click on it is a click on the card (no data-card-control): it makes a pinned card current. */}
+        <Button size="sm" variant="ghost" aria-expanded={details} onClick={onDetailsToggle} className="ml-auto">
+          {t('workitems.graph.card.details')}
+          <ChevronDown className={`ml-1 h-3.5 w-3.5 transition-transform ${details ? 'rotate-180' : ''}`} aria-hidden="true" />
+        </Button>
+      </div>
+      {details && <GraphCardDetails node={node} agent={agent} ns={ns} />}
     </>
   )
 }
@@ -204,8 +390,9 @@ function enabledItems(menu: HTMLElement | null): HTMLButtonElement[] {
 
 /**
  * The Move to button and its menu, which opens in the card's flow (so the card, which stays inside
- * the canvas, holds it). Arrow keys move between the enabled entries, Escape closes the menu and
- * goes no further, and a press outside it closes it.
+ * the canvas, holds it). Arrow keys move between the enabled entries, Home and End go to the first
+ * and last, Tab closes the menu and lets the focus move on, Escape (on an entry or the toggle) closes
+ * the menu and goes no further, and a press outside it closes it.
  */
 function MoveMenu({
   moves,
@@ -224,6 +411,7 @@ function MoveMenu({
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const menuId = useId()
   const shown = open && !disabled
 
   useEffect(() => {
@@ -237,7 +425,9 @@ function MoveMenu({
     return () => document.removeEventListener('mousedown', onMouseDown, true)
   }, [shown])
 
+  // The keys of an open menu, from its entries and from its toggle (the focus starts on the first entry).
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!shown) return
     if (e.key === 'Escape') {
       // Handled here: the view's Escape would otherwise clear the selection.
       e.preventDefault()
@@ -246,22 +436,30 @@ function MoveMenu({
       rootRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus()
       return
     }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    if (e.key === 'Tab') {
+      // The key is the browser's: the focus moves on from where it is, and the menu closes behind it.
+      setOpen(false)
+      return
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return
     e.preventDefault()
     const list = enabledItems(menuRef.current)
     if (list.length === 0) return
+    if (e.key === 'Home') return list[0].focus()
+    if (e.key === 'End') return list[list.length - 1].focus()
     const at = list.indexOf(document.activeElement as HTMLButtonElement)
     const next = e.key === 'ArrowDown' ? (at + 1) % list.length : (at <= 0 ? list.length : at) - 1
     list[next].focus()
   }
 
   return (
-    <div ref={rootRef} className="contents">
+    <div ref={rootRef} onKeyDown={onKeyDown} className="contents">
       <Button
         size="sm"
         variant="secondary"
         aria-haspopup="menu"
         aria-expanded={shown}
+        aria-controls={menuId}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >
@@ -271,9 +469,9 @@ function MoveMenu({
       {shown && (
         <div
           ref={menuRef}
+          id={menuId}
           role="menu"
           aria-label={t('workitems.graph.card.moveTo')}
-          onKeyDown={onKeyDown}
           className="basis-full rounded-md border border-gray-200 py-1 dark:border-gray-700"
         >
           {moves.map((m) => (

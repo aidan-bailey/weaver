@@ -1,0 +1,477 @@
+import {
+  useCallback,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  type FocusEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type Ref,
+  type RefObject,
+} from 'react'
+import type { GraphItemMove } from '@/hooks/useGraphItemMove'
+import type { Point } from '@/utils/memoryGraphModel'
+import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
+import type { NodeAgent } from '@/utils/workItemGraphAgents'
+import {
+  activateCard,
+  clampPosition,
+  closeCard,
+  hangPosition,
+  moveCard,
+  nearestOnRect,
+  pinCard,
+  raiseCard,
+  setCardDetails,
+  toggleShiftCard,
+  unpinCard,
+  type GraphCards,
+  type NodeLocator,
+  type Size,
+} from '@/utils/workItemGraphCards'
+import { GraphSelectionCard } from './GraphSelectionCard'
+
+export interface GraphCardLayerHandle {
+  /** The canvas's frame: moves the current card, the ring and the tie lines. */
+  place(locate: NodeLocator | null): void
+  /** A Shift-click on a dot: `toggleShiftCard` at the place a card would hang beside it. */
+  shiftToggle(node: GraphNode): void
+}
+
+export interface GraphCardLayerProps {
+  ref?: Ref<GraphCardLayerHandle>
+  graph: WorkItemGraph
+  /** Already synced by the view. */
+  cards: GraphCards
+  update: (fn: (s: GraphCards) => GraphCards) => void
+  agents: ReadonlyMap<string, NodeAgent>
+  move: GraphItemMove
+  hrefFor: (node: GraphNode) => string
+  stageRef: RefObject<HTMLDivElement | null>
+  onOpen: (node: GraphNode) => void
+  onStartAgent: (node: GraphNode) => void
+  /** A card became current by a click on it: the dock shows its item. */
+  onActivate: (node: GraphNode) => void
+  /** Whether a new card (a Shift-click's) opens with its Details. */
+  detailsDefault: boolean
+  /** A card's Details were opened or closed: the next new card starts that way. */
+  onDetailsChange: (open: boolean) => void
+}
+
+/** How far a press on a pinned card's header must move to be a drag, not a click. */
+const DRAG_SLOP_PX = 4
+/** The ring's gap outside the node's edge. */
+const RING_GAP_PX = 3
+/** A new card's size before any closed card has been measured. */
+const FALLBACK_CARD: Size = { w: 320, h: 180 }
+
+/** A drag of a pinned card's header in progress. */
+interface Drag {
+  id: string
+  pointerId: number
+  start: Point
+  from: Point
+  at: Point
+  moved: boolean
+}
+
+/** The element of `els` that holds `target`, by item ID. */
+function cardOf(els: ReadonlyMap<string, HTMLElement>, target: EventTarget | null): string | null {
+  if (!(target instanceof Node)) return null
+  for (const [id, el] of els) if (el.contains(target)) return id
+  return null
+}
+
+const translate = (p: Point) => `translate(${p.x}px, ${p.y}px)`
+
+/**
+ * The open cards over the canvas: the current item's unpinned card hanging beside its dot, pinned
+ * cards where they were put, the ring around the current dot, and a tie line from each pinned card to
+ * its dot. It sits in the stage beside the canvas's container, so Sigma never sees a press on a card.
+ *
+ * Cards render in item-ID order, so raising one never moves its element (a press stays on its target);
+ * the order of `cards` sets their `zIndex`. Positions are written straight to styles: the canvas's frame
+ * (`place`) moves the current card, the ring and the lines with arithmetic on cached sizes and never a
+ * layout read, and leaves pinned cards alone. One `ResizeObserver` caches the stage's size (through the
+ * layer's root, which fills the stage) and every card's, and places everything again.
+ */
+export function GraphCardLayer({
+  ref,
+  graph,
+  cards,
+  update,
+  agents,
+  move,
+  hrefFor,
+  stageRef,
+  onOpen,
+  onStartAgent,
+  onActivate,
+  detailsDefault,
+  onDetailsChange,
+}: GraphCardLayerProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const ringRef = useRef<HTMLDivElement>(null)
+  const cardEls = useRef(new Map<string, HTMLDivElement>())
+  const lineEls = useRef(new Map<string, SVGLineElement>())
+  // Measured by the observer only: the stage's size and each card's, by item ID.
+  const stageSize = useRef<Size>({ w: 0, h: 0 })
+  const sizes = useRef(new Map<string, Size>())
+  // The last closed card (Details shut) measured: a Shift-click's new card is placed as if it were this size.
+  const closedSize = useRef<Size>(FALLBACK_CARD)
+  // Where each card is drawn now (its top-left in the stage), for Pin and the tie lines.
+  const drawnAt = useRef(new Map<string, Point>())
+  // The canvas's last frame, and the cards as last committed: `place` runs between renders.
+  const locateRef = useRef<NodeLocator | null>(null)
+  const cardsRef = useRef(cards)
+  const observerRef = useRef<ResizeObserver | null>(null)
+  const dragRef = useRef<Drag | null>(null)
+  // A drag just ended: the click that follows its release is not a click on the card.
+  const swallowClick = useRef(false)
+  // The card that last held the focus, so the focus can go back to the canvas when it closes.
+  const focusedRef = useRef<string | null>(null)
+  // One ref callback per item for its card and its line, kept while the card is open: a new callback each
+  // render would detach and attach the element again.
+  const cardRefs = useRef(new Map<string, (el: HTMLDivElement | null) => (() => void) | undefined>())
+  const lineRefs = useRef(new Map<string, (el: SVGLineElement | null) => (() => void) | undefined>())
+
+  /** Moves the current unpinned card, the ring and the tie lines to the frame. Style and attribute writes only. */
+  const place = useCallback((locate: NodeLocator | null) => {
+    locateRef.current = locate
+    const s = cardsRef.current
+    const stage = stageSize.current
+    const current = s.current === null ? null : s.cards.find((c) => c.id === s.current)
+    const at = current ? (locate?.(current.id) ?? null) : null
+
+    if (current && !current.pinned) {
+      const el = cardEls.current.get(current.id)
+      const size = sizes.current.get(current.id)
+      if (el) {
+        if (at && size) {
+          const p = hangPosition(at, size, stage)
+          drawnAt.current.set(current.id, p)
+          el.style.transform = translate(p)
+          el.style.visibility = ''
+        } else {
+          el.style.visibility = 'hidden'
+        }
+      }
+    }
+
+    const ring = ringRef.current
+    if (ring) {
+      if (at) {
+        const d = 2 * (at.radius + RING_GAP_PX)
+        ring.style.width = `${d}px`
+        ring.style.height = `${d}px`
+        ring.style.transform = translate({ x: at.point.x - d / 2, y: at.point.y - d / 2 })
+        ring.style.display = ''
+      } else {
+        ring.style.display = 'none'
+      }
+    }
+
+    for (const card of s.cards) {
+      if (!card.pinned) continue
+      const line = lineEls.current.get(card.id)
+      if (!line) continue
+      const dot = locate?.(card.id) ?? null
+      const from = drawnAt.current.get(card.id)
+      const size = sizes.current.get(card.id)
+      const inside = dot !== null && dot.point.x >= 0 && dot.point.y >= 0 && dot.point.x <= stage.w && dot.point.y <= stage.h
+      if (!inside || !from || !size) {
+        line.style.display = 'none'
+        continue
+      }
+      const end = nearestOnRect(dot.point, { ...from, ...size })
+      line.setAttribute('x1', String(dot.point.x))
+      line.setAttribute('y1', String(dot.point.y))
+      line.setAttribute('x2', String(end.x))
+      line.setAttribute('y2', String(end.y))
+      line.style.display = ''
+    }
+  }, [])
+
+  /** Writes every pinned card's transform, kept inside the stage, then places the rest. */
+  const layout = useCallback(() => {
+    const stage = stageSize.current
+    rootRef.current?.style.setProperty('--card-max-h', `${stage.h}px`)
+    const drag = dragRef.current
+    for (const card of cardsRef.current.cards) {
+      if (!card.pinned || !card.at) continue
+      const el = cardEls.current.get(card.id)
+      const size = sizes.current.get(card.id)
+      if (!el || !size) continue
+      const p = drag?.id === card.id && drag.moved ? drag.at : clampPosition(card.at, size, stage)
+      drawnAt.current.set(card.id, p)
+      el.style.transform = translate(p)
+      el.style.visibility = ''
+    }
+    place(locateRef.current)
+  }, [place])
+
+  // One observer for the stage and every card; a card's ref adds it. The stage is measured through the
+  // root, which fills it: in the commit that mounts both, this effect runs before the stage's own ref is
+  // attached. A layout effect: an observer reports each element once when it starts, before the first paint.
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const box = entry.borderBoxSize[0]
+        const size = { w: box.inlineSize, h: box.blockSize }
+        if (entry.target === root) {
+          stageSize.current = size
+          continue
+        }
+        const id = cardOf(cardEls.current, entry.target)
+        if (id === null) continue
+        sizes.current.set(id, size)
+        if (cardsRef.current.cards.find((c) => c.id === id)?.details === false) closedSize.current = size
+      }
+      layout()
+    })
+    observer.observe(root)
+    for (const el of cardEls.current.values()) observer.observe(el)
+    observerRef.current = observer
+    return () => {
+      observer.disconnect()
+      observerRef.current = null
+    }
+  }, [layout])
+
+  // A commit: the cards as they are now, stacked in their order and placed with the cached sizes (a new
+  // card waits for its first measure, hidden). A card with the focus that closed hands the focus to the canvas.
+  useLayoutEffect(() => {
+    cardsRef.current = cards
+    // The ref callbacks of items whose card (or line) has gone; their elements were detached in this commit.
+    for (const id of cardRefs.current.keys()) if (!cards.cards.some((c) => c.id === id)) cardRefs.current.delete(id)
+    for (const id of lineRefs.current.keys()) if (!cards.cards.some((c) => c.id === id && c.pinned)) lineRefs.current.delete(id)
+    cards.cards.forEach((card, i) => {
+      const el = cardEls.current.get(card.id)
+      if (el) el.style.zIndex = String(i + 1)
+    })
+    layout()
+    const focused = focusedRef.current
+    if (focused !== null && !cards.cards.some((c) => c.id === focused)) {
+      focusedRef.current = null
+      const active = document.activeElement
+      if (!active || active === document.body) stageRef.current?.focus({ preventScroll: true })
+    }
+  }, [cards, layout, stageRef])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      place,
+      shiftToggle: (node) => {
+        // The current item's card pins where it is drawn; a new card where it would hang, sized as the
+        // last closed card measured (it has no size of its own yet).
+        const dot = locateRef.current?.(node.id) ?? null
+        const at = drawnAt.current.get(node.id) ?? (dot ? hangPosition(dot, closedSize.current, stageSize.current) : { x: 0, y: 0 })
+        update((s) => toggleShiftCard(s, node.id, detailsDefault, at))
+      },
+    }),
+    [place, update, detailsDefault],
+  )
+
+  /** Holds a card's root while it is mounted, measured by the observer. */
+  const cardRef = (id: string) => {
+    let fn = cardRefs.current.get(id)
+    if (!fn) {
+      fn = (el) => {
+        if (!el) return
+        cardEls.current.set(id, el)
+        // Hidden until it is measured and placed.
+        el.style.visibility = 'hidden'
+        observerRef.current?.observe(el)
+        return () => {
+          observerRef.current?.unobserve(el)
+          cardEls.current.delete(id)
+          sizes.current.delete(id)
+          drawnAt.current.delete(id)
+        }
+      }
+      cardRefs.current.set(id, fn)
+    }
+    return fn
+  }
+
+  const lineRef = (id: string) => {
+    let fn = lineRefs.current.get(id)
+    if (!fn) {
+      fn = (el) => {
+        if (!el) return
+        lineEls.current.set(id, el)
+        return () => {
+          lineEls.current.delete(id)
+        }
+      }
+      lineRefs.current.set(id, fn)
+    }
+    return fn
+  }
+
+  // A press anywhere on a card brings it to the front.
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    swallowClick.current = false
+    const id = cardOf(cardEls.current, e.target)
+    if (id !== null) update((s) => raiseCard(s, id))
+  }
+
+  // A click on a pinned card that isn't current makes its item current, unless it is on Close or Pin
+  // or ends a drag. Captured, so the click that ends a drag stops here.
+  const onClickCapture = (e: MouseEvent<HTMLDivElement>) => {
+    if (swallowClick.current) {
+      swallowClick.current = false
+      e.stopPropagation()
+      e.preventDefault()
+      return
+    }
+    const id = cardOf(cardEls.current, e.target)
+    const s = cardsRef.current
+    const card = id === null ? undefined : s.cards.find((c) => c.id === id)
+    if (!card?.pinned || card.id === s.current) return
+    if (e.target instanceof Element && e.target.closest('[data-card-control]')) return
+    const node = graph.nodes.get(card.id)
+    if (!node) return
+    update((x) => activateCard(x, card.id))
+    onActivate(node)
+  }
+
+  const onFocus = (e: FocusEvent<HTMLDivElement>) => {
+    const id = cardOf(cardEls.current, e.target)
+    if (id !== null) focusedRef.current = id
+  }
+  // The focus left the cards, for another element or for nowhere: closing a card no longer takes it.
+  // Removing the focused card can fire this with no `relatedTarget` too, so a move to nowhere is judged
+  // once the task ends, and only while the card is still in the document.
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    const id = cardOf(cardEls.current, e.target)
+    if (id === null) return
+    if (e.relatedTarget !== null) {
+      if (cardOf(cardEls.current, e.relatedTarget) === null && focusedRef.current === id) focusedRef.current = null
+      return
+    }
+    setTimeout(() => {
+      const el = cardEls.current.get(id)
+      if (focusedRef.current === id && el?.isConnected && !el.contains(document.activeElement)) focusedRef.current = null
+    }, 0)
+  }
+
+  /**
+   * Opens or shuts a card's Details from the state as it is now (the last committed cards, which a
+   * second quick click reads after the first's render), and tells the view, which remembers the choice.
+   */
+  const toggleDetails = (id: string) => {
+    const card = cardsRef.current.cards.find((c) => c.id === id)
+    if (!card) return
+    const open = !card.details
+    update((s) => setCardDetails(s, id, open))
+    onDetailsChange(open)
+  }
+
+  /** The drag handle's listeners for a pinned card's header. */
+  const dragHandle = (id: string) => ({
+    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || (e.target instanceof Element && e.target.closest('button'))) return
+      const from = drawnAt.current.get(id)
+      if (!from) return
+      e.currentTarget.setPointerCapture(e.pointerId)
+      const start = { x: e.clientX, y: e.clientY }
+      dragRef.current = { id, pointerId: e.pointerId, start, from, at: from, moved: false }
+    },
+    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current
+      if (!drag || drag.id !== id || drag.pointerId !== e.pointerId) return
+      const dx = e.clientX - drag.start.x
+      const dy = e.clientY - drag.start.y
+      if (!drag.moved && Math.hypot(dx, dy) < DRAG_SLOP_PX) return
+      drag.moved = true
+      const size = sizes.current.get(id)
+      const el = cardEls.current.get(id)
+      if (!size || !el) return
+      drag.at = clampPosition({ x: drag.from.x + dx, y: drag.from.y + dy }, size, stageSize.current)
+      drawnAt.current.set(id, drag.at)
+      el.style.transform = translate(drag.at)
+      place(locateRef.current)
+    },
+    onPointerUp: (e: PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current
+      if (!drag || drag.id !== id || drag.pointerId !== e.pointerId) return
+      dragRef.current = null
+      if (!drag.moved) return
+      // Only the click this release fires (dispatched in the same task) is the drag's.
+      swallowClick.current = true
+      setTimeout(() => {
+        swallowClick.current = false
+      }, 0)
+      update((s) => moveCard(s, id, drag.at))
+    },
+    onPointerCancel: (e: PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current
+      if (!drag || drag.id !== id || drag.pointerId !== e.pointerId) return
+      dragRef.current = null
+      layout()
+    },
+  })
+
+  const shown = [...cards.cards].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const pinned = shown.filter((c) => c.pinned)
+
+  return (
+    <div
+      ref={rootRef}
+      className="pointer-events-none absolute inset-0 z-10"
+      onPointerDown={onPointerDown}
+      onClickCapture={onClickCapture}
+      onFocus={onFocus}
+      onBlur={onBlur}
+    >
+      {shown.map((card) => {
+        const node = graph.nodes.get(card.id)
+        if (!node) return null
+        return (
+          <GraphSelectionCard
+            key={card.id}
+            ref={cardRef(card.id)}
+            node={node}
+            graph={graph}
+            href={hrefFor(node)}
+            move={move}
+            agent={agents.get(node.id)}
+            pinned={card.pinned}
+            current={card.id === cards.current}
+            headerProps={card.pinned ? dragHandle(card.id) : undefined}
+            onPinToggle={() =>
+              update((s) => (card.pinned ? unpinCard(s, card.id) : pinCard(s, card.id, drawnAt.current.get(card.id) ?? { x: 0, y: 0 })))
+            }
+            details={card.details}
+            onDetailsToggle={() => toggleDetails(card.id)}
+            onClose={() => update((s) => closeCard(s, card.id))}
+            onOpen={() => onOpen(node)}
+            onStartAgent={() => onStartAgent(node)}
+          />
+        )
+      })}
+      <div
+        ref={ringRef}
+        data-testid="work-item-graph-ring"
+        className="pointer-events-none absolute left-0 top-0 rounded-full border-2 border-indigo-500"
+        style={{ display: 'none' }}
+      />
+      <svg data-testid="work-item-graph-ties" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
+        {pinned.map((card) => (
+          <line
+            key={card.id}
+            ref={lineRef(card.id)}
+            data-item={graph.nodes.get(card.id)?.displayId}
+            className="stroke-indigo-400 dark:stroke-indigo-500"
+            strokeWidth={1.5}
+            style={{ display: 'none' }}
+          />
+        ))}
+      </svg>
+    </div>
+  )
+}

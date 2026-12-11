@@ -1,20 +1,24 @@
 import { randomUUID } from 'crypto';
 import type { APIRequestContext, Page, Route } from '@playwright/test';
-import { test, expect, getAdminToken, type TestUser } from '../../lib/fixtures';
+import { test, expect, getAdminToken } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import { createLoggedInUser, setUpAgentItem, stubSessions } from '../../lib/loom';
 import {
   canvas,
   clickNode,
   createBlockedPair,
+  DOUBLE_CLICK_WINDOW_MS,
   emptyCanvasPoint,
   layoutCount,
   nodePagePoint,
   nodeState,
   findNode,
+  itemIn,
+  relate,
   selectNode,
   selectedNode,
   selectionCard,
+  stage as graphStage,
   waitReady,
 } from '../../lib/workItemGraph';
 
@@ -24,7 +28,6 @@ import {
 // admin-project spec may switch: that case is in tests/admin/assistant.spec.ts.
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
-const DOUBLE_CLICK_WINDOW_MS = 350;
 
 function graphPath(projectKey: string) {
   return `/d/projects/${projectKey}/graph`;
@@ -44,18 +47,6 @@ async function openMoveMenu(page: Page) {
   const menu = selectionCard(page).getByRole('menu');
   await expect(menu).toBeVisible();
   return menu;
-}
-
-/** A work item moved to `status` through the default workflow's steps from Backlog. */
-async function itemIn(request: APIRequestContext, testUser: TestUser, projectKey: string, title: string, steps: string[]) {
-  const item = await api.createWorkItem(request, testUser.token, projectKey, { title, type: 'task' });
-  for (const status of steps) await api.updateWorkItem(request, testUser.token, projectKey, item.item_number, { status });
-  return item;
-}
-
-/** Relates `a` to `b`, so the graph draws both (it hides items with no line). */
-async function relate(request: APIRequestContext, testUser: TestUser, projectKey: string, a: { item_number: number }, b: { display_id: string }) {
-  await api.createRelation(request, testUser.token, projectKey, a.item_number, { target_display_id: b.display_id, relation_type: 'relates_to' });
 }
 
 /** Holds the item's PATCH at the network until the returned function is called with what to do with it. */
@@ -201,7 +192,7 @@ test.describe('Graph selection card', () => {
     await expect(page.getByTestId('dock')).toBeVisible();
     const card = selectionCard(page);
     // The stage: the box that holds the canvas and clips the card to it.
-    const stage = page.getByTestId('work-item-graph-selection').locator('..');
+    const stage = graphStage(page);
     const stageScroll = () => stage.evaluate((el) => el.scrollTop);
 
     const menu = await openMoveMenu(page);
@@ -432,8 +423,121 @@ test.describe('Graph selection card', () => {
     }
   });
 
+  test("the card's header shows the type, the status and the priority", async ({ request, testUser, testProject, page }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    await api.updateWorkItem(request, testUser.token, testProject.key, blocked.item_number, { priority: 'high' });
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, blocked.display_id);
+
+    const card = selectionCard(page);
+    await expect(card.getByText('Task', { exact: true })).toBeVisible();
+    await expect(card.getByText('High', { exact: true })).toBeVisible();
+    await expect(cardStatus(page)).toHaveText('Backlog');
+  });
+
+  test('Open item opens the item page; Ctrl-click opens a new tab', async ({ request, testUser, testProject, page, context }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    const itemUrl = new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, blocked.display_id);
+    const open = selectionCard(page).getByRole('link', { name: 'Open item', exact: true });
+
+    // A modifier key is the browser's: a new tab, and this page stays on the graph.
+    const popup = context.waitForEvent('page');
+    await open.click({ modifiers: ['Control'] });
+    const opened = await popup;
+    await opened.waitForURL(itemUrl);
+    await opened.close();
+    await expect(page).toHaveURL(new RegExp(`${graphPath(testProject.key)}(\\?|$)`));
+
+    await open.click();
+    await expect(page).toHaveURL(itemUrl);
+  });
+
+  test('a failed workflow load says so, and Retry recovers (ADEVT-692)', async ({ request, testUser, testProject, page }) => {
+    const { blocked } = await createBlockedPair(request, testUser.token, testProject.key);
+    const failing = (route: Route) => route.fulfill({ status: 500 });
+    await page.route('**/type-workflows', failing);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, blocked.display_id);
+
+    const card = selectionCard(page);
+    // Queries retry once, so the error shows after about a second.
+    await expect(card.getByRole('alert')).toBeVisible({ timeout: 10000 });
+    await expect(card.getByRole('button', { name: 'Move to', exact: true })).toHaveCount(0);
+    // The header's status badge still shows, from the default workflow.
+    await expect(cardStatus(page)).toHaveText('Backlog');
+
+    await page.unroute('**/type-workflows', failing);
+    await card.getByRole('button', { name: 'Retry', exact: true }).click();
+    await expect(card.getByRole('button', { name: 'Move to', exact: true })).toBeVisible();
+    await expect(card.getByRole('alert')).toHaveCount(0);
+  });
+
+  test("the status menu's keys: Home, End, Tab and Escape on its toggle (ADEVT-696)", async ({ request, testUser, testProject, page }) => {
+    const item = await itemIn(request, testUser, testProject.key, 'Keys of the menu', ['in_progress', 'in_review']);
+    const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
+    await relate(request, testUser, testProject.key, item, other);
+
+    await openGraph(page, testProject.key);
+    await selectNode(page, item.display_id);
+    const card = selectionCard(page);
+    const toggle = card.getByRole('button', { name: 'Move to', exact: true });
+
+    const menu = await openMoveMenu(page);
+    const entries = menu.getByRole('menuitem');
+    expect(await entries.count()).toBeGreaterThan(1);
+    await expect(toggle).toHaveAttribute('aria-controls', (await menu.getAttribute('id'))!);
+
+    await page.keyboard.press('End');
+    await expect(entries.last()).toBeFocused();
+    await page.keyboard.press('Home');
+    await expect(entries.first()).toBeFocused();
+
+    await page.keyboard.press('Tab');
+    await expect(menu).toBeHidden();
+
+    // Escape on the toggle closes the menu and leaves the selection.
+    await toggle.click();
+    await expect(menu).toBeVisible();
+    await toggle.focus();
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(card).toBeVisible();
+    expect(await selectedNode(page)).toBe(item.display_id);
+  });
+
+  test('the Start agent dialog outlives its card (ADEVT-700)', async ({ request, testUser, testProject, page }) => {
+    const { repo, item, displayId } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const other = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Next to it', type: 'task' });
+      await relate(request, testUser, testProject.key, other, { display_id: displayId });
+
+      await openGraph(page, testProject.key);
+      await selectNode(page, displayId);
+      await selectionCard(page).getByRole('button', { name: 'Start agent', exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      const heading = dialog.getByRole('heading', { name: `Start an agent on ${displayId}`, exact: true });
+      await expect(heading).toBeVisible();
+
+      // The item goes away; the graph's next refetch (a window focus) drops its node, and the card with it.
+      await api.deleteWorkItem(request, testUser.token, testProject.key, item.item_number);
+      await expect(async () => {
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+        await expect(selectionCard(page)).toBeHidden({ timeout: 1500 });
+      }).toPass({ timeout: 20000 });
+      await expect(heading).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
   test('a viewer sees no actions', async ({ browser, request, testUser, testProject }) => {
     const item = await itemIn(request, testUser, testProject.key, 'Look only', ['in_progress', 'in_review']);
+    await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { description: 'What the viewer reads' });
     const other = await itemIn(request, testUser, testProject.key, 'Beside it', []);
     await relate(request, testUser, testProject.key, item, other);
     const viewer = await createLoggedInUser(request, getAdminToken(), `e2e-viewer-${randomUUID().slice(0, 8)}@test.local`, 'E2E Viewer');
@@ -456,6 +560,8 @@ test.describe('Graph selection card', () => {
       await expect(card.getByRole('button', { name: 'Mark done', exact: true })).toHaveCount(0);
       await expect(card.getByRole('button', { name: 'Move to', exact: true })).toHaveCount(0);
       await expect(card.getByRole('button', { name: 'Start agent', exact: true })).toHaveCount(0);
+      await card.getByRole('button', { name: 'Details', exact: true }).click();
+      await expect(card.getByTestId('work-item-graph-card-description')).toContainText('What the viewer reads');
     } finally {
       await context.close();
       await api.deactivateUser(request, getAdminToken(), viewer.id).catch(() => {});

@@ -195,10 +195,11 @@ export function useBulkUpdateWorkItems(projectKey: string) {
 
 // --- Comment hooks ---
 
-export function useComments(projectKey: string, itemNumber: number) {
+/** The item's comments; `namespace` (the item's, when it isn't the active one) widens the key. */
+export function useComments(projectKey: string, itemNumber: number, namespace?: string) {
   return useQuery({
-    queryKey: ['projects', projectKey, 'items', itemNumber, 'comments'],
-    queryFn: () => listComments(projectKey, itemNumber),
+    queryKey: namespacedKey(['projects', projectKey, 'items', itemNumber, 'comments'], namespace),
+    queryFn: () => listComments(projectKey, itemNumber, namespace),
     enabled: !!projectKey && itemNumber > 0,
   })
 }

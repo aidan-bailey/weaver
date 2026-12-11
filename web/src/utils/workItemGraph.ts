@@ -1,4 +1,5 @@
-import type { RelatedItem, RelationEdge } from '@/api/workitems'
+import type { ItemLabel } from '@/api/labelTypes'
+import type { RelatedItem, RelationEdge, WorkItemRepoSummary } from '@/api/workitems'
 import type { GraphData, GraphItem } from './workItemGraphData'
 
 export type EdgeKind = 'subItem' | 'blocks' | 'relatesTo' | 'duplicates' | 'causedBy'
@@ -7,6 +8,19 @@ export interface NodeStates {
   canStart: boolean
   blocked: boolean
   readyToClose: boolean
+}
+
+/** What the card's Details part shows of a loaded item. */
+export interface GraphNodeDetail {
+  description: string | null
+  labels: ItemLabel[]
+  milestoneId: string | null
+  /** `YYYY-MM-DD`, as the API sends it. */
+  dueDate: string | null
+  createdAt: string
+  updatedAt: string
+  /** Empty when the row carries none. */
+  repositories: WorkItemRepoSummary[]
 }
 
 export interface GraphNode extends NodeStates {
@@ -29,6 +43,8 @@ export interface GraphNode extends NodeStates {
   itemNumber: number
   /** An item the list didn't load, drawn only because a line reaches it. */
   standIn: boolean
+  /** Null on a stand-in, which isn't loaded. */
+  detail: GraphNodeDetail | null
 }
 
 export interface GraphEdge {
@@ -101,6 +117,15 @@ function itemNode(item: GraphItem, home: string): GraphNode {
     projectKey: item.project_key,
     itemNumber: item.item_number,
     standIn: false,
+    detail: {
+      description: item.description,
+      labels: item.label_details,
+      milestoneId: item.milestone_id,
+      dueDate: item.due_date,
+      createdAt: item.created_at,
+      updatedAt: item.updated_at,
+      repositories: item.repositories ?? [],
+    },
     ...itemStates(category, item.blocker_summary?.open ?? 0, subItems),
   }
 }
@@ -120,6 +145,7 @@ function relatedNode(r: RelatedItem): GraphNode {
     projectKey: r.project_key,
     itemNumber: r.item_number,
     standIn: true,
+    detail: null,
     ...NO_STATES,
   }
 }
@@ -139,6 +165,7 @@ function parentNode(parent: NonNullable<GraphItem['parent']>, child: GraphNode):
     projectKey: parent.project_key,
     itemNumber: parent.item_number,
     standIn: true,
+    detail: null,
     ...NO_STATES,
   }
 }

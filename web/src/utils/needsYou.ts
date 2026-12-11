@@ -42,7 +42,7 @@ export function entryBody(view: AgentSessionView | null | undefined, canAnswer: 
 }
 
 /** entryReason is why the session waits: the first non-empty of loom's reason, gist, last message and the stored reason. */
-export function entryReason(row: NeedsYouSession, loom: Session | null): string {
+export function entryReason(row: Pick<NeedsYouSession, 'wait_reason'>, loom: Session | null): string {
   return loom?.wait?.reason || loom?.gist || loom?.last_message || row.wait_reason || ''
 }
 

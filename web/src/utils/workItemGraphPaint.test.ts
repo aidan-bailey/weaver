@@ -30,6 +30,7 @@ const node = (over: Partial<GraphNode> = {}): GraphNode => ({
   projectKey: 'P',
   itemNumber: 1,
   standIn: false,
+  detail: null,
   canStart: false,
   blocked: false,
   readyToClose: false,

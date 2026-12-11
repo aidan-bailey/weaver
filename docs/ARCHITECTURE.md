@@ -609,8 +609,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   undoes the ones before it. Only the item's assignee may start one, whatever their role
   (`agent_not_assignee` otherwise). The Start dialog reads loom's accounts, default account,
   plan usage, and model and effort choices with their defaults through
-  `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace), and
-  a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
+  `…/agent-session/launch-options` (loom's `launch-defaults` for the repository's workspace, plus
+  the resolved `repository` a start would run in, with `home` true when it is the project's home
+  repository), and a start may name an `account`, `model` and `effort`. Weaver stores the model and effort on the
   row (`loom_sessions.model`, `.effort`), since loom's session reports neither; workflow starts
   set none of the three, so they run on the workspace's settings. Once loom has the session, `WorkItemService.StartProgress`
   (`api/internal/service/workitem_start_progress.go`) moves a to-do item to the lowest-position
@@ -632,7 +633,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   another repository. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,
   each blocking the original and taking its repository link; a failed step undoes the earlier
-  ones (no transaction).
+  ones (no transaction). The home repository is `projects.home_source_repository_id`
+  (`PUT …/projects/{projectKey}/home-repository`); its composite foreign key to the project's
+  repository assignments clears it (`ON DELETE SET NULL`) when that repository is unassigned
+  from the project.
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
@@ -1113,6 +1117,10 @@ manages them for system admins under
 `/api/v1/admin/workflows/{workflowId}/transitions/{transitionId}/actions` (list, create, `PATCH`
 and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project_id IS NULL`).
 
+- `allow_home_repo` (a `start_session` action only; a CHECK and `transition_action_home_repo_type`
+  hold it) lets the action's start run in the project's home repository on an item linked to no
+  repository or several; without it such an item's start fails, as it did before the setting
+  existed.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, and `end_session` with `end`; a CHECK holds
   the same pairs. Start and prompt actions need a prompt.

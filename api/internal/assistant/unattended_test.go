@@ -1,0 +1,212 @@
+package assistant
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestDecideUnattended(t *testing.T) {
+	tests := []struct {
+		name       string
+		tool       string
+		input      string
+		wantAllow  bool
+		wantReason string
+	}{
+		{"update_items allowed fields", "update_items",
+			`{"updates":[{"items":["A-1"],"title":"t","priority":"high","add_labels":["x"],"inbox":"add","inbox_position":0}]}`, true, ""},
+		{"update_items forbidden status", "update_items", `{"updates":[{"items":["A-1"],"status":"done"}]}`, false, RunRefusedFields},
+		{"update_items forbidden due_date", "update_items", `{"updates":[{"items":["A-1"],"due_date":"none"}]}`, false, RunRefusedFields},
+		{"update_items unknown field", "update_items", `{"updates":[{"items":["A-1"],"colour":"red"}]}`, false, RunRefusedUnknownField},
+		{"update_items without updates", "update_items", `{}`, false, RunRefusedInput},
+		{"update_items element not an object", "update_items", `{"updates":["A-1"]}`, false, RunRefusedInput},
+		{"create_items allowed fields", "create_items",
+			`{"items":[{"project":"A","title":"t","type":"bug","relations":[{"type":"blocks","target":"A-1"}],"ref":"r"}]}`, true, ""},
+		{"create_items forbidden assignee", "create_items", `{"items":[{"project":"A","title":"t","assignee":"me"}]}`, false, RunRefusedFields},
+		{"create_items unknown field", "create_items", `{"items":[{"project":"A","title":"t","estimate_minutes":5}]}`, false, RunRefusedUnknownField},
+		{"split_item allowed", "split_item", `{"anything":1}`, true, ""},
+		{"split_item allowed without input", "split_item", ``, true, ""},
+		{"relate_items allowed", "relate_items", `not json`, true, ""},
+		{"add_comments allowed", "add_comments", `{"comments":[{"item":"A-1","body":"x"}]}`, true, ""},
+		{"add_comments empty edits", "add_comments", `{"comments":[],"edits":[]}`, true, ""},
+		{"add_comments edits", "add_comments", `{"edits":[{"item":"A-1","comment_id":"c","body":"x"}]}`, false, RunRefusedCommentEdit},
+		{"add_comments unknown key", "add_comments", `{"comments":[],"delete":true}`, false, RunRefusedUnknownField},
+		{"log_time refused", "log_time", `{}`, false, RunRefusedTool},
+		{"delete refused", "delete", `{}`, false, RunRefusedTool},
+		{"unknown tool refused", "query-docs", `{}`, false, RunRefusedTool},
+		{"input not an object", "update_items", `[]`, false, RunRefusedInput},
+		{"input null", "create_items", `null`, false, RunRefusedInput},
+		{"input empty", "add_comments", ``, false, RunRefusedInput},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var input json.RawMessage
+			if tc.input != "" {
+				input = json.RawMessage(tc.input)
+			}
+			got := DecideUnattended(tc.tool, input)
+			if got.Allow != tc.wantAllow || got.Reason != tc.wantReason {
+				t.Fatalf("DecideUnattended(%s, %s) = %+v, want allow=%v reason=%q", tc.tool, tc.input, got, tc.wantAllow, tc.wantReason)
+			}
+			if got.Allow && (got.Message() != "" || got.Params != nil) {
+				t.Errorf("an allowed call has message %q and params %v, want none", got.Message(), got.Params)
+			}
+			if !got.Allow && !strings.HasSuffix(got.Message(), "Leave this change to a person and say so in your hand-off.") {
+				t.Errorf("Message() = %q, want it to end with the hand-off sentence", got.Message())
+			}
+		})
+	}
+}
+
+func TestDecideUnattended_MixedCallRefusedNamingFields(t *testing.T) {
+	input := json.RawMessage(`{"updates":[{"items":["A-1"],"priority":"high"},{"items":["A-2"],"status":"done","assignee":"me"}]}`)
+	got := DecideUnattended("update_items", input)
+	if got.Allow || got.Reason != RunRefusedFields {
+		t.Fatalf("got %+v, want a %q refusal", got, RunRefusedFields)
+	}
+	want := map[string]string{"tool": "update_items", "fields": "assignee, status"}
+	if !reflect.DeepEqual(got.Params, want) {
+		t.Fatalf("Params = %v, want %v", got.Params, want)
+	}
+	for _, field := range []string{"status", "assignee"} {
+		if !strings.Contains(got.Message(), field) {
+			t.Errorf("Message() = %q, want it to name %s", got.Message(), field)
+		}
+	}
+}
+
+// A forbidden field outranks an unknown one, whichever element comes first.
+func TestDecideUnattended_ForbiddenFieldOutranksUnknown(t *testing.T) {
+	input := json.RawMessage(`{"updates":[{"items":["A-1"],"colour":"red"},{"items":["A-2"],"status":"done"}]}`)
+	got := DecideUnattended("update_items", input)
+	if got.Reason != RunRefusedFields || got.Params["fields"] != "status" {
+		t.Fatalf("got %+v, want a %q refusal naming status", got, RunRefusedFields)
+	}
+}
+
+func TestDecideUnattended_UnknownFieldRefused(t *testing.T) {
+	got := DecideUnattended("update_items", json.RawMessage(`{"updates":[{"items":["A-1"],"colour":"red"}]}`))
+	if got.Allow || got.Reason != RunRefusedUnknownField || got.Params["field"] != "colour" || got.Params["tool"] != "update_items" {
+		t.Fatalf("got %+v, want an %q refusal naming colour", got, RunRefusedUnknownField)
+	}
+	if !strings.Contains(got.Message(), "colour") {
+		t.Errorf("Message() = %q, want it to name colour", got.Message())
+	}
+}
+
+func TestDecideUnattended_CommentEditsRefused(t *testing.T) {
+	if got := DecideUnattended("add_comments", json.RawMessage(`{"comments":[{"item":"A-1","body":"x"}]}`)); !got.Allow {
+		t.Fatalf("adding a comment: got %+v, want allowed", got)
+	}
+	got := DecideUnattended("add_comments", json.RawMessage(`{"edits":[{"item":"A-1","comment_id":"c","body":"x"}]}`))
+	if got.Allow || got.Reason != RunRefusedCommentEdit || got.Params != nil {
+		t.Fatalf("editing a comment: got %+v, want a %q refusal with no params", got, RunRefusedCommentEdit)
+	}
+}
+
+func TestDecideUnattended_MissingInputRefused(t *testing.T) {
+	got := DecideUnattended("update_items", nil)
+	if got.Allow || got.Reason != RunRefusedInput || got.Params["tool"] != "update_items" {
+		t.Fatalf("got %+v, want an %q refusal", got, RunRefusedInput)
+	}
+}
+
+func TestDecideUnattended_OtherToolsRefused(t *testing.T) {
+	for _, tool := range []string{"log_time", "update_project", "save_transition_actions", "delete", "query-docs"} {
+		got := DecideUnattended(tool, json.RawMessage(`{}`))
+		if got.Allow || got.Reason != RunRefusedTool || got.Params["tool"] != tool {
+			t.Errorf("%s: got %+v, want a %q refusal", tool, got, RunRefusedTool)
+		}
+	}
+}
+
+// mcp/ is its own Go module, so nothing compiles between the tools it
+// registers and unattendedTools. These tests read its checked-in files, so a
+// new tool or field fails a test instead of being silently refused.
+const mcpDir = "../../../mcp/"
+
+func TestDecideUnattended_ClassifiesEveryAssistantWriteTool(t *testing.T) {
+	raw, err := os.ReadFile(mcpDir + "toolset.json")
+	if err != nil {
+		t.Fatalf("reading toolset.json: %v", err)
+	}
+	var f struct {
+		Tools []struct {
+			Name string   `json:"name"`
+			Kind string   `json:"kind"`
+			Sets []string `json:"sets"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("parsing toolset.json: %v", err)
+	}
+	seen := 0
+	for _, tool := range f.Tools {
+		if !slices.Contains(tool.Sets, "assistant") || (tool.Kind != "write" && tool.Kind != "delete") {
+			continue
+		}
+		seen++
+		if _, ok := unattendedTools[tool.Name]; !ok {
+			t.Errorf("%s (%s tool of the assistant set) is not in unattendedTools: classify it as allowed, refused or inspected", tool.Name, tool.Kind)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("toolset.json has no write or delete tool in the assistant set")
+	}
+	// Every row is a tool that still exists, so a removed tool leaves no stale row.
+	for name := range unattendedTools {
+		found := false
+		for _, tool := range f.Tools {
+			if tool.Name == name && slices.Contains(tool.Sets, "assistant") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("unattendedTools names %s, which the assistant set does not have", name)
+		}
+	}
+}
+
+var schemaProperty = regexp.MustCompile(`(?m)^"([a-z_]+)":\{`)
+
+// schemaProperties returns the properties a tool's schema source starts a line
+// with, less the names in nested.
+func schemaProperties(t *testing.T, file string, nested ...string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(mcpDir + file)
+	if err != nil {
+		t.Fatalf("reading %s: %v", file, err)
+	}
+	var out []string
+	for _, m := range schemaProperty.FindAllStringSubmatch(string(raw), -1) {
+		if !slices.Contains(nested, m[1]) {
+			out = append(out, m[1])
+		}
+	}
+	if len(out) == 0 {
+		t.Fatalf("%s: found no schema property; has its layout changed?", file)
+	}
+	return out
+}
+
+func TestDecideUnattended_ClassifiesEveryUpdateItemsField(t *testing.T) {
+	for _, p := range schemaProperties(t, "tool_update_items.go") {
+		if !slices.Contains(updateItemsFields, p) && !slices.Contains(unattendedForbiddenFields, p) {
+			t.Errorf("update_items property %q is neither allowed nor forbidden for an unattended run", p)
+		}
+	}
+}
+
+func TestDecideUnattended_ClassifiesEveryCreateItemsField(t *testing.T) {
+	// "target" is a property of a relation, not of an item.
+	for _, p := range schemaProperties(t, "tool_create_items.go", "target") {
+		if !slices.Contains(createItemsFields, p) && !slices.Contains(unattendedForbiddenFields, p) {
+			t.Errorf("create_items property %q is neither allowed nor forbidden for an unattended run", p)
+		}
+	}
+}

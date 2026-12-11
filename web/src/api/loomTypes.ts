@@ -53,6 +53,13 @@ export interface Wait {
   detail: string
 }
 
+/** The page a session wrote for the person: the screen's file, its change stamp, and whether it shows the latest state. */
+export interface Mockup {
+  screen: string
+  changed: string
+  fresh: boolean
+}
+
 /** Loom's Session object, as GET /sessions/{id} sends it (the fields Weaver reads). */
 export interface Session {
   id: number
@@ -69,6 +76,7 @@ export interface Session {
   jobs: { id: number; state: string }[] | null
   verdict?: StopVerdict
   gist?: string
+  mockup?: Mockup | null
 }
 
 export interface MdNode {

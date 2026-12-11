@@ -2632,6 +2632,8 @@
   "agentMockup.label": "原型",
   "agentMockup.frameTitle": "原型：{{screen}}",
   "agentMockup.reload": "重新加载原型",
+  "agentMockup.widen": "放大原型",
+  "agentMockup.showChat": "显示聊天",
   "agentMockup.loadFailed": "无法加载原型。",
   "agentWorkspace.title": "代理工作区",
   "agentWorkspace.openItem": "打开工作项",

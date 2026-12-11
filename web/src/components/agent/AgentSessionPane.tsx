@@ -1,4 +1,4 @@
-import { memo, useState, type ReactElement } from 'react'
+import { memo, useState, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
@@ -25,6 +25,8 @@ interface AgentSessionPaneProps {
   namespace: string
   projectKey: string
   itemNumber: number
+  /** Shown in the conversation's place while the session is live (the Agents workspace's widened mockup); the dock passes none. */
+  cover?: ReactNode
 }
 
 /**
@@ -32,7 +34,7 @@ interface AgentSessionPaneProps {
  * conversation, asks and reply box. Key it by item, so its local state resets on a switch of item.
  * Memoized on its plain props, so the dock's re-render on each poll of its lists passes it by.
  */
-export const AgentSessionPane = memo(function AgentSessionPane({ namespace, projectKey, itemNumber }: AgentSessionPaneProps): ReactElement {
+export const AgentSessionPane = memo(function AgentSessionPane({ namespace, projectKey, itemNumber, cover }: AgentSessionPaneProps): ReactElement {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
@@ -170,6 +172,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
                 session={loom}
                 readOnly={closingNow || !roleKnown}
                 canAnswer={canManage || !roleKnown}
+                cover={cover}
                 replyDraft={{ initialText: getDraft(session.id), onTextChange: (text) => saveDraft(session.id, text) }}
               />
             ) : (

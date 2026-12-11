@@ -2632,6 +2632,8 @@
   "agentMockup.label": "목업",
   "agentMockup.frameTitle": "목업: {{screen}}",
   "agentMockup.reload": "목업 새로고침",
+  "agentMockup.widen": "목업 확대",
+  "agentMockup.showChat": "채팅 보기",
   "agentMockup.loadFailed": "목업을 불러오지 못했습니다.",
   "agentWorkspace.title": "에이전트 작업 공간",
   "agentWorkspace.openItem": "항목 열기",

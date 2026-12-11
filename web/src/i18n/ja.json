@@ -2632,6 +2632,8 @@
   "agentMockup.label": "モックアップ",
   "agentMockup.frameTitle": "モックアップ: {{screen}}",
   "agentMockup.reload": "モックアップを再読み込み",
+  "agentMockup.widen": "モックアップを拡大",
+  "agentMockup.showChat": "チャットを表示",
   "agentMockup.loadFailed": "モックアップを読み込めませんでした。",
   "agentWorkspace.title": "エージェントワークスペース",
   "agentWorkspace.openItem": "アイテムを開く",

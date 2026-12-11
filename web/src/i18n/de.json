@@ -2632,6 +2632,8 @@
   "agentMockup.label": "Entwurf",
   "agentMockup.frameTitle": "Entwurf: {{screen}}",
   "agentMockup.reload": "Entwurf neu laden",
+  "agentMockup.widen": "Entwurf vergrößern",
+  "agentMockup.showChat": "Chat anzeigen",
   "agentMockup.loadFailed": "Der Entwurf konnte nicht geladen werden.",
   "agentWorkspace.title": "Agenten-Arbeitsbereich",
   "agentWorkspace.openItem": "Element öffnen",

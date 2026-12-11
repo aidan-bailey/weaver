@@ -19,10 +19,12 @@ interface AgentItemHeaderProps {
   rowTitle?: string
   descriptionOpen: boolean
   onToggleDescription: () => void
+  /** Below xl, while the agent has a mockup: opens it. `fresh` puts a dot on the button. */
+  mockupButton?: { fresh: boolean; onClick: () => void }
 }
 
 /** The shown agent's item: its display ID and title, a link to the item, and its description behind a disclosure. */
-export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescription }: AgentItemHeaderProps): ReactElement {
+export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescription, mockupButton }: AgentItemHeaderProps): ReactElement {
   const { t } = useTranslation()
   const regionId = useId()
   const { activeNamespace } = useNamespaceContext()
@@ -36,9 +38,19 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
       <div className="flex items-center gap-2">
         <span className={`shrink-0 font-mono text-sm ${MUTED}`}>{data?.display_id ?? `${item.projectKey}-${item.itemNumber}`}</span>
         {title !== undefined && <h2 className="min-w-0 line-clamp-2 break-words text-base font-semibold text-gray-900 dark:text-gray-100">{title}</h2>}
+        {mockupButton && (
+          <button
+            type="button"
+            onClick={mockupButton.onClick}
+            className={`relative ml-auto shrink-0 rounded-md border px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 ${BORDER}`}
+          >
+            {t('agentMockup.label')}
+            {mockupButton.fresh && <span aria-hidden className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-indigo-500" />}
+          </button>
+        )}
         <Link
           to={itemPath(item.namespace, item.projectKey, item.itemNumber)}
-          className="ml-auto flex shrink-0 items-center gap-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400"
+          className={`${mockupButton ? '' : 'ml-auto '}flex shrink-0 items-center gap-1 text-sm text-indigo-600 hover:underline dark:text-indigo-400`}
         >
           {t('agentWorkspace.openItem')}
           <ArrowUpRight className="h-4 w-4" aria-hidden />

@@ -2737,6 +2737,8 @@
   "agentMockup.label": "Mockup",
   "agentMockup.frameTitle": "Mockup: {{screen}}",
   "agentMockup.reload": "Reload the mockup",
+  "agentMockup.widen": "Widen the mockup",
+  "agentMockup.showChat": "Show chat",
   "agentMockup.loadFailed": "Couldn't load the mockup.",
   "agentWorkspace.title": "Agent workspace",
   "agentWorkspace.openItem": "Open item",

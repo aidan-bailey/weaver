@@ -2632,6 +2632,8 @@
   "agentMockup.label": "Maqueta",
   "agentMockup.frameTitle": "Maqueta: {{screen}}",
   "agentMockup.reload": "Recargar la maqueta",
+  "agentMockup.widen": "Ampliar la maqueta",
+  "agentMockup.showChat": "Mostrar el chat",
   "agentMockup.loadFailed": "No se pudo cargar la maqueta.",
   "agentWorkspace.title": "Espacio de agentes",
   "agentWorkspace.openItem": "Abrir el elemento",

@@ -1,5 +1,5 @@
 // Ported from loom internal/web/ui/src/panels/turns/Conversation.tsx @ e68262ec.
-import { useEffect, useLayoutEffect, useRef, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Session } from '@/api/loomTypes'
 import { Button } from '@/components/ui/Button'
@@ -40,9 +40,11 @@ interface AgentConversationProps {
   canAnswer?: boolean
   /** The reply box's kept draft, when the host stores one. */
   replyDraft?: { initialText: string; onTextChange: (text: string) => void }
+  /** Shown in the turns' place, above the asks and the reply box; the turns stay mounted, hidden. */
+  cover?: ReactNode
 }
 
-export function AgentConversation({ projectKey, itemNumber, namespace, session, readOnly = false, canAnswer = true, replyDraft }: AgentConversationProps): ReactElement {
+export function AgentConversation({ projectKey, itemNumber, namespace, session, readOnly = false, canAnswer = true, replyDraft, cover }: AgentConversationProps): ReactElement {
   const { t } = useTranslation()
   const working = session.status === 'Running'
   const { held, landed, error, load } = useAgentTurns(projectKey, itemNumber, working, namespace)
@@ -78,6 +80,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
         onScroll={() => {
           if (pane.current !== null) metrics.current = measure(pane.current)
         }}
+        hidden={cover != null}
         className="min-h-24 flex-1 overflow-y-auto overscroll-contain pr-1"
       >
         {held !== undefined && held.skipped > 0 && <p className={`text-xs ${MUTED}`}>{t('agent.turns.skipped')}</p>}
@@ -102,6 +105,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
           </p>
         )}
       </div>
+      {cover}
       {/* A disabled fieldset disables every button and field inside it. It shrinks before the turns above lose
           their minimum height: the needs-you box scrolls inside itself, and the reply box always shows whole. */}
       <fieldset disabled={readOnly} className="m-0 flex min-h-0 min-w-0 flex-col gap-3 border-0 p-0">

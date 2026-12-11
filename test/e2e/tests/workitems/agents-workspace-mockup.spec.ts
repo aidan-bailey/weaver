@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { loomSessionId, setStubMockup, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import { clearStubMockup, loomSessionId, setStubMockup, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -119,9 +119,15 @@ test.describe('Agents workspace mockup', () => {
       expect(page.url()).toBe(url);
       expect(await page.evaluate(() => (window as unknown as { __marker?: number }).__marker)).toBe(1);
 
-      const reread = page.waitForRequest(isMockupGet);
+      const reads: string[] = [];
+      page.on('request', (r) => {
+        if (isMockupGet(r)) reads.push(r.url());
+      });
       await column.getByRole('button', { name: 'Reload the mockup', exact: true }).click();
-      await reread;
+      await expect(frame.getByRole('heading', { name: 'Now which colours?' })).toBeVisible({ timeout: 15000 });
+      // A short bounded settle: a second read would have started by now.
+      await page.waitForTimeout(1000);
+      expect(reads).toHaveLength(1);
     });
   });
 
@@ -156,6 +162,85 @@ test.describe('Agents workspace mockup', () => {
       await expect(page.getByText(text, { exact: true })).toBeVisible({ timeout: 15000 });
       await page.waitForTimeout(2000);
       expect(reads).toEqual([]);
+    });
+  });
+
+  test("widening gives the mockup the conversation's place", async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: fullPage('Which layout works better?') });
+      await page.goto(path);
+      const column = columnOf(page);
+      await expect(column).toBeVisible({ timeout: 15000 });
+      const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
+      await reply.fill('half a thought');
+      await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
+
+      await expect(column).toBeVisible();
+      await expect(page.getByText(FIRST_TURN)).toBeHidden();
+      await expect(page.getByText(FIRST_TURN)).toHaveCount(1);
+      await expect(reply).toBeVisible();
+      await expect(reply).toHaveValue('half a thought');
+      await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toHaveCount(0);
+
+      await column.getByRole('button', { name: 'Show chat', exact: true }).click();
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect(reply).toHaveValue('half a thought');
+      await expect(column).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toBeVisible();
+      // Beside the chat again: the column is to the right of the turn.
+      const turnBox = await page.getByText(FIRST_TURN).boundingBox();
+      const columnBox = await column.boundingBox();
+      expect(columnBox!.x).toBeGreaterThan(turnBox!.x + turnBox!.width - 1);
+    });
+  });
+
+  test('below xl a button opens the mockup', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: fullPage('Which layout works better?') });
+      await page.goto(path);
+      const button = page.getByRole('button', { name: 'Mockup', exact: true });
+      await expect(button).toHaveCount(1, { timeout: 15000 });
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect(columnOf(page)).toHaveCount(0);
+
+      await button.click();
+      const column = columnOf(page);
+      await expect(column).toBeVisible();
+      await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
+      await expect(page.getByText(FIRST_TURN)).toBeHidden();
+      await expect(page.getByRole('textbox', { name: 'Reply', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Mockup', exact: true })).toHaveCount(0);
+
+      await column.getByRole('button', { name: 'Show chat', exact: true }).click();
+      await expect(columnOf(page)).toHaveCount(0);
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Mockup', exact: true })).toHaveCount(1);
+    });
+  });
+
+  test('when the screen goes, the chat comes back', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: fullPage('Which layout works better?') });
+      await page.goto(path);
+      const column = columnOf(page);
+      await expect(column).toBeVisible({ timeout: 15000 });
+      await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
+      await expect(page.getByText(FIRST_TURN)).toBeHidden();
+
+      await clearStubMockup(request, sessionId);
+      await expect(column).toHaveCount(0, { timeout: 20000 });
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+
+      // A screen that comes later does not open widened.
+      await setStubMockup(request, sessionId, { screen: 'next.html', html: fullPage('A later screen') });
+      await expect(column).toBeVisible({ timeout: 20000 });
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toBeVisible();
     });
   });
 });

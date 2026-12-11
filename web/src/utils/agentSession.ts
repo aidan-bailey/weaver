@@ -120,9 +120,15 @@ export function groupArchiveChats(chats: AgentChat[]): ArchiveChatGroup[] {
   return [...groups.values(), ...orphans.values()]
 }
 
-/** agentPollMs is the refetch interval for an item's session view; false stops polling. */
+/**
+ * agentPollMs is the refetch interval for an item's session view; false stops polling. An ended
+ * session keeps polling while a queued start waits on the worker, which starts the next session or
+ * fails the start without any request of the user's.
+ */
 export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean): number | false {
-  if (!view || !isLive(view.session)) return false
+  if (!view) return false
+  const startPending = view.queued_start?.state === 'queued' || view.queued_start?.state === 'starting'
+  if (!isLive(view.session) && !startPending) return false
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
 }
 

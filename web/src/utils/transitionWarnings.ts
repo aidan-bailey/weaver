@@ -70,7 +70,10 @@ export function formatTransitionActionEvent(
     number: m.action_number,
     action: t(`admin.workflowActions.types.${m.action_type}`),
   }
-  if (event.event_type === EVENT_RUN) return t('activity.transitionActionRun', params)
+  if (event.event_type === EVENT_RUN) {
+    // A start queued behind the closing session; the run event of its start follows (outcome 'started').
+    return t(m.outcome === 'queued' ? 'activity.transitionActionQueued' : 'activity.transitionActionRun', params)
+  }
   return t('activity.transitionActionFailed', {
     ...params,
     reason: reasonText(m.reason, m.reason_params as Record<string, unknown> | undefined, t),

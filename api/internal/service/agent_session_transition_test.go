@@ -24,8 +24,14 @@ func (e *asEnv) apply(t *testing.T, actionType, policy, prompt string) (*Session
 	t.Helper()
 	mover := e.starter(model.ProjectRoleMember)
 	d, err := e.svc.ApplyTransitionAction(context.Background(), mover, "PROJ", 23,
-		model.TransitionAction{ActionType: actionType, SessionPolicy: policy}, prompt)
+		model.TransitionAction{ActionType: actionType, SessionPolicy: policy}, prompt, testMove)
 	return d, err, mover
+}
+
+// testMove is the move asEnv.apply and the other direct calls run actions for.
+var testMove = ActionMove{
+	WorkflowID: uuid.MustParse("5a0c3b52-6f4e-4c5a-9a53-0f3c1f2d7e11"),
+	From:       "triage", To: "design", FromName: "Triage", ToName: "Design", ActionNumber: 2,
 }
 
 // seed puts the item's session in state and returns its stored row (nil for
@@ -74,10 +80,15 @@ type transitionCell struct {
 }
 
 func policyCells(action, policy string) []transitionCell {
+	// A start on a closing session queues; a prompt on one is refused.
+	closing := transitionCell{"closing", "", "agent_session_closing", 0, 0, 0}
+	if action == model.TransitionActionStartSession {
+		closing = transitionCell{"closing", DispatchQueued, "", 0, 0, 0}
+	}
 	reuseOrNew := []transitionCell{
 		{"none", DispatchStarted, "", 1, 0, 0}, {"ended", DispatchStarted, "", 1, 0, 0},
 		{"Ready", DispatchPrompted, "", 0, 1, 1}, {"Running", DispatchPrompted, "", 0, 1, 1}, {"Prompting", DispatchPrompted, "", 0, 1, 1},
-		{"closing", "", "agent_session_closing", 0, 0, 0}, {"no-loom-id", "", "agent_session_starting", 0, 0, 0},
+		closing, {"no-loom-id", "", "agent_session_starting", 0, 0, 0},
 		{"Loading", "", "agent_session_starting", 0, 1, 0},
 		{"Paused", "", "agent_session_paused", 0, 1, 0}, {"Recoverable", "", "agent_session_paused", 0, 1, 0},
 	}
@@ -94,7 +105,7 @@ func policyCells(action, policy string) []transitionCell {
 	case policy == model.SessionPolicyNew:
 		cells := []transitionCell{
 			{"none", DispatchStarted, "", 1, 0, 0}, {"ended", DispatchStarted, "", 1, 0, 0},
-			{"closing", "", "agent_session_closing", 0, 0, 0},
+			closing,
 		}
 		for _, s := range []string{"Ready", "Running", "Prompting", "no-loom-id", "Loading", "Paused", "Recoverable"} {
 			cells = append(cells, transitionCell{s, "", "transition_action_session_active", 0, 0, 0})
@@ -215,6 +226,13 @@ func TestApplyTransitionAction_PolicyTable(t *testing.T) {
 					}
 					if !d.FinalPrompt {
 						t.Error("FinalPrompt = false")
+					}
+				case DispatchQueued:
+					if d.RowID != seeded.ID {
+						t.Error("queued reports another row")
+					}
+					if q := e.queue.rows[e.item.ID]; q == nil || q.AfterSessionID != seeded.ID {
+						t.Errorf("queued row %+v", q)
 					}
 				case DispatchNoop:
 					want := uuid.Nil
@@ -467,7 +485,7 @@ func TestApplyTransitionAction_Validation(t *testing.T) {
 	run := func(t *testing.T, svcFor func(e *asEnv) *AgentSessionService, action model.TransitionAction, prompt string) (*asEnv, error) {
 		e := newASEnv(t)
 		rows := len(e.sessions.rows)
-		_, err := svcFor(e).ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, action, prompt)
+		_, err := svcFor(e).ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, action, prompt, testMove)
 		untouched(t, e, rows)
 		return e, err
 	}
@@ -550,7 +568,7 @@ func TestApplyTransitionAction_Validation(t *testing.T) {
 				e := newASEnv(t)
 				e.seed(t, "Ready")
 				rows, sent := len(e.sessions.rows), len(e.loom.sent)
-				_, err := e.svc.ApplyTransitionAction(context.Background(), e.user(who.role), "PROJ", 23, a, startPrompt)
+				_, err := e.svc.ApplyTransitionAction(context.Background(), e.user(who.role), "PROJ", 23, a, startPrompt, testMove)
 				if !errors.Is(err, who.want) {
 					t.Fatalf("err = %v, want %v", err, who.want)
 				}
@@ -636,7 +654,7 @@ func TestApplyTransitionAction_PostOutputNote(t *testing.T) {
 		run := func(t *testing.T, e *asEnv, actionType, policy, prompt string) {
 			t.Helper()
 			_, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
-				model.TransitionAction{ActionType: actionType, SessionPolicy: policy, PostOutputAsComment: post}, prompt)
+				model.TransitionAction{ActionType: actionType, SessionPolicy: policy, PostOutputAsComment: post}, prompt, testMove)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -724,7 +742,7 @@ func TestApplyTransitionAction_HomeRepoSwitch(t *testing.T) {
 				e.home.repo = home
 			}
 			_, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
-				model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew, AllowHomeRepo: c.allowHome}, startPrompt)
+				model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew, AllowHomeRepo: c.allowHome}, startPrompt, testMove)
 			if c.wantKey != "" {
 				if asKey(err) != c.wantKey {
 					t.Fatalf("err %v, want key %s", err, c.wantKey)
@@ -741,5 +759,141 @@ func TestApplyTransitionAction_HomeRepoSwitch(t *testing.T) {
 				t.Fatalf("loom creates %+v", e.loom.created)
 			}
 		})
+	}
+}
+
+// A start on a closing session is queued behind it, with every start input
+// taken from the action and the move.
+func TestApplyTransitionAction_StartOnClosingQueues(t *testing.T) {
+	e := newASEnv(t)
+	closing := e.seed(t, "closing")
+	created := len(e.loom.created)
+	mover := e.starter(model.ProjectRoleMember)
+	actionID := uuid.New()
+	action := model.TransitionAction{ID: actionID, ActionType: model.TransitionActionStartSession,
+		SessionPolicy: model.SessionPolicyNew, PostOutputAsComment: true, Position: 3}
+
+	d, err := e.svc.ApplyTransitionAction(context.Background(), mover, "PROJ", 23, action, "  "+startPrompt+"  ", testMove)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Outcome != DispatchQueued || d.RowID != closing.ID {
+		t.Fatalf("dispatch %+v, want queued on the closing row", d)
+	}
+	if n := len(e.loom.created) - created; n != 0 {
+		t.Errorf("loom creates = %d, want 0", n)
+	}
+	q := e.queue.rows[e.item.ID]
+	if q == nil {
+		t.Fatal("nothing queued")
+	}
+	if q.ID == uuid.Nil || q.ID.Version() != 7 {
+		t.Errorf("ID = %v, want a UUIDv7", q.ID)
+	}
+	if q.Prompt != startPrompt || !q.PostOutput || q.AfterSessionID != closing.ID || q.RequestedBy != mover.UserID ||
+		q.WorkItemID != e.item.ID || q.State != model.AgentQueuedStartQueued {
+		t.Errorf("queued start %+v", q)
+	}
+	if q.ActionID == nil || *q.ActionID != actionID || q.ActionType != model.TransitionActionStartSession || q.ActionPosition != 3 {
+		t.Errorf("action fields %+v", q)
+	}
+	if q.WorkflowID == nil || *q.WorkflowID != testMove.WorkflowID || q.FromStatus != "triage" || q.ToStatus != "design" ||
+		q.FromName != "Triage" || q.ToName != "Design" || q.ActionNumber != 2 {
+		t.Errorf("move fields %+v", q)
+	}
+}
+
+func TestApplyTransitionAction_EndCancelsQueuedStart(t *testing.T) {
+	for _, state := range []string{model.AgentQueuedStartQueued, model.AgentQueuedStartFailed} {
+		t.Run(state, func(t *testing.T) {
+			e := newASEnv(t)
+			closing := e.seed(t, "closing")
+			e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, AfterSessionID: closing.ID, State: state}
+
+			d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+			if err != nil || d.Outcome != DispatchNoop {
+				t.Fatalf("dispatch %+v, err %v", d, err)
+			}
+			_, held := e.queue.rows[e.item.ID]
+			if want := state == model.AgentQueuedStartFailed; held != want {
+				t.Errorf("row held = %v, want %v", held, want)
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_QueueRefusedWhileStarting(t *testing.T) {
+	e := newASEnv(t)
+	closing := e.seed(t, "closing")
+	e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, AfterSessionID: closing.ID,
+		State: model.AgentQueuedStartStarting}
+
+	_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+	if asKey(err) != "agent_session_starting" || !errors.Is(err, model.ErrConflict) {
+		t.Fatalf("err = %v (key %q), want a conflict with key agent_session_starting", err, asKey(err))
+	}
+	if e.queue.rows[e.item.ID].State != model.AgentQueuedStartStarting {
+		t.Error("the starting row was replaced")
+	}
+}
+
+func TestApplyTransitionAction_QueueStoreError(t *testing.T) {
+	e := newASEnv(t)
+	e.seed(t, "closing")
+	e.queue.upsertErr = errors.New("db down")
+	_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)
+	if err == nil || !strings.Contains(err.Error(), "db down") || asKey(err) != "" {
+		t.Fatalf("err = %v, want the wrapped store error without a key", err)
+	}
+}
+
+// Moving back and forth while the first close runs keeps one queued start: each
+// end cancels the one before it.
+func TestApplyTransitionAction_RepeatedMoveOneQueuedStart(t *testing.T) {
+	e := newASEnv(t)
+	e.seed(t, "Ready")
+	steps := []struct {
+		actionType, policy, want string
+	}{
+		{model.TransitionActionEndSession, model.SessionPolicyEnd, DispatchCloseRequested},
+		{model.TransitionActionStartSession, model.SessionPolicyNew, DispatchQueued},
+		{model.TransitionActionEndSession, model.SessionPolicyEnd, DispatchNoop},
+		{model.TransitionActionStartSession, model.SessionPolicyNew, DispatchQueued},
+	}
+	var ids []uuid.UUID
+	for i, st := range steps {
+		d, err, _ := e.apply(t, st.actionType, st.policy, startPrompt)
+		if err != nil || d.Outcome != st.want {
+			t.Fatalf("step %d: %+v, %v, want %s", i, d, err, st.want)
+		}
+		if q := e.queue.rows[e.item.ID]; q != nil {
+			ids = append(ids, q.ID)
+		} else {
+			ids = append(ids, uuid.Nil)
+		}
+	}
+	if len(e.queue.rows) != 1 {
+		t.Fatalf("queued starts = %d, want 1", len(e.queue.rows))
+	}
+	if ids[1] == uuid.Nil || ids[2] != uuid.Nil || ids[3] == uuid.Nil || ids[1] == ids[3] {
+		t.Errorf("queued IDs by step = %v, want the second start's row to replace the first's, cancelled between", ids)
+	}
+}
+
+func TestApplyTransitionAction_NoQueueRepoKeepsClosingError(t *testing.T) {
+	e := newASEnv(t)
+	deps := e.deps(e.loom)
+	deps.QueuedStarts = nil
+	e.svc = NewAgentSessionService(deps)
+	e.seed(t, "closing")
+
+	for _, policy := range []string{model.SessionPolicyNew, model.SessionPolicyReuseOrNew} {
+		_, err, _ := e.apply(t, model.TransitionActionStartSession, policy, startPrompt)
+		if asKey(err) != "agent_session_closing" {
+			t.Fatalf("%s: err = %v", policy, err)
+		}
+	}
+	if d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt); err != nil || d.Outcome != DispatchNoop {
+		t.Fatalf("end on a closing session: %+v, %v", d, err)
 	}
 }

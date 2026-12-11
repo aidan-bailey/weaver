@@ -363,6 +363,7 @@ func main() {
 		KeyMinter:         authService,
 		KeyRevoker:        apiKeyRepo,
 		Env:               agentEnvService,
+		QueuedStarts:      repository.NewAgentQueuedStartRepository(db),
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
 		WrapUpProjects:    projectRepo,

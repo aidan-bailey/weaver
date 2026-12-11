@@ -93,6 +93,18 @@ describe('isLive and agentPollMs', () => {
     expect(agentPollMs(null, true)).toBe(false)
     expect(agentPollMs(undefined, false)).toBe(false)
   })
+  it('keeps polling an ended session while a queued start waits on the worker', () => {
+    const ended = row({ ended_at: 'x' })
+    const withStart = (state: 'queued' | 'starting' | 'failed' | null): AgentSessionView => ({
+      session: ended,
+      loom: null,
+      queued_start: state && { state, to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: state === 'failed' ? 'queued_start_item_moved' : null },
+    })
+    expect(agentPollMs(withStart('queued'), true)).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(withStart('starting'), false)).toBe(AGENT_POLL_IDLE_MS)
+    expect(agentPollMs(withStart('failed'), true)).toBe(false)
+    expect(agentPollMs(withStart(null), true)).toBe(false)
+  })
 })
 
 describe('agentRepoChoices', () => {

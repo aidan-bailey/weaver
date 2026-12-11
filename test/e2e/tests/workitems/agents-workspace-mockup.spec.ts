@@ -22,6 +22,8 @@ const fragment = (heading: string) => `<h2>${heading}</h2>${PROBE}`;
 const BLOCKED = 'storage=blocked parent=blocked fetch=blocked';
 
 const columnOf = (page: Page) => page.getByRole('region', { name: 'Mockup', exact: true });
+// The header's button below xl: its name is "Mockup", and "Mockup new" while the screen is fresh.
+const mockupButtonOf = (page: Page) => page.getByRole('button', { name: /^Mockup\b/ });
 const isMockupGet = (r: { method(): string; url(): string }) =>
   r.method() === 'GET' && new URL(r.url()).pathname.endsWith('/agent-session/mockup');
 
@@ -55,7 +57,7 @@ test.describe('Agents workspace mockup', () => {
       await read;
       await expect(page.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
       await expect(columnOf(page)).toHaveCount(0);
-      await expect(page.getByRole('button', { name: 'Mockup', exact: true })).toHaveCount(0);
+      await expect(mockupButtonOf(page)).toHaveCount(0);
     });
   });
 
@@ -214,13 +216,48 @@ test.describe('Agents workspace mockup', () => {
     });
   });
 
+  test('widened with the earlier sessions open, the mockup still shows', async ({ page, request, testUser, testProject }) => {
+    // The worker's loom.close ticks every 30 s: one tick sends the wrap-up, the next archives the chats.
+    test.setTimeout(240_000);
+    await withAgent(request, testUser, testProject, async ({ path, itemNumber }) => {
+      const sessionUrl = `${BASE_URL}/api/v1/default/projects/${testProject.key}/items/${itemNumber}/agent-session`;
+      const headers = { Authorization: `Bearer ${testUser.token}` };
+      const closed = await request.post(`${sessionUrl}/close`, { headers, data: {} });
+      expect(closed.status()).toBe(202);
+      await expect
+        .poll(async () => ((await (await request.get(`${sessionUrl}/archives`, { headers })).json()).data ?? []).length, { timeout: 150_000 })
+        .toBe(1);
+      // A second session on the item, so the first is an earlier one.
+      await startAgentAndWait(request, testUser, testProject.key, itemNumber);
+      const sessionId = await loomSessionId(request, testUser, testProject.key, itemNumber);
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: fullPage('Which layout works better?') });
+
+      await page.goto(path);
+      const column = columnOf(page);
+      await expect(column).toBeVisible({ timeout: 15000 });
+      await page.getByRole('button', { name: 'Earlier sessions (1)', exact: true }).click();
+      await expect(page.getByRole('region', { name: 'Archived chats', exact: true })).toBeVisible();
+
+      await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
+      await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
+      await expect(column.locator('iframe')).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Archived chats', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^Earlier sessions/ })).toHaveCount(0);
+
+      // Back to the chat column: the earlier sessions are where the reader left them.
+      await column.getByRole('button', { name: 'Show chat', exact: true }).click();
+      await expect(page.getByRole('region', { name: 'Archived chats', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Back to the chat', exact: true })).toBeVisible();
+    });
+  });
+
   test('below xl a button opens the mockup', async ({ page, request, testUser, testProject }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1024, height: 768 });
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
       await setStubMockup(request, sessionId, { screen: 'layout.html', html: fullPage('Which layout works better?') });
       await page.goto(path);
-      const button = page.getByRole('button', { name: 'Mockup', exact: true });
+      const button = mockupButtonOf(page);
       await expect(button).toHaveCount(1, { timeout: 15000 });
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
       await expect(columnOf(page)).toHaveCount(0);
@@ -231,12 +268,12 @@ test.describe('Agents workspace mockup', () => {
       await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
       await expect(page.getByText(FIRST_TURN)).toBeHidden();
       await expect(page.getByRole('textbox', { name: 'Reply', exact: true })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Mockup', exact: true })).toHaveCount(0);
+      await expect(mockupButtonOf(page)).toHaveCount(0);
 
       await column.getByRole('button', { name: 'Show chat', exact: true }).click();
       await expect(columnOf(page)).toHaveCount(0);
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Mockup', exact: true })).toHaveCount(1);
+      await expect(mockupButtonOf(page)).toHaveCount(1);
     });
   });
 

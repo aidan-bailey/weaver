@@ -2635,6 +2635,7 @@
   "agentMockup.widen": "放大原型",
   "agentMockup.showChat": "显示聊天",
   "agentMockup.loadFailed": "无法加载原型。",
+  "agentMockup.fresh": "新",
   "agentWorkspace.title": "代理工作区",
   "agentWorkspace.openItem": "打开工作项",
   "agentWorkspace.backToList": "返回你的代理",

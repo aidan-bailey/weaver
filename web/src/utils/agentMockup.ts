@@ -27,12 +27,13 @@ export function mockupFrameProps(html: string): { sandbox: 'allow-scripts'; srcD
 }
 
 /**
- * agentMockupQueryKey is the key of one screen's page. It sits beside the session view's key, not under
- * it, so a session poll never refetches the page, and `changed` (the screen's change stamp) keeps a
- * rewritten screen's page apart from the old one.
+ * agentMockupQueryKey is the key of one screen's page. It is rooted outside `projects` and outside the session
+ * view's key: the broad invalidations under `projects` (after an assistant turn, an item edit, a namespace reset)
+ * refetch every active query beneath them whatever its stale time, and a refetch can swap a good frame for an
+ * error. The screen's file name and its change stamp are in the key, so a rewritten screen is a new entry.
  */
-export function agentMockupQueryKey(projectKey: string, itemNumber: number, changed: string, namespace?: string): unknown[] {
-  return namespacedKey(['projects', projectKey, 'items', itemNumber, 'agent-mockup', changed], namespace)
+export function agentMockupQueryKey(projectKey: string, itemNumber: number, screen: string, changed: string, namespace?: string): unknown[] {
+  return namespacedKey(['agent-mockup', projectKey, itemNumber, screen, changed], namespace)
 }
 
 /** mockupOf is the mockup of a live session's view, or null when there is none to show. */

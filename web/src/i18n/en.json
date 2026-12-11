@@ -2740,6 +2740,7 @@
   "agentMockup.widen": "Widen the mockup",
   "agentMockup.showChat": "Show chat",
   "agentMockup.loadFailed": "Couldn't load the mockup.",
+  "agentMockup.fresh": "new",
   "agentWorkspace.title": "Agent workspace",
   "agentWorkspace.openItem": "Open item",
   "agentWorkspace.backToList": "Back to your agents",

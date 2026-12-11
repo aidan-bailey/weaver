@@ -2635,6 +2635,7 @@
   "agentMockup.widen": "목업 확대",
   "agentMockup.showChat": "채팅 보기",
   "agentMockup.loadFailed": "목업을 불러오지 못했습니다.",
+  "agentMockup.fresh": "새 항목",
   "agentWorkspace.title": "에이전트 작업 공간",
   "agentWorkspace.openItem": "항목 열기",
   "agentWorkspace.backToList": "내 에이전트로 돌아가기",

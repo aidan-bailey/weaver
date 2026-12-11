@@ -114,7 +114,10 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   const archiveList = archiveCount > 0 && (
     <AgentArchives projectKey={projectKey} itemNumber={itemNumber} namespace={ns} archives={archives ?? []} />
   )
-  const earlierOpen = live && showEarlier && archiveCount > 0
+  // A cover (the widened mockup) wins over the earlier sessions: it is never mounted in a hidden container, and the
+  // earlier-sessions button is not offered under it. The choice is kept, so the list is back when the cover goes.
+  const covered = cover != null
+  const earlierOpen = live && showEarlier && archiveCount > 0 && !covered
   const link = loomSessionUrl(webUrl, session.loom_session_id)
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -127,7 +130,7 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
         {live && !closingNow && !isCloseFailed(session) && canManage && (
           <Button variant="secondary" size="sm" onClick={() => setClosing(true)}>{t('agent.close.button')}</Button>
         )}
-        {live && archiveCount > 0 && (
+        {live && archiveCount > 0 && !covered && (
           <Button variant="ghost" size="sm" aria-expanded={earlierOpen} onClick={() => setEarlierFor(showEarlier ? null : session.id)}>
             {earlierOpen ? t('agentDock.backToChat') : t('agentDock.earlier', { count: archiveCount })}
           </Button>

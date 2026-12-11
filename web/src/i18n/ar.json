@@ -2635,6 +2635,7 @@
   "agentMockup.widen": "توسيع النموذج الأولي",
   "agentMockup.showChat": "عرض المحادثة",
   "agentMockup.loadFailed": "تعذّر تحميل النموذج الأولي.",
+  "agentMockup.fresh": "جديد",
   "agentWorkspace.title": "مساحة عمل الوكلاء",
   "agentWorkspace.openItem": "فتح العنصر",
   "agentWorkspace.backToList": "العودة إلى وكلائك",

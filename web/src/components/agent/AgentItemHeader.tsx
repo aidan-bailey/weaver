@@ -19,7 +19,7 @@ interface AgentItemHeaderProps {
   rowTitle?: string
   descriptionOpen: boolean
   onToggleDescription: () => void
-  /** Below xl, while the agent has a mockup: opens it. `fresh` puts a dot on the button. */
+  /** Below xl, while the agent has a mockup: opens it. `fresh` puts a dot on the button, and "new" in its accessible name after "Mockup". */
   mockupButton?: { fresh: boolean; onClick: () => void }
 }
 
@@ -45,7 +45,12 @@ export function AgentItemHeader({ item, rowTitle, descriptionOpen, onToggleDescr
             className={`relative ml-auto shrink-0 rounded-md border px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700 ${BORDER}`}
           >
             {t('agentMockup.label')}
-            {mockupButton.fresh && <span aria-hidden className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-indigo-500" />}
+            {mockupButton.fresh && (
+              <>
+                <span aria-hidden className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-indigo-500" />
+                <span className="sr-only"> {t('agentMockup.fresh')}</span>
+              </>
+            )}
           </button>
         )}
         <Link

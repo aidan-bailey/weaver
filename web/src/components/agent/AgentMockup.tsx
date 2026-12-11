@@ -30,7 +30,7 @@ export function AgentMockup({ item, mockup, widened, onToggleWidened, className 
   const { t } = useTranslation()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
-  const { data, error, isFetching, refetch } = useAgentMockup(item.projectKey, item.itemNumber, { changed: mockup.changed, namespace: ns })
+  const { data, error, isFetching, refetch } = useAgentMockup(item.projectKey, item.itemNumber, { screen: mockup.screen, changed: mockup.changed, namespace: ns })
 
   return (
     <section aria-label={t('agentMockup.label')} className={className}>
@@ -64,7 +64,7 @@ export function AgentMockup({ item, mockup, widened, onToggleWidened, className 
         )}
       </div>
       <div className="min-h-0 flex-1">
-        {isFetching && !data ? (
+        {isFetching && (!data || error) ? (
           <div className="flex justify-center py-8">
             <Spinner />
           </div>
@@ -73,7 +73,7 @@ export function AgentMockup({ item, mockup, widened, onToggleWidened, className 
         ) : data ? (
           <iframe
             {...mockupFrameProps(data.html)}
-            key={mockup.changed}
+            key={`${mockup.screen}@${mockup.changed}`}
             title={t('agentMockup.frameTitle', { screen: mockup.screen })}
             className="h-full w-full border-0 bg-white"
           />

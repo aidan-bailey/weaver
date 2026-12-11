@@ -44,14 +44,27 @@ describe('the frame policy', () => {
 })
 
 describe('agentMockupQueryKey', () => {
-  it('keys the page outside the session key and apart for every item, namespace and screen', () => {
-    const key = agentMockupQueryKey('ADEVT', 748, 't1')
-    expect(key).toEqual(['projects', 'ADEVT', 'items', 748, 'agent-mockup', 't1'])
-    expect(agentMockupQueryKey('ADEVT', 748, 't1', 'acme')).toEqual(['namespaces', 'acme', ...key])
+  it('is rooted outside the projects and the session keys, so their invalidations pass it by', () => {
+    const key = agentMockupQueryKey('ADEVT', 748, 'layout.html', 't1')
+    expect(key).toEqual(['agent-mockup', 'ADEVT', 748, 'layout.html', 't1'])
+    expect(key.slice(0, 4)).not.toEqual(['projects', 'ADEVT', 'items', 748])
+    expect(key[0]).not.toBe('projects')
     const session = agentSessionQueryKey('ADEVT', 748)
     expect(key.slice(0, session.length)).not.toEqual(session)
-    expect(agentMockupQueryKey('ADEVT', 749, 't1')).not.toEqual(key)
-    expect(agentMockupQueryKey('ADEVT', 748, 't2')).not.toEqual(key)
+  })
+
+  it('is namespaced like the other keys', () => {
+    const key = agentMockupQueryKey('ADEVT', 748, 'layout.html', 't1')
+    expect(agentMockupQueryKey('ADEVT', 748, 'layout.html', 't1', 'acme')).toEqual(['namespaces', 'acme', ...key])
+  })
+
+  it('differs for every item, namespace, screen and change stamp', () => {
+    const key = agentMockupQueryKey('ADEVT', 748, 'layout.html', 't1')
+    expect(agentMockupQueryKey('ADEVT', 749, 'layout.html', 't1')).not.toEqual(key)
+    expect(agentMockupQueryKey('OTHER', 748, 'layout.html', 't1')).not.toEqual(key)
+    expect(agentMockupQueryKey('ADEVT', 748, 'layout.html', 't1', 'acme')).not.toEqual(key)
+    expect(agentMockupQueryKey('ADEVT', 748, 'colours.html', 't1')).not.toEqual(key)
+    expect(agentMockupQueryKey('ADEVT', 748, 'layout.html', 't2')).not.toEqual(key)
   })
 })
 

@@ -2635,6 +2635,7 @@
   "agentMockup.widen": "Entwurf vergrößern",
   "agentMockup.showChat": "Chat anzeigen",
   "agentMockup.loadFailed": "Der Entwurf konnte nicht geladen werden.",
+  "agentMockup.fresh": "neu",
   "agentWorkspace.title": "Agenten-Arbeitsbereich",
   "agentWorkspace.openItem": "Element öffnen",
   "agentWorkspace.backToList": "Zurück zu Ihren Agenten",

@@ -411,8 +411,8 @@ they differ, this list is what the code does.
 2. **Pyright is not fetched at image build.** uv keeps the Python language server (and a Python
    it needs) under the runtime `HOME` on the `serena_data` volume, so the first Python repository
    fetches it once, at its start. gopls and TypeScript's server are in the image under
-   `/opt/serena/language_servers` (read-only), and each instance's `SERENA_HOME/language_servers`
-   is a symlink to it (`SERENA_LS_DIR`). This settles the last "left to the builder" item.
+   `/opt/serena/language_servers` (read-only; `SERENA_LS_DIR`). The real run corrected how each
+   instance reaches them (item 11). This settles the last "left to the builder" item.
 3. **Pins** (`docker/Dockerfile.serena`): Serena 2.1.0 (`serena-agent` on PyPI), uv 0.13.0, gopls
    v0.21.1 (the newest that builds on Go 1.25). The image has no C compiler, so cgo packages do
    not type-check fully, and Python source distributions are refused anyway.
@@ -436,3 +436,38 @@ they differ, this list is what the code does.
    repository's Serena configuration. Both are in `api/internal/codeintel/CLAUDE.md`, with the
    tests that enforce them.
 10. **The list's temporary file is `code-intelligence.json.new`**, which the prune leaves alone.
+
+The first run against the real Serena 2.1.0 (natively, outside Docker, on 2026-12-11) changed
+five more points and left one risk open:
+
+11. **Language servers are linked one by one.** A link to the whole shared tree failed the first
+    Python instance: Serena makes `static/<Name>` for a server it fetches itself (Pyright's is
+    never fetched at build) and the tree is read-only. Each instance's
+    `SERENA_HOME/language_servers` (and its `static`) is now a real directory whose entries link
+    to the shared tree's.
+12. **Ready means usable.** Serena serves `tools/list` while its language servers start, and
+    keeps serving it when they failed. After the tool list matches, an instance must answer a
+    `get_symbols_overview` call: the supervisor tries up to three tracked source files of the main
+    language, shallowest first, never a tracked-but-ignored one (Serena refuses those), and counts
+    the language servers as failed only when every candidate got a tool error. A failure drops the
+    last language, as before.
+13. **Serena trusts no project.** `serena_config.yml` sets `trusted_project_path_patterns: []`.
+    By default Serena trusts every project and follows a symlink that leaves its root, so a
+    symlink committed to a repository returned symbols of files outside it.
+14. **Pyright gets the root `.venv` through a generated `pyrightconfig.json`.** Pyright runs under
+    `uvx`, so it asks uv's interpreter, not the repository's, for its search paths, and every
+    third-party import was `Unknown`. The supervisor writes `{"venvPath": ".", "venv": ".venv"}`
+    at the checkout root when the installer made a root `.venv`, afresh on every preparation, and
+    nothing when the repository has its own Pyright settings or tracks anything under `.venv`.
+    A repository whose virtual environments are all in subdirectories gets no resolution of
+    third-party Python imports; symbols inside the repository still resolve.
+15. **The first unscoped `find_symbol` is slow.** About 83 s on this repository (Serena opens
+    every file of every language to answer a name with no path), about a second after that. A
+    client of the service needs a timeout that allows for it.
+16. **Residual risk: switched-on repositories can read each other.** Serena's own file access
+    stays in each checkout (item 13), but the language servers read what a repository's build
+    configuration names (shown for a wheel's `.pth` file; a Go `replace` with an absolute path and
+    a tsconfig path are the same kind, not tried), including another switched-on repository's
+    checkout. Nothing isolates two switched-on repositories from each other.
+    `MANUAL_INSTALL.md` says to switch on
+    only repositories whose committers may read all the others.

@@ -196,16 +196,23 @@ the API queries it yet.
     checkout and instance directory. A listed repository whose mirror has no head yet waits.
   - The supervisor follows the mirror, not the upstream: a new upstream commit reaches the
     service only after the worker fetches it (when the mirror's last attempt is older than
-    `MIRROR_SYNC_INTERVAL`, or on a **Sync** request) and one more pass, so the delay is up to
+    `MIRROR_SYNC_INTERVAL`, or on a **Sync** request, which the worker claims at its next
+    `MIRROR_POLL_INTERVAL` tick) and one more pass, so the delay is up to
     `MIRROR_SYNC_INTERVAL` + `MIRROR_POLL_INTERVAL` + `SERENA_POLL_INTERVAL`. A switch change
     takes only the last two, since the worker rewrites the list on every run.
   - A repository that fails is retried with backoff (10s, doubling to 5m; a new head resets it),
     and an instance that exits by itself counts as a failure.
 - **States** (`/status`): `preparing` (checkout or dependencies under way), `starting` (Serena
   launched, not yet verified), `ready`, `error` (with a reason, retried) and `unsupported` (no
-  language qualifies, so no instance). An instance is `ready` only once `initialize` and
-  the tool list over MCP return exactly `get_symbols_overview`, `find_symbol` and
-  `find_referencing_symbols`; any other list is an `error` at once.
+  language qualifies, so no instance). **Ready means usable.** An instance is `ready` only once
+  `initialize` and the tool list over MCP return exactly `get_symbols_overview`, `find_symbol` and
+  `find_referencing_symbols` (any other list is an `error` at once), and then a
+  `get_symbols_overview` call succeeds: Serena serves the tool list while it starts its language
+  servers in the background and keeps serving it when they failed. The supervisor tries up to
+  three tracked source files of the main language, shallowest first and never a tracked file the
+  checkout's `.gitignore` matches (Serena refuses those), and counts the language servers as
+  failed only when every candidate got a tool error. That failure drops the last language and
+  retries, as under Languages. The readiness deadline is five minutes per attempt.
 - **Languages.** From the checkout's tracked files: Go files give `go`, TypeScript files (.ts and .tsx) give
   `typescript`, Python files give `python`; a language counts from five files, most files first. When an
   instance with several languages does not start (Serena fails an activation when any listed server
@@ -220,7 +227,7 @@ the API queries it yet.
   repository with npm git dependencies fails its node step. Python: a `.venv` per directory with a
   pyproject.toml or requirements.txt, from wheels only, without building or installing the
   project, and a requirements file asking for an editable install, directly or through an include,
-  is refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
+  is refused. Pyright finds a `.venv` only as described under Pyright and the venv below. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
   none of its manifests changed and its last run succeeded: `instances/<id>/state.json` keeps the
   commit and results, so a container restart starts instances from the existing checkouts without
   reinstalling. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
@@ -231,11 +238,33 @@ the API queries it yet.
   (`agent_interface: tools`, no dashboard), a context with `single_project: true` and
   `fixed_tools` the three tools, and `.serena/project.yml` in the checkout (language servers,
   `read_only: true`, `agent_interface: tools`, `vendor/` and `node_modules/` ignored), overwriting
-  a committed one and deleting `.serena/project.local.yml`. Gopls and TypeScript's language server
-  are in the image under `/opt/serena/language_servers` (read-only; `SERENA_LS_DIR`), and each
-  instance's `SERENA_HOME/language_servers` is a symlink to it. Python's (Pyright) is not: uv keeps
-  it under the service's `HOME` on the `serena_data` volume, so the first Python repository fetches
-  it once, when it starts.
+  a committed one and deleting `.serena/project.local.yml`. The generated serena_config.yml
+  trusts no project (`trusted_project_path_patterns: []`), so Serena refuses a symlink committed
+  to a repository that points outside its checkout; with Serena's default (trust everything) it
+  followed such a link and returned the symbols of the file behind it.
+  Gopls and TypeScript's language server are in the image under
+  `/opt/serena/language_servers` (read-only; `SERENA_LS_DIR`). Each instance's
+  `SERENA_HOME/language_servers` (and its `static`) is a real directory of the instance's own whose
+  entries are one symlink per server into that tree, because Serena makes a directory there for a
+  server it fetches itself. Python's (Pyright) is not in the image: the first Python repository
+  fetches it, through `uvx` and from the network, into the service's `HOME` and uv cache on the
+  `serena_data` volume when it starts.
+- **Pyright and the venv.** Pyright runs under `uvx`, whose own interpreter it asks for its search
+  paths, so it does not see the `.venv` the installer made. When the installer made a `.venv` at
+  the checkout root, `WritePyrightConfig` writes `pyrightconfig.json` there, naming it
+  (`{"venvPath": ".", "venv": ".venv"}`), afresh on every preparation. It writes nothing when the
+  repository tracks its own `pyrightconfig.json`, has Pyright settings in its root
+  pyproject.toml, or tracks anything under `.venv`, and nothing for a repository whose virtual
+  environments are all in subdirectories. In those cases third-party Python imports are unresolved
+  and symbols inside the repository still resolve; this repository is one (its only Python
+  manifest is under `graphiti/`). Go and TypeScript resolve their dependencies without help.
+- **Isolation between repositories is partial.** All switched-on checkouts live in one container
+  under one user. Serena's own file access stays inside each checkout (see the trust setting), but
+  the language servers read what a repository's build configuration names: a Python wheel that
+  ships a `.pth` file (shown), a Go `replace` with an absolute path or a tsconfig path (the same
+  kind, not tried) can bring another switched-on repository's checkout into a language server's
+  reach, so a caller who may query one repository could learn symbols of another. Turning the
+  switch on is therefore for repositories whose committers may read every switched-on one.
 - **Children** (git, installers, Serena) run as the service's unprivileged user, each in its own
   process group, with an environment built from scratch (`PATH`, `HOME`, cache locations): the
   token never reaches one. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
@@ -245,7 +274,8 @@ the API queries it yet.
 - **What it answers** on `:9140`: `GET /health` (no auth; 200 after the first pass) and, with
   `Authorization: Bearer <SERENA_TOKEN>` (constant-time compare; the service refuses to start
   without a token), `GET /status` (per repository: `id`, `name`, `state`, `branch`, `commit`,
-  `languages`, `languages_dropped`, `dependencies`, `rss_bytes`, `since`, `error`) and
+  `languages`, `languages_dropped`, `dependencies`, `rss_bytes` (0 unless the repository is
+  `ready`), `since`, `error`) and
   `/repos/<id>/mcp`, a streaming reverse proxy to that repository's instance whose responses carry
   `X-Weaver-Commit: <sha>`. A repository that is not `ready` answers 503 with `Retry-After`, and an
   unlisted id 404. The supervisor logs each instance's `rss_bytes` when it becomes ready and every

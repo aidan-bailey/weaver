@@ -1,0 +1,459 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// qsStartCall is one call of the fake starter.
+type qsStartCall struct {
+	info       model.AuthInfo
+	projectKey string
+	itemNumber int
+	in         StartAgentInput
+}
+
+// qsStarter records its calls and returns err, or a new session row.
+type qsStarter struct {
+	calls []qsStartCall
+	err   error
+	row   *model.LoomSession
+}
+
+func (f *qsStarter) Start(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
+	f.calls = append(f.calls, qsStartCall{info: *info, projectKey: projectKey, itemNumber: itemNumber, in: in})
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.row, nil
+}
+
+// qsItems is the work items by ID; an ID in errs fails its lookup.
+type qsItems struct {
+	byID map[uuid.UUID]*model.WorkItem
+	errs map[uuid.UUID]error
+}
+
+func (f *qsItems) GetByID(_ context.Context, id uuid.UUID) (*model.WorkItem, error) {
+	if err := f.errs[id]; err != nil {
+		return nil, err
+	}
+	if it := f.byID[id]; it != nil {
+		return it, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+// qsClaimLost is a queue another worker always claims first.
+type qsClaimLost struct{ *asFakeQueue }
+
+func (qsClaimLost) Claim(context.Context, uuid.UUID, time.Time) (bool, error) { return false, nil }
+
+// qsTest is a queued start waiting on an ended session, for an item still in
+// the status the move put it in, with an active mover.
+type qsTest struct {
+	t        *testing.T
+	now      time.Time
+	queue    *asFakeQueue
+	queueDep AgentQueuedStartRepository // what the service gets; the queue unless a case swaps it
+	sessions *asFakeSessions
+	starter  *qsStarter
+	items    *qsItems
+	projects *asFakeProjects
+	users    *asFakeUsers
+	recorder *fakeTriggerRecorder
+	events   *mockWorkItemEventRepo
+	project  *model.Project
+	mover    *model.User
+	item     *model.WorkItem
+	old      *model.LoomSession
+	q        *model.AgentQueuedStart
+	started  *model.LoomSession // what the starter returns
+}
+
+func newQSTest(t *testing.T) *qsTest {
+	t.Helper()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	x := &qsTest{t: t, now: now}
+	x.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
+	x.queueDep = x.queue
+	x.sessions = &asFakeSessions{rows: map[uuid.UUID]*model.LoomSession{}, clock: func() time.Time { return now }}
+	x.project = &model.Project{ID: uuid.New(), Key: "PROJ"}
+	x.projects = &asFakeProjects{byKey: map[string]*model.Project{"PROJ": x.project}}
+	x.mover = &model.User{ID: uuid.New(), Email: "mover@example.com", GlobalRole: model.RoleUser, IsActive: true}
+	x.users = &asFakeUsers{byEmail: map[string]*model.User{x.mover.Email: x.mover}}
+	x.item, x.old, x.q = x.addRow(1, "design")
+	x.items = &qsItems{byID: map[uuid.UUID]*model.WorkItem{x.item.ID: x.item}, errs: map[uuid.UUID]error{}}
+	x.started = &model.LoomSession{ID: uuid.New(), WorkItemID: x.item.ID}
+	x.starter = &qsStarter{row: x.started}
+	x.recorder = &fakeTriggerRecorder{}
+	x.events = newMockWorkItemEventRepo()
+	return x
+}
+
+// addRow adds an item in status with a session that closed a minute ago and a
+// queued start behind it, created age ago.
+func (x *qsTest) addRow(number int, status string) (*model.WorkItem, *model.LoomSession, *model.AgentQueuedStart) {
+	item := &model.WorkItem{ID: uuid.New(), ProjectID: x.project.ID, ItemNumber: number, Status: status}
+	ended := x.now.Add(-time.Minute)
+	step := model.LoomCloseStepClosed
+	old := &model.LoomSession{ID: uuid.New(), WorkItemID: item.ID, StartedBy: &x.mover.ID,
+		CreatedAt: x.now.Add(-time.Hour), EndedAt: &ended, CloseRequestedAt: &ended, CloseStep: &step}
+	x.sessions.rows[old.ID] = old
+	actionID := uuid.New()
+	wf := uuid.New()
+	q := &model.AgentQueuedStart{
+		ID: uuid.New(), WorkItemID: item.ID, AfterSessionID: old.ID,
+		Prompt: "Design " + fmt.Sprint(number), PostOutput: true,
+		ActionID: &actionID, ActionType: model.TransitionActionStartSession, ActionPosition: 1, ActionNumber: 2,
+		WorkflowID: &wf, FromStatus: "triage", ToStatus: "design", FromName: "Triage", ToName: "Design",
+		RequestedBy: x.mover.ID, State: model.AgentQueuedStartQueued,
+		CreatedAt: x.now.Add(-time.Duration(10-number) * time.Minute), UpdatedAt: x.now.Add(-time.Minute),
+	}
+	x.queue.rows[item.ID] = q
+	if x.items != nil {
+		x.items.byID[item.ID] = item
+	}
+	return item, old, q
+}
+
+func (x *qsTest) service() *QueuedStartService {
+	return NewQueuedStartService(QueuedStartDeps{
+		Queue: x.queueDep, Sessions: x.sessions, Starter: x.starter, Items: x.items, Projects: x.projects,
+		Users: x.users, Recorder: x.recorder, Events: x.events, Now: func() time.Time { return x.now },
+	})
+}
+
+func (x *qsTest) advance() {
+	x.t.Helper()
+	if err := x.service().Advance(context.Background()); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// eventNames is each of the item's events as "<type>:<outcome or reason>".
+func (x *qsTest) eventNames(itemID uuid.UUID) []string {
+	var out []string
+	for _, ev := range x.events.events[itemID] {
+		detail, _ := ev.Metadata["outcome"].(string)
+		if detail == "" {
+			detail, _ = ev.Metadata["reason"].(string)
+		}
+		out = append(out, ev.EventType+":"+detail)
+	}
+	return out
+}
+
+func TestQueuedStart_Advance(t *testing.T) {
+	longAgo := func(x *qsTest) { x.q.State, x.q.UpdatedAt = model.AgentQueuedStartStarting, x.now.Add(-10*time.Minute) }
+	cases := []struct {
+		name       string
+		setup      func(x *qsTest)
+		starts     int
+		wantState  string // "" when the row is deleted
+		wantKey    string
+		wantEvents []string
+		wantRun    bool
+	}{
+		{name: "still-closing", setup: func(x *qsTest) {
+			x.old.EndedAt, x.old.CloseStep = nil, nil
+			x.old.CloseRequestedAt = &x.now
+		}, wantState: model.AgentQueuedStartQueued},
+		{name: "close-failed", setup: func(x *qsTest) {
+			step := model.LoomCloseStepFailed
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep = nil, nil, &step
+		}, wantState: model.AgentQueuedStartFailed, wantKey: queuedStartCloseFailed,
+			wantEvents: []string{"transition_action_failed:" + queuedStartCloseFailed}},
+		{name: "ended-closed", starts: 1, wantEvents: []string{"transition_action_run:started"}, wantRun: true},
+		{name: "ended-gone", setup: func(x *qsTest) {
+			step, closeErr := model.LoomCloseStepFailed, "agent_session_gone"
+			x.old.CloseStep, x.old.CloseError = &step, &closeErr
+		}, starts: 1, wantEvents: []string{"transition_action_run:started"}, wantRun: true},
+		{name: "no-post-output", setup: func(x *qsTest) { x.q.PostOutput = false },
+			starts: 1, wantEvents: []string{"transition_action_run:started"}},
+		{name: "superseded", setup: func(x *qsTest) {
+			id := uuid.New()
+			x.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: x.item.ID, CreatedAt: x.now.Add(-time.Second)}
+		}},
+		{name: "item-moved", setup: func(x *qsTest) { x.item.Status = "done" },
+			wantEvents: []string{"transition_action_failed:" + queuedStartItemMoved}},
+		{name: "mover-inactive", setup: func(x *qsTest) { x.mover.IsActive = false },
+			wantState: model.AgentQueuedStartFailed, wantKey: queuedStartMoverInactive,
+			wantEvents: []string{"transition_action_failed:" + queuedStartMoverInactive}},
+		{name: "not-assignee", setup: func(x *qsTest) { x.starter.err = errAgentNotAssignee() }, starts: 1,
+			wantState: model.AgentQueuedStartFailed, wantKey: "agent_not_assignee",
+			wantEvents: []string{"transition_action_failed:agent_not_assignee"}},
+		{name: "unkeyed-start-error", setup: func(x *qsTest) { x.starter.err = fmt.Errorf("boom") }, starts: 1,
+			wantState: model.AgentQueuedStartFailed, wantKey: reasonTransitionDispatchError,
+			wantEvents: []string{"transition_action_failed:" + reasonTransitionDispatchError}},
+		{name: "claim-lost", setup: func(x *qsTest) { x.queueDep = qsClaimLost{x.queue} },
+			wantState: model.AgentQueuedStartQueued},
+		{name: "starting-not-stale", setup: func(x *qsTest) { x.q.State = model.AgentQueuedStartStarting },
+			wantState: model.AgentQueuedStartStarting},
+		{name: "stale-starting-succeeded", setup: func(x *qsTest) {
+			longAgo(x)
+			x.sessions.rows[x.started.ID] = &model.LoomSession{ID: x.started.ID, WorkItemID: x.item.ID,
+				StartedBy: &x.mover.ID, CreatedAt: x.now.Add(-9 * time.Minute)}
+		}},
+		{name: "stale-starting-other-starter", setup: func(x *qsTest) {
+			longAgo(x)
+			other := uuid.New()
+			x.sessions.rows[x.started.ID] = &model.LoomSession{ID: x.started.ID, WorkItemID: x.item.ID,
+				StartedBy: &other, CreatedAt: x.now.Add(-9 * time.Minute)}
+		}, wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
+			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
+		{name: "stale-starting-session-before-the-claim", setup: func(x *qsTest) {
+			longAgo(x)
+			x.sessions.rows[x.started.ID] = &model.LoomSession{ID: x.started.ID, WorkItemID: x.item.ID,
+				StartedBy: &x.mover.ID, CreatedAt: x.now.Add(-11 * time.Minute)}
+		}, wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
+			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
+		{name: "stale-starting-unknown", setup: longAgo,
+			wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
+			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x := newQSTest(t)
+			if c.setup != nil {
+				c.setup(x)
+			}
+			x.advance()
+
+			if len(x.starter.calls) != c.starts {
+				t.Fatalf("%d starts, want %d", len(x.starter.calls), c.starts)
+			}
+			row := x.queue.rows[x.item.ID]
+			switch {
+			case c.wantState == "" && row != nil:
+				t.Errorf("row left in state %s, want it deleted", row.State)
+			case c.wantState != "" && row == nil:
+				t.Errorf("row deleted, want state %s", c.wantState)
+			case row != nil:
+				if row.State != c.wantState {
+					t.Errorf("state %s, want %s", row.State, c.wantState)
+				}
+				if got := strVal(row.Error); c.wantKey != "" && got != c.wantKey {
+					t.Errorf("error %s, want %s", got, c.wantKey)
+				}
+				if c.wantKey == "" && row.Error != nil {
+					t.Errorf("error %s, want none", *row.Error)
+				}
+			}
+			if got := x.eventNames(x.item.ID); strings.Join(got, ",") != strings.Join(c.wantEvents, ",") {
+				t.Errorf("events %v, want %v", got, c.wantEvents)
+			}
+			if c.wantRun != (len(x.recorder.inputs) == 1) || len(x.recorder.inputs) > 1 {
+				t.Errorf("%d runs recorded, want run: %v", len(x.recorder.inputs), c.wantRun)
+			}
+			if c.starts == 1 {
+				call := x.starter.calls[0]
+				wantInfo := model.AuthInfo{UserID: x.mover.ID, Email: x.mover.Email, GlobalRole: model.RoleUser}
+				wantIn := StartAgentInput{TransitionPrompt: x.q.Prompt, PostOutput: x.q.PostOutput, SkipStartProgress: true}
+				if call.projectKey != "PROJ" || call.itemNumber != 1 || fmt.Sprint(call.info) != fmt.Sprint(wantInfo) ||
+					fmt.Sprint(call.in) != fmt.Sprint(wantIn) {
+					t.Errorf("start %+v, want PROJ-1 as %+v with %+v", call, wantInfo, wantIn)
+				}
+			}
+		})
+	}
+}
+
+// A started session is recorded for its output and its event, both as the
+// trigger records them.
+func TestQueuedStart_RecordsTheStart(t *testing.T) {
+	x := newQSTest(t)
+	x.advance()
+
+	if len(x.recorder.inputs) != 1 {
+		t.Fatalf("%d runs", len(x.recorder.inputs))
+	}
+	in := x.recorder.inputs[0]
+	d := in.Dispatch
+	if d == nil || d.Outcome != DispatchStarted || d.RowID != x.started.ID || d.SentAt == nil || !d.SentAt.Equal(x.now) ||
+		in.Action.ID != *x.q.ActionID || in.Action.ActionType != model.TransitionActionStartSession || in.Action.Position != 1 ||
+		!in.Action.PostOutputAsComment || in.WorkItemID != x.item.ID || in.WorkflowID != *x.q.WorkflowID ||
+		in.FromStatus != "triage" || in.ToStatus != "design" || in.TriggeredBy != x.mover.ID {
+		t.Errorf("run %+v dispatch %+v", in, d)
+	}
+
+	evs := x.events.events[x.item.ID]
+	if len(evs) != 1 {
+		t.Fatalf("%d events", len(evs))
+	}
+	ev := evs[0]
+	want := map[string]interface{}{
+		"from": "triage", "to": "design", "from_name": "Triage", "to_name": "Design",
+		"action_id": x.q.ActionID.String(), "action_type": model.TransitionActionStartSession, "action_number": 2,
+		"outcome": DispatchStarted, "session_id": x.started.ID.String(),
+	}
+	for k, v := range want {
+		if ev.Metadata[k] != v {
+			t.Errorf("metadata %s = %v, want %v", k, ev.Metadata[k], v)
+		}
+	}
+	if ev.ActorID == nil || *ev.ActorID != x.mover.ID || ev.ActorType != model.ActorTypeUser || ev.Visibility != model.VisibilityInternal {
+		t.Errorf("event actor %v %s visibility %s", ev.ActorID, ev.ActorType, ev.Visibility)
+	}
+}
+
+func TestQueuedStart_FailedEventNamesTheReason(t *testing.T) {
+	x := newQSTest(t)
+	x.starter.err = model.NewKeyedError(model.ErrConflict, "agent_repo_not_linked", "no repo", map[string]string{"item": "PROJ-1"})
+	x.advance()
+
+	evs := x.events.events[x.item.ID]
+	if len(evs) != 1 || evs[0].EventType != "transition_action_failed" {
+		t.Fatalf("events %+v", evs)
+	}
+	md := evs[0].Metadata
+	params, _ := md["reason_params"].(map[string]string)
+	if md["reason"] != "agent_repo_not_linked" || params["item"] != "PROJ-1" || md["action_number"] != 2 || md["to_name"] != "Design" {
+		t.Errorf("metadata %v", md)
+	}
+	if len(x.recorder.inputs) != 0 {
+		t.Errorf("%d runs recorded for a failed start", len(x.recorder.inputs))
+	}
+}
+
+func TestQueuedStart_LoomDownFailsOnceNoRetry(t *testing.T) {
+	x := newQSTest(t)
+	x.starter.err = loomError(loom.ErrUnreachable)
+	x.advance()
+	x.advance()
+
+	row := x.queue.rows[x.item.ID]
+	if row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unreachable" {
+		t.Fatalf("row %+v", row)
+	}
+	if len(x.starter.calls) != 1 {
+		t.Errorf("%d starts, want 1: a failed start is never retried", len(x.starter.calls))
+	}
+}
+
+func TestQueuedStart_ActionDeletedStillStarts(t *testing.T) {
+	x := newQSTest(t)
+	x.q.ActionID = nil
+	x.advance()
+
+	if len(x.starter.calls) != 1 || len(x.recorder.inputs) != 1 || x.recorder.inputs[0].Action.ID != uuid.Nil {
+		t.Fatalf("starts %d runs %+v", len(x.starter.calls), x.recorder.inputs)
+	}
+	for _, ev := range x.events.events[x.item.ID] {
+		if _, ok := ev.Metadata["action_id"]; ok {
+			t.Errorf("event %s carries action_id %v", ev.EventType, ev.Metadata["action_id"])
+		}
+	}
+}
+
+func TestQueuedStart_OneRowFailureDoesNotStopOthers(t *testing.T) {
+	x := newQSTest(t)
+	second, _, _ := x.addRow(2, "design")
+	x.items.errs[x.item.ID] = errors.New("db down")
+	x.advance()
+
+	if len(x.starter.calls) != 1 || x.starter.calls[0].itemNumber != second.ItemNumber {
+		t.Fatalf("starts %+v, want only item 2", x.starter.calls)
+	}
+	if row := x.queue.rows[x.item.ID]; row == nil || row.State != model.AgentQueuedStartQueued {
+		t.Errorf("the failing row %+v, want it still queued", row)
+	}
+	if x.queue.rows[second.ID] != nil {
+		t.Error("the second row was not deleted after its start")
+	}
+}
+
+func TestQueuedStart_ListDueFailureIsReturned(t *testing.T) {
+	x := newQSTest(t)
+	x.queueDep = qsListFails{x.queue}
+	if err := x.service().Advance(context.Background()); err == nil {
+		t.Fatal("Advance returned nil, want the listing's error")
+	}
+}
+
+type qsListFails struct{ *asFakeQueue }
+
+func (qsListFails) ListDue(context.Context, time.Time, int) ([]model.AgentQueuedStart, error) {
+	return nil, errors.New("db down")
+}
+
+// The done-when test at the service level: the move that ends the session and
+// starts a new one leaves a queued start, the worker task waits through the
+// close, and starts the second session once the first has ended.
+func TestQueuedStart_EndThenStartThroughClose(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	t0 := e.now
+	old := e.seed(t, "Ready")
+	e.item.Status = testMove.To
+	mover := e.starter(model.ProjectRoleMember)
+	e.users.byEmail[mover.Email] = &model.User{ID: mover.UserID, Email: mover.Email, GlobalRole: mover.GlobalRole, IsActive: true}
+
+	end, err := e.svc.ApplyTransitionAction(ctx, mover, "PROJ", 23,
+		model.TransitionAction{ActionType: model.TransitionActionEndSession, SessionPolicy: model.SessionPolicyEnd}, endPrompt, testMove)
+	if err != nil || end.Outcome != DispatchCloseRequested {
+		t.Fatalf("end: %+v %v", end, err)
+	}
+	start, err := e.svc.ApplyTransitionAction(ctx, mover, "PROJ", 23,
+		model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew}, startPrompt, testMove)
+	if err != nil || start.Outcome != DispatchQueued {
+		t.Fatalf("start: %+v %v", start, err)
+	}
+
+	items := &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}}
+	events := newMockWorkItemEventRepo()
+	qs := NewQueuedStartService(QueuedStartDeps{
+		Queue: e.queue, Sessions: e.sessions, Starter: e.svc, Items: items,
+		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: events, Now: func() time.Time { return e.now },
+	})
+	advanceQueued := func() {
+		t.Helper()
+		if err := qs.Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The close sends the final prompt, then the wrap-up; the queued start waits.
+	e.advance(t)
+	advanceQueued()
+	e.now = t0.Add(10 * time.Second)
+	e.setLoom("Ready", "2026-11-30T12:00:05Z")
+	e.advance(t)
+	advanceQueued()
+	if len(e.loom.created) != 1 || e.sessions.createCalls != 1 {
+		t.Fatalf("%d loom creates and %d rows before the close ended, want 1 and 1", len(e.loom.created), e.sessions.createCalls)
+	}
+	if row := e.queue.rows[e.item.ID]; row == nil || row.State != model.AgentQueuedStartQueued {
+		t.Fatalf("queued row %+v", row)
+	}
+
+	// The wrap-up turn ends and the close runs to its end.
+	e.now = t0.Add(20 * time.Second)
+	e.loom.sessions = []loom.SessionState{{Status: "Ready", Since: "2026-11-30T12:00:15Z"}, {Status: "Paused"}}
+	e.loom.archive, e.loom.archiveSize = []byte("ZIP"), 3
+	e.advance(t)
+	if old.EndedAt == nil || strVal(old.CloseStep) != model.LoomCloseStepClosed {
+		t.Fatalf("old row: ended %v step %s error %s", old.EndedAt, strVal(old.CloseStep), strVal(old.CloseError))
+	}
+
+	advanceQueued()
+	if len(e.loom.created) != 2 || !strings.Contains(e.loom.created[1].Prompt, startPrompt) {
+		t.Fatalf("loom creates %d, want a second with the stored prompt", len(e.loom.created))
+	}
+	if e.queue.rows[e.item.ID] != nil {
+		t.Error("the queued start is still stored after its session started")
+	}
+	if got := events.events[e.item.ID]; len(got) != 1 || got[0].Metadata["outcome"] != DispatchStarted {
+		t.Errorf("events %+v, want one started run", got)
+	}
+}

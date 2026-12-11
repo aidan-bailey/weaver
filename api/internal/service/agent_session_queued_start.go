@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -32,3 +35,270 @@ const (
 	queuedStartInterrupted   = "queued_start_interrupted"
 	queuedStartMoverInactive = "queued_start_mover_inactive"
 )
+
+// queuedStartBatch is how many due rows one Advance looks at.
+const queuedStartBatch = 50
+
+// QueuedStarter starts an agent session (*AgentSessionService).
+type QueuedStarter interface {
+	Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error)
+}
+
+// QueuedStartSessions reads an item's agent sessions (*repository.LoomSessionRepository).
+type QueuedStartSessions interface {
+	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
+	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
+}
+
+// QueuedStartItems loads the work item a queued start is for (*repository.WorkItemRepository).
+type QueuedStartItems interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.WorkItem, error)
+}
+
+// QueuedStartProjects loads that item's project (*repository.ProjectRepository).
+type QueuedStartProjects interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
+}
+
+// QueuedStartUsers loads the person who moved the item (*repository.UserRepository).
+type QueuedStartUsers interface {
+	GetByID(ctx context.Context, id uuid.UUID) (*model.User, error)
+}
+
+// QueuedStartDeps are the collaborators of a QueuedStartService.
+type QueuedStartDeps struct {
+	Queue    AgentQueuedStartRepository
+	Sessions QueuedStartSessions
+	Starter  QueuedStarter
+	Items    QueuedStartItems
+	Projects QueuedStartProjects
+	Users    QueuedStartUsers
+	Recorder TriggerRecorder // gets the run of an action that posts its output as a comment
+	Events   TriggerEvents
+	Now      func() time.Time // defaults to time.Now
+}
+
+// QueuedStartService starts the agent sessions that a status move queued
+// behind the item's closing session.
+type QueuedStartService struct {
+	d QueuedStartDeps
+}
+
+// NewQueuedStartService builds the service, defaulting Now to time.Now.
+func NewQueuedStartService(d QueuedStartDeps) *QueuedStartService {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	return &QueuedStartService{d: d}
+}
+
+// Advance is the worker's loom.queued_starts task. It looks at every due
+// queued start: it starts the session of one whose old session has ended, and
+// leaves one whose old session is still closing for the next run. It returns an
+// error only when listing the due rows fails; a row's failure is recorded on
+// the row and logged, and the next row goes on. A start is never retried: the
+// first attempt may have reached loom.
+func (s *QueuedStartService) Advance(ctx context.Context) error {
+	now := s.d.Now().UTC()
+	rows, err := s.d.Queue.ListDue(ctx, now.Add(-agentStaleStart), queuedStartBatch)
+	if err != nil {
+		return fmt.Errorf("listing the queued agent session starts: %w", err)
+	}
+	for i := range rows {
+		s.advanceOne(ctx, &rows[i])
+	}
+	return nil
+}
+
+func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueuedStart) {
+	logger := log.Ctx(ctx).With().Str("queued_start", q.ID.String()).Str("work_item", q.WorkItemID.String()).Logger()
+	ctx = logger.WithContext(ctx)
+
+	if q.State == model.AgentQueuedStartStarting {
+		s.resolveStale(ctx, q)
+		return
+	}
+
+	old, err := s.d.Sessions.GetForItem(ctx, q.AfterSessionID, q.WorkItemID)
+	if err != nil {
+		logger.Error().Err(err).Msg("queued agent start: loading the session it waits for")
+		return
+	}
+	if old.Closing() {
+		return
+	}
+	if old.EndedAt == nil {
+		// The close failed and the session is active again. FailClose fails the
+		// queued start in the same transaction, so this is a backstop.
+		s.fail(ctx, q, queuedStartCloseFailed, nil)
+		return
+	}
+
+	latest, err := s.d.Sessions.LatestForItem(ctx, q.WorkItemID)
+	if err != nil {
+		logger.Error().Err(err).Msg("queued agent start: loading the item's latest session")
+		return
+	}
+	if latest.ID != q.AfterSessionID {
+		// Another session started after the old one: it supersedes this start.
+		s.drop(ctx, q)
+		return
+	}
+
+	item, err := s.d.Items.GetByID(ctx, q.WorkItemID)
+	if errors.Is(err, model.ErrNotFound) {
+		s.drop(ctx, q)
+		return
+	}
+	if err != nil {
+		logger.Error().Err(err).Msg("queued agent start: loading the work item")
+		return
+	}
+	if item.Status != q.ToStatus {
+		if s.drop(ctx, q) {
+			s.recordFailed(ctx, q, &model.AuthInfo{UserID: q.RequestedBy}, queuedStartItemMoved, nil)
+		}
+		return
+	}
+	project, err := s.d.Projects.GetByID(ctx, item.ProjectID)
+	if errors.Is(err, model.ErrNotFound) {
+		s.drop(ctx, q)
+		return
+	}
+	if err != nil {
+		logger.Error().Err(err).Msg("queued agent start: loading the project")
+		return
+	}
+
+	claimed, err := s.d.Queue.Claim(ctx, q.ID, s.d.Now().UTC())
+	if err != nil {
+		logger.Error().Err(err).Msg("queued agent start: claiming")
+		return
+	}
+	if !claimed {
+		return
+	}
+
+	// The session may take a minute to start, and the shutdown that cuts it
+	// short must not leave the row starting with no record of why.
+	base := context.WithoutCancel(ctx)
+	user, err := s.d.Users.GetByID(base, q.RequestedBy)
+	switch {
+	case errors.Is(err, model.ErrNotFound) || (err == nil && !user.IsActive):
+		s.fail(base, q, queuedStartMoverInactive, nil)
+		return
+	case err != nil:
+		logger.Error().Err(err).Msg("queued agent start: loading the mover")
+		s.fail(base, q, reasonTransitionDispatchError, nil)
+		return
+	}
+	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
+
+	sentAt := s.d.Now().UTC()
+	row, err := s.d.Starter.Start(ctx, info, project.Key, item.ItemNumber, StartAgentInput{
+		TransitionPrompt:  q.Prompt,
+		PostOutput:        q.PostOutput,
+		SkipStartProgress: true,
+	})
+	if err != nil {
+		key, params := model.ErrorKey(err)
+		if key == "" {
+			logger.Error().Err(err).Msg("queued agent start: starting the session")
+			key = reasonTransitionDispatchError
+		}
+		s.fail(base, q, key, params)
+		return
+	}
+
+	// A delete that fails leaves the row starting; the stale rule finds the
+	// session this start created and deletes it then.
+	if err := s.d.Queue.Delete(base, q.ID); err != nil {
+		logger.Error().Err(err).Msg("queued agent start: deleting the started row")
+	}
+	if q.PostOutput {
+		action := model.TransitionAction{
+			ActionType: q.ActionType, Position: q.ActionPosition, PostOutputAsComment: true,
+		}
+		if q.ActionID != nil {
+			action.ID = *q.ActionID
+		}
+		if err := s.d.Recorder.RecordRun(base, TransitionRunInput{
+			Action:      action,
+			WorkItemID:  q.WorkItemID,
+			WorkflowID:  derefUUID(q.WorkflowID),
+			Dispatch:    &SessionDispatch{RowID: row.ID, Outcome: DispatchStarted, SentAt: &sentAt},
+			FromStatus:  q.FromStatus,
+			ToStatus:    q.ToStatus,
+			TriggeredBy: q.RequestedBy,
+		}); err != nil {
+			logger.Error().Err(err).Msg("queued agent start: recording the run for its output comment")
+		}
+	}
+	createTransitionActionEvent(base, s.d.Events, info, transitionActionRunEvent, s.eventFor(q), map[string]interface{}{
+		"outcome":    DispatchStarted,
+		"session_id": row.ID.String(),
+	})
+}
+
+// resolveStale settles a starting row nobody finished: the worker that claimed
+// it died or lost its database. When the item's open session was started by the
+// mover after the claim, the start worked and the row goes. Otherwise it fails,
+// never retried, because the attempt may have reached loom.
+func (s *QueuedStartService) resolveStale(ctx context.Context, q *model.AgentQueuedStart) {
+	latest, err := s.d.Sessions.LatestForItem(ctx, q.WorkItemID)
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: loading the item's latest session")
+		return
+	}
+	if err == nil && latest.EndedAt == nil && latest.StartedBy != nil && *latest.StartedBy == q.RequestedBy &&
+		latest.CreatedAt.After(q.UpdatedAt) {
+		s.drop(ctx, q)
+		return
+	}
+	s.fail(ctx, q, queuedStartInterrupted, nil)
+}
+
+// drop deletes the row and reports whether it did.
+func (s *QueuedStartService) drop(ctx context.Context, q *model.AgentQueuedStart) bool {
+	if err := s.d.Queue.Delete(ctx, q.ID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: deleting the row")
+		return false
+	}
+	return true
+}
+
+// fail marks the row failed with key and records the failed event, as the
+// mover. The event follows only a stored failure, so a retry of a row that
+// could not be marked does not repeat it.
+func (s *QueuedStartService) fail(ctx context.Context, q *model.AgentQueuedStart, key string, params map[string]string) {
+	if err := s.d.Queue.Fail(ctx, q.ID, key, s.d.Now().UTC()); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("reason", key).Msg("queued agent start: marking the row failed")
+		return
+	}
+	s.recordFailed(ctx, q, &model.AuthInfo{UserID: q.RequestedBy}, key, params)
+}
+
+func (s *QueuedStartService) recordFailed(ctx context.Context, q *model.AgentQueuedStart, info *model.AuthInfo, key string, params map[string]string) {
+	extra := map[string]interface{}{"reason": key}
+	if len(params) > 0 {
+		extra["reason_params"] = params
+	}
+	createTransitionActionEvent(ctx, s.d.Events, info, transitionActionFailedEvent, s.eventFor(q), extra)
+}
+
+// eventFor is the move and action the row's events are about.
+func (s *QueuedStartService) eventFor(q *model.AgentQueuedStart) transitionActionEvent {
+	return transitionActionEvent{
+		ItemID: q.WorkItemID,
+		From:   q.FromStatus, To: q.ToStatus,
+		FromName: q.FromName, ToName: q.ToName,
+		ActionID: q.ActionID, ActionType: q.ActionType, ActionNumber: q.ActionNumber,
+	}
+}
+
+func derefUUID(id *uuid.UUID) uuid.UUID {
+	if id == nil {
+		return uuid.Nil
+	}
+	return *id
+}

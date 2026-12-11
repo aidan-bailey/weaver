@@ -394,6 +394,15 @@ func (f *asFakeNSMembers) GetByNamespaceAndUser(_ context.Context, nsID, userID 
 
 type asFakeUsers struct{ byEmail map[string]*model.User }
 
+func (f *asFakeUsers) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
+	for _, u := range f.byEmail {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
 func (f *asFakeUsers) GetByEmail(_ context.Context, email string) (*model.User, error) {
 	if u, ok := f.byEmail[email]; ok {
 		return u, nil
@@ -769,15 +778,61 @@ func (f *asFakeQueue) GetForItem(_ context.Context, itemID uuid.UUID) (*model.Ag
 	return nil, model.ErrNotFound
 }
 
-func (f *asFakeQueue) ListDue(context.Context, time.Time, int) ([]model.AgentQueuedStart, error) {
-	return nil, nil
+// ListDue returns the queued rows and the starting ones last touched before
+// staleBefore, oldest first, as the repository does.
+func (f *asFakeQueue) ListDue(_ context.Context, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
+	var out []model.AgentQueuedStart
+	for _, r := range f.rows {
+		if r.State == model.AgentQueuedStartQueued ||
+			(r.State == model.AgentQueuedStartStarting && r.UpdatedAt.Before(staleBefore)) {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
-func (f *asFakeQueue) Claim(context.Context, uuid.UUID, time.Time) (bool, error) { return false, nil }
+func (f *asFakeQueue) byID(id uuid.UUID) *model.AgentQueuedStart {
+	for _, r := range f.rows {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
 
-func (f *asFakeQueue) Fail(context.Context, uuid.UUID, string, time.Time) error { return nil }
+// Claim moves a queued row to starting, as the repository does.
+func (f *asFakeQueue) Claim(_ context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	r := f.byID(id)
+	if r == nil || r.State != model.AgentQueuedStartQueued {
+		return false, nil
+	}
+	r.State, r.UpdatedAt = model.AgentQueuedStartStarting, at
+	return true, nil
+}
 
-func (f *asFakeQueue) Delete(context.Context, uuid.UUID) error { return nil }
+// Fail fails a queued or starting row and leaves a failed one alone.
+func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State != model.AgentQueuedStartFailed {
+		r.State, r.Error, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, &at, at
+	}
+	return nil
+}
+
+func (f *asFakeQueue) Delete(_ context.Context, id uuid.UUID) error {
+	if r := f.byID(id); r != nil {
+		delete(f.rows, r.WorkItemID)
+	}
+	return nil
+}
 
 // asFakeProgress records each StartProgress call and returns err.
 type asFakeProgress struct {

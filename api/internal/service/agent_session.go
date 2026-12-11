@@ -191,12 +191,13 @@ type AgentLaunchOptions struct {
 
 // AgentSessionDeps groups AgentSessionService's dependencies. Leave Loom
 // unset when the integration is off: a nil *loom.Client stored in the
-// interface would not compare equal to nil. The worker sets only Sessions,
-// Chats, Storage, Loom, KeyRevoker, Milestones, WrapUpItems and WrapUpProjects;
-// Now defaults to time.Now. A close without Milestones, WrapUpItems or
-// WrapUpProjects skips the wrap-up rather than block. Without QueuedStarts a
-// start_session action finding the session closing fails instead of queueing. Leave Env nil and no
-// variable is in reach of a session.
+// interface would not compare equal to nil. The worker sets every field except
+// QueuedStarts and Now: it starts sessions only for queued starts and runs
+// closes, and never applies a transition action. Now defaults to time.Now. A
+// close without Milestones, WrapUpItems or WrapUpProjects skips the wrap-up
+// rather than block. Without QueuedStarts, a start_session action that finds
+// the session closing fails instead of queueing. Leave Env nil and no variable
+// is in reach of a session.
 type AgentSessionDeps struct {
 	Sessions          AgentSessionRepository
 	Chats             AgentChatRepository

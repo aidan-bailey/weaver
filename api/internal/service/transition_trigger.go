@@ -311,15 +311,43 @@ func (r *triggerRun) recordRun(a model.TransitionAction, number int, d *SessionD
 // record writes an internal item event with the mover as actor. A failure is
 // logged: the move and its actions stand without the event.
 func (r *triggerRun) record(eventType string, a model.TransitionAction, number int, extra map[string]interface{}) {
-	actorID, actorType, md := eventActorFromAuthInfo(r.info)
+	ev := transitionActionEvent{
+		ItemID: r.move.Item.ID,
+		From:   r.move.From, To: r.move.To,
+		FromName: r.displayName(r.move.From), ToName: r.displayName(r.move.To),
+		ActionID: &a.ID, ActionType: a.ActionType, ActionNumber: number,
+	}
+	createTransitionActionEvent(r.ctx, r.s.events, r.info, eventType, ev, extra)
+}
+
+// transitionActionEvent is the move and action a transition_action_run or
+// transition_action_failed item event is about. The trigger and the queued
+// start task both write these, so the Activity tab reads one shape.
+type transitionActionEvent struct {
+	ItemID           uuid.UUID
+	From, To         string
+	FromName, ToName string
+	ActionID         *uuid.UUID // nil once the action was deleted: the event carries no action_id
+	ActionType       string
+	ActionNumber     int // 1-based place in the move's actions
+}
+
+// createTransitionActionEvent writes an internal item event of eventType with
+// info as actor, carrying ev's metadata and then extra's. A failure is logged:
+// whatever the event reports stands without it.
+func createTransitionActionEvent(ctx context.Context, events TriggerEvents, info *model.AuthInfo,
+	eventType string, ev transitionActionEvent, extra map[string]interface{}) {
+	actorID, actorType, md := eventActorFromAuthInfo(info)
 	meta := map[string]interface{}{
-		"from":          r.move.From,
-		"to":            r.move.To,
-		"from_name":     r.displayName(r.move.From),
-		"to_name":       r.displayName(r.move.To),
-		"action_id":     a.ID.String(),
-		"action_type":   a.ActionType,
-		"action_number": number,
+		"from":          ev.From,
+		"to":            ev.To,
+		"from_name":     ev.FromName,
+		"to_name":       ev.ToName,
+		"action_type":   ev.ActionType,
+		"action_number": ev.ActionNumber,
+	}
+	if ev.ActionID != nil {
+		meta["action_id"] = ev.ActionID.String()
 	}
 	for k, v := range md {
 		meta[k] = v
@@ -327,16 +355,16 @@ func (r *triggerRun) record(eventType string, a model.TransitionAction, number i
 	for k, v := range extra {
 		meta[k] = v
 	}
-	ev := &model.WorkItemEvent{
+	event := &model.WorkItemEvent{
 		ID:         uuid.Must(uuid.NewV7()),
-		WorkItemID: r.move.Item.ID,
+		WorkItemID: ev.ItemID,
 		ActorID:    actorID,
 		ActorType:  actorType,
 		EventType:  eventType,
 		Metadata:   meta,
 		Visibility: model.VisibilityInternal,
 	}
-	if err := r.s.events.Create(r.ctx, ev); err != nil {
-		log.Ctx(r.ctx).Error().Err(err).Str("event", eventType).Msg("transition trigger: recording the item event")
+	if err := events.Create(ctx, event); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("event", eventType).Msg("transition trigger: recording the item event")
 	}
 }

@@ -404,15 +404,46 @@ func main() {
 		milestoneService.SetEmbedCache(embedCache)
 		loomClient := loom.New(loomCfg.URL, loomCfg.Token)
 		loomSessions := repository.NewLoomSessionRepository(db)
+		namespaceRepo := repository.NewNamespaceRepository(db)
+		namespaceMemberRepo := repository.NewNamespaceMemberRepository(db)
+		apiKeyRepo := repository.NewAPIKeyRepository(db)
+		// A queued start starts its session here, as the API's Start does: the
+		// session gets the same repository pick, environment and agent key.
+		// The key minter is the AuthService for its CreateAPIKey alone.
+		agentEnv := service.NewAgentEnvService(service.AgentEnvDeps{
+			Store:            repository.NewAgentEnvRepository(db),
+			Cipher:           encryptor,
+			Namespaces:       namespaceRepo,
+			NamespaceMembers: namespaceMemberRepo,
+			Projects:         projectRepo,
+			ProjectMembers:   memberRepo,
+			Repos:            sourceRepoRepo,
+			AgentUserEmail:   loomCfg.AgentUser,
+		})
 		agentSessions := service.NewAgentSessionService(service.AgentSessionDeps{
-			Sessions:       loomSessions,
-			Chats:          repository.NewLoomSessionChatRepository(db),
-			Storage:        archiveStore,
-			Loom:           loomClient,
-			KeyRevoker:     repository.NewAPIKeyRepository(db),
-			Milestones:     milestoneService,
-			WrapUpItems:    workItemRepo,
-			WrapUpProjects: projectRepo,
+			Sessions:          loomSessions,
+			Chats:             repository.NewLoomSessionChatRepository(db),
+			Storage:           archiveStore,
+			Loom:              loomClient,
+			Projects:          projectRepo,
+			Members:           memberRepo,
+			Items:             workItemRepo,
+			RepoLinks:         repository.NewWorkItemSourceRepoRepository(db),
+			ProjectNamespaces: projectRepo,
+			Namespaces:        namespaceRepo,
+			NSMembers:         namespaceMemberRepo,
+			Users:             userRepo,
+			KeyMinter: service.NewAuthService(userRepo, apiKeyRepo, repository.NewOAuthAccountRepository(db),
+				cfg.JWTSecret, cfg.JWTExpiry, nil),
+			KeyRevoker:      apiKeyRepo,
+			AgentUserEmail:  loomCfg.AgentUser,
+			AgentWeaverURL:  loomCfg.AgentWeaverURL,
+			AgentMCPCommand: loomCfg.AgentMCPCommand,
+			Env:             agentEnv,
+			Milestones:      milestoneService,
+			WrapUpItems:     workItemRepo,
+			WrapUpProjects:  projectRepo,
+			BaseURL:         cfg.BaseURL,
 		})
 		scheduler.Add(workers.PeriodicTask{
 			Name:     "loom.sync",
@@ -459,6 +490,26 @@ func main() {
 			Name:     "loom.transition_outputs",
 			Interval: 15 * time.Second,
 			Fn:       transitionOutputs.Advance,
+		})
+
+		// A status move that ends an item's session and starts a new one leaves a
+		// queued start; this starts it once the old session has closed, as the
+		// person who moved the item. Its own task, so a start's 60 s loom create
+		// never holds up loom.close, and a slow close never delays a start.
+		queuedStarts := service.NewQueuedStartService(service.QueuedStartDeps{
+			Queue:    repository.NewAgentQueuedStartRepository(db),
+			Sessions: loomSessions,
+			Starter:  agentSessions,
+			Items:    workItemRepo,
+			Projects: projectRepo,
+			Users:    userRepo,
+			Recorder: transitionOutputs,
+			Events:   repository.NewWorkItemEventRepository(db),
+		})
+		scheduler.Add(workers.PeriodicTask{
+			Name:     "loom.queued_starts",
+			Interval: 15 * time.Second,
+			Fn:       queuedStarts.Advance,
 		})
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
 	}

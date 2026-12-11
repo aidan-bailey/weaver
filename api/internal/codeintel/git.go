@@ -303,9 +303,15 @@ func (g *Git) SyncFresh(ctx context.Context, mirrorDir, checkoutDir, commit stri
 	return true, nil
 }
 
+// uploadPack is the command git runs on the mirror's side of a clone or fetch.
+// That child does not inherit the safe.directory setting of GIT_CONFIG_COUNT
+// in git 2.39 (the image's) and refuses a mirror owned by another user, so the
+// setting is part of the command itself.
+const uploadPack = "--upload-pack=git -c 'safe.directory=*' upload-pack"
+
 func (g *Git) update(ctx context.Context, checkout, commit string) error {
 	env := g.checkoutEnv(checkout)
-	if _, err := g.run(ctx, checkout, env, "fetch", "--force", "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+	if _, err := g.run(ctx, checkout, env, "fetch", "--force", uploadPack, "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 		return fmt.Errorf("fetching: %w", err)
 	}
 	return g.checkout(ctx, checkout, commit)
@@ -316,7 +322,7 @@ func (g *Git) clone(ctx context.Context, mirror, checkout, commit string) error 
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return fmt.Errorf("creating checkout parent: %w", err)
 	}
-	if _, err := g.run(ctx, parent, g.env("", ""), "clone", "--shared", "--no-checkout", "--", mirror, checkout); err != nil {
+	if _, err := g.run(ctx, parent, g.env("", ""), "clone", "--shared", "--no-checkout", uploadPack, "--", mirror, checkout); err != nil {
 		return fmt.Errorf("cloning mirror: %w", err)
 	}
 	return g.checkout(ctx, checkout, commit)

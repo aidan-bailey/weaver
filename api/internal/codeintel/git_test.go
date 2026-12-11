@@ -645,3 +645,52 @@ func TestSyncFresh_ReportsAFreshCheckout(t *testing.T) {
 		t.Errorf("a broken checkout: fresh = %v, err = %v; want true", fresh, err)
 	}
 }
+
+// A clone or fetch from a mirror runs git-upload-pack as a child of git, and
+// before git 2.4x (Debian bookworm's 2.39 is the image's) that child drops the
+// safe.directory config of GIT_CONFIG_COUNT: it refuses a mirror owned by
+// another user ("detected dubious ownership") however the parent is set. So
+// both calls name the upload-pack command with the setting in it. The refusal
+// needs a mirror owned by another uid, which a test cannot make without root,
+// so this pins the arguments and the sync tests above pin that git accepts them.
+func TestSync_MirrorCallsCarrySafeDirectoryToUploadPack(t *testing.T) {
+	realDir := realGitDir(t)
+	mirror, commit := newMirror(t)
+	first := commit(map[string]string{"a.go": "package a"})
+	second := commit(map[string]string{"a.go": "package a // 2"})
+
+	log := filepath.Join(t.TempDir(), "calls.txt")
+	stub := stubGit(t, `printf '%s\n' "$*" >> '`+log+`'
+exec '`+filepath.Join(realDir, "git")+`' "$@"`)
+	g := NewGit(stub + string(os.PathListSeparator) + realDir)
+
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	if err := g.Sync(bg, mirror, checkout, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Sync(bg, mirror, checkout, second); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "--upload-pack=git -c 'safe.directory=*' upload-pack"
+	var clones, fetches int
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		switch {
+		case strings.HasPrefix(line, "clone "):
+			clones++
+		case strings.HasPrefix(line, "fetch "):
+			fetches++
+		default:
+			continue
+		}
+		if !strings.Contains(line, want) {
+			t.Errorf("git call %q lacks %q", line, want)
+		}
+	}
+	if clones != 1 || fetches != 1 {
+		t.Errorf("saw %d clones and %d fetches, want 1 and 1:\n%s", clones, fetches, b)
+	}
+}

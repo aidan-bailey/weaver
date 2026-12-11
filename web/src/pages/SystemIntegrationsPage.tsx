@@ -130,141 +130,143 @@ export function SystemIntegrationsPage() {
         </p>
       </div>
 
-      <ExpandableConfigCard
-        title={t('admin.integrations.smtp.title')}
-        description={t('admin.integrations.smtp.description')}
-        enabled={cfg.enabled}
-        onToggle={(val) => updateField('enabled', val)}
-        expanded={expanded}
-        onToggleExpand={() => setExpanded((prev) => !prev)}
-        onSave={handleSave}
-        onCancel={isDirty ? handleCancel : undefined}
-        canSave={canSave}
-        saving={setConfigMutation.isPending}
-        saved={saved}
-        savedMessage={t('admin.integrations.smtp.saved')}
-        error={saveError}
-        extraActions={
-          <>
-            <Button
-              variant="secondary"
-              onClick={handleTest}
-              disabled={!canTest || testMutation.isPending}
-            >
-              {testMutation.isPending
-                ? t('admin.integrations.smtp.testEmailSending')
-                : t('admin.integrations.smtp.testEmail')}
-            </Button>
-            {testSuccess && (
-              <span className="text-sm text-green-600 dark:text-green-400">
-                {t('admin.integrations.smtp.testEmailSuccess')}
-              </span>
-            )}
-            {testError && (
-              <span className="text-sm text-red-600 dark:text-red-400">{testError}</span>
-            )}
-          </>
-        }
-      >
-        <div className={`space-y-4 ${!cfg.enabled ? 'opacity-50 pointer-events-none' : ''}`}>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input
-              label={t('admin.integrations.smtp.smtpHost')}
-              value={cfg.smtp_host}
-              onChange={(e) => updateField('smtp_host', e.target.value)}
-              placeholder={t('admin.integrations.smtp.smtpHostPlaceholder')}
-            />
-            <Input
-              label={t('admin.integrations.smtp.smtpPort')}
-              type="number"
-              value={String(cfg.smtp_port)}
-              onChange={(e) => updateField('smtp_port', parseInt(e.target.value) || 0)}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input
-              label={t('admin.integrations.smtp.username')}
-              value={cfg.username}
-              onChange={(e) => updateField('username', e.target.value)}
-              placeholder={t('admin.integrations.smtp.usernamePlaceholder')}
-            />
-            <Input
-              label={t('admin.integrations.smtp.password')}
-              type="password"
-              value={passwordTouched ? cfg.password : (savedConfig?.password === PASSWORD_MASK ? PASSWORD_MASK : cfg.password)}
-              onChange={(e) => {
-                setPasswordTouched(true)
-                updateField('password', e.target.value)
-              }}
-              onFocus={() => {
-                if (!passwordTouched && savedConfig?.password === PASSWORD_MASK) {
-                  setPasswordTouched(true)
-                  updateField('password', '')
-                }
-              }}
-            />
-          </div>
-
-          <div>
-            <label htmlFor="smtp-encryption" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-              {t('admin.integrations.smtp.encryption')}
-            </label>
-            <select
-              id="smtp-encryption"
-              value={cfg.encryption}
-              onChange={(e) => updateField('encryption', e.target.value as SMTPConfig['encryption'])}
-              className="block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
-            >
-              {encryptionOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Input
-              label={t('admin.integrations.smtp.fromAddress')}
-              type="email"
-              value={cfg.from_address}
-              onChange={(e) => updateField('from_address', e.target.value)}
-              placeholder={t('admin.integrations.smtp.fromAddressPlaceholder')}
-            />
-            <Input
-              label={t('admin.integrations.smtp.fromName')}
-              value={cfg.from_name}
-              onChange={(e) => updateField('from_name', e.target.value)}
-              placeholder={t('admin.integrations.smtp.fromNamePlaceholder')}
-            />
-          </div>
-
-          {/* IMAP section */}
-          <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
-            <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-              {t('admin.integrations.smtp.imapSection')}
-            </h4>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-              {t('admin.integrations.smtp.imapHelp')}
-            </p>
+      <section aria-label={t('admin.integrations.smtp.title')}>
+        <ExpandableConfigCard
+          title={t('admin.integrations.smtp.title')}
+          description={t('admin.integrations.smtp.description')}
+          enabled={cfg.enabled}
+          onToggle={(val) => updateField('enabled', val)}
+          expanded={expanded}
+          onToggleExpand={() => setExpanded((prev) => !prev)}
+          onSave={handleSave}
+          onCancel={isDirty ? handleCancel : undefined}
+          canSave={canSave}
+          saving={setConfigMutation.isPending}
+          saved={saved}
+          savedMessage={t('admin.integrations.smtp.saved')}
+          error={saveError}
+          extraActions={
+            <>
+              <Button
+                variant="secondary"
+                onClick={handleTest}
+                disabled={!canTest || testMutation.isPending}
+              >
+                {testMutation.isPending
+                  ? t('admin.integrations.smtp.testEmailSending')
+                  : t('admin.integrations.smtp.testEmail')}
+              </Button>
+              {testSuccess && (
+                <span className="text-sm text-green-600 dark:text-green-400">
+                  {t('admin.integrations.smtp.testEmailSuccess')}
+                </span>
+              )}
+              {testError && (
+                <span className="text-sm text-red-600 dark:text-red-400">{testError}</span>
+              )}
+            </>
+          }
+        >
+          <div className={`space-y-4 ${!cfg.enabled ? 'opacity-50 pointer-events-none' : ''}`}>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Input
-                label={t('admin.integrations.smtp.imapHost')}
-                value={cfg.imap_host}
-                onChange={(e) => updateField('imap_host', e.target.value)}
-                placeholder={t('admin.integrations.smtp.imapHostPlaceholder')}
+                label={t('admin.integrations.smtp.smtpHost')}
+                value={cfg.smtp_host}
+                onChange={(e) => updateField('smtp_host', e.target.value)}
+                placeholder={t('admin.integrations.smtp.smtpHostPlaceholder')}
               />
               <Input
-                label={t('admin.integrations.smtp.imapPort')}
+                label={t('admin.integrations.smtp.smtpPort')}
                 type="number"
-                value={String(cfg.imap_port)}
-                onChange={(e) => updateField('imap_port', parseInt(e.target.value) || 0)}
+                value={String(cfg.smtp_port)}
+                onChange={(e) => updateField('smtp_port', parseInt(e.target.value) || 0)}
               />
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label={t('admin.integrations.smtp.username')}
+                value={cfg.username}
+                onChange={(e) => updateField('username', e.target.value)}
+                placeholder={t('admin.integrations.smtp.usernamePlaceholder')}
+              />
+              <Input
+                label={t('admin.integrations.smtp.password')}
+                type="password"
+                value={passwordTouched ? cfg.password : (savedConfig?.password === PASSWORD_MASK ? PASSWORD_MASK : cfg.password)}
+                onChange={(e) => {
+                  setPasswordTouched(true)
+                  updateField('password', e.target.value)
+                }}
+                onFocus={() => {
+                  if (!passwordTouched && savedConfig?.password === PASSWORD_MASK) {
+                    setPasswordTouched(true)
+                    updateField('password', '')
+                  }
+                }}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="smtp-encryption" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                {t('admin.integrations.smtp.encryption')}
+              </label>
+              <select
+                id="smtp-encryption"
+                value={cfg.encryption}
+                onChange={(e) => updateField('encryption', e.target.value as SMTPConfig['encryption'])}
+                className="block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+              >
+                {encryptionOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label={t('admin.integrations.smtp.fromAddress')}
+                type="email"
+                value={cfg.from_address}
+                onChange={(e) => updateField('from_address', e.target.value)}
+                placeholder={t('admin.integrations.smtp.fromAddressPlaceholder')}
+              />
+              <Input
+                label={t('admin.integrations.smtp.fromName')}
+                value={cfg.from_name}
+                onChange={(e) => updateField('from_name', e.target.value)}
+                placeholder={t('admin.integrations.smtp.fromNamePlaceholder')}
+              />
+            </div>
+
+            {/* IMAP section */}
+            <div className="border-t border-gray-200 dark:border-gray-700 pt-4 mt-4">
+              <h4 className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                {t('admin.integrations.smtp.imapSection')}
+              </h4>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+                {t('admin.integrations.smtp.imapHelp')}
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Input
+                  label={t('admin.integrations.smtp.imapHost')}
+                  value={cfg.imap_host}
+                  onChange={(e) => updateField('imap_host', e.target.value)}
+                  placeholder={t('admin.integrations.smtp.imapHostPlaceholder')}
+                />
+                <Input
+                  label={t('admin.integrations.smtp.imapPort')}
+                  type="number"
+                  value={String(cfg.imap_port)}
+                  onChange={(e) => updateField('imap_port', parseInt(e.target.value) || 0)}
+                />
+              </div>
+            </div>
           </div>
-        </div>
-      </ExpandableConfigCard>
+        </ExpandableConfigCard>
+      </section>
 
       <ModelProviderCard />
 

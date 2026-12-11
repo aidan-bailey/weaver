@@ -324,8 +324,9 @@ services:
       dockerfile: ../docker/Dockerfile.serena
       args:
         - GOPROXY
-    # The supervisor is PID 1 and language servers are reparented to it:
-    # init reaps them (the supervisor does not), so none stays a zombie.
+    # Without an init the supervisor would be PID 1, and language servers are
+    # reparented to it: init reaps them (the supervisor does not), so none stays
+    # a zombie.
     init: true
     # The service needs no capability, and nothing it starts may gain one.
     cap_drop:

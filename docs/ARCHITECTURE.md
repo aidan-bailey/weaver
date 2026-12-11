@@ -292,8 +292,8 @@ the API queries it yet.
   process in the container nothing it cannot already reach, since every instance listens on
   loopback without authentication and every checkout is a file the same user reads, while the
   token opens only the supervisor on the `serena` network.
-  The supervisor is PID 1 and does not reap what it did not start, so the compose service sets
-  `init: true`. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
+  Without an init the supervisor would be PID 1, which does not reap what it did not start, so
+  the compose service sets `init: true`. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
   that its children inherit, so a language server left behind by a crashed Serena is found and
   killed. Memory (`rss_bytes`) and stopping cover the instance's whole process tree, read from
   `/proc`.

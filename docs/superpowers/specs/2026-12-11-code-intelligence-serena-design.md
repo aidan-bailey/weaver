@@ -483,8 +483,8 @@ The final review of the whole branch changed these points:
     or `uv venv --clear` to another checkout, the cache or the home. The installer also refuses
     a step whose directory (or one above it), `node_modules` or `.venv` is a symlink. Git also
     runs with `core.hooksPath=/dev/null`, `core.fsmonitor=false` and `GIT_ALLOW_PROTOCOL=file`.
-19. **The compose service has `init: true`** (the supervisor is PID 1 and does not reap the
-    language servers reparented to it), `cap_drop: [ALL]`, `no-new-privileges`, and a
+19. **The compose service has `init: true`** (without it the supervisor would be PID 1 and
+    would not reap the language servers reparented to it), `cap_drop: [ALL]`, `no-new-privileges`, and a
     `start_period` of ten minutes so a cold first pass shows "starting", not "unhealthy" (`/health`
     still answers 503 until the first pass ends). The supervisor also makes itself non-dumpable
     (`PR_SET_DUMPABLE`), so a child of the same user cannot read `SERENA_TOKEN` from its

@@ -206,12 +206,13 @@ the API queries it yet.
   launched, not yet verified), `ready`, `error` (with a reason, retried) and `unsupported` (no
   language qualifies, so no instance). **Ready means usable.** An instance is `ready` only once
   `initialize` and the tool list over MCP return exactly `get_symbols_overview`, `find_symbol` and
-  `find_referencing_symbols` (any other list is an `error` at once), and then a
-  `get_symbols_overview` call succeeds: Serena serves the tool list while it starts its language
+  `find_referencing_symbols` (any other list is an `error` at once), and then, when a candidate
+  file exists, a `get_symbols_overview` call succeeds: Serena serves the tool list while it starts its language
   servers in the background and keeps serving it when they failed. The supervisor tries up to
   three tracked source files of the main language, shallowest first and never a tracked file the
   checkout's `.gitignore` matches (Serena refuses those), and counts the language servers as
-  failed only when every candidate got a tool error. That failure drops the last language and
+  failed only when every candidate got a tool error. With no candidate (every source file is
+  vendored, in a dot-directory or ignored) the tool list alone decides. That failure drops the last language and
   retries, as under Languages. The readiness deadline is five minutes per attempt.
 - **Languages.** From the checkout's tracked files: Go files give `go`, TypeScript files (.ts and .tsx) give
   `typescript`, Python files give `python`; a language counts from five files, most files first. When an
@@ -227,12 +228,12 @@ the API queries it yet.
   repository with npm git dependencies fails its node step. Python: a `.venv` per directory with a
   pyproject.toml or requirements.txt, from wheels only, without building or installing the
   project, and a requirements file asking for an editable install, directly or through an include,
-  is refused. Pyright finds a `.venv` only as described under Pyright and the venv below. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
+  is refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
   none of its manifests changed and its last run succeeded: `instances/<id>/state.json` keeps the
   commit and results, so a container restart starts instances from the existing checkouts without
   reinstalling. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
   three directories deep are not planned. Caches (Go modules, npm, uv) are shared under
-  `/var/lib/serena/cache`.
+  `/var/lib/serena/cache`. Pyright finds a `.venv` only as described under Pyright and the venv below.
 - **Serena's configuration** is the supervisor's, never the repository's: before each start it
   writes a `SERENA_HOME` of its own at `/var/lib/serena/instances/<id>`
   (`agent_interface: tools`, no dashboard), a context with `single_project: true` and

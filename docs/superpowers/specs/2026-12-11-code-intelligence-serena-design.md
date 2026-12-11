@@ -488,7 +488,12 @@ The final review of the whole branch changed these points:
     `start_period` of ten minutes so a cold first pass shows "starting", not "unhealthy" (`/health`
     still answers 503 until the first pass ends). The supervisor also makes itself non-dumpable
     (`PR_SET_DUMPABLE`), so a child of the same user cannot read `SERENA_TOKEN` from its
-    `/proc/<pid>/environ`; that does not hold against root or `CAP_SYS_PTRACE`.
+    `/proc/<pid>/environ`; that does not hold against root or `CAP_SYS_PTRACE`. Docker's init
+    (pid 1 with `init: true`) and any `docker exec` process (the health check, a `compose exec`
+    shell) carry the token in a dumpable environment, so a process in the container can read it
+    there. That grants nothing it cannot already reach: every instance listens on `127.0.0.1`
+    without authentication and every checkout is a file the same user reads; the token opens
+    only the supervisor, on the `serena` network.
 20. **A repository with no supported language runs no installer**, and **a checkout that Sync
     had to clone again reinstalls everything** instead of carrying the last result forward.
 21. **The empty trust list also pins tsserver.** Serena 2.1.0's TypeScript server runs the

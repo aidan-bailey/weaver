@@ -2,9 +2,13 @@ import { describe, it, expect } from 'vitest'
 import {
   buildGlobalItemsParams,
   categoryStatus,
+  filterVisit,
+  filterWriteState,
+  OPEN_CATEGORIES,
   parseGlobalItemsParams,
   parseItemsView,
   toGlobalItemFilter,
+  urlHasGlobalItemsParams,
 } from './globalItemsParams'
 
 describe('parseGlobalItemsParams', () => {
@@ -112,6 +116,49 @@ describe('toGlobalItemFilter', () => {
     const f = toGlobalItemFilter(parseGlobalItemsParams(new URLSearchParams('labels_all=a,b&labels_none=c')))
     expect(f).toMatchObject({ labels_all: ['a', 'b'], labels_none: ['c'], labels_any: undefined })
     expect(f).not.toHaveProperty('label')
+  })
+})
+
+describe('urlHasGlobalItemsParams', () => {
+  it('is false for an empty URL', () => {
+    expect(urlHasGlobalItemsParams(new URLSearchParams())).toBe(false)
+    expect(urlHasGlobalItemsParams(new URLSearchParams(), false)).toBe(false)
+  })
+
+  it('counts any param, view included, by default', () => {
+    expect(urlHasGlobalItemsParams(new URLSearchParams('view=list'))).toBe(true)
+    expect(urlHasGlobalItemsParams(new URLSearchParams('type=bug'))).toBe(true)
+    expect(urlHasGlobalItemsParams(new URLSearchParams('unknown=1'))).toBe(true)
+  })
+
+  it('leaves out a view alone when told to, and counts everything beside it', () => {
+    expect(urlHasGlobalItemsParams(new URLSearchParams('view=list'), false)).toBe(false)
+    expect(urlHasGlobalItemsParams(new URLSearchParams('view=graph&view=board'), false)).toBe(false)
+    expect(urlHasGlobalItemsParams(new URLSearchParams('view=list&type=bug'), false)).toBe(true)
+    expect(urlHasGlobalItemsParams(new URLSearchParams('status_category=todo'), false)).toBe(true)
+    expect(urlHasGlobalItemsParams(new URLSearchParams('sort=title&order=asc'), false)).toBe(true)
+  })
+})
+
+describe('filterVisit', () => {
+  it("is a navigation's own key when the page did not write it", () => {
+    expect(filterVisit({ key: 'k1', state: null })).toBe('k1')
+    expect(filterVisit({ key: 'k1', state: undefined })).toBe('k1')
+    // A scope switch marks its navigation with state of its own.
+    expect(filterVisit({ key: 'k1', state: { scopeSwitch: true } })).toBe('k1')
+    expect(filterVisit({ key: 'k1', state: { itemsFilterVisit: 3 } })).toBe('k1')
+  })
+
+  it('is the visit the page wrote it in, whatever its key', () => {
+    expect(filterVisit({ key: 'k2', state: filterWriteState('k1') })).toBe('k1')
+  })
+})
+
+describe('OPEN_CATEGORIES', () => {
+  it('filters to work that is not finished', () => {
+    const params = { ...parseGlobalItemsParams(new URLSearchParams('')), status: OPEN_CATEGORIES }
+    expect(toGlobalItemFilter(params).status_category).toEqual(['todo', 'in_progress'])
+    expect(buildGlobalItemsParams(params).get('status_category')).toBe('todo,in_progress')
   })
 })
 

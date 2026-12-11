@@ -1,21 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
+import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
-import { useGlobalAgentSessions, useGlobalItems, useGlobalMilestones, useGlobalRepositories } from '@/hooks/useGlobal'
+import { useGlobalAgentSessions, useGlobalItems } from '@/hooks/useGlobal'
 import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useInboxItems } from '@/hooks/useInbox'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
+import { useRefreshInterval } from '@/hooks/useRefreshInterval'
 import { useWatchedItemIDs } from '@/hooks/useWorkItems'
 import { graphLayoutKey, useWorkItemGraph, type GraphSource } from '@/hooks/useWorkItemGraph'
 import { NamespaceBadge } from '@/components/NamespaceBadge'
 import { Button } from '@/components/ui/Button'
 import { DataTable } from '@/components/ui/DataTable'
 import { MultiSelect } from '@/components/ui/MultiSelect'
-import { RefreshButton, type RefreshInterval } from '@/components/ui/RefreshButton'
+import { RefreshButton } from '@/components/ui/RefreshButton'
 import { Spinner } from '@/components/ui/Spinner'
 import { CreateWorkItemModal } from '@/components/workitems/CreateWorkItemModal'
 import { ItemsPageHeader } from '@/components/workitems/ItemsPageHeader'
@@ -25,69 +27,23 @@ import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import type { GlobalWorkItem } from '@/api/global'
-import type { WorkItemFilter } from '@/api/workitems'
-import type { WorkflowStatus } from '@/api/workflows'
 import { sessionsByItem } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
-import {
-  DEFAULT_ORDER,
-  DEFAULT_SORT,
-  buildGlobalItemsParams,
-  categoryStatus,
-  parseGlobalItemsParams,
-  toGlobalItemFilter,
-  type GlobalItemsParams,
-  type ItemsViewMode,
-} from '@/utils/globalItemsParams'
-import { STATUS_CATEGORIES, itemPath } from '@/utils/globalView'
+import { DEFAULT_ORDER, DEFAULT_SORT, categoryStatus, type ItemsViewMode } from '@/utils/globalItemsParams'
+import { itemPath } from '@/utils/globalView'
 import { openInNewWindow } from '@/utils/middleClick'
 import { categoryBoardColumns, categoryColumnOf, isClosedCategory } from '@/utils/workItemBoard'
-
-const SEARCH_DEBOUNCE_MS = 300
-// Sorts that read best ascending when first picked; the rest start newest or highest first.
-const ASCENDING_FIRST = ['title', 'type', 'status', 'sla_target_at']
 
 export function GlobalItemsPage() {
   const { t } = useTranslation()
   const { user } = useAuth()
   const navigate = useNavigate()
   const { isGlobal, activeSlug, scope, scopeLabel, namespaces } = useGlobalScope()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const { params, updateParams, search, setSearch, filter, setFilter, itemFilter, clear, toggleSort, categoryStatuses, milestones, repositories } =
+    useGlobalItemsFilters()
   const [showCreate, setShowCreate] = useState(false)
 
-  const params = useMemo(() => parseGlobalItemsParams(searchParams), [searchParams])
-
-  function updateParams(change: (current: GlobalItemsParams) => GlobalItemsParams) {
-    setSearchParams((prev) => buildGlobalItemsParams(change(parseGlobalItemsParams(prev))), { replace: true })
-  }
-
-  // The search box keeps its own text and writes it to the URL once typing pauses.
-  // A `q` that changes any other way (a namespace switch, back or forward, Clear)
-  // replaces the text and drops a pending write; a `q` this box wrote is left alone.
-  const [search, setSearch] = useState(params.q)
-  const searchTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const writtenQ = useRef(params.q)
-  useEffect(() => () => clearTimeout(searchTimer.current), [])
-  useEffect(() => {
-    if (params.q === writtenQ.current) return
-    writtenQ.current = params.q
-    clearTimeout(searchTimer.current)
-    setSearch(params.q)
-  }, [params.q])
-  function handleSearchChange(value: string) {
-    setSearch(value)
-    clearTimeout(searchTimer.current)
-    searchTimer.current = setTimeout(() => {
-      writtenQ.current = value
-      updateParams((p) => ({ ...p, q: value }))
-    }, SEARCH_DEBOUNCE_MS)
-  }
-
-  const { data: refreshIntervalPref } = usePreference<number>('workitems_refresh_interval')
-  const [refreshInterval, setRefreshInterval] = useState<RefreshInterval>(0)
-  useEffect(() => {
-    if (refreshIntervalPref != null) setRefreshInterval(refreshIntervalPref as RefreshInterval)
-  }, [refreshIntervalPref])
+  const { refreshInterval, setRefreshInterval } = useRefreshInterval()
   const setPreferenceMutation = useSetPreference()
   const { data: showDatesPref } = usePreference<boolean>('showDates')
   const showDates = showDatesPref ?? true
@@ -95,83 +51,12 @@ export function GlobalItemsPage() {
   const strikethrough = strikethroughPref ?? true
   const { columnWidths, onColumnResize, resetColumnWidth } = useColumnWidths('globalItems')
 
-  const itemFilter = useMemo(() => toGlobalItemFilter(params), [params])
   const isGraph = params.view === 'graph'
   const itemsQuery = useGlobalItems(scope, itemFilter, { refetchInterval: refreshInterval, enabled: !isGraph })
   const graphSource = useMemo<GraphSource>(() => ({ kind: 'global', scope, filter: itemFilter }), [scope, itemFilter])
   const graphQuery = useWorkItemGraph(graphSource, { enabled: isGraph, refetchInterval: refreshInterval })
   const activeQuery = isGraph ? graphQuery : itemsQuery
   const items = useMemo(() => itemsQuery.data?.pages.flatMap((page) => page.data) ?? [], [itemsQuery.data])
-
-  // The filter dropdowns list every milestone and repository in scope, so read all their pages.
-  const milestonesQuery = useGlobalMilestones(scope)
-  const repositoriesQuery = useGlobalRepositories(scope)
-  const { hasNextPage: moreMilestones, isFetchingNextPage: fetchingMilestones, fetchNextPage: fetchMilestones } = milestonesQuery
-  const { hasNextPage: moreRepositories, isFetchingNextPage: fetchingRepositories, fetchNextPage: fetchRepositories } = repositoriesQuery
-  useEffect(() => {
-    if (moreMilestones && !fetchingMilestones) void fetchMilestones()
-  }, [moreMilestones, fetchingMilestones, fetchMilestones])
-  useEffect(() => {
-    if (moreRepositories && !fetchingRepositories) void fetchRepositories()
-  }, [moreRepositories, fetchingRepositories, fetchRepositories])
-
-  // Names repeat across projects and namespaces, so each option says where it lives.
-  const milestones = useMemo(
-    () => (milestonesQuery.data?.pages.flatMap((page) => page.data) ?? []).map((m) => ({ ...m, name: `${m.name} · ${m.project_name}` })),
-    [milestonesQuery.data],
-  )
-  const repositories = useMemo(
-    () => (repositoriesQuery.data?.pages.flatMap((page) => page.data) ?? []).map((r) => (isGlobal ? { ...r, name: `${r.name} · ${r.namespace_name}` } : r)),
-    [repositoriesQuery.data, isGlobal],
-  )
-
-  // Status filtering across projects is by category: one pseudo-status per category.
-  const categoryStatuses: WorkflowStatus[] = STATUS_CATEGORIES.flatMap((category, position) =>
-    categoryStatus(category, category, t(`global.categories.${category}`)).map((s) => ({ ...s, position })),
-  )
-
-  const filter: WorkItemFilter = {
-    type: params.type.length ? params.type : undefined,
-    status: params.status.length ? params.status : undefined,
-    priority: params.priority.length ? params.priority : undefined,
-    assignee: params.assignee.length ? params.assignee : undefined,
-    milestone: params.milestone.length ? params.milestone : undefined,
-    repositories: params.repositories.length ? params.repositories : undefined,
-    // No control here (labels differ per project), but a link may carry them and the summary count must show.
-    labels_all: params.labels_all.length ? params.labels_all : undefined,
-    labels_any: params.labels_any.length ? params.labels_any : undefined,
-    labels_none: params.labels_none.length ? params.labels_none : undefined,
-  }
-
-  function handleFilterChange(next: WorkItemFilter) {
-    updateParams((p) => ({
-      ...p,
-      type: next.type ?? [],
-      status: next.status ?? [],
-      priority: next.priority ?? [],
-      assignee: next.assignee ?? [],
-      milestone: next.milestone ?? [],
-      repositories: next.repositories ?? [],
-      labels_all: next.labels_all ?? [],
-      labels_any: next.labels_any ?? [],
-      labels_none: next.labels_none ?? [],
-    }))
-  }
-
-  function handleClearFilters() {
-    clearTimeout(searchTimer.current)
-    writtenQ.current = ''
-    setSearch('')
-    updateParams((p) => ({ ...p, namespace: [], status: [], type: [], priority: [], assignee: [], milestone: [], repositories: [], labels_all: [], labels_any: [], labels_none: [], q: '' }))
-  }
-
-  function handleSort(sortKey: string) {
-    updateParams((p) => ({
-      ...p,
-      sort: sortKey,
-      order: p.sort === sortKey ? (p.order === 'asc' ? 'desc' : 'asc') : ASCENDING_FIRST.includes(sortKey) ? 'asc' : 'desc',
-    }))
-  }
 
   function handleViewChange(view: ItemsViewMode) {
     updateParams((p) => ({ ...p, view }))
@@ -263,10 +148,7 @@ export function GlobalItemsPage() {
   const refreshButton = (
     <RefreshButton
       interval={refreshInterval}
-      onIntervalChange={(val) => {
-        setRefreshInterval(val)
-        setPreferenceMutation.mutate({ key: 'workitems_refresh_interval', value: val })
-      }}
+      onIntervalChange={setRefreshInterval}
       onRefresh={() => void activeQuery.refetch()}
       isRefreshing={activeQuery.isFetching}
     />
@@ -285,23 +167,23 @@ export function GlobalItemsPage() {
         viewMode={params.view}
         onViewChange={handleViewChange}
         search={search}
-        onSearchChange={handleSearchChange}
+        onSearchChange={setSearch}
         onNew={() => setShowCreate(true)}
       />
 
       <WorkItemFilters
         filter={filter}
-        onFilterChange={handleFilterChange}
+        onFilterChange={setFilter}
         statuses={categoryStatuses}
         milestones={milestones}
         repositories={repositories}
         search={search}
-        onSearchChange={handleSearchChange}
+        onSearchChange={setSearch}
         sort={params.sort || DEFAULT_SORT}
         order={params.order || DEFAULT_ORDER}
-        onSort={handleSort}
+        onSort={toggleSort}
         onOrderChange={(order) => updateParams((p) => ({ ...p, order }))}
-        onClearFilters={handleClearFilters}
+        onClearFilters={clear}
         leadingContent={namespaceFilter}
         leadingContentMobileButton={namespaceFilter && <div className="w-36">{namespaceFilter}</div>}
         showDates={showDates}
@@ -343,7 +225,7 @@ export function GlobalItemsPage() {
                   emptyMessage={t('workitems.empty')}
                   sortBy={params.sort}
                   sortOrder={params.order}
-                  onSort={handleSort}
+                  onSort={toggleSort}
                   alwaysShowHeader
                   activeRowIndex={activeRow}
                   resizable

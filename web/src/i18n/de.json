@@ -1830,6 +1830,7 @@
   "sidebar.repositories": "Repositorys",
   "sidebar.agents": "Agenten",
   "sidebar.overview": "Übersicht",
+  "sidebar.graph": "Graph",
   "sidebar.projects": "Projekte",
   "sidebar.pickProject": "Wähle ein Projekt, um diese Seite zu öffnen",
   "scope.global": "Global",

@@ -30,6 +30,7 @@ import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage'
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage'
 import UserPage from '@/pages/InboxPage'
 import { GlobalItemsPage } from '@/pages/GlobalItemsPage'
+import { GlobalGraphPage } from '@/pages/GlobalGraphPage'
 import { GlobalMilestonesPage } from '@/pages/GlobalMilestonesPage'
 import { GlobalRepositoriesPage } from '@/pages/GlobalRepositoriesPage'
 import { GlobalAgentsPage } from '@/pages/GlobalAgentsPage'
@@ -105,6 +106,7 @@ export default function App() {
               <Route path="projects" element={<ProjectListPage />} />
               <Route path="projects/:projectKey/*" element={<ProjectDetailPage />} />
               <Route path="items" element={<GlobalItemsPage />} />
+              <Route path="graph" element={<GlobalGraphPage />} />
               <Route path="milestones" element={<GlobalMilestonesPage />} />
               <Route path="repositories" element={<GlobalRepositoriesPage />} />
               <Route path="agents" element={<GlobalAgentsPage />} />

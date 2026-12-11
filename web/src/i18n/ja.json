@@ -1830,6 +1830,7 @@
   "sidebar.repositories": "リポジトリ",
   "sidebar.agents": "エージェント",
   "sidebar.overview": "概要",
+  "sidebar.graph": "グラフ",
   "sidebar.projects": "プロジェクト",
   "sidebar.pickProject": "このページを開くにはプロジェクトを選択してください",
   "scope.global": "グローバル",

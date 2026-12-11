@@ -116,8 +116,7 @@ export function AgentConversation({ projectKey, itemNumber, namespace, session, 
             itemNumber={itemNumber}
             namespace={namespace}
             session={session}
-            initialText={replyDraft?.initialText}
-            onTextChange={replyDraft?.onTextChange}
+            draft={replyDraft}
           />
         ) : (
           <p className={`text-xs ${MUTED}`}>{t('feed.needsYou.readOnly')}</p>

@@ -1830,6 +1830,7 @@
   "sidebar.repositories": "저장소",
   "sidebar.agents": "에이전트",
   "sidebar.overview": "개요",
+  "sidebar.graph": "그래프",
   "sidebar.projects": "프로젝트",
   "sidebar.pickProject": "이 페이지를 열려면 프로젝트를 선택하세요",
   "scope.global": "전역",

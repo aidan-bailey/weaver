@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest'
+import { buildUrlParams, openStatusNames, parseUrlFilter, pickSavedFilter, savedSearchFilter, urlHasFilterParams } from './projectItemsParams'
+
+describe('buildUrlParams', () => {
+  it('leaves out the list view and the default sort', () => {
+    expect(buildUrlParams({}, '', 'list', 'created_at', 'desc').toString()).toBe('')
+  })
+  it('writes filters, search, view and a non-default sort', () => {
+    const sp = buildUrlParams({ type: ['bug', 'task'], dependency: 'ready' }, 'leak', 'graph', 'title', 'asc')
+    expect(sp.get('type')).toBe('bug,task')
+    expect(sp.get('dependency')).toBe('ready')
+    expect(sp.get('q')).toBe('leak')
+    expect(sp.get('view')).toBe('graph')
+    expect(sp.get('sort')).toBe('title')
+    expect(sp.get('order')).toBe('asc')
+  })
+  it('never writes view when includeView is false', () => {
+    expect(buildUrlParams({ type: ['bug'] }, '', 'graph', 'created_at', 'desc', false).toString()).toBe('type=bug')
+  })
+})
+
+describe('parseUrlFilter and urlHasFilterParams', () => {
+  it('round-trips what buildUrlParams wrote', () => {
+    const filter = { status: ['open', 'in_progress'], labels_any: ['a'], dependency: 'blocked' as const }
+    const sp = buildUrlParams(filter, '', 'list', 'created_at', 'desc')
+    expect(parseUrlFilter(sp)).toEqual(filter)
+    expect(urlHasFilterParams(sp)).toBe(true)
+  })
+  it('drops an unknown dependency value and reports an empty URL as having none', () => {
+    expect(parseUrlFilter(new URLSearchParams('dependency=nonsense'))).toEqual({})
+    expect(urlHasFilterParams(new URLSearchParams(''))).toBe(false)
+    expect(urlHasFilterParams(new URLSearchParams('view=graph'))).toBe(true)
+  })
+  it('ignores view when includeView is false, and nothing else', () => {
+    expect(urlHasFilterParams(new URLSearchParams('view=list'), false)).toBe(false)
+    expect(urlHasFilterParams(new URLSearchParams('view=list&type=bug'), false)).toBe(true)
+    expect(urlHasFilterParams(new URLSearchParams('q=x'), false)).toBe(true)
+  })
+})
+
+describe('savedSearchFilter', () => {
+  it('copies non-empty lists and a valid dependency, and nothing else', () => {
+    expect(savedSearchFilter({ q: 'x', type: ['bug'], status: [], dependency: 'ready' })).toEqual({ type: ['bug'], dependency: 'ready' })
+    expect(savedSearchFilter({ dependency: 'nonsense' })).toEqual({})
+  })
+})
+
+describe('openStatusNames', () => {
+  it("keeps a project's own names for the open categories", () => {
+    const statuses = [
+      { name: 'triage', category: 'todo' },
+      { name: 'building', category: 'in_progress' },
+      { name: 'shipped', category: 'done' },
+      { name: 'dropped', category: 'cancelled' },
+      { name: 'triage', category: 'todo' },
+    ]
+    expect(openStatusNames(statuses)).toEqual(['triage', 'building'])
+  })
+  it('is undefined until statuses have loaded', () => {
+    expect(openStatusNames(undefined)).toBeUndefined()
+    expect(openStatusNames([])).toBeUndefined()
+  })
+})
+
+describe('pickSavedFilter', () => {
+  it('keeps only the saved keys', () => {
+    expect(pickSavedFilter({ type: ['bug'], q: 'x', sort: 'title', limit: 50 })).toEqual({
+      type: ['bug'], status: undefined, priority: undefined, assignee: undefined, milestone: undefined, repositories: undefined,
+      hierarchy: undefined, labels_all: undefined, labels_any: undefined, labels_none: undefined, dependency: undefined,
+    })
+  })
+})

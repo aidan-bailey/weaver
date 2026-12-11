@@ -645,7 +645,11 @@ either credential.
   (`dockPrefs`). While the item's agent waits on the user, its question is pinned at the top of the
   assistant view (`DockPin`): the Inbox entry's body (`NeedsYouAnswer`), shown by the Inbox's rules
   (`pinShown`), folded to one line by the `dock_pin_folded` preference, and its reply box sharing the
-  agent view's draft. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
+  agent view's draft. Both chats type into one message box, `MessageBox`
+  (`web/src/components/chat/MessageBox.tsx`): the assistant's `AssistantInput` (the panel and the
+  temp chat) turns on its `/` and `@` pickers, and the agent's `ReplyBox` sets loom's byte limit and
+  the kept draft; its text field sits behind `MessageField`, the one place a richer editor would
+  replace the textarea. Designs: `docs/superpowers/specs/2026-12-03-item-bound-assistant-chats-design.md`
   and `docs/superpowers/specs/2026-12-09-assistant-and-agents-dock-design.md`.
 - The runner (`api/cmd/assistant serve`, `api/internal/assistant/runner`) keeps one `claude -p`
   process per conversation (work dir `WorkRoot/<conversation id>`, stream-json in and out, stopped
@@ -855,7 +859,14 @@ response is unchanged. Saved searches accept `view_mode` `graph` beside `list` a
 `include` is not a filter and is never stored in one.
 
 On the web, both items pages (`web/src/pages/WorkItemListPage.tsx` and `web/src/pages/GlobalItemsPage.tsx`) offer a Graph view
-beside List and Board (`?view=graph`). `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
+beside List and Board (`?view=graph`). The same view has a page of its own, listed under Overview
+in the sidebar: `/:namespace/projects/:projectKey/graph` (`web/src/pages/ProjectGraphPage.tsx`) and
+`/:namespace/graph` (`web/src/pages/GlobalGraphPage.tsx`), both drawing `WorkItemGraphView` in fill
+mode, so the canvas fills the window from `lg` up. The project page remembers its filter apart from
+the Items page's, under the `graph_view_state` user setting, through `useProjectItemsView`
+(`web/src/hooks/useProjectItemsView.ts`); the All-level page starts on the open categories
+(`todo`, `in_progress`) whenever a navigation brings it to a URL with no filter, a scope switch
+included. Neither page's URL carries `view`. `useWorkItemGraph` (`web/src/hooks/useWorkItemGraph.ts`)
 loads the filtered items page by page with `include=relations`, `limit=100`, up to 1,000 items,
 and says so when it stops short. The pure model, which turns the items and relations into nodes,
 edges, states (can start, blocked, ready to close) and stand-ins for parents a filter hides, is

@@ -1830,6 +1830,7 @@
   "sidebar.repositories": "代码仓库",
   "sidebar.agents": "代理",
   "sidebar.overview": "概览",
+  "sidebar.graph": "图谱",
   "sidebar.projects": "项目",
   "sidebar.pickProject": "选择一个项目以打开此页面",
   "scope.global": "全局",

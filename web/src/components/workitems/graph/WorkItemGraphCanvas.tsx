@@ -40,6 +40,8 @@ export interface WorkItemGraphCanvasProps {
   onHover: (hover: { node: GraphNode; point: Point } | null) => void
   /** `newTab` is set by Ctrl or Cmd with a click, and by a middle click. */
   onOpen: (node: GraphNode, newTab: boolean) => void
+  /** From `lg` up, take the parent's full height instead of 60% of the window; below `lg` nothing changes. */
+  fill?: boolean
 }
 
 /** Read-only, on the canvas container element as `workItemGraph`; for the E2E spec. */
@@ -369,6 +371,9 @@ function mergeGraph(
   }
 }
 
+/** The canvas container: 60% of the window high, and never under 20rem. */
+const CONTAINER_CLASS = 'h-[60vh] min-h-80 w-full overflow-hidden rounded-lg'
+
 /**
  * Draws the graph. The first data is laid out once in a worker, with a spinner meanwhile; later data
  * is merged in place without a new layout or a camera move. The unlinked nodes are laid out with the
@@ -383,6 +388,7 @@ export default function WorkItemGraphCanvas({
   label,
   onHover,
   onOpen,
+  fill = false,
 }: WorkItemGraphCanvasProps) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -693,8 +699,13 @@ export default function WorkItemGraphCanvas({
   }, [colors])
 
   return (
-    <div className="relative">
-      <div ref={containerRef} role="img" aria-label={label} className="h-[60vh] min-h-80 w-full overflow-hidden rounded-lg" />
+    <div className={fill ? 'relative lg:h-full' : 'relative'}>
+      <div
+        ref={containerRef}
+        role="img"
+        aria-label={label}
+        className={fill ? `${CONTAINER_CLASS} lg:h-full lg:min-h-0` : CONTAINER_CLASS}
+      />
       {!laidOut && (
         <div role="status" className="absolute inset-0 flex items-center justify-center">
           <Spinner />

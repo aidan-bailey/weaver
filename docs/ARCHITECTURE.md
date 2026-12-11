@@ -883,6 +883,19 @@ The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws 
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
 
+A node also shows its agent session's state as a mark inside the dot: working (starting, working,
+closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
+loom; drawn muted), and none for an ended session or a stand-in. Each page passes the sessions it
+already polls: the project pages `useProjectAgentSessions` (`web/src/hooks/useAgentSession.ts`),
+the All level `useGlobalAgentSessionsByItem` (`web/src/hooks/useGlobal.ts`), which pages the global
+list to its end. With loom off neither asks and no mark or legend entry shows; a failed list draws
+no marks and never blocks the graph. `nodeAgents` (`web/src/utils/workItemGraphAgents.ts`) joins
+the sessions to the nodes by work item ID, and the canvas draws each glyph as signed-distance shapes
+in a node layer of its own, `layerAgentMark` (`web/src/utils/workItemGraphAgentLayer.ts`), in an ink
+that contrasts with the fill (`agentInk`). A session change restyles its node alone, with no layout.
+The tooltip and the selection card say the state in words, as the List's agent indicator does
+(`agentStateLines`, `web/src/utils/agentSession.ts`).
+
 A click on a node selects it (`WorkItemGraphView`'s `selection` state, drawn by the canvas as a
 `selected` Sigma state with a ring); a double-click opens the item, Escape or a click on the empty
 canvas clears the selection. The selection card (`GraphSelectionCard`,

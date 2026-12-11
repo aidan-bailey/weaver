@@ -73,7 +73,22 @@ Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/me
 
 **Cause:** Sigma indexes an added node or line on its next render. `updateEachNodeAttributes` and `updateEachEdgeAttributes` make Sigma repaint every item at once, and one it has not indexed yet throws. Only a browser shows it, and only on a merge that adds something.
 
-**Rule:** in a merge, update the items that stay (`updateEach*Attributes`) before adding the new ones (`mergeGraph` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`); an added item already carries its data and colours. `test/e2e/tests/workitems/graph-view.spec.ts` (`a refresh merges changes without a new layout`) fails if the order is reversed.
+**Rule:** in a merge, update the items that stay (`updateEach*Attributes`) before adding the new ones (`mergeGraph` in `web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`); an added item already carries its data and colours. `test/e2e/tests/workitems/graph-view.spec.ts` (`a refresh merges changes without a new layout`) fails if the order is reversed. To restyle a few nodes outside a merge (the agent marks' effect in the same file), call `mergeNodeAttributes` per node: it refreshes with indexing, so it is safe right after an addition; `a session's change restyles its node without a new layout` in `test/e2e/tests/workitems/graph-agents.spec.ts` adds an item with a session in the same refetch.
+
+## A glyph inside a node
+
+**Symptom:** with `@sigma/node-image`'s `layerImage` in the node program, no node can be hovered or clicked, whether or not any node shows an image: every pointer test fails, while Find still selects. Chromium logs `GL_INVALID_OPERATION: glDrawArraysInstanced: Feedback loop formed between Framebuffer and active Texture` (collect it with `page.on('console')`).
+
+**Cause:** Sigma 4.0.6 draws each program twice, to the screen and then, with `PICKING_MODE` defined, into its picking framebuffer. It calls a layer's `beforeRender` hook for the first pass only, and the hook's `getUniformLocation` reads the normal program. `layerImage` sets its `u_atlas_<name>` sampler there, so in the picking pass the sampler keeps its default, texture unit 0, where Sigma bound the picking framebuffer's own texture when it made it. Layer code runs in the picking pass too, so the sampler is live and WebGL refuses the draw: nothing reaches the picking buffer. No hook reaches the picking program, so it can't be fixed from outside the package.
+
+**Rule:** give a node layer no texture that a lifecycle hook binds. Draw a glyph as signed-distance shapes in a `FragmentLayer` of your own (`layerAgentMark` in `web/src/utils/workItemGraphAgentLayer.ts`):
+- Its GLSL defines `vec4 layer_<name>(…)`, whose parameters are `v_<attribute name>` for each attribute in order, then each uniform by name.
+- An attribute's `source` names a variable in `primitives.nodes.variables` that a style fills (`agentGlyph` a `number`, `agentInk` a `color`), so a restyle changes a value, not the program.
+- `context.uv` spans the node's whole quad, its bands included, from -1 to 1 with y up.
+- Sigma packs a colour's alpha in 254 steps: multiply it by `255.0 / 254.0`, as `layerBorder` does.
+- Write WebGL's type enums as literals (`0x1406` for `FLOAT`), so the module loads under Vitest, which has no `WebGL2RenderingContext`.
+
+The test handle reads attributes, never pixels, so pin a layer with a pointer test on a node that carries it (`each agent state draws its mark, at project and All level` in `test/e2e/tests/workitems/graph-agents.spec.ts` hovers and clicks a marked node), and render it to look at it (A paint defect that every test passes).
 
 ## A `whenState` list that never matches
 

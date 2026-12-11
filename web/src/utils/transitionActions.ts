@@ -13,7 +13,7 @@ import type {
   TransitionActionType,
 } from '@/api/transitionActionTypes'
 
-export const ACTION_TYPES: readonly TransitionActionType[] = ['start_session', 'prompt_session', 'end_session']
+export const ACTION_TYPES: readonly TransitionActionType[] = ['start_session', 'prompt_session', 'end_session', 'run_assistant_skill']
 
 export const CONTEXT_FIELDS: readonly ContextField[] = [
   'title',
@@ -46,12 +46,14 @@ export const POLICIES_BY_TYPE: Readonly<Record<TransitionActionType, readonly Se
   start_session: ['new', 'reuse_or_new'],
   prompt_session: ['reuse', 'reuse_or_new'],
   end_session: ['end'],
+  run_assistant_skill: ['item_chat'],
 }
 
 const DEFAULT_POLICY: Readonly<Record<TransitionActionType, SessionPolicy>> = {
   start_session: 'reuse_or_new',
   prompt_session: 'reuse_or_new',
   end_session: 'end',
+  run_assistant_skill: 'item_chat',
 }
 
 export function defaultPolicy(type: TransitionActionType): SessionPolicy {
@@ -63,8 +65,24 @@ export function policyAfterTypeChange(type: TransitionActionType, current: Sessi
   return POLICIES_BY_TYPE[type].includes(current) ? current : defaultPolicy(type)
 }
 
+/** A skill action's prompt is optional extra text sent after the skill, as end_session's is a final message. */
 export function promptRequired(type: TransitionActionType): boolean {
-  return type !== 'end_session'
+  return type !== 'end_session' && type !== 'run_assistant_skill'
+}
+
+/** Mirrors assistantSkillNamePattern on the server: a shared skill's name, without the leading slash. */
+export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+/** False for the skill type, which runs in the mover's assistant chat and uses no agent session. */
+export function usesSession(type: TransitionActionType): boolean {
+  return type !== 'run_assistant_skill'
+}
+
+/** The i18n key of what is wrong with a skill action's skill name, or null; only the skill type has one. */
+export function skillNameError(type: TransitionActionType, name: string): string | null {
+  if (type !== 'run_assistant_skill') return null
+  if (name.trim() === '') return 'admin.workflowActions.skillNameRequired'
+  return SKILL_NAME_PATTERN.test(name) ? null : 'admin.workflowActions.skillNameInvalid'
 }
 
 /** Length in code points, which is how the server counts a prompt's runes. */

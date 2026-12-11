@@ -841,10 +841,11 @@ export async function createProjectWorkflow(
 export interface TransitionAction {
   id: string;
   transition_id: string;
-  action_type: 'start_session' | 'prompt_session' | 'end_session';
+  action_type: 'start_session' | 'prompt_session' | 'end_session' | 'run_assistant_skill';
   prompt: string | null;
+  skill_name: string | null;
   context_fields: string[];
-  session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end';
+  session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end' | 'item_chat';
   post_output_as_comment: boolean;
   enabled: boolean;
   position: number;

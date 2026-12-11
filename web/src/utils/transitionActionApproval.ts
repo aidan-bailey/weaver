@@ -47,6 +47,10 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
     if (typeof input.session_policy !== 'string') return null
     out.session_policy = input.session_policy
   }
+  if ('skill_name' in input) {
+    if (typeof input.skill_name !== 'string' && input.skill_name !== null) return null
+    out.skill_name = input.skill_name
+  }
   if ('prompt' in input) {
     if (typeof input.prompt !== 'string' && input.prompt !== null) return null
     out.prompt = input.prompt
@@ -115,9 +119,9 @@ export function parseTransitionActionsSave(tool: string, input: unknown): Transi
   return { workflow, transition, actions, ...(order && { order }) }
 }
 
-export type SettingField = 'action_type' | 'session_policy' | 'context_fields' | 'enabled' | 'post_output_as_comment'
+export type SettingField = 'action_type' | 'skill_name' | 'session_policy' | 'context_fields' | 'enabled' | 'post_output_as_comment'
 
-const SETTING_FIELDS: SettingField[] = ['action_type', 'session_policy', 'context_fields', 'enabled', 'post_output_as_comment']
+const SETTING_FIELDS: SettingField[] = ['action_type', 'skill_name', 'session_policy', 'context_fields', 'enabled', 'post_output_as_comment']
 
 /** The non-prompt fields a change sets, in the card's order, with their new value. */
 export function patchSettings(patch: TransitionActionPatch): { field: SettingField; value: unknown }[] {

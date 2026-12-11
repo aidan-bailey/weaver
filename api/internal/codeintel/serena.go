@@ -46,6 +46,12 @@ type serenaConfig struct {
 	BaseModes                []string `yaml:"base_modes"`
 	DefaultModes             []string `yaml:"default_modes"`
 	Projects                 []string `yaml:"projects"`
+	// TrustedProjectPathPatterns is empty: Serena's default trusts every
+	// project, and follows a symlink that leaves a trusted project's root (a
+	// symlink committed to a repository would show the symbols of any file
+	// the service can read, another repository's checkout included). An
+	// untrusted project's symlinks that leave its root are refused.
+	TrustedProjectPathPatterns []string `yaml:"trusted_project_path_patterns"`
 }
 
 // serenaContext is the context file: fixed_tools replaces Serena's default
@@ -104,10 +110,11 @@ func WriteSerenaFiles(spec InstanceSpec) (contextPath string, err error) {
 	}
 	contextPath = filepath.Join(spec.Home, serenaContextFile)
 	if err := writeYAML(filepath.Join(spec.Home, serenaConfigFile), 0o600, serenaConfig{
-		AgentInterface: "tools",
-		BaseModes:      []string{"no-memories"},
-		DefaultModes:   []string{},
-		Projects:       []string{},
+		AgentInterface:             "tools",
+		BaseModes:                  []string{"no-memories"},
+		DefaultModes:               []string{},
+		Projects:                   []string{},
+		TrustedProjectPathPatterns: []string{},
 	}); err != nil {
 		return "", err
 	}

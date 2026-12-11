@@ -105,6 +105,10 @@ func TestWriteSerenaFiles(t *testing.T) {
 	wantEqual(t, "base_modes", stringList(t, cfg, "base_modes"), []string{"no-memories"})
 	wantEqual(t, "default_modes", stringList(t, cfg, "default_modes"), []string{})
 	wantEqual(t, "projects", stringList(t, cfg, "projects"), []string{})
+	// Serena trusts every project unless told otherwise, and follows symlinks
+	// out of a trusted project: a symlink committed to a repository would
+	// read another repository's files. An empty list trusts none.
+	wantEqual(t, "trusted_project_path_patterns", stringList(t, cfg, "trusted_project_path_patterns"), []string{})
 
 	cx := parseYAML(t, ctxPath)
 	wantEqual(t, "single_project", cx["single_project"], true)

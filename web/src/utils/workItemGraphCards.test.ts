@@ -35,18 +35,21 @@ describe('selectCard', () => {
     expect(selectCard(S([c('a', true, P)], 'a'), 'b', false)).toEqual(S([c('a', true, P), c('b')], 'b'))
     expect(selectCard(S([c('a', true, P), c('b')], 'b'), 'a', false)).toEqual(S([c('a', true, P)], 'a'))
   })
-  it('a click on the open unpinned card changes nothing, or only its Details', () => {
+  it('a second click on the open unpinned card keeps it, whatever Details the click asks for', () => {
     const s = S([c('a', false, null, true)], 'a')
     expect(selectCard(s, 'a', true)).toBe(s)
-    expect(selectCard(s, 'a', false)).toEqual(S([c('a')], 'a'))
+    expect(selectCard(s, 'a', false)).toBe(s)
+    const closed = S([c('a')], 'a')
+    expect(selectCard(closed, 'a', true)).toBe(closed)
   })
-  it('a click on an item whose card is not on top puts the new card on top and keeps the pinned ones', () => {
+  it('a second click raises the open unpinned card from under a pinned one, keeping its Details', () => {
+    expect(selectCard(S([c('a', false, null, true), c('p', true, P)], 'a'), 'a', false)).toEqual(S([c('p', true, P), c('a', false, null, true)], 'a'))
+  })
+  it('a click on another item puts its new card on top and keeps the pinned ones', () => {
     expect(selectCard(S([c('a'), c('p', true, P)], 'a'), 'b', false)).toEqual(S([c('p', true, P), c('b')], 'b'))
   })
-  it('a click on a pinned card that is already current and on top changes nothing', () => {
-    const s = S([c('b'), c('a', true, P)], null)
-    const t = selectCard(s, 'a', false)
-    expect(t).toEqual(S([c('a', true, P)], 'a'))
+  it('a click on a pinned card that is not current makes it current, and one already current on top changes nothing', () => {
+    expect(selectCard(S([c('b'), c('a', true, P)], null), 'a', false)).toEqual(S([c('a', true, P)], 'a'))
     const u = S([c('a', true, P)], 'a')
     expect(selectCard(u, 'a', true)).toBe(u)
   })
@@ -86,6 +89,9 @@ describe('pinCard and unpinCard', () => {
     const s = S([c('a', true, P)], 'a')
     expect(pinCard(s, 'a', Q)).toBe(s)
     expect(pinCard(s, 'zz', Q)).toBe(s)
+  })
+  it('unpin keeps the current card’s Details', () => {
+    expect(unpinCard(S([c('a', true, P, true)], 'a'), 'a')).toEqual(S([c('a', false, null, true)], 'a'))
   })
   it('unpin sends the current card back beside its dot and closes another', () => {
     expect(unpinCard(S([c('a', true, P)], 'a'), 'a')).toEqual(S([c('a')], 'a'))
@@ -172,6 +178,13 @@ describe('geometry', () => {
     expect(hangPosition({ point: { x: 100, y: 100 }, radius: 8 }, card, stage)).toEqual({ x: 118, y: 118 })
     expect(hangPosition({ point: { x: 900, y: 500 }, radius: 8 }, card, stage)).toEqual({ x: 562, y: 282 })
     expect(hangPosition({ point: { x: 100, y: 100 }, radius: 8 }, card, { w: 300, h: 250 })).toEqual({ x: 0, y: 50 })
+  })
+  it('hangs left and below, or right and above, in the mixed quadrants', () => {
+    expect(hangPosition({ point: { x: 900, y: 100 }, radius: 8 }, card, stage)).toEqual({ x: 562, y: 118 })
+    expect(hangPosition({ point: { x: 100, y: 500 }, radius: 8 }, card, stage)).toEqual({ x: 118, y: 282 })
+  })
+  it('hangs right and below for a node exactly on the middle lines', () => {
+    expect(hangPosition({ point: { x: 500, y: 300 }, radius: 8 }, card, stage)).toEqual({ x: 518, y: 318 })
   })
   it('caps a card taller than the stage at the stage’s height', () => {
     expect(hangPosition({ point: { x: 900, y: 500 }, radius: 8 }, { w: 320, h: 900 }, stage)).toEqual({ x: 562, y: 0 })

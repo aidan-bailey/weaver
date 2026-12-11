@@ -8,7 +8,9 @@
  * - A pinned card stays where the user put it, until it is unpinned or closed.
  * - `cards` runs bottom to top: the last card is drawn on top.
  * - `selectCard` (a click on a dot, or Find) makes the item current. An item with a pinned card has
- *   that card raised; otherwise the unpinned card, if any, is replaced by a new one for the item.
+ *   that card raised; the current item's open unpinned card is kept as it is (raised if a pinned card
+ *   covers it); otherwise the unpinned card, if any, is replaced by a new one for the item, which
+ *   starts from `details`.
  * - `activateCard` (a click on a pinned card) is `selectCard` for an item that has a card.
  * - `toggleShiftCard` (Shift-click on a dot) adds a pinned card for an item with none, pins the
  *   current item's unpinned card, or closes a pinned card. It never changes the current item.
@@ -82,9 +84,9 @@ export function activateCard(s: GraphCards, id: string): GraphCards {
 export function selectCard(s: GraphCards, id: string, details: boolean): GraphCards {
   const own = find(s, id)
   if (own?.pinned) return activateCard(s, id)
-  // An unpinned card already open for the item stays the same object when its Details agree.
-  const next: GraphCard = own && own.details === details ? own : { id, pinned: false, at: null, details }
-  return withState(s, [...s.cards.filter((x) => x.pinned), next], id)
+  // A second click on the current item's open card keeps it, so a Details part the user opened stays open.
+  if (own && s.current === id) return raiseCard(s, id)
+  return withState(s, [...s.cards.filter((x) => x.pinned), { id, pinned: false, at: null, details }], id)
 }
 
 /** A Shift-click on a dot: opens a pinned card, pins the current item's card, or closes a pinned card. */

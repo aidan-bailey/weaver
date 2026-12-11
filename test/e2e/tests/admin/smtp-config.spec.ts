@@ -48,6 +48,12 @@ function smtpToggle(page: any) {
     .getByRole('switch');
 }
 
+// The page holds other cards with a Save button (the model provider's), so save
+// through the SMTP card's own.
+function smtpCard(page: any) {
+  return page.getByRole('region', { name: 'Email (SMTP)', exact: true });
+}
+
 async function gotoIntegrations(page: any) {
   await page.goto('/admin/integrations');
   await page.waitForLoadState('networkidle');
@@ -109,7 +115,7 @@ test.describe('SMTP Configuration', () => {
     await attach(page, testInfo, '02-filled-form');
 
     // Save
-    await page.getByRole('button', { name: 'Save' }).click();
+    await smtpCard(page).getByRole('button', { name: 'Save', exact: true }).click();
 
     // Wait for success message
     await expect(page.getByText('SMTP settings saved.')).toBeVisible();
@@ -168,7 +174,7 @@ test.describe('SMTP Configuration', () => {
 
     // Change the from name without touching password
     await page.getByLabel('From Name').fill('Updated Name');
-    await page.getByRole('button', { name: 'Save' }).click();
+    await smtpCard(page).getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('SMTP settings saved.')).toBeVisible();
 
     // Reload and wait for data to load
@@ -245,7 +251,7 @@ test.describe('SMTP Configuration', () => {
     await page.getByRole('combobox', { name: 'Encryption', exact: true }).selectOption('tls');
 
     // Save
-    await page.getByRole('button', { name: 'Save' }).click();
+    await smtpCard(page).getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('SMTP settings saved.')).toBeVisible();
 
     // Reload and verify encryption persisted

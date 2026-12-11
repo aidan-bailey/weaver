@@ -1,4 +1,6 @@
+import { useEffect, useMemo } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
+import type { AgentSession } from '@/api/agentSessions'
 import {
   listGlobalAgentSessions,
   listGlobalItems,
@@ -7,7 +9,8 @@ import {
   type GlobalItemFilter,
   type GlobalScope,
 } from '@/api/global'
-import { AGENT_POLL_IDLE_MS } from '@/utils/agentSession'
+import { useLoomSettings } from '@/hooks/useAgentSession'
+import { AGENT_POLL_IDLE_MS, sessionsByItem } from '@/utils/agentSession'
 
 // Every query key starts with 'global', so one invalidation reaches all four views.
 // Each hook pages by cursor: read `data.pages`, and call `fetchNextPage` while `hasNextPage`.
@@ -53,4 +56,20 @@ export function useGlobalAgentSessions(scope: GlobalScope, enabled: boolean) {
     enabled,
     refetchInterval: AGENT_POLL_IDLE_MS,
   })
+}
+
+/**
+ * Every active agent session of the scope by work item ID, read to the last page (a session belongs
+ * to whichever item page it falls on); empty while loom is off, and with no request then.
+ */
+export function useGlobalAgentSessionsByItem(scope: GlobalScope): ReadonlyMap<string, AgentSession> {
+  const { enabled } = useLoomSettings()
+  const query = useGlobalAgentSessions(scope, enabled)
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query
+  useEffect(() => {
+    // A page that failed (after its retry) waits for the next poll, whose refetch clears the error:
+    // asking again at once would repeat the request for as long as that page fails.
+    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage()
+  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage])
+  return useMemo(() => sessionsByItem(query.data?.pages.flatMap((page) => page.data)), [query.data])
 }

@@ -924,6 +924,29 @@ a turn finds on the other value.
   `assistant` tool set defines that parameter, so Claude Code sessions, loom agents and the MCPB
   bundle never see it.
 
+### Model provider
+
+The `model_provider` system setting holds the key Weaver's own features use to call a language model:
+`{provider, model, base_url, api_key}`, where `provider` is `anthropic`, `model` defaults to
+`claude-haiku-5-5` and `base_url` (optional, http or https) sends calls through a gateway. The key is stored
+as `crypto.Encryptor` ciphertext (the encryptor is keyed from `ENCRYPTION_KEY`, or derived from `JWT_SECRET`
+when that is unset), so changing that secret leaves the key unreadable until an admin enters it again.
+`GET`, `PUT` and `DELETE /api/v1/admin/settings/model_provider` are admin only. `GET` and `PUT` answer with the
+mask (`••••••••`) in the key's place, or `""` with `key_unreadable` true when it cannot be decrypted, and `DELETE`
+answers 204. A PUT that sends the mask or an empty key keeps the stored key, but only while that key still
+decrypts; otherwise the PUT is refused with `model_provider_key_required`. The generic `GET /admin/settings`
+list masks it too, and the generic `PUT` and `DELETE /admin/settings/{key}` refuse it with
+`model_provider_generic_write`.
+`api/internal/modelprovider` reads it: `LoadConfig` returns `ErrNotConfigured` or `ErrKeyUnreadable`, and
+`Client.JSON` makes one structured-output call, returning an `*Error` whose `Kind` is `key_rejected`,
+`billing`, `no_such_model`, `rate_limited`, `unavailable`, `bad_request`, `refused` or `bad_output`; the first
+five are provider-level (`ProviderLevel()`: every call would fail alike), and an error carries the status and
+the provider's message, never the key. The client ignores the `ANTHROPIC_*` environment
+(`option.WithoutEnvironmentDefaults`) and sends the key in the `x-api-key` header, set with
+`option.WithHeader`, because the SDK's `option.WithAPIKey` sends `Authorization: Bearer`. The assistant
+container (`ASSISTANT_ANTHROPIC_API_KEY`) and the Graphiti service still take their keys from the environment.
+The card is on System Settings, Integrations (`web/src/components/modelProvider/ModelProviderCard.tsx`).
+
 ### Blocking dependencies
 
 `blocks` and `blocked_by` relations are two spellings of one edge, kept apart from the
@@ -1047,6 +1070,19 @@ edges, states (can start, blocked, ready to close) and stand-ins for parents a f
 The canvas (`web/src/components/workitems/graph/WorkItemGraphCanvas.tsx`) draws it with Sigma.js,
 lazy-loaded behind an error boundary, and shares the memory graph's layout worker. One load gets
 one layout; a refetch with the same filters merges in place, keeping positions and the camera.
+
+A node also shows its agent session's state as a mark inside the dot: working (starting, working,
+closing), waiting on you (needs you, your turn), finished (done) or stalled (paused, can't reach
+loom; drawn muted), and none for an ended session or a stand-in. Each page passes the sessions it
+already polls: the project pages `useProjectAgentSessions` (`web/src/hooks/useAgentSession.ts`),
+the All level `useGlobalAgentSessionsByItem` (`web/src/hooks/useGlobal.ts`), which pages the global
+list to its end. With loom off neither asks and no mark or legend entry shows; a failed list draws
+no marks and never blocks the graph. `nodeAgents` (`web/src/utils/workItemGraphAgents.ts`) joins
+the sessions to the nodes by work item ID, and the canvas draws each glyph as signed-distance shapes
+in a node layer of its own, `layerAgentMark` (`web/src/utils/workItemGraphAgentLayer.ts`), in an ink
+that contrasts with the fill (`agentInk`). A session change restyles its node alone, with no layout.
+The tooltip and the selection card say the state in words, as the List's agent indicator does
+(`agentStateLines`, `web/src/utils/agentSession.ts`).
 
 A click on a node selects it (`WorkItemGraphView`'s `selection` state, drawn by the canvas as a
 `selected` Sigma state with a ring); a double-click opens the item, Escape or a click on the empty

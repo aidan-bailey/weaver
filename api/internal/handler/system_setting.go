@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/log"
@@ -58,9 +59,14 @@ type systemSettingResponse struct {
 }
 
 func toSystemSettingResponse(s *model.SystemSetting) systemSettingResponse {
+	value := s.Value
+	if s.Key == model.SettingModelProvider {
+		// The value holds the API key's ciphertext, which no response carries.
+		value = model.MaskModelProviderValue(value)
+	}
 	return systemSettingResponse{
 		Key:   s.Key,
-		Value: s.Value,
+		Value: value,
 	}
 }
 
@@ -292,6 +298,121 @@ func (h *SystemSettingHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	}
 
 	writeData(w, http.StatusOK, map[string]string{"message": "test email sent successfully"})
+}
+
+// modelProviderResponse is what the model provider routes answer. APIKey is
+// the mask when a readable key is stored and "" otherwise; KeyUnreadable is
+// true when a key is stored that the encryptor cannot decrypt.
+type modelProviderResponse struct {
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	BaseURL       string `json:"base_url"`
+	APIKey        string `json:"api_key"`
+	KeyUnreadable bool   `json:"key_unreadable"`
+}
+
+func newModelProviderResponse(ctx context.Context, cfg model.ModelProviderConfig, enc *crypto.Encryptor) modelProviderResponse {
+	resp := modelProviderResponse{Provider: cfg.Provider, Model: cfg.Model, BaseURL: cfg.BaseURL}
+	if cfg.APIKey == "" {
+		return resp
+	}
+	if _, err := enc.Decrypt(cfg.APIKey); err != nil {
+		log.Ctx(ctx).Warn().Str("key", model.SettingModelProvider).Msg("stored api key can't be decrypted")
+		resp.KeyUnreadable = true
+		return resp
+	}
+	resp.APIKey = model.PasswordMask
+	return resp
+}
+
+// GetModelProvider handles GET /api/v1/admin/settings/model_provider
+func (h *SystemSettingHandler) GetModelProvider(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	cfg, _, err := h.settings.GetModelProvider(r.Context(), info)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to get model provider")
+		return
+	}
+	writeData(w, http.StatusOK, newModelProviderResponse(r.Context(), cfg, h.encryptor))
+}
+
+// SetModelProvider handles PUT /api/v1/admin/settings/model_provider. An
+// empty or masked api_key keeps the stored key, if it can still be read.
+func (h *SystemSettingHandler) SetModelProvider(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+
+	var cfg model.ModelProviderConfig
+	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		writeError(w, http.StatusBadRequest, CodeValidationError, "invalid request body")
+		return
+	}
+	key := strings.TrimSpace(cfg.APIKey)
+	cfg.APIKey = "" // from here on it holds ciphertext only
+	cfg = cfg.Normalized()
+	if err := cfg.Validate(); err != nil {
+		handleSystemSettingError(w, r, err, "model provider validation failed")
+		return
+	}
+
+	if key == "" || key == model.PasswordMask {
+		stored, _, err := h.settings.GetModelProvider(r.Context(), info)
+		if err != nil {
+			handleSystemSettingError(w, r, err, "failed to get model provider")
+			return
+		}
+		if stored.APIKey != "" {
+			if _, err := h.encryptor.Decrypt(stored.APIKey); err == nil {
+				cfg.APIKey = stored.APIKey
+			}
+		}
+		if cfg.APIKey == "" {
+			handleSystemSettingError(w, r, model.NewKeyedError(model.ErrValidation,
+				"model_provider_key_required", "Enter the API key.", nil), "model provider key required")
+			return
+		}
+	} else {
+		if err := model.ValidateModelProviderKey(key); err != nil {
+			handleSystemSettingError(w, r, err, "model provider key validation failed")
+			return
+		}
+		encrypted, err := h.encryptor.Encrypt(key)
+		if err != nil {
+			log.Ctx(r.Context()).Error().Err(err).Msg("failed to encrypt model provider api key")
+			writeError(w, http.StatusInternalServerError, CodeInternalError, "internal server error")
+			return
+		}
+		cfg.APIKey = encrypted
+	}
+
+	saved, err := h.settings.SetModelProvider(r.Context(), info, cfg)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to save model provider")
+		return
+	}
+	writeData(w, http.StatusOK, newModelProviderResponse(r.Context(), saved, h.encryptor))
+}
+
+// DeleteModelProvider handles DELETE /api/v1/admin/settings/model_provider
+func (h *SystemSettingHandler) DeleteModelProvider(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	if err := h.settings.DeleteModelProvider(r.Context(), info); err != nil {
+		handleSystemSettingError(w, r, err, "failed to delete model provider")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetIssueSync handles GET /api/v1/admin/settings/github_issue_sync: the issue

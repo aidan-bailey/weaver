@@ -9,6 +9,8 @@ export const LOOM_WORKSPACE = 'weaver-e2e';
 /** A stub workspace whose launch-defaults answers 404, as a loom older than ADEVT-402 does: the Start dialog offers no account. */
 export const LOOM_LEGACY_WORKSPACE = 'weaver-e2e-legacy';
 export const LOOM_STUB_URL = process.env.LOOM_STUB_URL || 'http://localhost:7421';
+/** The integration token the stub checks (LOOM_TOKEN in docker-compose.e2e.yml). */
+export const LOOM_STUB_TOKEN = 'e2e-loom-token';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 const PASSWORD = 'TestPass123!';
@@ -140,6 +142,47 @@ export async function startAgentAndWait(
     const res = await request.get(url, { headers });
     if (res.ok() && (await res.json()).data.session.session_group === 'needs_you') return;
     if (Date.now() > deadline) throw new Error(`Agent on ${projectKey}-${itemNumber} never reached needs_you`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
+/**
+ * Moves a started session as loom would: `working` (a reply that leaves the agent mid-turn), `finished`
+ * (a reply that finishes it) or `paused` (paused in loom itself, through the stub's own endpoint). Then
+ * reads the item's session as testUser until the row shows it; each read stores loom's state on the row,
+ * as the worker's sync would.
+ */
+export async function driveAgent(
+  request: APIRequestContext,
+  testUser: TestUser,
+  projectKey: string,
+  itemNumber: number,
+  to: 'working' | 'finished' | 'paused',
+): Promise<void> {
+  const url = `${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}/agent-session`;
+  const headers = { Authorization: `Bearer ${testUser.token}` };
+  type Row = { loom_session_id: number | null; session_group: string | null; verdict: string | null };
+  const read = async (): Promise<Row | null> => {
+    const res = await request.get(url, { headers });
+    return res.ok() ? (await res.json()).data.session : null;
+  };
+  if (to === 'paused') {
+    const id = (await read())?.loom_session_id;
+    if (!id) throw new Error(`${projectKey}-${itemNumber} has no loom session to pause`);
+    const res = await request.post(`${LOOM_STUB_URL}/api/v1/sessions/${id}/pause`, {
+      headers: { Authorization: `Bearer ${LOOM_STUB_TOKEN}` },
+    });
+    if (!res.ok()) throw new Error(`Stub pause failed (${res.status()}): ${await res.text()}`);
+  } else {
+    await sendAgentReply(request, testUser.token, projectKey, itemNumber, to === 'working' ? '[e2e] busy' : '[e2e] finish');
+  }
+  const reached = (s: Row) =>
+    to === 'working' ? s.session_group === 'working' : to === 'finished' ? s.verdict === 'done' : s.session_group === 'paused';
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    const s = await read();
+    if (s && reached(s)) return;
+    if (Date.now() > deadline) throw new Error(`Agent on ${projectKey}-${itemNumber} never reached ${to}`);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }

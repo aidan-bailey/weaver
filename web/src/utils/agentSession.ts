@@ -134,13 +134,19 @@ export function sessionsByItem(rows: AgentSession[] | undefined): Map<string, Ag
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string
 
+/** agentStateLines is the session's state in words: its status, and what a live session waits on. */
+export function agentStateLines(s: AgentSession, t: Translate): string[] {
+  const lines = [t('agent.indicator.label', { status: t(`agent.status.${agentBadge(s)}`) })]
+  if (isLive(s) && s.wait_reason) lines.push(t('agent.indicator.waiting', { reason: s.wait_reason }))
+  return lines
+}
+
 /**
  * agentIndicatorTooltip is the List/Board indicator's tooltip, one fact per line: the status,
  * what a live session waits on, and when the state was last read (or the session ended).
  */
 export function agentIndicatorTooltip(s: AgentSession, t: Translate, formatTime: (iso: string) => string): string {
-  const lines = [t('agent.indicator.label', { status: t(`agent.status.${agentBadge(s)}`) })]
-  if (isLive(s) && s.wait_reason) lines.push(t('agent.indicator.waiting', { reason: s.wait_reason }))
+  const lines = agentStateLines(s, t)
   if (s.ended_at) {
     lines.push(t('agent.indicator.endedAt', { when: formatTime(s.ended_at) }))
   } else {

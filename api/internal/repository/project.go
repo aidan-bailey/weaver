@@ -386,9 +386,6 @@ func scanProjects(rows *sql.Rows) ([]model.Project, error) {
 		if homeRepoID.Valid {
 			p.HomeSourceRepositoryID = &homeRepoID.UUID
 		}
-	if homeRepoID.Valid {
-		p.HomeSourceRepositoryID = &homeRepoID.UUID
-	}
 		p.AllowedComplexityValues = int64ArrayToIntSlice(allowedComplexity)
 		if len(businessHoursRaw) > 0 && string(businessHoursRaw) != "null" {
 			var bh model.BusinessHoursConfig

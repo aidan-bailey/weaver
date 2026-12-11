@@ -1084,22 +1084,52 @@ that contrasts with the fill (`agentInk`). A session change restyles its node al
 The tooltip and the selection card say the state in words, as the List's agent indicator does
 (`agentStateLines`, `web/src/utils/agentSession.ts`).
 
-A click on a node selects it (`WorkItemGraphView`'s `selection` state, drawn by the canvas as a
-`selected` Sigma state with a ring); a double-click opens the item, Escape or a click on the empty
-canvas clears the selection. The selection card (`GraphSelectionCard`,
-`web/src/components/workitems/graph/GraphSelectionCard.tsx`) hangs beside the node and follows the
-camera through style writes on every frame, never a render. A loaded item's card shows its status,
-priority and Blocked chip, **Mark done**, a **Move to** menu of its type's workflow transitions
-(`cardMoves` in `web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard), and the
-agent control (`AgentButton`); a stand-in shows its identity and the link only. Moves run in one
-view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), so a pending move, its
-transition-action warnings and its error outlive a change of selection; it asks the start-blocked
-confirm for a blocked item entering in progress, and saves with `updateWorkItem`. A node of the
-All-namespaces page can belong to any namespace, so the card's reads (workflow, members), the
-confirm's blocker list, the move and its invalidations all carry the node's namespace
-(`paneNamespace`). A selection also shows the item in the Assistant and Agents dock through `showItem`
-(`web/src/contexts/DockContext.tsx`): it selects the item on the view the dock shows now, opens a
-closed dock from `lg` up, and never asks the chat lookup, which reopens a closed chat.
+A click on a node makes it the current item (drawn by the canvas as a `selected` Sigma state with a
+ring); a double-click opens the item, Escape or a click on the empty canvas clears the current item,
+and Shift-click pins or unpins a node's card (a Shift double-click is ignored). The open cards are
+one pure model, `web/src/utils/workItemGraphCards.ts`: the current item, the pinned cards with their
+positions, and each card's `details` flag, with one function per event (`selectCard`,
+`toggleShiftCard`, `pinCard`, `unpinCard`, `activateCard`, `raiseCard`, `closeCard`, `clearCurrent`,
+`closePinned`, `moveCard`, `setCardDetails`, `syncCards`). `WorkItemGraphView` holds that state and
+syncs it on each load, so a refresh drops a card whose item left the graph. `GraphCardLayer`
+(`web/src/components/workitems/graph/GraphCardLayer.tsx`) draws every card, the ring around the
+current dot and a tie line from each pinned card to its dot. The current card hangs beside its node
+and follows the camera through style writes on every frame, never a render: the canvas calls
+`onFrame(locate)` with a locator for any node's screen point, which replaces the old
+`onSelectedMove`, and the layer's `place(locate)` positions the cards. A pinned card stays where it
+was left, drags by its header, is clamped to the canvas, and is pushed back inside when the canvas
+shrinks. One `ResizeObserver` caches the cards' sizes and sets `--card-max-h`. The toolbar's **Close
+all** ("Close pinned (N)") closes the pinned cards, and a closing card hands focus back to the
+stage (`work-item-graph-stage`) when it held it.
+
+A loaded item's card (`GraphSelectionCard`, `web/src/components/workitems/graph/GraphSelectionCard.tsx`,
+320 px wide, named by its ID and title) shows its type, status and priority badges, a Blocked chip,
+**Pin** or **Unpin**, **Open item** (through the view's `onOpen`, so unsaved-changes guards apply),
+**Mark done**, a **Move to** menu of its type's workflow transitions (`cardMoves` in
+`web/src/utils/workItemGraphActions.ts`, with the Board's sub-item guard; a failed workflow load
+shows its error with Retry) and the agent control (`AgentButton`); a stand-in shows its identity and
+the link only. A **Details** toggle opens `GraphCardDetails`
+(`web/src/components/workitems/graph/GraphCardDetails.tsx`), whose data comes from three places:
+the graph rows (`GraphNode.detail` copies the row's description, repositories, people, dates and
+labels, null on a stand-in), the agent session (`useAgentSession`, with `AgentButton`'s options so
+both share one query, shown for a live session only) and two requests made only while Details is
+open and only for the item's own card: `useComments` (the latest comment, `latestComment` in
+`web/src/utils/workItemGraphDetails.ts`) and, when the item has a milestone, `useMilestones`.
+Whether a new card opens with Details is the `graphCardDetails` user preference (default off); the
+view keeps the last toggle in local state until a reload, since the preference's save invalidates
+only once it succeeds. Times show relative and local (`relativeTime`, `localDate`,
+`web/src/utils/relativeTime.ts`).
+
+Moves run in one view-level hook, `useGraphItemMove` (`web/src/hooks/useGraphItemMove.ts`), and the
+start-blocked agent modal (`StartAgentModal`) lives in the view as well, so a pending move, its
+transition-action warnings, its error and an open modal outlive their card. The hook asks the
+start-blocked confirm for a blocked item entering in progress and saves with `updateWorkItem`. A
+node of the All-namespaces page can belong to any namespace, so each card's reads (workflow,
+members, comments, milestones), the confirm's blocker list, the move and its invalidations all carry
+the node's namespace (`paneNamespace`). Selecting a node also shows the item in the Assistant and
+Agents dock through `showItem` (`web/src/contexts/DockContext.tsx`): it selects the item on the view
+the dock shows now, opens a closed dock from `lg` up, and never asks the chat lookup, which reopens
+a closed chat.
 
 ### Transition actions
 

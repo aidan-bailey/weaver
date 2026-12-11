@@ -578,6 +578,7 @@
   "errors.project_label_clash": "このプロジェクトのラベルが、名前空間 {{namespace}} のラベルと同じ名前です: {{names}}。先にどちらか一方の名前を変更してください。",
   "errors.agent_session_not_found": "このアイテムにはエージェントセッションがありません。",
   "errors.agent_session_gone": "loom にこのエージェントセッションはもうありません。",
+  "errors.agent_mockup_unavailable": "loom はこのセッションのモックアップを提供できません。",
   "errors.agent_session_active": "このアイテムには既にアクティブなエージェントセッションがあります。",
   "errors.agent_session_ask_closed": "その質問はもう受け付けていません: {{message}}",
   "errors.agent_session_closing": "このエージェントセッションは閉じている途中です。",

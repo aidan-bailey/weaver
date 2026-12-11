@@ -578,6 +578,7 @@
   "errors.project_label_clash": "Les étiquettes de ce projet portent le même nom que des étiquettes de l’espace de noms {{namespace}} : {{names}}. Renommez d'abord l'un des deux côtés.",
   "errors.agent_session_not_found": "Cet élément n'a aucune session d'agent.",
   "errors.agent_session_gone": "Loom n'a plus cette session d'agent.",
+  "errors.agent_mockup_unavailable": "Loom ne peut pas fournir la maquette de cette session.",
   "errors.agent_session_active": "Cet élément a déjà une session d'agent active.",
   "errors.agent_session_ask_closed": "Cette question n'est plus ouverte : {{message}}",
   "errors.agent_session_closing": "Cette session d'agent est en cours de fermeture.",

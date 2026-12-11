@@ -578,6 +578,7 @@
   "errors.project_label_clash": "As etiquetas deste projeto têm o mesmo nome que etiquetas do espaço de nomes {{namespace}}: {{names}}. Renomeie primeiro um dos lados.",
   "errors.agent_session_not_found": "Este item não tem sessão de agente.",
   "errors.agent_session_gone": "O loom não tem mais esta sessão de agente.",
+  "errors.agent_mockup_unavailable": "O loom não consegue fornecer o mockup desta sessão.",
   "errors.agent_session_active": "Este item já tem uma sessão de agente ativa.",
   "errors.agent_session_ask_closed": "Essa pergunta não está mais aberta: {{message}}",
   "errors.agent_session_closing": "Esta sessão do agente está sendo encerrada.",

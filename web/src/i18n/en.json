@@ -137,6 +137,7 @@
   "errors.project_label_clash": "This project's labels clash with labels of namespace {{namespace}}: {{names}}. Rename one side first.",
   "errors.agent_session_not_found": "This item has no agent session.",
   "errors.agent_session_gone": "Loom no longer has this agent session.",
+  "errors.agent_mockup_unavailable": "Loom can't serve this session's mockup.",
   "errors.agent_session_active": "This item already has an active agent session.",
   "errors.agent_session_ask_closed": "That question is no longer open: {{message}}",
   "errors.agent_session_closing": "This agent session is being closed.",

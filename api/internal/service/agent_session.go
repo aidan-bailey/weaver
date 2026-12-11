@@ -101,6 +101,7 @@ type LoomClient interface {
 	Create(ctx context.Context, req loom.CreateRequest) (int64, error)
 	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
+	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -317,6 +318,11 @@ func errAgentSessionNotFound() error {
 
 func errAgentSessionGone() error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_session_gone", "loom no longer has this agent session", nil)
+}
+
+// errAgentMockupUnavailable is loom answering 404 to the mockup read.
+func errAgentMockupUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_mockup_unavailable", "loom can't serve this session's mockup", nil)
 }
 
 func errAgentSessionActive() error {
@@ -949,6 +955,28 @@ func (s *AgentSessionService) Turns(ctx context.Context, info *model.AuthInfo, p
 	raw, err := s.loom.Turns(ctx, *row.LoomSessionID, pass)
 	if err != nil {
 		return nil, s.relayError(ctx, row, err)
+	}
+	return raw, nil
+}
+
+// Mockup relays the brainstorm companion's current page of the active
+// session, loom's JSON unchanged. Requires owner/admin/member/viewer.
+//
+// It never ends the row: unlike Turns it does not use relayError, because a
+// 404 here may be a loom that lacks the mockup route while the session is
+// live. loom.ErrNotFound is agent_mockup_unavailable; a session that is really
+// gone is ended by the session read the page polls.
+func (s *AgentSessionService) Mockup(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.loom.Mockup(ctx, *row.LoomSessionID)
+	if errors.Is(err, loom.ErrNotFound) {
+		return nil, errAgentMockupUnavailable()
+	}
+	if err != nil {
+		return nil, loomError(err)
 	}
 	return raw, nil
 }

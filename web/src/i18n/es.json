@@ -578,6 +578,7 @@
   "errors.project_label_clash": "Las etiquetas de este proyecto coinciden en nombre con etiquetas del espacio de nombres {{namespace}}: {{names}}. Cambia primero el nombre de uno de los lados.",
   "errors.agent_session_not_found": "Este elemento no tiene ninguna sesión de agente.",
   "errors.agent_session_gone": "Loom ya no tiene esta sesión de agente.",
+  "errors.agent_mockup_unavailable": "Loom no puede servir la maqueta de esta sesión.",
   "errors.agent_session_active": "Este elemento ya tiene una sesión de agente activa.",
   "errors.agent_session_ask_closed": "Esa pregunta ya no está abierta: {{message}}",
   "errors.agent_session_closing": "Esta sesión del agente se está cerrando.",

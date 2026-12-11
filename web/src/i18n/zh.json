@@ -578,6 +578,7 @@
   "errors.project_label_clash": "此项目的标签与命名空间 {{namespace}} 的标签重名：{{names}}。请先重命名其中一方。",
   "errors.agent_session_not_found": "此事项没有代理会话。",
   "errors.agent_session_gone": "loom 中已不存在此代理会话。",
+  "errors.agent_mockup_unavailable": "loom 无法提供此会话的原型。",
   "errors.agent_session_active": "此事项已有一个活动的代理会话。",
   "errors.agent_session_ask_closed": "该问题已不再开放：{{message}}",
   "errors.agent_session_closing": "此代理会话正在关闭。",

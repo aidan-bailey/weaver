@@ -48,11 +48,15 @@ export function useTransitionsMap(workflowId: string) {
  * Uses project-level endpoints accessible to all project members.
  * Priority: type-specific mapping > project default > first available default.
  * `ready` is true once the workflow returned is the resolved one, loaded.
+ * A caller that observes this stays mounted while `error` is set (see `retry`).
  */
 export function useProjectWorkflow(projectKey: string, workItemType?: string, namespaceSlug?: string) {
-  const { data: project } = useProject(projectKey, namespaceSlug)
-  const { data: projectWorkflows } = useProjectWorkflows(projectKey, namespaceSlug)
-  const { data: typeWorkflows } = useTypeWorkflows(projectKey, namespaceSlug)
+  const projectQuery = useProject(projectKey, namespaceSlug)
+  const projectWorkflowsQuery = useProjectWorkflows(projectKey, namespaceSlug)
+  const typeWorkflowsQuery = useTypeWorkflows(projectKey, namespaceSlug)
+  const { data: project } = projectQuery
+  const { data: projectWorkflows } = projectWorkflowsQuery
+  const { data: typeWorkflows } = typeWorkflowsQuery
 
   // Resolve workflow ID: type-specific > project default > first available default
   let workflowId = ''
@@ -68,6 +72,7 @@ export function useProjectWorkflow(projectKey: string, workItemType?: string, na
 
   // Fetch workflow detail via project-level endpoint (includes statuses + transitions)
   const workflowQuery = useProjectWorkflowDetail(projectKey, workflowId, namespaceSlug)
+  const queries = [projectQuery, projectWorkflowsQuery, typeWorkflowsQuery, workflowQuery]
 
   // Build transitions map from workflow detail
   const transitionsMap = useMemo(() => {
@@ -87,6 +92,12 @@ export function useProjectWorkflow(projectKey: string, workItemType?: string, na
     transitionsMap,
     // Until the type mapping loads, the workflow above is the project default's, which may not be the type's.
     ready: (!workItemType || typeWorkflows !== undefined) && workflowQuery.data !== undefined,
+    /** The first error of the project, its workflows, its type mappings and the workflow's detail; null when none failed. */
+    error: queries.find((q) => q.isError)?.error ?? null,
+    /** Fetches again each of those queries that failed. */
+    retry: () => {
+      for (const q of queries) if (q.isError) void q.refetch()
+    },
   }
 }
 

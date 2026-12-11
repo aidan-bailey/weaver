@@ -139,3 +139,31 @@ type NeedsYouLoomSession struct {
 	NamespaceName string // namespaces.display_name
 	Role          string // the user's project role
 }
+
+// The states of an AgentQueuedStart.
+const (
+	AgentQueuedStartQueued   = "queued"
+	AgentQueuedStartStarting = "starting"
+	AgentQueuedStartFailed   = "failed"
+)
+
+// AgentQueuedStart is an agent session start waiting for the item's closing
+// session (AfterSessionID) to close (agent_session_queued_starts). It holds a
+// snapshot of every start input, taken at the move and never re-read from the
+// action. At most one exists per work item.
+type AgentQueuedStart struct {
+	ID, WorkItemID, AfterSessionID uuid.UUID
+	Prompt                         string
+	PostOutput                     bool
+	ActionID                       *uuid.UUID
+	ActionType                     string
+	ActionPosition, ActionNumber   int
+	WorkflowID                     *uuid.UUID
+	FromStatus, ToStatus           string
+	FromName, ToName               string
+	RequestedBy                    uuid.UUID
+	State                          string
+	Error                          *string // an error key, when State is failed
+	FailedAt                       *time.Time
+	CreatedAt, UpdatedAt           time.Time
+}

@@ -579,6 +579,9 @@ func (s *AgentSessionService) closeFail(ctx context.Context, row *model.LoomSess
 	}
 	step := model.LoomCloseStepFailed
 	row.CloseRequestedAt, row.CloseStep, row.CloseError = nil, &step, &key
+	if s.closeFailures != nil {
+		s.closeFailures.CloseFailed(ctx, row)
+	}
 }
 
 // closeLoomFailure handles a failed call to loom: a 404 ends the session

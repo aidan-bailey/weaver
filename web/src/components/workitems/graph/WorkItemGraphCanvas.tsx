@@ -15,6 +15,7 @@ import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import { placeNear, placementScales, seedPosition, type Point } from '@/utils/memoryGraphModel'
 import type { GraphEdge, GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import type { AgentMark } from '@/utils/workItemGraphAgents'
+import type { NodeLocator } from '@/utils/workItemGraphCards'
 import { layerAgentMark } from '@/utils/workItemGraphAgentLayer'
 import {
   AGENT_MARK_BOX,
@@ -46,14 +47,17 @@ export interface WorkItemGraphCanvasProps {
   onOpen: (node: GraphNode, newTab: boolean) => void
   /** The selected node's ID (the view owns the selection), or null. */
   selectedId: string | null
-  /** A left click on a node (no Ctrl or Cmd) gives that node; a click on the empty canvas gives null. */
+  /** A left click on a node (no Shift, Ctrl or Cmd) gives that node; a click on the empty canvas gives null. */
   onSelect: (node: GraphNode | null) => void
+  /** A left click on a node with Shift held and no Ctrl or Cmd. */
+  onPinToggle: (node: GraphNode) => void
   /**
-   * Where the selected node is, in pixels from the canvas's top-left, with its full radius; null when
-   * nothing is selected or the node is hidden or gone. Called synchronously, never through React state:
-   * when the selection changes, on every camera move, and after a resize, a merge or a visibility change.
+   * The canvas's frame: where any node is drawn now (`NodeLocator`, in pixels from the canvas's
+   * top-left, with its full radius). Called synchronously, never through React state: with the locator
+   * when the renderer starts, on every camera move, and after a resize, a merge, a visibility change and
+   * a selection change; with null when the renderer stops.
    */
-  onSelectedMove: (at: { point: Point; radius: number } | null) => void
+  onFrame: (locate: NodeLocator | null) => void
   /** From `lg` up, take the parent's full height instead of 60% of the window; below `lg` nothing changes. */
   fill?: boolean
   /** The agent mark of each node that has one, by node ID; a change restyles only the nodes whose mark changed. */
@@ -112,7 +116,7 @@ interface EdgeExtras {
 type NodeAttrs = Flat<GraphNode & Point & NodePaint & NodeExtras>
 type EdgeAttrs = Flat<GraphEdge & EdgePaint & EdgeExtras>
 type Graph = MultiDirectedGraph<NodeAttrs, EdgeAttrs>
-type Handlers = Pick<WorkItemGraphCanvasProps, 'onHover' | 'onOpen' | 'onSelect' | 'onSelectedMove'>
+type Handlers = Pick<WorkItemGraphCanvasProps, 'onHover' | 'onOpen' | 'onSelect' | 'onPinToggle' | 'onFrame'>
 
 const NO_COLOR = 'transparent'
 
@@ -451,7 +455,8 @@ export default function WorkItemGraphCanvas({
   onOpen,
   selectedId,
   onSelect,
-  onSelectedMove,
+  onPinToggle,
+  onFrame,
   fill = false,
   agentMarks,
 }: WorkItemGraphCanvasProps) {
@@ -473,22 +478,22 @@ export default function WorkItemGraphCanvas({
   // (a Find on an unlinked item while nothing was drawn) is waiting for it.
   const focusSeqRef = useRef(0)
   // The latest props, for the handlers given to Sigma and the worker once.
-  const handlers = useRef<Handlers>({ onHover, onOpen, onSelect, onSelectedMove })
+  const handlers = useRef<Handlers>({ onHover, onOpen, onSelect, onPinToggle, onFrame })
   const colorsRef = useRef(colors)
   // The latest agent marks, which every paint of a node (first layout, merge, theme) reads.
   const marksRef = useRef(agentMarks)
   const showUnlinkedRef = useRef(showUnlinked)
   const shownUnlinkedRef = useRef(showUnlinked)
   const focusRef = useRef<FocusTracker>({ hovered: null, selected: null, lit: null })
-  // Tells the view where the selected node is now (`onSelectedMove`); set while the renderer lives.
-  const reportSelectedRef = useRef<(() => void) | null>(null)
+  // Gives the view the frame (`onFrame`); set while the renderer lives.
+  const reportFrameRef = useRef<(() => void) | null>(null)
   const [laidOut, setLaidOut] = useState(false)
   // A failed layout is rethrown during render, so the view's error boundary shows Retry.
   const [layoutError, setLayoutError] = useState<Error | null>(null)
   if (layoutError) throw layoutError
 
   useEffect(() => {
-    handlers.current = { onHover, onOpen, onSelect, onSelectedMove }
+    handlers.current = { onHover, onOpen, onSelect, onPinToggle, onFrame }
     showUnlinkedRef.current = showUnlinked
   })
 
@@ -581,17 +586,17 @@ export default function WorkItemGraphCanvas({
       }
     }
 
-    const reportSelected = () => {
-      const id = focusRef.current.selected
-      const point = id === null ? null : viewportOf(id)
-      handlers.current.onSelectedMove(id !== null && point ? { point, radius: g.getNodeAttribute(id, 'size') } : null)
+    const locate: NodeLocator = (id) => {
+      const point = viewportOf(id)
+      return point ? { point, radius: g.getNodeAttribute(id, 'size') } : null
     }
-    reportSelectedRef.current = reportSelected
+    const reportFrame = () => handlers.current.onFrame(locate)
+    reportFrameRef.current = reportFrame
 
     const camera = renderer.getCamera()
     camera.on('updated', () => {
       if (!live) return
-      reportSelected()
+      reportFrame()
       if (!hoverShown) return
       hoverShown = false
       handlers.current.onHover(null)
@@ -650,12 +655,12 @@ export default function WorkItemGraphCanvas({
         handlers.current.onSelect(null)
         return
       }
-      // As on a node: no zoom, and nothing more with Ctrl or Cmd held.
+      // As on a node: no zoom, and nothing more with Shift, Ctrl or Cmd held.
       preventSigmaDefault()
-      if (!original.ctrlKey && !original.metaKey) handlers.current.onOpen(item, false)
+      if (!original.ctrlKey && !original.metaKey && !original.shiftKey) handlers.current.onOpen(item, false)
     })
-    // The first click of a double-click arrives here and selects; Sigma reports the second as a
-    // double-click only.
+    // The first click of a double-click arrives here and selects (or with Shift, toggles the node's
+    // pinned card); Sigma reports the second as a double-click only.
     renderer.on('clickNode', ({ node, event }) => {
       const original = event.original
       lastClick = null
@@ -668,14 +673,16 @@ export default function WorkItemGraphCanvas({
       }
       const point = pointOf(original)
       if (point) lastClick = { node, ...point, at: performance.now() }
-      handlers.current.onSelect(item)
+      if (original.shiftKey) handlers.current.onPinToggle(item)
+      else handlers.current.onSelect(item)
     })
     renderer.on('doubleClickNode', ({ node, event, preventSigmaDefault }) => {
-      // No zoom. With Ctrl or Cmd held, the first click has already opened a new tab.
+      // No zoom. With Ctrl or Cmd held, the first click has already opened a new tab; with Shift, it has
+      // toggled the node's pinned card.
       preventSigmaDefault()
       const original = event.original
       const first = firstClickNode(original)
-      if (original.ctrlKey || original.metaKey) return
+      if (original.ctrlKey || original.metaKey || original.shiftKey) return
       const item = first ?? nodeOf(node)
       if (item) handlers.current.onOpen(item, false)
     })
@@ -691,7 +698,7 @@ export default function WorkItemGraphCanvas({
     const observer = new ResizeObserver(() => {
       renderer.resize()
       renderer.refresh({ skipIndexation: true })
-      reportSelected()
+      reportFrame()
     })
     observer.observe(container)
 
@@ -738,10 +745,12 @@ export default function WorkItemGraphCanvas({
     pendingRef.current = null
     layoutCountRef.current = 0
     focusRef.current = { hovered: null, selected: null, lit: null }
+    reportFrame()
     return () => {
       live = false
       respawnRef.current = null
-      reportSelectedRef.current = null
+      reportFrameRef.current = null
+      handlers.current.onFrame(null)
       worker.terminate()
       renderer.kill()
       observer.disconnect()
@@ -804,7 +813,7 @@ export default function WorkItemGraphCanvas({
     if (selected !== null && g.hasNode(selected)) renderer.setNodeState(selected, { selected: true })
     applyVisibility(g, renderer, graph, showUnlinkedRef.current)
     syncFocus(g, renderer, focusRef.current, true)
-    reportSelectedRef.current?.()
+    reportFrameRef.current?.()
   }, [graph])
 
   useEffect(() => {
@@ -815,7 +824,7 @@ export default function WorkItemGraphCanvas({
     const model = drawnRef.current
     if (!g || !renderer || !model) return
     applyVisibility(g, renderer, model, showUnlinked)
-    reportSelectedRef.current?.()
+    reportFrameRef.current?.()
     fitTo(renderer, shownIds(model, showUnlinked), true)
   }, [showUnlinked])
 
@@ -861,7 +870,7 @@ export default function WorkItemGraphCanvas({
       tracker.selected = selectedId
       syncFocus(g, renderer, tracker)
     }
-    reportSelectedRef.current?.()
+    reportFrameRef.current?.()
   }, [selectedId, laidOut])
 
   useEffect(() => {

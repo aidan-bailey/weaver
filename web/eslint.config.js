@@ -39,4 +39,12 @@ export default defineConfig([
       'react-refresh/only-export-components': 'off',
     },
   },
+  {
+    // `buttonClass` styles a link as a button and must stay beside `Button`'s variants and
+    // sizes, which both read; a pure function, so Fast Refresh loses nothing worth a second file.
+    files: ['src/components/ui/Button.tsx'],
+    rules: {
+      'react-refresh/only-export-components': ['error', { allowExportNames: ['buttonClass'] }],
+    },
+  },
 ])

@@ -48,9 +48,10 @@ type asFakeSessions struct {
 	requestClosePrompts              []*string // the prompt argument of each RequestClose call, in order
 	closePromptSentCalls             int
 	setClosePromptSentErr            error
-	steps                            []string // every step SetCloseStep stored, in order
-	createCalls                      int      // Create calls, including refused ones
-	beforeCreate                     func()   // called first in Create, once, to stage a concurrent request
+	steps                            []string     // every step SetCloseStep stored, in order
+	failCloseQueue                   *asFakeQueue // when set, FailClose fails the start waiting on the row, as the statement does
+	createCalls                      int          // Create calls, including refused ones
+	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -242,6 +243,9 @@ func (f *asFakeSessions) FailClose(_ context.Context, id uuid.UUID, key string, 
 	step := model.LoomCloseStepFailed
 	r := f.rows[id]
 	r.CloseStep, r.CloseError, r.CloseRequestedAt = &step, &key, nil
+	if f.failCloseQueue != nil { // the real statement fails the waiting start in the same transaction
+		_ = f.failCloseQueue.failWaitingOn(id)
+	}
 	return nil
 }
 func (f *asFakeSessions) SetArchived(_ context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error {
@@ -393,6 +397,15 @@ func (f *asFakeNSMembers) GetByNamespaceAndUser(_ context.Context, nsID, userID 
 }
 
 type asFakeUsers struct{ byEmail map[string]*model.User }
+
+func (f *asFakeUsers) GetByID(_ context.Context, id uuid.UUID) (*model.User, error) {
+	for _, u := range f.byEmail {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
 
 func (f *asFakeUsers) GetByEmail(_ context.Context, email string) (*model.User, error) {
 	if u, ok := f.byEmail[email]; ok {
@@ -647,6 +660,7 @@ type asEnv struct {
 	store      *asFakeStorage
 	milestones *asFakeMilestones
 	progress   *asFakeProgress
+	queue      *asFakeQueue
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -677,6 +691,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
 	e.progress = &asFakeProgress{}
+	e.queue = &asFakeQueue{rows: map[uuid.UUID]*model.AgentQueuedStart{}}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
 	e.svc.SetItemProgress(e.progress)
 	return e
@@ -706,6 +721,7 @@ func (e *asEnv) deps(client LoomClient) AgentSessionDeps {
 		Milestones:        e.milestones,
 		WrapUpItems:       items,
 		WrapUpProjects:    projects,
+		QueuedStarts:      e.queue,
 		Now:               func() time.Time { return e.now },
 	}
 	if client != nil {
@@ -728,6 +744,110 @@ func (e *asEnv) starter(role string) *model.AuthInfo {
 	info := e.user(role)
 	e.item.AssigneeID = &info.UserID
 	return info
+}
+
+// asFakeQueue is the queued starts, one row per work item. Like the
+// repository's, Upsert refuses a starting row and CancelQueued deletes only a
+// queued one.
+type asFakeQueue struct {
+	rows      map[uuid.UUID]*model.AgentQueuedStart
+	upsertErr error
+}
+
+func (f *asFakeQueue) Upsert(_ context.Context, q *model.AgentQueuedStart) error {
+	if f.upsertErr != nil {
+		return f.upsertErr
+	}
+	if old := f.rows[q.WorkItemID]; old != nil && old.State == model.AgentQueuedStartStarting {
+		return model.ErrConflict
+	}
+	cp := *q
+	cp.State = model.AgentQueuedStartQueued
+	f.rows[q.WorkItemID] = &cp
+	q.State = cp.State
+	return nil
+}
+
+func (f *asFakeQueue) CancelQueued(_ context.Context, itemID uuid.UUID) error {
+	if r := f.rows[itemID]; r != nil && r.State == model.AgentQueuedStartQueued {
+		delete(f.rows, itemID)
+	}
+	return nil
+}
+
+func (f *asFakeQueue) GetForItem(_ context.Context, itemID uuid.UUID) (*model.AgentQueuedStart, error) {
+	if r := f.rows[itemID]; r != nil {
+		cp := *r
+		return &cp, nil
+	}
+	return nil, model.ErrNotFound
+}
+
+// ListDue returns the queued rows and the starting ones last touched before
+// staleBefore, oldest first, as the repository does.
+func (f *asFakeQueue) ListDue(_ context.Context, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
+	var out []model.AgentQueuedStart
+	for _, r := range f.rows {
+		if r.State == model.AgentQueuedStartQueued ||
+			(r.State == model.AgentQueuedStartStarting && r.UpdatedAt.Before(staleBefore)) {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (f *asFakeQueue) byID(id uuid.UUID) *model.AgentQueuedStart {
+	for _, r := range f.rows {
+		if r.ID == id {
+			return r
+		}
+	}
+	return nil
+}
+
+// Claim moves a queued row to starting, as the repository does.
+func (f *asFakeQueue) Claim(_ context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	r := f.byID(id)
+	if r == nil || r.State != model.AgentQueuedStartQueued {
+		return false, nil
+	}
+	r.State, r.UpdatedAt = model.AgentQueuedStartStarting, at
+	return true, nil
+}
+
+// Fail fails a queued or starting row and leaves a failed one alone.
+func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State != model.AgentQueuedStartFailed {
+		r.State, r.Error, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, &at, at
+	}
+	return nil
+}
+
+// failWaitingOn fails the queued start waiting for session id to close, with
+// queued_start_close_failed.
+func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {
+	for _, r := range f.rows {
+		if r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued {
+			return f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
+		}
+	}
+	return nil
+}
+
+func (f *asFakeQueue) Delete(_ context.Context, id uuid.UUID) error {
+	if r := f.byID(id); r != nil {
+		delete(f.rows, r.WorkItemID)
+	}
+	return nil
 }
 
 // asFakeProgress records each StartProgress call and returns err.

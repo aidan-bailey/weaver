@@ -91,12 +91,24 @@ export interface NeedsYouSession extends ActiveAgentSession {
   can_answer: boolean
 }
 
+/** A start waiting for the item's closing session to close, or one that failed since (the API hides a stale failure). */
+export interface AgentQueuedStart {
+  state: 'queued' | 'starting' | 'failed'
+  to_status: string
+  /** When the move queued it (UTC). */
+  requested_at: string
+  /** An `errors.*` key, set when the state is `failed`. */
+  error: string | null
+}
+
 /** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
 export interface AgentSessionView {
   session: AgentSession
   loom: Session | null
   /** An error key when loom could not be read; the row then holds the last known state. */
   loom_error?: string
+  /** The next session's start, when a status move queued one. Absent from the close responses. */
+  queued_start?: AgentQueuedStart | null
 }
 
 export interface LoomWorkspace {

@@ -125,6 +125,24 @@ type agentSessionViewResponse struct {
 	Session   agentSessionResponse `json:"session"`
 	Loom      json.RawMessage      `json:"loom"`
 	LoomError string               `json:"loom_error,omitempty"`
+	// QueuedStart is always present: null unless a start waits for the
+	// session to close, or one failed since.
+	QueuedStart *queuedStartResponse `json:"queued_start"`
+}
+
+// queuedStartResponse is the part of a queued start the Agent tab shows.
+type queuedStartResponse struct {
+	State       string    `json:"state"`
+	ToStatus    string    `json:"to_status"`
+	RequestedAt time.Time `json:"requested_at"`
+	Error       *string   `json:"error"`
+}
+
+func toQueuedStartResponse(q *model.AgentQueuedStart) *queuedStartResponse {
+	if q == nil {
+		return nil
+	}
+	return &queuedStartResponse{State: q.State, ToStatus: q.ToStatus, RequestedAt: q.CreatedAt.UTC(), Error: q.Error}
 }
 
 // agentChatResponse is one archived chat's index row.
@@ -225,6 +243,7 @@ func (h *AgentSessionHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	writeData(w, http.StatusOK, agentSessionViewResponse{
 		Session: toAgentSessionResponse(view.Session), Loom: view.Loom, LoomError: view.LoomError,
+		QueuedStart: toQueuedStartResponse(view.QueuedStart),
 	})
 }
 

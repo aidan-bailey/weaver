@@ -1,0 +1,411 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/assistant"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// runHooksSpy records the run hooks the service calls.
+type runHooksSpy struct {
+	mu    sync.Mutex
+	ended []runEnd
+}
+
+type runEnd struct {
+	run, conv uuid.UUID
+	code      string
+}
+
+func (h *runHooksSpy) RunTurnEnded(_ context.Context, runID, conv uuid.UUID, errCode string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ended = append(h.ended, runEnd{runID, conv, errCode})
+}
+
+func (h *runHooksSpy) RunCallRefused(context.Context, uuid.UUID, model.AssistantRunRefusal) {}
+
+func (h *runHooksSpy) endedCopy() []runEnd {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]runEnd(nil), h.ended...)
+}
+
+type runEnv struct {
+	*asvEnv
+	hooks *runHooksSpy
+	conv  uuid.UUID
+	turn  AssistantRunTurn
+}
+
+// newRunEnv is an assistant with run hooks, a triage skill, and the admin's
+// conversation on ADEVT-5.
+func newRunEnv(t *testing.T) *runEnv {
+	t.Helper()
+	e := &runEnv{asvEnv: newAsvEnv(t), hooks: &runHooksSpy{}}
+	e.svc.SetRunHooks(e.hooks)
+	e.skills.add("project", "triage", "TRIAGE BODY")
+	e.conv = e.itemConv(t, e.admin.UserID, 5)
+	action := uuid.New()
+	e.turn = AssistantRunTurn{RunID: uuid.New(), ActionID: &action, User: e.admin, Text: "/triage",
+		From: "backlog", To: "open", FromName: "Backlog", ToName: "Triaged"}
+	return e
+}
+
+func (e *runEnv) feed(evs ...assistant.Event) {
+	for _, ev := range evs {
+		e.runner.streams[e.conv] <- ev
+	}
+}
+
+// waitTurnDone waits until the conversation's turn is no longer in flight.
+func (e *runEnv) waitTurnDone(t *testing.T) {
+	t.Helper()
+	eventually(t, "turn done", func() bool {
+		v, err := e.svc.Conversation(context.Background(), e.admin, e.conv, nil, 50)
+		return err == nil && !v.TurnInFlight
+	})
+}
+
+// settle gives a hook goroutine that should not exist the time to show up.
+func settle() { time.Sleep(50 * time.Millisecond) }
+
+func TestStartRun_StopsALiveProcessAndStartsFresh(t *testing.T) {
+	e := newRunEnv(t)
+	old := e.liveIdle(e.conv, e.now)
+	turnsAtStop := -1
+	e.runner.onStop = func(uuid.UUID) { turnsAtStop = len(e.runner.turnsCopy()) }
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != e.conv {
+		t.Fatalf("stopped %v", got)
+	}
+	if turnsAtStop != 0 {
+		t.Fatalf("Stop came after %d SendTurn calls", turnsAtStop)
+	}
+	turns := e.runner.turnsCopy()
+	if len(turns) != 1 || turns[0].WeaverAPIKey == "" {
+		t.Fatalf("turns %+v", turns)
+	}
+	if !e.keys.wasRevoked(old) {
+		t.Fatal("the stopped process's key was not revoked")
+	}
+	if c := e.repo.conv(e.conv); c.APIKeyID == nil || *c.APIKeyID == old {
+		t.Fatalf("stored key %v", c.APIKeyID)
+	}
+}
+
+func TestStartRun_StoresTheRunRefOnTheUserMessage(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	msgs := e.repo.messages()
+	if len(msgs) != 1 || msgs[0].Role != model.AssistantRoleUser || msgs[0].ConversationID != e.conv {
+		t.Fatalf("messages %+v", msgs)
+	}
+	var got struct {
+		Text  string                 `json:"text"`
+		Skill struct{ Name string }  `json:"skill"`
+		Run   *model.AssistantRunRef `json:"run"`
+	}
+	if err := json.Unmarshal(msgs[0].Content, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := model.AssistantRunRef{ID: e.turn.RunID, ActionID: e.turn.ActionID, From: "backlog", To: "open",
+		FromName: "Backlog", ToName: "Triaged"}
+	if got.Text != "/triage" || got.Skill.Name != "triage" || got.Run == nil ||
+		got.Run.ID != want.ID || *got.Run.ActionID != *want.ActionID || got.Run.From != want.From ||
+		got.Run.To != want.To || got.Run.FromName != want.FromName || got.Run.ToName != want.ToName {
+		t.Fatalf("stored %s", msgs[0].Content)
+	}
+}
+
+func TestStartRun_BusyConversationAnswersTurnInFlight(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, e.conv, "still working?", nil); err != nil {
+		t.Fatal(err)
+	}
+	turns, stops := len(e.runner.turnsCopy()), len(e.runner.stoppedCopy())
+	err := e.svc.StartRun(ctx, e.conv, e.turn)
+	if errKey(err) != "assistant_turn_in_flight" {
+		t.Fatalf("err %v", err)
+	}
+	if len(e.runner.turnsCopy()) != turns || len(e.runner.stoppedCopy()) != stops {
+		t.Fatal("a busy conversation was stopped or sent a turn")
+	}
+}
+
+func TestStartRun_NonAdminRefused(t *testing.T) {
+	e := newRunEnv(t)
+	e.turn.User = &model.AuthInfo{UserID: e.admin.UserID, GlobalRole: "member"}
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("err %v", err)
+	}
+	if len(e.runner.turnsCopy()) != 0 {
+		t.Fatal("a turn was sent")
+	}
+}
+
+// A run's send that fails before the runner accepts it leaves no run mark: a
+// later user turn's end is not the run's.
+func TestStartRun_RefusedSendLeavesNoRunMark(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	e.runner.sendErrs = []error{assistant.ErrRunnerUnreachable}
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); errKey(err) != "assistant_runner_unreachable" {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := e.svc.Send(ctx, e.admin, e.conv, "hi", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	e.waitTurnDone(t)
+	settle()
+	if got := e.hooks.endedCopy(); len(got) != 0 {
+		t.Fatalf("hook called %+v", got)
+	}
+}
+
+// The process a run stops may be seen to end only after the run's own
+// process has started. Its end belongs to the old process: it neither closes
+// the run's turn as crashed nor revokes the new process's key, and the run's
+// turn still ends through the new process's events.
+func TestStartRun_OldProcessEndDoesNotEndTheRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if _, err := e.svc.Send(ctx, e.admin, e.conv, "earlier", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	e.waitTurnDone(t)
+
+	oldStream := e.runner.streams[e.conv]
+	e.runner.onStop = func(conv uuid.UUID) {
+		// The old stream breaks before its process_exited arrives, and the
+		// old consumer reaches its cleanup while the run's send holds the
+		// conversation lock.
+		e.runner.mu.Lock()
+		e.runner.streamErr = assistant.ErrRunnerUnreachable
+		e.runner.streams[conv] = make(chan assistant.Event, 64)
+		e.runner.mu.Unlock()
+		close(oldStream)
+		eventually(t, "old consumer ended", func() bool {
+			e.svc.mu.Lock()
+			defer e.svc.mu.Unlock()
+			st := e.svc.states[conv]
+			return st != nil && st.consumer == nil
+		})
+		e.runner.mu.Lock()
+		e.runner.streamErr = nil
+		e.runner.after = 1
+		e.runner.mu.Unlock()
+	}
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 2, Type: assistant.EventTextDone, Text: "triaged"})
+	eventually(t, "run's answer stored", func() bool {
+		for _, m := range e.repo.messages() {
+			if m.Role == model.AssistantRoleAssistant && content(t, m)["text"] == "triaged" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, m := range e.repo.messages() {
+		if m.Role == model.AssistantRoleError {
+			t.Fatalf("the old process's end was stored as the run's error: %s", m.Content)
+		}
+	}
+	runKey := e.keys.minted[len(e.keys.minted)-1]
+	if e.keys.wasRevoked(runKey) {
+		t.Fatal("the run's key was revoked")
+	}
+	if got := e.hooks.endedCopy(); len(got) != 0 {
+		t.Fatalf("hook called before the run's turn ended: %+v", got)
+	}
+	e.feed(assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	eventually(t, "run ended", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
+		t.Fatalf("hook %+v", got)
+	}
+}
+
+func TestRunTurn_EndCallsHookWithErrorCode(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventError, Code: assistant.ErrCodeUsageLimit},
+		assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
+		assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	settle()
+	got := e.hooks.endedCopy()
+	if len(got) != 1 || got[0] != (runEnd{e.turn.RunID, e.conv, "usage_limit"}) {
+		t.Fatalf("hook %+v", got)
+	}
+}
+
+func TestRunTurn_EndCallsHookOnSuccess(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTextDone, Text: "done"},
+		assistant.Event{Seq: 2, Type: assistant.EventTurnDone})
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
+		t.Fatalf("hook %+v", got)
+	}
+}
+
+func TestRunTurn_LaterTurnIsNotARun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	e.waitTurnDone(t)
+	if _, err := e.svc.Send(ctx, e.admin, e.conv, "thanks", nil); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 2, Type: assistant.EventError, Code: assistant.ErrCodeTurnFailed},
+		assistant.Event{Seq: 3, Type: assistant.EventTurnDone})
+	e.waitTurnDone(t)
+	settle()
+	if got := e.hooks.endedCopy(); len(got) != 1 {
+		t.Fatalf("hook called %d times: %+v", len(got), got)
+	}
+}
+
+func TestRunTurn_CrashCallsHook(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	// The runner loses the process mid-turn: the stream breaks and the
+	// conversation is no longer live.
+	e.runner.mu.Lock()
+	e.runner.live = map[uuid.UUID]bool{}
+	e.runner.streamErr = assistant.ErrRunnerUnreachable
+	close(e.runner.streams[e.conv])
+	e.runner.mu.Unlock()
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, assistant.ErrCodeClaudeCrashed}) {
+		t.Fatalf("hook %+v", got)
+	}
+}
+
+func TestReattachRun_MarksTheCurrentTurn(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	k := uuid.New()
+	_ = e.repo.SetAPIKey(ctx, e.conv, &k)
+	_ = e.repo.SetProgress(ctx, e.conv, "e1", 7)
+	e.runner.live[e.conv] = true
+	e.runner.inFlight[e.conv] = true
+	if in, err := e.svc.RunInFlight(ctx, e.conv); err != nil || !in {
+		t.Fatalf("RunInFlight %v %v", in, err)
+	}
+	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	if err := e.svc.ResumeConsumers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 8, Type: assistant.EventTurnDone})
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, ""}) {
+		t.Fatalf("hook %+v", got)
+	}
+}
+
+func TestRunInFlight_OnlyTheCurrentEpochsBusyTurn(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	check := func(want bool) {
+		t.Helper()
+		if in, err := e.svc.RunInFlight(ctx, e.conv); err != nil || in != want {
+			t.Fatalf("RunInFlight %v %v, want %v", in, err, want)
+		}
+	}
+	check(false) // not live
+	_ = e.repo.SetProgress(ctx, e.conv, "e1", 3)
+	e.runner.live[e.conv] = true
+	check(false) // live, idle
+	e.runner.inFlight[e.conv] = true
+	check(true)
+	_ = e.repo.SetProgress(ctx, e.conv, "e0", 3)
+	check(false) // a turn of another epoch's process
+	e.runner.liveErr = assistant.ErrRunnerUnreachable
+	if _, err := e.svc.RunInFlight(ctx, e.conv); err == nil {
+		t.Fatal("no error from an unreachable runner")
+	}
+}
+
+func TestEnsureRunChat_CreatesOrReopens(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	item := e.workItem(6)
+	id, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e.repo.SetClosed(ctx, id, true)
+	again, err := e.svc.EnsureRunChat(ctx, e.admin.UserID, item)
+	if err != nil || again != id || e.repo.conv(id).ClosedAt != nil {
+		t.Fatalf("again %v %v closed %v", again, err, e.repo.conv(id).ClosedAt)
+	}
+}
+
+func TestStopRun_StopsMidTurn(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	if e.svc.StopIdleChat(ctx, e.conv) {
+		t.Fatal("StopIdleChat stopped a chat mid-turn")
+	}
+	if err := e.svc.StopRun(ctx, e.conv); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.runner.stoppedCopy(); len(got) != 1 || got[0] != e.conv {
+		t.Fatalf("stopped %v", got)
+	}
+}
+
+func TestStopIdleChat_StopsAnIdleChat(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone})
+	e.waitTurnDone(t)
+	if !e.svc.StopIdleChat(ctx, e.conv) {
+		t.Fatal("idle chat not stopped")
+	}
+	if !e.keys.wasRevoked(e.keys.minted[0]) {
+		t.Fatal("key not revoked")
+	}
+}
+
+func TestStartRun_GeneralConversationRefused(t *testing.T) {
+	e := newRunEnv(t)
+	if err := e.svc.StartRun(context.Background(), e.admin.UserID, e.turn); errKey(err) != "assistant_conversation_not_found" {
+		t.Fatalf("err %v", err)
+	}
+}

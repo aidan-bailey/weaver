@@ -321,6 +321,7 @@ type asvRunner struct {
 	answerErr error
 	stops     int
 	stopped   []uuid.UUID
+	onStop    func(uuid.UUID) // called after Stop records the call, outside mu
 	afters    []int64
 	stream    chan assistant.Event               // events of conversations with no stream of their own
 	streams   map[uuid.UUID]chan assistant.Event // per conversation
@@ -422,10 +423,14 @@ func (r *asvRunner) Answer(context.Context, uuid.UUID, string, assistant.Approva
 
 func (r *asvRunner) Stop(_ context.Context, id uuid.UUID) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.stops++
 	r.stopped = append(r.stopped, id)
 	delete(r.live, id)
+	onStop := r.onStop
+	r.mu.Unlock()
+	if onStop != nil {
+		onStop(id)
+	}
 	return nil
 }
 

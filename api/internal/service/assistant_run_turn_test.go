@@ -409,3 +409,69 @@ func TestStartRun_GeneralConversationRefused(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// assertStoppedOnce waits for the run's one chat_stopped end, then checks
+// that the dropped turn's own late events cannot end it a second time.
+func (e *runEnv) assertStoppedOnce(t *testing.T) {
+	t.Helper()
+	eventually(t, "hook", func() bool { return len(e.hooks.endedCopy()) == 1 })
+	if got := e.hooks.endedCopy()[0]; got != (runEnd{e.turn.RunID, e.conv, "chat_stopped"}) {
+		t.Fatalf("hook %+v", got)
+	}
+	e.feed(assistant.Event{Seq: 1, Type: assistant.EventTurnDone},
+		assistant.Event{Seq: 2, Type: assistant.EventProcessExited})
+	e.svc.processGone(context.Background(), e.conv, true, 2, true, 1)
+	settle()
+	if got := e.hooks.endedCopy(); len(got) != 1 {
+		t.Fatalf("hook called %d times: %+v", len(got), got)
+	}
+}
+
+func TestRunTurn_NewChatEndsTheRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.NewChat(ctx, e.admin, e.conv); err != nil {
+		t.Fatal(err)
+	}
+	e.assertStoppedOnce(t)
+}
+
+func TestRunTurn_StopAllEndsTheRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.StopAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.assertStoppedOnce(t)
+}
+
+func TestRunTurn_CloseEndsTheRun(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	if err := e.svc.StartRun(ctx, e.conv, e.turn); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.CloseConversation(ctx, e.admin, e.conv); err != nil {
+		t.Fatal(err)
+	}
+	e.assertStoppedOnce(t)
+}
+
+// A mark left on an idle chat (a reattached run whose turn_done was already
+// recorded) ends its run when the chat is stopped for being idle.
+func TestRunTurn_StopIdleChatEndsAMarkedIdleChat(t *testing.T) {
+	e := newRunEnv(t)
+	ctx := context.Background()
+	e.liveIdle(e.conv, e.now)
+	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	if !e.svc.StopIdleChat(ctx, e.conv) {
+		t.Fatal("idle chat not stopped")
+	}
+	e.assertStoppedOnce(t)
+}

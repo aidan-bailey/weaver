@@ -1192,26 +1192,34 @@ func (s *AssistantService) NewChat(ctx context.Context, info *model.AuthInfo, co
 	return nil
 }
 
-// dropState stops the conversation's consumer and forgets its live state.
+// dropState stops the conversation's consumer and forgets its live state. A
+// run the state was marked for ends at once with chat_stopped: no event of
+// its turn will be read now.
 func (s *AssistantService) dropState(conv uuid.UUID) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if st := s.states[conv]; st != nil && st.consumer != nil {
+	st := s.states[conv]
+	if st != nil && st.consumer != nil {
 		st.consumer()
 	}
 	delete(s.states, conv)
+	run := takeRun(st)
+	s.mu.Unlock()
+	s.runChatStopped(conv, run)
 }
 
 // forget drops everything this process holds for a deleted conversation: its
-// streams (closing their subscribers), live state, locks and view lock. A
-// caller still holding the old conv lock unlocks its own pointer.
+// streams (closing their subscribers), live state, locks and view lock, ending
+// a marked run as dropState does. A caller still holding the old conv lock
+// unlocks its own pointer.
 func (s *AssistantService) forget(conv uuid.UUID) {
 	s.hub.forget(conv)
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	run := takeRun(s.states[conv])
 	delete(s.states, conv)
 	delete(s.convLocks, conv)
 	delete(s.views, conv)
+	s.mu.Unlock()
+	s.runChatStopped(conv, run)
 }
 
 // Subscribe streams conv's events after `after`: the hub's backlog, then live.

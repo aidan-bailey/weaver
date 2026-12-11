@@ -71,6 +71,32 @@ func (s *AssistantService) runTurnEnded(conv uuid.UUID, r *assistantRunMark, fal
 	go h.RunTurnEnded(s.bg, r.id, conv, code)
 }
 
+// assistantRunChatStopped is the code a run's turn ends with when its chat's
+// state is dropped mid-run (New chat, Close, the assistant switched off, an
+// idle stop).
+const assistantRunChatStopped = "chat_stopped"
+
+// takeRun detaches st's run mark, if any. Call it holding s.mu.
+func takeRun(st *assistantState) *assistantRunMark {
+	if st == nil {
+		return nil
+	}
+	r := st.run
+	st.run = nil
+	return r
+}
+
+// runChatStopped ends the run r of conv, whose state was dropped, with
+// chat_stopped whatever its turn reported. The hook runs on its own goroutine,
+// so the dropping caller's conv, view or cap lock never reaches it.
+func (s *AssistantService) runChatStopped(conv uuid.UUID, r *assistantRunMark) {
+	if r == nil {
+		return
+	}
+	r.errCode = assistantRunChatStopped
+	s.runTurnEnded(conv, r, "")
+}
+
 // EnsureRunChat returns the ID of the user's conversation on the work item,
 // creating it, or reopening it so it shows in the user's tabs.
 func (s *AssistantService) EnsureRunChat(ctx context.Context, user, workItemID uuid.UUID) (uuid.UUID, error) {

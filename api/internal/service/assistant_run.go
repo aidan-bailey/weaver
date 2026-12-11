@@ -262,12 +262,28 @@ func (s *AssistantRunService) Pass(ctx context.Context) {
 		if busy[key] {
 			continue // waits for that run's turn to end
 		}
-		if s.startQueued(ctx, r) {
+		switch s.startQueued(ctx, r) {
+		case runStarted:
 			busy[key] = true
 			count++
+		case runnerUnreachable:
+			return // every later start would fail the same way
 		}
 	}
 }
+
+// startOutcome is what startQueued did with a queued run.
+type startOutcome int
+
+const (
+	// runNotStarted: the run ended, stayed queued or went back to the queue.
+	runNotStarted startOutcome = iota
+	// runStarted: its turn started, and it counts toward the cap.
+	runStarted
+	// runnerUnreachable: the runner could not be reached, and the run went
+	// back to the queue.
+	runnerUnreachable
+)
 
 // endOverdue ends each run that started more than the timeout ago, and
 // returns the runs still running. It ends the row first: stopping the process
@@ -301,44 +317,43 @@ func (s *AssistantRunService) endOverdue(ctx context.Context, running []model.As
 	return kept
 }
 
-// startQueued tries to start the queued run r, and reports whether its turn
-// started and so counts toward the cap.
-func (s *AssistantRunService) startQueued(ctx context.Context, r *model.AssistantRun) bool {
+// startQueued tries to start the queued run r, and reports what came of it.
+func (s *AssistantRunService) startQueued(ctx context.Context, r *model.AssistantRun) startOutcome {
 	now := s.now()
 	user, err := s.users.GetByID(ctx, r.UserID)
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: loading the mover")
-		return false
+		return runNotStarted
 	}
 	if user == nil || !user.IsActive || user.GlobalRole != model.RoleAdmin {
 		s.endQueued(ctx, r, model.AssistantRunFailed, "transition_action_needs_admin", nil, true)
-		return false
+		return runNotStarted
 	}
 	item, err := s.items.GetByID(ctx, r.WorkItemID)
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: loading the run's item")
-		return false
+		return runNotStarted
 	}
 	if item == nil || item.DeletedAt != nil {
 		s.endQueued(ctx, r, model.AssistantRunCancelled, assistantRunItemDeleted, nil, false)
-		return false
+		return runNotStarted
 	}
 	if item.Status != r.ToStatus {
 		s.endQueued(ctx, r, model.AssistantRunCancelled, assistantRunItemMoved, nil, false)
-		return false
+		return runNotStarted
 	}
 	if !s.chats.Available(ctx) {
 		s.endQueued(ctx, r, model.AssistantRunFailed, errAssistantUnavailable.Key, nil, true)
-		return false
+		return runNotStarted
 	}
 	ref, err := s.itemRefs.GetItemRefByWorkItem(ctx, r.WorkItemID)
 	if errors.Is(err, model.ErrNotFound) {
 		s.endQueued(ctx, r, model.AssistantRunCancelled, assistantRunItemDeleted, nil, false)
-		return false
+		return runNotStarted
 	}
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: loading the run's item ref")
-		return false
+		return runNotStarted
 	}
 	info := &model.AuthInfo{UserID: user.ID, Email: user.Email, GlobalRole: user.GlobalRole}
 	if _, err := s.skills.Find(ctx, info, ref.Namespace, ref.ProjectKey, false, r.SkillName); err != nil {
@@ -347,30 +362,33 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 		} else {
 			log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: finding the run's skill")
 		}
-		return false
+		return runNotStarted
 	}
 	conv, err := s.chats.EnsureRunChat(ctx, user.ID, r.WorkItemID)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: opening the run's chat")
-		return false
+		return runNotStarted
 	}
 	// Mark the run running before sending, so a second pass cannot send it too.
 	if ok, err := s.runs.MarkRunning(ctx, r.ID, conv, now); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", r.ID.String()).Msg("assistant runs: marking a run running")
-		return false
+		return runNotStarted
 	} else if !ok {
-		return false
+		return runNotStarted
 	}
 	err = s.chats.StartRun(ctx, conv, AssistantRunTurn{
 		RunID: r.ID, ActionID: r.ActionID, User: info, Text: r.Message,
 		From: r.FromStatus, To: r.ToStatus, FromName: r.FromName, ToName: r.ToName,
 	})
 	if err == nil {
-		return true
+		return runStarted
 	}
 	if runRetryable(err) {
 		s.requeue(ctx, r)
-		return false
+		if key, _ := model.ErrorKey(err); key == errAssistantUnreachable.Key {
+			return runnerUnreachable
+		}
+		return runNotStarted
 	}
 	key, params := model.ErrorKey(err)
 	if key == "" {
@@ -378,7 +396,7 @@ func (s *AssistantRunService) startQueued(ctx context.Context, r *model.Assistan
 	}
 	log.Ctx(ctx).Warn().Err(err).Str("run", r.ID.String()).Msg("assistant runs: starting a run's turn")
 	s.endRunning(ctx, r, model.AssistantRunFailed, key, params, false)
-	return false
+	return runNotStarted
 }
 
 // requeue returns the run whose chat could not take its turn to the queue. A
@@ -424,9 +442,11 @@ func (s *AssistantRunService) endRunning(ctx context.Context, r *model.Assistant
 }
 
 // RunTurnEnded ends the run whose turn ended: done for errCode "", failed with
-// the code otherwise. It acts only when this call ends the row; a run the
-// timeout or recovery ended already is left. Either way the chat is stopped
-// when idle, and the dispatcher woken to start what waited.
+// the code otherwise. Whether or not this call ends the row, the chat is
+// stopped when idle, so a run that ended before its turn did (a failed start
+// after the send, the timeout) does not leave its process holding one of the
+// mover's chats. Only when this call ends the row does it note a failure and
+// wake the dispatcher to start what waited.
 func (s *AssistantRunService) RunTurnEnded(ctx context.Context, runID, conv uuid.UUID, errCode string) {
 	state, reason, params := model.AssistantRunDone, "", map[string]string(nil)
 	if errCode != "" {
@@ -437,6 +457,7 @@ func (s *AssistantRunService) RunTurnEnded(ctx context.Context, runID, conv uuid
 		log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: ending a run whose turn ended")
 		return
 	}
+	s.chats.StopIdleChat(ctx, conv) // false: the mover is using the chat; leave it
 	if !changed {
 		return
 	}
@@ -448,7 +469,6 @@ func (s *AssistantRunService) RunTurnEnded(ctx context.Context, runID, conv uuid
 			s.noteFailure(ctx, run, reason, params, true)
 		}
 	}
-	s.chats.StopIdleChat(ctx, conv) // false: the mover is using the chat; leave it
 	s.Wake()
 }
 

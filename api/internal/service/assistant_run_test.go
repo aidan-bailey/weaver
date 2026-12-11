@@ -556,6 +556,24 @@ func TestAssistantRunPass_BusyChatStaysQueuedAndLaterRunsStart(t *testing.T) {
 	}
 }
 
+// An unreachable runner fails every start the same way, so the pass stops at
+// the first: walking on would reopen each mover's chat for nothing.
+func TestAssistantRunPass_AnUnreachableRunnerStopsThePass(t *testing.T) {
+	e := newRunSvcEnv(t, 3)
+	a, b, c := e.queue(t), e.queue(t), e.queue(t)
+	e.chats.startErrs = map[uuid.UUID]error{a.ID: errAssistantUnreachable, b.ID: errAssistantUnreachable, c.ID: errAssistantUnreachable}
+	e.svc.Pass(context.Background())
+	if len(e.chats.started) != 1 || e.chats.started[0].RunID != a.ID {
+		t.Fatalf("started = %+v, want only the oldest", e.chats.started)
+	}
+	if len(e.store.requeued) != 1 || e.store.requeued[0] != a.ID {
+		t.Fatalf("requeued = %v, want the oldest", e.store.requeued)
+	}
+	if len(e.store.marked) != 1 || len(e.endedRuns()) != 0 {
+		t.Fatalf("marked %v, ended %+v", e.store.marked, e.endedRuns())
+	}
+}
+
 func TestAssistantRunPass_MarksRunningBeforeSending(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	r := e.queue(t)
@@ -954,13 +972,19 @@ func TestAssistantRunEnded_FailedLeavesNoteAndEvent(t *testing.T) {
 	}
 }
 
-func TestAssistantRunEnded_AlreadyEndedIsANoop(t *testing.T) {
+// A run ended before its turn_done (a failed start after the send, the
+// timeout) is not noted again, but its chat is still stopped when idle, so its
+// process does not hold one of the mover's chats until the runner's idle stop.
+func TestAssistantRunEnded_AlreadyEndedStillStopsTheIdleChat(t *testing.T) {
 	e := newRunSvcEnv(t, 2)
 	r := e.runningRun()
 	e.store.lost = map[uuid.UUID]bool{r.ID: true}
 	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "claude_crashed")
-	if e.comments.count() != 0 || len(e.events.events) != 0 || len(e.chats.idled) != 0 {
-		t.Fatalf("a run ended before was acted on: comments %d, events %d, idled %v", e.comments.count(), len(e.events.events), e.chats.idled)
+	if e.comments.count() != 0 || len(e.events.events) != 0 {
+		t.Fatalf("a run ended before was noted: comments %d, events %d", e.comments.count(), len(e.events.events))
+	}
+	if len(e.chats.idled) != 1 || e.chats.idled[0] != *r.ConversationID {
+		t.Fatalf("idled = %v, want the run's chat", e.chats.idled)
 	}
 	select {
 	case <-e.svc.wake:

@@ -1177,6 +1177,11 @@ func main() {
 						r.Put("/", systemSettings.SetIssueSync)
 						r.Delete("/", systemSettings.ResetIssueSync)
 					})
+					r.Route("/model_provider", func(r chi.Router) {
+						r.Get("/", systemSettings.GetModelProvider)
+						r.Put("/", systemSettings.SetModelProvider)
+						r.Delete("/", systemSettings.DeleteModelProvider)
+					})
 					r.Route("/oauth_config/{provider}", func(r chi.Router) {
 						r.Get("/", systemSettings.GetOAuthConfig)
 						r.Put("/", systemSettings.SetOAuthConfig)

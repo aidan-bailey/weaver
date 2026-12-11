@@ -8,9 +8,11 @@ import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarni
 import { Button } from '@/components/ui/Button'
 import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useDockActions } from '@/hooks/useDock'
 import { useGraphItemMove } from '@/hooks/useGraphItemMove'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
+import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { Point } from '@/utils/memoryGraphModel'
 import {
@@ -22,9 +24,9 @@ import {
   type NodeLinks,
   type WorkItemGraph,
 } from '@/utils/workItemGraph'
-import { marksByNode, nodeAgents, type NodeAgent } from '@/utils/workItemGraphAgents'
+import { AGENT_MARKS, agentMarkImage, marksByNode, nodeAgents, type NodeAgent } from '@/utils/workItemGraphAgents'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
-import { fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
+import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
 import { BlockedChip, GraphSelectionCard } from './GraphSelectionCard'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
@@ -213,8 +215,11 @@ function LineSwatch({ color, dashed, arrow }: { color: string; dashed?: boolean;
   )
 }
 
-/** What a node's fill, ring and halo, and a line's style, mean. Sits over a corner of the canvas. */
-function Legend({ colors }: { colors: WorkItemGraphColors }) {
+/**
+ * What a node's fill, ring, halo and agent mark, and a line's style, mean. Sits over a corner of the
+ * canvas. The agent marks show only while loom is on (`showAgents`): the canvas draws none otherwise.
+ */
+function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgents: boolean }) {
   const { t } = useTranslation()
   const fills: { key: string; color: string }[] = [
     { key: 'todo', color: colors.todo },
@@ -246,6 +251,19 @@ function Legend({ colors }: { colors: WorkItemGraphColors }) {
       </LegendItem>
       <LegendItem swatch={<span className={GLYPH}>{priorityMark('critical')}</span>}>{t('workitems.priorities.critical')}</LegendItem>
       <LegendItem swatch={<span className={GLYPH}>{priorityMark('high')}</span>}>{t('workitems.priorities.high')}</LegendItem>
+      {showAgents &&
+        AGENT_MARKS.map((mark) => (
+          <LegendItem
+            key={mark}
+            swatch={
+              <span className={DOT} style={{ background: colors.inProgress }}>
+                <img alt="" src={agentMarkImage(mark, agentInk(colors.inProgress, mark === 'stalled'))} className="h-full w-full" />
+              </span>
+            }
+          >
+            {t(`workitems.graph.legend.agent.${mark}`)}
+          </LegendItem>
+        ))}
       <LegendItem swatch={<LineSwatch color={colors.subItemEdge} />}>{t('workitems.graph.legend.subItem')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.blocksEdge} arrow />}>{t('workitems.graph.legend.blocks')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.relatedEdge} dashed />}>{t('workitems.graph.legend.related')}</LegendItem>
@@ -269,8 +287,11 @@ function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | nul
   return t('workitems.graph.progress', { completed: rollup.completed, total: rollup.total })
 }
 
-/** The hovered node's tooltip: its identity, state and neighbours by kind. It never takes the pointer. */
-function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
+/**
+ * The hovered node's tooltip: its identity, state, its agent's state (as the List's agent indicator
+ * words it) and neighbours by kind. It never takes the pointer.
+ */
+function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGraph; agent: NodeAgent | undefined }) {
   const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
@@ -293,6 +314,15 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
         {priority && <span className="text-gray-300">{priority}</span>}
         {node.blocked && <BlockedChip />}
       </div>
+      {agent && (
+        <div data-testid="work-item-graph-tooltip-agent">
+          {agentStateLines(agent.session, t).map((line, i) => (
+            <div key={i} className={i > 0 ? 'text-gray-300' : undefined}>
+              {line}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="break-words">{node.title}</div>
       {LINK_SECTIONS.map((key) => {
         const nodes = sectionNodes(links, key)
@@ -337,6 +367,7 @@ export function WorkItemGraphView({
   const graph = useMemo(() => (data ? buildWorkItemGraph(data, { namespaceSlug }) : null), [data, namespaceSlug])
   const agents = useMemo(() => (graph ? nodeAgents(graph, agentSessions) : NO_AGENTS), [graph, agentSessions])
   const marks = useMemo(() => marksByNode(agents), [agents])
+  const { enabled: loomEnabled } = useLoomSettings()
   // Off on every mount: the unlinked items are laid out with the rest and shown on request.
   const [showUnlinked, setShowUnlinked] = useState(false)
   // A Find request, with the load it was made for: a canvas mounted by a later load never serves it.
@@ -529,7 +560,7 @@ export function WorkItemGraphView({
                 placeSelection()
               }}
             />
-            <Legend colors={colors} />
+            <Legend colors={colors} showAgents={loomEnabled} />
           </Suspense>
         </ChunkErrorBoundary>
         {selectedNode && (
@@ -552,11 +583,12 @@ export function WorkItemGraphView({
               graph={graph}
               href={hrefFor(selectedNode)}
               move={move}
+              agent={agents.get(selectedNode.id)}
               onClose={() => setSelection(null)}
             />
           </div>
         )}
-        {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} />}
+        {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} agent={agents.get(shownNode.id)} />}
       </div>
     )
   }

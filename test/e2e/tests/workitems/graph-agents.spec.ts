@@ -3,12 +3,11 @@ import { test, expect, getAdminToken, type TestProject, type TestUser } from '..
 import * as api from '../../lib/api';
 import { driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
 import {
-  clickNode,
   hoverNode,
   layoutCount,
   nodeState,
   pointerOnNode,
-  selectedNode,
+  selectNode,
   viewportPoint,
   visibleNodeCount,
   waitReady,
@@ -40,6 +39,8 @@ async function agentItems(request: APIRequestContext, testUser: TestUser, projec
   return { repo: first.repo, items };
 }
 
+const LEGEND_MARKS = ['Agent working', 'Agent waiting on you', 'Agent finished', 'Agent stalled'];
+
 function agentMark(page: Page, displayId: string) {
   return nodeState(page, displayId).then((n) => n?.agentMark);
 }
@@ -69,11 +70,27 @@ test.describe('Work item graph: agent marks', () => {
       await expect.poll(() => agentMark(page, stalled.display_id)).toBe('stalled');
       expect(await agentMark(page, none.display_id)).toBeNull();
 
-      // A marked node still takes the pointer: the mark's layer leaves Sigma's picking pass whole.
+      // A marked node still takes the pointer (the mark's layer leaves Sigma's picking pass whole), and
+      // its tooltip says the state in words, as the List's agent indicator does.
+      const tooltip = page.getByRole('tooltip');
+      const tooltipAgent = page.getByTestId('work-item-graph-tooltip-agent');
       await hoverNode(page, waiting.display_id);
       await expect.poll(() => pointerOnNode(page)).toBe(true);
-      await clickNode(page, waiting.display_id);
-      await expect.poll(() => selectedNode(page)).toBe(waiting.display_id);
+      await expect(tooltipAgent).toContainText('Agent: Needs you');
+      await expect(tooltipAgent).toContainText('Waiting: Claude asked a question');
+      await hoverNode(page, working.display_id);
+      await expect(tooltip).toContainText(working.display_id);
+      await expect(tooltipAgent).toContainText('Agent: Working');
+      await expect(tooltipAgent).not.toContainText('Waiting:');
+
+      // A click selects it, and the card says the same.
+      await selectNode(page, waiting.display_id);
+      const cardAgent = page.getByTestId('work-item-graph-card-agent');
+      await expect(cardAgent).toContainText('Agent: Needs you');
+      await expect(cardAgent).toContainText('Waiting: Claude asked a question');
+
+      const legend = page.getByTestId('work-item-graph-legend');
+      for (const words of LEGEND_MARKS) await expect(legend).toContainText(words);
 
       // The Items page's Graph view draws the same marks.
       await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
@@ -154,6 +171,11 @@ test.describe('Work item graph: agent marks', () => {
       await settingsRead;
       await waitReady(page);
       expect(await agentMark(page, agent.display_id)).toBeNull();
+      const legend = page.getByTestId('work-item-graph-legend');
+      await expect(legend).toBeVisible();
+      for (const words of LEGEND_MARKS) await expect(legend).not.toContainText(words);
+      await selectNode(page, agent.display_id);
+      await expect(page.getByTestId('work-item-graph-card-agent')).toHaveCount(0);
       await page.waitForTimeout(2000);
       expect(sessionLists).toEqual([]);
 

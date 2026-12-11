@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Ban, ChevronDown, X } from 'lucide-react'
+import { Ban, Bot, ChevronDown, X } from 'lucide-react'
 import { AgentButton } from '@/components/agent/AgentButton'
 import { PriorityBadge } from '@/components/workitems/PriorityBadge'
 import { Button } from '@/components/ui/Button'
@@ -14,8 +14,10 @@ import type { GraphItemMove } from '@/hooks/useGraphItemMove'
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectWorkflow } from '@/hooks/useWorkflows'
 import { agentRoleCanManage, paneNamespace } from '@/utils/agentDock'
+import { agentStateLines } from '@/utils/agentSession'
 import type { GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
 import { cardMoves, markDoneMove, type CardMove } from '@/utils/workItemGraphActions'
+import type { NodeAgent } from '@/utils/workItemGraphAgents'
 
 /** The red Blocked chip of a node's tooltip and its selection card. */
 export function BlockedChip() {
@@ -36,19 +38,21 @@ export interface GraphSelectionCardProps {
   /** The item page's address. */
   href: string
   move: GraphItemMove
+  /** The node's agent session, its badge and mark; none for an item without a session, or with loom off. */
+  agent?: NodeAgent
   onClose: () => void
 }
 
 /**
  * The card beside the selected node: its identity, its status moves (Mark done and a Move to menu),
- * its agent control and a link to the item. A stand-in shows its identity and the link only, and
+ * its agent's state and control, and a link to the item. A stand-in shows its identity and the link only, and
  * makes no request. The view places it; the card hangs toward the canvas's middle from the anchor
  * the view moves (`data-left` and `data-above` on the `group/sel` ancestor), shifted by `--sel-dx`
  * and `--sel-dy` to stay inside the canvas, and no taller than it (`--sel-max-h`): past that it scrolls.
  * It sits beside the canvas's container, not in it, so Sigma (which listens on that container) never
  * sees a press, a wheel turn or a double-click on the card, and needs no event stopped for it.
  */
-export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSelectionCardProps) {
+export function GraphSelectionCard({ node, graph, href, move, agent, onClose }: GraphSelectionCardProps) {
   const { t } = useTranslation()
   // The node as the graph holds it now: a settled move's refetch gives it its new status.
   const current = graph.nodes.get(node.id) ?? node
@@ -74,7 +78,7 @@ export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSe
       {current.standIn ? (
         <CardState node={current} status={t(`workitems.statuses.${current.status}`, { defaultValue: current.status })} />
       ) : (
-        <CardActions node={current} move={move} />
+        <CardActions node={current} move={move} agent={agent} />
       )}
       <div>
         <Link to={href} className="text-sm font-medium text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 dark:hover:text-indigo-300">
@@ -85,8 +89,8 @@ export function GraphSelectionCard({ node, graph, href, move, onClose }: GraphSe
   )
 }
 
-/** The status line, the priority, the Blocked chip and the sub-item rollup. */
-function CardState({ node, status, pendingTo }: { node: GraphNode; status: string; pendingTo?: string }) {
+/** The status line, the priority, the Blocked chip, the sub-item rollup and the agent's state. */
+function CardState({ node, status, pendingTo, agent }: { node: GraphNode; status: string; pendingTo?: string; agent?: NodeAgent }) {
   const { t } = useTranslation()
   const rollup = node.subItems
   return (
@@ -108,6 +112,18 @@ function CardState({ node, status, pendingTo }: { node: GraphNode; status: strin
           {t('workitems.graph.progress', { completed: rollup.completed, total: rollup.total })}
         </span>
       )}
+      {agent && (
+        <div data-testid="work-item-graph-card-agent" className="flex basis-full items-start gap-1.5 text-xs">
+          <Bot className={`mt-px h-3.5 w-3.5 shrink-0 ${MUTED}`} aria-hidden="true" />
+          <div>
+            {agentStateLines(agent.session, t).map((line, i) => (
+              <div key={i} className={i > 0 ? MUTED : 'text-gray-700 dark:text-gray-300'}>
+                {line}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -116,7 +132,7 @@ function CardState({ node, status, pendingTo }: { node: GraphNode; status: strin
  * A loaded item's state and actions. Its requests carry the item's namespace (the All-namespaces
  * level shows items of other namespaces), and its moves come from the item type's workflow.
  */
-function CardActions({ node, move }: { node: GraphNode; move: GraphItemMove }) {
+function CardActions({ node, move, agent }: { node: GraphNode; move: GraphItemMove; agent?: NodeAgent }) {
   const { t } = useTranslation()
   const { user } = useAuth()
   const { activeNamespace } = useNamespaceContext()
@@ -143,7 +159,7 @@ function CardActions({ node, move }: { node: GraphNode; move: GraphItemMove }) {
 
   return (
     <>
-      <CardState node={node} status={statusLabel(node.status)} pendingTo={pending ? statusLabel(pendingTo) : undefined} />
+      <CardState node={node} status={statusLabel(node.status)} pendingTo={pending ? statusLabel(pendingTo) : undefined} agent={agent} />
       {canEdit && (
         <div className="flex flex-wrap items-start gap-2">
           {done && (

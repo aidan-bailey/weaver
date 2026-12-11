@@ -470,6 +470,7 @@ export function WorkItemListPage() {
           query={graphQuery}
           layoutKey={graphLayoutKey(graphSource)}
           namespaceSlug={activeNamespace?.slug ?? 'default'}
+          agentSessions={agentSessions}
           hrefFor={nodeHref}
           onOpen={(node, newTab) => {
             const href = nodeHref(node)

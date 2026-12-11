@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { useProjectAgentSessions } from '@/hooks/useAgentSession'
 import { useKeyboardShortcut } from '@/hooks/useKeyboardShortcut'
 import { useMembers } from '@/hooks/useProjects'
 import { useProjectWorkflow, useAvailableStatuses } from '@/hooks/useWorkflows'
@@ -76,6 +77,8 @@ export function ProjectGraphPage() {
   )
   // Waits for the filter: the URL's, the remembered one or the first visit's open statuses.
   const graphQuery = useWorkItemGraph(graphSource, { enabled: view.initialized, refetchInterval: refreshInterval })
+  // Each item's latest session, polled at the worker's sync interval; empty, with no request, while loom is off.
+  const agentSessions = useProjectAgentSessions(projectKey)
 
   const savedSearchSelector = (variant?: 'mobile') => (
     <SavedSearchSelector
@@ -153,6 +156,7 @@ export function ProjectGraphPage() {
         query={graphQuery}
         layoutKey={graphLayoutKey(graphSource)}
         namespaceSlug={activeNamespace?.slug ?? 'default'}
+        agentSessions={agentSessions}
         hrefFor={nodeHref}
         onOpen={(node, newTab) => {
           const href = nodeHref(node)

@@ -20,6 +20,8 @@ export interface NodeState {
   label: string;
   /** The node is selected, which always draws its label. */
   labelForced: boolean;
+  /** The agent mark drawn inside the dot, or null for none. */
+  agentMark: 'working' | 'waiting' | 'finished' | 'stalled' | null;
 }
 
 export interface GraphHandle {

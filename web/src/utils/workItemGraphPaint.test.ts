@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { EdgeKind, GraphNode } from './workItemGraph'
+import { AGENT_GLYPH } from './workItemGraphAgentLayer'
 import {
+  agentInk,
   edgePaint,
   fadeColor,
   GAP_PX,
@@ -37,6 +39,43 @@ const node = (over: Partial<GraphNode> = {}): GraphNode => ({
 describe('priorityMark', () => {
   it('marks critical and high only', () => {
     expect(['critical', 'high', 'medium', 'low', null, 'other'].map(priorityMark)).toEqual(['‼', '!', '', '', '', ''])
+  })
+})
+
+describe('agentInk', () => {
+  it('picks the ink that contrasts more with the fill', () => {
+    expect(agentInk('#9ca3af', false)).toBe('#111827')
+    expect(agentInk('#3b82f6', false)).toBe('#111827')
+    expect(agentInk('#6b7280', false)).toBe('#ffffff')
+    expect(agentInk('#111827', false)).toBe('#ffffff')
+  })
+
+  it('mutes halfway toward the fill', () => {
+    expect(agentInk('#9ca3af', true)).toBe('#575e6b')
+  })
+})
+
+describe('nodePaint agent mark', () => {
+  it('draws a mark with its glyph and ink', () => {
+    const paint = nodePaint(colors, node(), 'working')
+    expect(paint.agentMark).toBe('working')
+    expect(paint.agentGlyph).toBe(AGENT_GLYPH.working)
+    expect(paint.agentInk).toBe(agentInk(colors.todo, false))
+  })
+
+  it('mutes a stalled mark', () => {
+    expect(nodePaint(colors, node(), 'stalled').agentInk).toBe(agentInk(colors.todo, true))
+  })
+
+  it('inks against the faded fill of a done node', () => {
+    expect(nodePaint(colors, node({ category: 'done' }), 'finished').agentInk).toBe(agentInk(fadeColor(colors, colors.done), false))
+  })
+
+  it('draws no mark without one, or on a stand-in', () => {
+    const none = { agentMark: null, agentGlyph: 0, agentInk: 'transparent' }
+    expect(nodePaint(colors, node())).toMatchObject(none)
+    expect(nodePaint(colors, node(), null)).toMatchObject(none)
+    expect(nodePaint(colors, node({ standIn: true }), 'working')).toMatchObject(none)
   })
 })
 

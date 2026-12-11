@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
+import type { AgentSession } from '@/api/agentSessions'
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -7,9 +8,11 @@ import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarni
 import { Button } from '@/components/ui/Button'
 import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
+import { useLoomSettings } from '@/hooks/useAgentSession'
 import { useDockActions } from '@/hooks/useDock'
 import { useGraphItemMove } from '@/hooks/useGraphItemMove'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
+import { agentStateLines } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import type { Point } from '@/utils/memoryGraphModel'
 import {
@@ -21,8 +24,9 @@ import {
   type NodeLinks,
   type WorkItemGraph,
 } from '@/utils/workItemGraph'
+import { AGENT_MARKS, agentMarkImage, marksByNode, nodeAgents, type NodeAgent } from '@/utils/workItemGraphAgents'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
-import { fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
+import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
 import { BlockedChip, GraphSelectionCard } from './GraphSelectionCard'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
@@ -41,6 +45,11 @@ export interface WorkItemGraphViewProps {
   layoutKey: string
   /** The namespace of items that carry none of their own (the project page's). */
   namespaceSlug: string
+  /**
+   * The items' agent sessions by work item ID, empty while loom is off or the list failed. They are joined
+   * to the graph here, beside it: a change restyles its nodes and never lays the graph out again.
+   */
+  agentSessions: ReadonlyMap<string, AgentSession>
   onOpen: (node: GraphNode, newTab: boolean) => void
   /** The item page's address, for the selection card's Open item link. */
   hrefFor: (node: GraphNode) => string
@@ -206,8 +215,11 @@ function LineSwatch({ color, dashed, arrow }: { color: string; dashed?: boolean;
   )
 }
 
-/** What a node's fill, ring and halo, and a line's style, mean. Sits over a corner of the canvas. */
-function Legend({ colors }: { colors: WorkItemGraphColors }) {
+/**
+ * What a node's fill, ring, halo and agent mark, and a line's style, mean. Sits over a corner of the
+ * canvas. The agent marks show only while loom is on (`showAgents`): the canvas draws none otherwise.
+ */
+function Legend({ colors, showAgents }: { colors: WorkItemGraphColors; showAgents: boolean }) {
   const { t } = useTranslation()
   const fills: { key: string; color: string }[] = [
     { key: 'todo', color: colors.todo },
@@ -239,12 +251,27 @@ function Legend({ colors }: { colors: WorkItemGraphColors }) {
       </LegendItem>
       <LegendItem swatch={<span className={GLYPH}>{priorityMark('critical')}</span>}>{t('workitems.priorities.critical')}</LegendItem>
       <LegendItem swatch={<span className={GLYPH}>{priorityMark('high')}</span>}>{t('workitems.priorities.high')}</LegendItem>
+      {showAgents &&
+        AGENT_MARKS.map((mark) => (
+          <LegendItem
+            key={mark}
+            swatch={
+              <span className={DOT} style={{ background: colors.inProgress }}>
+                <img alt="" src={agentMarkImage(mark, agentInk(colors.inProgress, mark === 'stalled'))} className="h-full w-full" />
+              </span>
+            }
+          >
+            {t(`workitems.graph.legend.agent.${mark}`)}
+          </LegendItem>
+        ))}
       <LegendItem swatch={<LineSwatch color={colors.subItemEdge} />}>{t('workitems.graph.legend.subItem')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.blocksEdge} arrow />}>{t('workitems.graph.legend.blocks')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.relatedEdge} dashed />}>{t('workitems.graph.legend.related')}</LegendItem>
     </div>
   )
 }
+
+const NO_AGENTS: ReadonlyMap<string, NodeAgent> = new Map()
 
 const LINK_SECTIONS = ['parent', 'subItems', 'blockedBy', 'blocks', 'relatesTo', 'duplicates', 'duplicatedBy', 'causedBy', 'causes'] as const
 
@@ -260,8 +287,11 @@ function progressLine(t: TFunction, rollup: GraphNode['subItems']): string | nul
   return t('workitems.graph.progress', { completed: rollup.completed, total: rollup.total })
 }
 
-/** The hovered node's tooltip: its identity, state and neighbours by kind. It never takes the pointer. */
-function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
+/**
+ * The hovered node's tooltip: its identity, state, its agent's state (as the List's agent indicator
+ * words it) and neighbours by kind. It never takes the pointer.
+ */
+function NodeTooltip({ hover, graph, agent }: { hover: Hover; graph: WorkItemGraph; agent: NodeAgent | undefined }) {
   const { t } = useTranslation()
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
@@ -284,6 +314,15 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
         {priority && <span className="text-gray-300">{priority}</span>}
         {node.blocked && <BlockedChip />}
       </div>
+      {agent && (
+        <div data-testid="work-item-graph-tooltip-agent">
+          {agentStateLines(agent.session, t).map((line, i) => (
+            <div key={i} className={i > 0 ? 'text-gray-300' : undefined}>
+              {line}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="break-words">{node.title}</div>
       {LINK_SECTIONS.map((key) => {
         const nodes = sectionNodes(links, key)
@@ -310,7 +349,15 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
  * The component stays mounted while its query is in error, and says so in place: an error over a
  * drawn graph shows above it, and the graph stays.
  */
-export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hrefFor, fill = false }: WorkItemGraphViewProps) {
+export function WorkItemGraphView({
+  query,
+  layoutKey,
+  namespaceSlug,
+  agentSessions,
+  onOpen,
+  hrefFor,
+  fill = false,
+}: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
   const { showItem } = useDockActions()
@@ -318,6 +365,9 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
   const colors = useMemo(() => workItemGraphColors(theme), [theme])
   const data = query.data
   const graph = useMemo(() => (data ? buildWorkItemGraph(data, { namespaceSlug }) : null), [data, namespaceSlug])
+  const agents = useMemo(() => (graph ? nodeAgents(graph, agentSessions) : NO_AGENTS), [graph, agentSessions])
+  const marks = useMemo(() => marksByNode(agents), [agents])
+  const { enabled: loomEnabled } = useLoomSettings()
   // Off on every mount: the unlinked items are laid out with the rest and shown on request.
   const [showUnlinked, setShowUnlinked] = useState(false)
   // A Find request, with the load it was made for: a canvas mounted by a later load never serves it.
@@ -485,6 +535,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
               focusRequest={focusRequest?.layoutKey === layoutKey ? focusRequest : null}
               fitSeq={fitSeq}
               fill={fill}
+              agentMarks={marks}
               label={t('workitems.graph.canvasLabel')}
               onHover={(h) => {
                 if (!h) {
@@ -509,7 +560,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
                 placeSelection()
               }}
             />
-            <Legend colors={colors} />
+            <Legend colors={colors} showAgents={loomEnabled} />
           </Suspense>
         </ChunkErrorBoundary>
         {selectedNode && (
@@ -532,11 +583,12 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
               graph={graph}
               href={hrefFor(selectedNode)}
               move={move}
+              agent={agents.get(selectedNode.id)}
               onClose={() => setSelection(null)}
             />
           </div>
         )}
-        {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} />}
+        {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} agent={agents.get(shownNode.id)} />}
       </div>
     )
   }

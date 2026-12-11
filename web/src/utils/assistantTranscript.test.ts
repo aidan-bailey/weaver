@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantConversationView, AssistantEvent, AssistantStoredTag } from '@/api/assistantTypes'
-import { addOptimisticUser, applyAssistantEvent, keepOlder, lastUserTurn, prependOlder, transcriptFromView } from './assistantTranscript'
+import {
+  applyAssistantEvent,
+  drawSend,
+  dropConfirmed,
+  keepOlder,
+  lastUserTurn,
+  newSendKey,
+  prependOlder,
+  takeHeldSend,
+  transcriptFromView,
+  withUnconfirmed,
+  type PendingSend,
+} from './assistantTranscript'
 
 const view: AssistantConversationView = {
   messages: [
@@ -96,12 +108,6 @@ describe('transcript', () => {
   it('ignores events at or before lastSeq', () => {
     const s = transcriptFromView(view)
     expect(applyAssistantEvent(s, ev({ seq: 4, type: 'text_delta', text: 'again' }))).toBe(s)
-  })
-
-  it('adds the optimistic user message and marks the turn in flight', () => {
-    const s = addOptimisticUser(transcriptFromView({ ...view, turn_in_flight: false }), 'close this')
-    expect(s.turnInFlight).toBe(true)
-    expect(s.items.at(-1)).toMatchObject({ role: 'user', text: 'close this' })
   })
 })
 
@@ -217,7 +223,7 @@ describe('lastUserTurn', () => {
 })
 
 describe('transcript tags', () => {
-  it('reads stored tags from a user message and puts them on the optimistic item', () => {
+  it('reads stored tags from a user message and puts them on a drawn send', () => {
     const s = transcriptFromView({
       ...view,
       pending_approvals: [],
@@ -231,8 +237,107 @@ describe('transcript tags', () => {
     expect(s.items[1].tags).toBeUndefined()
     expect(s.items[2].tags).toBeUndefined()
 
-    const next = addOptimisticUser(s, '@ADEVT-22 again', [tag])
+    const next = drawSend(s, { key: 'send-a', text: '@ADEVT-22 again', tags: [tag] })
     expect(next.items.at(-1)?.tags).toEqual([tag])
-    expect(addOptimisticUser(s, 'x').items.at(-1)?.tags).toBeUndefined()
+    expect(drawSend(s, { key: 'send-b', text: 'x', tags: [] }).items.at(-1)?.tags).toBeUndefined()
+  })
+})
+
+describe('unconfirmed sends', () => {
+  const page = (ids: string[], cursor?: string): AssistantConversationView => ({
+    messages: ids.map((id) => ({ id, role: 'user', content: { text: id }, created_at: '2026-12-02T10:00:00Z' })),
+    turn_in_flight: false,
+    partial_text: '',
+    pending_approvals: [],
+    last_seq: 9,
+    next_cursor: cursor,
+  })
+  const send = (over: Partial<PendingSend> = {}): PendingSend => ({ key: 'send-1', chat: 'c', text: 'next', tags: [], ...over })
+  const keys = (s: { items: { key: string }[] }) => s.items.map((i) => i.key)
+
+  it('draws a send at the end and marks the turn in flight', () => {
+    const s = drawSend(transcriptFromView({ ...view, turn_in_flight: false }), { key: 'send-1', text: 'close this', tags: [] })
+    expect(s.turnInFlight).toBe(true)
+    expect(s.items.at(-1)).toEqual({ key: 'send-1', role: 'user', text: 'close this' })
+    const tagged = drawSend(transcriptFromView(view), { key: 'send-2', text: '@ADEVT-22 again', tags: [tag] })
+    expect(tagged.items.at(-1)?.tags).toEqual([tag])
+  })
+
+  it('a load keeps the sends it does not hold, after its own messages', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView({ ...view, turn_in_flight: false }), [send()])
+    expect(keys(state)).toEqual(['m1', 'm2', 'send-1'])
+    expect(state.turnInFlight).toBe(true)
+    expect(held).toEqual([])
+  })
+
+  it('a load that holds a confirmed send drops it', () => {
+    const loaded = transcriptFromView(view)
+    const { state, held } = withUnconfirmed(loaded, [send({ text: 'hi', id: 'm1' })])
+    expect(state).toBe(loaded)
+    expect(held).toEqual(['send-1'])
+  })
+
+  it('a send with no id is never matched by its text', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ key: 'send-2', text: 'hi' })])
+    expect(keys(state)).toEqual(['m1', 'm2', 'send-2'])
+    expect(held).toEqual([])
+  })
+
+  it('a confirmed send the load lacks is drawn again', () => {
+    const { state, held } = withUnconfirmed(transcriptFromView(view), [send({ id: 'm9' })])
+    expect(keys(state).at(-1)).toBe('send-1')
+    expect(held).toEqual([])
+  })
+
+  it('a confirmed send older than every message of a truncated load is held: it fell off the newest page', () => {
+    // UUIDv7 ids sort by time, and a load is the newest page by id.
+    const loaded = transcriptFromView(page(['0193a000-0000-7000-8000-000000000002', '0193a000-0000-7000-8000-000000000003'], 'c1'))
+    const { state, held } = withUnconfirmed(loaded, [send({ id: '0193a000-0000-7000-8000-000000000001' })])
+    expect(state).toBe(loaded)
+    expect(held).toEqual(['send-1'])
+  })
+
+  it('a confirmed send newer than every message of the load is still drawn', () => {
+    const loaded = transcriptFromView(page(['0193a000-0000-7000-8000-000000000002'], 'c1'))
+    const { state, held } = withUnconfirmed(loaded, [send({ id: '0193a000-0000-7000-8000-000000000003' })])
+    expect(keys(state)).toEqual(['0193a000-0000-7000-8000-000000000002', 'send-1'])
+    expect(held).toEqual([])
+  })
+
+  it('a send confirmed after a load already holds its message takes the drawn copy out', () => {
+    const drawn = drawSend(transcriptFromView(page(['m1', 'm2'])), { key: 'send-1', text: 'close this', tags: [] })
+    expect(keys(takeHeldSend(drawn, 'send-1', 'm2') ?? drawn)).toEqual(['m1', 'm2'])
+    expect(takeHeldSend(drawn, 'send-1', 'm3')).toBeNull()
+  })
+
+  it('a reload that keeps the earlier messages draws an unconfirmed send after them, once', () => {
+    const prev = drawSend(prependOlder(transcriptFromView(page(['m3', 'm4'], 'm3')), page(['m1', 'm2'])), { key: 'send-1', text: 'next', tags: [] })
+    const fresh = transcriptFromView(page(['m3', 'm4', 'm5'], 'm3'))
+    expect(keys(withUnconfirmed(keepOlder(prev, fresh), [send()]).state)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'send-1'])
+  })
+
+  it('a reload of an emptied chat brings back none of the old messages around a drawn send', () => {
+    const prev = drawSend(transcriptFromView(page(['m1'])), { key: 'send-1', text: 'next', tags: [] })
+    expect(keys(withUnconfirmed(keepOlder(prev, transcriptFromView(page([]))), [send()]).state)).toEqual(['send-1'])
+  })
+
+  it('older messages go in above a drawn send', () => {
+    const s = drawSend(transcriptFromView(page(['m3'], 'c1')), { key: 'send-1', text: 'x', tags: [] })
+    expect(keys(prependOlder(s, page(['m1', 'm2'])))).toEqual(['m1', 'm2', 'm3', 'send-1'])
+  })
+
+  it("a finished turn lets the chat's confirmed sends go, and keeps the rest", () => {
+    const sends = [send({ key: 'a', id: 'm1' }), send({ key: 'b' }), send({ key: 'd', chat: 'other', id: 'm2' })]
+    expect(dropConfirmed(sends, 'c').map((s) => s.key)).toEqual(['b', 'd'])
+    const none = [send({ key: 'b' })]
+    expect(dropConfirmed(none, 'c')).toBe(none)
+  })
+
+  it('send keys are unique', () => {
+    const a = newSendKey()
+    const b = newSendKey()
+    expect(a).not.toBe(b)
+    expect(a.startsWith('send-')).toBe(true)
+    expect(b.startsWith('send-')).toBe(true)
   })
 })

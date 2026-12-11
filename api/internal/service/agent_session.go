@@ -253,6 +253,7 @@ type AgentSessionService struct {
 	queuedStarts      AgentQueuedStartRepository
 	itemProgress      AgentItemProgress
 	outputHold        AgentOutputHold
+	closeFailures     AgentCloseFailures
 	now               func() time.Time
 }
 
@@ -281,6 +282,18 @@ func (s *AgentSessionService) SetItemProgress(p AgentItemProgress) { s.itemProgr
 // the session has an agent output run to collect, the pause waits. It is a
 // setter for the reason SetItemProgress is; left nil, a close never waits.
 func (s *AgentSessionService) SetOutputHold(h AgentOutputHold) { s.outputHold = h }
+
+// AgentCloseFailures hears of a close that failed for good, after the row is
+// an ordinary active session again (*QueuedStartService, which records the
+// failed event of the start that was waiting on it).
+type AgentCloseFailures interface {
+	CloseFailed(ctx context.Context, row *model.LoomSession)
+}
+
+// SetCloseFailures sets what hears of a failed close. It is a setter because
+// the queued start service is built from this service's collaborators; left
+// nil, a failed close tells no one.
+func (s *AgentSessionService) SetCloseFailures(f AgentCloseFailures) { s.closeFailures = f }
 
 // Enabled reports whether the loom integration is configured.
 func (s *AgentSessionService) Enabled() bool {

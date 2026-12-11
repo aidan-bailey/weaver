@@ -457,3 +457,99 @@ func TestQueuedStart_EndThenStartThroughClose(t *testing.T) {
 		t.Errorf("events %+v, want one started run", got)
 	}
 }
+
+func TestQueuedStart_CloseFailed(t *testing.T) {
+	failedWith := func(key string) func(x *qsTest) {
+		return func(x *qsTest) {
+			x.q.State, x.q.Error = model.AgentQueuedStartFailed, &key
+		}
+	}
+	cases := []struct {
+		name  string
+		setup func(x *qsTest)
+		want  []string
+	}{
+		{name: "failed by the close", setup: failedWith(queuedStartCloseFailed),
+			want: []string{"transition_action_failed:" + queuedStartCloseFailed}},
+		{name: "still queued", setup: func(*qsTest) {}},
+		{name: "failed for another reason", setup: failedWith(queuedStartInterrupted)},
+		{name: "waits for another session", setup: func(x *qsTest) {
+			failedWith(queuedStartCloseFailed)(x)
+			x.q.AfterSessionID = uuid.New()
+		}},
+		{name: "no row", setup: func(x *qsTest) { delete(x.queue.rows, x.item.ID) }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x := newQSTest(t)
+			c.setup(x)
+			x.service().CloseFailed(context.Background(), x.old)
+			if got := x.eventNames(x.item.ID); strings.Join(got, ",") != strings.Join(c.want, ",") {
+				t.Fatalf("events %v, want %v", got, c.want)
+			}
+			if len(c.want) == 0 {
+				return
+			}
+			ev := x.events.events[x.item.ID][0]
+			if ev.Metadata["to_name"] != "Design" || ev.Metadata["action_number"] != 2 || ev.Metadata["action_id"] != x.q.ActionID.String() ||
+				ev.ActorID == nil || *ev.ActorID != x.mover.ID {
+				t.Errorf("event %+v", ev)
+			}
+		})
+	}
+}
+
+func TestQueuedStart_CloseFailedLookupErrorRecordsNothing(t *testing.T) {
+	x := newQSTest(t)
+	x.queueDep = qsGetFails{x.queue}
+	x.service().CloseFailed(context.Background(), x.old)
+	if got := x.eventNames(x.item.ID); len(got) != 0 {
+		t.Errorf("events %v", got)
+	}
+}
+
+type qsGetFails struct{ *asFakeQueue }
+
+func (qsGetFails) GetForItem(context.Context, uuid.UUID) (*model.AgentQueuedStart, error) {
+	return nil, errors.New("db down")
+}
+
+// A close that fails for good fails the start waiting on it (as FailClose's
+// statement does) and the item's history says so, once.
+func TestQueuedStart_FailedCloseRecordsTheFailedStart(t *testing.T) {
+	ctx := context.Background()
+	e := newASEnv(t)
+	e.item.Status = testMove.To
+	e.sessions.failCloseQueue = e.queue
+	old := e.closingRow(t, model.LoomCloseStepCopying)
+	mover := e.starter(model.ProjectRoleMember)
+	if d, err := e.svc.ApplyTransitionAction(ctx, mover, "PROJ", 23,
+		model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew}, startPrompt, testMove); err != nil || d.Outcome != DispatchQueued {
+		t.Fatalf("start: %+v %v", d, err)
+	}
+	events := newMockWorkItemEventRepo()
+	qs := NewQueuedStartService(QueuedStartDeps{
+		Queue: e.queue, Sessions: e.sessions, Starter: e.svc, Items: &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
+		Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+		Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: events, Now: func() time.Time { return e.now },
+	})
+	e.svc.SetCloseFailures(qs)
+
+	e.loom.chatsErr = rejected(409)
+	e.advance(t)
+	if err := qs.Advance(ctx); err != nil { // the failed row is not due: no second event
+		t.Fatal(err)
+	}
+
+	if strVal(old.CloseError) != "loom_chats_unreadable" || old.EndedAt != nil {
+		t.Fatalf("old row: step %s error %s", strVal(old.CloseStep), strVal(old.CloseError))
+	}
+	row := e.queue.rows[e.item.ID]
+	if row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != queuedStartCloseFailed {
+		t.Fatalf("queued row %+v", row)
+	}
+	got := events.events[e.item.ID]
+	if len(got) != 1 || got[0].EventType != "transition_action_failed" || got[0].Metadata["reason"] != queuedStartCloseFailed {
+		t.Errorf("events %+v, want one failed event for queued_start_close_failed", got)
+	}
+}

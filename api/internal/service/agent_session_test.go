@@ -48,9 +48,10 @@ type asFakeSessions struct {
 	requestClosePrompts              []*string // the prompt argument of each RequestClose call, in order
 	closePromptSentCalls             int
 	setClosePromptSentErr            error
-	steps                            []string // every step SetCloseStep stored, in order
-	createCalls                      int      // Create calls, including refused ones
-	beforeCreate                     func()   // called first in Create, once, to stage a concurrent request
+	steps                            []string     // every step SetCloseStep stored, in order
+	failCloseQueue                   *asFakeQueue // when set, FailClose fails the start waiting on the row, as the statement does
+	createCalls                      int          // Create calls, including refused ones
+	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -242,6 +243,9 @@ func (f *asFakeSessions) FailClose(_ context.Context, id uuid.UUID, key string, 
 	step := model.LoomCloseStepFailed
 	r := f.rows[id]
 	r.CloseStep, r.CloseError, r.CloseRequestedAt = &step, &key, nil
+	if f.failCloseQueue != nil { // the real statement fails the waiting start in the same transaction
+		_ = f.failCloseQueue.failWaitingOn(id)
+	}
 	return nil
 }
 func (f *asFakeSessions) SetArchived(_ context.Context, id uuid.UUID, zipKey *string, zipBytes *int64, at time.Time) error {
@@ -823,6 +827,17 @@ func (f *asFakeQueue) Claim(_ context.Context, id uuid.UUID, at time.Time) (bool
 func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.Time) error {
 	if r := f.byID(id); r != nil && r.State != model.AgentQueuedStartFailed {
 		r.State, r.Error, r.FailedAt, r.UpdatedAt = model.AgentQueuedStartFailed, &key, &at, at
+	}
+	return nil
+}
+
+// failWaitingOn fails the queued start waiting for session id to close, with
+// queued_start_close_failed.
+func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {
+	for _, r := range f.rows {
+		if r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued {
+			return f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
+		}
 	}
 	return nil
 }

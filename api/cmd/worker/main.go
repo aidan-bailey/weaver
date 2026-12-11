@@ -511,6 +511,9 @@ func main() {
 			Interval: 15 * time.Second,
 			Fn:       queuedStarts.Advance,
 		})
+		// A close that fails for good fails its waiting start in the same
+		// statement; this records the failed event for it.
+		agentSessions.SetCloseFailures(queuedStarts)
 		log.Info().Str("url", loomCfg.URL).Msg("loom integration configured")
 	}
 

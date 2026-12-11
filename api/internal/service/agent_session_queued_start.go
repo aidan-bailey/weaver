@@ -240,6 +240,26 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 	})
 }
 
+// CloseFailed records the failed event of the start waiting on row, whose close
+// failed for good. FailClose has already failed that start with
+// queued_start_close_failed, in the statement that cleared the close, so the
+// row is failed and nothing else reports it: Advance skips failed rows. It
+// records nothing when the item's row is not that failure of row's close.
+func (s *QueuedStartService) CloseFailed(ctx context.Context, row *model.LoomSession) {
+	q, err := s.d.Queue.GetForItem(ctx, row.WorkItemID)
+	if err != nil {
+		if !errors.Is(err, model.ErrNotFound) {
+			log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).
+				Msg("queued agent start: loading the start waiting on a failed close")
+		}
+		return
+	}
+	if q.AfterSessionID != row.ID || q.State != model.AgentQueuedStartFailed || q.Error == nil || *q.Error != queuedStartCloseFailed {
+		return
+	}
+	s.recordFailed(ctx, q, &model.AuthInfo{UserID: q.RequestedBy}, queuedStartCloseFailed, nil)
+}
+
 // resolveStale settles a starting row nobody finished: the worker that claimed
 // it died or lost its database. When the item's open session was started by the
 // mover after the claim, the start worked and the row goes. Otherwise it fails,

@@ -22,6 +22,12 @@ import (
 )
 
 func main() {
+	// Before anything starts a child: a child must not read SERENA_TOKEN from
+	// this process's /proc/<pid>/environ. A failure only means the read stays
+	// possible, which the deployment docs say.
+	if err := denyEnvironRead(); err != nil {
+		log.Warn().Err(err).Msg("a child process can read this process's environment")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args, os.Stderr)
 	stop()

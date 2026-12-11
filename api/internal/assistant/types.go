@@ -78,6 +78,9 @@ type TurnRequest struct {
 	// or AuthAPIKey; empty means the subscription). A running process keeps
 	// the one it started with.
 	Auth string `json:"auth,omitempty"`
+	// Context7 gives a process this turn starts Context7's doc lookups (the
+	// assistant_context7 setting). A running process keeps what it started with.
+	Context7 bool `json:"context7,omitempty"`
 }
 
 // TurnAccepted is the runner's answer to a turn: the epoch its event
@@ -106,6 +109,8 @@ type Status struct {
 	Effort   string `json:"effort,omitempty"`
 	// APIKeySet says the runner has an Anthropic API key; not that it works.
 	APIKeySet bool `json:"api_key_set"`
+	// Context7KeySet says the runner has a Context7 key; not that it works.
+	Context7KeySet bool `json:"context7_key_set"`
 }
 
 // LiveConversation is one conversation with a running claude process.

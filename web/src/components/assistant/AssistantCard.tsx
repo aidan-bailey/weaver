@@ -205,6 +205,61 @@ function AssistantAuthSetting({ st }: { st: AssistantStatusView }): ReactElement
   )
 }
 
+/** The variable the assistant container reads the optional Context7 key from. */
+const CONTEXT7_KEY_VAR = 'ASSISTANT_CONTEXT7_API_KEY'
+
+/**
+ * The switch that gives new chats Context7's library docs lookups, run without
+ * asking (the assistant_context7 setting). It always saves true or false,
+ * never deletes the setting, so saving stops running chats on the server;
+ * each picks up on its next message.
+ */
+function AssistantContext7Setting({ st }: { st: AssistantStatusView }): ReactElement {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const setSetting = useSetSystemSetting()
+  const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<unknown>(null)
+  const on = st.context7_setting === true
+
+  // The status cache is updated up front so the switch doesn't flash back
+  // while the status refetches.
+  const save = (value: boolean) => {
+    qc.setQueryData<AssistantStatusView>(STATUS_KEY, (old) => old && { ...old, context7_setting: value })
+    setSetting.mutate(
+      { key: 'assistant_context7', value },
+      {
+        onSuccess: () => {
+          setSaveError(null)
+          setSaved(true)
+          setTimeout(() => setSaved(false), 2000)
+        },
+        onError: (err: unknown) => setSaveError(err),
+        onSettled: () => qc.invalidateQueries({ queryKey: STATUS_KEY }),
+      },
+    )
+  }
+
+  return (
+    <div className="space-y-1 pt-2">
+      <div className="flex items-center gap-3">
+        <Toggle enabled={on} onChange={save} disabled={setSetting.isPending} label={t('assistant.context7')} />
+        <span className="text-sm text-gray-700 dark:text-gray-300">{t('assistant.context7')}</span>
+        {saved && <Check className="h-4 w-4 text-green-500" />}
+      </div>
+      <p className="text-xs text-gray-500 dark:text-gray-400">{t('assistant.context7Hint')}</p>
+      <p className="text-xs text-gray-500 dark:text-gray-400">
+        {st.context7_key_set ? t('assistant.context7KeySet') : t('assistant.context7KeyMissing', { name: CONTEXT7_KEY_VAR })}
+      </p>
+      {saveError != null && (
+        <p className="text-xs text-red-600 dark:text-red-400" data-testid="assistant-context7-error">
+          {getLocalizedError(saveError, t, 'assistant.settingSaveFailed')}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /**
  * System Settings → Features: switch the AI assistant on, see its runner,
  * Claude Code login and API key, switch chats between the subscription and the
@@ -291,6 +346,7 @@ export function AssistantCard(): ReactElement {
                 </p>
               )}
               <AssistantAuthSetting st={st} />
+              <AssistantContext7Setting st={st} />
               <AssistantModelSettings st={st} cfg={mainSettings} />
               <AssistantModelSettings st={st} cfg={tempSettings} />
             </>

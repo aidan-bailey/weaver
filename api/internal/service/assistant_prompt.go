@@ -22,6 +22,9 @@ type assistantPromptData struct {
 	UserEmail string
 	BaseURL   string
 	Item      *assistantPromptItem // set for an item conversation
+	// DocLookup adds the Library docs rules: the process has Context7's
+	// lookup tools (the assistant_context7 setting).
+	DocLookup bool
 }
 
 // assistantPromptItem is the work item an item conversation is about.

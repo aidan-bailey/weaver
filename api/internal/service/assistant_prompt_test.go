@@ -82,3 +82,44 @@ func TestRenderAssistantPrompt_NamesContextBlocks(t *testing.T) {
 		}
 	}
 }
+
+// With Context7 on the prompt says the assistant can look up library docs and
+// what may go in a lookup; with it off the prompt is exactly as before.
+func TestRenderAssistantPrompt_DocLookup(t *testing.T) {
+	d := assistantPromptData{UserName: "Ada Admin", UserEmail: "ada@example.test", BaseURL: "https://weaver.example", DocLookup: true}
+	got, err := renderAssistantPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const golden = "testdata/assistant_prompt_context7.golden"
+	if *updateAssistantGolden {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("prompt differs from %s:\n%s", golden, got)
+	}
+	for _, s := range []string{"Library docs:", "Context7, an outside service", "memories, library docs)"} {
+		if !strings.Contains(got, s) {
+			t.Errorf("prompt lacks %q", s)
+		}
+	}
+
+	d.DocLookup = false
+	off, err := renderAssistantPrompt(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := os.ReadFile("testdata/assistant_prompt.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off != string(base) {
+		t.Fatalf("Context7 off changed the prompt:\n%s", off)
+	}
+}

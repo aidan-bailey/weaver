@@ -1165,10 +1165,13 @@ func (s *AssistantService) Answer(ctx context.Context, info *model.AuthInfo, con
 		return err
 	}
 	// A run's approvals are answered by the unattended rule alone: nobody
-	// else's answer reaches the runner while its turn is in flight.
+	// else's answer reaches the runner while the chat carries a run's mark.
+	// The mark alone decides, since a reattached run has it before
+	// ResumeConsumers marks its turn in flight; turn_done, a crash and a
+	// failed send clear it.
 	s.mu.Lock()
 	st := s.states[c.id]
-	inRun := st != nil && st.run != nil && st.turnInFlight
+	inRun := st != nil && st.run != nil
 	s.mu.Unlock()
 	if inRun {
 		return errAssistantApprovalGone

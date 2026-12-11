@@ -694,3 +694,19 @@ func TestRunApproval_AnswerRefusedDuringARunTurn(t *testing.T) {
 		t.Fatalf("answered %+v", got)
 	}
 }
+
+// A reattached run's mark refuses answers before ResumeConsumers marks its
+// turn in flight: the mark alone makes the approvals the run's.
+func TestRunApproval_AnswerRefusedOnAReattachedRunBeforeResume(t *testing.T) {
+	e := newRunEnv(t)
+	e.svc.ReattachRun(e.conv, e.turn.RunID)
+	for _, a := range []assistant.ApprovalAnswer{{Allow: true}, {Allow: true, ForChat: true}} {
+		err := e.svc.Answer(context.Background(), e.admin, e.conv, "ap-1", a)
+		if errKey(err) != "assistant_approval_gone" {
+			t.Fatalf("answer %+v: err %v", a, err)
+		}
+	}
+	if got := e.runner.answersCopy(); len(got) != 0 {
+		t.Fatalf("answered %+v", got)
+	}
+}

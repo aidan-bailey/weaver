@@ -232,6 +232,7 @@ func (m *mockWorkflowRepo) IsInUse(_ context.Context, _ uuid.UUID) (bool, error)
 
 type mockWorkItemRepo struct {
 	blockerSummaries map[uuid.UUID]model.BlockerSummary
+	blockerSummariesErr error // when set, GetBlockerSummaries fails with it
 	items             map[uuid.UUID]*model.WorkItem
 	byProjectNum      map[string]*model.WorkItem // key: "projectID:itemNumber"
 	counters          map[uuid.UUID]int          // project item counters
@@ -507,6 +508,9 @@ func (m *mockWorkItemRepo) ListSubItems(ctx context.Context, parentID uuid.UUID)
 }
 
 func (m *mockWorkItemRepo) GetBlockerSummaries(_ context.Context, itemIDs []uuid.UUID) (map[uuid.UUID]model.BlockerSummary, error) {
+	if m.blockerSummariesErr != nil {
+		return nil, m.blockerSummariesErr
+	}
 	out := make(map[uuid.UUID]model.BlockerSummary)
 	for _, id := range itemIDs {
 		if s, ok := m.blockerSummaries[id]; ok {

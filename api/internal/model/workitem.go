@@ -96,7 +96,7 @@ type SubItemSummary struct {
 	Blocked int `json:"blocked"`
 }
 
-// SubItemDetail represents a direct sub-item with status, assignee, and nested rollup info.
+// SubItemDetail represents a direct sub-item with status, assignee, nested rollup info and open-blocker count.
 type SubItemDetail struct {
 	ID                  uuid.UUID       `json:"id"`
 	ProjectID           uuid.UUID       `json:"project_id"`
@@ -112,6 +112,7 @@ type SubItemDetail struct {
 	AssigneeDisplayName *string         `json:"assignee_display_name,omitempty"`
 	Position            int             `json:"position"`
 	SubItemSummary      *SubItemSummary `json:"sub_item_summary,omitempty"`
+	BlockerSummary      BlockerSummary  `json:"blocker_summary"`
 }
 
 // DetachedSubItemLink records a parent-child link severed during project deletion or namespace migration.

@@ -226,6 +226,40 @@ func TestSubItemHandler_List(t *testing.T) {
 	}
 }
 
+// TestSubItemHandler_List_BlockerSummary pins blocker_summary on each child row,
+// which the sub-item list needs to show a blocked child's badge (ADEVT-408).
+func TestSubItemHandler_List_BlockerSummary(t *testing.T) {
+	env := newSubItemHandlerEnv(t)
+	parent := env.createItem(t, "TEST", "Parent item", nil)
+	blocked, err := env.svc.CreateSubItem(context.Background(), env.info, "TEST", parent.ItemNumber, service.CreateSubItemInput{Title: "Blocked child"})
+	if err != nil {
+		t.Fatalf("create blocked child: %v", err)
+	}
+	if _, err := env.svc.CreateSubItem(context.Background(), env.info, "TEST", parent.ItemNumber, service.CreateSubItemInput{Title: "Free child"}); err != nil {
+		t.Fatalf("create free child: %v", err)
+	}
+	env.itemRepo.blockerSummaries = map[uuid.UUID]model.BlockerSummary{blocked.ID: {Open: 2}}
+
+	w := env.do(t, http.MethodGet, "/api/v1/default/projects/TEST/items/"+strconv.Itoa(parent.ItemNumber)+"/sub-items", "", env.info)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	byTitle := map[string]map[string]interface{}{}
+	for _, d := range decodeJSONMap(t, w)["data"].([]interface{}) {
+		child := d.(map[string]interface{})
+		byTitle[child["title"].(string)] = child
+	}
+	for title, want := range map[string]float64{"Blocked child": 2, "Free child": 0} {
+		summary, ok := byTitle[title]["blocker_summary"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("%s: blocker_summary missing: %v", title, byTitle[title])
+		}
+		if summary["open"] != want {
+			t.Fatalf("%s: expected blocker_summary.open %v, got %v", title, want, summary["open"])
+		}
+	}
+}
+
 func TestSubItemHandler_CreateAndLink(t *testing.T) {
 	env := newSubItemHandlerEnv(t)
 	parent := env.createItem(t, "TEST", "Parent", nil)

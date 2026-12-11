@@ -286,3 +286,72 @@ esac`)
 		}
 	})
 }
+
+// The Serena service reads the mirrors as another user (uid 10001) through a
+// read-only mount. os.MkdirTemp makes a directory 0700, and a rename keeps
+// that, so the mirror's top directory must be opened up to be traversable.
+func TestEnsure_MirrorCanBeReadByAnotherUser(t *testing.T) {
+	ctx := context.Background()
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Fetch(ctx, dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o755 {
+		t.Errorf("mirror mode = %o, want 755", got)
+	}
+	// Everything under it that git wrote follows the process umask; with the
+	// usual 022 another user can read all of it.
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		want := os.FileMode(0o004)
+		if d.IsDir() {
+			want = 0o005
+		}
+		if info.Mode().Perm()&want != want {
+			t.Errorf("%s has mode %o, another user cannot read it", p, info.Mode().Perm())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Mirrors made before the mode was fixed are 0700: the next Fetch opens them.
+func TestFetch_OpensAnOlderMirrorToOtherUsers(t *testing.T) {
+	ctx := context.Background()
+	up := newUpstream(t)
+	dir := mirrorDir(t)
+	m := testMirror()
+	if err := m.Ensure(ctx, dir, fileURL(up)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Fetch(ctx, dir, ""); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o755 {
+		t.Errorf("mirror mode after Fetch = %o, want 755", got)
+	}
+}

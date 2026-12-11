@@ -4,8 +4,10 @@ import { Modal } from '@/components/ui/Modal'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
+import { Toggle } from '@/components/ui/Toggle'
 import type { LoomWorkspace } from '@/api/agentSessions'
 import type { CreateRepoInput, SourceRepo, UpdateRepoInput } from '@/api/repositories'
+import { buildUpdateRepoInput } from '@/components/repositories/repositoryForm'
 
 interface RepositoryFormModalProps {
   /** The repository to edit; null to add one. */
@@ -19,15 +21,18 @@ interface RepositoryFormModalProps {
   loomWorkspaces?: LoomWorkspace[]
   /** Loom's workspaces could not be loaded. */
   loomWorkspacesError?: boolean
+  /** Show the code intelligence switch (Serena configured, a system administrator, editing). */
+  showCodeIntelligence?: boolean
 }
 
-export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError }: RepositoryFormModalProps) {
+export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmitting, error, loomWorkspaces, loomWorkspacesError, showCodeIntelligence = false }: RepositoryFormModalProps) {
   const { t } = useTranslation()
   const [url, setUrl] = useState('')
   const [name, setName] = useState(repo?.name ?? '')
   const [token, setToken] = useState('')
   const [clearToken, setClearToken] = useState(false)
   const [loomWorkspace, setLoomWorkspace] = useState(repo?.loom_workspace ?? '')
+  const [codeIntelligence, setCodeIntelligence] = useState(repo?.code_intelligence ?? false)
 
   // Tokens only apply to GitHub; the API rejects them for other hosts with a
   // translated error, so the create form always offers the field.
@@ -39,13 +44,11 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
       onCreate({ url: url.trim(), name: name.trim() || undefined, token: token.trim() || undefined })
       return
     }
-    const input: UpdateRepoInput = {}
-    if (name.trim() !== repo.name) input.name = name.trim()
-    if (clearToken) input.token = ''
-    else if (token.trim()) input.token = token.trim()
-    if (loomWorkspaces !== undefined && loomWorkspace !== (repo.loom_workspace ?? '')) {
-      input.loom_workspace = loomWorkspace === '' ? null : loomWorkspace
-    }
+    const input = buildUpdateRepoInput(
+      repo,
+      { name, token, clearToken, loomWorkspace, codeIntelligence },
+      { loom: loomWorkspaces !== undefined, codeIntelligence: showCodeIntelligence },
+    )
     onUpdate(input)
   }
 
@@ -109,6 +112,15 @@ export function RepositoryFormModal({ repo, onClose, onCreate, onUpdate, isSubmi
             <p className="text-xs text-gray-500 dark:text-gray-400">
               {loomWorkspacesError ? t('repositories.loomWorkspaceUnavailable') : t('repositories.loomWorkspaceHint')}
             </p>
+          </div>
+        )}
+        {repo && showCodeIntelligence && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{t('repositories.codeIntelligence')}</span>
+              <Toggle enabled={codeIntelligence} onChange={setCodeIntelligence} label={t('repositories.codeIntelligence')} />
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('repositories.codeIntelligenceHint')}</p>
           </div>
         )}
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

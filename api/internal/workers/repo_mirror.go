@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 
+	"github.com/aidan-bailey/weaver/internal/codeintel/manifest"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/vcs"
 	"github.com/aidan-bailey/weaver/internal/vcs/gitmirror"
@@ -25,6 +26,7 @@ type mirrorStore interface {
 	ListPrunable(ctx context.Context) ([]uuid.UUID, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	ListIDs(ctx context.Context) (map[uuid.UUID]bool, error)
+	ListCodeIntelligence(ctx context.Context) ([]model.CodeIntelligenceRepo, error)
 }
 
 // mirrorGit keeps the bare mirrors on disk (*gitmirror.Mirror).
@@ -81,7 +83,8 @@ func NewMirrorTask(store mirrorStore, git mirrorGit, creds credentialResolver, c
 	}
 }
 
-// Run prunes mirrors no project links any more, then claims due mirrors for
+// Run writes the code intelligence list, prunes mirrors no project links any
+// more, then claims due mirrors for
 // every free pool slot and starts their syncs. It returns without waiting
 // for them; each pool goroutine goes on claiming due mirrors (see start).
 func (t *MirrorTask) Run(ctx context.Context) error {
@@ -89,6 +92,9 @@ func (t *MirrorTask) Run(ctx context.Context) error {
 		return nil // shut down
 	}
 	var errs []error
+	if err := t.writeList(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if err := t.prune(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -240,6 +246,30 @@ func mirrorErrorKey(err error) string {
 	default:
 		return model.SourceRepoErrFetchFailed
 	}
+}
+
+// writeList writes the repositories with code intelligence switched on to
+// the mirrors directory, where the code intelligence supervisor reads it. The
+// file is rewritten only when it changes. Its temporary name
+// (manifest.FileName + ".new") is not a ".tmp-" entry, and prune ignores any
+// name that is not "<uuid>.git", so prune leaves both alone.
+func (t *MirrorTask) writeList(ctx context.Context) error {
+	repos, err := t.store.ListCodeIntelligence(ctx)
+	if err != nil {
+		return fmt.Errorf("listing code intelligence repositories: %w", err)
+	}
+	list := make([]manifest.Repository, len(repos))
+	for i, r := range repos {
+		list[i] = manifest.Repository{ID: r.ID, Name: r.Name}
+	}
+	changed, err := manifest.Write(t.cfg.Dir, list)
+	if err != nil {
+		return fmt.Errorf("writing code intelligence list: %w", err)
+	}
+	if changed {
+		t.logger.Info().Int("repositories", len(list)).Msg("code intelligence list written")
+	}
+	return nil
 }
 
 // prune removes mirrors no project links any more (skipping any with a live

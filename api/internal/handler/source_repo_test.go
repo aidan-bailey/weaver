@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -378,6 +379,96 @@ func TestSourceRepoHandler_UpdateLoomWorkspace(t *testing.T) {
 	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"loom_workspace":42}`, info, params))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("a non-string must be 400, got %d", w.Code)
+	}
+}
+
+func (e *srHandlerEnv) sysAdmin() *model.AuthInfo {
+	return &model.AuthInfo{UserID: uuid.New(), Email: "root@test.com", GlobalRole: model.RoleAdmin}
+}
+
+func TestUpdateNamespace_CodeIntelligence_SystemAdmin(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+
+	for _, want := range []bool{true, false} {
+		w := httptest.NewRecorder()
+		e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"code_intelligence":`+strconv.FormatBool(want)+`}`, e.sysAdmin(), params))
+		var got map[string]any
+		srData(t, w, &got)
+		if w.Code != http.StatusOK || got["code_intelligence"] != want {
+			t.Fatalf("set %v: status %d body %v", want, w.Code, got)
+		}
+		if e.catalog.repos[repo.ID].CodeIntelligence != want {
+			t.Fatalf("stored switch = %v, want %v", e.catalog.repos[repo.ID].CodeIntelligence, want)
+		}
+	}
+}
+
+func TestUpdateNamespace_CodeIntelligence_NamespaceAdminForbidden(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+
+	w := httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"name":"x","code_intelligence":true}`, e.nsUser(model.NamespaceRoleOwner), params))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"error_key":"code_intelligence_admin_only"`) {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if e.catalog.updateCalls != 0 {
+		t.Fatalf("Update ran %d times for a refused request", e.catalog.updateCalls)
+	}
+	if got := e.catalog.repos[repo.ID]; got.Name != repo.Name || got.CodeIntelligence {
+		t.Fatalf("a refused request changed the repository: %+v", got)
+	}
+}
+
+func TestUpdateNamespace_CodeIntelligence_AbsentUnchanged(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	e.catalog.repos[repo.ID].CodeIntelligence = true
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+
+	w := httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"name":"x"}`, e.nsUser(model.NamespaceRoleAdmin), params))
+	var got map[string]any
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got["code_intelligence"] != true || !e.catalog.repos[repo.ID].CodeIntelligence {
+		t.Fatalf("status %d body %v", w.Code, got)
+	}
+}
+
+func TestUpdateNamespace_CodeIntelligence_NotBoolean(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+
+	w := httptest.NewRecorder()
+	e.h.UpdateNamespace(w, srRequest(http.MethodPatch, "/", `{"code_intelligence":"yes"}`, e.sysAdmin(), params))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if e.catalog.updateCalls != 0 {
+		t.Fatal("a malformed request reached the repository")
+	}
+}
+
+func TestGetNamespace_CarriesCodeIntelligence(t *testing.T) {
+	e := newSRHandlerEnv(t)
+	repo := e.seed("https://github.com/a/b")
+	params := map[string]string{"slug": "acme", "repoId": repo.ID.String()}
+	info := e.nsUser(model.NamespaceRoleMember)
+
+	for _, want := range []bool{false, true} {
+		e.catalog.repos[repo.ID].CodeIntelligence = want
+		w := httptest.NewRecorder()
+		e.h.GetNamespace(w, srRequest(http.MethodGet, "/", "", info, params))
+		var got map[string]any
+		srData(t, w, &got)
+		v, present := got["code_intelligence"]
+		if w.Code != http.StatusOK || !present || v != want {
+			t.Fatalf("want %v: status %d body %v", want, w.Code, got)
+		}
 	}
 }
 

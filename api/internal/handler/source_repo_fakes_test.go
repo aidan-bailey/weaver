@@ -24,6 +24,8 @@ type srFakeCatalog struct {
 	acrossCatalogIDs []uuid.UUID
 	acrossProjectIDs []uuid.UUID
 	acrossHasMore    bool
+
+	updateCalls int // Update calls, whether or not they found the repository
 }
 
 func newSRFakeCatalog() *srFakeCatalog {
@@ -102,6 +104,7 @@ func (f *srFakeCatalog) ListAcross(_ context.Context, catalogNamespaceIDs, proje
 }
 
 func (f *srFakeCatalog) Update(_ context.Context, r *model.SourceRepo) error {
+	f.updateCalls++
 	if _, ok := f.repos[r.ID]; !ok || f.deleted[r.ID] {
 		return model.ErrNotFound
 	}

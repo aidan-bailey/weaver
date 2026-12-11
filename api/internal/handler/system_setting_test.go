@@ -707,6 +707,35 @@ func TestSystemSettingGetPublicHandler_LoomEnabled(t *testing.T) {
 	}
 }
 
+func TestGetPublic_CodeIntelligenceAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  bool
+		want bool
+	}{{"default", false, false}, {"configured", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := systemSettingTestSetup(t)
+			if tc.set {
+				h.SetCodeIntelligenceAvailable(true)
+			}
+			w := httptest.NewRecorder()
+			h.GetPublic(w, httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+			var resp map[string]interface{}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			data := resp["data"].(map[string]interface{})
+			got, present := data["code_intelligence_available"]
+			if !present || got != tc.want {
+				t.Fatalf("code_intelligence_available = %v (present %v), want %v", got, present, tc.want)
+			}
+		})
+	}
+}
+
 func TestSystemSettingHandler_PublicAssistantAvailable(t *testing.T) {
 	for name, fn := range map[string]func(context.Context) bool{
 		"available": func(context.Context) bool { return true },

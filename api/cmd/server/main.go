@@ -632,6 +632,13 @@ func main() {
 		}()
 	}
 
+	// Code intelligence is available only while the Serena service is
+	// configured; the API makes no request to it here.
+	serenaCfg, err := config.LoadSerena(os.Getenv)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid serena configuration")
+	}
+
 	// Initialize handlers
 	health := handler.NewHealthHandler(db, commitSHA)
 	auth := handler.NewAuthHandler(authService, projectService, projectMemberRepo, namespaceMemberRepo, cfg.BaseURL)
@@ -652,6 +659,7 @@ func main() {
 		systemSettings.SetLoomWebURL(loomCfg.WebURL)
 	}
 	systemSettings.SetAssistantAvailable(assistantService.Available)
+	systemSettings.SetCodeIntelligenceAvailable(serenaCfg != nil)
 	agentSessions := handler.NewAgentSessionHandler(agentSessionService)
 	assistantHandler := handler.NewAssistantHandler(assistantService, 15*time.Second)
 	admin := handler.NewAdminHandler(adminService)
@@ -1199,6 +1207,11 @@ func main() {
 						r.Get("/", systemSettings.GetIssueSync)
 						r.Put("/", systemSettings.SetIssueSync)
 						r.Delete("/", systemSettings.ResetIssueSync)
+					})
+					r.Route("/model_provider", func(r chi.Router) {
+						r.Get("/", systemSettings.GetModelProvider)
+						r.Put("/", systemSettings.SetModelProvider)
+						r.Delete("/", systemSettings.DeleteModelProvider)
 					})
 					r.Route("/oauth_config/{provider}", func(r chi.Router) {
 						r.Get("/", systemSettings.GetOAuthConfig)

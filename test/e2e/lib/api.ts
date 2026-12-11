@@ -1002,6 +1002,72 @@ export async function resetSMTPConfig(
   });
 }
 
+export interface ModelProviderConfig {
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key: string;
+  key_unreadable: boolean;
+}
+
+export async function getModelProvider(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<ModelProviderConfig> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/settings/model_provider`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  if (!res.ok()) throw new Error(`Get model provider failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function setModelProvider(
+  request: APIRequestContext,
+  adminToken: string,
+  config: Partial<Pick<ModelProviderConfig, 'provider' | 'model' | 'base_url' | 'api_key'>>,
+): Promise<ModelProviderConfig> {
+  const res = await request.put(`${BASE_URL}/api/v1/admin/settings/model_provider`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+    data: config,
+  });
+  if (!res.ok()) throw new Error(`Set model provider failed (${res.status()}): ${await res.text()}`);
+  const body = await res.json();
+  return body.data;
+}
+
+export async function deleteModelProvider(
+  request: APIRequestContext,
+  adminToken: string,
+): Promise<void> {
+  const res = await request.delete(`${BASE_URL}/api/v1/admin/settings/model_provider`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  // 404 is OK: it means the setting was already gone
+  if (!res.ok() && res.status() !== 404) {
+    throw new Error(`Delete model provider failed (${res.status()}): ${await res.text()}`);
+  }
+}
+
+/**
+ * One setting as the generic list route returns it, with the response's raw
+ * text, so a test can assert that a secret appears nowhere in it. `value` is
+ * undefined when the setting is unset.
+ */
+export async function getSystemSettingRaw(
+  request: APIRequestContext,
+  adminToken: string,
+  key: string,
+): Promise<{ value: any; text: string }> {
+  const res = await request.get(`${BASE_URL}/api/v1/admin/settings`, {
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  const text = await res.text();
+  if (!res.ok()) throw new Error(`List system settings failed (${res.status()}): ${text}`);
+  const rows: { key: string; value: any }[] = JSON.parse(text).data;
+  return { value: rows.find((r) => r.key === key)?.value, text };
+}
+
 /** Configure SMTP to use Mailpit (for E2E email tests). */
 export async function configureMailpitSMTP(
   request: APIRequestContext,
@@ -2234,7 +2300,10 @@ export interface SourceRepoResponse {
   provider: string;
   sync_status: string;
   loom_workspace?: string | null;
+  code_intelligence?: boolean;
 }
+
+type RepositoryUpdate = { name?: string; token?: string; loom_workspace?: string | null; code_intelligence?: boolean };
 
 export async function createNamespaceRepository(
   request: APIRequestContext,
@@ -2268,7 +2337,7 @@ export async function updateNamespaceRepository(
   token: string,
   slug: string,
   repoId: string,
-  data: { name?: string; token?: string; loom_workspace?: string | null },
+  data: RepositoryUpdate,
 ): Promise<SourceRepoResponse> {
   const res = await request.patch(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -2277,6 +2346,22 @@ export async function updateNamespaceRepository(
   if (!res.ok()) throw new Error(`Update repository failed (${res.status()}): ${await res.text()}`);
   const body = await res.json();
   return body.data;
+}
+
+/** Like updateNamespaceRepository, but returns the status and error key instead of throwing, for tests of a refusal. */
+export async function tryUpdateNamespaceRepository(
+  request: APIRequestContext,
+  token: string,
+  slug: string,
+  repoId: string,
+  data: RepositoryUpdate,
+): Promise<{ status: number; errorKey: string | undefined }> {
+  const res = await request.patch(`${BASE_URL}/api/v1/namespaces/${slug}/repositories/${repoId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data,
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status(), errorKey: body.error?.error_key };
 }
 
 export async function assignProjectRepository(

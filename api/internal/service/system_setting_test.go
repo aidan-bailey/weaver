@@ -403,3 +403,75 @@ func TestSystemSettingIssueSync_SetRejectsInvalid(t *testing.T) {
 		t.Errorf("Set of a valid value: %v", err)
 	}
 }
+
+// --- Model provider ---
+
+func TestSetModelProvider_RequiresAdmin(t *testing.T) {
+	svc, repo := newTestSystemSettingService()
+	ctx := context.Background()
+
+	if _, err := svc.SetModelProvider(ctx, userInfo(), model.ModelProviderConfig{APIKey: "ciphertext"}); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("SetModelProvider: got %v, want ErrForbidden", err)
+	}
+	if _, _, err := svc.GetModelProvider(ctx, userInfo()); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("GetModelProvider: got %v, want ErrForbidden", err)
+	}
+	if err := svc.DeleteModelProvider(ctx, userInfo()); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("DeleteModelProvider: got %v, want ErrForbidden", err)
+	}
+	if _, ok := repo.settings[model.SettingModelProvider]; ok {
+		t.Fatal("a refused call stored the setting")
+	}
+}
+
+func TestSetModelProvider_EmptyKeyRefused(t *testing.T) {
+	svc, repo := newTestSystemSettingService()
+
+	_, err := svc.SetModelProvider(context.Background(), adminInfo(), model.ModelProviderConfig{APIKey: ""})
+	if !errors.Is(err, model.ErrValidation) {
+		t.Fatalf("got %v, want ErrValidation", err)
+	}
+	if k, _ := model.ErrorKey(err); k != "model_provider_key_required" {
+		t.Fatalf("error key = %q, want model_provider_key_required", k)
+	}
+	if _, ok := repo.settings[model.SettingModelProvider]; ok {
+		t.Fatal("a refused call stored the setting")
+	}
+}
+
+func TestModelProvider_GenericSetAndDeleteRefused(t *testing.T) {
+	svc, repo := newTestSystemSettingService()
+	ctx := context.Background()
+	if _, err := svc.SetModelProvider(ctx, adminInfo(), model.ModelProviderConfig{APIKey: "ciphertext"}); err != nil {
+		t.Fatal(err)
+	}
+	before := string(repo.settings[model.SettingModelProvider].Value)
+
+	_, err := svc.Set(ctx, adminInfo(), model.SettingModelProvider, json.RawMessage(`{"api_key":"x"}`))
+	if k, _ := model.ErrorKey(err); k != "model_provider_generic_write" {
+		t.Fatalf("Set: error key = %q (%v)", k, err)
+	}
+	err = svc.Delete(ctx, adminInfo(), model.SettingModelProvider)
+	if k, _ := model.ErrorKey(err); k != "model_provider_generic_write" {
+		t.Fatalf("Delete: error key = %q (%v)", k, err)
+	}
+	if got := string(repo.settings[model.SettingModelProvider].Value); got != before {
+		t.Fatalf("stored value changed: %s", got)
+	}
+}
+
+func TestGetModelProvider_DefaultsAndCorruptRow(t *testing.T) {
+	svc, repo := newTestSystemSettingService()
+	ctx := context.Background()
+
+	cfg, stored, err := svc.GetModelProvider(ctx, adminInfo())
+	if err != nil || stored || cfg.Provider != model.ModelProviderAnthropic || cfg.Model != model.DefaultModelProviderModel {
+		t.Fatalf("nothing stored: cfg=%+v stored=%v err=%v", cfg, stored, err)
+	}
+
+	repo.settings[model.SettingModelProvider] = &model.SystemSetting{Key: model.SettingModelProvider, Value: json.RawMessage(`"junk"`)}
+	cfg, stored, err = svc.GetModelProvider(ctx, adminInfo())
+	if err != nil || !stored || cfg.APIKey != "" || cfg.Model != model.DefaultModelProviderModel {
+		t.Fatalf("corrupt row: cfg=%+v stored=%v err=%v", cfg, stored, err)
+	}
+}

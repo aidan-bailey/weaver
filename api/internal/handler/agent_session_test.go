@@ -559,8 +559,8 @@ func TestAgentSessionHandler_StartGetRelay(t *testing.T) {
 	}
 }
 
-// The GET always carries queued_start: null without a row, and with a queued
-// row its state, target status, request time (UTC) and error.
+// The GET always carries queued_start: null without a row or with one waiting
+// on an older session, and with a queued row its state, target status, request time (UTC) and error.
 func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 	e := newASHEnv(t, true)
 	member := e.starter(model.ProjectRoleMember)
@@ -582,9 +582,24 @@ func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 		t.Fatalf("queued_start without a row: %q, present %v", raw, ok)
 	}
 
+	var session struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if err := json.Unmarshal(get()["session"], &session); err != nil || session.ID == uuid.Nil {
+		t.Fatalf("session %v: %v", session, err)
+	}
+
+	// A row waiting on an older session than the latest is not shown.
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, AfterSessionID: uuid.New(), State: model.AgentQueuedStartQueued, ToStatus: "design",
+	}
+	if raw := get()["queued_start"]; string(raw) != "null" {
+		t.Fatalf("queued_start for an older session: %s", raw)
+	}
+
 	zone := time.FixedZone("x", 3600)
 	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
-		WorkItemID: e.item.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
+		WorkItemID: e.item.ID, AfterSessionID: session.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
 		CreatedAt: time.Date(2026, 12, 11, 13, 0, 0, 0, zone),
 	}
 	var qs struct {

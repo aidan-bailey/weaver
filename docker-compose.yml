@@ -324,6 +324,14 @@ services:
       dockerfile: ../docker/Dockerfile.serena
       args:
         - GOPROXY
+    # The supervisor is PID 1 and language servers are reparented to it:
+    # init reaps them (the supervisor does not), so none stays a zombie.
+    init: true
+    # The service needs no capability, and nothing it starts may gain one.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       - SERENA_TOKEN=${SERENA_TOKEN:-}
       # Empty means the supervisor's default (30s).
@@ -340,7 +348,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 20s
+      # /health answers 503 until the first pass over every repository ends,
+      # and a cold pass clones, installs dependencies and starts language
+      # servers (a dependency step may take 10 minutes): failures inside the
+      # start period do not count, the container shows "starting".
+      start_period: 10m
     restart: unless-stopped
     deploy:
       resources:

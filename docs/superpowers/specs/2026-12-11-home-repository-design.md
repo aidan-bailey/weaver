@@ -135,7 +135,8 @@ most likely because the home repository changed after the dialog opened.
   adds `allow_home_repo BOOLEAN NOT NULL DEFAULT false` to that table, sets it from
   `action.AllowHomeRepo` where the queued row is written, passes it as
   `StartAgentInput.AllowHomeRepo` in the worker's `Start` call, and renumbers its own
-  migration (both branches take 000090).
+  migration (both branches take 000090). ADEVT-746 merged first, so this branch's migration is
+  000091 and adds the queued-start column.
 - `LaunchOptions` resolves with `allowHome` true (it serves the hand-start dialog only) and
   returns the result in a new `repository` field: `id`, `name`, `full_name`, `home` (bool),
   built through a response struct that names its fields, never by encoding

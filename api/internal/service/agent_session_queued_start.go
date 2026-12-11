@@ -210,6 +210,7 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 	row, err := s.d.Starter.Start(ctx, info, project.Key, item.ItemNumber, StartAgentInput{
 		TransitionPrompt:  q.Prompt,
 		PostOutput:        q.PostOutput,
+		AllowHomeRepo:     q.AllowHomeRepo,
 		SkipStartProgress: true,
 	})
 	if err != nil {

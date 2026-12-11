@@ -1138,7 +1138,8 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
 - `allow_home_repo` (a `start_session` action only; a CHECK and `transition_action_home_repo_type`
   hold it) lets the action's start run in the project's home repository on an item linked to no
   repository or several; without it such an item's start fails, as it did before the setting
-  existed.
+  existed. A start queued behind a closing session keeps the switch in its
+  `agent_session_queued_starts` row (`allow_home_repo`), and the worker's start passes it on.
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
   `prompt_session` with `reuse` or `reuse_or_new`, and `end_session` with `end`; a CHECK holds
   the same pairs. Start and prompt actions need a prompt.

@@ -897,3 +897,24 @@ func TestApplyTransitionAction_NoQueueRepoKeepsClosingError(t *testing.T) {
 		t.Fatalf("end on a closing session: %+v, %v", d, err)
 	}
 }
+
+// A start queued behind a closing session keeps the action's home-repository
+// switch, for the worker's start to pass on.
+func TestApplyTransitionAction_QueuedStartKeepsHomeSwitch(t *testing.T) {
+	for _, allowHome := range []bool{true, false} {
+		t.Run(fmt.Sprint(allowHome), func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, "closing")
+			_, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+				model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew,
+					AllowHomeRepo: allowHome}, startPrompt, testMove)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := e.queue.rows[e.item.ID]
+			if q == nil || q.AllowHomeRepo != allowHome {
+				t.Fatalf("queued start %+v, want AllowHomeRepo %v", q, allowHome)
+			}
+		})
+	}
+}

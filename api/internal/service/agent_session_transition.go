@@ -197,6 +197,7 @@ func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthIn
 		AfterSessionID: closingID,
 		Prompt:         prompt,
 		PostOutput:     action.PostOutputAsComment,
+		AllowHomeRepo:  action.AllowHomeRepo,
 		ActionID:       nilIfZero(action.ID),
 		ActionType:     action.ActionType,
 		ActionPosition: action.Position,

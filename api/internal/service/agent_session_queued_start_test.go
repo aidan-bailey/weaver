@@ -779,3 +779,58 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 		}
 	})
 }
+
+// A queued start runs in the project's home repository, on an item linked to
+// none, only when the action that queued it had the home-repository switch on.
+func TestQueuedStart_HomeRepoSwitch(t *testing.T) {
+	for _, allowHome := range []bool{true, false} {
+		t.Run(fmt.Sprint(allowHome), func(t *testing.T) {
+			ctx := context.Background()
+			e := newASEnv(t)
+			old := e.seed(t, "closing")
+			e.linkRepos(0)
+			e.home.repo = e.homeRepo(true)
+			e.item.Status = testMove.To
+			mover := e.starter(model.ProjectRoleMember)
+			e.users.byEmail[mover.Email] = &model.User{ID: mover.UserID, Email: mover.Email, GlobalRole: mover.GlobalRole, IsActive: true}
+
+			start, err := e.svc.ApplyTransitionAction(ctx, mover, "PROJ", 23,
+				model.TransitionAction{ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew,
+					AllowHomeRepo: allowHome}, startPrompt, testMove)
+			if err != nil || start.Outcome != DispatchQueued {
+				t.Fatalf("start: %+v %v", start, err)
+			}
+			// The old session's close ends.
+			ended, step := e.now, model.LoomCloseStepClosed
+			old.EndedAt, old.CloseStep = &ended, &step
+			created := len(e.loom.created)
+
+			qs := NewQueuedStartService(QueuedStartDeps{
+				Queue: e.queue, Sessions: e.sessions, Starter: e.svc,
+				Items:    &asFakeItems{byNumber: map[int]*model.WorkItem{23: e.item}},
+				Projects: &asFakeProjects{byKey: map[string]*model.Project{"PROJ": e.project}},
+				Users:    e.users, Recorder: &fakeTriggerRecorder{}, Events: newMockWorkItemEventRepo(), Now: func() time.Time { return e.now },
+			})
+			if err := qs.Advance(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			if !allowHome {
+				q := e.queue.rows[e.item.ID]
+				if q == nil || q.State != model.AgentQueuedStartFailed || strVal(q.Error) != "agent_repo_not_linked" {
+					t.Fatalf("queued start %+v, want failed with agent_repo_not_linked", q)
+				}
+				if n := len(e.loom.created) - created; n != 0 {
+					t.Fatalf("loom creates = %d, want 0", n)
+				}
+				return
+			}
+			if n := len(e.loom.created) - created; n != 1 || e.loom.created[created].Workspace != "home-ws" {
+				t.Fatalf("loom creates %+v, want one in the home repository's workspace", e.loom.created[created:])
+			}
+			if e.queue.rows[e.item.ID] != nil {
+				t.Error("the queued start is still stored after its session started")
+			}
+		})
+	}
+}

@@ -23,8 +23,8 @@ func NewAgentQueuedStartRepository(db *sql.DB) *AgentQueuedStartRepository {
 	return &AgentQueuedStartRepository{db: db}
 }
 
-const agentQueuedStartColumns = `id, work_item_id, after_session_id, prompt, post_output, action_id, action_type,
-	action_position, action_number, workflow_id, from_status, to_status, from_name, to_name, requested_by,
+const agentQueuedStartColumns = `id, work_item_id, after_session_id, prompt, post_output, allow_home_repo, action_id,
+	action_type, action_position, action_number, workflow_id, from_status, to_status, from_name, to_name, requested_by,
 	state, error, failed_at, created_at, updated_at`
 
 type agentQueuedStartScanner interface {
@@ -35,8 +35,8 @@ func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) 
 	var actionID, workflowID uuid.NullUUID
 	var qErr sql.NullString
 	var failedAt sql.NullTime
-	if err := s.Scan(&q.ID, &q.WorkItemID, &q.AfterSessionID, &q.Prompt, &q.PostOutput, &actionID, &q.ActionType,
-		&q.ActionPosition, &q.ActionNumber, &workflowID, &q.FromStatus, &q.ToStatus, &q.FromName, &q.ToName,
+	if err := s.Scan(&q.ID, &q.WorkItemID, &q.AfterSessionID, &q.Prompt, &q.PostOutput, &q.AllowHomeRepo, &actionID,
+		&q.ActionType, &q.ActionPosition, &q.ActionNumber, &workflowID, &q.FromStatus, &q.ToStatus, &q.FromName, &q.ToName,
 		&q.RequestedBy, &q.State, &qErr, &failedAt, &q.CreatedAt, &q.UpdatedAt); err != nil {
 		return err
 	}
@@ -60,13 +60,13 @@ func scanAgentQueuedStart(s agentQueuedStartScanner, q *model.AgentQueuedStart) 
 // column of the one it has. The WHERE leaves a row in starting alone (zero rows
 // affected), so a start already under way is never replaced.
 const upsertQueuedStartQuery = `INSERT INTO agent_session_queued_starts (id, work_item_id, after_session_id, prompt,
-		post_output, action_id, action_type, action_position, action_number, workflow_id, from_status, to_status,
-		from_name, to_name, requested_by, state, error, failed_at, created_at, updated_at)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'queued', NULL, NULL, $16, $16)
+		post_output, allow_home_repo, action_id, action_type, action_position, action_number, workflow_id, from_status,
+		to_status, from_name, to_name, requested_by, state, error, failed_at, created_at, updated_at)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'queued', NULL, NULL, $17, $17)
 	ON CONFLICT (work_item_id) DO UPDATE SET
 		id = EXCLUDED.id, after_session_id = EXCLUDED.after_session_id, prompt = EXCLUDED.prompt,
-		post_output = EXCLUDED.post_output, action_id = EXCLUDED.action_id, action_type = EXCLUDED.action_type,
-		action_position = EXCLUDED.action_position, action_number = EXCLUDED.action_number,
+		post_output = EXCLUDED.post_output, allow_home_repo = EXCLUDED.allow_home_repo, action_id = EXCLUDED.action_id,
+		action_type = EXCLUDED.action_type, action_position = EXCLUDED.action_position, action_number = EXCLUDED.action_number,
 		workflow_id = EXCLUDED.workflow_id, from_status = EXCLUDED.from_status, to_status = EXCLUDED.to_status,
 		from_name = EXCLUDED.from_name, to_name = EXCLUDED.to_name, requested_by = EXCLUDED.requested_by,
 		state = 'queued', error = NULL, failed_at = NULL,
@@ -80,7 +80,7 @@ const upsertQueuedStartQuery = `INSERT INTO agent_session_queued_starts (id, wor
 // sets ID (UUIDv7); State is ignored, and CreatedAt and UpdatedAt are read back.
 func (r *AgentQueuedStartRepository) Upsert(ctx context.Context, q *model.AgentQueuedStart) error {
 	err := r.db.QueryRowContext(ctx, upsertQueuedStartQuery,
-		q.ID, q.WorkItemID, q.AfterSessionID, q.Prompt, q.PostOutput, q.ActionID, q.ActionType,
+		q.ID, q.WorkItemID, q.AfterSessionID, q.Prompt, q.PostOutput, q.AllowHomeRepo, q.ActionID, q.ActionType,
 		q.ActionPosition, q.ActionNumber, q.WorkflowID, q.FromStatus, q.ToStatus, q.FromName, q.ToName,
 		q.RequestedBy, time.Now().UTC(),
 	).Scan(&q.CreatedAt, &q.UpdatedAt)

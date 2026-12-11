@@ -324,10 +324,9 @@ services:
       dockerfile: ../docker/Dockerfile.serena
       args:
         - GOPROXY
-    # No `init: true`. The supervisor is PID 1 and reaps the language servers
-    # reparented to it itself (api/cmd/serena), so none stays a zombie. Docker's
-    # init would hold this container's environment, SERENA_TOKEN included, in
-    # /proc/1/environ, readable by every child (same user, and it is dumpable).
+    # The supervisor is PID 1 and language servers are reparented to it:
+    # init reaps them (the supervisor does not), so none stays a zombie.
+    init: true
     # The service needs no capability, and nothing it starts may gain one.
     cap_drop:
       - ALL

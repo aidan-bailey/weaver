@@ -28,17 +28,6 @@ func main() {
 	if err := denyEnvironRead(); err != nil {
 		log.Warn().Err(err).Msg("a child process can read this process's environment")
 	}
-	if isInit() {
-		// The container has no init of its own (compose sets none: see
-		// initRun), so this process is pid 1: run the supervisor as a child and
-		// reap what its instances leave behind.
-		self, err := os.Executable()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "serena init: %v\n", err)
-			os.Exit(127)
-		}
-		os.Exit(initRun(append([]string{self}, os.Args[1:]...)))
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args, os.Stderr)
 	stop()

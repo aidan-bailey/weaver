@@ -626,7 +626,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   answers 2xx does it revoke the bot's other `loom memory sync` keys, since loom pauses its sync
   on a 401. The worker never runs it: two processes would revoke each other's keys.
 - A start needs exactly one linked repository (`agent_multiple_repos` otherwise): a session works
-  in one repository's worktree. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
+  in one repository's worktree. An item with none or several runs in the project's home
+  repository instead when the start allows it (`StartAgentInput.AllowHomeRepo`; the hand-start
+  handler always does), and `pickRepo` refuses with `agent_repo_not_home` when the caller named
+  another repository. `POST …/items/{itemNumber}/split` (`WorkItemService.Split`,
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,
   each blocking the original and taking its repository link; a failed step undoes the earlier
   ones (no transaction).

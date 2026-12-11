@@ -597,6 +597,7 @@
   "errors.work_item_split_link_failed": "تعذّر ربط عنصر جديد بمستودعه، لذلك تم التراجع عن التقسيم.",
   "errors.work_item_split_incomplete": "فشل التقسيم وتعذّر التراجع عنه بالكامل. تحقّق من علاقات هذا العنصر ومستودعاته.",
   "errors.agent_repo_no_workspace": "لا توجد مساحة عمل loom لهذا المستودع.",
+  "errors.agent_repo_not_home": "تغيّر المستودع الرئيسي للمشروع. أغلق مربع الحوار هذا وابدأ من جديد.",
   "errors.agent_instructions_too_long": "التعليمات الإضافية طويلة جدًا (بحد أقصى {{max}} بايت).",
   "errors.agent_launch_option_too_long": "النموذج أو مستوى الجهد طويل جدًا (بحد أقصى {{max}} بايت).",
   "errors.agent_user_missing": "مستخدم الوكيل غير موجود أو غير نشط.",

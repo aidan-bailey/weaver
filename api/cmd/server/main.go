@@ -355,6 +355,7 @@ func main() {
 		Members:           projectMemberRepo,
 		Items:             workItemRepo,
 		RepoLinks:         workItemSourceRepoRepo,
+		HomeRepos:         projectSourceRepoRepo,
 		ProjectNamespaces: projectRepo,
 		Namespaces:        namespaceRepo,
 		NSMembers:         namespaceMemberRepo,

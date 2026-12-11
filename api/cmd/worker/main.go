@@ -410,6 +410,7 @@ func main() {
 			Storage:        archiveStore,
 			Loom:           loomClient,
 			KeyRevoker:     repository.NewAPIKeyRepository(db),
+			HomeRepos:      repository.NewProjectSourceRepoRepository(db),
 			Milestones:     milestoneService,
 			WrapUpItems:    workItemRepo,
 			WrapUpProjects: projectRepo,

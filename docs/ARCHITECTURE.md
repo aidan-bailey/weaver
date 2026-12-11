@@ -229,9 +229,11 @@ the API queries it yet.
   pyproject.toml or requirements.txt, from wheels only, without building or installing the
   project, and a requirements file asking for an editable install, directly or through an include,
   is refused. Each is `ok`, `failed` or `skipped` (nothing of that kind). A step is skipped when
-  none of its manifests changed and its last run succeeded: `instances/<id>/state.json` keeps the
-  commit and results, so a container restart starts instances from the existing checkouts without
-  reinstalling. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
+  none of its manifests changed and its last run succeeded, unless the checkout was made again (a
+  failed update re-clones it, and a fresh checkout holds no `node_modules` or `.venv`):
+  `instances/<id>/state.json` keeps the commit and results, so a container restart starts
+  instances from the existing checkouts without reinstalling. A repository with no supported
+  language runs no installer. Manifests under `node_modules`, `vendor`, `testdata`, dot-directories, or more than
   three directories deep are not planned. Caches (Go modules, npm, uv) are shared under
   `/var/lib/serena/cache`. Pyright finds a `.venv` only as described under Pyright and the venv below.
 - **Serena's configuration** is the supervisor's, never the repository's: before each start it
@@ -242,7 +244,9 @@ the API queries it yet.
   a committed one and deleting `.serena/project.local.yml`. The generated serena_config.yml
   trusts no project (`trusted_project_path_patterns: []`), so Serena refuses a symlink committed
   to a repository that points outside its checkout; with Serena's default (trust everything) it
-  followed such a link and returned the symbols of the file behind it.
+  followed such a link and returned the symbols of the file behind it. The empty list also
+  keeps Serena from running the repository's own `node_modules/typescript` as the TypeScript
+  server (Serena 2.1.0 pins its own copy only for an untrusted project).
   Gopls and TypeScript's language server are in the image under
   `/opt/serena/language_servers` (read-only; `SERENA_LS_DIR`). Each instance's
   `SERENA_HOME/language_servers` (and its `static`) is a real directory of the instance's own whose
@@ -259,16 +263,32 @@ the API queries it yet.
   environments are all in subdirectories. In those cases third-party Python imports are unresolved
   and symbols inside the repository still resolve; this repository is one (its only Python
   manifest is under `graphiti/`). Go and TypeScript resolve their dependencies without help.
+- **Symbolic links in a repository.** Git checks a tracked symlink out as a plain file holding
+  the link's target (`core.symlinks=false` in `Git.env`, on clone and on every head move), so a
+  repository cannot plant `node_modules -> ../<another checkout>` or `.venv -> ../../cache` for an
+  installer to empty or fill. The installer also refuses a step when a symlink stands at its
+  directory (or one above it in the checkout), `node_modules` or `.venv`. The supervisor's own
+  writes at repository-relative paths are covered separately: `.serena` and its two files are
+  replaced when they are not plain, and `pyrightconfig.json` is created exclusively without
+  following links. Git also runs with no hooks (`core.hooksPath=/dev/null`), no file system
+  monitor and only the `file` transport.
 - **Isolation between repositories is partial.** All switched-on checkouts live in one container
   under one user. Serena's own file access stays inside each checkout (see the trust setting), but
   the language servers read what a repository's build configuration names: a Python wheel that
   ships a `.pth` file (shown), a Go `replace` with an absolute path or a tsconfig path (the same
   kind, not tried) can bring another switched-on repository's checkout into a language server's
-  reach, so a caller who may query one repository could learn symbols of another. Turning the
+  reach, so a caller who may query one repository could learn symbols of another. The installer
+  route is the same: a requirement naming a local or `file://` wheel is installed (the supervisor
+  reads that file from the container), and the wheel's `.pth` then steers Pyright. Turning the
   switch on is therefore for repositories whose committers may read every switched-on one.
 - **Children** (git, installers, Serena) run as the service's unprivileged user, each in its own
   process group, with an environment built from scratch (`PATH`, `HOME`, cache locations): the
-  token never reaches one. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
+  token is in none of their environments. They run as the supervisor's own user, so the
+  supervisor makes itself non-dumpable at startup (`prctl(PR_SET_DUMPABLE, 0)`), which makes its
+  `/proc/<pid>/environ` unreadable to them; that does not hold against root or a process with
+  `CAP_SYS_PTRACE`, and the compose service drops every capability and sets `no-new-privileges`.
+  The supervisor is PID 1 and does not reap what it did not start, so the compose service sets
+  `init: true`. Each Serena process carries a random `WEAVER_SERENA_INSTANCE` marker
   that its children inherit, so a language server left behind by a crashed Serena is found and
   killed. Memory (`rss_bytes`) and stopping cover the instance's whole process tree, read from
   `/proc`.
@@ -281,9 +301,15 @@ the API queries it yet.
   `X-Weaver-Commit: <sha>`. A repository that is not `ready` answers 503 with `Retry-After`, and an
   unlisted id 404. The supervisor logs each instance's `rss_bytes` when it becomes ready and every
   ten minutes.
+- **Mirrors.** The service reads the mirrors as uid 10001 through a read-only mount, so the mirror
+  directory (`<MIRROR_DIR>/<id>.git`) is mode 0755 (`gitmirror.mirrorDirMode`: `os.MkdirTemp`
+  makes 0700 and a rename keeps it); `Ensure` sets it on a new mirror and every `Fetch` on an
+  older one. What git writes inside follows the worker's umask (0022 in the image).
 - **Network.** The service joins only the `serena` network, which `api` also joins; it publishes no
   port and has no `env_file`, so it reaches the internet (for dependencies) and `api`, and not
-  Postgres, NATS or object storage. It mounts `repomirrors` read-only and keeps its own
+  Postgres, NATS or object storage in the production compose file, which publishes only `web`.
+  Anything an install publishes on the host (the dev override publishes Postgres, NATS, MinIO, graphiti,
+  Ollama and Mailpit on every interface) is reachable from the service through the network's gateway. It mounts `repomirrors` read-only and keeps its own
   `serena_data` volume (`/var/lib/serena`: `checkouts/<id>`, `instances/<id>`, `cache/`, `home/`).
   `SERENA_MEMORY_LIMIT` caps the whole container.
 - Pins in `docker/Dockerfile.serena`: Serena 2.1.0 (`serena-agent` on PyPI), uv 0.13.0 and gopls

@@ -471,3 +471,30 @@ five more points and left one risk open:
     checkout. Nothing isolates two switched-on repositories from each other.
     `MANUAL_INSTALL.md` says to switch on
     only repositories whose committers may read all the others.
+
+The final review of the whole branch changed these points:
+
+17. **The mirror directory is 0755.** `gitmirror` made a new mirror with `os.MkdirTemp` (0700,
+    kept by the rename), so the service, which runs as uid 10001, could read no mirror and every
+    repository ended in `error`. `Ensure` now opens a new mirror and `Fetch` an older one
+    (`mirrorDirMode`, also the mode of the mirror directory's parent when `Ensure` creates it).
+18. **Tracked symlinks arrive as plain files.** `Git.env` sets `core.symlinks=false`, so a
+    tracked `node_modules -> ../<other checkout>` or `.venv -> ../../cache` cannot send `npm ci`
+    or `uv venv --clear` to another checkout, the cache or the home. The installer also refuses
+    a step whose directory (or one above it), `node_modules` or `.venv` is a symlink. Git also
+    runs with `core.hooksPath=/dev/null`, `core.fsmonitor=false` and `GIT_ALLOW_PROTOCOL=file`.
+19. **The compose service has `init: true`** (the supervisor is PID 1 and does not reap the
+    language servers reparented to it), `cap_drop: [ALL]`, `no-new-privileges`, and a
+    `start_period` of ten minutes so a cold first pass shows "starting", not "unhealthy" (`/health`
+    still answers 503 until the first pass ends). The supervisor also makes itself non-dumpable
+    (`PR_SET_DUMPABLE`), so a child of the same user cannot read `SERENA_TOKEN` from its
+    `/proc/<pid>/environ`; that does not hold against root or `CAP_SYS_PTRACE`.
+20. **A repository with no supported language runs no installer**, and **a checkout that Sync
+    had to clone again reinstalls everything** instead of carrying the last result forward.
+21. **The empty trust list also pins tsserver.** Serena 2.1.0's TypeScript server runs the
+    repository's own `node_modules/typescript` for a trusted project; for an untrusted one it
+    uses its own copy, so item 13 carries more than the symlink case.
+22. **A dev stack can reach what it publishes.** The service is isolated from the production
+    compose file's services, which publish only `web`; `docker-compose.override.yml` publishes
+    Postgres, NATS, MinIO, graphiti, Ollama and Mailpit on every interface, and the service reaches those through
+    the network's gateway. Documented, not changed.

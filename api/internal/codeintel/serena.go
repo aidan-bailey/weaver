@@ -53,7 +53,11 @@ type serenaConfig struct {
 	// project, and follows a symlink that leaves a trusted project's root (a
 	// symlink committed to a repository would show the symbols of any file
 	// the service can read, another repository's checkout included). An
-	// untrusted project's symlinks that leave its root are refused.
+	// untrusted project's symlinks that leave its root are refused. The key
+	// carries a second guard: Serena 2.1.0's TypeScript server
+	// (_create_tsserver_initialization_options) runs the repository's own
+	// node_modules/typescript for a trusted project, and pins its own copy
+	// only for an untrusted one.
 	TrustedProjectPathPatterns []string `yaml:"trusted_project_path_patterns"`
 }
 

@@ -20,6 +20,8 @@ Work in a scratch directory outside the worktree. Nothing here writes to the run
      cp -a /src/<id>.git /dst/
    ```
 
+   `cp -a` keeps the source's mode, and a live mirror made before the 0755 fix is 0700: the service (uid 10001) cannot read it and the repository goes `error` with "permission denied". Run `chmod 755 /dst/<id>.git` on each copied mirror (inside the same container, after the `cp`), or wait for the live worker's next fetch to open it and copy again.
+
    Write the list by hand, exactly as the worker would (`code-intelligence.json`, mode 0644 so the service's user reads it), with those ids:
 
    ```json
@@ -41,6 +43,8 @@ Work in a scratch directory outside the worktree. Nothing here writes to the run
    Read the default branch from the mirror's `HEAD` (`symbolic-ref HEAD`) and write down the commit you moved it from. Within `SERENA_POLL_INTERVAL` the repository goes `preparing`, then `starting`, then `ready` at the older commit, and `/repos/<id>/mcp` answers 503 with `Retry-After` in between. Put the ref back with `update-ref` and the saved commit and watch it return.
 8. **Check isolation.** Inside the container (`$COMPOSE exec serena sh`):
    - `getent hosts postgres nats minio` prints nothing: none resolves, because the container is on the `serena` network alone.
+   - The gateway answers nothing the install publishes: find it (`ip route | awk '/default/ {print $3}'`) and try the published ports (`5432`, `4222`, `9000`, `8000`, `11434`, `8025`, `1025`; the override's defaults, `.env` may change them) (`node -e` with `net.connect`, as the image has no curl). On the production compose file, which publishes only `web`, every one is refused or times out. On a stack with `docker-compose.override.yml` (or any install that publishes those services) they connect: that stack is reachable from the service, and the check records it rather than passes.
+   - `ps -eo stat | grep -c Z` stays 0 after a head move (`init: true` reaps the language servers a stopped instance leaves; without it they pile up as zombies of pid 1).
    - No child holds the token. The supervisor (pid 1) holds `SERENA_TOKEN` by design, so look at everything else: `for p in /proc/[0-9]*; do [ "${p#/proc/}" = 1 ] && continue; tr '\0' '\n' < $p/environ 2>/dev/null | grep -l '^SERENA_TOKEN=' >/dev/null && echo "token in $p"; done` prints nothing, while the same loop for `WEAVER_SERENA_INSTANCE` finds each Serena process and its language servers.
 9. **Record memory.** For each repository, note `rss_bytes` from `/status` once it is `ready` and again after the queries of step 6 (memory grows with use, so the first figure alone understates), and the container's total from `docker stats --no-stream`. The supervisor also logs `serena memory` with `rss_bytes` when an instance becomes ready and every ten minutes. Add the figures to the measured-figures table in `MANUAL_INSTALL.md` (the section for the `serena` profile), set the `SERENA_MEMORY_LIMIT` default in `docker-compose.yml` to the three-repository after-use total plus headroom rounded up to a whole GB, and change the line in `.env.template` to match.
 10. **Tear the check down:** `$COMPOSE down -v`. The project name keeps `-v` to the scratch volumes; never run it under the running install's project name.
@@ -56,9 +60,10 @@ This runs the same supervisor against the real Serena and real language servers,
    - `/status` shows each repository `ready` at the mirror's head with the languages you expect and an empty `languages_dropped`; the tool list is exactly the three tools; each language has a `find_symbol`, a `get_symbols_overview` and a `find_referencing_symbols` that answers.
    - A third-party Python symbol resolves in a repository with a root `.venv` (`find_symbol` with `include_info` on a name assigned from an installed package says its type, not `Unknown`).
    - A symlink committed to a repository, pointing at a directory outside the checkout, is refused (`points outside the project root`), through `get_symbols_overview` of a file behind it.
+   - A repository that tracks `node_modules` and `.venv` as symlinks to a canary directory outside its checkout (`git add` of a link) arrives with plain files there (`git status` clean, `test -f node_modules`), installs, and leaves the canary byte-identical; with a link planted by hand after the checkout, the step fails (`symbolic link`) and the canary is untouched.
    - A shallowest source file that is tracked but ignored (force-added under a `.gitignore` rule) leaves the repository `ready` with no language dropped.
    - A head move (`git update-ref` on a mirror) takes the repository `preparing`, `starting`, `ready` at the older commit and back.
-   - No child holds a token: read `/proc/<pid>/environ` of every process below the supervisor for `SERENA_TOKEN`, its value and `CANARY_SECRET`; the supervisor's own environment holds the token as the control.
+   - No child holds a token: read `/proc/<pid>/environ` of every process below the supervisor for `SERENA_TOKEN`, its value and `CANARY_SECRET`; the supervisor's own environment holds the token as the control, and a child of the same user is refused reading it (`permission denied`: the supervisor is non-dumpable), which only root can read.
    - The mirrors directory and the read-only language-server tree are byte-identical before and after (`find ... -ls` or a checksum of both).
    - Memory: `rss_bytes` from `/status` at `ready` and after the queries, and the summed RSS of the supervisor's process tree.
 5. **Stop the supervisor, then look for survivors** (language servers outliving it): `ps` for processes under `$S`. None is expected.

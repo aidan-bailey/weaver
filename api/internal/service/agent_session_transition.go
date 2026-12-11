@@ -187,7 +187,7 @@ func postOutputNote(displayID string) string {
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
 	projectKey string, itemNumber int, prompt string, postOutput bool) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, SkipStartProgress: true})
+	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput})
 	if err != nil {
 		return nil, err
 	}

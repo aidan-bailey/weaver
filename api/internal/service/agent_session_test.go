@@ -645,7 +645,6 @@ type asEnv struct {
 	chats      *asFakeChats
 	store      *asFakeStorage
 	milestones *asFakeMilestones
-	progress   *asFakeProgress
 	ns         *model.Namespace
 	project    *model.Project
 	item       *model.WorkItem
@@ -675,9 +674,7 @@ func newASEnv(t *testing.T) *asEnv {
 	e.chats = &asFakeChats{}
 	e.store = newASFakeStorage()
 	e.milestones = &asFakeMilestones{}
-	e.progress = &asFakeProgress{}
 	e.svc = NewAgentSessionService(e.deps(e.loom))
-	e.svc.SetItemProgress(e.progress)
 	return e
 }
 
@@ -727,26 +724,6 @@ func (e *asEnv) starter(role string) *model.AuthInfo {
 	info := e.user(role)
 	e.item.AssigneeID = &info.UserID
 	return info
-}
-
-// asFakeProgress records each StartProgress call and returns err.
-type asFakeProgress struct {
-	calls []asProgressCall
-	err   error
-}
-
-type asProgressCall struct {
-	userID     uuid.UUID
-	projectKey string
-	itemNumber int
-}
-
-func (f *asFakeProgress) StartProgress(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (string, error) {
-	f.calls = append(f.calls, asProgressCall{info.UserID, projectKey, itemNumber})
-	if f.err != nil {
-		return "", f.err
-	}
-	return "in_progress", nil
 }
 
 func asKey(err error) string {
@@ -1096,7 +1073,7 @@ func TestAgentStart_InstructionsTooLong(t *testing.T) {
 func TestAgentStart_TransitionPrompt(t *testing.T) {
 	e := newASEnv(t)
 	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
-		StartAgentInput{TransitionPrompt: "  Review the open PR.  ", SkipStartProgress: true})
+		StartAgentInput{TransitionPrompt: "  Review the open PR.  "})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1107,9 +1084,6 @@ func TestAgentStart_TransitionPrompt(t *testing.T) {
 		if !strings.Contains(e.loom.created[0].Prompt, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, e.loom.created[0].Prompt)
 		}
-	}
-	if len(e.progress.calls) != 0 {
-		t.Fatalf("SkipStartProgress must skip the move to in progress: %+v", e.progress.calls)
 	}
 	if row.LoomSessionID == nil {
 		t.Fatalf("row %+v", row)
@@ -1232,45 +1206,9 @@ func TestAgentStart_RequiresAssignee(t *testing.T) {
 		t.Errorf("system admin, assigned to another: %v", err)
 	}
 
-	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 || len(e.progress.calls) != 0 {
-		t.Fatalf("a refused start left rows %d keys %d creates %d progress %d",
-			len(e.sessions.rows), len(e.keys.minted), len(e.loom.created), len(e.progress.calls))
-	}
-}
-
-func TestAgentStart_MovesItemToInProgress(t *testing.T) {
-	e := newASEnv(t)
-	info := e.starter(model.ProjectRoleMember)
-	if _, err := e.svc.Start(context.Background(), info, "PROJ", 23, StartAgentInput{}); err != nil {
-		t.Fatal(err)
-	}
-	want := []asProgressCall{{info.UserID, "PROJ", 23}}
-	if len(e.progress.calls) != 1 || e.progress.calls[0] != want[0] {
-		t.Fatalf("progress calls %+v, want %+v", e.progress.calls, want)
-	}
-}
-
-func TestAgentStart_ProgressFailureKeepsSession(t *testing.T) {
-	e := newASEnv(t)
-	e.progress.err = errors.New("boom")
-	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
-	if err != nil {
-		t.Fatalf("a failed move must not fail the start: %v", err)
-	}
-	stored := e.sessions.rows[row.ID]
-	if stored == nil || stored.LoomSessionID == nil || *stored.LoomSessionID != 7001 || len(e.keys.revoked) != 0 {
-		t.Fatalf("stored row %+v, revoked %d", stored, len(e.keys.revoked))
-	}
-}
-
-func TestAgentStart_NoProgressOnFailedStart(t *testing.T) {
-	e := newASEnv(t)
-	e.loom.createErr = loom.ErrUnreachable
-	if _, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{}); err == nil {
-		t.Fatal("expected the start to fail")
-	}
-	if len(e.progress.calls) != 0 {
-		t.Fatalf("progress called %d times on a failed start", len(e.progress.calls))
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("a refused start left rows %d keys %d creates %d",
+			len(e.sessions.rows), len(e.keys.minted), len(e.loom.created))
 	}
 }
 

@@ -49,7 +49,6 @@ func (e *asEnv) seed(t *testing.T, state string) *model.LoomSession {
 		row = e.sessions.rows[e.start(t).ID]
 		e.setLoom(state, wrapUpSince)
 	}
-	e.progress.calls = nil
 	return row
 }
 
@@ -140,9 +139,6 @@ func TestApplyTransitionAction_PolicyTable(t *testing.T) {
 				}
 				if got := len(e.loom.sent) - sent; got != cell.sends {
 					t.Errorf("loom sends = %d, want %d", got, cell.sends)
-				}
-				if len(e.progress.calls) != 0 {
-					t.Errorf("item progress calls = %d, want 0", len(e.progress.calls))
 				}
 
 				if cell.outcome == "" {

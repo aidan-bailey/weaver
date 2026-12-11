@@ -120,6 +120,10 @@ func newRecorder(t *testing.T) *recorder {
 	if err != nil {
 		t.Skipf("sleep is not installed: %v", err)
 	}
+	mkdir, err := exec.LookPath("mkdir")
+	if err != nil {
+		t.Skipf("mkdir is not installed: %v", err)
+	}
 	r := &recorder{pathEnv: t.TempDir(), markers: t.TempDir()}
 	r.log = filepath.Join(t.TempDir(), "calls.log")
 	for _, name := range []string{"go", "npm", "uv"} {
@@ -128,10 +132,11 @@ func newRecorder(t *testing.T) *recorder {
   printf 'CALL\t%[1]s\t%%s\t%%s\n' "$(pwd)" "$*"
   export -p | while read -r line; do printf 'ENV\t%[1]s\t%%s\n' "$line"; done
 } >> %[2]q
+case "$1" in venv) %[6]q -p .venv && : > .venv/pyvenv.cfg ;; esac
 if [ -e %[3]q ]; then echo "boom from %[1]s" >&2; exit 1; fi
 if [ -e %[4]q ]; then exec %[5]q 30; fi
 exit 0
-`, name, r.log, filepath.Join(r.markers, "fail-"+name), filepath.Join(r.markers, "slow-"+name), sleep)
+`, name, r.log, filepath.Join(r.markers, "fail-"+name), filepath.Join(r.markers, "slow-"+name), sleep, mkdir)
 		if err := os.WriteFile(filepath.Join(r.pathEnv, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}

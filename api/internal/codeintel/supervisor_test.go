@@ -272,6 +272,46 @@ func TestReconcile_FailedLanguageServersAreNotReady(t *testing.T) {
 	wantEqual(t, "the probe asks about the main language's shallowest file, on each attempt", calls, []string{"get_symbols_overview a.go", "get_symbols_overview a.go"})
 }
 
+func pythonFiles() map[string]string {
+	files := map[string]string{"requirements.txt": "flask\n"}
+	for _, n := range []string{"a", "b", "c", "d", "e"} {
+		files[n+".py"] = "x = 1\n"
+	}
+	return files
+}
+
+// Pyright cannot find the installed dependencies unless a pyrightconfig.json
+// names the root .venv, and a repository's own file takes over from a head on.
+func TestReconcile_PyrightConfigNamesTheRootVenv(t *testing.T) {
+	f := newSupFixture(t, allowedConfig())
+	r := f.addRepo("py")
+	r.commit(pythonFiles())
+
+	st := f.wantReady(r.id)
+	wantEqual(t, "languages", st.Languages, []string{"python"})
+	wantEqual(t, "generated config", readFile(t, f.checkout(r.id), "pyrightconfig.json"), pyrightConfigContent)
+	wantEqual(t, "tracked changes", runGit(t, f.checkout(r.id), "status", "--porcelain", "--untracked-files=no"), "")
+	installs := f.installerCalls()
+
+	// A source change only: nothing is installed again, and the file stays.
+	r.commit(map[string]string{"a.py": "x = 2\n"})
+	f.advance(time.Second)
+	f.wantReady(r.id)
+	wantEqual(t, "installer calls after a source-only head", f.installerCalls(), installs)
+	wantEqual(t, "generated config after a source-only head", readFile(t, f.checkout(r.id), "pyrightconfig.json"), pyrightConfigContent)
+
+	// The repository starts tracking its own file: the checkout updates, the
+	// repository's file wins, and still nothing is installed.
+	own := `{"typeCheckingMode": "off"}` + "\n"
+	commit := r.commit(map[string]string{"pyrightconfig.json": own})
+	f.advance(time.Second)
+	st = f.wantReady(r.id)
+	wantEqual(t, "commit", st.Commit, commit)
+	wantEqual(t, "the repository's file wins", readFile(t, f.checkout(r.id), "pyrightconfig.json"), own)
+	wantEqual(t, "installer calls after a head that tracks the file", f.installerCalls(), installs)
+	wantEqual(t, "tracked changes", runGit(t, f.checkout(r.id), "status", "--porcelain", "--untracked-files=no"), "")
+}
+
 func TestReconcile_FailedDependenciesStillStart(t *testing.T) {
 	f := newSupFixture(t, allowedConfig())
 	f.rec.marker(t, "fail", "go")

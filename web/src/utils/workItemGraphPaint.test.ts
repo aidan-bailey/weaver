@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EdgeKind, GraphNode } from './workItemGraph'
-import { agentMarkImage } from './workItemGraphAgents'
+import { AGENT_GLYPH } from './workItemGraphAgentLayer'
 import {
   agentInk,
   edgePaint,
@@ -56,10 +56,10 @@ describe('agentInk', () => {
 })
 
 describe('nodePaint agent mark', () => {
-  it('draws a mark with its image and ink', () => {
+  it('draws a mark with its glyph and ink', () => {
     const paint = nodePaint(colors, node(), 'working')
     expect(paint.agentMark).toBe('working')
-    expect(paint.agentImage).toBe(agentMarkImage('working'))
+    expect(paint.agentGlyph).toBe(AGENT_GLYPH.working)
     expect(paint.agentInk).toBe(agentInk(colors.todo, false))
   })
 
@@ -72,7 +72,7 @@ describe('nodePaint agent mark', () => {
   })
 
   it('draws no mark without one, or on a stand-in', () => {
-    const none = { agentMark: null, agentImage: '', agentInk: 'transparent' }
+    const none = { agentMark: null, agentGlyph: 0, agentInk: 'transparent' }
     expect(nodePaint(colors, node())).toMatchObject(none)
     expect(nodePaint(colors, node(), null)).toMatchObject(none)
     expect(nodePaint(colors, node({ standIn: true }), 'working')).toMatchObject(none)

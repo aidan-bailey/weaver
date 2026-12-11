@@ -14,7 +14,11 @@ import { Spinner } from '@/components/ui/Spinner'
 import type { LayoutRequest, LayoutResponse } from '@/utils/memoryGraphLayout'
 import { placeNear, placementScales, seedPosition, type Point } from '@/utils/memoryGraphModel'
 import type { GraphEdge, GraphNode, WorkItemGraph } from '@/utils/workItemGraph'
+import type { AgentMark } from '@/utils/workItemGraphAgents'
+import { layerAgentMark } from '@/utils/workItemGraphAgentLayer'
 import {
+  AGENT_MARK_BOX,
+  agentInk,
   edgePaint,
   GAP_PX,
   HALO_PX,
@@ -52,6 +56,8 @@ export interface WorkItemGraphCanvasProps {
   onSelectedMove: (at: { point: Point; radius: number } | null) => void
   /** From `lg` up, take the parent's full height instead of 60% of the window; below `lg` nothing changes. */
   fill?: boolean
+  /** The agent mark of each node that has one, by node ID; a change restyles only the nodes whose mark changed. */
+  agentMarks: ReadonlyMap<string, AgentMark>
 }
 
 /** Read-only, on the canvas container element as `workItemGraph`; for the E2E spec. */
@@ -75,6 +81,8 @@ export interface WorkItemGraphTestHandle {
     label: string
     /** The node has the `selected` state, which always draws its label. */
     labelForced: boolean
+    /** The agent mark drawn inside the dot, or null. */
+    agentMark: AgentMark | null
   } | null
   /** The node's position in pixels from the container's top-left, or null if unknown or hidden. */
   viewportPoint(displayId: string): Point | null
@@ -92,6 +100,8 @@ interface NodeExtras {
   fadedColor: string
   fadedRingColor: string
   fadedHaloColor: string
+  /** The agent mark's ink on a faded node: muted against the faded colour, transparent with no mark. */
+  fadedAgentInk: string
 }
 interface EdgeExtras {
   /** The plain layer's colour: transparent on a dashed line, whose dashes carry `color`. */
@@ -115,8 +125,8 @@ const seedScale = (nodeCount: number) => 10 * Math.sqrt(nodeCount)
  * neighbour in the shader's antialiasing and leaves a dark fringe, and a line that ends at the
  * node's edge would show through it.
  */
-function nodeColors(colors: WorkItemGraphColors, node: GraphNode): NodePaint & NodeExtras {
-  const paint = nodePaint(colors, node)
+function nodeColors(colors: WorkItemGraphColors, node: GraphNode, mark: AgentMark | null): NodePaint & NodeExtras {
+  const paint = nodePaint(colors, node, mark)
   const band = (color: string, whenDrawn = color) => (color === NO_COLOR ? colors.background : whenDrawn)
   return {
     ...paint,
@@ -126,6 +136,7 @@ function nodeColors(colors: WorkItemGraphColors, node: GraphNode): NodePaint & N
     fadedColor: colors.faded,
     fadedRingColor: band(paint.ringColor, colors.faded),
     fadedHaloColor: band(paint.haloColor, colors.faded),
+    fadedAgentInk: paint.agentMark === null ? NO_COLOR : agentInk(colors.faded, true),
   }
 }
 
@@ -140,11 +151,14 @@ function edgeColors(colors: WorkItemGraphColors, edge: GraphEdge): EdgePaint & E
   }
 }
 
+/** The agent marks by node ID. */
+type Marks = ReadonlyMap<string, AgentMark>
+
 /** Gives every node and line its colours for the theme as attributes (one pass over each). */
-function paint(graph: Graph, model: WorkItemGraph, colors: WorkItemGraphColors) {
+function paint(graph: Graph, model: WorkItemGraph, colors: WorkItemGraphColors, marks: Marks) {
   graph.updateEachNodeAttributes((id, a) => {
     const node = model.nodes.get(id)
-    return node ? { ...a, ...nodeColors(colors, node) } : a
+    return node ? { ...a, ...nodeColors(colors, node, marks.get(id) ?? null) } : a
   })
   const edges = new Map(model.edges.map((e) => [e.key, e]))
   graph.updateEachEdgeAttributes((id, a) => {
@@ -155,7 +169,8 @@ function paint(graph: Graph, model: WorkItemGraph, colors: WorkItemGraphColors) 
 
 /**
  * The renderer: a node is a disc in its status colour inside, from the outside, a halo (ready to
- * close), a gap in the canvas colour and a ring (can start, blocked), all in pixels. A line is
+ * close), a gap in the canvas colour and a ring (can start, blocked), all in pixels, with its agent's
+ * mark, a glyph in the ink `agentInk` chose, drawn over the disc by `layerAgentMark`. A line is
  * straight and directed with an arrowhead where `head` says, curved when parallel, dashed when it
  * relates items. A node or line with the `faded` state takes the faded colour and loses its label; a
  * `highlighted` one draws on the top depth layer. A `selected` node draws there too, and always with
@@ -188,6 +203,9 @@ function createRenderer(graph: Graph, container: HTMLElement) {
           haloColor: { type: 'color', default: NO_COLOR },
           gapColor: { type: 'color', default: NO_COLOR },
           ringColor: { type: 'color', default: NO_COLOR },
+          // The agent mark: its glyph code (0 draws nothing) and the colour the layer paints it in.
+          agentGlyph: { type: 'number', default: 0 },
+          agentInk: { type: 'color', default: NO_COLOR },
         },
         layers: [
           layerBorder({
@@ -198,6 +216,8 @@ function createRenderer(graph: Graph, container: HTMLElement) {
               { size: 0, fill: true, color: { attribute: 'fillColor' } },
             ],
           }),
+          // Drawn over the disc, in `agentInk`. Not `@sigma/node-image`: its texture breaks picking.
+          layerAgentMark({ glyphAttribute: 'agentGlyph', inkAttribute: 'agentInk', box: AGENT_MARK_BOX }),
         ],
       },
       edges: {
@@ -227,6 +247,8 @@ function createRenderer(graph: Graph, container: HTMLElement) {
         haloColor: { whenState: 'faded', then: { attribute: 'fadedHaloColor' }, else: { attribute: 'haloColor' } },
         gapColor: { attribute: 'gapColor' },
         ringColor: { whenState: 'faded', then: { attribute: 'fadedRingColor' }, else: { attribute: 'ringColor' } },
+        agentGlyph: { attribute: 'agentGlyph' },
+        agentInk: { whenState: 'faded', then: { attribute: 'fadedAgentInk' }, else: { attribute: 'agentInk' } },
         // Highlighted or selected: an array `whenState` would need both states (Sigma ANDs its names).
         depth: { whenState: 'highlighted', then: 'topNodes', else: { whenState: 'selected', then: 'topNodes', else: 'nodes' } },
         label: { attribute: 'label' },
@@ -360,6 +382,7 @@ function mergeGraph(
   next: WorkItemGraph,
   colors: WorkItemGraphColors,
   frame: { x: [number, number]; y: [number, number] },
+  marks: Marks,
 ) {
   const edges = new Map(next.edges.map((e) => [e.key, e]))
   graph.forEachEdge((key, _attrs, source, target) => {
@@ -374,7 +397,7 @@ function mergeGraph(
   // repaint") if a bulk attribute update reaches an item it has not indexed yet.
   graph.updateEachNodeAttributes((id, a) => {
     const node = next.nodes.get(id)
-    return node ? { ...a, ...node, ...nodeColors(colors, node) } : a
+    return node ? { ...a, ...node, ...nodeColors(colors, node, marks.get(id) ?? null) } : a
   })
   graph.updateEachEdgeAttributes((id, a) => {
     const edge = edges.get(id)
@@ -396,7 +419,7 @@ function mergeGraph(
   for (const [id, node] of next.nodes) {
     if (graph.hasNode(id)) continue
     const placed = (neighbours.get(id) ?? []).filter((n) => graph.hasNode(n)).map((n) => graph.getNodeAttributes(n))
-    graph.addNode(id, { ...node, ...placeNear(id, placed, jitter, fallbackScale), ...nodeColors(colors, node) })
+    graph.addNode(id, { ...node, ...placeNear(id, placed, jitter, fallbackScale), ...nodeColors(colors, node, marks.get(id) ?? null) })
   }
   for (const e of next.edges) {
     if (e.source === e.target || graph.hasEdge(e.key)) continue
@@ -430,6 +453,7 @@ export default function WorkItemGraphCanvas({
   onSelect,
   onSelectedMove,
   fill = false,
+  agentMarks,
 }: WorkItemGraphCanvasProps) {
   const { t } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -451,6 +475,8 @@ export default function WorkItemGraphCanvas({
   // The latest props, for the handlers given to Sigma and the worker once.
   const handlers = useRef<Handlers>({ onHover, onOpen, onSelect, onSelectedMove })
   const colorsRef = useRef(colors)
+  // The latest agent marks, which every paint of a node (first layout, merge, theme) reads.
+  const marksRef = useRef(agentMarks)
   const showUnlinkedRef = useRef(showUnlinked)
   const shownUnlinkedRef = useRef(showUnlinked)
   const focusRef = useRef<FocusTracker>({ hovered: null, selected: null, lit: null })
@@ -490,7 +516,11 @@ export default function WorkItemGraphCanvas({
           const { model } = pending
           const scale = seedScale(model.nodes.size)
           for (const [id, node] of model.nodes) {
-            g.addNode(id, { ...node, ...(e.data.positions[id] ?? seedPosition(id, scale)), ...nodeColors(colorsRef.current, node) })
+            g.addNode(id, {
+              ...node,
+              ...(e.data.positions[id] ?? seedPosition(id, scale)),
+              ...nodeColors(colorsRef.current, node, marksRef.current.get(id) ?? null),
+            })
           }
           for (const edge of model.edges) {
             if (edge.source === edge.target) continue
@@ -684,6 +714,7 @@ export default function WorkItemGraphCanvas({
           visible: !hidden,
           label: a.label,
           labelForced: renderer.getNodeState(id).selected,
+          agentMark: a.agentMark,
         }
       },
       viewportPoint: (displayId) => {
@@ -723,6 +754,24 @@ export default function WorkItemGraphCanvas({
     }
   }, [])
 
+  // New marks restyle only the nodes whose mark changed, one node at a time: a single-node update
+  // repaints with indexation, so it is safe on a node a merge has just added (a bulk update is not), and
+  // it lays nothing out. Declared before the data effect, so a merge in the same commit adds its nodes
+  // with these marks.
+  useEffect(() => {
+    marksRef.current = agentMarks
+    const g = graphRef.current
+    const model = drawnRef.current
+    if (!g || !model) return
+    const changed: [string, GraphNode, AgentMark | null][] = []
+    g.forEachNode((id, a) => {
+      const mark = agentMarks.get(id) ?? null
+      const node = model.nodes.get(id)
+      if (node && a.agentMark !== mark) changed.push([id, node, mark])
+    })
+    for (const [id, node, mark] of changed) g.mergeNodeAttributes(id, nodeColors(colorsRef.current, node, mark))
+  }, [agentMarks])
+
   // New data: the first is laid out (a newer graph replaces a request still running), later ones merged.
   useEffect(() => {
     const g = graphRef.current
@@ -748,7 +797,7 @@ export default function WorkItemGraphCanvas({
       workerRef.current.postMessage(request)
       return
     }
-    mergeGraph(g, graph, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox())
+    mergeGraph(g, graph, colorsRef.current, renderer.getCustomBBox() ?? renderer.getBBox(), marksRef.current)
     drawnRef.current = graph
     // A node the merge added may be the selected one, and it starts without the state.
     const selected = focusRef.current.selected
@@ -822,7 +871,7 @@ export default function WorkItemGraphCanvas({
     // A theme change repaints every node and line once; nothing moves or is laid out again.
     const g = graphRef.current
     const model = drawnRef.current
-    if (g && model) paint(g, model, colors)
+    if (g && model) paint(g, model, colors, marksRef.current)
   }, [colors])
 
   return (

@@ -1,5 +1,6 @@
 import type { EdgeKind, GraphNode } from './workItemGraph'
-import { agentMarkImage, type AgentMark } from './workItemGraphAgents'
+import { AGENT_GLYPH } from './workItemGraphAgentLayer'
+import type { AgentMark } from './workItemGraphAgents'
 
 /** The graph's colours for one theme. The canvas and labels match the memory graph's, so both sit on one surface. */
 export interface WorkItemGraphColors {
@@ -119,10 +120,10 @@ export const GAP_PX = 3
 export const RING_PX = 3
 
 /**
- * The agent mark's padding, as a share of the node's whole width (bands included) on each side: its
- * 64 px glyph box spans 40% of the node, as wide as a leaf node's disc.
+ * The half-width of the agent mark's glyph box, as a share of the node's radius (bands included):
+ * the box spans 40% of the node, as wide as a leaf node's disc (6 of its 15 px radius).
  */
-export const AGENT_MARK_PADDING = 0.3
+export const AGENT_MARK_BOX = 0.4
 
 const BASE_RADIUS_PX = 6
 const MAX_RADIUS_PX = 18
@@ -144,8 +145,8 @@ export interface NodePaint {
   labelColor: string
   /** The agent mark inside the disc, or null; a stand-in never has one. */
   agentMark: AgentMark | null
-  /** The mark's glyph image, '' with no mark. */
-  agentImage: string
+  /** The mark's glyph code (`AGENT_GLYPH`), 0 with no mark. */
+  agentGlyph: number
   /** The glyph's colour, transparent with no mark. */
   agentInk: string
 }
@@ -187,7 +188,7 @@ export function nodePaint(colors: WorkItemGraphColors, node: GraphNode, agentMar
     label: mark ? `${mark} ${node.displayId}` : node.displayId,
     labelColor: colors.label,
     agentMark: agent,
-    agentImage: agent ? agentMarkImage(agent) : '',
+    agentGlyph: agent ? AGENT_GLYPH[agent] : 0,
     agentInk: agent ? agentInk(fill, agent === 'stalled') : NONE,
   }
 }

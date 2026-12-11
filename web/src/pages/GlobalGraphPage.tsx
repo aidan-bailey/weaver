@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { useGlobalAgentSessionsByItem } from '@/hooks/useGlobal'
 import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
 import { usePreference, useSetPreference } from '@/hooks/usePreferences'
@@ -40,6 +41,8 @@ export function GlobalGraphPage() {
   const graphSource = useMemo<GraphSource>(() => ({ kind: 'global', scope, filter: filters.itemFilter }), [scope, filters.itemFilter])
   // Waits until the URL carries the first visit's default status.
   const graphQuery = useWorkItemGraph(graphSource, { enabled: filters.ready, refetchInterval: refreshInterval })
+  // Polled at the worker's sync interval; a change restyles the nodes it touches, never the layout.
+  const agentSessions = useGlobalAgentSessionsByItem(scope)
 
   const namespaceFilter = isGlobal ? (
     <MultiSelect
@@ -99,6 +102,7 @@ export function GlobalGraphPage() {
         query={graphQuery}
         layoutKey={graphLayoutKey(graphSource)}
         namespaceSlug={activeSlug ?? 'default'}
+        agentSessions={agentSessions}
         hrefFor={nodeHref}
         onOpen={(node, newTab) => {
           const href = nodeHref(node)

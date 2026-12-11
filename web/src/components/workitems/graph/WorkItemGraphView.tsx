@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
+import type { AgentSession } from '@/api/agentSessions'
 import type { TFunction } from 'i18next'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -21,6 +22,7 @@ import {
   type NodeLinks,
   type WorkItemGraph,
 } from '@/utils/workItemGraph'
+import { marksByNode, nodeAgents, type NodeAgent } from '@/utils/workItemGraphAgents'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import { fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
 import { BlockedChip, GraphSelectionCard } from './GraphSelectionCard'
@@ -41,6 +43,11 @@ export interface WorkItemGraphViewProps {
   layoutKey: string
   /** The namespace of items that carry none of their own (the project page's). */
   namespaceSlug: string
+  /**
+   * The items' agent sessions by work item ID, empty while loom is off or the list failed. They are joined
+   * to the graph here, beside it: a change restyles its nodes and never lays the graph out again.
+   */
+  agentSessions: ReadonlyMap<string, AgentSession>
   onOpen: (node: GraphNode, newTab: boolean) => void
   /** The item page's address, for the selection card's Open item link. */
   hrefFor: (node: GraphNode) => string
@@ -246,6 +253,8 @@ function Legend({ colors }: { colors: WorkItemGraphColors }) {
   )
 }
 
+const NO_AGENTS: ReadonlyMap<string, NodeAgent> = new Map()
+
 const LINK_SECTIONS = ['parent', 'subItems', 'blockedBy', 'blocks', 'relatesTo', 'duplicates', 'duplicatedBy', 'causedBy', 'causes'] as const
 
 /** The nodes a tooltip lists under a heading: the parent alone, or a list. */
@@ -310,7 +319,15 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
  * The component stays mounted while its query is in error, and says so in place: an error over a
  * drawn graph shows above it, and the graph stays.
  */
-export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hrefFor, fill = false }: WorkItemGraphViewProps) {
+export function WorkItemGraphView({
+  query,
+  layoutKey,
+  namespaceSlug,
+  agentSessions,
+  onOpen,
+  hrefFor,
+  fill = false,
+}: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
   const move = useGraphItemMove()
   const { showItem } = useDockActions()
@@ -318,6 +335,8 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
   const colors = useMemo(() => workItemGraphColors(theme), [theme])
   const data = query.data
   const graph = useMemo(() => (data ? buildWorkItemGraph(data, { namespaceSlug }) : null), [data, namespaceSlug])
+  const agents = useMemo(() => (graph ? nodeAgents(graph, agentSessions) : NO_AGENTS), [graph, agentSessions])
+  const marks = useMemo(() => marksByNode(agents), [agents])
   // Off on every mount: the unlinked items are laid out with the rest and shown on request.
   const [showUnlinked, setShowUnlinked] = useState(false)
   // A Find request, with the load it was made for: a canvas mounted by a later load never serves it.
@@ -485,6 +504,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hre
               focusRequest={focusRequest?.layoutKey === layoutKey ? focusRequest : null}
               fitSeq={fitSeq}
               fill={fill}
+              agentMarks={marks}
               label={t('workitems.graph.canvasLabel')}
               onHover={(h) => {
                 if (!h) {

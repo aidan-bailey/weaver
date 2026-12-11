@@ -1,0 +1,193 @@
+import type { APIRequestContext, Page } from '@playwright/test';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import { driveAgent, setUpAgentItem, startAgentAndWait } from '../../lib/loom';
+import {
+  clickNode,
+  hoverNode,
+  layoutCount,
+  nodeState,
+  pointerOnNode,
+  selectedNode,
+  viewportPoint,
+  visibleNodeCount,
+  waitReady,
+} from '../../lib/workItemGraph';
+
+// Agent marks on the work item graph (ADEVT-588): each session state draws its mark inside the dot,
+// a change restyles the node in place, and loom off or a failed session list draws none. Sessions
+// come from the loom stub (test/e2e/stubs/loom/server.mjs), driven through the API.
+
+type Item = { id: string; item_number: number; display_id: string };
+
+/**
+ * `count` items linked to one stub-mapped repository and assigned to testUser, so each may start an
+ * agent; each relates to the one before, so every node draws without the unlinked toggle.
+ */
+async function agentItems(request: APIRequestContext, testUser: TestUser, project: TestProject, count: number) {
+  const first = await setUpAgentItem(request, testUser, project);
+  const items: Item[] = [{ ...first.item, display_id: first.displayId }];
+  for (let i = 1; i < count; i++) {
+    const item = await api.createWorkItem(request, testUser.token, project.key, {
+      title: `Agent item ${i + 1}`, type: 'task', repository_ids: [first.repo.id], assignee_id: testUser.id,
+    });
+    await api.createRelation(request, testUser.token, project.key, item.item_number, {
+      target_display_id: items[i - 1].display_id,
+      relation_type: 'relates_to',
+    });
+    items.push(item);
+  }
+  return { repo: first.repo, items };
+}
+
+function agentMark(page: Page, displayId: string) {
+  return nodeState(page, displayId).then((n) => n?.agentMark);
+}
+
+/** Refetches the page's stale queries now (TanStack Query refetches on a visibility change), rather than at the next 30 s poll. */
+function refetchNow(page: Page) {
+  return page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+}
+
+test.describe('Work item graph: agent marks', () => {
+  test('each agent state draws its mark, at project and All level', async ({ page, request, testUser, testProject }) => {
+    const { repo, items } = await agentItems(request, testUser, testProject, 5);
+    const [working, waiting, finished, stalled, none] = items;
+    try {
+      for (const item of [working, waiting, finished, stalled]) {
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      }
+      await driveAgent(request, testUser, testProject.key, working.item_number, 'working');
+      await driveAgent(request, testUser, testProject.key, finished.item_number, 'finished');
+      await driveAgent(request, testUser, testProject.key, stalled.item_number, 'paused');
+
+      await page.goto(`/d/projects/${testProject.key}/graph`);
+      await waitReady(page);
+      await expect.poll(() => agentMark(page, working.display_id), { timeout: 15000 }).toBe('working');
+      await expect.poll(() => agentMark(page, waiting.display_id)).toBe('waiting');
+      await expect.poll(() => agentMark(page, finished.display_id)).toBe('finished');
+      await expect.poll(() => agentMark(page, stalled.display_id)).toBe('stalled');
+      expect(await agentMark(page, none.display_id)).toBeNull();
+
+      // A marked node still takes the pointer: the mark's layer leaves Sigma's picking pass whole.
+      await hoverNode(page, waiting.display_id);
+      await expect.poll(() => pointerOnNode(page)).toBe(true);
+      await clickNode(page, waiting.display_id);
+      await expect.poll(() => selectedNode(page)).toBe(waiting.display_id);
+
+      // The Items page's Graph view draws the same marks.
+      await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
+      await waitReady(page);
+      await expect.poll(() => agentMark(page, waiting.display_id), { timeout: 15000 }).toBe('waiting');
+
+      // The All level reads the global session list, paged to the end.
+      await page.goto('/d/graph');
+      await waitReady(page);
+      await expect.poll(() => agentMark(page, waiting.display_id), { timeout: 15000 }).toBe('waiting');
+      await expect.poll(() => agentMark(page, working.display_id)).toBe('working');
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test("a session's change restyles its node without a new layout", async ({ page, request, testUser, testProject }) => {
+    const { repo, items } = await agentItems(request, testUser, testProject, 2);
+    const [agent] = items;
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, agent.item_number);
+      await page.goto(`/d/projects/${testProject.key}/graph`);
+      await waitReady(page);
+      await expect.poll(() => agentMark(page, agent.display_id), { timeout: 15000 }).toBe('waiting');
+      expect(await layoutCount(page)).toBe(1);
+      const at = await viewportPoint(page, agent.display_id);
+      expect(at).not.toBeNull();
+      const stays = async () => {
+        expect(await layoutCount(page)).toBe(1);
+        const now = await viewportPoint(page, agent.display_id);
+        expect(now!.x).toBeCloseTo(at!.x, 0);
+        expect(now!.y).toBeCloseTo(at!.y, 0);
+      };
+
+      await driveAgent(request, testUser, testProject.key, agent.item_number, 'finished');
+      await refetchNow(page);
+      await expect.poll(() => agentMark(page, agent.display_id), { timeout: 45000 }).toBe('finished');
+      await stays();
+
+      // A refetch that adds an item which already has a session draws it with its mark, whichever of the
+      // items and sessions queries lands first.
+      const added = await api.createWorkItem(request, testUser.token, testProject.key, {
+        title: 'Added with an agent', type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      await api.createRelation(request, testUser.token, testProject.key, added.item_number, {
+        target_display_id: agent.display_id,
+        relation_type: 'relates_to',
+      });
+      await startAgentAndWait(request, testUser, testProject.key, added.item_number);
+      await refetchNow(page);
+      await expect.poll(() => agentMark(page, added.display_id), { timeout: 45000 }).toBe('waiting');
+      await stays();
+      await expect(page.getByText("Couldn't load the graph view")).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('with loom off the graph draws no marks and asks for no sessions', async ({ page, request, testUser, testProject }) => {
+    const { repo, items } = await agentItems(request, testUser, testProject, 2);
+    const [agent] = items;
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, agent.item_number);
+      // The API runs with loom on; the page learns of it from the public settings, rewritten here as off.
+      await page.route('**/api/v1/settings/public', async (route) => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, data: { ...body.data, loom_enabled: false } } });
+      });
+      const sessionLists: string[] = [];
+      page.on('request', (req) => {
+        const path = new URL(req.url()).pathname;
+        if (path === '/api/v1/agent-sessions' || path.endsWith(`/projects/${testProject.key}/agent-sessions`)) sessionLists.push(path);
+      });
+
+      const settingsRead = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/v1/settings/public'));
+      await page.goto(`/d/projects/${testProject.key}/graph`);
+      await settingsRead;
+      await waitReady(page);
+      expect(await agentMark(page, agent.display_id)).toBeNull();
+      await page.waitForTimeout(2000);
+      expect(sessionLists).toEqual([]);
+
+      await page.goto('/d/graph');
+      await waitReady(page);
+      expect(await agentMark(page, agent.display_id)).toBeNull();
+      await page.waitForTimeout(2000);
+      expect(sessionLists).toEqual([]);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a failed session list draws the graph without marks', async ({ page, request, testUser, testProject }) => {
+    const { repo, items } = await agentItems(request, testUser, testProject, 2);
+    const [agent] = items;
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, agent.item_number);
+      const listPath = `/projects/${testProject.key}/agent-sessions`;
+      await page.route(`**${listPath}`, (route) => route.fulfill({ status: 500, json: { error: 'boom' } }));
+      let failures = 0;
+      page.on('response', (r) => {
+        if (new URL(r.url()).pathname.endsWith(listPath) && r.status() === 500) failures += 1;
+      });
+
+      await page.goto(`/d/projects/${testProject.key}/graph`);
+      await waitReady(page);
+      // The query retries once; both attempts fail before the absence below means anything.
+      await expect.poll(() => failures, { timeout: 15000 }).toBeGreaterThanOrEqual(2);
+      expect(await agentMark(page, agent.display_id)).toBeNull();
+      expect(await visibleNodeCount(page)).toBe(2);
+      await expect(page.getByRole('alert').filter({ hasText: "Couldn't load the graph" })).toHaveCount(0);
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+});

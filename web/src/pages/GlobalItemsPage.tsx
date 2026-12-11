@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '@/contexts/AuthContext'
 import { useGlobalItemsFilters } from '@/hooks/useGlobalItemsFilters'
 import { useGlobalScope } from '@/hooks/useGlobalScope'
-import { useGlobalAgentSessions, useGlobalItems } from '@/hooks/useGlobal'
-import { useLoomSettings } from '@/hooks/useAgentSession'
+import { useGlobalAgentSessionsByItem, useGlobalItems } from '@/hooks/useGlobal'
 import { useColumnWidths } from '@/hooks/useColumnWidths'
 import { useInboxItems } from '@/hooks/useInbox'
 import { useListKeyboardNav } from '@/hooks/useListKeyboardNav'
@@ -28,7 +27,6 @@ import { WorkItemMobileCard } from '@/components/workitems/WorkItemMobileCard'
 import { useWorkItemColumns } from '@/components/workitems/useWorkItemColumns'
 import type { GlobalWorkItem } from '@/api/global'
 import type { GraphNode } from '@/utils/workItemGraph'
-import { sessionsByItem } from '@/utils/agentSession'
 import { getLocalizedError } from '@/utils/apiError'
 import { DEFAULT_ORDER, DEFAULT_SORT, categoryStatus, type ItemsViewMode } from '@/utils/globalItemsParams'
 import { itemPath } from '@/utils/globalView'
@@ -92,16 +90,7 @@ export function GlobalItemsPage() {
   }
 
   // Agent sessions span every page of the scope, so read them all.
-  const { enabled: loomEnabled } = useLoomSettings()
-  const agentSessionsQuery = useGlobalAgentSessions(scope, loomEnabled)
-  const { hasNextPage: moreSessions, isFetchingNextPage: fetchingSessions, fetchNextPage: fetchSessions } = agentSessionsQuery
-  useEffect(() => {
-    if (moreSessions && !fetchingSessions) void fetchSessions()
-  }, [moreSessions, fetchingSessions, fetchSessions])
-  const agentSessions = useMemo(
-    () => sessionsByItem(agentSessionsQuery.data?.pages.flatMap((page) => page.data)),
-    [agentSessionsQuery.data],
-  )
+  const agentSessions = useGlobalAgentSessionsByItem(scope)
 
   const { data: inboxData } = useInboxItems()
   const inboxByWorkItemId = useMemo(() => {
@@ -203,6 +192,7 @@ export function GlobalItemsPage() {
           query={graphQuery}
           layoutKey={graphLayoutKey(graphSource)}
           namespaceSlug={activeSlug ?? 'default'}
+          agentSessions={agentSessions}
           hrefFor={nodeHref}
           onOpen={(node, newTab) => {
             const href = nodeHref(node)

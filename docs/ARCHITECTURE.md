@@ -824,7 +824,7 @@ transition-action warnings and its error outlive a change of selection; it asks 
 confirm for a blocked item entering in progress, and saves with `updateWorkItem`. A node of the
 All-namespaces page can belong to any namespace, so the card's reads (workflow, members), the
 confirm's blocker list, the move and its invalidations all carry the node's namespace
-(`paneNamespace`). A selection also shows the item in the Agents dock through `showItem`
+(`paneNamespace`). A selection also shows the item in the Assistant and Agents dock through `showItem`
 (`web/src/contexts/DockContext.tsx`): it selects the item on the view the dock shows now, opens a
 closed dock from `lg` up, and never asks the chat lookup, which reopens a closed chat.
 

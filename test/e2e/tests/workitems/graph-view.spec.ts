@@ -176,7 +176,10 @@ test.describe('Graph view', () => {
     expect(await nodeState(page, blocker.display_id)).toMatchObject({ labelForced: false });
     const lit = [blocked.display_id, blocker.display_id].sort();
     expect(await highlightedNodes(page)).toEqual(lit);
-    expect(await pointerOnNode(page)).toBe(true);
+    // The selection opens the dock beside the page, which narrows the canvas and moves the node from
+    // under the pointer: point at it again.
+    await hoverNode(page, blocked.display_id);
+    await expect.poll(() => pointerOnNode(page)).toBe(true);
     await expect(tooltip).toBeHidden();
 
     // The selection's highlight outlasts the hover.
@@ -197,7 +200,9 @@ test.describe('Graph view', () => {
     await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
     await clickEmptyCanvas(page, [blocked.display_id, blocker.display_id]);
     await expect.poll(() => selectedNode(page)).toBeNull();
-    expect(await highlightedNodes(page)).toEqual([]);
+    // The pointer left the node with the click; Sigma resolves that leave a frame or more later.
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+    await expect.poll(() => highlightedNodes(page)).toEqual([]);
 
     // A double-click opens it here.
     await doubleClickNode(page, blocked.display_id);

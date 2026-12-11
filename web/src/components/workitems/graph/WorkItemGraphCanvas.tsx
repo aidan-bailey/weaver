@@ -587,6 +587,9 @@ export default function WorkItemGraphCanvas({
       showHover(null)
     })
     renderer.on('clickStage', () => handlers.current.onSelect(null))
+    // A click on the empty canvas within the double-click window of a node click arrives as this
+    // alone; it clears the selection too. Sigma's zoom on it stays.
+    renderer.on('doubleClickStage', () => handlers.current.onSelect(null))
     // The first click of a double-click arrives here and selects; Sigma reports the second as a
     // double-click only.
     renderer.on('clickNode', ({ node, event }) => {

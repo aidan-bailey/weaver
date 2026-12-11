@@ -90,3 +90,11 @@ Lessons from the memory graph on Sigma.js 4 (`web/src/components/repositories/me
 **Cause:** Sigma's mouse captor counts clicks: a second click within `doubleClickTimeout` (300 ms), anywhere on the canvas, emits only `doubleClick` (`doubleClickNode` or `doubleClickStage`), never `click`. The first click of a double-click does emit `clickNode`. Hover is resolved asynchronously, from a GPU picking read after a frame, so `enterNode` and `leaveNode` arrive some time after the pointer moves.
 
 **Rule:** wait out the double-click window before each separate click gesture (`clickNode`, `doubleClickNode` and `clickEmptyCanvas` in `test/e2e/lib/workItemGraph.ts` do), and wait for a hover change through something it changes: the work item graph's nodes set `cursor: 'pointer'`, so the canvas's `style.cursor` (`pointerOnNode`) shows when a hover has been resolved.
+
+## A selection that moves the canvas under the pointer
+
+**Symptom:** in a work item graph spec, a point measured right after a node click (the node's, the selection card's, the pointer's hover) is stale, or `pointerOnNode` reads `false` with the pointer never moved; a later click on a node selects the node next to it, or lands on the card.
+
+**Cause:** a selection shows the item in the dock (`showItem`, `web/src/contexts/DockContext.tsx`), which opens a closed dock from `lg` up for any user with a half of it, loom's included; the canvas narrows and Sigma redraws every node elsewhere. The card then covers part of the canvas, and in a small canvas two nodes can be drawn over each other.
+
+**Rule:** wait for `getByTestId('dock')` before measuring positions, re-point at a node after a selection before asserting a hover, select through `selectNode` (it clears a card that covers the node) or `findNode` (Find, for crowded graphs) in `test/e2e/lib/workItemGraph.ts`, and give a test that pans and measures the card a wide viewport (`test/e2e/tests/workitems/graph-select.spec.ts`).

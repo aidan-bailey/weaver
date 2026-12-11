@@ -346,6 +346,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
       if (!h.assistant && !h.agents) return
       const ref = refOfDockItem(item)
       commit(onSelect(stateRef.current, ref, chatIdFor(ref), displayRef.current.view))
+      // The list would cover the item the selection shows.
+      setListOpenLocal(false)
       if (!openRef.current && window.matchMedia('(min-width: 1024px)').matches) setOpen(true)
     },
     [commit, chatIdFor, setOpen],

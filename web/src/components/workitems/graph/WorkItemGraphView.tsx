@@ -1,11 +1,14 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { TFunction } from 'i18next'
-import { Ban } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
 import { Button } from '@/components/ui/Button'
 import { ChunkErrorBoundary } from '@/components/ui/ChunkErrorBoundary'
 import { Spinner } from '@/components/ui/Spinner'
+import { useDock } from '@/hooks/useDock'
+import { useGraphItemMove } from '@/hooks/useGraphItemMove'
 import { useResolvedTheme } from '@/hooks/useResolvedTheme'
 import { getLocalizedError } from '@/utils/apiError'
 import type { Point } from '@/utils/memoryGraphModel'
@@ -19,7 +22,8 @@ import {
   type WorkItemGraph,
 } from '@/utils/workItemGraph'
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
-import { fadeColor, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
+import { fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
+import { BlockedChip, GraphSelectionCard } from './GraphSelectionCard'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
 
@@ -38,6 +42,8 @@ export interface WorkItemGraphViewProps {
   /** The namespace of items that carry none of their own (the project page's). */
   namespaceSlug: string
   onOpen: (node: GraphNode, newTab: boolean) => void
+  /** The item page's address, for the selection card's Open item link. */
+  hrefFor: (node: GraphNode) => string
   /**
    * From `lg` up, take the room the parent leaves (a flex column, as `GRAPH_PAGE_CLASS` makes it)
    * and let the canvas fill it, instead of the canvas's 60% of the window. Below `lg` nothing changes.
@@ -187,6 +193,8 @@ function LegendItem({ swatch, children }: { swatch: ReactNode; children: ReactNo
 }
 
 const DOT = 'inline-block h-3 w-3 shrink-0 rounded-full'
+/** A priority mark as a legend swatch, as wide as a dot. */
+const GLYPH = 'inline-block w-3 shrink-0 text-center font-bold leading-none'
 
 /** A short line in a legend: solid or dashed, with an arrowhead or without. */
 function LineSwatch({ color, dashed, arrow }: { color: string; dashed?: boolean; arrow?: boolean }) {
@@ -229,6 +237,8 @@ function Legend({ colors }: { colors: WorkItemGraphColors }) {
       <LegendItem swatch={<span className={DOT} style={{ background: fadeColor(colors, colors.todo) }} />}>
         {t('workitems.graph.legend.standIn')}
       </LegendItem>
+      <LegendItem swatch={<span className={GLYPH}>{priorityMark('critical')}</span>}>{t('workitems.priorities.critical')}</LegendItem>
+      <LegendItem swatch={<span className={GLYPH}>{priorityMark('high')}</span>}>{t('workitems.priorities.high')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.subItemEdge} />}>{t('workitems.graph.legend.subItem')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.blocksEdge} arrow />}>{t('workitems.graph.legend.blocks')}</LegendItem>
       <LegendItem swatch={<LineSwatch color={colors.relatedEdge} dashed />}>{t('workitems.graph.legend.related')}</LegendItem>
@@ -256,6 +266,8 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
   const { node, point } = hover
   const links = useMemo(() => nodeLinks(graph, node.id), [graph, node.id])
   const status = t(`workitems.statuses.${node.status}`, { defaultValue: node.status })
+  // PriorityBadge's label, as text: the tooltip takes no pointer, so the badge's own tooltip can't show.
+  const priority = node.priority ? t(`workitems.priorities.${node.priority}`, { defaultValue: node.priority }) : null
   return (
     <div
       role="tooltip"
@@ -269,12 +281,8 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="font-mono font-semibold">{node.displayId}</span>
         <span className="text-gray-300">{status}</span>
-        {node.blocked && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-1.5 py-0.5 font-medium text-red-700 dark:bg-red-900/60 dark:text-red-300">
-            <Ban className="h-3 w-3" aria-hidden="true" />
-            {t('workitems.blocked.badge')}
-          </span>
-        )}
+        {priority && <span className="text-gray-300">{priority}</span>}
+        {node.blocked && <BlockedChip />}
       </div>
       <div className="break-words">{node.title}</div>
       {LINK_SECTIONS.map((key) => {
@@ -302,8 +310,10 @@ function NodeTooltip({ hover, graph }: { hover: Hover; graph: WorkItemGraph }) {
  * The component stays mounted while its query is in error, and says so in place: an error over a
  * drawn graph shows above it, and the graph stays.
  */
-export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fill = false }: WorkItemGraphViewProps) {
+export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, hrefFor, fill = false }: WorkItemGraphViewProps) {
   const { t, i18n } = useTranslation()
+  const move = useGraphItemMove()
+  const { showItem } = useDock()
   const theme = useResolvedTheme()
   const colors = useMemo(() => workItemGraphColors(theme), [theme])
   const data = query.data
@@ -320,6 +330,50 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
   // Where the canvas last drew the selected node; written synchronously by the canvas, never state.
   const selectedAtRef = useRef<{ point: Point; radius: number } | null>(null)
   const stageRef = useRef<HTMLDivElement>(null)
+  // The selection's ring and card, moved by `placeSelection` on every camera frame without a render.
+  const anchorRef = useRef<HTMLDivElement | null>(null)
+
+  /**
+   * Puts the anchor on the selected node's point, its card hung toward the stage's middle, and shifts
+   * the card back inside the stage where the stage is too small for it to hang clear of the node.
+   * Called on every camera frame: refs, DOM reads of the stage and card, and DOM writes only.
+   */
+  const placeSelection = useCallback(() => {
+    const el = anchorRef.current
+    const at = selectedAtRef.current
+    if (!el) return
+    if (!at) {
+      el.style.display = 'none'
+      return
+    }
+    const stage = stageRef.current
+    const width = stage?.clientWidth ?? 0
+    const height = stage?.clientHeight ?? 0
+    const left = at.point.x > width / 2
+    const above = at.point.y > height / 2
+    const off = at.radius + 10
+    el.dataset.left = String(left)
+    el.dataset.above = String(above)
+    // The ring sits 3 px outside the node's edge; the card's corner is radius + 10 px from its centre on each axis.
+    el.style.setProperty('--sel-d', `${2 * (at.radius + 3)}px`)
+    el.style.setProperty('--sel-off', `${off}px`)
+    el.style.transform = `translate(${at.point.x}px, ${at.point.y}px)`
+    el.style.display = ''
+    const card = el.querySelector<HTMLElement>('[role="group"]')
+    if (!card || !stage) return
+    const w = card.offsetWidth
+    const h = card.offsetHeight
+    const x = left ? at.point.x - off - w : at.point.x + off
+    const y = above ? at.point.y - off - h : at.point.y + off
+    el.style.setProperty('--sel-dx', `${Math.max(0, Math.min(x, width - w)) - x}px`)
+    el.style.setProperty('--sel-dy', `${Math.max(0, Math.min(y, height - h)) - y}px`)
+  }, [])
+
+  /** Selects a node (a click or Find) and shows it in the dock; clearing the selection leaves the dock alone. */
+  const select = (node: GraphNode) => {
+    setSelection({ layoutKey, id: node.id })
+    showItem({ namespace: node.namespaceSlug, projectKey: node.projectKey, itemNumber: node.itemNumber })
+  }
 
   // The selected node as the graph holds it now: none after a new load, once a refresh drops the
   // item, or while it is unlinked and the unlinked items are hidden.
@@ -331,10 +385,23 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
     if (selection && !selectedNode) setSelection(null)
   }, [selection, selectedNode])
 
+  // The card changes size with no camera frame (its menu opens, a move starts): place it again then.
+  const selectedId = selectedNode?.id
+  useEffect(() => {
+    const card = selectedId ? anchorRef.current?.querySelector('[role="group"]') : null
+    if (!card) return
+    const observer = new ResizeObserver(() => placeSelection())
+    observer.observe(card)
+    return () => observer.disconnect()
+  }, [selectedId, placeSelection])
+
   useEffect(() => {
     if (!hasSelection) return
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Escape in a text field (a filter box) is the field's.
+      const target = e.target
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select'))) return
       // An open dialog or menu takes the key for itself.
       if (document.querySelector('[role="dialog"], [role="menu"]')) return
       setSelection(null)
@@ -376,7 +443,8 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
     const shown = hover && hover.layoutKey === layoutKey ? hover : null
     const shownNode = shown ? graph.nodes.get(shown.node.id) : undefined
     body = (
-      <div ref={stageRef} className={fill ? 'relative lg:min-h-0 lg:flex-1' : 'relative'}>
+      // Clips the selection card to the canvas; the stage holds no sticky chrome.
+      <div ref={stageRef} className={fill ? 'relative overflow-hidden lg:min-h-0 lg:flex-1' : 'relative overflow-hidden'}>
         <ChunkErrorBoundary message={t('workitems.graph.loadFailed')} retryLabel={t('workitems.graph.retry')}>
           <Suspense
             fallback={
@@ -410,14 +478,40 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
               }}
               onOpen={onOpen}
               selectedId={selectedNode?.id ?? null}
-              onSelect={(node) => setSelection(node ? { layoutKey, id: node.id } : null)}
+              onSelect={(node) => (node ? select(node) : setSelection(null))}
               onSelectedMove={(at) => {
+                // Every camera frame, and with null while nothing is selected: refs and DOM writes only.
                 selectedAtRef.current = at
+                placeSelection()
               }}
             />
             <Legend colors={colors} />
           </Suspense>
         </ChunkErrorBoundary>
+        {selectedNode && (
+          <div
+            ref={(el) => {
+              anchorRef.current = el
+              placeSelection()
+            }}
+            data-testid="work-item-graph-selection"
+            className="group/sel absolute left-0 top-0"
+            style={{ display: 'none' }}
+          >
+            <div
+              data-testid="work-item-graph-ring"
+              className="pointer-events-none absolute h-(--sel-d) w-(--sel-d) -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-indigo-500"
+            />
+            <GraphSelectionCard
+              key={selectedNode.id}
+              node={selectedNode}
+              graph={graph}
+              href={hrefFor(selectedNode)}
+              move={move}
+              onClose={() => setSelection(null)}
+            />
+          </div>
+        )}
         {shown && shownNode && shownNode.id !== selectedNode?.id && <NodeTooltip hover={{ ...shown, node: shownNode }} graph={graph} />}
       </div>
     )
@@ -433,6 +527,24 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
           })}
         </p>
       )}
+      {move.dialog}
+      {move.error !== undefined && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/30 px-3 py-2 text-sm text-red-700 dark:text-red-300"
+        >
+          <span>{getLocalizedError(move.error, t, 'workitems.detail.updateError')}</span>
+          <button
+            type="button"
+            onClick={move.dismissError}
+            aria-label={t('common.close')}
+            className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-200 shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      <TransitionWarningsBanner messages={move.warnings} onDismiss={move.dismissWarnings} />
       {query.isError && graph && (
         <div role="alert" className="text-sm text-red-700 dark:text-red-400">
           {getLocalizedError(query.error, t, 'workitems.graph.loadError')}
@@ -444,7 +556,7 @@ export function WorkItemGraphView({ query, layoutKey, namespaceSlug, onOpen, fil
             graph={graph}
             onChoose={(node) => {
               if (graph.unlinked.has(node.id)) setShowUnlinked(true)
-              setSelection({ layoutKey, id: node.id })
+              select(node)
               focusSeq.current += 1
               setFocusRequest({ nodeId: node.id, seq: focusSeq.current, layoutKey })
             }}

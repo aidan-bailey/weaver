@@ -145,6 +145,21 @@ export function onPick(
   return { state: { ...wanting(s, item, 'pick'), override }, lookup: item }
 }
 
+/**
+ * A selection named an item (the graph): the dock shows it on the view it shows now (`view`) and never
+ * asks for its chat, since the lookup reopens a closed one. An open chat shows at once; on the
+ * assistant view an item with none shows as a draft (a bare item there would trigger the lookup), and
+ * on the agent view bare. The override stays, so the view shown does not flip.
+ */
+export function onSelect(s: TabState, item: AssistantItemRef, chatId: string | null, view: DockView): TabState {
+  const { override } = s
+  if (chatId !== null) return { ...showing(chatId), override }
+  if (view === 'agent') return bareItem(item, override)
+  if (sameItem(s.draft, item)) return { ...s, draftFrom: 'pick', beforeDraft: null }
+  const activeId = s.draft && s.draftFrom === 'route' ? s.beforeDraft : s.activeId
+  return { ...initialTabState, activeId, draft: item, draftFrom: 'pick', override }
+}
+
 /** The assistant view shows a bare item: ask for its chat, as a pick does. Any other state is left alone. */
 export function onAsk(s: TabState): RouteStep {
   if (!s.bare) return { state: s, lookup: null }

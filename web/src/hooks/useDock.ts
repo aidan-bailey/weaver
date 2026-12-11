@@ -23,6 +23,7 @@ const closedActions: DockActions = {
   toggleAgents: () => {},
   chooseView: () => {},
   showAgent: () => {},
+  showItem: () => {},
   setListOpen: () => {},
   toggleList: () => {},
   pickGeneral: () => {},

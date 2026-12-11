@@ -13,6 +13,7 @@ import { WorkItemFilters } from '@/components/workitems/WorkItemFilters'
 import { GRAPH_PAGE_CLASS, WorkItemGraphView } from '@/components/workitems/graph/WorkItemGraphView'
 import { DEFAULT_ORDER, DEFAULT_SORT, OPEN_CATEGORIES } from '@/utils/globalItemsParams'
 import { itemPath } from '@/utils/globalView'
+import type { GraphNode } from '@/utils/workItemGraph'
 import { openInNewWindow } from '@/utils/middleClick'
 
 /**
@@ -30,6 +31,11 @@ export function GlobalGraphPage() {
   const setPreferenceMutation = useSetPreference()
   const { data: showDatesPref } = usePreference<boolean>('showDates')
   const showDates = showDatesPref ?? true
+
+  /** A node's item page, through its own namespace. */
+  function nodeHref(node: GraphNode): string {
+    return itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+  }
 
   const graphSource = useMemo<GraphSource>(() => ({ kind: 'global', scope, filter: filters.itemFilter }), [scope, filters.itemFilter])
   // Waits until the URL carries the first visit's default status.
@@ -93,8 +99,9 @@ export function GlobalGraphPage() {
         query={graphQuery}
         layoutKey={graphLayoutKey(graphSource)}
         namespaceSlug={activeSlug ?? 'default'}
+        hrefFor={nodeHref}
         onOpen={(node, newTab) => {
-          const href = itemPath(node.namespaceSlug, node.projectKey, node.itemNumber)
+          const href = nodeHref(node)
           if (newTab) openInNewWindow(href)
           else navigate(href)
         }}

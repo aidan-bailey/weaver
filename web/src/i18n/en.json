@@ -523,6 +523,11 @@
   "workitems.graph.legend.subItem": "Sub-item of",
   "workitems.graph.legend.blocks": "Blocks",
   "workitems.graph.legend.related": "Relates to, duplicates, caused by",
+  "workitems.graph.card.label": "Selected item",
+  "workitems.graph.card.markDone": "Mark done",
+  "workitems.graph.card.moveTo": "Move to",
+  "workitems.graph.card.moving": "Moving to {{status}}…",
+  "workitems.graph.card.open": "Open item",
 
   "workitems.table.id": "ID",
   "workitems.table.type": "Type",

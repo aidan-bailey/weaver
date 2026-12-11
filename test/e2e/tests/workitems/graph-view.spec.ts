@@ -4,13 +4,19 @@ import { test, expect } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
   canvas,
+  clickEmptyCanvas,
+  clickNode,
   completeWorkItem,
   createBlockedPair,
+  doubleClickNode,
+  emptyCanvasPoint,
   highlightedNodes,
   hoverNode,
   layoutCount,
   nodePagePoint,
   nodeState,
+  pointerOnNode,
+  selectedNode,
   viewportPoint,
   visibleNodeCount,
   waitReady,
@@ -132,7 +138,13 @@ test.describe('Graph view', () => {
     expect(await layoutCount(page)).toBe(1);
   });
 
-  test('hovering shows the tooltip, and clicking opens the item', async ({ request, testUser, testProject, page, context }) => {
+  test('hovering shows the tooltip, a click selects, and a double-click opens the item', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+    context,
+  }) => {
     const { blocker, blocked } = await createBlockedPair(request, testUser.token, testProject.key);
 
     await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
@@ -156,8 +168,44 @@ test.describe('Graph view', () => {
     await opened.close();
     await expect(page).toHaveURL(/view=graph/);
 
-    // A plain click opens it here.
-    await page.mouse.click(point.x, point.y);
+    // A plain click selects it and stays on the graph; the selected node shows no tooltip.
+    await clickNode(page, blocked.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
+    await expect(page).toHaveURL(/view=graph/);
+    expect(await nodeState(page, blocked.display_id)).toMatchObject({ labelForced: true });
+    expect(await nodeState(page, blocker.display_id)).toMatchObject({ labelForced: false });
+    const lit = [blocked.display_id, blocker.display_id].sort();
+    expect(await highlightedNodes(page)).toEqual(lit);
+    // The selection opens the dock beside the page, which narrows the canvas and moves the node from
+    // under the pointer: point at it again.
+    await hoverNode(page, blocked.display_id);
+    await expect.poll(() => pointerOnNode(page)).toBe(true);
+    await expect(tooltip).toBeHidden();
+
+    // The selection's highlight outlasts the hover.
+    const empty = await emptyCanvasPoint(page, [blocked.display_id, blocker.display_id]);
+    await page.mouse.move(empty.x, empty.y);
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+    expect(await highlightedNodes(page)).toEqual(lit);
+    expect(await selectedNode(page)).toBe(blocked.display_id);
+
+    // Escape clears it.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    expect(await highlightedNodes(page)).toEqual([]);
+    expect(await nodeState(page, blocked.display_id)).toMatchObject({ labelForced: false });
+
+    // So does a click on the empty canvas.
+    await clickNode(page, blocked.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(blocked.display_id);
+    await clickEmptyCanvas(page, [blocked.display_id, blocker.display_id]);
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    // The pointer left the node with the click; Sigma resolves that leave a frame or more later.
+    await expect.poll(() => pointerOnNode(page)).toBe(false);
+    await expect.poll(() => highlightedNodes(page)).toEqual([]);
+
+    // A double-click opens it here.
+    await doubleClickNode(page, blocked.display_id);
     await expect(page).toHaveURL(new RegExp(`/d/projects/${testProject.key}/items/${blocked.item_number}$`));
   });
 
@@ -188,6 +236,7 @@ test.describe('Graph view', () => {
     await page.getByRole('option', { name: new RegExp(loner.display_id) }).click();
 
     await expect.poll(async () => (await nodeState(page, loner.display_id))?.visible).toBe(true);
+    await expect.poll(() => selectedNode(page)).toBe(loner.display_id);
     await expect.poll(() => highlightedNodes(page)).toContain(loner.display_id);
 
     // Find moves the camera to the match: once it is still, the match lies inside the canvas.
@@ -200,6 +249,11 @@ test.describe('Graph view', () => {
     expect(point!.x).toBeLessThanOrEqual(box!.width);
     expect(point!.y).toBeGreaterThanOrEqual(0);
     expect(point!.y).toBeLessThanOrEqual(box!.height);
+
+    // Hiding the unlinked items again drops the selection of one.
+    await page.getByLabel('Unlinked items (1)').uncheck();
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    expect(await highlightedNodes(page)).toEqual([]);
   });
 
   test('view=graph survives a reload, and a saved search made in Graph restores Graph', async ({
@@ -267,6 +321,8 @@ test.describe('Graph view', () => {
     await page.goto(`/d/projects/${testProject.key}/items?view=graph`);
     await waitReady(page);
     expect(await visibleNodeCount(page)).toBe(4);
+    await clickNode(page, d.display_id);
+    await expect.poll(() => selectedNode(page)).toBe(d.display_id);
 
     const fresh = await api.createWorkItem(request, testUser.token, testProject.key, { title: 'Fresh item', type: 'task' });
     await relate(a, fresh);
@@ -276,6 +332,8 @@ test.describe('Graph view', () => {
 
     await expect.poll(async () => (await nodeState(page, fresh.display_id))?.visible).toBe(true);
     await expect.poll(() => nodeState(page, d.display_id)).toBeNull();
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    expect(await highlightedNodes(page)).toEqual([]);
     expect(await layoutCount(page)).toBe(1);
   });
 

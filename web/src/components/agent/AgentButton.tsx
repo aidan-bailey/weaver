@@ -12,6 +12,8 @@ interface AgentButtonProps {
   projectKey: string
   itemNumber: number
   displayId: string
+  /** The item's namespace when it isn't the active one. */
+  namespace?: string
   /** The user may start a session (project owner, admin or member). */
   canStart: boolean
   /** The user is the item's assignee, which starting a session also needs. */
@@ -21,10 +23,10 @@ interface AgentButtonProps {
 }
 
 /** The header's agent control: Start agent, or a live session's status badge. */
-export function AgentButton({ projectKey, itemNumber, displayId, canStart, isAssignee, onOpen }: AgentButtonProps): ReactElement | null {
+export function AgentButton({ projectKey, itemNumber, displayId, namespace, canStart, isAssignee, onOpen }: AgentButtonProps): ReactElement | null {
   const { t } = useTranslation()
   const { enabled } = useLoomSettings()
-  const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false })
+  const { data: view } = useAgentSession(projectKey, itemNumber, { enabled, tabOpen: false, namespace })
   const [starting, setStarting] = useState(false)
   if (!enabled) return null
   const session = view?.session
@@ -49,6 +51,7 @@ export function AgentButton({ projectKey, itemNumber, displayId, canStart, isAss
         <StartAgentModal
           projectKey={projectKey}
           itemNumber={itemNumber}
+          namespace={namespace}
           displayId={displayId}
           onClose={() => setStarting(false)}
           onStarted={() => {

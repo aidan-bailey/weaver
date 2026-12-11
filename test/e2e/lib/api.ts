@@ -210,6 +210,7 @@ export async function getWorkItem(
   token: string,
   projectKey: string,
   itemNumber: number,
+  namespace = 'default',
 ): Promise<{
   id: string;
   display_id: string;
@@ -220,7 +221,7 @@ export async function getWorkItem(
   blocker_summary: { open: number };
   sub_item_summary?: { total: number; completed: number; blocked: number } | null;
 }> {
-  const res = await request.get(`${BASE_URL}/api/v1/default/projects/${projectKey}/items/${itemNumber}`, {
+  const res = await request.get(`${BASE_URL}/api/v1/${namespace}/projects/${projectKey}/items/${itemNumber}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok()) throw new Error(`Get work item failed (${res.status()}): ${await res.text()}`);

@@ -24,6 +24,7 @@ import {
   onLookupFailed,
   onPick,
   onRouteChange,
+  onSelect,
   onViewChosen,
   type DockView,
   type TabState,
@@ -346,6 +347,22 @@ export function DockProvider({ children }: { children: ReactNode }) {
     [chooseView, commit, chatIdFor, setOpen],
   )
 
+  // A selection (the graph) shows the item on the view the dock shows now. It never calls chooseView,
+  // lookUp or openItemConversation: the lookup endpoint reopens a closed chat. A closed dock opens
+  // only from lg up, where it does not cover the page the selection came from.
+  const showItem = useCallback(
+    (item: DockItem) => {
+      const h = halvesRef.current
+      if (!h.assistant && !h.agents) return
+      const ref = refOfDockItem(item)
+      commit(onSelect(stateRef.current, ref, chatIdFor(ref), displayRef.current.view))
+      // The list would cover the item the selection shows.
+      setListOpenLocal(false)
+      if (!openRef.current && window.matchMedia('(min-width: 1024px)').matches) setOpen(true)
+    },
+    [commit, chatIdFor, setOpen],
+  )
+
   const setListOpen = useCallback((v: boolean) => setListOpenLocal(v), [])
   const toggleList = useCallback(() => {
     if (!openRef.current) setOpen(true)
@@ -429,11 +446,11 @@ export function DockProvider({ children }: { children: ReactNode }) {
   // One value per context, so a poll that changes the lists re-renders only their readers.
   const actions = useMemo<DockActions>(
     () => ({
-      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
       adoptDraft, setExtras, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     }),
     [
-      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
+      setOpen, toggleAssistant, toggleAgents, chooseView, showAgent, showItem, setListOpen, toggleList, pickGeneral, pickRow, closeChat,
       adoptDraft, retryTabs, openWithPrefill, clearPrefill, getDraft, saveDraft, setPinFolded,
     ],
   )

@@ -5,6 +5,7 @@ import * as api from '../../lib/api';
 import { createLoggedInUser, sendAgentReply, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
 import { createAssistantAdmin, resetDock, setAssistantEnabled, stubLive, stubTurns, type StubTurn } from '../../lib/assistant';
 import { reloadReadingPreferences } from '../../lib/preferences';
+import { clickNode, selectNode, selectedNode, waitReady } from '../../lib/workItemGraph';
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5173';
 
@@ -507,6 +508,73 @@ test.describe('AI assistant (admin)', () => {
     await openList(panel);
     await expect(list.getByTestId('dock-row')).toHaveCount(1);
     await expect(row(list, 'general')).toHaveAttribute('aria-current', 'true');
+  });
+
+  test('the dock follows the selection, keeps its view, and creates no chat', async ({ page, request }) => {
+    await freshChat(request);
+    const one = await itemIn(request, 'Graph one');
+    const two = await itemIn(request, 'Graph two', one.key);
+    const three = await itemIn(request, 'Graph three', one.key);
+    // Lines, so the graph draws all three.
+    for (const other of [two, three]) {
+      await api.createRelation(request, specAdmin().token, one.key, other.number, { target_display_id: one.displayId, relation_type: 'relates_to' });
+    }
+    // Item two had a chat, now closed: a selection must not reopen it.
+    await openItemChat(request, two.key, two.number);
+    await closeItemChats(request);
+    const headers = { Authorization: `Bearer ${specAdmin().token}` };
+    const itemChats = async () => {
+      const res = await request.get(`${BASE_URL}/api/v1/assistant/conversations`, { headers });
+      expect(res.ok()).toBe(true);
+      return ((await res.json()).data as { id: string; kind: string }[]).filter((c) => c.kind === 'item').map((c) => c.id);
+    };
+    expect(await itemChats()).toEqual([]);
+
+    const chatRequests: string[] = [];
+    page.on('request', (r) => {
+      const path = new URL(r.url()).pathname;
+      if (path.startsWith('/api/v1/assistant/conversations/items')) chatRequests.push(`${r.method()} ${path}`);
+    });
+    await page.goto(`/d/projects/${one.key}/graph`);
+    await waitReady(page);
+    const panel = page.getByTestId('dock');
+    await expect(panel).toBeHidden();
+
+    // A closed dock opens on its kept view, the Assistant's, with the item as a draft.
+    await selectNode(page, one.displayId);
+    await expect(panel).toBeVisible();
+    await expect(topLine(panel)).toHaveText(`${one.displayId} Graph one`);
+    await expect(switchOf(panel).assistant).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByTestId('assistant-context')).toContainText(`Chat about ${one.displayId}`);
+
+    await selectNode(page, two.displayId);
+    await expect(topLine(panel)).toHaveText(`${two.displayId} Graph two`);
+    // A selection made with the list open closes it, so the item shows. The card's Close clears the
+    // selection first, so no card covers the next node and no Escape reaches the list.
+    await page.getByTestId('work-item-graph-card').getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(page.getByTestId('work-item-graph-card')).toBeHidden();
+    await expect(topLine(panel)).toHaveText(`${two.displayId} Graph two`);
+    await openList(panel);
+    await clickNode(page, three.displayId);
+    await expect.poll(() => selectedNode(page)).toBe(three.displayId);
+    await expect(panel.getByTestId('dock-list')).toBeHidden();
+    await expect(topLine(panel)).toHaveText(`${three.displayId} Graph three`);
+
+    // The view the user chose stays.
+    await switchOf(panel).agent.click();
+    await expect(switchOf(panel).agent).toHaveAttribute('aria-pressed', 'true');
+    await selectNode(page, one.displayId);
+    await expect(topLine(panel)).toHaveText(`${one.displayId} Graph one`);
+    await expect(switchOf(panel).agent).toHaveAttribute('aria-pressed', 'true');
+
+    // Clearing the selection leaves the dock on its item.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => selectedNode(page)).toBeNull();
+    await expect(topLine(panel)).toHaveText(`${one.displayId} Graph one`);
+
+    await page.waitForTimeout(2000);
+    expect(chatRequests).toEqual([]);
+    expect(await itemChats()).toEqual([]);
   });
 
   test('an item chat keeps its own history and context while the user works elsewhere', async ({ page, request }) => {

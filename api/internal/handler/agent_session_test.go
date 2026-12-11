@@ -1449,3 +1449,41 @@ func TestAgentSessionStart_EnvFileSwitchAndPrompt(t *testing.T) {
 		t.Fatalf("no variables, no section:\n%s", req.Prompt)
 	}
 }
+
+// TestAgentSessionStart_AgentBotCantPickEnv: the agent bot, assigned to the
+// item (it can assign itself through update_items), may start a session but
+// never choose its variables; a start without env gets the defaults.
+func TestAgentSessionStart_AgentBotCantPickEnv(t *testing.T) {
+	botInfo := func(e *ashEnv) *model.AuthInfo {
+		info := e.starter(model.ProjectRoleMember)
+		info.Email = "Agent@Example.com" // the configured agent user, matched case-insensitively
+		info.KeyType = model.KeyTypeUser
+		return info
+	}
+
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"env":["R_ONLY"]}`, botInfo(e))
+	if w.Code != http.StatusForbidden || ashErrorKey(t, w) != "agent_env_agent_refused" {
+		t.Fatalf("bot start with env: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+
+	e = newASHEnv(t, true)
+	e.seedEnv(t)
+	w = e.serve(http.MethodPost, ashBase+"/", `{"env":[]}`, botInfo(e))
+	if w.Code != http.StatusForbidden || ashErrorKey(t, w) != "agent_env_agent_refused" {
+		t.Fatalf("bot start with env []: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+
+	e = newASHEnv(t, true)
+	e.seedEnv(t)
+	w = e.serve(http.MethodPost, ashBase+"/", `{}`, botInfo(e))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("bot start without env: %d %s", w.Code, w.Body.String())
+	}
+	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "CLASH,N_DEF,R_ONLY" {
+		t.Fatalf("a bot start gets the defaults: %q", got)
+	}
+}

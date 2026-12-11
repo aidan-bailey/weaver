@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -137,4 +138,200 @@ func TestResolveAgentEnvPicks(t *testing.T) {
 			t.Fatalf("300 picks pass: %v", err)
 		}
 	})
+}
+
+// aeFakeStore is an AgentEnvStore for the service's own tests: it answers
+// ListInReach with vars (repository, project, namespace, in that order, as the
+// real query sorts), DefaultNames with defaults and SessionByAPIKey with
+// session, and counts every call.
+type aeFakeStore struct {
+	vars       []model.AgentEnvVar
+	defaults   []string
+	session    *model.AgentEnvSession
+	sessionErr error
+	reachErr   error
+	defaultErr error
+	calls      int
+}
+
+func (f *aeFakeStore) ListByOwner(context.Context, string, uuid.UUID) ([]model.AgentEnvVar, error) {
+	f.calls++
+	return nil, nil
+}
+func (f *aeFakeStore) Create(context.Context, *model.AgentEnvVar) error { f.calls++; return nil }
+func (f *aeFakeStore) Update(context.Context, string, uuid.UUID, string, *model.AgentEnvVar) error {
+	f.calls++
+	return nil
+}
+func (f *aeFakeStore) Delete(context.Context, string, uuid.UUID, string) error { f.calls++; return nil }
+func (f *aeFakeStore) ListInReach(context.Context, *uuid.UUID, uuid.UUID, *uuid.UUID) ([]model.AgentEnvVar, error) {
+	f.calls++
+	return f.vars, f.reachErr
+}
+func (f *aeFakeStore) Candidates(context.Context, uuid.UUID, uuid.UUID) ([]model.AgentEnvVar, error) {
+	f.calls++
+	return nil, nil
+}
+func (f *aeFakeStore) DefaultNames(context.Context, uuid.UUID) ([]string, error) {
+	f.calls++
+	return f.defaults, f.defaultErr
+}
+func (f *aeFakeStore) ReplaceDefaultNames(context.Context, uuid.UUID, []string) error {
+	f.calls++
+	return nil
+}
+func (f *aeFakeStore) SessionByAPIKey(context.Context, uuid.UUID) (*model.AgentEnvSession, error) {
+	f.calls++
+	if f.sessionErr != nil {
+		return nil, f.sessionErr
+	}
+	return f.session, nil
+}
+
+// aeCipher "encrypts" by prefixing enc:, and fails on a value without it.
+type aeCipher struct{}
+
+func (aeCipher) Encrypt(p string) (string, error) { return "enc:" + p, nil }
+func (aeCipher) Decrypt(e string) (string, error) {
+	if !strings.HasPrefix(e, "enc:") {
+		return "", errors.New("bad ciphertext")
+	}
+	return strings.TrimPrefix(e, "enc:"), nil
+}
+
+func aeVar(scope, name, value string, secret bool) model.AgentEnvVar {
+	return model.AgentEnvVar{Scope: scope, Name: name, ValueEnc: "enc:" + value, Secret: secret}
+}
+
+func TestAgentEnvOptions(t *testing.T) {
+	ctx := context.Background()
+	ns, project, repo := uuid.New(), uuid.New(), uuid.New()
+	store := &aeFakeStore{
+		vars: []model.AgentEnvVar{
+			aeVar(model.AgentEnvScopeRepository, "CLASH", "r", true),
+			aeVar(model.AgentEnvScopeRepository, "R_ONLY", "r", false),
+			aeVar(model.AgentEnvScopeProject, "CLASH", "p", true),
+			aeVar(model.AgentEnvScopeProject, "P_DEF", "p", true),
+			aeVar(model.AgentEnvScopeProject, "P_OFF", "p", false),
+			aeVar(model.AgentEnvScopeNamespace, "N_DEF", "n", true),
+			aeVar(model.AgentEnvScopeNamespace, "N_OFF", "n", true),
+		},
+		defaults: []string{"P_DEF", "N_DEF", "CLASH", "GONE"},
+	}
+	svc := NewAgentEnvService(AgentEnvDeps{Store: store, Cipher: aeCipher{}})
+	got, err := svc.Options(ctx, &ns, project, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, o := range got {
+		lines = append(lines, fmt.Sprintf("%s/%s/secret=%v/default=%v", o.Name, o.Scope, o.Secret, o.Default))
+	}
+	want := []string{
+		"CLASH/repository/secret=true/default=true",
+		"N_DEF/namespace/secret=true/default=true",
+		"N_OFF/namespace/secret=true/default=false",
+		"P_DEF/project/secret=true/default=true",
+		"P_OFF/project/secret=false/default=false",
+		"R_ONLY/repository/secret=false/default=true", // a repository's own variable is always a default
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("options:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+
+	empty, err := NewAgentEnvService(AgentEnvDeps{Store: &aeFakeStore{}, Cipher: aeCipher{}}).Options(ctx, nil, project, repo)
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("nothing in reach: %#v, %v", empty, err)
+	}
+
+	boom := errors.New("db down")
+	for name, f := range map[string]*aeFakeStore{"reach": {reachErr: boom}, "defaults": {defaultErr: boom}} {
+		if _, err := NewAgentEnvService(AgentEnvDeps{Store: f, Cipher: aeCipher{}}).Options(ctx, &ns, project, repo); !errors.Is(err, boom) {
+			t.Errorf("%s error: %v", name, err)
+		}
+	}
+}
+
+func TestAgentEnvSessionEnv_RefusedBeforeAnyStoreCall(t *testing.T) {
+	keyID := uuid.New()
+	cases := map[string]*model.AuthInfo{
+		"no auth":         nil,
+		"a login":         {UserID: uuid.New()},
+		"a system key":    {KeyType: model.KeyTypeSystem, KeyID: keyID, GlobalRole: model.RoleAdmin},
+		"a user key, nil": {KeyType: model.KeyTypeUser},
+	}
+	for name, info := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := &aeFakeStore{session: &model.AgentEnvSession{EnvNames: []string{"A"}}}
+			_, err := NewAgentEnvService(AgentEnvDeps{Store: store, Cipher: aeCipher{}}).SessionEnv(context.Background(), info)
+			if !errors.Is(err, model.ErrNotFound) || asKey(err) != "agent_env_session_not_found" {
+				t.Fatalf("got %v", err)
+			}
+			if store.calls != 0 {
+				t.Fatalf("the store was called %d times before the refusal", store.calls)
+			}
+		})
+	}
+}
+
+func TestAgentEnvSessionEnv(t *testing.T) {
+	ctx := context.Background()
+	info := &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser, KeyID: uuid.New()}
+	ns, repo := uuid.New(), uuid.New()
+	sess := &model.AgentEnvSession{RowID: uuid.New(), ProjectID: uuid.New(), NamespaceID: &ns, RepositoryID: &repo,
+		EnvNames: []string{"ZED", "CLASH", "GONE", "ZED", "ALPHA"}}
+	store := &aeFakeStore{session: sess, vars: []model.AgentEnvVar{
+		aeVar(model.AgentEnvScopeRepository, "CLASH", "from-repo", true),
+		aeVar(model.AgentEnvScopeProject, "ZED", "zed", false),
+		aeVar(model.AgentEnvScopeProject, "UNPICKED", "nope", true),
+		aeVar(model.AgentEnvScopeNamespace, "CLASH", "from-ns", true),
+		aeVar(model.AgentEnvScopeNamespace, "ALPHA", "", true),
+	}}
+	got, err := NewAgentEnvService(AgentEnvDeps{Store: store, Cipher: aeCipher{}}).SessionEnv(ctx, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got.Variables) != "[{ALPHA } {CLASH from-repo} {ZED zed}]" || fmt.Sprint(got.Missing) != "[GONE]" {
+		t.Fatalf("variables %v, missing %v", got.Variables, got.Missing)
+	}
+
+	empty, err := NewAgentEnvService(AgentEnvDeps{Store: &aeFakeStore{session: &model.AgentEnvSession{}}, Cipher: aeCipher{}}).SessionEnv(ctx, info)
+	if err != nil || empty.Variables == nil || empty.Missing == nil {
+		t.Fatalf("no names: %#v, %v", empty, err)
+	}
+
+	_, err = NewAgentEnvService(AgentEnvDeps{Store: &aeFakeStore{sessionErr: model.ErrNotFound}, Cipher: aeCipher{}}).SessionEnv(ctx, info)
+	if asKey(err) != "agent_env_session_not_found" {
+		t.Fatalf("no session: %v", err)
+	}
+	boom := errors.New("db down")
+	if _, err := NewAgentEnvService(AgentEnvDeps{Store: &aeFakeStore{sessionErr: boom}, Cipher: aeCipher{}}).SessionEnv(ctx, info); !errors.Is(err, boom) {
+		t.Fatalf("session lookup error: %v", err)
+	}
+	if _, err := NewAgentEnvService(AgentEnvDeps{Store: &aeFakeStore{session: sess, reachErr: boom}, Cipher: aeCipher{}}).SessionEnv(ctx, info); !errors.Is(err, boom) {
+		t.Fatalf("reach error: %v", err)
+	}
+
+	bad := &aeFakeStore{session: sess, vars: []model.AgentEnvVar{
+		aeVar(model.AgentEnvScopeProject, "ZED", "zed", false),
+		{Scope: model.AgentEnvScopeRepository, Name: "CLASH", ValueEnc: "garbled", Secret: true},
+	}}
+	_, err = NewAgentEnvService(AgentEnvDeps{Store: bad, Cipher: aeCipher{}}).SessionEnv(ctx, info)
+	if !errors.Is(err, ErrAgentEnvUndecryptable) || asKey(err) != "agent_env_decrypt_failed" || strings.Contains(err.Error(), "zed") {
+		t.Fatalf("undecryptable: %v", err)
+	}
+}
+
+// TestAgentEnvManage_UnknownScope: a scope no route sends is a programming
+// error, a 500, not the caller's 400.
+func TestAgentEnvManage_UnknownScope(t *testing.T) {
+	store := &aeFakeStore{}
+	admin := &model.AuthInfo{UserID: uuid.New(), GlobalRole: model.RoleAdmin}
+	_, err := NewAgentEnvService(AgentEnvDeps{Store: store, Cipher: aeCipher{}}).List(context.Background(), admin, AgentEnvScopeRef{Scope: "galaxy"})
+	if err == nil || errors.Is(err, model.ErrValidation) || !strings.Contains(err.Error(), `"galaxy"`) {
+		t.Fatalf("got %v", err)
+	}
+	if store.calls != 0 {
+		t.Fatalf("the store was called %d times", store.calls)
+	}
 }

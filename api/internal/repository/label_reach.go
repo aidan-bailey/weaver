@@ -261,9 +261,10 @@ func (r *LabelRepository) UnlinkRepo(ctx context.Context, itemID, repoID uuid.UU
 }
 
 // DeleteRepo soft-deletes the repository and hard-deletes its labels, with
-// their attachments, and its environment variables and default names, in one transaction. It returns the live items that
-// carried one of the labels, and model.ErrNotFound when the repository is
-// unknown or already deleted (its labels are then kept).
+// their attachments, and its agent environment variables and default names,
+// in one transaction. It returns the live items that carried one of the
+// labels, and model.ErrNotFound when the repository is unknown or already
+// deleted (its labels are then kept).
 func (r *LabelRepository) DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]model.ItemRef, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {

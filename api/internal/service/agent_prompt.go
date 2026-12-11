@@ -51,6 +51,13 @@ type agentPromptData struct {
 	EnvMore int
 }
 
+// agentEnvPromptList is the prompt's list of variable names: the first
+// agentEnvPromptMax of names joined with ", ", and how many it leaves out.
+func agentEnvPromptList(names []string) (list string, more int) {
+	listed := names[:min(len(names), agentEnvPromptMax)]
+	return strings.Join(listed, ", "), len(names) - len(listed)
+}
+
 // agentPromptLabel is one label of the item, as the prompt lists it.
 type agentPromptLabel struct {
 	Name, Description string

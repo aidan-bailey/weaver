@@ -1842,3 +1842,43 @@ func TestAgentStart_EnvPromptCutsLongLists(t *testing.T) {
 		t.Fatalf("names %d, prompt:\n%s", len(e.sessions.rows[row.ID].EnvNames), prompt)
 	}
 }
+
+func TestAgentStart_AgentBotCantPickEnv(t *testing.T) {
+	ctx := context.Background()
+	opts := []AgentEnvOption{{Name: "DEF", Scope: model.AgentEnvScopeRepository, Default: true}, {Name: "OFF", Scope: model.AgentEnvScopeProject}}
+	newSvc := func(e *asEnv) *AgentSessionService {
+		d := e.deps(e.loom)
+		d.Env = asFakeEnvOptions{opts: opts}
+		return NewAgentSessionService(d)
+	}
+	bot := func(e *asEnv) *model.AuthInfo {
+		info := e.starter(model.ProjectRoleMember)
+		info.Email = "AGENT@example.com"
+		return info
+	}
+
+	e := newASEnv(t)
+	_, err := newSvc(e).Start(ctx, bot(e), "PROJ", 23, StartAgentInput{Env: []string{"OFF"}, EnvPicked: true})
+	if !errors.Is(err, model.ErrForbidden) || asKey(err) != "agent_env_agent_refused" {
+		t.Fatalf("bot start with picks: %v", err)
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.minted) != 0 || len(e.loom.created) != 0 {
+		t.Fatal("a refused start must leave no row, mint no key and create no loom session")
+	}
+
+	e = newASEnv(t)
+	row, err := newSvc(e).Start(ctx, bot(e), "PROJ", 23, StartAgentInput{})
+	if err != nil {
+		t.Fatalf("bot start without picks: %v", err)
+	}
+	if got := strings.Join(e.sessions.rows[row.ID].EnvNames, ","); got != "DEF" {
+		t.Fatalf("a bot start gets the defaults: %q", got)
+	}
+
+	// A person's start with picks is untouched.
+	e = newASEnv(t)
+	row, err = newSvc(e).Start(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{Env: []string{"OFF"}, EnvPicked: true})
+	if err != nil || strings.Join(e.sessions.rows[row.ID].EnvNames, ",") != "OFF" {
+		t.Fatalf("a person's picks: %v", err)
+	}
+}

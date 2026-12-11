@@ -281,8 +281,7 @@ func handleAgentEnvError(w http.ResponseWriter, r *http.Request, err error, logM
 		writeErrorFromService(w, http.StatusBadRequest, CodeValidationError, err)
 	case errors.Is(err, model.ErrConflict):
 		writeErrorFromService(w, http.StatusConflict, CodeConflict, err)
-	case errors.Is(err, service.ErrAgentEnvUndecryptable):
-		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)
+	case errors.Is(err, service.ErrAgentEnvUndecryptable): // the service logged the variable and its owner
 		writeErrorFromService(w, http.StatusInternalServerError, CodeInternalError, err)
 	default:
 		log.Ctx(r.Context()).Error().Err(err).Msg(logMsg)

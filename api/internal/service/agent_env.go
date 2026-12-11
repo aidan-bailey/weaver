@@ -145,6 +145,13 @@ func agentEnvNameTaken(name string) error {
 		name+" is already a variable here", map[string]string{"name": name})
 }
 
+// errAgentEnvAgentRefused refuses the agent bot a route that reads, changes or
+// chooses agent environment variables.
+func errAgentEnvAgentRefused() error {
+	return model.NewKeyedError(model.ErrForbidden, "agent_env_agent_refused",
+		"an agent can't read, change or choose agent environment variables", nil)
+}
+
 func agentEnvNotFound(name string) error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_env_not_found",
 		"there is no variable "+name+" here", map[string]string{"name": name})
@@ -160,8 +167,7 @@ func agentEnvNotFound(name string) error {
 // repository is loaded, so a stranger learns nothing of which repositories exist.
 func (s *AgentEnvService) manage(ctx context.Context, info *model.AuthInfo, ref AgentEnvScopeRef) (agentEnvOwner, error) {
 	if s.agentUserEmail != "" && strings.EqualFold(info.Email, s.agentUserEmail) {
-		return agentEnvOwner{}, model.NewKeyedError(model.ErrForbidden, "agent_env_agent_refused",
-			"an agent can't read or change agent environment variables", nil)
+		return agentEnvOwner{}, errAgentEnvAgentRefused()
 	}
 	if info.IsSystemKey() {
 		return agentEnvOwner{}, model.ErrForbidden
@@ -205,7 +211,7 @@ func (s *AgentEnvService) manage(ctx context.Context, info *model.AuthInfo, ref 
 		}
 		return agentEnvOwner{Scope: ref.Scope, ID: project.ID, NamespaceID: project.NamespaceID}, nil
 	}
-	return agentEnvOwner{}, fmt.Errorf("unknown agent env scope %q: %w", ref.Scope, model.ErrValidation)
+	return agentEnvOwner{}, fmt.Errorf("unknown agent env scope %q", ref.Scope) // a programming error: a 500
 }
 
 func (s *AgentEnvService) requireNamespaceManager(ctx context.Context, info *model.AuthInfo, nsID uuid.UUID, isAdmin bool) error {

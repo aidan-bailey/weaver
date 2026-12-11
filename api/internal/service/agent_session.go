@@ -494,6 +494,12 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	if err != nil {
 		return nil, err
 	}
+	// The agent bot may start a session (on an item it assigned itself) but
+	// never choose its variables: it gets the repository's defaults, so a
+	// prompt-injected session can't hand a sibling a variable nobody picked.
+	if in.EnvPicked && s.agentUserEmail != "" && strings.EqualFold(info.Email, s.agentUserEmail) {
+		return nil, errAgentEnvAgentRefused()
+	}
 	if item.AssigneeID == nil || *item.AssigneeID != info.UserID {
 		return nil, errAgentNotAssignee()
 	}
@@ -545,9 +551,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		TransitionPrompt: transitionPrompt,
 		PostOutput:       in.PostOutput && transitionPrompt != "",
 	}
-	listed := envNames[:min(len(envNames), agentEnvPromptMax)]
-	data.EnvList = strings.Join(listed, ", ")
-	data.EnvMore = len(envNames) - len(listed)
+	data.EnvList, data.EnvMore = agentEnvPromptList(envNames)
 	if repo.DefaultBranch != nil {
 		data.DefaultBranch = *repo.DefaultBranch
 	}
@@ -633,15 +637,14 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 	return row, nil
 }
 
-// pickRepo returns the repository to run in: the item's only linked
-// repository, which must have a loom workspace and, when id is set, be id. An
-// item linked to more than one repository is refused: a session works in one
-// repository, so such an item is split into one item per repository first.
 // LaunchOptions returns loom's accounts, default account and plan usage for
 // the loom workspace of the item's repository (repoID, optional, as for
-// Start), for the Start dialog's account picker. Requires project
-// owner/admin/member; unlike Start, the caller need not be the assignee,
-// since reading the options starts nothing.
+// Start), for the Start dialog's account picker, and in Env the variables in
+// reach of a session there: the effective list (a repository's variable over
+// a project's over a namespace's of one name), each marked Default when the
+// session gets it without a pick. Requires project owner/admin/member; unlike
+// Start, the caller need not be the assignee, since reading the options
+// starts nothing.
 func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, repoID *uuid.UUID) (*AgentLaunchOptions, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()
@@ -689,6 +692,10 @@ func optionalString(s string) *string {
 	return &s
 }
 
+// pickRepo returns the repository to run in: the item's only linked
+// repository, which must have a loom workspace and, when id is set, be id. An
+// item linked to more than one repository is refused: a session works in one
+// repository, so such an item is split into one item per repository first.
 func (s *AgentSessionService) pickRepo(ctx context.Context, project *model.Project, item *model.WorkItem, id *uuid.UUID) (*model.SourceRepo, error) {
 	links, err := s.repoLinks.ListByWorkItem(ctx, item.ID, project.ID)
 	if err != nil {

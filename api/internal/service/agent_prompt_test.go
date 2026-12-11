@@ -267,14 +267,38 @@ func TestRenderAgentPrompt_EnvSectionCutsLongLists(t *testing.T) {
 	for i := range names {
 		names[i] = fmt.Sprintf("VAR_%02d", i)
 	}
-	listed := names[:min(len(names), agentEnvPromptMax)]
 	d := goldenPromptData()
-	d.EnvList, d.EnvMore = strings.Join(listed, ", "), len(names)-len(listed)
+	d.EnvList, d.EnvMore = agentEnvPromptList(names)
 	got, err := renderAgentPrompt(d)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(got, "VAR_49") || strings.Contains(got, "VAR_50") || !strings.Contains(got, "and 10 more.") {
 		t.Fatalf("the first 50 are listed and 10 are counted:\n%s", got)
+	}
+}
+
+func TestAgentEnvPromptList(t *testing.T) {
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("VAR_%02d", i)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		n, listed, more int
+	}{{0, 0, 0}, {50, 50, 0}, {60, 50, 10}} {
+		list, more := agentEnvPromptList(names(tc.n))
+		got := 0
+		if list != "" {
+			got = len(strings.Split(list, ", "))
+		}
+		if got != tc.listed || more != tc.more {
+			t.Errorf("%d names: listed %d, more %d; want %d, %d", tc.n, got, more, tc.listed, tc.more)
+		}
+		if tc.n > 0 && !strings.HasPrefix(list, "VAR_00, VAR_01") {
+			t.Errorf("%d names: the list keeps the order: %q", tc.n, list)
+		}
 	}
 }

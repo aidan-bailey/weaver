@@ -323,4 +323,28 @@ func TestDB_AgentEnv_SessionByAPIKey(t *testing.T) {
 	if n := countRows(t, db, `SELECT count(*) FROM loom_sessions WHERE id = $1 AND env_names = '{}'`, bare.ID); n != 1 {
 		t.Errorf("nil EnvNames did not store {}")
 	}
+
+	// A session row with no source repository reads back RepositoryID nil.
+	var bareKey uuid.UUID
+	if err := db.QueryRow(`INSERT INTO api_keys (user_id, name, key_hash, key_prefix) VALUES ($1, 'agent', 'hash-2', 'wv_2') RETURNING id`, w.User).Scan(&bareKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.SetAPIKey(ctx, bare.ID, bareKey); err != nil {
+		t.Fatal(err)
+	}
+	got, err = env.SessionByAPIKey(ctx, bareKey)
+	if err != nil {
+		t.Fatalf("SessionByAPIKey without a repository: %v", err)
+	}
+	if got.RowID != bare.ID || got.ProjectID != w.P2 || got.RepositoryID != nil || got.EnvNames == nil || len(got.EnvNames) != 0 {
+		t.Errorf("SessionByAPIKey without a repository = %+v, want row %s, project %s, no repository, names []", got, bare.ID, w.P2)
+	}
+
+	// Once the item's project is soft-deleted, its live session's key finds nothing.
+	if _, err := db.Exec(`UPDATE projects SET deleted_at = now() WHERE id = $1`, w.P2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.SessionByAPIKey(ctx, bareKey); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("deleted project: err = %v, want ErrNotFound", err)
+	}
 }

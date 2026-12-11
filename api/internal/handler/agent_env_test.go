@@ -123,8 +123,8 @@ func (f *fakeAgentEnvStore) Delete(_ context.Context, scope string, owner uuid.U
 
 // ListInReach returns the variables of the namespace (when given), the project
 // and the repository (when given), ordered by name and scope as the real query
-// does. A repository that was soft-deleted is simply not passed in by the
-// caller's store, so its variables are dropped by removing them from vars.
+// does. The real query drops a soft-deleted repository's variables; a test
+// simulates that repository by removing its variables from vars.
 func (f *fakeAgentEnvStore) ListInReach(_ context.Context, namespaceID *uuid.UUID, projectID uuid.UUID, repositoryID *uuid.UUID) ([]model.AgentEnvVar, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -888,8 +888,8 @@ func TestAgentEnvDefaults_Invalid(t *testing.T) {
 		t.Errorf("301 entries with a duplicate = %d, want 200: %s", w.Code, w.Body)
 	}
 
-	if err := e.store.defaults[e.r1]; len(err) != 300 {
-		t.Fatalf("setup: %d stored names, want 300", len(err))
+	if got := e.store.defaults[e.r1]; len(got) != 300 {
+		t.Fatalf("setup: %d stored names, want 300", len(got))
 	}
 	for _, bad := range []string{`{}`, `{"names":null}`, `{"names":"A"}`, `not json`, ``} {
 		if w := put(bad); w.Code != http.StatusBadRequest {
@@ -903,6 +903,7 @@ func TestAgentEnvDefaults_Invalid(t *testing.T) {
 
 func TestAgentEnvDefaults_Roles(t *testing.T) {
 	e := newAgentEnvEnv(t)
+	system := &model.AuthInfo{UserID: e.nsOwner.UserID, GlobalRole: model.RoleAdmin, KeyType: model.KeyTypeSystem}
 	for _, who := range []*model.AuthInfo{e.nsOwner, e.nsAdmin, e.global} {
 		if w := e.do(who, "GET", e.defaultsPath(), ""); w.Code != http.StatusOK {
 			t.Errorf("manager GET = %d, want 200: %s", w.Code, w.Body)
@@ -923,6 +924,13 @@ func TestAgentEnvDefaults_Roles(t *testing.T) {
 			t.Errorf("non-member %s = %d, want 404", method, w.Code)
 		}
 		agentEnvError(t, e.do(e.agent, method, e.defaultsPath(), body), http.StatusForbidden, "agent_env_agent_refused")
+		before := e.store.callCount()
+		if w := e.do(system, method, e.defaultsPath(), body); w.Code != http.StatusForbidden {
+			t.Errorf("system key %s = %d, want 403", method, w.Code)
+		}
+		if n := e.store.callCount() - before; n != 0 {
+			t.Errorf("a system key's %s reached the store %d times", method, n)
+		}
 	}
 	if got := e.store.defaults[e.r1]; strings.Join(got, ",") != "A" {
 		t.Errorf("a refused PUT changed the stored names to %v", got)
@@ -1035,6 +1043,11 @@ func TestAgentEnvSession_Refusals(t *testing.T) {
 	e := newAgentEnvEnv(t)
 	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "A", "a-val")
 	live := e.session(&e.n1, &e.r1, "A")
+	// The fake knows running sessions only, so an ended session is one it no
+	// longer holds; the real query's ended-session filter runs against
+	// Postgres in TestDB_AgentEnv_SessionByAPIKey.
+	ended := e.session(&e.n1, &e.r1, "A")
+	delete(e.store.sessions, ended.KeyID)
 	cases := []struct {
 		name      string
 		info      *model.AuthInfo
@@ -1043,7 +1056,7 @@ func TestAgentEnvSession_Refusals(t *testing.T) {
 		{"a login", &model.AuthInfo{UserID: uuid.New()}, 0},
 		{"a system key", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeSystem, KeyID: live.KeyID}, 0},
 		{"a user key without an id", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser}, 0},
-		{"an ended session's key", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser, KeyID: uuid.New()}, 1},
+		{"an ended session's key", ended, 1},
 		{"a user key without a session", &model.AuthInfo{UserID: uuid.New(), KeyType: model.KeyTypeUser, KeyID: uuid.New()}, 1},
 	}
 	for _, tc := range cases {
@@ -1107,7 +1120,9 @@ func TestAgentEnvSession_Undecryptable(t *testing.T) {
 	e.sessionPut(t, model.AgentEnvScopeNamespace, e.n1, "GOOD", "good-secret")
 	e.sessionPut(t, model.AgentEnvScopeProject, e.p1, "BAD", "x")
 	e.store.vars[len(e.store.vars)-1].ValueEnc = "garbage"
-	info := e.session(&e.n1, &e.r1, "BAD", "GOOD")
+	// GOOD is picked first, so a value decrypted before the failure would be
+	// in hand when it comes, and the body check below would catch it leaking.
+	info := e.session(&e.n1, &e.r1, "GOOD", "BAD")
 
 	w := e.do(info, "GET", "/user/"+PathAgentEnv, "")
 	params := agentEnvError(t, w, http.StatusInternalServerError, "agent_env_decrypt_failed")

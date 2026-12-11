@@ -40,6 +40,12 @@ const assignRepoQuery = `WITH eligible AS (
 	)
 	SELECT (SELECT count(*) FROM eligible), (SELECT count(*) FROM inserted)`
 
+// clearHomeRepoQuery clears the home repository of every project that has the
+// repository ($1) as its home. The foreign key clears it when an assignment
+// goes; a soft delete leaves the assignment, so DeleteRepo clears it here.
+const clearHomeRepoQuery = `UPDATE projects SET home_source_repository_id = NULL, updated_at = now()
+	WHERE home_source_repository_id = $1`
+
 const unassignRepoQuery = `DELETE FROM project_source_repositories WHERE project_id = $1 AND source_repository_id = $2`
 
 const unlinkRepoQuery = `DELETE FROM work_item_source_repositories WHERE work_item_id = $1 AND source_repository_id = $2`
@@ -288,6 +294,9 @@ func (r *LabelRepository) DeleteRepo(ctx context.Context, repoID uuid.UUID) ([]m
 	}
 	if _, err := tx.ExecContext(ctx, deleteRepoEnvDefaultsQuery, repoID); err != nil {
 		return nil, fmt.Errorf("deleting repository environment defaults: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, clearHomeRepoQuery, repoID); err != nil {
+		return nil, fmt.Errorf("clearing home repository: %w", err)
 	}
 	if err := execExactlyOne(ctx, tx, softDeleteSourceRepoQuery, repoID); err != nil {
 		return nil, fmt.Errorf("deleting source repository: %w", err)

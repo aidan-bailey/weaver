@@ -34,6 +34,10 @@ type Project struct {
 	Description             *string    `json:"description,omitempty"`
 	NamespaceID             *uuid.UUID `json:"namespace_id,omitempty"`
 	DefaultWorkflowID       *uuid.UUID `json:"default_workflow_id,omitempty"`
+	// HomeSourceRepositoryID is the project's home repository: the one an
+	// agent session runs in for an item with no repository or several. It is
+	// read-only here; ProjectSourceRepoRepository.SetHome writes it.
+	HomeSourceRepositoryID  *uuid.UUID `json:"home_source_repository_id,omitempty"`
 	AllowedComplexityValues []int                `json:"allowed_complexity_values"`
 	BusinessHours           *BusinessHoursConfig `json:"business_hours,omitempty"`
 	ItemCounter             int                  `json:"item_counter"`

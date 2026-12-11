@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 
 	"github.com/aidan-bailey/weaver/internal/model"
 )
@@ -94,4 +96,42 @@ func (r *ProjectSourceRepoRepository) ListByProject(ctx context.Context, project
 		return nil, fmt.Errorf("listing project source repositories: %w", err)
 	}
 	return scanSourceRepoRows(rows)
+}
+
+const setHomeRepoQuery = `UPDATE projects SET home_source_repository_id = $2, updated_at = now()
+	WHERE id = $1 AND deleted_at IS NULL`
+
+// SetHome sets the project's home repository, or clears it when repoID is
+// nil. The foreign key to the project's assignments refuses a repository the
+// project does not use: that returns an error wrapping model.ErrUnprocessable.
+// It returns model.ErrNotFound when no live project has the ID.
+func (r *ProjectSourceRepoRepository) SetHome(ctx context.Context, projectID uuid.UUID, repoID *uuid.UUID) error {
+	res, err := r.db.ExecContext(ctx, setHomeRepoQuery, projectID, repoID)
+	if err != nil {
+		var pqErr *pq.Error
+		if errors.As(err, &pqErr) && pqErr.Code == "23503" {
+			return fmt.Errorf("repository is not assigned to the project: %w", model.ErrUnprocessable)
+		}
+		return fmt.Errorf("setting project home repository: %w", err)
+	}
+	return requireOneRow(res)
+}
+
+const homeRepoQuery = `SELECT ` + sourceRepoColumns + ` FROM projects p
+	JOIN source_repositories sr ON sr.id = p.home_source_repository_id
+	  AND sr.deleted_at IS NULL AND sr.namespace_id = p.namespace_id
+	WHERE p.id = $1 AND p.deleted_at IS NULL`
+
+// HomeRepo returns the project's home repository. It returns model.ErrNotFound
+// when none is set, or when it is soft-deleted or outside the project's
+// namespace.
+func (r *ProjectSourceRepoRepository) HomeRepo(ctx context.Context, projectID uuid.UUID) (*model.SourceRepo, error) {
+	var repo model.SourceRepo
+	if err := scanSourceRepo(r.db.QueryRowContext(ctx, homeRepoQuery, projectID), &repo); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("getting project home repository: %w", err)
+	}
+	return &repo, nil
 }

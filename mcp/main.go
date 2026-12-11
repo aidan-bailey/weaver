@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -13,6 +15,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "weaver-mcp: %v\n", err)
 		os.Exit(1)
 	}
+	// The session's .env is written, or the attempt is over, before the first
+	// tool result; a failure is printed and never stops the server.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	writeEnvAtStartup(ctx, os.Getenv, os.Stderr)
+	cancel()
 	if err := server.ServeStdio(s); err != nil {
 		fmt.Fprintf(os.Stderr, "Server error: %v\n", err)
 		os.Exit(1)
@@ -43,6 +50,7 @@ var toolImpls = map[string]toolImpl{
 	"logout":                  {logoutTool, handleLogout},
 	"upload_attachment":       {uploadAttachmentTool, handleUploadAttachment},
 	"download_attachment":     {downloadAttachmentTool, handleDownloadAttachment},
+	"write_env_file":          {writeEnvFileTool, handleWriteEnvFile},
 }
 
 // newServer builds the MCP server with the tools of the set WEAVER_TOOLSET

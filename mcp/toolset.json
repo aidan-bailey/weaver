@@ -20,6 +20,7 @@
     {"name": "login", "kind": "local", "sets": ["full"]},
     {"name": "logout", "kind": "local", "sets": ["full"]},
     {"name": "upload_attachment", "kind": "local", "sets": ["full", "agent"]},
-    {"name": "download_attachment", "kind": "local", "sets": ["full", "agent"]}
+    {"name": "download_attachment", "kind": "local", "sets": ["full", "agent"]},
+    {"name": "write_env_file", "kind": "local", "sets": ["agent"]}
   ]
 }

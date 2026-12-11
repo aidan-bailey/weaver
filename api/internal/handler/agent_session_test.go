@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/aidan-bailey/weaver/internal/crypto"
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
 	"github.com/aidan-bailey/weaver/internal/service"
@@ -267,9 +268,13 @@ func (f ashUsers) GetByEmail(_ context.Context, email string) (*model.User, erro
 	return nil, model.ErrNotFound
 }
 
-type ashKeys struct{}
+// ashKeys mints keys and counts them in *minted (when set).
+type ashKeys struct{ minted *int }
 
-func (ashKeys) CreateAPIKey(_ context.Context, uid uuid.UUID, name string, perms []string, exp *time.Time) (*model.APIKey, string, error) {
+func (k ashKeys) CreateAPIKey(_ context.Context, uid uuid.UUID, name string, perms []string, exp *time.Time) (*model.APIKey, string, error) {
+	if k.minted != nil {
+		*k.minted++
+	}
 	return &model.APIKey{ID: uuid.New(), UserID: &uid, Name: name}, "wvk_secret", nil
 }
 func (ashKeys) DeleteByID(context.Context, uuid.UUID) error { return nil }
@@ -333,6 +338,13 @@ type ashEnv struct {
 	chats    *ashChats
 	store    *ashStorage
 	item     *model.WorkItem
+	// envStore holds the agent environment variables the service reads;
+	// nsID, projectID and cipher let a test put some in.
+	envStore  *fakeAgentEnvStore
+	cipher    *crypto.Encryptor
+	nsID      uuid.UUID
+	projectID uuid.UUID
+	minted    int // API keys minted
 }
 
 func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
@@ -356,11 +368,18 @@ func newASHEnv(t *testing.T, withLoom bool, extra ...model.SourceRepo) *ashEnv {
 	e.chats = &ashChats{rows: map[uuid.UUID][]model.LoomSessionChat{}}
 	e.store = &ashStorage{objects: map[string][]byte{}}
 	e.item = item
+	e.envStore, e.nsID, e.projectID = newFakeAgentEnvStore(), ns.ID, project.ID
+	cipher, err := crypto.NewEncryptor(bytes.Repeat([]byte("k"), 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cipher = cipher
 	deps := service.AgentSessionDeps{
 		Sessions: e.sessions, Chats: e.chats, Storage: e.store, Projects: ashProjects{project},
 		Members: e.members, Items: ashItems{item}, RepoLinks: ashLinks{links},
 		ProjectNamespaces: ashNS{}, Namespaces: ashNamespaces{ns}, NSMembers: e.nsRoles, Users: ashUsers{bot},
-		KeyMinter: ashKeys{}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
+		KeyMinter: ashKeys{minted: &e.minted}, KeyRevoker: ashKeys{}, AgentUserEmail: bot.Email,
+		Env:            service.NewAgentEnvService(service.AgentEnvDeps{Store: e.envStore, Cipher: cipher}),
 		AgentWeaverURL: "http://localhost:8080", AgentMCPCommand: "weaver-mcp", BaseURL: "http://weaver.test",
 	}
 	if withLoom {
@@ -1216,5 +1235,255 @@ func TestAgentSessionHandler_ArchiveZip(t *testing.T) {
 	w = e.serve(http.MethodGet, ashBase+"/archives/"+noZip.ID.String()+"/zip", "", viewer)
 	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_archive_not_found" {
 		t.Fatalf("no zip: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// --- agent environment variables ---
+
+// putEnv stores a secret variable named name, holding value, on the owner of
+// scope: the harness's namespace, project or repository.
+func (e *ashEnv) putEnv(t *testing.T, scope, name, value string) {
+	t.Helper()
+	enc, err := e.cipher.Encrypt(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := model.AgentEnvVar{ID: uuid.New(), Scope: scope, Name: name, Secret: true, ValueEnc: enc}
+	switch scope {
+	case model.AgentEnvScopeNamespace:
+		v.NamespaceID = &e.nsID
+	case model.AgentEnvScopeProject:
+		v.ProjectID = &e.projectID
+	default:
+		v.RepositoryID = &e.repo.ID
+	}
+	e.envStore.vars = append(e.envStore.vars, v)
+}
+
+// seedEnv is the world of the launch tests: R_ONLY on the repository; N_DEF on
+// the namespace, a default; P_OFF on the project, not a default; CLASH on the
+// project and the repository; NP on the namespace and the project.
+func (e *ashEnv) seedEnv(t *testing.T) {
+	t.Helper()
+	e.putEnv(t, model.AgentEnvScopeRepository, "R_ONLY", "plain-r-only-value")
+	e.putEnv(t, model.AgentEnvScopeNamespace, "N_DEF", "plain-n-def-value")
+	e.putEnv(t, model.AgentEnvScopeProject, "P_OFF", "plain-p-off-value")
+	e.putEnv(t, model.AgentEnvScopeProject, "CLASH", "plain-clash-project-value")
+	e.putEnv(t, model.AgentEnvScopeRepository, "CLASH", "plain-clash-repo-value")
+	e.putEnv(t, model.AgentEnvScopeNamespace, "NP", "plain-np-namespace-value")
+	e.putEnv(t, model.AgentEnvScopeProject, "NP", "plain-np-project-value")
+	e.envStore.defaults[e.repo.ID] = []string{"N_DEF"}
+}
+
+// onlyRow is the one session row the fake holds.
+func (e *ashEnv) onlyRow(t *testing.T) *model.LoomSession {
+	t.Helper()
+	if len(e.sessions.rows) != 1 {
+		t.Fatalf("want one session row, have %d", len(e.sessions.rows))
+	}
+	for _, r := range e.sessions.rows {
+		return r
+	}
+	return nil
+}
+
+// nothingCreated fails unless the start left no row, no minted key and no loom create.
+func (e *ashEnv) nothingCreated(t *testing.T) {
+	t.Helper()
+	if len(e.sessions.rows) != 0 || e.minted != 0 || len(e.loom.created) != 0 {
+		t.Fatalf("a refused start left %d rows, %d keys, %d loom creates", len(e.sessions.rows), e.minted, len(e.loom.created))
+	}
+}
+
+func TestAgentSessionLaunchOptions_EnvDefaultsAndClashes(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.loom.launch = loom.LaunchDefaults{Account: "work", Accounts: []string{"default", "work"}, UsageStaleAfterS: 240}
+	member := e.user(model.ProjectRoleMember)
+
+	w := e.serve(http.MethodGet, ashBase+"/launch-options", "", member)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"env":[]`) {
+		t.Fatalf("nothing in reach: %d %s", w.Code, w.Body.String())
+	}
+
+	e.seedEnv(t)
+	w = e.serve(http.MethodGet, ashBase+"/launch-options", "", member)
+	var got struct {
+		Account          string   `json:"account"`
+		Accounts         []string `json:"accounts"`
+		UsageStaleAfterS int      `json:"usage_stale_after_s"`
+		Env              []struct {
+			Name    string `json:"name"`
+			Secret  bool   `json:"secret"`
+			Owner   string `json:"owner"`
+			Default bool   `json:"default"`
+		} `json:"env"`
+	}
+	srData(t, w, &got)
+	if w.Code != http.StatusOK || got.Account != "work" || strings.Join(got.Accounts, ",") != "default,work" || got.UsageStaleAfterS != 240 {
+		t.Fatalf("the loom fields: %d %s", w.Code, w.Body.String())
+	}
+	type opt struct {
+		name, owner string
+		def         bool
+	}
+	want := []opt{{"CLASH", "repository", true}, {"NP", "project", false}, {"N_DEF", "namespace", true}, {"P_OFF", "project", false}, {"R_ONLY", "repository", true}}
+	if len(got.Env) != len(want) {
+		t.Fatalf("env: %s", w.Body.String())
+	}
+	for i, o := range got.Env {
+		if o.Name != want[i].name || o.Owner != want[i].owner || o.Default != want[i].def || !o.Secret {
+			t.Errorf("env[%d] = %+v, want %+v", i, o, want[i])
+		}
+	}
+	if strings.Contains(w.Body.String(), "plain-") {
+		t.Fatalf("launch options leak a value: %s", w.Body.String())
+	}
+}
+
+func TestAgentSessionLaunchOptions_EnvStoreError(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.envStore.listInReachErr = errors.New("db down")
+	if w := e.serve(http.MethodGet, ashBase+"/launch-options", "", e.user(model.ProjectRoleMember)); w.Code != http.StatusInternalServerError {
+		t.Fatalf("store error: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionStart_EnvAbsentGetsDefaults(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/", `{}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "CLASH,N_DEF,R_ONLY" {
+		t.Fatalf("env names: %q", got)
+	}
+}
+
+func TestAgentSessionStart_EnvPicks(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"env":[]}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start with []: %d %s", w.Code, w.Body.String())
+	}
+	if got := e.onlyRow(t).EnvNames; got == nil || len(got) != 0 {
+		t.Fatalf("env names with []: %#v", got)
+	}
+
+	e = newASHEnv(t, true)
+	e.seedEnv(t)
+	w = e.serve(http.MethodPost, ashBase+"/", `{"env":["P_OFF","R_ONLY","P_OFF"]}`, e.starter(model.ProjectRoleMember))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("start with picks: %d %s", w.Code, w.Body.String())
+	}
+	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "P_OFF,R_ONLY" {
+		t.Fatalf("env names: %q", got)
+	}
+}
+
+func TestAgentSessionStart_EnvRefusedBeforeAnything(t *testing.T) {
+	many := make([]string, model.MaxAgentEnvNames+1)
+	for i := range many {
+		many[i] = `"R_ONLY"`
+	}
+	cases := []struct {
+		name, body string
+		storeErr   error
+		status     int
+		key        string
+	}{
+		{"unknown name", `{"env":["NOPE"]}`, nil, http.StatusBadRequest, "agent_env_pick_unknown"},
+		{"invalid name", `{"env":["1A"]}`, nil, http.StatusBadRequest, "agent_env_name_invalid"},
+		{"too many", `{"env":[` + strings.Join(many, ",") + `]}`, nil, http.StatusBadRequest, "agent_env_picks_too_many"},
+		{"store error", `{}`, errors.New("db down"), http.StatusInternalServerError, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			e.seedEnv(t)
+			e.envStore.listInReachErr = tc.storeErr
+			w := e.serve(http.MethodPost, ashBase+"/", tc.body, e.starter(model.ProjectRoleMember))
+			if w.Code != tc.status || (tc.key != "" && ashErrorKey(t, w) != tc.key) {
+				t.Fatalf("%d %s", w.Code, w.Body.String())
+			}
+			e.nothingCreated(t)
+		})
+	}
+	// The unknown name is named in the error's params.
+	e := newASHEnv(t, true)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"env":["NOPE"]}`, e.starter(model.ProjectRoleMember))
+	if !strings.Contains(w.Body.String(), `"name":"NOPE"`) {
+		t.Fatalf("the error carries the name: %s", w.Body.String())
+	}
+}
+
+func TestAgentSessionStart_EnvFileSwitchAndPrompt(t *testing.T) {
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	member := e.starter(model.ProjectRoleMember)
+	if w := e.serve(http.MethodPost, ashBase+"/", `{"env":["R_ONLY","P_OFF"]}`, member); w.Code != http.StatusCreated {
+		t.Fatalf("start with picks: %d %s", w.Code, w.Body.String())
+	}
+	req := e.loom.created[0]
+	if got := req.MCPServers["weaver"].Env["WEAVER_ENV_FILE"]; got != ".env" {
+		t.Fatalf("WEAVER_ENV_FILE with picks: %q", got)
+	}
+	if !strings.Contains(req.Prompt, "## Environment") || !strings.Contains(req.Prompt, "P_OFF, R_ONLY") {
+		t.Fatalf("the prompt names the picks:\n%s", req.Prompt)
+	}
+	if strings.Contains(req.Prompt, "plain-") {
+		t.Fatalf("the prompt holds a value:\n%s", req.Prompt)
+	}
+
+	e = newASHEnv(t, true)
+	e.seedEnv(t)
+	if w := e.serve(http.MethodPost, ashBase+"/", `{"env":[]}`, e.starter(model.ProjectRoleMember)); w.Code != http.StatusCreated {
+		t.Fatalf("start with []: %d %s", w.Code, w.Body.String())
+	}
+	req = e.loom.created[0]
+	if got := req.MCPServers["weaver"].Env["WEAVER_ENV_FILE"]; got != ".env" {
+		t.Fatalf("WEAVER_ENV_FILE with []: %q", got)
+	}
+	if strings.Contains(req.Prompt, "## Environment") {
+		t.Fatalf("no variables, no section:\n%s", req.Prompt)
+	}
+}
+
+// TestAgentSessionStart_AgentBotCantPickEnv: the agent bot, assigned to the
+// item (it can assign itself through update_items), may start a session but
+// never choose its variables; a start without env gets the defaults.
+func TestAgentSessionStart_AgentBotCantPickEnv(t *testing.T) {
+	botInfo := func(e *ashEnv) *model.AuthInfo {
+		info := e.starter(model.ProjectRoleMember)
+		info.Email = "Agent@Example.com" // the configured agent user, matched case-insensitively
+		info.KeyType = model.KeyTypeUser
+		return info
+	}
+
+	e := newASHEnv(t, true)
+	e.seedEnv(t)
+	w := e.serve(http.MethodPost, ashBase+"/", `{"env":["R_ONLY"]}`, botInfo(e))
+	if w.Code != http.StatusForbidden || ashErrorKey(t, w) != "agent_env_agent_refused" {
+		t.Fatalf("bot start with env: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+
+	e = newASHEnv(t, true)
+	e.seedEnv(t)
+	w = e.serve(http.MethodPost, ashBase+"/", `{"env":[]}`, botInfo(e))
+	if w.Code != http.StatusForbidden || ashErrorKey(t, w) != "agent_env_agent_refused" {
+		t.Fatalf("bot start with env []: %d %s", w.Code, w.Body.String())
+	}
+	e.nothingCreated(t)
+
+	e = newASHEnv(t, true)
+	e.seedEnv(t)
+	w = e.serve(http.MethodPost, ashBase+"/", `{}`, botInfo(e))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("bot start without env: %d %s", w.Code, w.Body.String())
+	}
+	if got := strings.Join(e.onlyRow(t).EnvNames, ","); got != "CLASH,N_DEF,R_ONLY" {
+		t.Fatalf("a bot start gets the defaults: %q", got)
 	}
 }

@@ -108,15 +108,19 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 // createLoomSessionQuery inserts a session row as Start records it, with the
 // model and effort the start asked loom for.
 const createLoomSessionQuery = `INSERT INTO loom_sessions
-	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort, env_names)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	RETURNING created_at, updated_at`
 
 // Create inserts s. It returns model.ErrConflict when the work item already
 // has an active session (the loom_sessions_active index).
 func (r *LoomSessionRepository) Create(ctx context.Context, s *model.LoomSession) error {
+	envNames := s.EnvNames
+	if envNames == nil {
+		envNames = []string{}
+	}
 	err := r.db.QueryRowContext(ctx, createLoomSessionQuery,
-		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort,
+		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames),
 	).Scan(&s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
 		var pqErr *pq.Error

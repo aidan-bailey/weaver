@@ -31,9 +31,19 @@ func TestWritePyrightConfig_NamesTheRootVenvAndNothingElse(t *testing.T) {
 	check(t, err)
 	wantEqual(t, "mode", fi.Mode().Perm(), os.FileMode(0o644))
 
-	// A second call rewrites it, to the same content.
-	check(t, WritePyrightConfig(dir, []string{"pyproject.toml", "[tool.black]"}, true))
+	// A second call rewrites it, to the same content, also beside a
+	// pyproject.toml that configures other tools.
+	check(t, os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\nname = \"x\"\n\n[tool.black]\nline-length = 100\n"), 0o644))
+	check(t, WritePyrightConfig(dir, []string{"pyproject.toml", "a.py"}, true))
 	wantEqual(t, "content after a second call", readFile(t, dir, "pyrightconfig.json"), pyrightConfigContent)
+}
+
+// pyproject returns a setup that writes content as the checkout's pyproject.toml.
+func pyproject(content string) func(t *testing.T, dir string) {
+	return func(t *testing.T, dir string) {
+		t.Helper()
+		check(t, os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte(content), 0o644))
+	}
 }
 
 func TestWritePyrightConfig_WritesNothingWhenItWouldNotHelpOrWouldOverride(t *testing.T) {
@@ -70,6 +80,15 @@ func TestWritePyrightConfig_WritesNothingWhenItWouldNotHelpOrWouldOverride(t *te
 		"the pyproject sets a dotted tool.pyright key": {python: true, tracked: []string{"pyproject.toml"}, setup: func(t *testing.T, dir string) {
 			check(t, os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[tool]\ntool.pyright.typeCheckingMode = \"off\"\n"), 0o644))
 		}},
+		"the pyproject has [[tool.pyright.executionEnvironments]]":   {python: true, tracked: []string{"pyproject.toml"}, setup: pyproject("[[tool.pyright.executionEnvironments]]\nroot = \"src\"\n")},
+		"the pyproject has a pyright table under [tool]":             {python: true, tracked: []string{"pyproject.toml"}, setup: pyproject("[tool]\npyright = { typeCheckingMode = \"off\" }\n")},
+		"the pyproject has a dotted pyright key under [tool]":        {python: true, tracked: []string{"pyproject.toml"}, setup: pyproject("[tool]\npyright.typeCheckingMode = \"off\"\n")},
+		"the pyproject quotes the pyright key":                       {python: true, tracked: []string{"pyproject.toml"}, setup: pyproject("[tool.\"pyright\"]\ninclude = [\"src\"]\n")},
+		"the pyproject spaces the header":                            {python: true, tracked: []string{"pyproject.toml"}, setup: pyproject("[ tool . pyright ]\ninclude = [\"src\"]\n")},
+		"the pyproject has an inline tool table with pyright":        {python: true, tracked: []string{"pyproject.toml"}, setup: pyproject("tool = { pyright = { include = [\"src\"] } }\n")},
+		"the repository tracks a directory named pyrightconfig.json": {python: true, tracked: []string{"requirements.txt", "pyrightconfig.json/x.json"}},
+		"the repository tracks a file in .venv":                      {python: true, tracked: []string{"requirements.txt", ".venv/lib/python3.11/site-packages/x.pth"}},
+		"the repository tracks .venv as a link":                      {python: true, tracked: []string{"requirements.txt", ".venv"}},
 		"the pyproject is a link, which is not read": {python: true, tracked: []string{"pyproject.toml"}, setup: func(t *testing.T, dir string) {
 			check(t, os.Symlink("/etc/hostname", filepath.Join(dir, "pyproject.toml")))
 		}},
@@ -86,12 +105,20 @@ func TestWritePyrightConfig_WritesNothingWhenItWouldNotHelpOrWouldOverride(t *te
 		})
 	}
 
-	t.Run("a pyproject without pyright settings does not stop it", func(t *testing.T) {
-		dir := venvCheckout(t)
-		check(t, os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\nname = \"pyrightish\"\n[tool.black]\nline-length = 100\n# [tool.pyright] is not set\n"), 0o644))
-		check(t, WritePyrightConfig(dir, []string{"pyproject.toml"}, true))
-		wantEqual(t, "content", readFile(t, dir, "pyrightconfig.json"), pyrightConfigContent)
-	})
+	// What is not Pyright's own settings must not stop the file.
+	for name, content := range map[string]string{
+		"another tool, a pyright-like name and a comment": "[project]\nname = \"pyrightish\"\n[tool.black]\nline-length = 100\n# [tool.pyright] is not set\n",
+		"pyright as a dependency":                         "[project]\ndependencies = [\"flask\"]\n[dependency-groups]\ndev = [\"pyright>=1.1\", \"pytest\"]\n",
+		"pyright in poetry's dependencies":                "[tool.poetry.group.dev.dependencies]\npyright = \"^1.1\"\n",
+		"a table named tool.pyrightx":                     "[tool.pyrightx]\na = 1\n",
+	} {
+		t.Run("a pyproject with "+name+" does not stop it", func(t *testing.T) {
+			dir := venvCheckout(t)
+			pyproject(content)(t, dir)
+			check(t, WritePyrightConfig(dir, []string{"pyproject.toml"}, true))
+			wantEqual(t, "content", readFile(t, dir, "pyrightconfig.json"), pyrightConfigContent)
+		})
+	}
 }
 
 func TestWritePyrightConfig_RepositoryFileIsNeverTouched(t *testing.T) {
@@ -177,11 +204,8 @@ func TestWritePyrightConfig_HeadMoveToATrackedFile(t *testing.T) {
 	// A commit that changes a source file only: the generated file is not in
 	// the diff the dependency logic reads.
 	c2 := commit(map[string]string{"a.py": "x = 2\n"})
-	changed, err := g.ChangedFiles(ctx, checkout, c1, c2)
-	check(t, err) // c2 is not in the checkout yet
-	_ = changed
 	check(t, g.Sync(ctx, mirror, checkout, c2))
-	changed, err = g.ChangedFiles(ctx, checkout, c1, c2)
+	changed, err := g.ChangedFiles(ctx, checkout, c1, c2)
 	check(t, err)
 	wantEqual(t, "changed files", changed, []string{"a.py"})
 	wantEqual(t, "the generated file survives the checkout", readFile(t, checkout, "pyrightconfig.json"), pyrightConfigContent)
@@ -200,4 +224,12 @@ func TestWritePyrightConfig_HeadMoveToATrackedFile(t *testing.T) {
 	check(t, WritePyrightConfig(checkout, files, true))
 	wantEqual(t, "the repository's file wins", strings.TrimSpace(readFile(t, checkout, "pyrightconfig.json")), `{"typeCheckingMode": "off"}`)
 	wantEqual(t, "tracked changes", runGit(t, checkout, "status", "--porcelain", "--untracked-files=no"), "")
+}
+
+func TestWritePyrightConfig_TrackedDirectoryAtThePathIsKept(t *testing.T) {
+	dir := venvCheckout(t)
+	check(t, os.MkdirAll(pyrightFile(dir), 0o755))
+	check(t, os.WriteFile(filepath.Join(pyrightFile(dir), "x.json"), []byte("tracked"), 0o644))
+	check(t, WritePyrightConfig(dir, []string{"requirements.txt", "pyrightconfig.json/x.json"}, true))
+	wantEqual(t, "the tracked file", readFile(t, dir, "pyrightconfig.json/x.json"), "tracked")
 }

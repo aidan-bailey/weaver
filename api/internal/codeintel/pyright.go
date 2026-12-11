@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 )
 
@@ -19,10 +20,6 @@ const (
 	// maxPyproject bounds the pyproject.toml read for its pyright table.
 	maxPyproject = 4 << 20
 )
-
-// pyrightTable matches a `[tool.pyright]` table (or a subtable) and a dotted
-// `tool.pyright...` key, the two ways a pyproject.toml configures Pyright.
-var pyrightTable = regexp.MustCompile(`(?m)^[ \t]*(\[[ \t]*)?tool[ \t]*\.[ \t]*pyright\b`)
 
 // WritePyrightConfig gives Pyright the checkout's root virtual environment.
 // Pyright is started by uvx, so the interpreter it asks for its search paths
@@ -41,7 +38,7 @@ var pyrightTable = regexp.MustCompile(`(?m)^[ \t]*(\[[ \t]*)?tool[ \t]*\.[ \t]*p
 // it is never written through one. A tracked file is the repository's and is
 // left alone.
 func WritePyrightConfig(checkout string, tracked []string, python bool) error {
-	if slices.Contains(tracked, pyrightConfigFile) {
+	if trackedPath(tracked, pyrightConfigFile) {
 		return nil
 	}
 	path := filepath.Join(checkout, pyrightConfigFile)
@@ -72,7 +69,11 @@ func hasInstalledRootVenv(checkout string, tracked []string) bool {
 	if !slices.Contains(tracked, "pyproject.toml") && !slices.Contains(tracked, "requirements.txt") {
 		return false
 	}
-	if slices.Contains(tracked, ".venv/pyvenv.cfg") {
+	// Whatever the repository tracks in .venv (a .pth file or a link that
+	// names a path outside the checkout) is read by Pyright once it reads the
+	// directory, so such a repository gets no config; checkout --force writes
+	// tracked files into the installer's venv without any reinstall.
+	if trackedPath(tracked, ".venv") {
 		return false
 	}
 	if fi, err := os.Lstat(filepath.Join(checkout, ".venv")); err != nil || !fi.IsDir() {
@@ -80,6 +81,14 @@ func hasInstalledRootVenv(checkout string, tracked []string) bool {
 	}
 	fi, err := os.Lstat(filepath.Join(checkout, ".venv", "pyvenv.cfg"))
 	return err == nil && fi.Mode().IsRegular()
+}
+
+// trackedPath reports whether the repository tracks the path or anything
+// below it (the path may be a directory in the repository).
+func trackedPath(tracked []string, path string) bool {
+	return slices.ContainsFunc(tracked, func(t string) bool {
+		return t == path || strings.HasPrefix(t, path+"/")
+	})
 }
 
 // configuresPyright reports whether the root pyproject.toml has Pyright
@@ -102,5 +111,66 @@ func configuresPyright(checkout string, tracked []string) bool {
 	if err != nil {
 		return true
 	}
-	return pyrightTable.Match(b)
+	return pyprojectConfiguresPyright(string(b))
+}
+
+// toolPyrightText catches `tool.pyright` written anywhere on a line, however
+// spaced or quoted; it errs toward "has settings".
+var toolPyrightText = regexp.MustCompile(`\btool["']?[ \t]*\.[ \t]*["']?pyright["']?[ \t]*[.\]=\s]`)
+
+// pyprojectConfiguresPyright is a conservative scan of a pyproject.toml, not
+// a parser (go.mod has none): any key or table path that starts with
+// tool.pyright counts, in a table header (also `[[...]]` and quoted or spaced
+// ones), as a dotted key under the root or under [tool], and as a key of an
+// inline `tool = {...}`; so does the text `tool.pyright` on any line that is not a
+// comment. A dependency named pyright, or a pyright key of another table
+// (poetry's dependencies), does not.
+func pyprojectConfiguresPyright(text string) bool {
+	table := ""
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if toolPyrightText.MatchString(line) {
+			return true
+		}
+		if strings.HasPrefix(line, "[") {
+			header := strings.TrimSpace(line)
+			header = strings.TrimLeft(header, "[")
+			if i := strings.Index(header, "]"); i >= 0 {
+				header = header[:i]
+			}
+			table = normalizeKey(header)
+			if underPyright(table) {
+				return true
+			}
+			continue
+		}
+		key, value, found := strings.Cut(line, "=")
+		if !found {
+			continue
+		}
+		full := normalizeKey(key)
+		if table != "" {
+			full = table + "." + full
+		}
+		if underPyright(full) {
+			return true
+		}
+		if full == "tool" && strings.Contains(value, "pyright") {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeKey removes the spaces and quotes of a TOML key path.
+func normalizeKey(k string) string {
+	return strings.NewReplacer(" ", "", "\t", "", `"`, "", "'", "").Replace(k)
+}
+
+// underPyright reports whether a normalised key path is tool.pyright or below it.
+func underPyright(path string) bool {
+	return path == "tool.pyright" || strings.HasPrefix(path, "tool.pyright.")
 }

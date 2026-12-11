@@ -10,7 +10,7 @@ interface AssistantInputProps {
   busy: boolean
   /** The assistant cannot take messages (not signed in, unreachable). */
   disabled: boolean
-  /** Resolves true once the message was accepted; the box keeps its text on false. */
+  /** Resolves true once the message was accepted; on false the box puts the text back. */
   onSend: (text: string, tags: AssistantStoredTag[]) => Promise<boolean>
   /** Why the last send failed, shown under the box. */
   error: string | null
@@ -54,6 +54,7 @@ export function AssistantInput({
       tagPicker={{ context: tagContext }}
       prefill={prefill}
       onPrefillApplied={onPrefillApplied}
+      clearOnSend
     />
   )
 }

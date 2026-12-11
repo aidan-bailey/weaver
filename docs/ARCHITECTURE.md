@@ -912,6 +912,73 @@ a turn finds on the other value.
   whose input is too large to send is denied without asking, with a message telling the model to
   split it: a batch is never approved from its summary alone. See "Transition actions" for what
   the assistant does with them.
+- **Unattended runs** (`run_assistant_skill`; design:
+  [transition action that runs an assistant skill](superpowers/specs/2026-12-11-transition-action-assistant-skill-design.md)).
+  A move across the action's transition queues a run that sends `/<skill> <text>` into the mover's
+  chat on the item and applies a fixed list of changes without asking. The mover must be a system
+  admin, at queue time and again at start; the chat is the one the mover would open, so its
+  transcript is kept and the mover can read it and carry on.
+  - `assistant_runs` (migration `000091_create_assistant_runs`) is the queue. A run's `state` is
+    `queued`, `running`, `done`, `failed` or `cancelled`, with an error key in `reason`, the calls the
+    rule refused in `refused` (JSONB), and the mover, item, action, statuses and rendered `message`.
+    A partial unique index on `(work_item_id, action_id)` where the state is `queued` holds the
+    dedupe: a second move while one is queued answers `already_queued`, while one that is `running`
+    does not count. `AssistantRunRepository` (`api/internal/repository/assistant_run.go`) ends a run
+    only from the state the caller names (`EndQueued`, `EndRunning`), and reports whether it did.
+  - `AssistantRunService` (`api/internal/service/assistant_run.go`) is the dispatcher, a goroutine the
+    API starts at boot, in the API because the code that stores a chat's transcript runs there. A
+    pass runs every 10 s and at once when an enqueue or a run's end wakes it. It first ends runs
+    past `ASSISTANT_RUN_TIMEOUT` (default 30m), then starts queued runs, oldest first, while fewer
+    than `ASSISTANT_RUN_CONCURRENCY` (default 2, across all users) are `running`; both are read by
+    `config.LoadAssistant`. A queued run has no age limit.
+  - The start checks decide each queued run. The mover gone, inactive or no longer an admin fails it
+    (`transition_action_needs_admin`), as does the assistant switched off (`assistant_unavailable`) or
+    a skill that no longer resolves (`assistant_skill_unknown`). An item that is deleted, or no
+    longer in the run's target status, cancels it with no note. A chat with a turn in flight, another
+    run of the same mover on the item, a runner that is unreachable or a full live-chat cap
+    (`assistant_too_many_chats`) leaves it queued for a later pass, and a busy chat never blocks the
+    runs behind it.
+  - A run's turn (`api/internal/service/assistant_run_turn.go`) is `AssistantService.StartRun`, a
+    `send` with a run mark. It always starts a fresh process, stopping a live one first, so an earlier
+    "Approve for this chat" never carries over; the next turn resumes the stored Claude session, so
+    the chat's history is kept. The conversation's state is marked as the run's (run ID and turn
+    generation) before `SendTurn`, so the turn's first approval is already the run's, and the stored
+    user message carries a `run` object beside `text` and `skill`. The row turns `running` once the
+    turn is accepted. When the turn ends the consumer calls `RunTurnEnded`: the row is marked `done`,
+    or `failed` with the turn's first error code, and the process is stopped unless the mover is using
+    the chat. A chat reset, closed or stopped mid-run ends the run with the code `chat_stopped`.
+    The timeout and the turn-end hook both end a run with `WHERE state = 'running'`, so whichever
+    writes first wins and the other leaves the row: the timeout marks the run `failed` before it stops
+    the process, which makes the runner end the turn and call a hook that then finds nothing to do.
+  - **The approval rule.** `handle` (`api/internal/service/assistant.go`) decides each
+    `approval_requested` event of a run's turn with `assistant.DecideUnattended`
+    (`api/internal/assistant/unattended.go`), stores the approval message with `auto` and the
+    refusal's reason, publishes the event with the decision, and answers the runner outside the view
+    lock; the refusal's English text goes to the model as the deny message
+    (`ApprovalAnswer.Message`), and the refused call is added to the run's `refused` list. The rule
+    allows `update_items` and `create_items` unless a call names `status`, `assignee` or `due_date`
+    or a field the rule has not classified, allows `split_item` and `relate_items`, allows
+    `add_comments` without `edits`, and refuses every other tool (`log_time`, `update_project`,
+    `save_transition_actions`, `delete`) and any call whose input is missing or not a JSON object. It
+    works on field allowlists, so a field added to a tool later is refused until it is classified.
+    The panel cannot answer a run's approval: `AssistantService.Answer` answers
+    `assistant_approval_gone` while a run's turn is in flight, since a click on "Approve for this
+    chat" would put the run's process into approve-all mode. The runner alone denies, without raising
+    a card, a call over 128 KiB that names more than one target; the chat shows it as a failed tool
+    call and `refused` does not list it.
+  - **Failures.** A run that fails leaves an English internal comment by the mover and a
+    `transition_action_failed` item event with the move's metadata and the reason. A `cancelled` run
+    leaves neither. The reasons are an `error` event during the turn
+    (`assistant_run_turn_failed` with the code: `usage_limit`, `not_signed_in`, `claude_crashed`,
+    `mcp_unavailable`, `chat_stopped`), a start check, `assistant_run_timed_out`, and
+    `assistant_run_interrupted`.
+  - **Restart.** At boot, before `ResumeConsumers`, `AssistantRunService.Recover` takes the `running`
+    rows. A run whose conversation the runner still lists in its current epoch with a turn in flight
+    gets its run mark put back on the conversation's state, so the resumed consumer goes on answering
+    its approvals; any other fails with `assistant_run_interrupted`. Then the dispatcher starts.
+  - The chat shows a run's user message with a "Run by moving From → To" badge, and an approval with
+    `auto` as "Approved by the move's rules" or "Refused: <reason>" without buttons, stored or live.
+    `assistant.Event` gained `Auto` and `Reason`, which only the API sets.
 - `read_code` and `search_code` (`mcp/tool_read_code.go`, `mcp/tool_search_code.go`) and
   `find_memories` (`mcp/tool_find_memories.go`; see "Repository memories") call the API
   (`/repositories/{repoId}/…`, see "Read-only mirrors", and `/memories/search`) with the user's
@@ -1111,8 +1178,33 @@ manages them for system admins under
 and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project_id IS NULL`).
 
 - `action_type` and `session_policy` pair as `start_session` with `new` or `reuse_or_new`,
-  `prompt_session` with `reuse` or `reuse_or_new`, and `end_session` with `end`; a CHECK holds
-  the same pairs. Start and prompt actions need a prompt.
+  `prompt_session` with `reuse` or `reuse_or_new`, `end_session` with `end`, and
+  `run_assistant_skill` with `item_chat`; a CHECK holds the same pairs. Start and prompt actions
+  need a prompt.
+- `run_assistant_skill` (migration `000090_transition_action_assistant_skill`) runs a shared
+  assistant skill unattended, as the mover, in the mover's assistant chat on the item (see "AI
+  assistant"). It names the skill in the nullable `skill_name` column, which the same CHECK arm
+  requires for this type and forbids for every other. `skill_name` is a shared skill's name without
+  the slash (`assistantSkillNamePattern`, `api/internal/service/assistant_skill.go`): a personal
+  `/me:name` skill is refused, and whether the skill exists is checked when the run is queued and
+  again when it starts, since a system workflow has no namespace or project to resolve it in. The
+  `prompt` is optional extra text sent after `/<skill_name>`, rendered with the template grammar
+  below. The CHECK arm also requires `context_fields` empty (the item chat's own preamble describes
+  the item) and `post_output_as_comment` false (the skill posts its own hand-off); the service
+  rejects a skill action that breaks either (`transition_action_context_fields_unsupported`,
+  `transition_action_post_output_unsupported`), a skill that is missing or malformed
+  (`transition_action_skill_required`, `transition_action_skill_invalid`) and a skill on another type
+  (`transition_action_skill_unsupported`). The options endpoint's `skill_required` tells a client
+  which type needs a skill. `ApplyTransitionAction` refuses the type, since a run never goes through
+  an agent session.
+- The trigger engine (`api/internal/service/transition_trigger.go`) only queues a skill action: a run takes minutes, and
+  the engine works inside the `PATCH` that moved the item. It renders the prompt's placeholders
+  inline, calls `AssistantRunService.Enqueue` and records `transition_action_run` with outcome
+  `queued` or `already_queued` and the `run_id`; it never calls `RecordRun`, as no output comment
+  follows. `Enqueue`'s refusals (`assistant_unavailable`, `transition_action_needs_admin`,
+  `assistant_skill_unknown`, `transition_action_prompt_too_large`) become the move's warning like any
+  other action's, and the first failing action still stops the rest. The rule that runs a move's
+  actions only for the item's assignee is unchanged.
 - A prompt is a template whose `{{placeholders}}` must name an entry of
   `model.TransitionActionPlaceholders`; `context_fields` must come from
   `model.TransitionActionContextFields`. Both lists live in `api/internal/model/transition_action.go`.
@@ -1132,8 +1224,10 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   actions survive it; a dropped transition takes its actions with it.
 - Admins configure actions at `/admin/workflows/:workflowId/actions`
   (`web/src/pages/SystemWorkflowActionsPage.tsx`). `web/src/utils/transitionActions.ts` copies the
-  type/policy pairs, the placeholder and context-field lists and the template grammar so the form
-  can give instant feedback; the server stays the judge.
+  type/policy pairs, the placeholder and context-field lists, the template grammar and the skill
+  name pattern so the form can give instant feedback; the server stays the judge. For the skill type
+  the form shows a skill name field and an optional extra-text prompt, and hides the policy, the
+  context fields and the post-output toggle.
 - `GET /api/v1/admin/workflows/transition-action-options` serves the rules above (action types
   with their session policies, placeholders, context fields) to admins, so a client need not copy
   them.
@@ -1149,6 +1243,9 @@ and `DELETE /{actionId}`, `PUT /order`), only on system-wide workflows (`project
   drafting, and the actions page's **Suggest a workflow**, **Draft with assistant** and **Ask
   assistant** buttons open the dock on General with a request typed in for it, unsent. Design:
   [assistant agentic workflow](superpowers/specs/2026-12-07-assistant-agentic-workflow-design.md).
+  Both tools and the `TransitionActionApproval` card carry `run_assistant_skill` and `skill_name`
+  (`mcp/workflow_actions.go`); the seeded `/agentic-workflow` skill does not describe the new type, but
+  `get_workflows` lists every type's rules from the server.
 
 ### Labels
 

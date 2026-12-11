@@ -4,7 +4,7 @@
 //	{"tools": [...], "broken_languages": [...], "broken_ls_languages": [...],
 //	 "env_dump": "<path>", "start_log": "<path>", "call_log": "<path>",
 //	 "call_hang": true, "refuse_paths": [...], "spawn_child": true, "scrub_env": true,
-//	 "exit_after_spawn": true, "hang": true}
+//	 "exit_after_spawn": true, "hang": true, "owner_pid": N, "owner_start": T}
 //
 // It appends the project's languages, comma-separated, as a line to start_log,
 // exits 1 when the project's .serena/project.yml lists a broken language,
@@ -19,7 +19,11 @@
 // exit_after_spawn, leaving the child an orphan),
 // writes its environment to env_dump, and serves initialize, tools/list and tools/call at
 // /mcp on the given port. With hang it does none of the serving and just
-// sleeps. It imports nothing outside the standard library.
+// sleeps. Every fake process (the child included) exits within a second of the
+// owner_pid process being gone (owner_start is its start time, field 22 of
+// /proc/<pid>/stat, so a reused pid does not count): the test binary that
+// installed the fake, which a kill or a timeout leaves no chance to clean up.
+// It imports nothing outside the standard library.
 package main
 
 import (
@@ -51,6 +55,8 @@ type config struct {
 	ScrubEnv        bool     `json:"scrub_env"`
 	ExitAfterSpawn  bool     `json:"exit_after_spawn"`
 	Hang            bool     `json:"hang"`
+	OwnerPID        int      `json:"owner_pid"`
+	OwnerStart      string   `json:"owner_start"`
 }
 
 const sessionID = "fake-session"
@@ -58,6 +64,11 @@ const sessionID = "fake-session"
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "child" {
 		signal.Ignore(syscall.SIGTERM)
+		if exe, err := os.Executable(); err == nil {
+			if cfg, err := readConfig(exe); err == nil {
+				go exitWithOwner(cfg)
+			}
+		}
 		sleepForever()
 	}
 	if len(os.Args) < 2 || os.Args[1] != "start-mcp-server" {
@@ -77,14 +88,11 @@ func main() {
 	if err != nil {
 		fatalf("%v", err)
 	}
-	var cfg config
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "fake.json"))
+	cfg, err := readConfig(exe)
 	if err != nil {
 		fatalf("%v", err)
 	}
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		fatalf("fake.json: %v", err)
-	}
+	go exitWithOwner(cfg)
 
 	langs := projectLanguages(filepath.Join(flags["project"], ".serena", "project.yml"))
 	if cfg.StartLog != "" {
@@ -135,6 +143,48 @@ func main() {
 	}
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) { serveMCP(w, r, cfg, lsBroken) })
 	fatalf("%v", http.Serve(ln, mux))
+}
+
+func readConfig(exe string) (config, error) {
+	var cfg config
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "fake.json"))
+	if err != nil {
+		return cfg, err
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		return cfg, fmt.Errorf("fake.json: %w", err)
+	}
+	return cfg, nil
+}
+
+// exitWithOwner exits the process once the owner process is gone.
+func exitWithOwner(cfg config) {
+	if cfg.OwnerPID == 0 {
+		return
+	}
+	for {
+		if startTime(cfg.OwnerPID) != cfg.OwnerStart {
+			os.Exit(0)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// startTime is field 22 of /proc/<pid>/stat, or "" when there is no such process.
+func startTime(pid int) string {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	end := strings.LastIndexByte(string(b), ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(string(b[end+1:]))
+	if len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
+		return ""
+	}
+	return fields[19]
 }
 
 // sleepForever blocks without tripping the runtime's deadlock detector.

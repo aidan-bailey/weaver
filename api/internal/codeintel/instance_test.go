@@ -67,6 +67,8 @@ type fakeConfig struct {
 	ScrubEnv        bool     `json:"scrub_env,omitempty"`
 	ExitAfterSpawn  bool     `json:"exit_after_spawn,omitempty"`
 	Hang            bool     `json:"hang,omitempty"`
+	OwnerPID        int      `json:"owner_pid,omitempty"`
+	OwnerStart      string   `json:"owner_start,omitempty"`
 }
 
 // installFake copies the fake into its own directory (it reads fake.json
@@ -83,6 +85,13 @@ func installFake(t *testing.T, cfg fakeConfig) string {
 	_, err = io.Copy(dst, src)
 	check(t, err)
 	check(t, dst.Close())
+	// Every fake process dies with this test binary: a kill or a timeout runs
+	// no cleanup, and the fake and its child would sleep for good.
+	if cfg.OwnerPID == 0 {
+		if st, ok := readStat(os.Getpid()); ok {
+			cfg.OwnerPID, cfg.OwnerStart = os.Getpid(), strconv.FormatUint(st.start, 10)
+		}
+	}
 	b, err := json.Marshal(cfg)
 	check(t, err)
 	check(t, os.WriteFile(filepath.Join(dir, "fake.json"), b, 0o644))
@@ -758,4 +767,40 @@ func TestStart_OverlappingStartsDoNotShareAPort(t *testing.T) {
 			t.Errorf("port %d of a running instance is not held", in.Port())
 		}
 	}
+}
+
+// A fake (and the child that ignores SIGTERM) must not outlive the process
+// that installed it: when the owner is gone, both exit by themselves.
+func TestFake_ExitsWhenItsOwnerIsGone(t *testing.T) {
+	owner := exec.Command("sleep", "300")
+	check(t, owner.Start())
+	t.Cleanup(func() { _ = owner.Process.Kill(); _, _ = owner.Process.Wait() })
+	st, ok := readStat(owner.Process.Pid)
+	if !ok {
+		t.Skip("no /proc")
+	}
+	cfg := fakeConfig{Hang: true, SpawnChild: true, OwnerPID: owner.Process.Pid, OwnerStart: strconv.FormatUint(st.start, 10)}
+	bin := installFake(t, cfg)
+	spec := testSpec(t, "go")
+	check(t, os.MkdirAll(filepath.Join(spec.Checkout, ".serena"), 0o755))
+	_, err := WriteSerenaFiles(spec)
+	check(t, err)
+	cmd := exec.Command(bin, "start-mcp-server", "--transport", "streamable-http", "--host", "127.0.0.1", "--port", "1",
+		"--project", spec.Checkout, "--context", filepath.Join(spec.Home, serenaContextFile))
+	check(t, cmd.Start())
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	deadline := time.Now().Add(5 * time.Second)
+	for len(runningCopies(bin)) < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	wantEqual(t, "the fake and its child run while the owner lives", len(runningCopies(bin)), 2)
+
+	check(t, owner.Process.Kill())
+	_, _ = owner.Process.Wait()
+	go func() { _ = cmd.Wait() }() // reap the fake, as the supervisor would
+	deadline = time.Now().Add(5 * time.Second)
+	for len(runningCopies(bin)) > 0 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	wantEqual(t, "running copies once the owner is gone", runningCopies(bin), []int(nil))
 }

@@ -9,6 +9,7 @@ import {
   listAvailableProjectRepos,
   assignProjectRepo,
   unassignProjectRepo,
+  setProjectHomeRepo,
   listItemRepos,
   linkItemRepo,
   unlinkItemRepo,
@@ -103,8 +104,24 @@ export function useUnassignProjectRepo(projectKey: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (repoId: string) => unassignProjectRepo(projectKey, repoId),
+    // Unassigning the home repository clears the project's setting, so the project is refetched too.
     onSuccess: () =>
-      Promise.all([qc.invalidateQueries({ queryKey: projectReposKey(projectKey) }), invalidateProjectLabelReach(qc, projectKey)]),
+      Promise.all([
+        qc.invalidateQueries({ queryKey: projectReposKey(projectKey) }),
+        qc.invalidateQueries({ queryKey: ['projects', projectKey], exact: true }),
+        invalidateProjectLabelReach(qc, projectKey),
+      ]),
+  })
+}
+
+export function useSetProjectHomeRepo(projectKey: string, namespace?: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (repoId: string | null) => setProjectHomeRepo(projectKey, repoId, namespace),
+    onSuccess: (updated) => {
+      qc.setQueryData(['projects', projectKey], updated)
+      qc.invalidateQueries({ queryKey: ['projects'] })
+    },
   })
 }
 

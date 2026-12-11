@@ -13,6 +13,8 @@ export interface Project {
   key: string
   description?: string
   default_workflow_id?: string
+  /** The assigned repository agent sessions run in when an item links none or several; absent when unset. */
+  home_source_repository_id?: string
   allowed_complexity_values: number[]
   business_hours?: BusinessHoursConfig | null
   available_roles: string[]

@@ -10,7 +10,9 @@ import {
   useAvailableProjectRepos,
   useAssignProjectRepo,
   useUnassignProjectRepo,
+  useSetProjectHomeRepo,
 } from '@/hooks/useRepositories'
+import { useProject } from '@/hooks/useProjects'
 import { selectableRepos } from '@/utils/sourceRepo'
 import { getLocalizedError } from '@/utils/apiError'
 
@@ -22,6 +24,8 @@ export function ProjectRepositoriesTab() {
   const { data: available } = useAvailableProjectRepos(projectKey)
   const assignMutation = useAssignProjectRepo(projectKey)
   const unassignMutation = useUnassignProjectRepo(projectKey)
+  const { data: project } = useProject(projectKey)
+  const homeMutation = useSetProjectHomeRepo(projectKey)
   const [selected, setSelected] = useState('')
   const [error, setError] = useState('')
 
@@ -62,6 +66,26 @@ export function ProjectRepositoriesTab() {
         </div>
       ) : (
         <p className="text-sm text-gray-500 dark:text-gray-400">{t('repositories.noneAvailable')}</p>
+      )}
+
+      {(assigned ?? []).length > 0 && (
+        <div className="sm:max-w-sm">
+          <Select
+            label={t('repositories.homeLabel')}
+            value={project?.home_source_repository_id ?? ''}
+            disabled={!project || homeMutation.isPending}
+            onChange={(e) => {
+              setError('')
+              homeMutation.mutate(e.target.value || null, { onError })
+            }}
+          >
+            <option value="">{t('repositories.homeNone')}</option>
+            {(assigned ?? []).map((r) => (
+              <option key={r.id} value={r.id}>{r.name}</option>
+            ))}
+          </Select>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{t('repositories.homeHint')}</p>
+        </div>
       )}
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}

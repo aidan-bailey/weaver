@@ -360,7 +360,7 @@ func errAgentMultipleRepos(n int) error {
 
 func errAgentRepoNotHome() error {
 	return model.NewKeyedError(model.ErrUnprocessable, "agent_repo_not_home",
-		"the project's home repository has changed; close this dialog and start again", nil)
+		"The repository this session would run in has changed. Close this dialog and start again.", nil)
 }
 
 func errAgentRepoNoWorkspace() error {

@@ -634,9 +634,10 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `api/internal/service/workitem_split.go`) turns a multi-repo item into one item per repository,
   each blocking the original and taking its repository link; a failed step undoes the earlier
   ones (no transaction). The home repository is `projects.home_source_repository_id`
-  (`PUT …/projects/{projectKey}/home-repository`); its composite foreign key to the project's
-  repository assignments clears it (`ON DELETE SET NULL`) when that repository is unassigned
-  from the project.
+  (`PUT …/projects/{projectKey}/home-repository`); it is cleared three ways: unassigning the
+  repository from the project (the composite foreign key to the project's repository assignments,
+  `ON DELETE SET NULL`), moving the project to another namespace (which clears every assignment,
+  through the same key), and deleting the repository (`DeleteRepo` clears it in its transaction).
 - The relay (`…/items/{itemNumber}/agent-session`, `/turns`, `/send`, `/asks/{ask}/answer`) passes
   loom's JSON through unchanged; the frontend's `web/src/api/loomTypes.ts` copies loom's types.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and

@@ -600,7 +600,7 @@
   "errors.work_item_split_link_failed": "No se pudo vincular un elemento nuevo a su repositorio, así que se deshizo la división.",
   "errors.work_item_split_incomplete": "La división falló y no se pudo deshacer por completo. Revisa las relaciones y los repositorios de este elemento.",
   "errors.agent_repo_no_workspace": "Ese repositorio no tiene un espacio de trabajo de loom.",
-  "errors.agent_repo_not_home": "El repositorio principal del proyecto ha cambiado. Cierra este cuadro de diálogo y empieza de nuevo.",
+  "errors.agent_repo_not_home": "El repositorio en el que se ejecutaría esta sesión ha cambiado. Cierra este cuadro de diálogo y empieza de nuevo.",
   "errors.agent_instructions_too_long": "Las instrucciones adicionales son demasiado largas (como máximo {{max}} bytes).",
   "errors.agent_launch_option_too_long": "El modelo o el esfuerzo es demasiado largo (como máximo {{max}} bytes).",
   "errors.agent_user_missing": "El usuario agente no existe o está inactivo.",

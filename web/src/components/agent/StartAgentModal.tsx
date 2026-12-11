@@ -34,7 +34,7 @@ interface StartAgentModalProps {
 
 export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, onClose, onStarted }: StartAgentModalProps): ReactElement {
   const { t } = useTranslation()
-  const { data: repos } = useItemRepos(projectKey, itemNumber, namespace)
+  const { data: repos, error: reposError } = useItemRepos(projectKey, itemNumber, namespace)
   const choices = agentRepoChoices(repos ?? [])
   const [repoId, setRepoId] = useState('')
   const selected = repoId || choices.preselect
@@ -59,7 +59,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
   // The ticked variables follow the repository: picks made on another repository no longer apply, and
   // until the user picks, the repository's defaults are ticked. While the launch options load or fail,
   // there is no section and no `env` is sent, so the session gets the repository's defaults.
-  const view = agentStartView(repos?.length, resolve ? launch.data?.repository : undefined, launch.error)
+  const view = agentStartView(repos?.length, resolve ? launch.data?.repository : undefined, launch.error, reposError)
   const homeRepo = view === 'home' ? launch.data?.repository : undefined
   // The repository the start runs in: in the home view the one the dialog shows, so a home repository
   // changed while the dialog was open makes the API refuse (agent_repo_not_home) instead of running elsewhere.
@@ -129,7 +129,7 @@ export function StartAgentModal({ projectKey, itemNumber, namespace, displayId, 
         ) : view === 'none' || (view === 'single' && choices.usable.length === 0) ? (
           <p className={`text-sm ${MUTED}`}>{t('agent.noRepositories')}</p>
         ) : view === 'error' ? (
-          <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(launch.error, t, 'agent.startFailed')}</p>
+          <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(reposError ?? launch.error, t, 'agent.startFailed')}</p>
         ) : homeRepo ? (
           <div className="space-y-2">
             <p className="text-sm text-gray-700 dark:text-gray-300">{t('agent.homeRepoRuns', { name: repoDisplayName(homeRepo) })}</p>

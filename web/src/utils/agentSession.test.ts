@@ -143,6 +143,11 @@ describe('agentStartView', () => {
     expect(agentStartView(undefined, home, null)).toBe('loading')
   })
 
+  it('is error, not loading, when the item\'s repositories failed to load', () => {
+    expect(agentStartView(undefined, undefined, null, new Error('network'))).toBe('error')
+    expect(agentStartView(undefined, home, null, refused('agent_repo_no_workspace'))).toBe('error')
+  })
+
   it('is single for one linked repository, whatever the launch says', () => {
     expect(agentStartView(1, undefined, null)).toBe('single')
     expect(agentStartView(1, home, null)).toBe('single')

@@ -600,7 +600,7 @@
   "errors.work_item_split_link_failed": "无法将新事项关联到其仓库，拆分已撤销。",
   "errors.work_item_split_incomplete": "拆分失败且无法完全撤销。请检查此事项的关系和仓库。",
   "errors.agent_repo_no_workspace": "该仓库没有 loom 工作区。",
-  "errors.agent_repo_not_home": "项目的主仓库已更改。请关闭此对话框并重新开始。",
+  "errors.agent_repo_not_home": "此会话将运行的仓库已更改。请关闭此对话框并重新开始。",
   "errors.agent_instructions_too_long": "附加说明过长（最多 {{max}} 字节）。",
   "errors.agent_launch_option_too_long": "模型或努力程度过长（最多 {{max}} 字节）。",
   "errors.agent_user_missing": "代理用户不存在或已停用。",

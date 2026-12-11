@@ -286,12 +286,13 @@ export function loomSessionUrl(webUrl: string, loomSessionId: number | null): st
 /**
  * The Start dialog's view: `single` for one linked repository; for none or several, `home` once the API names
  * the project's home repository, `split` when it refuses an item with several, `none` when it refuses one
- * with none, `error` for any other refusal (or a repository that is not the home one), and `loading` before
- * the item's repositories or the answer arrive.
+ * with none, `error` for any other refusal (or a repository that is not the home one) or when the item's
+ * repositories failed to load (`reposError`), and `loading` before the item's repositories or the answer arrive.
  */
 export type AgentStartView = 'loading' | 'single' | 'home' | 'split' | 'none' | 'error'
 
-export function agentStartView(repoCount: number | undefined, launchRepo: AgentLaunchRepo | undefined, launchError: unknown): AgentStartView {
+export function agentStartView(repoCount: number | undefined, launchRepo: AgentLaunchRepo | undefined, launchError: unknown, reposError?: unknown): AgentStartView {
+  if (reposError) return 'error'
   if (repoCount === undefined) return 'loading'
   if (repoCount === 1) return 'single'
   if (launchRepo) return launchRepo.home ? 'home' : 'error'

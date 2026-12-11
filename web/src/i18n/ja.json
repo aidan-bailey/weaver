@@ -600,7 +600,7 @@
   "errors.work_item_split_link_failed": "新しいアイテムをリポジトリにリンクできなかったため、分割を元に戻しました。",
   "errors.work_item_split_incomplete": "分割に失敗し、完全には元に戻せませんでした。このアイテムの関係とリポジトリを確認してください。",
   "errors.agent_repo_no_workspace": "そのリポジトリには loom ワークスペースがありません。",
-  "errors.agent_repo_not_home": "プロジェクトのホームリポジトリが変更されました。このダイアログを閉じて、もう一度開始してください。",
+  "errors.agent_repo_not_home": "このセッションが実行されるリポジトリが変更されました。このダイアログを閉じて、もう一度開始してください。",
   "errors.agent_instructions_too_long": "追加の指示が長すぎます（最大 {{max}} バイト）。",
   "errors.agent_launch_option_too_long": "モデルまたはエフォートが長すぎます（最大 {{max}} バイト）。",
   "errors.agent_user_missing": "エージェントユーザーが存在しないか、無効になっています。",

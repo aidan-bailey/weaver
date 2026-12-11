@@ -156,7 +156,7 @@
   "errors.work_item_split_link_failed": "A new item couldn't be linked to its repository, so the split was undone.",
   "errors.work_item_split_incomplete": "The split failed and couldn't be fully undone. Check this item's relations and repositories.",
   "errors.agent_repo_no_workspace": "That repository has no loom workspace.",
-  "errors.agent_repo_not_home": "The project's home repository has changed. Close this dialog and start again.",
+  "errors.agent_repo_not_home": "The repository this session would run in has changed. Close this dialog and start again.",
   "errors.agent_instructions_too_long": "The extra instructions are too long (at most {{max}} bytes).",
   "errors.agent_launch_option_too_long": "The model or effort is too long (at most {{max}} bytes).",
   "errors.agent_user_missing": "The agent user doesn't exist or is inactive.",

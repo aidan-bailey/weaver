@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -82,6 +84,7 @@ func newSupFixture(t *testing.T, fake fakeConfig) *supFixture {
 func (f *supFixture) newSupervisor() *Supervisor {
 	s := New(f.cfg, zerolog.New(f.logs).Level(zerolog.InfoLevel))
 	s.now = func() time.Time { return f.clock }
+	f.t.Cleanup(s.stopAll)
 	return s
 }
 
@@ -760,4 +763,88 @@ func TestReason(t *testing.T) {
 	if len(long) > maxReason+3 || !strings.HasSuffix(long, "...") {
 		t.Errorf("reason of a long error has %d bytes: %q", len(long), long)
 	}
+}
+
+// checkReadyInvariant fails unless every repository is ready exactly when an
+// instance is recorded for it.
+func (f *supFixture) readyInvariantBroken() string {
+	f.sup.mu.Lock()
+	defer f.sup.mu.Unlock()
+	for id, st := range f.sup.repos {
+		if (st.state == stateReady) != (st.inst != nil) {
+			return fmt.Sprintf("%s: state %q, instance recorded: %v", id, st.state, st.inst != nil)
+		}
+	}
+	return ""
+}
+
+// While an old instance is being stopped for a new head, the repository is
+// not ready, in Status and at the proxy, from the moment the instance is no
+// longer recorded. The fake's child ignores SIGTERM, so the stop takes the
+// whole grace period and leaves a window to look through.
+func TestReconcile_NeverReadyWithoutAnInstance(t *testing.T) {
+	cfg := allowedConfig()
+	cfg.SpawnChild = true
+	f := newSupFixture(t, cfg)
+	shortTimings(t, time.Minute, 1500*time.Millisecond)
+	r, _ := f.addGoRepo("example")
+	f.wantReady(r.id)
+	handler := f.sup.Handler()
+
+	second := r.commit(map[string]string{"f.go": "package x\n"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.reconcile()
+	}()
+	sawStopping := false
+	for finished := false; !finished; {
+		select {
+		case <-done:
+			finished = true
+		default:
+		}
+		if msg := f.readyInvariantBroken(); msg != "" {
+			t.Fatalf("ready and instance disagree: %s", msg)
+		}
+		st := f.status(r.id)
+		if st.State == "ready" && st.Commit != second && st.RSSBytes == 0 {
+			t.Fatalf("Status says ready for a stopped instance: %+v", st)
+		}
+		req := httptest.NewRequest("POST", "/repos/"+r.id.String()+"/mcp", strings.NewReader(initializeBody))
+		req.Header.Set("Authorization", bearer)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code == http.StatusServiceUnavailable {
+			if rec.Body.String() == `{"error":"ready"}`+"\n" {
+				t.Fatal("the proxy answered 503 naming the state ready")
+			}
+			// The old process is still going down: the window.
+			if st.State == "preparing" && len(runningCopies(f.fakeBin)) > 0 {
+				sawStopping = true
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !sawStopping {
+		t.Error("never saw the repository preparing while the old instance was stopping; the test looked at nothing")
+	}
+	wantEqual(t, "state after the pass", f.status(r.id).State, "ready")
+	wantEqual(t, "invariant after the pass", f.readyInvariantBroken(), "")
+}
+
+func TestStatus_ExitedInstanceIsNotReady(t *testing.T) {
+	f := newSupFixture(t, allowedConfig())
+	r, _ := f.addGoRepo("example")
+	f.wantReady(r.id)
+	inst := f.instance(r.id)
+	check(t, syscall.Kill(runningCopies(f.fakeBin)[0], syscall.SIGKILL))
+	waitDone(t, inst)
+
+	st := f.status(r.id)
+	wantEqual(t, "state before a pass notices", st.State, "error")
+	if !strings.Contains(st.Error, "exited") {
+		t.Errorf("error = %q", st.Error)
+	}
+	wantEqual(t, "rss", st.RSSBytes, int64(0))
 }

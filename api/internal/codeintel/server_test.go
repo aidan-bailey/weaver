@@ -269,6 +269,13 @@ func TestHandler_ProxyNeverForwardsToAnExitedInstance(t *testing.T) {
 // controls, and returns its id.
 func injectUpstream(f *supFixture, port int, commit string) uuid.UUID {
 	id := uuid.New()
+	// The stand-in has no process to stop: forget it before the supervisor's
+	// cleanup stops its instances.
+	f.t.Cleanup(func() {
+		f.sup.mu.Lock()
+		defer f.sup.mu.Unlock()
+		delete(f.sup.repos, id)
+	})
 	f.sup.mu.Lock()
 	defer f.sup.mu.Unlock()
 	f.sup.repos[id] = &repoState{

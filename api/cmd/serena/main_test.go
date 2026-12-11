@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +89,49 @@ func TestServe_FailsWithoutAToken(t *testing.T) {
 	t.Setenv("SERENA_TOKEN", "")
 	if err := serve(context.Background()); err == nil {
 		t.Error("serve returned nil without a token")
+	}
+}
+
+func TestRun_UsageErrors(t *testing.T) {
+	for name, args := range map[string][]string{
+		"no command":      {"serena-supervisor"},
+		"too many":        {"serena-supervisor", "serve", "extra"},
+		"unknown command": {"serena-supervisor", "bogus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if code := run(context.Background(), args, &stderr); code != 2 {
+				t.Errorf("exit code = %d, want 2", code)
+			}
+			if !strings.Contains(stderr.String(), "usage: serena-supervisor serve") {
+				t.Errorf("stderr = %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestRun_ConfigurationErrorsExitNonZeroWithAMessage(t *testing.T) {
+	for name, missing := range map[string]string{"token": "SERENA_TOKEN", "mirror dir": "MIRROR_DIR"} {
+		t.Run(name, func(t *testing.T) {
+			setEnv(t, freeAddr(t))
+			t.Setenv(missing, "")
+			var stderr bytes.Buffer
+			if code := run(context.Background(), []string{"serena-supervisor", "serve"}, &stderr); code != 1 {
+				t.Errorf("exit code = %d, want 1", code)
+			}
+			if !strings.Contains(stderr.String(), missing+" must be set") {
+				t.Errorf("stderr = %q, want it to say %s must be set", stderr.String(), missing)
+			}
+		})
+	}
+}
+
+func TestRun_ServeEndsWithZeroWhenItsContextEnds(t *testing.T) {
+	setEnv(t, freeAddr(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var stderr bytes.Buffer
+	if code := run(ctx, []string{"serena-supervisor", "serve"}, &stderr); code != 0 {
+		t.Errorf("exit code = %d, want 0\n%s", code, stderr.String())
 	}
 }

@@ -189,6 +189,7 @@ func (s *Supervisor) stopAll() {
 		if st.inst != nil {
 			insts = append(insts, st.inst)
 			st.inst = nil
+			st.state, st.reason = stateError, "the supervisor stopped"
 		}
 	}
 	s.mu.Unlock()
@@ -354,7 +355,11 @@ func (s *Supervisor) reconcileRepo(ctx context.Context, r manifest.Repository) {
 		select {
 		case <-st.inst.Done():
 			inst := st.inst
-			s.update(st, func() { st.inst = nil })
+			now := s.now().UTC()
+			s.update(st, func() {
+				st.inst = nil
+				st.state, st.reason, st.since = stateError, "serena exited unexpectedly", now
+			})
 			inst.Stop() // sweeps what it left behind
 			s.fail(ctx, st, errors.New("serena exited unexpectedly"), "serena exited")
 		default:
@@ -390,10 +395,18 @@ func (s *Supervisor) reconcileRepo(ctx context.Context, r manifest.Repository) {
 	s.prepare(ctx, st, head)
 }
 
-// stopInstance stops the repository's instance, if it has one.
+// stopInstance stops the repository's instance, if it has one. The state
+// leaves ready in the same step that drops the instance: a repository is ready
+// only while its instance is recorded, so nothing is told "ready" about a
+// process that is being stopped.
 func (s *Supervisor) stopInstance(st *repoState) {
 	var inst *Instance
-	s.update(st, func() { inst, st.inst = st.inst, nil })
+	now := s.now().UTC()
+	s.update(st, func() {
+		if inst, st.inst = st.inst, nil; inst != nil {
+			st.state, st.reason, st.since = statePreparing, "", now
+		}
+	})
 	if inst != nil {
 		inst.Stop()
 	}
@@ -564,12 +577,21 @@ func (s *Supervisor) Status() []RepoStatus {
 	}
 	rows := make([]row, 0, len(s.repos))
 	for _, st := range s.repos {
+		state, reason := st.state, st.reason
+		if st.inst != nil {
+			select {
+			case <-st.inst.Done():
+				// Exited, and the next pass has not noticed yet.
+				state, reason = stateError, "serena exited unexpectedly"
+			default:
+			}
+		}
 		rows = append(rows, row{inst: st.inst, status: RepoStatus{
-			ID: st.id, Name: st.name, State: st.state, Branch: st.branch, Commit: st.commit,
+			ID: st.id, Name: st.name, State: state, Branch: st.branch, Commit: st.commit,
 			Languages:        append([]string{}, st.languages...),
 			LanguagesDropped: append([]string{}, st.dropped...),
 			Dependencies:     cloneDeps(st.deps),
-			Since:            st.since, Error: st.reason,
+			Since:            st.since, Error: reason,
 		}})
 	}
 	s.mu.Unlock()
@@ -612,12 +634,14 @@ func (s *Supervisor) lookup(id uuid.UUID) upstream {
 		return upstream{}
 	}
 	u := upstream{found: true, state: st.state, commit: st.commit}
-	if st.state == stateReady && st.inst != nil {
-		select {
-		case <-st.inst.Done():
-			u.state = stateError
-		default:
-			u.port = st.inst.Port()
+	if st.state == stateReady {
+		u.state = stateError // unless a live instance is recorded
+		if st.inst != nil {
+			select {
+			case <-st.inst.Done():
+			default:
+				u.state, u.port = stateReady, st.inst.Port()
+			}
 		}
 	}
 	return u

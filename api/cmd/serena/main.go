@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,17 +22,29 @@ import (
 )
 
 func main() {
-	log.Logger = zerolog.New(os.Stderr).With().Timestamp().Logger()
-	if len(os.Args) != 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: serena-supervisor serve")
-		os.Exit(2)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	code := run(ctx, os.Args, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run is main without the process: it returns the exit code. The logger writes
+// to stderr.
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	log.Logger = zerolog.New(stderr).With().Timestamp().Logger()
+	if len(args) != 2 {
+		fmt.Fprintln(stderr, "usage: serena-supervisor serve")
+		return 2
+	}
+	if args[1] != "serve" {
+		fmt.Fprintf(stderr, "unknown command %q\nusage: serena-supervisor serve\n", args[1])
+		return 2
+	}
 	if err := serve(ctx); err != nil {
 		log.Error().Err(err).Msg("serena supervisor")
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func serve(ctx context.Context) error {

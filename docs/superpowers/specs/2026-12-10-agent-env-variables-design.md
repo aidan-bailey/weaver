@@ -134,6 +134,7 @@ The repository's own variables are always ticked by default and are not stored i
 - Absent: the session gets the names ticked by default. This is what a workflow's start, an older web client and any script get.
 - Present, the empty array included: the session gets exactly those names. Each must be in the effective list for the item and repository, else the start is refused with a keyed 400 naming the name; duplicates are dropped.
 - Whoever may start the session may pick any name in reach, default or not (my call).
+- The agent bot may not pick: its start with `env` is refused with the keyed 403 `agent_env_agent_refused`, before anything is created, and without `env` it gets the defaults. Otherwise a prompt-injected session that assigned itself an item could hand a sibling session a variable nobody picked.
 
 `AgentSessionService.Start` stores the resolved names in `loom_sessions.env_names` when it inserts the row, and changes in two more ways:
 
@@ -181,10 +182,12 @@ FRED_BASE_URL='https://api.stlouisfed.org/fred?x=1&y=2'
 
 **Keeping it out of git.** Before writing, in the working directory:
 
-- Not inside a git work tree: write.
+- Not inside a git work tree: write, with no git step. A directory git reports as not a work tree but inside a repository (inside `.git`, a bare repository) is refused, the safer reading.
 - The path is tracked (`git ls-files --error-unmatch`): refuse. A tracked `.env` would carry the values into the next commit.
 - Ignored (`git check-ignore -q`): write.
-- Neither: add the path to the repository's exclude file (the one `git rev-parse --git-path info/exclude` names, which every worktree of the repository shares), then write. The line is the path anchored at the root (`/.env`), so no nested `.env` is affected; it is added only when absent and is never removed. That it outlives the session and reaches the main checkout is intended: the file it hides is one Weaver would write there again.
+- Neither: add the path to the repository's exclude file (the one `git rev-parse --git-path info/exclude` names, which every worktree of the repository shares), then write. The line is the path anchored at the work tree's root (`/.env`, or `/sub/.env` when the working directory is `sub/`, from `git rev-parse --show-prefix`), so no nested `.env` is affected; it is added only when absent and is never removed. That it outlives the session and reaches the main checkout is intended: the file it hides is one Weaver would write there again.
+- The temporary file the write renames over the target is named `.env.weaver-*.tmp` and holds every value until the rename, so a write killed in between leaves it behind. It gets the same check: unless git ignores the name, the anchored line `/.env.weaver-*.tmp` goes into the exclude file too, whether or not `.env` itself was already ignored.
+- After adding a line, ask `git check-ignore` again, and refuse, file untouched, unless git now ignores each path (a `.gitignore` negation outranks the exclude file).
 - `git` missing or failing in a way that leaves the answer unknown: refuse.
 
 Loom's remote-job snapshot lists files with `git ls-files --others --exclude-standard`, so an ignored `.env` does not keep a build job off a remote worker.
@@ -194,6 +197,8 @@ Loom's remote-job snapshot lists files with `git ls-files --others --exclude-sta
 1. Only `[A-Za-z0-9_./:@%+,=-]`, or empty: written bare.
 2. Otherwise, no single quote in it: wrapped in single quotes, unchanged.
 3. Otherwise: wrapped in double quotes, with `\`, `"`, `$` and `` ` `` each preceded by a backslash.
+
+These are POSIX shell quotes (bash's `source`, Docker Compose), and not every parser reads them so. Node's dotenv unescapes only `\n` and `\r` in double quotes, so a rule-3 value keeps every added backslash; python-dotenv keeps the backslash before `$` and `` ` `` in double quotes, and in single quotes turns `\\` into `\` and `\'` into `'`, so a rule-2 value holding `\\` loses a backslash. A value of rule 1, or one without a backslash, `"`, `$` or `` ` ``, reads the same in all of them.
 
 **A refusal or failure** (the route's 404 or 500, an unreachable API, a refused path) leaves the file as it was and is reported in the tool's result, or on stderr at startup, in words that name the reason and no value. There is no fallback path: in a repository that tracks `.env`, the agent gets no variables, `write_env_file` says why, and the agent reports that to the person. Untracking the file is the fix, and it is the person's to make.
 

@@ -570,7 +570,9 @@ as `.env`. `AgentEnvService` (`api/internal/service/agent_env.go`) owns the rule
   `/api/v1/namespaces/{slug}/repositories/{repoId}`; a repository also has
   `…/agent-env-defaults` (`GET` lists its default names and the candidate names in reach, `PUT`
   replaces the set). The roles that manage the owner's labels may call them; a system API key and
-  the agent bot get 403. The web app manages them in the Agent environment tab of Namespace and
+  the agent bot get 403. The bot can't choose a session's variables either: its start with `env`
+  is refused with 403 (`agent_env_agent_refused`), and without `env` it gets the repository's
+  defaults. The web app manages them in the Agent environment tab of Namespace and
   Project Settings and in System Settings → Agent environment (`/admin/agent-env`) for the
   default namespace.
 - **Names are fixed at start, values resolved at each read.** The launch options' `env` lists
@@ -580,22 +582,35 @@ as `.env`. `AgentEnvService` (`api/internal/service/agent_env.go`) owns the rule
   then the namespace's. A start's optional `env` names the picks; absent, the session gets the
   defaults, as a workflow's start does. The picked names go on the session row
   (`loom_sessions.env_names`), and the MCP server's `env` gets `WEAVER_ENV_FILE=.env`, the switch
-  that makes `weaver-mcp` ask for variables. The prompt names them (names only).
+  that makes `weaver-mcp` ask for variables. The prompt names them (names only). A running
+  session's names resolve against its project's namespace at read time, so after the project moves
+  namespace the session reads the new namespace's values for those names.
 - **The session route.** `GET /api/v1/user/agent-env` accepts only the `wvk_` key stored as a live
   session's `api_key_id` (found through its index); any other caller gets 404. It resolves each
   picked name against the owners as they are now and answers `variables` (name and value, no
   caching) and `missing` (picked names nothing defines any more). A value that fails to decrypt
   fails the request with 500, and a read logs the session row and a count, never a value.
-- **The `.env` block.** `weaver-mcp` (`mcp/agent_env.go`) writes one delimited block between
-  `# >>> weaver agent env` and `# <<< weaver agent env <<<` markers and leaves the rest of the
-  file alone: it replaces an existing block, appends otherwise, and removes the block (and a file
-  left empty) when there are no variables. The write goes through a temporary file renamed over
-  the target, mode 0600, and refuses a symlink or directory. It runs at startup, bounded at 10
-  seconds and never stopping the server, and again through the `write_env_file` tool.
-- **Git rules.** Before writing, `weaver-mcp` refuses a path git tracks (a tracked `.env` would
-  carry the values into the next commit); writes when the path is already ignored; and otherwise
-  adds `/.env` to the repository's `info/exclude` first, so loom's `git add .` never commits it.
-  When git's answer is unknown it refuses.
+- **The `.env` block.** `weaver-mcp` (`mcp/agent_env.go`) writes one delimited block between the
+  markers `# >>> weaver agent env: managed by Weaver, edits inside are overwritten >>>` and
+  `# <<< weaver agent env <<<` and leaves the rest of the file alone: it replaces an existing
+  block, appends otherwise, and removes the block (and a file left empty) when there are no
+  variables. The write goes through a temporary file beside the target, `.env.weaver-*.tmp`,
+  renamed over it, mode 0600, and refuses a symlink or directory. It runs at startup, bounded at 10
+  seconds and never stopping the server, and again through the `write_env_file` tool. A value is
+  written bare, in single quotes or in double quotes with `\`, `"`, `$` and `` ` `` escaped, as a
+  POSIX shell reads it; Node's dotenv keeps those backslashes and python-dotenv keeps the one
+  before `$` and `` ` `` (and drops one of `\\` inside single quotes), so such a value reads back
+  with extra or fewer backslashes in those parsers.
+- **Git rules.** Outside a git work tree the file is written with no git step. Inside one,
+  `weaver-mcp` refuses a path git tracks (a tracked `.env` would carry the values into the next
+  commit) and a directory git places inside a repository but not in a work tree (inside `.git`, a
+  bare repository). It then asks `git check-ignore` about the path and about the temporary
+  file's name, which holds every value until the rename and would be committed if a killed write
+  left it behind. Each one not already ignored gets a line in the repository's `info/exclude`,
+  anchored at the work tree's root through `git rev-parse --show-prefix` (`/.env` and
+  `/.env.weaver-*.tmp` at the root, `/sub/.env` from `sub/`), and git is asked again: a path it
+  still doesn't ignore (a `.gitignore` negation outranks the exclude file) is refused, file
+  untouched. So loom's `git add .` never commits either. When git's answer is unknown it refuses.
 
 ### AI assistant
 

@@ -77,6 +77,41 @@ func TestSaveTransitionActions_CreatesUpdatesAndReorders(t *testing.T) {
 	}
 }
 
+func TestSaveTransitionActions_CreatesASkillAction(t *testing.T) {
+	api := newFakeAPI(t)
+	serveTransitionWorkflow(api)
+	api.data("POST "+testActionsRoute, map[string]any{"id": "a9", "transition_id": "t1", "action_type": "run_assistant_skill", "skill_name": "triage", "enabled": true})
+
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow":   "default",
+		"transition": "open -> in_progress",
+		"actions": []any{
+			map[string]any{"action_type": "run_assistant_skill", "skill_name": "triage"},
+		},
+	})
+	if isErr {
+		t.Fatalf("error result: %s", text)
+	}
+	wantJSONBody(t, onlyOne(t, api, "POST "+testActionsRoute), map[string]any{"action_type": "run_assistant_skill", "skill_name": "triage"})
+	if want := "created action a9 (run_assistant_skill)"; !strings.Contains(text, want) {
+		t.Errorf("result lacks %q:\n%s", want, text)
+	}
+}
+
+func TestSaveTransitionActions_RefusesANonStringSkillName(t *testing.T) {
+	api := newFakeAPI(t)
+	text, isErr := runTool(t, handleSaveTransitionActions, map[string]any{
+		"workflow": "default", "transition": "open -> in_progress",
+		"actions": []any{map[string]any{"action_type": "run_assistant_skill", "skill_name": 3}},
+	})
+	if !isErr || !strings.Contains(text, "skill_name must be a string") {
+		t.Errorf("got isErr=%v %q, want the skill_name type error", isErr, text)
+	}
+	if got := api.requests(); len(got) != 0 {
+		t.Errorf("requests = %v, want none", got)
+	}
+}
+
 func TestSaveTransitionActions_TransitionByIDOrDisplayName(t *testing.T) {
 	api := newFakeAPI(t)
 	serveTransitionWorkflow(api)

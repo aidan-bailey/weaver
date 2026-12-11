@@ -12,6 +12,7 @@ const (
 	gwTransOne    = "0198f1a0-bbbb-7000-8000-0000000000f1"
 	gwTransTwo    = "0198f1a0-bbbb-7000-8000-0000000000f2"
 	gwAction      = "0198f1a0-cccc-7000-8000-0000000000a1"
+	gwSkillAction = "0198f1a0-cccc-7000-8000-0000000000a2"
 )
 
 var gwStatuses = []map[string]any{
@@ -24,6 +25,7 @@ var gwOptions = map[string]any{
 	"action_types": []map[string]any{
 		{"type": "start_session", "session_policies": []string{"new", "reuse_or_new"}, "prompt_required": true},
 		{"type": "end_session", "session_policies": []string{"end"}, "prompt_required": false},
+		{"type": "run_assistant_skill", "session_policies": []string{"item_chat"}, "prompt_required": false, "skill_required": true},
 	},
 	"context_fields": []string{"title", "comments"}, "placeholders": []string{"title", "display_id"}, "prompt_max_length": 20000,
 }
@@ -49,6 +51,8 @@ func gwServe(api *fakeAPI, prompt string) {
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransOne+"/actions", []map[string]any{
 		{"id": gwAction, "transition_id": gwTransOne, "action_type": "start_session", "prompt": prompt, "context_fields": []string{"title"},
 			"session_policy": "reuse_or_new", "post_output_as_comment": true, "enabled": true, "position": 0},
+		{"id": gwSkillAction, "transition_id": gwTransOne, "action_type": "run_assistant_skill", "prompt": nil, "context_fields": []string{},
+			"session_policy": "item_chat", "skill_name": "triage", "post_output_as_comment": false, "enabled": true, "position": 1},
 	})
 	api.data("GET /api/v1/admin/workflows/"+gwEngineering+"/transitions/"+gwTransTwo+"/actions", []map[string]any{})
 	api.data("GET /api/v1/admin/workflows/transition-action-options", gwOptions)
@@ -91,7 +95,8 @@ func TestGetWorkflows_ByNameReadsTransitionsActionsAndTheRulesOnce(t *testing.T)
 		"#### open → doing\n\nTransition ID: " + gwTransOne, "#### doing → done\n\nTransition ID: " + gwTransTwo, "Name: Finish",
 		"- Action " + gwAction + ": start_session, session policy reuse_or_new", "````\n" + prompt + "\n````", "No actions",
 		"## Support", "A project workflow: actions can't attach to it",
-		"start_session: new, reuse_or_new", "end_session: end (prompt optional)", "Prompt limit: 20000 characters",
+		"start_session: new, reuse_or_new", "end_session: end (prompt optional)",
+		"run_assistant_skill: item_chat (prompt optional) (skill required)", "skill /triage", "Action " + gwSkillAction + ": run_assistant_skill", "Prompt limit: 20000 characters",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("result lacks %q:\n%s", want, text)

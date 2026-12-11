@@ -60,10 +60,16 @@ COPY --from=builder /out/serena-supervisor /usr/local/bin/serena-supervisor
 # uv, uvx, git and python3.
 ENV PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# Where the language servers fetched below end up, and the directory the
+# supervisor links every instance's SERENA_HOME/language_servers to. Serena keeps
+# them in <SERENA_HOME>/language_servers/static, so the build checks that
+# directory under this path, and stops when the fetch left it elsewhere.
+ENV SERENA_LS_DIR=/opt/serena/language_servers
+
 # Serena goes into its own environment on the system python3 (uv fetches no
 # interpreter); `serena` is linked into /usr/local/bin. Then the language
 # servers Serena would otherwise download at an instance's first start are
-# fetched into /opt/serena/language_servers, which stays read-only: the
+# fetched into SERENA_LS_DIR, which stays read-only: the
 # supervisor links every instance's SERENA_HOME/language_servers to it
 # (SERENA_LS_DIR). Go needs no download, but the command checks that go and
 # gopls are usable. Python's language server (pyright, through uvx) is not
@@ -72,19 +78,17 @@ ENV PATH=/usr/local/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # repository fetches it there once.
 RUN UV_TOOL_DIR=/opt/serena-tool UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_DOWNLOADS=never \
         uv tool install --no-cache --compile-bytecode --python /usr/bin/python3 "serena-agent==${SERENA_VERSION}" \
-    && mkdir -p /opt/serena \
-    && SERENA_HOME=/opt/serena serena download-ls-dependencies go typescript \
-    && test -d /opt/serena/language_servers \
+    && mkdir -p "$(dirname "${SERENA_LS_DIR}")" \
+    && SERENA_HOME="$(dirname "${SERENA_LS_DIR}")" serena download-ls-dependencies go typescript \
+    && test -d "${SERENA_LS_DIR}/static" \
     && rm -rf /root/.npm /root/.cache /tmp/* \
-    && chmod -R a+rX,go-w /opt/serena /opt/serena-tool
+    && chmod -R a+rX,go-w "$(dirname "${SERENA_LS_DIR}")" /opt/serena-tool
 
 # The data volume (checkouts, instance homes, caches, the shared HOME) belongs
 # to the unprivileged user; a new named volume takes this ownership.
 RUN useradd --system --uid 10001 --home-dir /var/lib/serena/home --shell /usr/sbin/nologin serena \
     && mkdir -p /var/lib/serena/home \
     && chown -R serena:serena /var/lib/serena
-
-ENV SERENA_LS_DIR=/opt/serena/language_servers
 
 USER serena
 WORKDIR /var/lib/serena

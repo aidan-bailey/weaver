@@ -59,11 +59,16 @@ type LabelStripRecorder interface {
 }
 
 // ProjectSourceRepoRepository defines the reads of project repository
-// assignments. The writes that assign and unassign one are RepoLabelOps, which
-// keeps labels in step with them.
+// assignments, and the write of a project's home repository. The writes that
+// assign and unassign one are RepoLabelOps, which keeps labels in step with
+// them.
 type ProjectSourceRepoRepository interface {
 	IsAssigned(ctx context.Context, projectID, repoID uuid.UUID) (bool, error)
 	ListByProject(ctx context.Context, projectID uuid.UUID) ([]model.SourceRepo, error)
+	// SetHome sets the project's home repository, or clears it when repoID is
+	// nil. It returns an error wrapping model.ErrUnprocessable when the
+	// repository is not assigned to the project.
+	SetHome(ctx context.Context, projectID uuid.UUID, repoID *uuid.UUID) error
 }
 
 // SourceRepoNamespaceLookup resolves a namespace slug and lists every namespace.
@@ -235,6 +240,11 @@ func errRepoTokenUnsupported() error {
 func errRepoNotInNamespace() error {
 	return model.NewKeyedError(model.ErrValidation, "repo_not_in_namespace",
 		"repository does not belong to this project's namespace", nil)
+}
+
+func errProjectHomeRepoNotAssigned() error {
+	return model.NewKeyedError(model.ErrUnprocessable, "project_home_repo_not_assigned",
+		"repository is not assigned to this project", nil)
 }
 
 // --- Catalog ---
@@ -652,6 +662,41 @@ func (s *SourceRepoService) UnassignProjectRepo(ctx context.Context, info *model
 	}
 	s.labelRec.RecordLabelsStripped(ctx, info, stripped)
 	return nil
+}
+
+// SetProjectHomeRepo sets the project's home repository, the one an agent
+// session runs in when its item links no repository or several, or clears it
+// when repoID is nil. A repository the project does not use is refused with
+// project_home_repo_not_assigned. It returns the project as stored. Requires
+// project owner/admin.
+func (s *SourceRepoService) SetProjectHomeRepo(ctx context.Context, info *model.AuthInfo, projectKey string, repoID *uuid.UUID) (*model.Project, error) {
+	project, err := s.projectFor(ctx, info, projectKey, model.ProjectRoleOwner, model.ProjectRoleAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if repoID != nil {
+		// IsAssigned skips a soft-deleted repository, which the foreign key
+		// behind SetHome would still accept.
+		ok, err := s.assignments.IsAssigned(ctx, project.ID, *repoID)
+		if err != nil {
+			return nil, fmt.Errorf("checking repository assignment: %w", err)
+		}
+		if !ok {
+			return nil, errProjectHomeRepoNotAssigned()
+		}
+	}
+	if err := s.assignments.SetHome(ctx, project.ID, repoID); err != nil {
+		if errors.Is(err, model.ErrUnprocessable) {
+			// Unassigned between the check above and the write.
+			return nil, errProjectHomeRepoNotAssigned()
+		}
+		return nil, fmt.Errorf("setting project home repository: %w", err)
+	}
+	updated, err := s.projects.GetByKey(ctx, projectKey)
+	if err != nil {
+		return nil, fmt.Errorf("reloading project: %w", err)
+	}
+	return updated, nil
 }
 
 // --- helpers ---

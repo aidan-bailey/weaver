@@ -638,6 +638,7 @@
   "errors.project_key_invalid": "Der Projektschlüssel muss 2-5 großgeschriebene alphanumerische Zeichen enthalten und mit einem Buchstaben beginnen.",
   "errors.project_key_reserved": "Der Projektschlüssel \"{{key}}\" ist reserviert.",
   "errors.project_limit_reached": "Projekt-Eigentumslimit erreicht. Kontaktieren Sie einen Administrator, um Ihr Limit zu erhöhen.",
+  "errors.project_home_repo_not_assigned": "Dieses Repository ist diesem Projekt nicht zugewiesen.",
   "escalation.addLevel": "Stufe hinzufügen",
   "escalation.create": "Neue Eskalationsliste",
   "escalation.delete": "Eskalationsliste löschen",

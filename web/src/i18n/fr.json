@@ -638,6 +638,7 @@
   "errors.project_key_invalid": "La clé du projet doit contenir 2 à 5 caractères alphanumériques majuscules commençant par une lettre.",
   "errors.project_key_reserved": "La clé de projet \"{{key}}\" est réservée.",
   "errors.project_limit_reached": "Limite de propriété de projets atteinte. Contactez un administrateur pour augmenter votre limite.",
+  "errors.project_home_repo_not_assigned": "Ce dépôt n'est pas affecté à ce projet.",
   "escalation.addLevel": "Ajouter un niveau",
   "escalation.create": "Nouvelle liste d'escalade",
   "escalation.delete": "Supprimer la liste d'escalade",

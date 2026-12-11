@@ -638,6 +638,7 @@
   "errors.project_key_invalid": "يجب أن يتكون مفتاح المشروع من 2-5 أحرف أبجدية رقمية كبيرة ويبدأ بحرف.",
   "errors.project_key_reserved": "مفتاح المشروع \"{{key}}\" محجوز.",
   "errors.project_limit_reached": "تم الوصول إلى حد ملكية المشاريع. تواصل مع المسؤول لزيادة الحد.",
+  "errors.project_home_repo_not_assigned": "هذا المستودع غير مُسنَد إلى هذا المشروع.",
   "escalation.addLevel": "إضافة مستوى",
   "escalation.create": "قائمة تصعيد جديدة",
   "escalation.delete": "حذف قائمة التصعيد",

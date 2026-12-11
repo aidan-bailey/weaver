@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -119,6 +120,14 @@ func (f *srFakeCatalog) SoftDelete(_ context.Context, id uuid.UUID) error {
 type srFakeAssignments struct {
 	catalog *srFakeCatalog
 	pairs   map[[2]uuid.UUID]bool // {projectID, repoID}
+
+	// SetHome: the store it writes the home repository to, the error it
+	// returns instead when set, and how often it was called.
+	projects interface {
+		GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
+	}
+	setHomeErr   error
+	setHomeCalls int
 }
 
 func newSRFakeAssignments(c *srFakeCatalog) *srFakeAssignments {
@@ -145,6 +154,22 @@ func (f *srFakeAssignments) Unassign(_ context.Context, projectID, repoID uuid.U
 
 func (f *srFakeAssignments) IsAssigned(_ context.Context, projectID, repoID uuid.UUID) (bool, error) {
 	return f.pairs[[2]uuid.UUID{projectID, repoID}] && !f.catalog.deleted[repoID], nil
+}
+
+func (f *srFakeAssignments) SetHome(ctx context.Context, projectID uuid.UUID, repoID *uuid.UUID) error {
+	f.setHomeCalls++
+	if f.setHomeErr != nil {
+		return f.setHomeErr
+	}
+	if repoID != nil && !f.pairs[[2]uuid.UUID{projectID, *repoID}] {
+		return model.ErrUnprocessable
+	}
+	p, err := f.projects.GetByID(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	p.HomeSourceRepositoryID = repoID
+	return nil
 }
 
 func (f *srFakeAssignments) ListByProject(_ context.Context, projectID uuid.UUID) ([]model.SourceRepo, error) {
@@ -271,6 +296,7 @@ func newSRTestEnv(t *testing.T) *srTestEnv {
 	nsRepo.Create(ctx, e.ns)
 	e.project = &model.Project{ID: uuid.New(), Key: "TEST", Name: "Test", NamespaceID: &e.ns.ID}
 	projects.Create(ctx, e.project)
+	e.assignments.projects = projects
 
 	e.svc = NewSourceRepoService(SourceRepoDeps{
 		Repos:       e.catalog,
@@ -586,6 +612,64 @@ func TestAssignProjectRepo_Rejections(t *testing.T) {
 	_, _, err = e.svc.AssignProjectRepo(context.Background(), e.projectUser(model.ProjectRoleOwner), "TEST", uuid.New())
 	if !errors.Is(err, model.ErrNotFound) {
 		t.Fatalf("unknown repo: %v", err)
+	}
+}
+
+func TestSetProjectHomeRepo(t *testing.T) {
+	ctx := context.Background()
+	e := newSRTestEnv(t)
+	repo := e.seedRepo(t, e.ns.ID, "https://github.com/a/b")
+	unassigned := e.seedRepo(t, e.ns.ID, "https://github.com/a/c")
+	e.assignments.Assign(ctx, e.project.ID, repo.ID)
+	admin := e.projectUser(model.ProjectRoleAdmin)
+
+	got, err := e.svc.SetProjectHomeRepo(ctx, admin, "TEST", &repo.ID)
+	if err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if got.HomeSourceRepositoryID == nil || *got.HomeSourceRepositoryID != repo.ID {
+		t.Fatalf("home = %v, want %v", got.HomeSourceRepositoryID, repo.ID)
+	}
+
+	if _, err := e.svc.SetProjectHomeRepo(ctx, admin, "TEST", &unassigned.ID); srErrKey(err) != "project_home_repo_not_assigned" || !errors.Is(err, model.ErrUnprocessable) {
+		t.Fatalf("unassigned: %v", err)
+	}
+
+	// A soft-deleted repository keeps its assignment row, which SetHome's
+	// foreign key accepts; the service refuses it.
+	e.catalog.deleted[repo.ID] = true
+	calls := e.assignments.setHomeCalls
+	if _, err := e.svc.SetProjectHomeRepo(ctx, admin, "TEST", &repo.ID); srErrKey(err) != "project_home_repo_not_assigned" {
+		t.Fatalf("soft-deleted: %v", err)
+	}
+	if e.assignments.setHomeCalls != calls {
+		t.Error("a soft-deleted repository reached SetHome")
+	}
+	delete(e.catalog.deleted, repo.ID)
+
+	e.assignments.setHomeErr = fmt.Errorf("unassigned meanwhile: %w", model.ErrUnprocessable)
+	if _, err := e.svc.SetProjectHomeRepo(ctx, admin, "TEST", &repo.ID); srErrKey(err) != "project_home_repo_not_assigned" {
+		t.Fatalf("concurrent unassign: %v", err)
+	}
+	e.assignments.setHomeErr = errors.New("db down")
+	if _, err := e.svc.SetProjectHomeRepo(ctx, admin, "TEST", &repo.ID); err == nil || errors.Is(err, model.ErrUnprocessable) {
+		t.Fatalf("storage failure: %v", err)
+	}
+	e.assignments.setHomeErr = nil
+
+	if _, err := e.svc.SetProjectHomeRepo(ctx, e.projectUser(model.ProjectRoleMember), "TEST", &repo.ID); !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("member: %v", err)
+	}
+	if _, err := e.svc.SetProjectHomeRepo(ctx, userAuthInfo(), "TEST", &repo.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("non-member: %v", err)
+	}
+	if _, err := e.svc.SetProjectHomeRepo(ctx, admin, "NOPE", &repo.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("unknown project: %v", err)
+	}
+
+	got, err = e.svc.SetProjectHomeRepo(ctx, admin, "TEST", nil)
+	if err != nil || got.HomeSourceRepositoryID != nil {
+		t.Fatalf("clear: home = %v, err = %v", got.HomeSourceRepositoryID, err)
 	}
 }
 

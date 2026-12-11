@@ -124,6 +124,14 @@ func (f *srFakeCatalog) SoftDelete(_ context.Context, id uuid.UUID) error {
 type srFakeAssignments struct {
 	catalog *srFakeCatalog
 	pairs   map[[2]uuid.UUID]bool
+
+	// SetHome: the store it writes the home repository to, the error it
+	// returns instead when set, and how often it was called.
+	projects interface {
+		GetByID(ctx context.Context, id uuid.UUID) (*model.Project, error)
+	}
+	setHomeErr   error
+	setHomeCalls int
 }
 
 func newSRFakeAssignments(c *srFakeCatalog) *srFakeAssignments {
@@ -148,6 +156,22 @@ func (f *srFakeAssignments) Unassign(_ context.Context, projectID, repoID uuid.U
 
 func (f *srFakeAssignments) IsAssigned(_ context.Context, projectID, repoID uuid.UUID) (bool, error) {
 	return f.pairs[[2]uuid.UUID{projectID, repoID}] && !f.catalog.deleted[repoID], nil
+}
+
+func (f *srFakeAssignments) SetHome(ctx context.Context, projectID uuid.UUID, repoID *uuid.UUID) error {
+	f.setHomeCalls++
+	if f.setHomeErr != nil {
+		return f.setHomeErr
+	}
+	if repoID != nil && !f.pairs[[2]uuid.UUID{projectID, *repoID}] {
+		return model.ErrUnprocessable
+	}
+	p, err := f.projects.GetByID(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	p.HomeSourceRepositoryID = repoID
+	return nil
 }
 
 func (f *srFakeAssignments) ListByProject(_ context.Context, projectID uuid.UUID) ([]model.SourceRepo, error) {

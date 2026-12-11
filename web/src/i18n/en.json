@@ -197,6 +197,7 @@
   "errors.project_ref_ambiguous": "Project key \"{{key}}\" exists in more than one namespace. Use <namespace>/{{key}}.",
   "errors.parent_needs_project": "Filtering by parent:<id> only works inside a project. Open the project to filter by parent.",
   "errors.project_limit_reached": "Project ownership limit reached. Contact an administrator to increase your limit.",
+  "errors.project_home_repo_not_assigned": "That repository is not assigned to this project.",
   "errors.email_already_exists": "A user with this email already exists.",
   "errors.password_login_disabled": "Password login is disabled.",
   "errors.email_registration_disabled": "Email registration is disabled.",

@@ -638,6 +638,7 @@
   "errors.project_key_invalid": "项目键必须为2-5个大写字母数字字符，以字母开头。",
   "errors.project_key_reserved": "项目键 \"{{key}}\" 已被保留。",
   "errors.project_limit_reached": "项目所有权限制已达到。请联系管理员增加您的限制。",
+  "errors.project_home_repo_not_assigned": "该仓库未分配给此项目。",
   "escalation.addLevel": "添加级别",
   "escalation.create": "新建升级列表",
   "escalation.delete": "删除升级列表",

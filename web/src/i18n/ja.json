@@ -638,6 +638,7 @@
   "errors.project_key_invalid": "プロジェクトキーは2〜5文字の大文字英数字で、文字で始まる必要があります。",
   "errors.project_key_reserved": "プロジェクトキー「{{key}}」は予約されています。",
   "errors.project_limit_reached": "プロジェクトの所有制限に達しました。管理者に連絡して制限を引き上げてください。",
+  "errors.project_home_repo_not_assigned": "そのリポジトリはこのプロジェクトに割り当てられていません。",
   "escalation.addLevel": "レベルを追加",
   "escalation.create": "新規エスカレーションリスト",
   "escalation.delete": "エスカレーションリストを削除",

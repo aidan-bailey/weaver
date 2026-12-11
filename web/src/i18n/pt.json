@@ -638,6 +638,7 @@
   "errors.project_key_invalid": "A chave do projeto deve ter 2-5 caracteres alfanuméricos maiúsculos começando com uma letra.",
   "errors.project_key_reserved": "A chave de projeto \"{{key}}\" é reservada.",
   "errors.project_limit_reached": "Limite de propriedade de projetos atingido. Entre em contato com um administrador para aumentar seu limite.",
+  "errors.project_home_repo_not_assigned": "Esse repositório não está atribuído a este projeto.",
   "escalation.addLevel": "Adicionar Nível",
   "escalation.create": "Nova Lista de Escalonamento",
   "escalation.delete": "Excluir Lista de Escalonamento",

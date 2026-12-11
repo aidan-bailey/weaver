@@ -168,8 +168,15 @@ Aidan picked A on 2026-12-11.
     and the new row ID. When the queued start fails, it records
     `transition_action_failed` with the reason. Both name the mover as
     actor and carry the same from/to/action metadata as the trigger's
-    events. The web app shows neither event today; the Agent tab is
-    what shows the state. These are rows in `work_item_events`
+    events, and the action number the trigger gave them (its 1-based
+    place in the move's actions), stored on the queued row with the
+    statuses' display names. The item's Activity tab shows both event
+    types (`formatTransitionActionEvent`,
+    `web/src/utils/transitionWarnings.ts`) with one text whatever the
+    outcome, which would read "ran action 2 (Start session)" for a start
+    that hasn't happened. So a `queued` run gets its own text, saying the
+    session starts once the current one has closed. The worker's later
+    `started` and `failed` events use the existing texts. These are rows in `work_item_events`
     (`WorkItemEventRepository.Create`, as `triggerRun.record` writes
     them), of the two types the trigger already uses. They aren't NATS
     events, so `docs/claude/adding-an-event.md` doesn't apply.
@@ -197,8 +204,10 @@ name=create_agent_session_queued_starts`):
   - Whichever branch merges second adds the column and the pass-through,
     and renumbers its migration (both take 000090).
 - the action snapshot for the output run and the events: `action_id`
-  (`ON DELETE SET NULL`), `action_type`, `action_position`
-- `workflow_id` (`ON DELETE SET NULL`), `from_status`, `to_status`
+  (`ON DELETE SET NULL`), `action_type`, `action_position`,
+  `action_number`
+- `workflow_id` (`ON DELETE SET NULL`), `from_status`, `to_status`,
+  `from_name`, `to_name`
 - `requested_by`: the mover, references `users`. A deleted user can't
   start a session, so `ON DELETE CASCADE` drops the row with them.
 - `state`: `queued`, `starting` or `failed`, with `error` (a key) and
@@ -317,6 +326,9 @@ In `ApplyTransitionAction`:
   - resolves a stale `starting` row both ways
 - **Close machine**: a failed close (`closeFail`) fails the queued
   start waiting on that row.
+- **Activity text** (`web/src/utils/transitionWarnings.test.ts`): a
+  `transition_action_run` event with outcome `queued` gets the queued
+  text, and any other outcome keeps today's.
 - **Trigger** (`transition_trigger_test.go`): a move with
   [`end_session`, `start_session` `new`] on an active session gives
   `close_requested` then `queued`, records both run events, and returns

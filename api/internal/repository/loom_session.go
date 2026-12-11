@@ -262,13 +262,24 @@ func (r *LoomSessionRepository) SetCloseSkipJobs(ctx context.Context, id uuid.UU
 		 WHERE id = $1 AND ended_at IS NULL AND close_requested_at IS NOT NULL`, id, at.UTC())
 }
 
+// failCloseQuery fails the close and, in the same statement, the queued start
+// waiting on the session (ADEVT-746): a start queued behind a close that can
+// never finish would otherwise wait forever.
+const failCloseQuery = `WITH failed AS (
+		UPDATE loom_sessions
+		SET close_step = $2, close_error = $3, close_requested_at = NULL, updated_at = $4
+		WHERE id = $1 AND ended_at IS NULL
+		RETURNING id)
+	UPDATE agent_session_queued_starts q
+	SET state = 'failed', error = 'queued_start_close_failed', failed_at = $4, updated_at = $4
+	FROM failed
+	WHERE q.after_session_id = failed.id AND q.state = 'queued'`
+
 // FailClose ends a close for good: step failed, error key stored, and the
-// request cleared so the session is no longer closing.
+// request cleared so the session is no longer closing. The queued start waiting
+// on the session fails with it, in the same statement.
 func (r *LoomSessionRepository) FailClose(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
-	return r.exec(ctx, "failing loom session close",
-		`UPDATE loom_sessions
-		 SET close_step = $2, close_error = $3, close_requested_at = NULL, updated_at = $4
-		 WHERE id = $1 AND ended_at IS NULL`, id, model.LoomCloseStepFailed, key, at.UTC())
+	return r.exec(ctx, "failing loom session close", failCloseQuery, id, model.LoomCloseStepFailed, key, at.UTC())
 }
 
 // SetArchived records the stored zip (nil when none) and archived_at, moves

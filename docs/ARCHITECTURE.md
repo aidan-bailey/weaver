@@ -692,10 +692,22 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   given up; a working agent never loses its reply, and a wait without loom's status never times out. A close holds its pause
   while the session has a pending run and loom reports Ready, capped at the wrap-up budget plus
   2 minutes.
+- The worker's `loom.queued_starts` periodic task (`QueuedStartService.Advance`,
+  `api/internal/service/agent_session_queued_start.go`, 15 s, its own task so a start's 60 s loom
+  create never holds up `loom.close`) starts the sessions that a status move queued. A start whose
+  item's session is closing is not refused: it is queued in `agent_session_queued_starts`, one row
+  per item (state `queued`, `starting` or `failed`), and a later `end_session` action cancels a queued
+  row. Once the old session has ended the task starts the new one as the person who moved the item,
+  with the rendered prompt, and records the run on the item's Activity tab ("ran action N"). A close
+  that fails for good fails the waiting start in the same statement, and the task records its
+  `transition_action_failed` event, as it does for an item moved on, a mover who is no longer
+  active, or a start that was interrupted. The Agent tab shows a queued or failed start
+  (`web/src/components/agent/AgentQueuedStart.tsx`). E2E: `a move that ends the session and starts a
+  new one starts it once the close is done` in `test/e2e/tests/workitems/transition-actions-trigger.spec.ts`.
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
-  `prompted`, `close_requested`, `noop`) with the row ID and, for a prompt, the send time and
+  `prompted`, `close_requested`, `queued`, `noop`) with the row ID and, for a prompt, the send time and
   loom's prior `since` and status, for output collection; a final prompt's send is read from the
   row's `close_prompt_sent_at` and `close_prompt_since`, and a row that moved past `wrapping_up`, or
   ended, with `close_prompt_sent_at` still NULL means the worker dropped the prompt. A triggered start renders the prompt as
@@ -711,6 +723,11 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   disconnects does not cut a dispatch off. The first failure comes back as a
   `transition_action_failed` warning in the PATCH response, and each action leaves a
   `transition_action_run` or `transition_action_failed` item event.
+- A `start_session` action that finds the item's session closing (an earlier `end_session` action
+  of the same move, or a close already running) does not fail: it queues the start in
+  `agent_session_queued_starts` and leaves a `transition_action_run` event saying it is queued, and
+  the worker's `loom.queued_starts` task runs it once the old session has ended (see the agent session
+  section). A failed close fails the queued start instead.
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s

@@ -15,6 +15,7 @@ import { getLocalizedError } from '@/utils/apiError'
 import { AgentArchives } from './AgentArchives'
 import { AgentClosing } from './AgentClosing'
 import { AgentConversation } from './AgentConversation'
+import { AgentQueuedStart } from './AgentQueuedStart'
 import { AgentStatusBadge } from './AgentStatusBadge'
 import { CloseAgentModal } from './CloseAgentModal'
 import { StartAgentModal } from './StartAgentModal'
@@ -145,8 +146,10 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
       {live && (
         <AgentClosing projectKey={projectKey} itemNumber={itemNumber} namespace={ns} session={session} loom={loom} canManage={canManage} />
       )}
+      {live && <AgentQueuedStart queuedStart={view.queued_start} live />}
       {!live ? (
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
+          <AgentQueuedStart queuedStart={view.queued_start} live={false} />
           {session.close_step === 'failed' && session.close_error && (
             // A close_error's key may carry a {{message}} placeholder (loom_rejected) it has no value for.
             <p className={`text-sm ${ERROR_TEXT}`}>

@@ -846,6 +846,7 @@ export interface TransitionAction {
   context_fields: string[];
   session_policy: 'new' | 'reuse' | 'reuse_or_new' | 'end';
   post_output_as_comment: boolean;
+  allow_home_repo: boolean;
   enabled: boolean;
   position: number;
   created_by: string | null;

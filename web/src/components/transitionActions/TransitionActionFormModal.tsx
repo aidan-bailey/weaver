@@ -14,6 +14,7 @@ import type {
 } from '@/api/transitionActionTypes'
 import {
   ACTION_TYPES,
+  actionAllowsHomeRepo,
   CONTEXT_FIELDS,
   POLICIES_BY_TYPE,
   policyAfterTypeChange,
@@ -43,6 +44,7 @@ interface FormState {
   prompt: string
   context_fields: ContextField[]
   post_output_as_comment: boolean
+  allow_home_repo: boolean
   enabled: boolean
 }
 
@@ -54,6 +56,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
       prompt: '',
       context_fields: [],
       post_output_as_comment: !postTaken,
+      allow_home_repo: false,
       enabled: true,
     }
   }
@@ -64,6 +67,7 @@ function initialState(action: TransitionAction | null, postTaken: boolean): Form
     context_fields: action.context_fields,
     // A row from before the one-per-transition rule may post alongside another; saving it clears the flag.
     post_output_as_comment: action.post_output_as_comment && !postTaken,
+    allow_home_repo: action.allow_home_repo,
     enabled: action.enabled,
   }
 }
@@ -74,6 +78,7 @@ function sameState(a: FormState, b: FormState): boolean {
     a.session_policy === b.session_policy &&
     a.prompt === b.prompt &&
     a.post_output_as_comment === b.post_output_as_comment &&
+    a.allow_home_repo === b.allow_home_repo &&
     a.enabled === b.enabled &&
     a.context_fields.length === b.context_fields.length &&
     a.context_fields.every((f) => b.context_fields.includes(f))
@@ -129,6 +134,7 @@ export function TransitionActionFormModal({
       prompt: form.prompt,
       context_fields: CONTEXT_FIELDS.filter((f) => form.context_fields.includes(f)),
       post_output_as_comment: form.post_output_as_comment && !postTaken,
+      allow_home_repo: actionAllowsHomeRepo(form.action_type, form.allow_home_repo),
       enabled: form.enabled,
     }
     const callbacks = {
@@ -236,6 +242,21 @@ export function TransitionActionFormModal({
             <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.postOutputTaken')}</p>
           )}
         </div>
+        {form.action_type === 'start_session' && (
+          <div className="space-y-1">
+            <div className="flex items-center gap-3">
+              <Toggle
+                enabled={form.allow_home_repo}
+                onChange={(v) => patch({ allow_home_repo: v })}
+                label={t('admin.workflowActions.allowHomeRepo')}
+              />
+              <span className="text-sm text-gray-700 dark:text-gray-300">
+                {t('admin.workflowActions.allowHomeRepo')}
+              </span>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('admin.workflowActions.allowHomeRepoHint')}</p>
+          </div>
+        )}
         <div className="flex items-center gap-3">
           <Toggle
             enabled={form.enabled}

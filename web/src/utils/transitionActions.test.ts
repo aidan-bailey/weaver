@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   ACTION_TYPES, CONTEXT_FIELDS, PLACEHOLDERS, MAX_PROMPT_LENGTH, POLICIES_BY_TYPE,
   defaultPolicy, policyAfterTypeChange, promptRequired, promptLength, tokenizePrompt, validatePrompt, promptError,
-  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken,
+  placeholdersUsed, untickedContextFields, insertPlaceholder, moveId, droppedTransitions, dropWarnings, promptSummary, postOutputTaken, actionAllowsHomeRepo,
 } from './transitionActions'
 
 describe('rule tables', () => {
@@ -198,6 +198,15 @@ describe('promptSummary', () => {
   it('is the first non-blank line, trimmed', () => {
     expect(promptSummary('Work on {{title}}\nmore')).toBe('Work on {{title}}')
     expect(promptSummary('\n  \n  Work on {{title}}  \nmore')).toBe('Work on {{title}}')
+  })
+})
+
+describe('actionAllowsHomeRepo', () => {
+  it('is true only for a checked start_session action', () => {
+    expect(actionAllowsHomeRepo('start_session', true)).toBe(true)
+    expect(actionAllowsHomeRepo('start_session', false)).toBe(false)
+    expect(actionAllowsHomeRepo('prompt_session', true)).toBe(false)
+    expect(actionAllowsHomeRepo('end_session', true)).toBe(false)
   })
 })
 

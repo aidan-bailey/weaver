@@ -51,6 +51,7 @@ export function TransitionActionRow({
             {t(`admin.workflowActions.types.${action.action_type}`)}
           </span>
           <Badge>{t(`admin.workflowActions.policies.${action.session_policy}`)}</Badge>
+          {action.allow_home_repo && <Badge>{t('admin.workflowActions.homeRepoBadge')}</Badge>}
           {!action.enabled && <Badge color="yellow">{t('admin.workflowActions.off')}</Badge>}
         </div>
         <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">

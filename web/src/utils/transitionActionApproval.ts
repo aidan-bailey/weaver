@@ -60,6 +60,10 @@ function parseFields(input: Record<string, unknown>): TransitionActionPatch | nu
     if (typeof input.post_output_as_comment !== 'boolean') return null
     out.post_output_as_comment = input.post_output_as_comment
   }
+  if ('allow_home_repo' in input) {
+    if (typeof input.allow_home_repo !== 'boolean') return null
+    out.allow_home_repo = input.allow_home_repo
+  }
   if ('enabled' in input) {
     if (typeof input.enabled !== 'boolean') return null
     out.enabled = input.enabled
@@ -115,9 +119,16 @@ export function parseTransitionActionsSave(tool: string, input: unknown): Transi
   return { workflow, transition, actions, ...(order && { order }) }
 }
 
-export type SettingField = 'action_type' | 'session_policy' | 'context_fields' | 'enabled' | 'post_output_as_comment'
+export type SettingField = 'action_type' | 'session_policy' | 'context_fields' | 'enabled' | 'post_output_as_comment' | 'allow_home_repo'
 
-const SETTING_FIELDS: SettingField[] = ['action_type', 'session_policy', 'context_fields', 'enabled', 'post_output_as_comment']
+const SETTING_FIELDS: SettingField[] = [
+  'action_type',
+  'session_policy',
+  'context_fields',
+  'enabled',
+  'post_output_as_comment',
+  'allow_home_repo',
+]
 
 /** The non-prompt fields a change sets, in the card's order, with their new value. */
 export function patchSettings(patch: TransitionActionPatch): { field: SettingField; value: unknown }[] {

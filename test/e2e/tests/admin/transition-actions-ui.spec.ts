@@ -392,3 +392,56 @@ adminTest('the workflow editor warns before a save drops transitions with action
     await api.deleteWorkflow(request, adminToken, wf.id);
   }
 });
+
+adminTest('the home-repository switch shows for a start-session action only, and its badge and value persist', async ({ page, request }) => {
+  const adminToken = getAdminToken();
+  const wf = await createExampleWorkflow(request);
+  try {
+    const transitionId = tid(wf, 'open', 'in_progress');
+    await page.goto(`${BASE_URL}/admin/workflows/${wf.id}/actions`);
+    const s = section(page, 'Open', 'In Progress');
+    await expand(s);
+    await s.getByRole('button', { name: 'Add action' }).click();
+    const dialog = page.getByRole('dialog');
+    const homeRepo = dialog.getByRole('switch', { name: 'May run in the home repository', exact: true });
+
+    // Only a start-session action takes the switch, and it starts off.
+    const type = dialog.getByLabel('Action type', { exact: true });
+    await expect(type).toHaveValue('start_session');
+    await expect(homeRepo).toBeVisible();
+    await expect(homeRepo).toHaveAttribute('aria-checked', 'false');
+    await type.selectOption('prompt_session');
+    await expect(homeRepo).toHaveCount(0);
+    await type.selectOption('end_session');
+    await expect(homeRepo).toHaveCount(0);
+    await type.selectOption('start_session');
+    await expect(homeRepo).toBeVisible();
+
+    await dialog.getByLabel('Session policy', { exact: true }).selectOption('new');
+    await dialog.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Triage {{display_id}}');
+    await homeRepo.click();
+    await expect(homeRepo).toHaveAttribute('aria-checked', 'true');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+
+    const row = s.getByRole('listitem').first();
+    await expect(row).toContainText('home repository');
+    const saved = await api.listTransitionActions(request, adminToken, wf.id, transitionId);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ action_type: 'start_session', allow_home_repo: true });
+
+    // Reopening shows it on; switching the type away saves it off.
+    await page.reload();
+    await expand(s);
+    await s.getByRole('listitem').first().getByRole('button', { name: 'Edit action' }).click();
+    await expect(homeRepo).toHaveAttribute('aria-checked', 'true');
+    await type.selectOption('prompt_session');
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(s.getByRole('listitem').first()).not.toContainText('home repository');
+    const after = await api.listTransitionActions(request, adminToken, wf.id, transitionId);
+    expect(after[0]).toMatchObject({ action_type: 'prompt_session', allow_home_repo: false });
+  } finally {
+    await api.deleteWorkflow(request, adminToken, wf.id);
+  }
+});

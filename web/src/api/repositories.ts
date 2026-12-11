@@ -51,6 +51,8 @@ export interface SourceRepo {
   last_synced_at: string | null
   /** The loom workspace agent sessions for this repository run in; null when unmapped. */
   loom_workspace: string | null
+  /** Whether Serena's language servers run over this repository (a system administrator turns it on). */
+  code_intelligence: boolean
   /** Set on catalog and project responses; absent on work item responses. */
   mirror?: RepoMirror
   created_at: string
@@ -76,6 +78,8 @@ export interface UpdateRepoInput {
   name?: string
   token?: string
   loom_workspace?: string | null
+  /** Accepted from system administrators only; anyone else is refused with 403. */
+  code_intelligence?: boolean
 }
 
 // --- Namespace catalog ---

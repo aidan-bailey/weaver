@@ -34,6 +34,11 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - repomirrors:/var/lib/weaver/mirrors:ro
+    networks:
+      # default reaches postgres, minio and nats; serena reaches the code
+      # intelligence service (profile "serena") and nothing else does.
+      - default
+      - serena
     restart: unless-stopped
     deploy:
       resources:
@@ -304,6 +309,64 @@ services:
         limits:
           memory: 1G
 
+  # Code intelligence (optional, profile "serena"): Serena language servers over
+  # a read-only view of the repository mirrors, one instance per repository
+  # that has code intelligence switched on, behind the supervisor
+  # (api/cmd/serena). Start it with COMPOSE_PROFILES=serena and give the API and
+  # the service the same SERENA_TOKEN in .env, with SERENA_URL=http://serena:9140
+  # (MANUAL_INSTALL.md). No published port: only the API reaches it, over the
+  # `serena` network. That network is separate because the service installs
+  # and runs code from the repositories it reads (dependency installs,
+  # language servers), so it must not share a network with postgres, minio or
+  # nats. It takes an explicit environment and no env_file, so it never sees
+  # the rest of .env.
+  serena:
+    image: ghcr.io/aidan-bailey/weaver/serena:${IMAGE_TAG:-latest}
+    profiles: ["serena"]
+    build:
+      context: ./api
+      dockerfile: ../docker/Dockerfile.serena
+      args:
+        - GOPROXY
+    # Without an init the supervisor would be PID 1, and language servers are
+    # reparented to it: init reaps them (the supervisor does not), so none stays
+    # a zombie.
+    init: true
+    # The service needs no capability, and nothing it starts may gain one.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - SERENA_TOKEN=${SERENA_TOKEN:-}
+      # Empty means the supervisor's default (30s).
+      - SERENA_POLL_INTERVAL=${SERENA_POLL_INTERVAL:-}
+      - MIRROR_DIR=/var/lib/weaver/mirrors
+    volumes:
+      - repomirrors:/var/lib/weaver/mirrors:ro
+      - serena_data:/var/lib/serena
+    networks:
+      - serena
+    healthcheck:
+      # The slim Node image has no curl or wget.
+      test: ["CMD", "node", "-e", "fetch('http://localhost:9140/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # /health answers 503 until the first pass over every repository ends,
+      # and a cold pass clones, installs dependencies and starts language
+      # servers (a dependency step may take 10 minutes): failures inside the
+      # start period do not count, the container shows "starting".
+      start_period: 10m
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: ${SERENA_MEMORY_LIMIT:-6G}
+
+networks:
+  serena: {}
+
 volumes:
   pgdata:
   miniodata:
@@ -313,3 +376,4 @@ volumes:
   assistant_claude:
   assistant_work:
   repomirrors:
+  serena_data:

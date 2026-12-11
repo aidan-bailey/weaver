@@ -85,6 +85,7 @@ See [more screenshots](docs/overview.md) for a full walkthrough of features.
 - **Prometheus metrics** endpoint with resource count gauges
 - **Loom agent sessions** (optional): start a [loom](https://github.com/aidan-bailey/loom) agent from a work item, then answer its questions and reply in the Agents panel, beside any page
 - **AI assistant** (optional, admins only): a chat panel on the right of every page that reads and changes Weaver through its MCP tools, using Claude Code signed in to your own Claude account; it sees the page you're on and asks before every change. Setup: [MANUAL_INSTALL.md § 10](MANUAL_INSTALL.md#10-ai-assistant-optional)
+- **Code intelligence** (optional): a service that runs Serena language servers over the default branch of the mirrored repositories an admin switches on, so symbol lookups cost memory once per repository. Setup and the trust warning: [MANUAL_INSTALL.md § 12](MANUAL_INSTALL.md#12-code-intelligence-serena-optional)
 
 ### Customization & UI
 

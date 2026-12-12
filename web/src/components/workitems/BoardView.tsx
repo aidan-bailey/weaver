@@ -21,6 +21,7 @@ import {
   type PendingMoves,
 } from '@/utils/pendingMoves'
 import { hasIncompleteSubItems, remainingSubItems } from '@/utils/subItems'
+import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { statusBoardColumns } from '@/utils/workItemBoard'
 
@@ -40,7 +41,7 @@ interface BoardViewProps {
 
 /** A project's board: one column per workflow status, with drag and drop and a "Move to" menu. */
 export function BoardView({ projectKey, items, statuses, transitionsMap, onItemClick, hrefFor, readOnly = false, strikethroughCompleted = true, agentSessions }: BoardViewProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const updateMutation = useUpdateWorkItem(projectKey)
   const { confirm: confirmStartBlocked, dialog: startBlockedDialog } = useStartBlockedConfirm()
   const [transitionMessages, setTransitionMessages] = useState<string[]>([])
@@ -71,7 +72,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
       try {
         const data = await updateMutation.mutateAsync({ itemNumber: item.item_number, input: { status: toStatus } })
         setPending((prev) => settleMove(prev, item.id))
-        const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, item.display_id))
+        const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, localTimeFormatter(i18n.language), item.display_id))
         if (added.length > 0) setTransitionMessages((prev) => [...prev, ...added])
       } catch {
         // The card goes back at once; the red banner reads the mutation's error state.
@@ -80,7 +81,7 @@ export function BoardView({ projectKey, items, statuses, transitionsMap, onItemC
         movesInFlight.current--
       }
     },
-    [statuses, confirmStartBlocked, projectKey, updateMutation, t],
+    [statuses, confirmStartBlocked, projectKey, updateMutation, t, i18n.language],
   )
 
   const moves = useMemo<BoardMoves<WorkItem> | undefined>(() => {

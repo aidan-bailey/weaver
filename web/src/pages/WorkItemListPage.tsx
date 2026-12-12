@@ -50,6 +50,7 @@ import { useAssistantPageExtras } from '@/hooks/useDock'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
+import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
 
 const NO_LABELS: Label[] = []
@@ -60,7 +61,7 @@ function isItemCompleted(status: string, statuses: WorkflowStatus[]): boolean {
 }
 
 export function WorkItemListPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { projectKey } = useParams<{ projectKey: string }>()
   const agentSessions = useProjectAgentSessions(projectKey ?? '')
   const navigate = useNavigate()
@@ -150,7 +151,7 @@ export function WorkItemListPage() {
   function handleBulkResult(result: BulkUpdateResult) {
     setBulkWarnings(
       result.warnings.map(({ itemNumber, displayId, warning }) =>
-        formatTransitionWarning(warning, t, displayId ?? allItems.find((i) => i.item_number === itemNumber)?.display_id ?? `#${itemNumber}`),
+        formatTransitionWarning(warning, t, localTimeFormatter(i18n.language), displayId ?? allItems.find((i) => i.item_number === itemNumber)?.display_id ?? `#${itemNumber}`),
       ),
     )
     if (result.failed.length === 0) {

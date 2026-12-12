@@ -282,10 +282,14 @@ func canStartSession(a model.TransitionAction) bool {
 		(a.ActionType == model.TransitionActionPromptSession && a.SessionPolicy == model.SessionPolicyReuseOrNew)
 }
 
-// reasonFor maps a failed action's error to the reason a warning carries. The
-// timeout check comes first: a deadline inside a start comes back wrapped and
-// unkeyed.
+// reasonFor maps a failed action's error to the reason a warning carries. A
+// queued start that keeps trying comes first: the action's own deadline may
+// have cut the create it was queued for, and that is not a timeout. The timeout
+// check follows: a deadline inside a start comes back wrapped and unkeyed.
 func reasonFor(ctx context.Context, actionID uuid.UUID, err error, timedOut bool) (string, map[string]string) {
+	if key, params := model.ErrorKey(err); key == reasonQueuedStartRetrying {
+		return key, params
+	}
 	if timedOut {
 		log.Ctx(ctx).Warn().Err(err).Str("action", actionID.String()).Msg("transition trigger: an action timed out")
 		return reasonTransitionTimeout, nil
@@ -364,6 +368,9 @@ func (r *triggerRun) recordRun(a model.TransitionAction, number int, d *SessionD
 		extra["outcome"] = d.Outcome
 		if d.RowID != uuid.Nil {
 			extra["session_id"] = d.RowID.String()
+		}
+		if d.QueuedFor != "" {
+			extra["waiting_for"] = d.QueuedFor
 		}
 	}
 	r.record(transitionActionRunEvent, a, number, extra)

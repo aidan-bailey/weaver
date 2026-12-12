@@ -145,7 +145,13 @@ func (f *ashSessions) SetArchived(context.Context, uuid.UUID, *string, *int64, t
 func (f *ashSessions) EndClose(context.Context, uuid.UUID, string, *string, time.Time) error {
 	return nil
 }
-func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error { return nil }
+func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error          { return nil }
+func (f *ashSessions) AddPendingKey(context.Context, uuid.UUID, uuid.UUID) error    { return nil }
+func (f *ashSessions) ClearPendingKeys(context.Context, uuid.UUID) error            { return nil }
+func (f *ashSessions) RemovePendingKey(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (f *ashSessions) LoomSessionIDHeld(context.Context, int64, uuid.UUID) (bool, error) {
+	return false, nil
+}
 func (f *ashSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
 	if r, ok := f.rows[id]; ok && r.WorkItemID == itemID {
 		cp := *r
@@ -353,6 +359,10 @@ func (f *ashLoom) Chats(context.Context, int64) (loom.Chats, error)             
 func (f *ashLoom) ChatTurns(context.Context, int64, string, string, string) (loom.ChatPage, error) {
 	return loom.ChatPage{}, nil
 }
+func (f *ashLoom) FindSessions(context.Context, string, string) ([]loom.FoundSession, error) {
+	return nil, nil
+}
+func (f *ashLoom) Resume(context.Context, int64) error { return nil }
 func (f *ashLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64, error) {
 	return nil, 0, loom.ErrNotFound
 }
@@ -627,8 +637,9 @@ func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 	}
 
 	// A row waiting on an older session than the latest is not shown.
+	older := uuid.New()
 	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
-		WorkItemID: e.item.ID, AfterSessionID: uuid.New(), State: model.AgentQueuedStartQueued, ToStatus: "design",
+		WorkItemID: e.item.ID, AfterSessionID: &older, State: model.AgentQueuedStartQueued, ToStatus: "design",
 	}
 	if raw := get()["queued_start"]; string(raw) != "null" {
 		t.Fatalf("queued_start for an older session: %s", raw)
@@ -636,7 +647,7 @@ func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 
 	zone := time.FixedZone("x", 3600)
 	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
-		WorkItemID: e.item.ID, AfterSessionID: session.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
+		WorkItemID: e.item.ID, AfterSessionID: &session.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
 		CreatedAt: time.Date(2026, 12, 11, 13, 0, 0, 0, zone),
 	}
 	var qs struct {
@@ -652,6 +663,104 @@ func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 		t.Fatalf("queued_start %+v", qs)
 	}
 }
+
+// An item with no session row but a start to show answers 200 with a null
+// session; the start carries what it waits on and both times, in UTC.
+func TestAgentSessionHandler_Get_NoSessionWithAPendingStart(t *testing.T) {
+	e := newASHEnv(t, true)
+	zone := time.FixedZone("x", 3600)
+	reason := "loom_unreachable"
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, State: model.AgentQueuedStartQueued, ToStatus: "design", WaitFor: model.AgentQueuedStartWaitReady,
+		CreatedAt:     time.Date(2026, 12, 11, 13, 0, 0, 0, zone),
+		NextAttemptAt: ptrTime(time.Date(2099, 12, 11, 13, 5, 0, 0, zone)),
+		RetryUntil:    ptrTime(time.Date(2099, 12, 11, 14, 0, 0, 0, zone)),
+		RetryError:    &reason,
+	}
+	w := e.serve(http.MethodGet, ashBase+"/", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	var view map[string]json.RawMessage
+	srData(t, w, &view)
+	if string(view["session"]) != "null" || string(view["loom"]) != "null" {
+		t.Fatalf("session %s, loom %s", view["session"], view["loom"])
+	}
+	var qs map[string]any
+	if err := json.Unmarshal(view["queued_start"], &qs); err != nil {
+		t.Fatal(err)
+	}
+	if qs["state"] != "queued" || qs["waiting_for"] != "loom" || qs["reason"] != "loom_unreachable" ||
+		qs["next_attempt_at"] != "2099-12-11T12:05:00Z" || qs["retry_until"] != "2099-12-11T13:00:00Z" ||
+		qs["requested_at"] != "2026-12-11T12:00:00Z" {
+		t.Fatalf("queued_start %v", qs)
+	}
+}
+
+// A failed start has no waiting_for, and a start with no times carries nulls.
+func TestAgentSessionHandler_Get_QueuedStartFields(t *testing.T) {
+	e := newASHEnv(t, true)
+	key := "loom_rejected"
+	failedAt := time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+	e.item.Status = "design"
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, State: model.AgentQueuedStartFailed, ToStatus: "design", Error: &key, FailedAt: &failedAt,
+	}
+	w := e.serve(http.MethodGet, ashBase+"/", "", e.user(model.ProjectRoleViewer))
+	var view map[string]json.RawMessage
+	srData(t, w, &view)
+	var qs map[string]json.RawMessage
+	if err := json.Unmarshal(view["queued_start"], &qs); err != nil {
+		t.Fatalf("queued_start %s: %v (%d %s)", view["queued_start"], err, w.Code, w.Body.String())
+	}
+	if _, ok := qs["waiting_for"]; ok {
+		t.Errorf("a failed start carries waiting_for: %s", qs["waiting_for"])
+	}
+	for _, k := range []string{"reason", "next_attempt_at", "retry_until"} {
+		if raw, ok := qs[k]; !ok || string(raw) != "null" {
+			t.Errorf("%s = %q, present %v; want null", k, raw, ok)
+		}
+	}
+}
+
+// With no session and nothing to show the route is still a 404.
+func TestAgentSessionHandler_Get_NoSessionNoStartIs404(t *testing.T) {
+	e := newASHEnv(t, true)
+	w := e.serve(http.MethodGet, ashBase+"/", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	// A failed start the item has moved on from does not count.
+	key := "loom_rejected"
+	at := time.Now()
+	e.item.Status = "review"
+	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
+		WorkItemID: e.item.ID, State: model.AgentQueuedStartFailed, ToStatus: "design", Error: &key, FailedAt: &at,
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", e.user(model.ProjectRoleViewer))
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("get with a moved-on failure: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// A view with no session is null in the response, never a panic, for every
+// route that answers with one.
+func TestToAgentSessionViewResponse_NilSession(t *testing.T) {
+	raw, err := json.Marshal(toAgentSessionViewResponse(&service.AgentSessionView{
+		QueuedStart: &model.AgentQueuedStart{State: model.AgentQueuedStartQueued}, QueuedWaitingFor: "loom"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if string(got["session"]) != "null" || string(got["loom"]) != "null" || string(got["queued_start"]) == "null" {
+		t.Fatalf("response %s", raw)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
 
 func TestAgentSessionHandler_LaunchOptions(t *testing.T) {
 	e := newASHEnv(t, true)

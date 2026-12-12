@@ -1,0 +1,478 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aidan-bailey/weaver/internal/loom"
+	"github.com/aidan-bailey/weaver/internal/model"
+)
+
+// confirmEnv is newASEnv with a marked row for the item that loom never
+// answered: created at 12:00:00.7, holding key k1, with no loom ID.
+type confirmEnv struct {
+	*asEnv
+	row   *model.LoomSession // the stored row
+	k1    uuid.UUID
+	mover *model.AuthInfo
+}
+
+func newConfirmEnv(t *testing.T) *confirmEnv {
+	t.Helper()
+	e := &confirmEnv{asEnv: newASEnv(t), k1: uuid.New()}
+	e.mover = e.starter(model.ProjectRoleMember)
+	mark := uuid.New()
+	e.row = &model.LoomSession{
+		ID: uuid.New(), WorkItemID: e.item.ID, SourceRepositoryID: &e.repo.ID, LoomWorkspace: "weaver",
+		Title: agentSessionTitle("PROJ-23", e.item.Title), APIKeyID: &e.k1, StartedBy: &e.mover.UserID,
+		Status: model.LoomSessionStarting, QueuedStartID: &mark, CreatedAt: e.now.Add(700 * time.Millisecond),
+	}
+	e.sessions.rows[e.row.ID] = e.row
+	return e
+}
+
+// arg is a copy of the stored row, as a caller that loaded it passes it.
+func (e *confirmEnv) arg() *model.LoomSession {
+	cp := *e.row
+	cp.PendingKeyIDs = slices.Clone(e.row.PendingKeyIDs)
+	return &cp
+}
+
+func (e *confirmEnv) create() *ConfirmCreate {
+	return &ConfirmCreate{Info: e.mover, ProjectKey: "PROJ", ItemNumber: 23,
+		In: StartAgentInput{QueuedStartID: e.row.QueuedStartID, TransitionPrompt: "Design it.", SkipStartProgress: true}}
+}
+
+func (e *confirmEnv) at(sec float64) time.Time {
+	return e.now.Add(time.Duration(sec * float64(time.Second)))
+}
+
+func (e *confirmEnv) minted(t *testing.T) uuid.UUID {
+	t.Helper()
+	if len(e.keys.minted) != 1 {
+		t.Fatalf("minted %d keys, want 1", len(e.keys.minted))
+	}
+	return e.keys.minted[0].ID
+}
+
+// keysAre asserts the stored row's pending keys, in order, and the keys
+// revoked so far, in any order.
+func (e *confirmEnv) keysAre(t *testing.T, pending, revoked []uuid.UUID) {
+	t.Helper()
+	if !slices.Equal(e.row.PendingKeyIDs, pending) {
+		t.Errorf("pending keys %v, want %v", e.row.PendingKeyIDs, pending)
+	}
+	got, want := slices.Clone(e.keys.revoked), slices.Clone(revoked)
+	sortKeys(got)
+	sortKeys(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("revoked %v, want %v", e.keys.revoked, revoked)
+	}
+}
+
+func sortKeys(k []uuid.UUID) {
+	slices.SortFunc(k, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+}
+
+func TestConfirmStart_FoundIsAdopted(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(0)}} // loom truncated the time
+	arg := e.arg()
+	adopted, err := e.svc.ConfirmStart(context.Background(), arg, e.create())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if e.row.LoomSessionID == nil || *e.row.LoomSessionID != 9 || e.row.APIKeyID == nil || *e.row.APIKeyID != e.k1 {
+		t.Fatalf("stored row loom ID %v key %v, want 9 and k1", e.row.LoomSessionID, e.row.APIKeyID)
+	}
+	if arg.LoomSessionID == nil || *arg.LoomSessionID != 9 {
+		t.Errorf("the caller's row has loom ID %v, want 9", arg.LoomSessionID)
+	}
+	if len(e.loom.created) != 0 || len(e.loom.killed) != 0 || len(e.keys.revoked) != 0 || len(e.keys.minted) != 0 {
+		t.Fatalf("created %d, killed %v, revoked %v, minted %d", len(e.loom.created), e.loom.killed, e.keys.revoked, len(e.keys.minted))
+	}
+}
+
+func TestConfirmStart_IgnoresOlderAndHeldSessions(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.seedRow(i64(5), e.now.Add(-time.Hour))
+	e.loom.found = []loom.FoundSession{{ID: 4, CreatedAt: e.at(-2)}, {ID: 5, CreatedAt: e.at(5)}}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), nil)
+	if err != nil || adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want not adopted, no error", adopted, err)
+	}
+	if e.row.LoomSessionID != nil || len(e.loom.created) != 0 {
+		t.Fatalf("loom ID %v, created %d", e.row.LoomSessionID, len(e.loom.created))
+	}
+}
+
+func TestConfirmStart_UsesTheRowsTitleAndWorkspace(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.row.LoomWorkspace = "weaver-old"
+	e.item.Title = "Renamed since the move"
+	if _, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create()); err != nil {
+		t.Fatal(err)
+	}
+	want := [2]string{"weaver-old", "[PROJ-23] Fix login redirect"}
+	if len(e.loom.findCalls) == 0 || e.loom.findCalls[0] != want {
+		t.Fatalf("findCalls %v, want first %v", e.loom.findCalls, want)
+	}
+	if len(e.loom.created) != 1 || e.loom.created[0].Workspace != want[0] || e.loom.created[0].Title != want[1] {
+		t.Fatalf("created %+v, want workspace and title %v", e.loom.created, want)
+	}
+	if e.row.Title != want[1] || e.row.LoomWorkspace != want[0] {
+		t.Errorf("row title %q workspace %q changed", e.row.Title, e.row.LoomWorkspace)
+	}
+}
+
+func TestConfirmStart_NotFoundCreatesAgainOnTheSameRow(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.createID = 12
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	newKey := e.minted(t)
+	if e.row.LoomSessionID == nil || *e.row.LoomSessionID != 12 || e.row.APIKeyID == nil || *e.row.APIKeyID != newKey {
+		t.Fatalf("row loom ID %v key %v, want 12 and the new key %v", e.row.LoomSessionID, e.row.APIKeyID, newKey)
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.k1})
+	n := 0
+	for _, r := range e.sessions.rows {
+		if r.WorkItemID == e.item.ID {
+			n++
+		}
+	}
+	if n != 1 || e.sessions.rows[e.row.ID] == nil {
+		t.Fatalf("%d session rows for the item, want the one row", n)
+	}
+	if len(e.loom.created) != 1 || e.loom.created[0].MCPServers["weaver"].Env["WEAVER_API_KEY"] != "wvk_secret" {
+		t.Fatalf("created %+v, want one create carrying the new key", e.loom.created)
+	}
+	if len(e.loom.killed) != 0 {
+		t.Errorf("killed %v", e.loom.killed)
+	}
+}
+
+// An answered create's key is the session's: every earlier key goes.
+func TestConfirmStart_AnsweredCreateRevokesEveryEarlierKey(t *testing.T) {
+	e := newConfirmEnv(t)
+	p1 := uuid.New()
+	e.row.PendingKeyIDs = []uuid.UUID{p1}
+	if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create()); err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v", adopted, err)
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.k1, p1})
+	if *e.row.APIKeyID != e.minted(t) {
+		t.Errorf("key %v, want the new key", e.row.APIKeyID)
+	}
+}
+
+func TestConfirmStart_NotWantedNeverCreates(t *testing.T) {
+	e := newConfirmEnv(t)
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), nil)
+	if err != nil || adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want not adopted, no error", adopted, err)
+	}
+	if len(e.loom.created) != 0 || len(e.keys.minted) != 0 || len(e.keys.revoked) != 0 {
+		t.Fatalf("created %d, minted %d, revoked %v", len(e.loom.created), len(e.keys.minted), e.keys.revoked)
+	}
+}
+
+func TestConfirmStart_409ThenFoundAdoptsTheFirst(t *testing.T) {
+	e := newConfirmEnv(t)
+	p1 := uuid.New()
+	e.row.PendingKeyIDs = []uuid.UUID{p1}
+	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
+	e.loom.onCreate = func() { e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(20)}} }
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	newKey := e.minted(t)
+	if e.row.LoomSessionID == nil || *e.row.LoomSessionID != 9 || e.row.APIKeyID == nil || *e.row.APIKeyID != e.k1 {
+		t.Fatalf("row loom ID %v key %v, want 9 and k1", e.row.LoomSessionID, e.row.APIKeyID)
+	}
+	e.keysAre(t, []uuid.UUID{p1}, []uuid.UUID{newKey})
+	if len(e.loom.findCalls) != 2 {
+		t.Errorf("lookups %d, want 2", len(e.loom.findCalls))
+	}
+}
+
+func TestConfirmStart_409AndNothingFoundIsRejected(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || asKey(err) != "loom_rejected" || errors.Is(err, errLookupFailed) {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want a refused create, loom_rejected", adopted, err, asKey(err))
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
+	if e.sessions.rows[e.row.ID] == nil || e.row.LoomSessionID != nil || len(e.sessions.deleted) != 0 {
+		t.Fatalf("the row should stay for the caller to discard: %+v, deleted %v", e.sessions.rows[e.row.ID], e.sessions.deleted)
+	}
+}
+
+func TestConfirmStart_409ThenLookupFails(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
+	e.loom.onCreate = func() { e.loom.findErr = loom.ErrUnreachable }
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || asKey(err) != "loom_unreachable" || !errors.Is(err, errLookupFailed) {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want a failed lookup, loom_unreachable", adopted, err, asKey(err))
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
+}
+
+func TestConfirmStart_SecondUnclearCreateKeepsBothKeys(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.createErr = loom.ErrUnreachable
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || !isStartUnconfirmed(err) || isStartNotSent(err) || asKey(err) != "loom_unreachable" {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want unconfirmed", adopted, err, asKey(err))
+	}
+	newKey := e.minted(t)
+	if !slices.Equal(e.row.PendingKeyIDs, []uuid.UUID{newKey}) || e.row.APIKeyID == nil || *e.row.APIKeyID != e.k1 {
+		t.Fatalf("pending %v key %v, want the new key pending and k1 kept", e.row.PendingKeyIDs, e.row.APIKeyID)
+	}
+	e.keysAre(t, []uuid.UUID{newKey}, nil)
+}
+
+func TestConfirmStart_AdoptAfterTwoUnclearKeepsEveryKey(t *testing.T) {
+	e := newConfirmEnv(t)
+	p1 := uuid.New()
+	e.row.PendingKeyIDs = []uuid.UUID{p1}
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(3)}}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if len(e.keys.revoked) != 0 || !slices.Equal(e.row.PendingKeyIDs, []uuid.UUID{p1}) {
+		t.Fatalf("revoked %v, pending %v; want nothing revoked and p1 kept", e.keys.revoked, e.row.PendingKeyIDs)
+	}
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.keys.revoked) != 2 || !slices.Contains(e.keys.revoked, e.k1) || !slices.Contains(e.keys.revoked, p1) {
+		t.Fatalf("revoked at end %v, want k1 and p1", e.keys.revoked)
+	}
+}
+
+func TestConfirmStart_CreateNeverConnected(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.createErr = loom.ErrNotSent
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || !isStartNotSent(err) || isStartUnconfirmed(err) || asKey(err) != "loom_unreachable" {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want not sent", adopted, err, asKey(err))
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
+	if e.row.APIKeyID == nil || *e.row.APIKeyID != e.k1 {
+		t.Fatalf("key %v, want k1 kept", e.row.APIKeyID)
+	}
+}
+
+func TestConfirmStart_RefusedCreate(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.createErr = &loom.RejectedError{Status: 400, Message: "bad account"}
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || asKey(err) != "loom_rejected" || isStartUnconfirmed(err) || isStartNotSent(err) {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want loom_rejected", adopted, err, asKey(err))
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
+	if len(e.loom.findCalls) != 1 {
+		t.Fatalf("lookups %d, want no second lookup", len(e.loom.findCalls))
+	}
+}
+
+func TestConfirmStart_FailedCheckDoesNotCreate(t *testing.T) {
+	e := newConfirmEnv(t)
+	other := uuid.New()
+	e.item.AssigneeID = &other
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || asKey(err) != "agent_not_assignee" {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want agent_not_assignee", adopted, err, asKey(err))
+	}
+	if len(e.loom.created) != 0 || len(e.keys.minted) != 0 || len(e.keys.revoked) != 0 {
+		t.Fatalf("created %d, minted %d, revoked %v", len(e.loom.created), len(e.keys.minted), e.keys.revoked)
+	}
+}
+
+func TestConfirmStart_MintFails(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.keys.mintErr = errors.New("db down")
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || err == nil || isStartUnconfirmed(err) || isStartNotSent(err) {
+		t.Fatalf("ConfirmStart = %v, %v; want the mint's error", adopted, err)
+	}
+	if len(e.loom.created) != 0 || e.sessions.rows[e.row.ID] == nil {
+		t.Fatalf("created %d; row %v", len(e.loom.created), e.sessions.rows[e.row.ID])
+	}
+}
+
+func TestConfirmStart_LookupErrors(t *testing.T) {
+	for name, c := range map[string]struct {
+		err         error
+		unsupported bool
+		key         string
+	}{
+		"unsupported":  {loom.ErrLookupUnsupported, true, "loom_unreachable"},
+		"unreachable":  {loom.ErrUnreachable, false, "loom_unreachable"},
+		"not sent":     {loom.ErrNotSent, false, "loom_unreachable"},
+		"unauthorized": {loom.ErrUnauthorized, false, "loom_unauthorized"},
+		"rejected":     {&loom.RejectedError{Status: 400, Message: "x"}, false, "loom_rejected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newConfirmEnv(t)
+			e.loom.findErr = c.err
+			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+			if adopted || errors.Is(err, errLookupUnsupported) != c.unsupported || asKey(err) != c.key {
+				t.Fatalf("ConfirmStart = %v, %v (key %q); want unsupported %v, key %q", adopted, err, asKey(err), c.unsupported, c.key)
+			}
+			// Every failed lookup but an unsupported one is a failed try.
+			if errors.Is(err, errLookupFailed) == c.unsupported {
+				t.Fatalf("ConfirmStart = %v; lookup failed %v, want %v", err, errors.Is(err, errLookupFailed), !c.unsupported)
+			}
+			if len(e.loom.created) != 0 || len(e.keys.minted) != 0 {
+				t.Fatalf("created %d, minted %d", len(e.loom.created), len(e.keys.minted))
+			}
+		})
+	}
+}
+
+func TestConfirmStart_HeldCheckFails(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(1)}}
+	e.sessions.heldErr = errors.New("db down")
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || err == nil || len(e.loom.created) != 0 || e.row.LoomSessionID != nil {
+		t.Fatalf("ConfirmStart = %v, %v; created %d, loom ID %v", adopted, err, len(e.loom.created), e.row.LoomSessionID)
+	}
+}
+
+func TestConfirmStart_LoomNotConfigured(t *testing.T) {
+	e := newConfirmEnv(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	if _, err := svc.ConfirmStart(context.Background(), e.arg(), nil); asKey(err) != "loom_not_configured" {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+}
+
+func TestDiscardUnconfirmed(t *testing.T) {
+	e := newConfirmEnv(t)
+	p1 := uuid.New()
+	e.row.PendingKeyIDs = []uuid.UUID{p1}
+	e.svc.DiscardUnconfirmed(context.Background(), e.arg())
+	if len(e.keys.revoked) != 2 || !slices.Contains(e.keys.revoked, e.k1) || !slices.Contains(e.keys.revoked, p1) {
+		t.Fatalf("revoked %v, want k1 and p1", e.keys.revoked)
+	}
+	if _, ok := e.sessions.rows[e.row.ID]; ok {
+		t.Fatal("the row is still there")
+	}
+	if len(e.loom.killed) != 0 {
+		t.Errorf("killed %v", e.loom.killed)
+	}
+}
+
+// A session loom has but the row failed to record is looked up again on the
+// next try, so the error says unconfirmed and no key is revoked.
+func TestConfirmStart_RecordingTheIDFails(t *testing.T) {
+	for name, found := range map[string]bool{"found": true, "created": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newConfirmEnv(t)
+			if found {
+				e.loom.found = []loom.FoundSession{{ID: 9, CreatedAt: e.at(1)}}
+			}
+			e.sessions.setLoomErr = errors.New("db down")
+			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+			if adopted || !isStartUnconfirmed(err) {
+				t.Fatalf("ConfirmStart = %v, %v; want unconfirmed", adopted, err)
+			}
+			if len(e.loom.killed) != 0 {
+				t.Fatalf("killed %v", e.loom.killed)
+			}
+			if found {
+				e.keysAre(t, nil, nil)
+			} else {
+				e.keysAre(t, []uuid.UUID{e.minted(t)}, nil)
+			}
+		})
+	}
+}
+
+// An answered create whose key can't be recorded still adopts the session and
+// keeps every key, revoked when it ends.
+func TestConfirmStart_RecordingTheNewKeyFails(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.sessions.setKeyErr = errors.New("db down")
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if err != nil || !adopted {
+		t.Fatalf("ConfirmStart = %v, %v; want adopted", adopted, err)
+	}
+	if *e.row.APIKeyID != e.k1 {
+		t.Fatalf("key %v, want k1", e.row.APIKeyID)
+	}
+	e.keysAre(t, []uuid.UUID{e.minted(t)}, nil)
+}
+
+// The new key is on the row before loom can hold it, so a worker that dies
+// mid-create leaves the next try's adopted session's key on the row.
+func TestConfirmStart_NewKeyIsPendingWhileTheCreateIsSent(t *testing.T) {
+	e := newConfirmEnv(t)
+	p1 := uuid.New()
+	e.row.PendingKeyIDs = []uuid.UUID{p1}
+	var during []uuid.UUID
+	e.loom.onCreate = func() { during = slices.Clone(e.row.PendingKeyIDs) }
+	if _, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create()); err != nil {
+		t.Fatal(err)
+	}
+	if want := []uuid.UUID{p1, e.minted(t)}; !slices.Equal(during, want) {
+		t.Fatalf("pending keys during the create %v, want %v", during, want)
+	}
+}
+
+func TestConfirmStart_RecordingTheKeyBeforeTheCreateFails(t *testing.T) {
+	e := newConfirmEnv(t)
+	e.sessions.addPendingErr = errors.New("db down")
+	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
+	if adopted || err == nil || isStartUnconfirmed(err) || isStartNotSent(err) {
+		t.Fatalf("ConfirmStart = %v, %v; want the write's error", adopted, err)
+	}
+	if len(e.loom.created) != 0 {
+		t.Fatalf("created %d, want no create sent", len(e.loom.created))
+	}
+	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
+}
+
+// Of several sessions in the window held by no row, the earliest created is
+// adopted, the lower ID on a tie.
+func TestConfirmStart_AdoptsTheEarliestCandidate(t *testing.T) {
+	type cand struct {
+		id  int64
+		sec float64 // created, seconds after 12:00:00
+	}
+	for name, c := range map[string]struct {
+		found []cand
+		want  int64
+	}{
+		"earliest": {[]cand{{8, 9}, {6, 2}, {7, 4}}, 6},
+		"tie":      {[]cand{{9, 2}, {6, 2}}, 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newConfirmEnv(t)
+			for _, f := range c.found {
+				e.loom.found = append(e.loom.found, loom.FoundSession{ID: f.id, CreatedAt: e.at(f.sec)})
+			}
+			if adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), nil); err != nil || !adopted {
+				t.Fatalf("ConfirmStart = %v, %v", adopted, err)
+			}
+			if *e.row.LoomSessionID != c.want {
+				t.Fatalf("adopted %d, want %d", *e.row.LoomSessionID, c.want)
+			}
+		})
+	}
+}

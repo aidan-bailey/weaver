@@ -44,14 +44,14 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
   const ns = paneNamespace(namespace, activeNamespace?.slug)
   const { enabled: loomEnabled, webUrl } = useLoomSettings()
   const { data: view, isLoading, error } = useAgentSession(projectKey, itemNumber, { enabled: loomEnabled, tabOpen: true, namespace: ns })
-  const { data: archives } = useAgentArchives(projectKey, itemNumber, loomEnabled, view?.session.ended_at, ns)
+  const { data: archives } = useAgentArchives(projectKey, itemNumber, loomEnabled, view?.session?.ended_at, ns)
   const { data: item } = useWorkItem(projectKey, itemNumber, ns)
   const { data: members } = useMembers(projectKey, ns)
   const [starting, setStarting] = useState(false)
   const [closing, setClosing] = useState(false)
   // The session the earlier sessions were opened for, so a new session (after an end and a Start) opens on its chat.
   const [earlierFor, setEarlierFor] = useState<string | null>(null)
-  const showEarlier = view != null && earlierFor === view.session.id
+  const showEarlier = view?.session != null && earlierFor === view.session.id
 
   const globalAdmin = user?.global_role === 'admin'
   const myRole = members?.find((m) => m.user_id === user?.id)?.role ?? (globalAdmin ? 'owner' : null)
@@ -96,11 +96,13 @@ export const AgentSessionPane = memo(function AgentSessionPane({ namespace, proj
     )
   }
 
-  if (!view) {
+  // No session: none yet, or only a pending start (a queued one waiting for loom, which has no row until a try lands).
+  if (!view || !view.session) {
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain py-6 text-center">
           <p className={`text-sm ${MUTED}`}>{t('agent.empty')}</p>
+          <AgentQueuedStart queuedStart={view?.queued_start} live={false} />
           {startControl(t('agent.start'))}
         </div>
         {startModal}

@@ -89,7 +89,7 @@ export function NeedsYouAnswer({ row, view, readFailed, namespace, replyDraft }:
             )}
           </div>
           <ReplyBox
-            key={view.session.id}
+            key={view.session?.id ?? row.id}
             projectKey={row.project_key}
             itemNumber={row.item_number}
             session={view.loom}

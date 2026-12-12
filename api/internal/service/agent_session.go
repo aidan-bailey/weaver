@@ -77,6 +77,12 @@ type AgentSessionRepository interface {
 	EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error
 	EndGone(ctx context.Context, id uuid.UUID, at time.Time) error
 	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
+	AddPendingKey(ctx context.Context, id, keyID uuid.UUID) error
+	ClearPendingKeys(ctx context.Context, id uuid.UUID) error
+	RemovePendingKey(ctx context.Context, id, keyID uuid.UUID) error
+	// LoomSessionIDHeld reports whether a row other than exceptRowID, ended or
+	// not, holds loomID.
+	LoomSessionIDHeld(ctx context.Context, loomID int64, exceptRowID uuid.UUID) (bool, error)
 	ListArchivedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
 }
 
@@ -106,6 +112,8 @@ type LoomClient interface {
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
+	FindSessions(ctx context.Context, workspace, title string) ([]loom.FoundSession, error)
+	Resume(ctx context.Context, id int64) error
 	Pause(ctx context.Context, id int64) error
 	Chats(ctx context.Context, id int64) (loom.Chats, error)
 	ChatTurns(ctx context.Context, id int64, of, agent, before string) (loom.ChatPage, error)
@@ -531,6 +539,11 @@ type StartAgentInput struct {
 	// EnvPicked. Without EnvPicked the session gets the repository's defaults.
 	Env       []string
 	EnvPicked bool
+	// QueuedStartID marks a start a queued start triggers (a workflow start):
+	// it is stored on the row, and a create loom gives no clear answer to then
+	// keeps the row and key for the queued start to confirm. nil for a hand
+	// start, which undoes such a create.
+	QueuedStartID *uuid.UUID
 }
 
 // Start starts a loom session for the work item. It records the row first,
@@ -543,7 +556,80 @@ type StartAgentInput struct {
 // moves to in progress, best-effort: a failed move is logged and the session
 // stands, unless in.SkipStartProgress is set.
 // in.TransitionPrompt, when set, is added to the agent's prompt as its task.
+// A create that never connected undoes the start and returns errStartNotSent; a
+// create loom gave no clear answer to returns errStartUnconfirmed and keeps the
+// row and key when in.QueuedStartID is set, and undoes the start when not.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
+	plan, err := s.planStart(ctx, info, projectKey, itemNumber, in)
+	if err != nil {
+		return nil, err
+	}
+	row := plan.row
+	if err := s.sessions.Create(ctx, row); err != nil {
+		if errors.Is(err, model.ErrConflict) {
+			return nil, errAgentSessionActive()
+		}
+		return nil, fmt.Errorf("recording agent session: %w", err)
+	}
+
+	key, secret, err := s.mintAgentKey(ctx, plan)
+	if err != nil {
+		s.undoStart(ctx, row, nil, nil)
+		return nil, err
+	}
+	if err := s.sessions.SetAPIKey(ctx, row.ID, key.ID); err != nil {
+		s.undoStart(ctx, row, &key.ID, nil)
+		return nil, fmt.Errorf("recording the agent key: %w", err)
+	}
+	row.APIKeyID = &key.ID
+
+	loomID, err := s.createInLoom(ctx, plan, row, secret)
+	if err != nil {
+		switch {
+		case errors.Is(err, loom.ErrNotSent):
+			// No connection was opened, so loom has nothing: undo and say so.
+			s.undoStart(ctx, row, &key.ID, nil)
+			return nil, fmt.Errorf("%w: %w", errStartNotSent, loomError(err))
+		case errors.Is(err, loom.ErrUnreachable) && in.QueuedStartID != nil:
+			// The request may have reached loom: keep the row and key, so the
+			// queued start can find the session it may have made.
+			return nil, fmt.Errorf("%w: %w", errStartUnconfirmed, loomError(err))
+		}
+		s.undoStart(ctx, row, &key.ID, nil)
+		return nil, loomError(err)
+	}
+	if err := s.sessions.SetLoomSessionID(ctx, row.ID, loomID); err != nil {
+		s.undoStart(ctx, row, &key.ID, &loomID)
+		return nil, fmt.Errorf("recording the loom session id: %w", err)
+	}
+	row.LoomSessionID = &loomID
+	if s.itemProgress != nil && !in.SkipStartProgress {
+		if _, err := s.itemProgress.StartProgress(ctx, info, projectKey, itemNumber); err != nil {
+			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", plan.item.ID.String()).
+				Msg("moving the work item to in progress after an agent start")
+		}
+	}
+	return row, nil
+}
+
+// startPlan is what a start's checks resolve: the row to record (not yet
+// recorded) and what the create sends loom besides the row's workspace and
+// title.
+type startPlan struct {
+	item      *model.WorkItem
+	row       *model.LoomSession
+	prompt    string
+	account   string
+	model     string
+	effort    string
+	botID     uuid.UUID
+	displayID string
+	slug      string
+}
+
+// planStart makes Start's checks and renders the agent's prompt; a failed
+// check returns its keyed error. It writes nothing.
+func (s *AgentSessionService) planStart(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*startPlan, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()
 	}
@@ -632,72 +718,64 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		return nil, err
 	}
 
-	row := &model.LoomSession{
-		ID:                 uuid.New(),
-		WorkItemID:         item.ID,
-		SourceRepositoryID: &repo.ID,
-		LoomWorkspace:      *repo.LoomWorkspace,
-		Title:              agentSessionTitle(displayID, item.Title),
-		Model:              optionalString(launchModel),
-		Effort:             optionalString(launchEffort),
-		EnvNames:           envNames,
-		StartedBy:          &info.UserID,
-		Status:             model.LoomSessionStarting,
-	}
-	if err := s.sessions.Create(ctx, row); err != nil {
-		if errors.Is(err, model.ErrConflict) {
-			return nil, errAgentSessionActive()
-		}
-		return nil, fmt.Errorf("recording agent session: %w", err)
-	}
+	return &startPlan{
+		item: item,
+		row: &model.LoomSession{
+			ID:                 uuid.New(),
+			WorkItemID:         item.ID,
+			SourceRepositoryID: &repo.ID,
+			LoomWorkspace:      *repo.LoomWorkspace,
+			Title:              agentSessionTitle(displayID, item.Title),
+			Model:              optionalString(launchModel),
+			Effort:             optionalString(launchEffort),
+			EnvNames:           envNames,
+			StartedBy:          &info.UserID,
+			Status:             model.LoomSessionStarting,
+			QueuedStartID:      in.QueuedStartID,
+		},
+		prompt:    prompt,
+		account:   strings.TrimSpace(in.Account),
+		model:     launchModel,
+		effort:    launchEffort,
+		botID:     bot.ID,
+		displayID: displayID,
+		slug:      slug,
+	}, nil
+}
 
+// mintAgentKey mints the agent bot's key for a session of plan's item.
+func (s *AgentSessionService) mintAgentKey(ctx context.Context, plan *startPlan) (*model.APIKey, string, error) {
 	expires := s.now().UTC().Add(agentKeyLifetime)
-	key, secret, err := s.keyMinter.CreateAPIKey(ctx, bot.ID, "loom "+displayID,
+	key, secret, err := s.keyMinter.CreateAPIKey(ctx, plan.botID, "loom "+plan.displayID,
 		[]string{model.PermissionRead, model.PermissionWrite}, &expires)
 	if err != nil {
-		s.undoStart(ctx, row, nil, nil)
-		return nil, fmt.Errorf("minting the agent key: %w", err)
+		return nil, "", fmt.Errorf("minting the agent key: %w", err)
 	}
-	if err := s.sessions.SetAPIKey(ctx, row.ID, key.ID); err != nil {
-		s.undoStart(ctx, row, &key.ID, nil)
-		return nil, fmt.Errorf("recording the agent key: %w", err)
-	}
-	row.APIKeyID = &key.ID
+	return key, secret, nil
+}
 
-	loomID, err := s.loom.Create(ctx, loom.CreateRequest{
+// createInLoom asks loom to create the session in row's workspace under row's
+// title, with plan's prompt and launch options and the agent key's secret. It
+// returns loom's error unmapped.
+func (s *AgentSessionService) createInLoom(ctx context.Context, plan *startPlan, row *model.LoomSession, secret string) (int64, error) {
+	return s.loom.Create(ctx, loom.CreateRequest{
 		Workspace: row.LoomWorkspace,
 		Title:     row.Title,
-		Prompt:    prompt,
-		Account:   strings.TrimSpace(in.Account),
-		Model:     launchModel,
-		Effort:    launchEffort,
+		Prompt:    plan.prompt,
+		Account:   plan.account,
+		Model:     plan.model,
+		Effort:    plan.effort,
 		MCPServers: map[string]loom.MCPServer{"weaver": {
 			Command: s.agentMCPCommand,
 			Env: map[string]string{
 				"WEAVER_URL":       s.agentWeaverURL,
 				"WEAVER_API_KEY":   secret,
-				"WEAVER_NAMESPACE": slug, // breaks a tie when a bare key exists in two namespaces
+				"WEAVER_NAMESPACE": plan.slug, // breaks a tie when a bare key exists in two namespaces
 				"WEAVER_TOOLSET":   "agent",
 				"WEAVER_ENV_FILE":  ".env", // the MCP server writes the session's variables there at startup
 			},
 		}},
 	})
-	if err != nil {
-		s.undoStart(ctx, row, &key.ID, nil)
-		return nil, loomError(err)
-	}
-	if err := s.sessions.SetLoomSessionID(ctx, row.ID, loomID); err != nil {
-		s.undoStart(ctx, row, &key.ID, &loomID)
-		return nil, fmt.Errorf("recording the loom session id: %w", err)
-	}
-	row.LoomSessionID = &loomID
-	if s.itemProgress != nil && !in.SkipStartProgress {
-		if _, err := s.itemProgress.StartProgress(ctx, info, projectKey, itemNumber); err != nil {
-			log.Ctx(ctx).Warn().Err(err).Str("work_item_id", item.ID.String()).
-				Msg("moving the work item to in progress after an agent start")
-		}
-	}
-	return row, nil
 }
 
 // LaunchOptions returns loom's accounts, default account and plan usage for
@@ -893,6 +971,30 @@ func (s *AgentSessionService) discard(ctx context.Context, row *model.LoomSessio
 	}
 }
 
+// errStartNotSent and errStartUnconfirmed classify a failed Start for a queued
+// start: the create never connected to loom (everything is undone), or loom
+// gave no clear answer (the row and key are kept). Each is joined to the keyed
+// loom error, so model.ErrorKey still answers loom_unreachable.
+var (
+	errStartNotSent     = errors.New("the start never reached loom")
+	errStartUnconfirmed = errors.New("loom gave no clear answer to the start")
+)
+
+func isStartNotSent(err error) bool     { return errors.Is(err, errStartNotSent) }
+func isStartUnconfirmed(err error) bool { return errors.Is(err, errStartUnconfirmed) }
+
+// revokeKeys revokes the row's key and every key minted for a start that has
+// not been confirmed. Call it before ending the row: ending empties
+// PendingKeyIDs.
+func (s *AgentSessionService) revokeKeys(ctx context.Context, row *model.LoomSession) {
+	if row.APIKeyID != nil {
+		s.revoke(ctx, *row.APIKeyID)
+	}
+	for _, id := range row.PendingKeyIDs {
+		s.revoke(ctx, id)
+	}
+}
+
 func (s *AgentSessionService) revoke(ctx context.Context, keyID uuid.UUID) {
 	if err := s.keyRevoker.DeleteByID(ctx, keyID); err != nil && !errors.Is(err, model.ErrNotFound) {
 		log.Ctx(ctx).Error().Err(err).Str("api_key_id", keyID.String()).Msg("revoking an agent key")
@@ -905,27 +1007,46 @@ func (s *AgentSessionService) revoke(ctx context.Context, keyID uuid.UUID) {
 // active session, loom's Session object unchanged. LoomError is an error key
 // when loom could not be read; the row then holds the last known state.
 type AgentSessionView struct {
+	// Session is nil only when the item has no session row and a queued start
+	// to show.
 	Session   *model.LoomSession
 	Loom      json.RawMessage
 	LoomError string
-	// QueuedStart is the start waiting for this session to close, or the one
-	// that failed since; see queuedStartFor. Nil otherwise.
+	// QueuedStart is the start the Agent tab shows beside the session, or in
+	// its place: one waiting to begin, retrying or confirming, or the one that
+	// failed since; see queuedStartFor. Nil otherwise.
 	QueuedStart *model.AgentQueuedStart
+	// QueuedWaitingFor is what QueuedStart waits on (queuedWaitingFor); empty
+	// for a failed one.
+	QueuedWaitingFor string
 }
 
 // Get returns the item's active session, else its latest ended one, reading
 // an active session's state from loom and storing it. A session loom no
-// longer has is ended. Requires project owner/admin/member/viewer.
+// longer has is ended. An item with no session but a queued start to show
+// returns a view with a nil Session. Requires project owner/admin/member/viewer.
 func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
 	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.latest(ctx, item.ID)
+	row, err := s.sessions.LatestForItem(ctx, item.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		row, err = nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("loading the item's agent session: %w", err)
 	}
 	view := &AgentSessionView{Session: row, QueuedStart: s.queuedStartFor(ctx, item, row)}
+	if view.QueuedStart != nil {
+		view.QueuedWaitingFor = s.queuedWaitingFor(view.QueuedStart, row)
+	}
+	if row == nil {
+		if view.QueuedStart == nil {
+			return nil, errAgentSessionNotFound()
+		}
+		return view, nil
+	}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
 		return view, nil
 	}
@@ -949,13 +1070,21 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 	return view, nil
 }
 
-// queuedStartFor is the item's queued start as the Agent tab shows it: a
-// queued or starting one only while it waits on the latest session (a hand
-// Start after the move supersedes it, and the worker drops the row on its next
-// run), or a failed one only while it still explains the
-// item, which is still in the status the move put it in and failed after the
-// latest session began (a newer start or a move away hides it). A failed
-// lookup is logged and shows nothing: the session still shows.
+// queuedStartFor is the item's queued start as the Agent tab shows it; latest
+// is the item's latest session, nil when it has none.
+//
+// A queued or starting one shows when the item has no session, or the latest
+// session is the one it waits on (AfterSessionID) or its own marked row, or it
+// waits on no session and the latest one was not created after it. Any other
+// latest session means a hand Start or a later move superseded it, and the
+// worker drops the row on its next run.
+//
+// A failed one shows only while it still explains the item: the item is still
+// in the status the move put it in, and either has no session or the start
+// failed after the latest session began (a newer start or a move away hides
+// it).
+//
+// A failed lookup is logged and shows nothing: the session still shows.
 func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.WorkItem, latest *model.LoomSession) *model.AgentQueuedStart {
 	if s.queuedStarts == nil {
 		return nil
@@ -967,16 +1096,66 @@ func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.Wo
 		}
 		return nil
 	}
-	if q.State != model.AgentQueuedStartFailed {
-		if q.AfterSessionID != latest.ID {
+	if q.State == model.AgentQueuedStartFailed {
+		if item.Status != q.ToStatus {
+			return nil
+		}
+		if latest != nil && (q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt)) {
 			return nil
 		}
 		return q
 	}
-	if item.Status != q.ToStatus || q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt) {
+	switch {
+	case latest == nil:
+	case q.AfterSessionID != nil && *q.AfterSessionID == latest.ID:
+	case ownsQueuedStart(q, latest):
+	case q.AfterSessionID == nil && !latest.CreatedAt.After(q.CreatedAt):
+	default:
 		return nil
 	}
 	return q
+}
+
+// ownsQueuedStart reports whether the session row is the one q's start created.
+func ownsQueuedStart(q *model.AgentQueuedStart, row *model.LoomSession) bool {
+	return row != nil && row.QueuedStartID != nil && *row.QueuedStartID == q.ID
+}
+
+// Values of AgentSessionView.QueuedWaitingFor.
+const (
+	queuedWaitingForConfirm = "confirm" // its own session's create is unclear and being looked up
+	queuedWaitingForLoom    = "loom"    // loom's answer: the next try is due, or backing off after a failure
+	queuedWaitingForReady   = "ready"   // the session it waits on to be ready
+	queuedWaitingForClosed  = "closed"  // the session it waits on to close
+)
+
+// queuedWaitingFor is what a queued or starting start waits on. A failed start
+// waits on nothing (empty). A start whose try is under way (starting) is not
+// waiting on loom, so it is never confirm or loom: it is ready when it waits
+// on a ready session, else closed, which the web reads as "starting". A queued
+// start, first match: its own marked row with no loom ID is a start to
+// confirm; a next try in the future is loom's backoff; else the session it
+// waits on (to be ready, or to close); else loom.
+func (s *AgentSessionService) queuedWaitingFor(q *model.AgentQueuedStart, latest *model.LoomSession) string {
+	switch {
+	case q.State == model.AgentQueuedStartFailed:
+		return ""
+	case q.State == model.AgentQueuedStartStarting:
+		if q.AfterSessionID != nil && q.WaitFor == model.AgentQueuedStartWaitReady {
+			return queuedWaitingForReady
+		}
+		return queuedWaitingForClosed
+	case ownsQueuedStart(q, latest) && latest.LoomSessionID == nil:
+		return queuedWaitingForConfirm
+	case q.NextAttemptAt != nil && q.NextAttemptAt.After(s.now()):
+		return queuedWaitingForLoom
+	case q.AfterSessionID != nil && q.WaitFor == model.AgentQueuedStartWaitReady:
+		return queuedWaitingForReady
+	case q.AfterSessionID != nil:
+		return queuedWaitingForClosed
+	default:
+		return queuedWaitingForLoom
+	}
 }
 
 // ListForProject returns each of the project's work items' latest session,
@@ -1271,20 +1450,18 @@ func nilIfBlank(s string) *string {
 	return &s
 }
 
-// end marks the row ended and revokes its key; ending an ended row is a no-op.
+// end marks the row ended and revokes its keys; ending an ended row is a no-op.
 func (s *AgentSessionService) end(ctx context.Context, row *model.LoomSession) error {
 	if row.EndedAt != nil {
 		return nil
 	}
-	if row.APIKeyID != nil {
-		s.revoke(ctx, *row.APIKeyID)
-	}
+	s.revokeKeys(ctx, row)
 	at := s.now().UTC()
 	if err := s.sessions.End(ctx, row.ID, at); err != nil {
 		return fmt.Errorf("ending agent session: %w", err)
 	}
 	row.EndedAt = &at
-	row.APIKeyID = nil
+	row.APIKeyID, row.PendingKeyIDs = nil, nil
 	return nil
 }
 
@@ -1351,9 +1528,10 @@ func (s *AgentSessionService) AdminStatus(ctx context.Context, info *model.AuthI
 // Sync refreshes every active session from loom (the worker's loom.sync
 // task). A session loom no longer has is ended (a closing one through
 // closeGone); a row still waiting for loom's ID after agentStaleStart is given
-// up. When loom is unreachable or refuses the token, every remaining row
-// records the error and the run stops. Closes advance in AdvanceCloses, so a
-// slow close never delays this refresh.
+// up, unless a queued start marks it: that start confirms it with loom. When
+// loom is unreachable or refuses the token, every remaining row records the
+// error and the run stops. Closes advance in AdvanceCloses, so a slow close
+// never delays this refresh.
 func (s *AgentSessionService) Sync(ctx context.Context) error {
 	if !s.Enabled() {
 		return nil
@@ -1366,6 +1544,9 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 	for i := range rows {
 		row := &rows[i]
 		if row.LoomSessionID == nil {
+			if row.QueuedStartID != nil {
+				continue // a queued start confirms this one with loom
+			}
 			if now.Sub(row.CreatedAt) > agentStaleStart {
 				if err := s.end(ctx, row); err != nil {
 					log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("giving up a stale agent session start")

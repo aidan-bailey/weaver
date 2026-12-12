@@ -28,22 +28,24 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	started_by, api_key_id, status, session_group, verdict, wait_reason, synced_at, sync_error, ended_at,
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
-	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at, created_at, updated_at`
+	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
+	queued_start_id, pending_key_ids, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
 }
 
 func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
-	var srcRepo, startedBy, keyID, closeBy uuid.NullUUID
+	var srcRepo, startedBy, keyID, closeBy, queuedStart uuid.NullUUID
 	var loomID, zipBytes sql.NullInt64
 	var launchModel, launchEffort, group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
 	var synced, ended, closeAt, wrapSent, promptSent, archived sql.NullTime
+	var pendingKeys []uuid.UUID
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
-		&r.CreatedAt, &r.UpdatedAt); err != nil {
+		&queuedStart, pq.Array(&pendingKeys), &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
 	if srcRepo.Valid {
@@ -100,6 +102,10 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 		t := archived.Time.UTC()
 		r.ArchivedAt = &t
 	}
+	if queuedStart.Valid {
+		r.QueuedStartID = &queuedStart.UUID
+	}
+	r.PendingKeyIDs = pendingKeys
 	r.CreatedAt = r.CreatedAt.UTC()
 	r.UpdatedAt = r.UpdatedAt.UTC()
 	return nil
@@ -108,8 +114,9 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 // createLoomSessionQuery inserts a session row as Start records it, with the
 // model and effort the start asked loom for.
 const createLoomSessionQuery = `INSERT INTO loom_sessions
-	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort, env_names)
-	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	(id, work_item_id, source_repository_id, loom_workspace, title, started_by, status, model, effort, env_names,
+		queued_start_id)
+	VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	RETURNING created_at, updated_at`
 
 // Create inserts s. It returns model.ErrConflict when the work item already
@@ -120,7 +127,7 @@ func (r *LoomSessionRepository) Create(ctx context.Context, s *model.LoomSession
 		envNames = []string{}
 	}
 	err := r.db.QueryRowContext(ctx, createLoomSessionQuery,
-		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames),
+		s.ID, s.WorkItemID, s.SourceRepositoryID, s.LoomWorkspace, s.Title, s.StartedBy, s.Status, s.Model, s.Effort, pq.Array(envNames), s.QueuedStartID,
 	).Scan(&s.CreatedAt, &s.UpdatedAt)
 	if err != nil {
 		var pqErr *pq.Error
@@ -171,11 +178,11 @@ func (r *LoomSessionRepository) SetSyncError(ctx context.Context, id uuid.UUID, 
 		 WHERE id = $1 AND ended_at IS NULL`, id, key, at.UTC())
 }
 
-// End marks the session ended at `at` and forgets its key. Ending an ended
+// End marks the session ended at `at`, forgets its key and its pending keys. Ending an ended
 // row changes nothing.
 func (r *LoomSessionRepository) End(ctx context.Context, id uuid.UUID, at time.Time) error {
 	return r.exec(ctx, "ending loom session",
-		`UPDATE loom_sessions SET ended_at = $2, api_key_id = NULL, updated_at = now()
+		`UPDATE loom_sessions SET ended_at = $2, api_key_id = NULL, pending_key_ids = '{}', updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`, id, at.UTC())
 }
 
@@ -273,7 +280,7 @@ const failCloseQuery = `WITH failed AS (
 	UPDATE agent_session_queued_starts q
 	SET state = 'failed', error = 'queued_start_close_failed', failed_at = $4, updated_at = $4
 	FROM failed
-	WHERE q.after_session_id = failed.id AND q.state = 'queued'`
+	WHERE q.after_session_id = failed.id AND q.state = 'queued' AND q.wait_for = 'closed'`
 
 // FailClose ends a close for good: step failed, error key stored, and the
 // request cleared so the session is no longer closing. The queued start waiting
@@ -294,11 +301,11 @@ func (r *LoomSessionRepository) SetArchived(ctx context.Context, id uuid.UUID, z
 }
 
 // EndClose ends the session at `at` as the close's last act: it forgets the
-// key, stores the final step and error, and changes nothing on an ended row.
+// key and the pending keys, stores the final step and error, and changes nothing on an ended row.
 func (r *LoomSessionRepository) EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error {
 	return r.exec(ctx, "ending closed loom session",
 		`UPDATE loom_sessions
-		 SET ended_at = $2, api_key_id = NULL, close_step = $3, close_error = $4, updated_at = now()
+		 SET ended_at = $2, api_key_id = NULL, pending_key_ids = '{}', close_step = $3, close_error = $4, updated_at = now()
 		 WHERE id = $1 AND ended_at IS NULL`, id, at.UTC(), step, closeErr)
 }
 
@@ -307,7 +314,7 @@ func (r *LoomSessionRepository) EndClose(ctx context.Context, id uuid.UUID, step
 // closed when the chats were already archived, failed (agent_session_gone)
 // when not.
 const endGoneQuery = `UPDATE loom_sessions
-	SET ended_at = $2, api_key_id = NULL,
+	SET ended_at = $2, api_key_id = NULL, pending_key_ids = '{}',
 	    close_step = CASE WHEN archived_at IS NOT NULL THEN 'closed' ELSE 'failed' END,
 	    close_error = CASE WHEN archived_at IS NOT NULL THEN NULL ELSE 'agent_session_gone' END,
 	    updated_at = now()
@@ -317,6 +324,97 @@ const endGoneQuery = `UPDATE loom_sessions
 // endGoneQuery). It changes nothing on an ended row.
 func (r *LoomSessionRepository) EndGone(ctx context.Context, id uuid.UUID, at time.Time) error {
 	return r.exec(ctx, "ending gone loom session", endGoneQuery, id, at.UTC())
+}
+
+// addPendingKeyQuery appends a pending key to a session that has not ended,
+// unless it holds the key already.
+const addPendingKeyQuery = `UPDATE loom_sessions SET pending_key_ids = array_append(pending_key_ids, $2::uuid), updated_at = now()
+	WHERE id = $1 AND ended_at IS NULL AND NOT ($2::uuid = ANY(pending_key_ids))`
+
+// AddPendingKey records an agent key minted for a start loom has not confirmed
+// yet, so a retry can revoke it. Adding a key already recorded, or to an ended
+// session, changes nothing.
+func (r *LoomSessionRepository) AddPendingKey(ctx context.Context, id, keyID uuid.UUID) error {
+	return r.exec(ctx, "recording loom session pending key", addPendingKeyQuery, id, keyID)
+}
+
+// removePendingKeyQuery drops one pending key from a session.
+const removePendingKeyQuery = `UPDATE loom_sessions SET pending_key_ids = array_remove(pending_key_ids, $2::uuid), updated_at = now()
+	WHERE id = $1`
+
+// RemovePendingKey forgets one pending key (the caller revoked it). Removing a
+// key the session doesn't hold changes nothing.
+func (r *LoomSessionRepository) RemovePendingKey(ctx context.Context, id, keyID uuid.UUID) error {
+	return r.exec(ctx, "removing loom session pending key", removePendingKeyQuery, id, keyID)
+}
+
+// loomSessionIDHeldQuery reports whether a row other than $2, ended or not,
+// holds loom session ID $1.
+const loomSessionIDHeldQuery = `SELECT EXISTS (
+	SELECT 1 FROM loom_sessions WHERE loom_session_id = $1 AND id <> $2)`
+
+// LoomSessionIDHeld reports whether a session row other than exceptRowID,
+// ended or not, holds loomID.
+func (r *LoomSessionRepository) LoomSessionIDHeld(ctx context.Context, loomID int64, exceptRowID uuid.UUID) (bool, error) {
+	var held bool
+	if err := r.db.QueryRowContext(ctx, loomSessionIDHeldQuery, loomID, exceptRowID).Scan(&held); err != nil {
+		return false, fmt.Errorf("checking who holds loom session %d: %w", loomID, err)
+	}
+	return held, nil
+}
+
+// ClearPendingKeys forgets the session's pending keys (the caller revoked them).
+func (r *LoomSessionRepository) ClearPendingKeys(ctx context.Context, id uuid.UUID) error {
+	return r.exec(ctx, "clearing loom session pending keys",
+		`UPDATE loom_sessions SET pending_key_ids = '{}', updated_at = now() WHERE id = $1`, id)
+}
+
+// getByQueuedStartQuery reads the newest session a queued start created, ended
+// or not.
+const getByQueuedStartQuery = `SELECT ` + loomSessionColumns + `
+	FROM loom_sessions WHERE queued_start_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`
+
+// GetByQueuedStart returns the newest session marked with queuedStartID, ended
+// or not; model.ErrNotFound when none is.
+func (r *LoomSessionRepository) GetByQueuedStart(ctx context.Context, queuedStartID uuid.UUID) (*model.LoomSession, error) {
+	var s model.LoomSession
+	if err := scanLoomSession(r.db.QueryRowContext(ctx, getByQueuedStartQuery, queuedStartID), &s); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("loading loom session by queued start: %w", err)
+	}
+	return &s, nil
+}
+
+// listUnconfirmedQuery lists the sessions a queued start created whose create
+// call loom never confirmed: marked, no loom ID, not ended.
+const listUnconfirmedQuery = `SELECT ` + loomSessionColumns + `
+	FROM loom_sessions
+	WHERE queued_start_id IS NOT NULL AND loom_session_id IS NULL AND ended_at IS NULL
+	ORDER BY created_at, id
+	LIMIT $1`
+
+// ListUnconfirmed returns up to limit sessions that carry a queued start's mark
+// but no loom ID and have not ended, oldest first.
+func (r *LoomSessionRepository) ListUnconfirmed(ctx context.Context, limit int) ([]model.LoomSession, error) {
+	rows, err := r.db.QueryContext(ctx, listUnconfirmedQuery, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing unconfirmed loom sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []model.LoomSession
+	for rows.Next() {
+		var s model.LoomSession
+		if err := scanLoomSession(rows, &s); err != nil {
+			return nil, fmt.Errorf("scanning loom session: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing unconfirmed loom sessions: %w", err)
+	}
+	return out, nil
 }
 
 // Delete removes a row (an abandoned start).

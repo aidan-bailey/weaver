@@ -212,3 +212,52 @@ func newSkillTrigger(t *testing.T, env *workItemTestEnv, action model.Transition
 	trig.SetAssistantRuns(runs)
 	return trig
 }
+
+// retryingSessions is a session executor whose start cannot reach loom and is
+// queued to be tried again until a give-up time.
+type retryingSessions struct{ until string }
+
+func (f retryingSessions) ApplyTransitionAction(context.Context, *model.AuthInfo, string, int,
+	model.TransitionAction, string, service.ActionMove) (*service.SessionDispatch, error) {
+	return nil, model.NewKeyedError(model.ErrUnavailable, "queued_start_retrying",
+		"loom could not be reached; the start will be retried", map[string]string{"until": f.until})
+}
+
+// A move whose start is queued to be retried answers with a warning naming
+// queued_start_retrying and the give-up time, through the real trigger.
+func TestWorkItemHandler_Update_TransientStartWarnsRetrying(t *testing.T) {
+	env := newWorkItemTestEnv(t, newMockWorkItemRepo())
+	env.withWorkflow(t)
+	action := model.TransitionAction{
+		ID: uuid.New(), ActionType: model.TransitionActionStartSession,
+		SessionPolicy: model.SessionPolicyNew, Enabled: true,
+	}
+	until := "2026-12-12T13:00:00Z"
+	env.handler.items.SetTransitionTrigger(service.NewTransitionTriggerService(service.TransitionTriggerDeps{
+		Actions:  &skillTriggerActions{list: []model.TransitionAction{action}},
+		Renderer: skillTriggerRenderer{},
+		Sessions: retryingSessions{until: until},
+		Recorder: skillTriggerRecorder{t},
+		Events:   env.eventRepo,
+		Statuses: skillTriggerStatuses{},
+	}))
+	item := env.addItem(t, env.projectID, "transient start")
+	env.itemRepo.items[item.ID].AssigneeID = &env.info.UserID
+
+	data := env.patchItem(t, item.ItemNumber, `{"status":"in_progress"}`)
+
+	warnings, _ := data["warnings"].([]interface{})
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %v, want one", data["warnings"])
+	}
+	w := warnings[0].(map[string]interface{})
+	if w["code"] != "transition_action_failed" {
+		t.Errorf("code = %v, want transition_action_failed", w["code"])
+	}
+	if got := w["params"].(map[string]interface{})["reason"]; got != "queued_start_retrying" {
+		t.Errorf("params.reason = %v, want queued_start_retrying", got)
+	}
+	if got := w["reason_params"].(map[string]interface{})["until"]; got != until {
+		t.Errorf("reason_params.until = %v, want %s", got, until)
+	}
+}

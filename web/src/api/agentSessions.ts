@@ -99,11 +99,23 @@ export interface AgentQueuedStart {
   requested_at: string
   /** An `errors.*` key, set when the state is `failed`. */
   error: string | null
+  /**
+   * What a pending start waits for: the session to close, the session to be ready, loom to be
+   * reachable again (a retry), or an answer on whether the create reached loom. Absent from an older API.
+   */
+  waiting_for?: 'closed' | 'ready' | 'loom' | 'confirm'
+  /** An `errors.*` key: why the last try failed. Meaningful while the start is pending; stale on a failed one. */
+  reason: string | null
+  /** When Weaver tries again (UTC); null when a try is due now. Stale on a failed start. */
+  next_attempt_at: string | null
+  /** When Weaver gives up (UTC); null before a try has failed. Stale on a failed start. */
+  retry_until: string | null
 }
 
 /** GET …/agent-session: Weaver's row and, for an active session, loom's Session. */
 export interface AgentSessionView {
-  session: AgentSession
+  /** Null when the item has no session but a pending start (a queued start waiting for loom, or its first try). */
+  session: AgentSession | null
   loom: Session | null
   /** An error key when loom could not be read; the row then holds the last known state. */
   loom_error?: string

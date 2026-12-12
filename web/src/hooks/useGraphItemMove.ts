@@ -6,6 +6,7 @@ import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfi
 import { useNamespaceContext } from '@/contexts/NamespaceContext'
 import { invalidateWorkItemQueries } from '@/hooks/useWorkItems'
 import { paneNamespace } from '@/utils/agentDock'
+import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import type { GraphNode } from '@/utils/workItemGraph'
 import { moveNeedsStartConfirm, type CardMove } from '@/utils/workItemGraphActions'
@@ -49,7 +50,7 @@ interface MoveVars {
  * invalidation carries the node's namespace through `paneNamespace`.
  */
 export function useGraphItemMove(): GraphItemMove {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const qc = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
   const { confirm, dialog } = useStartBlockedConfirm()
@@ -96,7 +97,7 @@ export function useGraphItemMove(): GraphItemMove {
       setPending((prev) => new Map(prev).set(node.id, to.status))
       try {
         const data = await mutateAsync({ node, to })
-        const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, node.displayId))
+        const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, localTimeFormatter(i18n.language), node.displayId))
         if (added.length > 0) setWarnings((prev) => [...prev, ...added])
       } catch (err) {
         setError({ displayId: node.displayId, cause: err })
@@ -110,7 +111,7 @@ export function useGraphItemMove(): GraphItemMove {
         })
       }
     },
-    [confirm, mutateAsync, nsOf, t],
+    [confirm, mutateAsync, nsOf, t, i18n.language],
   )
 
   const dismissWarnings = useCallback(() => setWarnings([]), [])

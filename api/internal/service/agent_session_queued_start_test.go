@@ -22,23 +22,112 @@ type qsStartCall struct {
 	in         StartAgentInput
 }
 
-// qsStarter records its calls and returns err, or a new session row.
-type qsStarter struct {
-	calls   []qsStartCall
+// qsConfirmCall is one ConfirmStart call: the row and the create, as passed.
+type qsConfirmCall struct {
+	row    model.LoomSession
+	create *ConfirmCreate
+}
+
+// qsResult is one scripted answer of ConfirmStart.
+type qsResult struct {
+	adopted bool
 	err     error
-	row     *model.LoomSession
-	onStart func() // runs inside each call, before it returns
+}
+
+// qsStarter records its calls and returns scripted results. Start returns
+// startErrs in turn, then err, or a new session row. ConfirmStart returns
+// confirms in turn, the last repeating; an adopt stores a loom ID on the row in
+// sessions, as the real one does. DiscardUnconfirmed deletes the row from
+// sessions. Each call's name is appended to log.
+type qsStarter struct {
+	calls     []qsStartCall
+	startErrs []error
+	err       error
+	row       *model.LoomSession
+	onStart   func() // runs inside each call, before it returns
+
+	confirmCalls []qsConfirmCall
+	confirms     []qsResult
+
+	discards  []uuid.UUID
+	onDiscard func(row *model.LoomSession) // runs inside each call, before the row goes
+
+	promptCalls []string
+	promptRows  []model.LoomSession // the session each PromptQueued call got
+	prompts     []qsPrompt          // PromptQueued's answers in turn, the last repeating; none: (nil, nil)
+
+	sessions *asFakeSessions
+	log      []string
 }
 
 func (f *qsStarter) Start(_ context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
+	f.log = append(f.log, "start")
 	f.calls = append(f.calls, qsStartCall{info: *info, projectKey: projectKey, itemNumber: itemNumber, in: in})
 	if f.onStart != nil {
 		f.onStart()
+	}
+	if len(f.startErrs) > 0 {
+		err := f.startErrs[0]
+		f.startErrs = f.startErrs[1:]
+		if err != nil {
+			return nil, err
+		}
+		return f.row, nil
 	}
 	if f.err != nil {
 		return nil, f.err
 	}
 	return f.row, nil
+}
+
+func (f *qsStarter) ConfirmStart(_ context.Context, row *model.LoomSession, create *ConfirmCreate) (bool, error) {
+	f.log = append(f.log, "confirm")
+	f.confirmCalls = append(f.confirmCalls, qsConfirmCall{row: *row, create: create})
+	var r qsResult
+	if len(f.confirms) > 0 {
+		r = f.confirms[0]
+		if len(f.confirms) > 1 {
+			f.confirms = f.confirms[1:]
+		}
+	}
+	if r.adopted && r.err == nil && f.sessions != nil {
+		if stored := f.sessions.rows[row.ID]; stored != nil {
+			id := int64(4242)
+			stored.LoomSessionID = &id
+		}
+	}
+	return r.adopted, r.err
+}
+
+func (f *qsStarter) DiscardUnconfirmed(_ context.Context, row *model.LoomSession) {
+	f.log = append(f.log, "discard")
+	f.discards = append(f.discards, row.ID)
+	if f.onDiscard != nil {
+		f.onDiscard(row)
+	}
+	if f.sessions != nil {
+		delete(f.sessions.rows, row.ID)
+	}
+}
+
+// qsPrompt is one scripted answer of PromptQueued.
+type qsPrompt struct {
+	d   *SessionDispatch
+	err error
+}
+
+func (f *qsStarter) PromptQueued(_ context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+	f.log = append(f.log, "prompt")
+	f.promptCalls = append(f.promptCalls, prompt)
+	f.promptRows = append(f.promptRows, *row)
+	if len(f.prompts) == 0 {
+		return nil, nil
+	}
+	r := f.prompts[0]
+	if len(f.prompts) > 1 {
+		f.prompts = f.prompts[1:]
+	}
+	return r.d, r.err
 }
 
 // qsItems is the work items by ID; an ID in errs fails its lookup.
@@ -118,7 +207,7 @@ func newQSTest(t *testing.T) *qsTest {
 	x.item, x.old, x.q = x.addRow(1, "design")
 	x.items = &qsItems{byID: map[uuid.UUID]*model.WorkItem{x.item.ID: x.item}, errs: map[uuid.UUID]error{}}
 	x.started = &model.LoomSession{ID: uuid.New(), WorkItemID: x.item.ID}
-	x.starter = &qsStarter{row: x.started}
+	x.starter = &qsStarter{row: x.started, sessions: x.sessions}
 	x.recorder = &fakeTriggerRecorder{}
 	x.events = newMockWorkItemEventRepo()
 	return x
@@ -136,7 +225,7 @@ func (x *qsTest) addRow(number int, status string) (*model.WorkItem, *model.Loom
 	actionID := uuid.New()
 	wf := uuid.New()
 	q := &model.AgentQueuedStart{
-		ID: uuid.New(), WorkItemID: item.ID, AfterSessionID: old.ID,
+		ID: uuid.New(), WorkItemID: item.ID, AfterSessionID: &old.ID,
 		Prompt: "Design " + fmt.Sprint(number), PostOutput: true,
 		ActionID: &actionID, ActionType: model.TransitionActionStartSession, ActionPosition: 1, ActionNumber: 2,
 		WorkflowID: &wf, FromStatus: "triage", ToStatus: "design", FromName: "Triage", ToName: "Design",
@@ -148,6 +237,14 @@ func (x *qsTest) addRow(number int, status string) (*model.WorkItem, *model.Loom
 		x.items.byID[item.ID] = item
 	}
 	return item, old, q
+}
+
+// addOwn stores the start's own marked row, created at, with no loom ID.
+func (x *qsTest) addOwn(at time.Time) *model.LoomSession {
+	own := &model.LoomSession{ID: uuid.New(), WorkItemID: x.item.ID, StartedBy: &x.mover.ID, QueuedStartID: &x.q.ID,
+		LoomWorkspace: "ws", Title: "PROJ-1", CreatedAt: at}
+	x.sessions.rows[own.ID] = own
+	return own
 }
 
 func (x *qsTest) service() *QueuedStartService {
@@ -178,7 +275,6 @@ func (x *qsTest) eventNames(itemID uuid.UUID) []string {
 }
 
 func TestQueuedStart_Advance(t *testing.T) {
-	longAgo := func(x *qsTest) { x.q.State, x.q.UpdatedAt = model.AgentQueuedStartStarting, x.now.Add(-10*time.Minute) }
 	cases := []struct {
 		name       string
 		setup      func(x *qsTest)
@@ -208,6 +304,13 @@ func TestQueuedStart_Advance(t *testing.T) {
 			id := uuid.New()
 			x.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: x.item.ID, CreatedAt: x.now.Add(-time.Second)}
 		}},
+		// A start with no anchor session waits on nothing.
+		{name: "no-anchor-session", setup: func(x *qsTest) { x.q.AfterSessionID = nil },
+			starts: 1, wantEvents: []string{"transition_action_run:started"}, wantRun: true},
+		{name: "retry-not-due-yet", setup: func(x *qsTest) {
+			next := x.now.Add(time.Minute)
+			x.q.NextAttemptAt = &next
+		}, wantState: model.AgentQueuedStartQueued},
 		{name: "item-moved", setup: func(x *qsTest) { x.item.Status = "done" },
 			wantEvents: []string{"transition_action_failed:" + queuedStartItemMoved}},
 		{name: "mover-inactive", setup: func(x *qsTest) { x.mover.IsActive = false },
@@ -228,27 +331,6 @@ func TestQueuedStart_Advance(t *testing.T) {
 			wantState: model.AgentQueuedStartQueued},
 		{name: "starting-not-stale", setup: func(x *qsTest) { x.q.State = model.AgentQueuedStartStarting },
 			wantState: model.AgentQueuedStartStarting},
-		{name: "stale-starting-succeeded", setup: func(x *qsTest) {
-			longAgo(x)
-			x.sessions.rows[x.started.ID] = &model.LoomSession{ID: x.started.ID, WorkItemID: x.item.ID,
-				StartedBy: &x.mover.ID, CreatedAt: x.now.Add(-9 * time.Minute)}
-		}},
-		{name: "stale-starting-other-starter", setup: func(x *qsTest) {
-			longAgo(x)
-			other := uuid.New()
-			x.sessions.rows[x.started.ID] = &model.LoomSession{ID: x.started.ID, WorkItemID: x.item.ID,
-				StartedBy: &other, CreatedAt: x.now.Add(-9 * time.Minute)}
-		}, wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
-			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
-		{name: "stale-starting-session-before-the-claim", setup: func(x *qsTest) {
-			longAgo(x)
-			x.sessions.rows[x.started.ID] = &model.LoomSession{ID: x.started.ID, WorkItemID: x.item.ID,
-				StartedBy: &x.mover.ID, CreatedAt: x.now.Add(-11 * time.Minute)}
-		}, wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
-			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
-		{name: "stale-starting-unknown", setup: longAgo,
-			wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
-			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -286,6 +368,10 @@ func TestQueuedStart_Advance(t *testing.T) {
 			}
 			if c.starts == 1 {
 				call := x.starter.calls[0]
+				if call.in.QueuedStartID == nil || *call.in.QueuedStartID != x.q.ID {
+					t.Errorf("start marked %v, want the queued start %s", call.in.QueuedStartID, x.q.ID)
+				}
+				call.in.QueuedStartID = nil
 				wantInfo := model.AuthInfo{UserID: x.mover.ID, Email: x.mover.Email, GlobalRole: model.RoleUser}
 				wantIn := StartAgentInput{TransitionPrompt: x.q.Prompt, PostOutput: x.q.PostOutput, SkipStartProgress: true}
 				if call.projectKey != "PROJ" || call.itemNumber != 1 || fmt.Sprint(call.info) != fmt.Sprint(wantInfo) ||
@@ -329,35 +415,44 @@ func TestQueuedStart_CanceledContextClaimsNothing(t *testing.T) {
 	}
 }
 
-// A delete that fails after a successful start leaves the row starting. Past
-// agentStaleStart the stale rule finds the session the start created after the
-// claim and deletes the row quietly, without a second Start.
+// A delete that fails after a successful start leaves the row starting and
+// records nothing. Past agentStaleStart the stale rule finds the session the
+// start marked, with its loom ID, deletes the row and records the start, once,
+// without a second Start.
 func TestQueuedStart_DeleteFailsAfterStartThenStaleRuleDeletes(t *testing.T) {
 	x := newQSTest(t)
 	faults := &qsFaults{asFakeQueue: x.queue, deleteErr: errors.New("db down")}
 	x.queueDep = faults
+	loomID := int64(7)
 	x.starter.onStart = func() {
 		x.started.CreatedAt, x.started.StartedBy = x.now.Add(time.Second), &x.mover.ID
+		x.started.QueuedStartID, x.started.LoomSessionID = x.starter.calls[0].in.QueuedStartID, &loomID
 		x.sessions.rows[x.started.ID] = x.started
 	}
 	x.advance()
 	if row := x.queue.rows[x.item.ID]; row == nil || row.State != model.AgentQueuedStartStarting {
 		t.Fatalf("row %+v, want it still starting", row)
 	}
-	eventsAfterStart := x.eventNames(x.item.ID)
+	if got := x.eventNames(x.item.ID); len(got) != 0 || len(x.recorder.inputs) != 0 {
+		t.Fatalf("events %v and %d runs after a failed delete, want none: the later run records", got, len(x.recorder.inputs))
+	}
 
 	faults.deleteErr = nil
 	x.now = x.now.Add(agentStaleStart + time.Minute)
+	x.advance()
 	x.advance()
 
 	if x.queue.rows[x.item.ID] != nil {
 		t.Error("the stale row was not deleted")
 	}
-	if len(x.starter.calls) != 1 {
-		t.Errorf("%d starts, want 1", len(x.starter.calls))
+	if len(x.starter.calls) != 1 || len(x.starter.confirmCalls) != 0 {
+		t.Errorf("%d starts and %d confirms, want 1 and 0", len(x.starter.calls), len(x.starter.confirmCalls))
 	}
-	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != strings.Join(eventsAfterStart, ",") {
-		t.Errorf("events %v, want %v: deleting the stale row is quiet", got, eventsAfterStart)
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_run:started" {
+		t.Errorf("events %v, want the start recorded once", got)
+	}
+	if len(x.recorder.inputs) != 1 || !x.recorder.inputs[0].Dispatch.SentAt.Equal(x.started.CreatedAt) {
+		t.Errorf("runs %+v, want one sent at the row's creation", x.recorder.inputs)
 	}
 }
 
@@ -444,21 +539,6 @@ func TestQueuedStart_FailedEventNamesTheReason(t *testing.T) {
 	}
 }
 
-func TestQueuedStart_LoomDownFailsOnceNoRetry(t *testing.T) {
-	x := newQSTest(t)
-	x.starter.err = loomError(loom.ErrUnreachable)
-	x.advance()
-	x.advance()
-
-	row := x.queue.rows[x.item.ID]
-	if row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unreachable" {
-		t.Fatalf("row %+v", row)
-	}
-	if len(x.starter.calls) != 1 {
-		t.Errorf("%d starts, want 1: a failed start is never retried", len(x.starter.calls))
-	}
-}
-
 func TestQueuedStart_ActionDeletedStillStarts(t *testing.T) {
 	x := newQSTest(t)
 	x.q.ActionID = nil
@@ -475,9 +555,10 @@ func TestQueuedStart_ActionDeletedStillStarts(t *testing.T) {
 }
 
 // Coverage note: the other lookup-failure branches of advanceOne and
-// resolveStale (the old session, the item's latest session, the project, a
-// mover that fails to load for a reason other than not found) and the failure
-// of RecordRun are not tested. Each only logs and returns, leaving the row to
+// resolveStale (the old session, the item's latest session, the start's own
+// marked row, the project, a mover that fails to load for a reason other than
+// not found, the session a ready row waits on) and the failures of RecordRun,
+// Retry and Release are not tested. Each only logs and returns, leaving the row to
 // the next run, the way the work item lookup does here; a fake per lookup would
 // repeat this test without reaching new logic.
 func TestQueuedStart_OneRowFailureDoesNotStopOthers(t *testing.T) {
@@ -507,7 +588,7 @@ func TestQueuedStart_ListDueFailureIsReturned(t *testing.T) {
 
 type qsListFails struct{ *asFakeQueue }
 
-func (qsListFails) ListDue(context.Context, time.Time, int) ([]model.AgentQueuedStart, error) {
+func (qsListFails) ListDue(context.Context, time.Time, time.Time, int) ([]model.AgentQueuedStart, error) {
 	return nil, errors.New("db down")
 }
 
@@ -600,7 +681,8 @@ func TestQueuedStart_CloseFailed(t *testing.T) {
 		{name: "failed for another reason", setup: failedWith(queuedStartInterrupted)},
 		{name: "waits for another session", setup: func(x *qsTest) {
 			failedWith(queuedStartCloseFailed)(x)
-			x.q.AfterSessionID = uuid.New()
+			other := uuid.New()
+			x.q.AfterSessionID = &other
 		}},
 		{name: "no row", setup: func(x *qsTest) { delete(x.queue.rows, x.item.ID) }},
 	}
@@ -745,7 +827,7 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 			e.item.Status = c.status
 			if c.row != nil {
 				q := c.row(e)
-				q.ID, q.WorkItemID, q.AfterSessionID, q.ToStatus, q.CreatedAt = uuid.New(), e.item.ID, row.ID, "design", e.now
+				q.ID, q.WorkItemID, q.AfterSessionID, q.ToStatus, q.CreatedAt = uuid.New(), e.item.ID, &row.ID, "design", e.now
 				e.queue.rows[e.item.ID] = q
 			}
 			view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
@@ -776,6 +858,154 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 		view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
 		if err != nil || view.QueuedStart != nil {
 			t.Fatalf("got %+v, %v", view, err)
+		}
+	})
+
+	// The show rules for a pending start beyond AfterSessionID, and what it
+	// waits on, from one ended latest session (nil: the item has none).
+	later := func(e *asEnv) time.Time { return e.now.Add(time.Hour) }
+	pending := []struct {
+		name       string
+		noSession  bool
+		session    func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) // shapes the row and the start
+		state      string
+		status     string
+		wantShown  bool
+		wantWaitOn string
+	}{
+		{name: "no session: queued shows with a null session, waiting for loom", noSession: true, state: model.AgentQueuedStartQueued,
+			wantShown: true, wantWaitOn: "loom"},
+		{name: "no session: starting shows, a try under way", noSession: true, state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed"},
+		{name: "no session: a failed start shows while the item is in to_status", noSession: true, state: model.AgentQueuedStartFailed,
+			status: "design", wantShown: true, wantWaitOn: ""},
+		{name: "no session: a failed start hides once the item moved on", noSession: true, state: model.AgentQueuedStartFailed,
+			status: "review", wantShown: false},
+		{name: "the session it waits on, closed", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitClosed
+			}},
+		{name: "the session it waits on, ready", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "ready",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitReady
+			}},
+		{name: "a due next attempt is not backing off", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				past := e.now.Add(-time.Second)
+				q.NextAttemptAt = &past
+			}},
+		{name: "a future next attempt waits for loom, before the session it follows", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitReady
+				next := e.now.Add(time.Minute)
+				q.NextAttemptAt = &next
+			}},
+		{name: "its own marked row with no loom ID is confirmed, before a future next attempt", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "confirm",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.QueuedStartID, latest.LoomSessionID, latest.EndedAt = &q.ID, nil, nil
+				latest.Status = model.LoomSessionStarting
+				q.AfterSessionID = nil
+				next := e.now.Add(time.Minute)
+				q.NextAttemptAt = &next
+			}},
+		{name: "a try under way with its own marked row is not confirmed", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.QueuedStartID, latest.LoomSessionID, latest.EndedAt = &q.ID, nil, nil
+				latest.Status = model.LoomSessionStarting
+				q.AfterSessionID = nil
+			}},
+		{name: "a try under way, retried before, is not backing off", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.AfterSessionID = nil
+				past := e.now.Add(-time.Second)
+				q.NextAttemptAt = &past
+			}},
+		{name: "a try under way, waiting for a ready session, stays ready", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "ready",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitReady
+			}},
+		{name: "its own marked row shows though a later one began after the move", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.QueuedStartID = &q.ID
+				latest.CreatedAt = later(e)
+				q.AfterSessionID = nil
+			}},
+		{name: "waiting on no session: a session older than the move shows", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.CreatedAt = e.now.Add(-time.Hour)
+				q.AfterSessionID = nil
+			}},
+		{name: "waiting on no session: a session begun with the move shows", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.CreatedAt = q.CreatedAt
+				q.AfterSessionID = nil
+			}},
+		{name: "waiting on no session: a session begun after the move hides it", state: model.AgentQueuedStartQueued, wantShown: false,
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.CreatedAt = later(e)
+				q.AfterSessionID = nil
+			}},
+		{name: "a failed start is not waiting for anything", state: model.AgentQueuedStartFailed, status: "design", wantShown: true, wantWaitOn: "",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				at := later(e)
+				q.FailedAt = &at
+				next := e.now.Add(time.Minute)
+				q.NextAttemptAt = &next
+			}},
+	}
+	for _, c := range pending {
+		t.Run(c.name, func(t *testing.T) {
+			e := newASEnv(t)
+			var latest *model.LoomSession
+			if !c.noSession {
+				latest = e.sessions.rows[e.start(t).ID]
+				ended := e.now
+				latest.EndedAt = &ended
+			}
+			e.item.Status = "design"
+			if c.status != "" {
+				e.item.Status = c.status
+			}
+			q := &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, ToStatus: "design", State: c.state,
+				CreatedAt: e.now, WaitFor: model.AgentQueuedStartWaitClosed}
+			if latest != nil {
+				q.AfterSessionID = &latest.ID
+			}
+			if c.state == model.AgentQueuedStartFailed {
+				at, key := e.now.Add(time.Minute), "loom_rejected"
+				q.FailedAt, q.Error = &at, &key
+			}
+			if c.session != nil {
+				c.session(e, latest, q)
+			}
+			e.queue.rows[e.item.ID] = q
+
+			view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+			if !c.wantShown && c.noSession {
+				if key, _ := model.ErrorKey(err); key != "agent_session_not_found" || !errors.Is(err, model.ErrNotFound) {
+					t.Fatalf("got %+v, %v; want agent_session_not_found", view, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := view.QueuedStart != nil; got != c.wantShown {
+				t.Fatalf("shown %v, want %v: %+v", got, c.wantShown, view.QueuedStart)
+			}
+			if (view.Session == nil) != c.noSession {
+				t.Fatalf("session %+v, want nil %v", view.Session, c.noSession)
+			}
+			if view.QueuedWaitingFor != c.wantWaitOn {
+				t.Fatalf("waiting for %q, want %q", view.QueuedWaitingFor, c.wantWaitOn)
+			}
+		})
+	}
+
+	t.Run("no session and no start is not found", func(t *testing.T) {
+		e := newASEnv(t)
+		_, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+		if key, _ := model.ErrorKey(err); key != "agent_session_not_found" {
+			t.Fatalf("got %v", err)
 		}
 	})
 }
@@ -830,6 +1060,1149 @@ func TestQueuedStart_HomeRepoSwitch(t *testing.T) {
 			}
 			if e.queue.rows[e.item.ID] != nil {
 				t.Error("the queued start is still stored after its session started")
+			}
+		})
+	}
+}
+
+// qsNotSent and qsUnconfirmed are Start's errors for a create that never
+// connected and one loom gave no clear answer to.
+func qsNotSent() error     { return fmt.Errorf("%w: %w", errStartNotSent, errLoomUnreachable()) }
+func qsUnconfirmed() error { return fmt.Errorf("%w: %w", errStartUnconfirmed, errLoomUnreachable()) }
+
+// qsLookupFailed is ConfirmStart's error for a lookup loom answered with err.
+func qsLookupFailed(err error) error { return fmt.Errorf("%w: %w", errLookupFailed, err) }
+
+// qsRetries is a queue that counts its Retry calls.
+type qsRetries struct {
+	*asFakeQueue
+	n int
+}
+
+func (f *qsRetries) Retry(ctx context.Context, id uuid.UUID, key string, next, until, at time.Time) error {
+	f.n++
+	return f.asFakeQueue.Retry(ctx, id, key, next, until, at)
+}
+
+// qsFails is a queue that counts its Fail calls.
+type qsFails struct {
+	*asFakeQueue
+	n int
+}
+
+func (f *qsFails) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	f.n++
+	return f.asFakeQueue.Fail(ctx, id, key, at)
+}
+
+// state is the item's queued start, or nil once deleted.
+func (x *qsTest) state() *model.AgentQueuedStart { return x.queue.rows[x.item.ID] }
+
+// untilDue advances the clock to the row's next attempt, or by step when none
+// is set.
+func (x *qsTest) untilDue() {
+	if r := x.state(); r != nil && r.NextAttemptAt != nil && r.NextAttemptAt.After(x.now) {
+		x.now = *r.NextAttemptAt
+	}
+}
+
+func TestQueuedStart_LoomDownRetriesUntilItWorks(t *testing.T) {
+	x := newQSTest(t)
+	t0 := x.now
+	x.starter.startErrs = []error{qsNotSent(), qsNotSent(), qsNotSent()}
+	var tries []time.Duration
+	x.starter.onStart = func() { tries = append(tries, x.now.Sub(t0)) }
+	for x.now.Before(t0.Add(3*time.Minute)) && x.state() != nil {
+		x.advance()
+		x.now = x.now.Add(time.Second)
+	}
+
+	want := []time.Duration{0, 15 * time.Second, 45 * time.Second, 105 * time.Second}
+	if fmt.Sprint(tries) != fmt.Sprint(want) {
+		t.Errorf("tries at %v, want %v", tries, want)
+	}
+	if x.state() != nil {
+		t.Errorf("row %+v left after the start worked", x.state())
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:queued_start_retrying,transition_action_run:started" {
+		t.Errorf("events %v", got)
+	}
+	ev := x.events.events[x.item.ID][0]
+	params, _ := ev.Metadata["reason_params"].(map[string]string)
+	if params["until"] != t0.Add(time.Hour).Format(time.RFC3339) {
+		t.Errorf("retrying event params %v, want until %s", ev.Metadata["reason_params"], t0.Add(time.Hour).Format(time.RFC3339))
+	}
+	if len(x.recorder.inputs) != 1 {
+		t.Errorf("%d runs recorded, want 1", len(x.recorder.inputs))
+	}
+}
+
+func TestQueuedStart_GivesUpAfterAnHour(t *testing.T) {
+	x := newQSTest(t)
+	t0 := x.now
+	x.starter.err = qsNotSent()
+	for i := 0; i < 100 && x.state().State != model.AgentQueuedStartFailed; i++ {
+		x.advance()
+		x.untilDue()
+	}
+
+	row := x.state()
+	if row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unreachable" {
+		t.Fatalf("row %+v, want failed with loom_unreachable", row)
+	}
+	if row.FailedAt == nil || !row.FailedAt.Equal(t0.Add(time.Hour)) {
+		t.Errorf("failed at %v, want %v", row.FailedAt, t0.Add(time.Hour))
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:queued_start_retrying,transition_action_failed:loom_unreachable" {
+		t.Errorf("events %v", got)
+	}
+	tries := len(x.starter.calls)
+	x.now = x.now.Add(time.Hour)
+	x.advance()
+	if len(x.starter.calls) != tries {
+		t.Errorf("%d starts after giving up", len(x.starter.calls)-tries)
+	}
+}
+
+func TestQueuedStart_NextAttemptIsCappedAtTheLimit(t *testing.T) {
+	x := newQSTest(t)
+	until, key := x.now.Add(2*time.Minute), "loom_unreachable"
+	x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 6, &key
+	x.starter.err = qsNotSent()
+	x.advance()
+
+	row := x.state()
+	if row.State != model.AgentQueuedStartQueued || row.NextAttemptAt == nil || !row.NextAttemptAt.Equal(until) || row.Attempts != 7 {
+		t.Fatalf("row %+v, want queued, attempt 7, next at %v", row, until)
+	}
+	if got := x.eventNames(x.item.ID); len(got) != 0 {
+		t.Errorf("events %v, want none: the retrying event was already recorded", got)
+	}
+}
+
+func TestQueuedStart_UnauthorizedForAnHourFailsWithIt(t *testing.T) {
+	x := newQSTest(t)
+	t0 := x.now
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: qsLookupFailed(errLoomUnauthorized())}}
+	var tries []time.Duration
+	for i := 0; i < 100 && x.state().State != model.AgentQueuedStartFailed; i++ {
+		before := len(x.starter.confirmCalls)
+		x.advance()
+		if len(x.starter.confirmCalls) > before {
+			tries = append(tries, x.now.Sub(t0))
+		}
+		x.untilDue()
+	}
+
+	if len(tries) < 4 || tries[1] != 15*time.Second || tries[2] != 45*time.Second || tries[3] != 105*time.Second {
+		t.Errorf("tries at %v, want the backoff", tries)
+	}
+	row := x.state()
+	if row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unauthorized" || !row.FailedAt.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("row %+v, want failed with loom_unauthorized at the limit", row)
+	}
+	if len(x.starter.calls) != 0 {
+		t.Errorf("%d starts, want none: the start has its own row", len(x.starter.calls))
+	}
+	if fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
+		t.Errorf("discards %v, want the own row %s", x.starter.discards, own.ID)
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:queued_start_retrying,transition_action_failed:loom_unauthorized" {
+		t.Errorf("events %v", got)
+	}
+}
+
+// The queued start waits on a closed session (it has an anchor): the row its
+// unclear create left is the item's latest, and does not supersede it.
+func TestQueuedStart_UnclearThenAdopted(t *testing.T) {
+	x := newQSTest(t)
+	var own *model.LoomSession
+	x.starter.startErrs = []error{qsUnconfirmed()}
+	x.starter.onStart = func() {
+		own = x.addOwn(x.now)
+		own.QueuedStartID = x.starter.calls[0].in.QueuedStartID
+	}
+	x.starter.confirms = []qsResult{{adopted: true}}
+	x.advance()
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "loom_unreachable" {
+		t.Fatalf("row %+v, want queued to retry", row)
+	}
+	x.untilDue()
+	x.advance()
+
+	if len(x.starter.calls) != 1 || len(x.starter.confirmCalls) != 1 {
+		t.Fatalf("%d starts and %d confirms, want 1 and 1", len(x.starter.calls), len(x.starter.confirmCalls))
+	}
+	cc := x.starter.confirmCalls[0]
+	if cc.row.ID != own.ID || cc.create == nil {
+		t.Fatalf("confirm %+v, want the own row with a create", cc)
+	}
+	if cc.create.ProjectKey != "PROJ" || cc.create.ItemNumber != 1 || cc.create.Info.UserID != x.mover.ID ||
+		fmt.Sprint(cc.create.In) != fmt.Sprint(x.starter.calls[0].in) {
+		t.Errorf("create %+v, want Start's input %+v", cc.create, x.starter.calls[0].in)
+	}
+	if x.state() != nil {
+		t.Error("the queued start is still stored after its session was adopted")
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:queued_start_retrying,transition_action_run:started" {
+		t.Errorf("events %v", got)
+	}
+	if ev := x.events.events[x.item.ID][1]; ev.Metadata["session_id"] != own.ID.String() {
+		t.Errorf("started event for %v, want %s", ev.Metadata["session_id"], own.ID)
+	}
+	if len(x.recorder.inputs) != 1 || x.recorder.inputs[0].Dispatch.RowID != own.ID || !x.recorder.inputs[0].Dispatch.SentAt.Equal(own.CreatedAt) {
+		t.Errorf("runs %+v, want one for the own row sent at its creation", x.recorder.inputs)
+	}
+}
+
+func TestQueuedStart_ClosingOwnRowIsNeverCreatedAgain(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	own.CloseRequestedAt = &x.now
+	x.advance()
+
+	if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create != nil {
+		t.Fatalf("confirms %+v, want one with no create", x.starter.confirmCalls)
+	}
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || row.Attempts != 1 {
+		t.Errorf("row %+v, want queued to look again", row)
+	}
+	if len(x.starter.calls) != 0 || len(x.starter.discards) != 0 {
+		t.Errorf("%d starts and discards %v", len(x.starter.calls), x.starter.discards)
+	}
+}
+
+// failedThenDiscarded asserts the row failed with key, with its failed event,
+// before the own row was discarded.
+func (x *qsTest) failedThenDiscarded(key string, own *model.LoomSession) {
+	x.t.Helper()
+	row := x.state()
+	if row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != key {
+		x.t.Fatalf("row %+v, want failed with %s", row, key)
+	}
+	if fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
+		x.t.Errorf("discards %v, want the own row %s", x.starter.discards, own.ID)
+	}
+	if x.sessions.rows[own.ID] != nil {
+		x.t.Error("the own row is still stored")
+	}
+}
+
+// orderAtDiscard records, when the own row is discarded, the queued start's
+// state and the item's events then.
+func (x *qsTest) orderAtDiscard() *string {
+	var seen string
+	x.starter.onDiscard = func(*model.LoomSession) {
+		seen = x.state().State + " " + strings.Join(x.eventNames(x.item.ID), ",")
+	}
+	return &seen
+}
+
+func TestQueuedStart_OlderLoomFailsThenDiscards(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: fmt.Errorf("%w: %w", errLookupUnsupported, errLoomUnreachable())}}
+	seen := x.orderAtDiscard()
+	x.advance()
+
+	x.failedThenDiscarded("loom_unreachable", own)
+	if want := "failed transition_action_failed:loom_unreachable"; *seen != want {
+		t.Errorf("at the discard %q, want %q", *seen, want)
+	}
+}
+
+func TestQueuedStart_GiveUpFailsBeforeItDiscards(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Hour))
+	until, key := x.now, "loom_unreachable"
+	x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 12, &key
+	seen := x.orderAtDiscard()
+	x.advance()
+
+	x.failedThenDiscarded("loom_unreachable", own)
+	if want := "failed transition_action_failed:loom_unreachable"; *seen != want {
+		t.Errorf("at the discard %q, want %q", *seen, want)
+	}
+	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
+		t.Errorf("%d starts and %d confirms at the limit, want none", len(x.starter.calls), len(x.starter.confirmCalls))
+	}
+}
+
+// A row that waits for its session to be ready gives up with the reason its
+// session gives, when it never had a transient one.
+func TestQueuedStart_ReadyRowGivesUpWithTheSessionsState(t *testing.T) {
+	for status, want := range map[string]string{
+		"Paused": "agent_session_paused", "Recoverable": "agent_session_paused", "Loading": "agent_session_starting",
+	} {
+		t.Run(status, func(t *testing.T) {
+			x := newQSTest(t)
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep, x.old.Status = nil, nil, nil, status
+			until := x.now
+			x.q.WaitFor, x.q.RetryUntil = model.AgentQueuedStartWaitReady, &until
+			x.advance()
+
+			if row := x.state(); row.State != model.AgentQueuedStartFailed || strVal(row.Error) != want {
+				t.Fatalf("row %+v, want failed with %s", row, want)
+			}
+			if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:"+want {
+				t.Errorf("events %v", got)
+			}
+		})
+	}
+}
+
+// Before its limit, a row that waits for its session to be ready is not tried
+// here (its wait and its try are the prompt's).
+func TestQueuedStart_ReadyRowIsNotStarted(t *testing.T) {
+	x := newQSTest(t)
+	x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep, x.old.Status = nil, nil, nil, "Paused"
+	until := x.now.Add(time.Hour)
+	x.q.WaitFor, x.q.RetryUntil = model.AgentQueuedStartWaitReady, &until
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued {
+		t.Fatalf("row %+v, want it still queued", row)
+	}
+	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
+		t.Errorf("%d starts and %d confirms", len(x.starter.calls), len(x.starter.confirmCalls))
+	}
+}
+
+func TestQueuedStart_RefusedAtCreateAgainDiscards(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: errLoomRejected(409, "title taken")}}
+	seen := x.orderAtDiscard()
+	x.advance()
+
+	x.failedThenDiscarded("loom_rejected", own)
+	if want := "failed transition_action_failed:loom_rejected"; *seen != want {
+		t.Errorf("at the discard %q, want %q", *seen, want)
+	}
+}
+
+func TestQueuedStart_FailedCheckLeavesTheRowToTheSweep(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: errAgentNotAssignee()}}
+	x.advance()
+
+	if row := x.state(); row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "agent_not_assignee" {
+		t.Fatalf("row %+v, want failed with agent_not_assignee", row)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row left", x.starter.discards)
+	}
+}
+
+// A confirm that ends with no error key (a store failure after loom answered,
+// or in the checks before a create again) is a failed try, never a failure for
+// good, and keeps the own row.
+func TestQueuedStart_UnkeyedUnclearConfirmRetries(t *testing.T) {
+	for name, res := range map[string]qsResult{
+		"not found":         {},
+		"unclear, no key":   {err: fmt.Errorf("%w: recording the loom session id: %w", errStartUnconfirmed, errors.New("db down"))},
+		"never sent, keyed": {err: qsNotSent()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newQSTest(t)
+			own := x.addOwn(x.now.Add(-time.Minute))
+			x.starter.confirms = []qsResult{res}
+			x.advance()
+
+			if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "loom_unreachable" {
+				t.Fatalf("row %+v, want queued to retry with loom_unreachable", row)
+			}
+			if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+				t.Errorf("discards %v, want the own row kept", x.starter.discards)
+			}
+		})
+	}
+}
+
+func TestQueuedStart_ChecksRunBeforeEveryTry(t *testing.T) {
+	cases := []struct {
+		name       string
+		own        bool // the first try leaves a marked row
+		change     func(x *qsTest)
+		wantState  string // "" when deleted
+		wantEvent  string // the event after the retrying one
+		wantStarts int
+	}{
+		{name: "item moved", change: func(x *qsTest) { x.item.Status = "done" },
+			wantEvent: "transition_action_failed:" + queuedStartItemMoved},
+		{name: "item moved, own row kept", own: true, change: func(x *qsTest) { x.item.Status = "done" },
+			wantEvent: "transition_action_failed:" + queuedStartItemMoved},
+		{name: "mover inactive", change: func(x *qsTest) { x.mover.IsActive = false },
+			wantState: model.AgentQueuedStartFailed, wantEvent: "transition_action_failed:" + queuedStartMoverInactive},
+		{name: "hand-started newer session", change: func(x *qsTest) {
+			id := uuid.New()
+			x.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: x.item.ID, CreatedAt: x.now}
+		}},
+		{name: "cancelled", change: func(x *qsTest) { delete(x.queue.rows, x.item.ID) }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x := newQSTest(t)
+			var own *model.LoomSession
+			if c.own {
+				x.starter.startErrs = []error{qsUnconfirmed()}
+				x.starter.onStart = func() { own = x.addOwn(x.now) }
+			} else {
+				x.starter.startErrs = []error{qsNotSent()}
+			}
+			x.advance()
+			x.untilDue()
+			c.change(x)
+			x.advance()
+
+			// The kept own row is fresh, so the sweep leaves it for now.
+			if len(x.starter.calls) != 1 || len(x.starter.confirmCalls) != 0 {
+				t.Errorf("%d starts and %d confirms, want 1 and 0", len(x.starter.calls), len(x.starter.confirmCalls))
+			}
+			row := x.state()
+			switch {
+			case c.wantState == "" && row != nil:
+				t.Errorf("row %+v, want it dropped", row)
+			case c.wantState != "" && (row == nil || row.State != c.wantState):
+				t.Errorf("row %+v, want %s", row, c.wantState)
+			}
+			want := []string{"transition_action_failed:queued_start_retrying"}
+			if c.wantEvent != "" {
+				want = append(want, c.wantEvent)
+			}
+			if got := x.eventNames(x.item.ID); strings.Join(got, ",") != strings.Join(want, ",") {
+				t.Errorf("events %v, want %v", got, want)
+			}
+			if own != nil && (len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil) {
+				t.Errorf("discards %v, want the own row left to the sweep", x.starter.discards)
+			}
+		})
+	}
+}
+
+func TestQueuedStart_NullAnchorStartsWhenDue(t *testing.T) {
+	t.Run("due", func(t *testing.T) {
+		x := newQSTest(t)
+		past := x.now.Add(-time.Second)
+		x.q.AfterSessionID, x.q.NextAttemptAt = nil, &past
+		x.advance()
+		if len(x.starter.calls) != 1 || x.state() != nil {
+			t.Fatalf("%d starts, row %+v, want one start and the row gone", len(x.starter.calls), x.state())
+		}
+	})
+	t.Run("not due", func(t *testing.T) {
+		x := newQSTest(t)
+		future := x.now.Add(time.Second)
+		x.q.AfterSessionID, x.q.NextAttemptAt = nil, &future
+		if due, _ := x.queue.ListDue(context.Background(), x.now, x.now.Add(-agentStaleStart), 10); len(due) != 0 {
+			t.Fatalf("ListDue returned %+v", due)
+		}
+		x.advance()
+		if len(x.starter.calls) != 0 || x.state() == nil || x.state().State != model.AgentQueuedStartQueued {
+			t.Fatalf("%d starts, row %+v, want it left queued", len(x.starter.calls), x.state())
+		}
+	})
+	t.Run("a session newer than the start supersedes it", func(t *testing.T) {
+		x := newQSTest(t)
+		x.q.AfterSessionID = nil
+		id := uuid.New()
+		x.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: x.item.ID, CreatedAt: x.q.CreatedAt.Add(time.Second)}
+		x.advance()
+		if len(x.starter.calls) != 0 || x.state() != nil {
+			t.Fatalf("%d starts, row %+v, want it dropped", len(x.starter.calls), x.state())
+		}
+		if got := x.eventNames(x.item.ID); len(got) != 0 {
+			t.Errorf("events %v, want none", got)
+		}
+	})
+	t.Run("its own row does not supersede it", func(t *testing.T) {
+		x := newQSTest(t)
+		x.q.AfterSessionID = nil
+		x.addOwn(x.q.CreatedAt.Add(time.Second))
+		x.advance()
+		if len(x.starter.confirmCalls) != 1 || x.state() == nil {
+			t.Fatalf("%d confirms, row %+v, want a confirm and the row kept", len(x.starter.confirmCalls), x.state())
+		}
+	})
+}
+
+func TestQueuedStart_OwnRowWithALoomIDFinishesTheStart(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	loomID := int64(9)
+	own.LoomSessionID = &loomID
+	x.advance()
+	x.advance()
+
+	if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
+		t.Errorf("%d starts and %d confirms, want no loom call", len(x.starter.calls), len(x.starter.confirmCalls))
+	}
+	if x.state() != nil {
+		t.Error("the queued start is still stored")
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_run:started" {
+		t.Errorf("events %v, want the start recorded once", got)
+	}
+	if len(x.recorder.inputs) != 1 || x.recorder.inputs[0].Dispatch.RowID != own.ID || !x.recorder.inputs[0].Dispatch.SentAt.Equal(own.CreatedAt) {
+		t.Errorf("runs %+v", x.recorder.inputs)
+	}
+}
+
+func TestQueuedStart_Stale(t *testing.T) {
+	loomID := int64(11)
+	cases := []struct {
+		name       string
+		setup      func(x *qsTest)
+		wantState  string // "" when deleted
+		wantKey    string
+		wantEvents []string
+		wantNext   string // the next run's loom call: "start", "confirm" or ""
+	}{
+		{name: "own row with a loom ID: the start worked", setup: func(x *qsTest) {
+			x.addOwn(x.now.Add(-9 * time.Minute)).LoomSessionID = &loomID
+		}, wantEvents: []string{"transition_action_run:started"}},
+		{name: "own row without one: released to be confirmed", setup: func(x *qsTest) {
+			x.addOwn(x.now.Add(-9 * time.Minute))
+		}, wantState: model.AgentQueuedStartQueued, wantNext: "confirm"},
+		{name: "no own row, a ready row's open session", setup: func(x *qsTest) {
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep, x.old.LoomSessionID = nil, nil, nil, &loomID
+			x.q.WaitFor = model.AgentQueuedStartWaitReady
+		}, wantState: model.AgentQueuedStartFailed, wantKey: queuedStartInterrupted,
+			wantEvents: []string{"transition_action_failed:" + queuedStartInterrupted}},
+		{name: "no own row, a ready row's session with no loom ID: released", setup: func(x *qsTest) {
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep = nil, nil, nil
+			x.q.WaitFor = model.AgentQueuedStartWaitReady
+		}, wantState: model.AgentQueuedStartQueued},
+		{name: "no own row: released to be tried again", wantState: model.AgentQueuedStartQueued, wantNext: "start"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			x := newQSTest(t)
+			x.q.State, x.q.UpdatedAt = model.AgentQueuedStartStarting, x.now.Add(-10*time.Minute)
+			if c.setup != nil {
+				c.setup(x)
+			}
+			x.advance()
+
+			if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 || len(x.starter.discards) != 0 {
+				t.Errorf("%d starts, %d confirms, discards %v, want none", len(x.starter.calls), len(x.starter.confirmCalls), x.starter.discards)
+			}
+			row := x.state()
+			switch {
+			case c.wantState == "" && row != nil:
+				t.Errorf("row %+v, want it deleted", row)
+			case c.wantState != "" && (row == nil || row.State != c.wantState || (row.Error == nil) != (c.wantKey == "") ||
+				(c.wantKey != "" && *row.Error != c.wantKey)):
+				t.Errorf("row %+v, want %s %s", row, c.wantState, c.wantKey)
+			}
+			if got := x.eventNames(x.item.ID); strings.Join(got, ",") != strings.Join(c.wantEvents, ",") {
+				t.Errorf("events %v, want %v", got, c.wantEvents)
+			}
+			x.advance()
+			if got := strings.Join(x.starter.log, ","); got != c.wantNext {
+				t.Errorf("the next run called %q, want %q", got, c.wantNext)
+			}
+		})
+	}
+}
+
+func TestQueuedStart_ClaimLostDoesNothing(t *testing.T) {
+	for _, withOwn := range []bool{false, true} {
+		t.Run(fmt.Sprint("own row ", withOwn), func(t *testing.T) {
+			x := newQSTest(t)
+			if withOwn {
+				x.addOwn(x.now.Add(-time.Minute))
+			}
+			x.queueDep = qsClaimLost{x.queue}
+			x.advance()
+			if len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
+				t.Errorf("%d starts and %d confirms, want none", len(x.starter.calls), len(x.starter.confirmCalls))
+			}
+			if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued {
+				t.Errorf("row %+v, want it left queued", row)
+			}
+		})
+	}
+}
+
+// Loom refusing a fresh create, 401 included, fails the start at once.
+func TestQueuedStart_UnauthorizedStartFailsWithoutRetry(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	x.queueDep = retries
+	x.starter.err = errLoomUnauthorized()
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unauthorized" {
+		t.Fatalf("row %+v, want failed with loom_unauthorized", row)
+	}
+	if retries.n != 0 || len(x.starter.calls) != 1 {
+		t.Errorf("%d Retry calls and %d starts, want 0 and 1", retries.n, len(x.starter.calls))
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:loom_unauthorized" {
+		t.Errorf("events %v", got)
+	}
+}
+
+// A lookup loom refused (400) is a failed try: retried, the own row kept.
+func TestQueuedStart_RefusedLookupRetries(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: qsLookupFailed(errLoomRejected(400, "bad query"))}}
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "loom_rejected" || row.Attempts != 1 {
+		t.Fatalf("row %+v, want queued to retry with loom_rejected", row)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row kept", x.starter.discards)
+	}
+}
+
+// Loom refusing the create again with a 401 (not a lookup) fails the start and
+// leaves the own row to the sweep.
+func TestQueuedStart_UnauthorizedCreateAgainFails(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	x.queueDep = retries
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: errLoomUnauthorized()}}
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unauthorized" {
+		t.Fatalf("row %+v, want failed with loom_unauthorized", row)
+	}
+	if retries.n != 0 {
+		t.Errorf("%d Retry calls, want none", retries.n)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row left to the sweep", x.starter.discards)
+	}
+}
+
+// A session that exists is never reported as failed: an own row with a loom ID
+// finishes the start even past its give-up time.
+func TestQueuedStart_OwnRowWithALoomIDPastTheLimitFinishes(t *testing.T) {
+	x := newQSTest(t)
+	fails := &qsFails{asFakeQueue: x.queue}
+	x.queueDep = fails
+	own := x.addOwn(x.now.Add(-time.Hour))
+	loomID := int64(12)
+	own.LoomSessionID = &loomID
+	until, key := x.now.Add(-time.Minute), "loom_unreachable"
+	x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 12, &key
+	x.advance()
+	x.advance()
+
+	if fails.n != 0 || x.state() != nil {
+		t.Fatalf("%d Fail calls, row %+v, want no Fail and the row gone", fails.n, x.state())
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_run:started" {
+		t.Errorf("events %v, want the start recorded once", got)
+	}
+	if len(x.starter.discards) != 0 || len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
+		t.Errorf("discards %v, %d starts, %d confirms, want none", x.starter.discards, len(x.starter.calls), len(x.starter.confirmCalls))
+	}
+}
+
+// qsCounted is a queue that counts both its Retry and its Fail calls.
+type qsCounted struct {
+	*qsRetries
+	fails *qsFails
+}
+
+func (f qsCounted) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	return f.fails.Fail(ctx, id, key, at)
+}
+
+// An unkeyed, unmarked confirm error (a store failure in the lookup's held-ID
+// check) is retried with loom_unreachable: loom may hold the session.
+func TestQueuedStart_UnkeyedConfirmErrorRetries(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	fails := &qsFails{asFakeQueue: x.queue}
+	x.queueDep = qsCounted{retries, fails}
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: fmt.Errorf("checking whether loom session 9 is taken: %w", errors.New("db down"))}}
+	x.advance()
+
+	if retries.n != 1 || fails.n != 0 {
+		t.Fatalf("%d Retry and %d Fail calls, want 1 and 0", retries.n, fails.n)
+	}
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "loom_unreachable" {
+		t.Fatalf("row %+v, want queued to retry with loom_unreachable", row)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row kept", x.starter.discards)
+	}
+}
+
+// An unkeyed error from a fresh Start failed inside Weaver: the start fails.
+func TestQueuedStart_UnkeyedStartErrorFails(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	x.queueDep = retries
+	x.starter.err = errors.New("db down")
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != reasonTransitionDispatchError {
+		t.Fatalf("row %+v, want failed with %s", row, reasonTransitionDispatchError)
+	}
+	if retries.n != 0 {
+		t.Errorf("%d Retry calls, want none", retries.n)
+	}
+}
+
+// readyRow makes the test's queued start wait for the item's session to be
+// ready: the session is open, with a loom ID, stored with status, and the row
+// gives up an hour after the move. The prompt carries no post-output note.
+func (x *qsTest) readyRow(status string) {
+	x.t.Helper()
+	loomID := int64(7)
+	x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep = nil, nil, nil
+	x.old.Status, x.old.LoomSessionID = status, &loomID
+	until := x.now.Add(time.Hour)
+	x.q.WaitFor, x.q.RetryUntil, x.q.PostOutput = model.AgentQueuedStartWaitReady, &until, false
+}
+
+func qsPromptNotSent() error {
+	return fmt.Errorf("%w: %w", errPromptNotSent, errLoomUnreachable())
+}
+
+// What a start waiting for its session to be ready does, by the session's
+// state and by what loom says to the prompt.
+func TestQueuedStart_Ready(t *testing.T) {
+	prompted := &SessionDispatch{Outcome: DispatchPrompted}
+	cases := []struct {
+		name string
+		// setup runs after readyRow; answer is PromptQueued's.
+		setup  func(x *qsTest)
+		answer qsPrompt
+
+		wantLog    string // the starter's calls
+		wantState  string // "" when the row is deleted
+		wantError  string // the row's error, or its retry error when queued
+		wantEvents string
+	}{
+		{name: "the session is gone", setup: func(x *qsTest) { x.q.AfterSessionID = nil; delete(x.sessions.rows, x.old.ID) },
+			wantLog: "start", wantState: "", wantEvents: "transition_action_run:started"},
+		{name: "the anchor row is deleted", setup: func(x *qsTest) { delete(x.sessions.rows, x.old.ID) },
+			wantLog: "start", wantState: "", wantEvents: "transition_action_run:started"},
+		{name: "the session ended", setup: func(x *qsTest) { at := x.now.Add(-time.Minute); x.old.EndedAt = &at },
+			wantLog: "start", wantState: "", wantEvents: "transition_action_run:started"},
+		{name: "the session is closing", setup: func(x *qsTest) { at := x.now.Add(-time.Minute); x.old.CloseRequestedAt = &at },
+			wantState: model.AgentQueuedStartQueued},
+		{name: "the session has no loom ID", setup: func(x *qsTest) { x.old.LoomSessionID = nil },
+			wantState: model.AgentQueuedStartQueued},
+		{name: "prompt sent", answer: qsPrompt{d: prompted}, wantLog: "prompt", wantState: "",
+			wantEvents: "transition_action_run:prompted"},
+		{name: "cannot take it yet", wantLog: "prompt", wantState: model.AgentQueuedStartQueued},
+		{name: "never connected", answer: qsPrompt{err: qsPromptNotSent()}, wantLog: "prompt",
+			wantState: model.AgentQueuedStartQueued, wantError: "loom_unreachable",
+			wantEvents: "transition_action_failed:queued_start_retrying"},
+		{name: "never connected, no key", answer: qsPrompt{err: fmt.Errorf("%w: boom", errPromptNotSent)}, wantLog: "prompt",
+			wantState: model.AgentQueuedStartQueued, wantError: "loom_unreachable",
+			wantEvents: "transition_action_failed:queued_start_retrying"},
+		{name: "the session is gone from loom", answer: qsPrompt{err: errAgentSessionGone()}, wantLog: "prompt",
+			wantState: model.AgentQueuedStartQueued},
+		{name: "loom refuses", answer: qsPrompt{err: errLoomRejected(400, "no")}, wantLog: "prompt",
+			wantState: model.AgentQueuedStartFailed, wantError: "loom_rejected", wantEvents: "transition_action_failed:loom_rejected"},
+		{name: "no clear answer", answer: qsPrompt{err: errLoomUnreachable()}, wantLog: "prompt",
+			wantState: model.AgentQueuedStartFailed, wantError: "loom_unreachable", wantEvents: "transition_action_failed:loom_unreachable"},
+		{name: "an unkeyed failure", answer: qsPrompt{err: errors.New("store")}, wantLog: "prompt",
+			wantState: model.AgentQueuedStartFailed, wantError: reasonTransitionDispatchError,
+			wantEvents: "transition_action_failed:" + reasonTransitionDispatchError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			x.readyRow("Idle")
+			if tc.setup != nil {
+				tc.setup(x)
+			}
+			if tc.answer != (qsPrompt{}) {
+				if tc.answer.d != nil {
+					tc.answer.d = &SessionDispatch{RowID: x.old.ID, Outcome: DispatchPrompted}
+				}
+				x.starter.prompts = []qsPrompt{tc.answer}
+			}
+			x.advance()
+
+			if got := strings.Join(x.starter.log, ","); got != tc.wantLog {
+				t.Errorf("starter calls %q, want %q", got, tc.wantLog)
+			}
+			row := x.state()
+			switch {
+			case tc.wantState == "" && row != nil:
+				t.Fatalf("row %+v, want it deleted", row)
+			case tc.wantState != "" && (row == nil || row.State != tc.wantState):
+				t.Fatalf("row %+v, want %s", row, tc.wantState)
+			}
+			if row != nil {
+				got := strVal(row.Error)
+				if row.State == model.AgentQueuedStartQueued {
+					got = strVal(row.RetryError)
+				}
+				if got == "<nil>" {
+					got = ""
+				}
+				if got != tc.wantError {
+					t.Errorf("row error %q, want %q", got, tc.wantError)
+				}
+			}
+			if got := strings.Join(x.eventNames(x.item.ID), ","); got != tc.wantEvents {
+				t.Errorf("events %q, want %q", got, tc.wantEvents)
+			}
+			if tc.wantLog == "prompt" {
+				if rows := x.starter.promptRows; len(rows) != 1 || rows[0].ID != x.old.ID {
+					t.Fatalf("prompted %+v, want the item's open session", rows)
+				}
+				if got := x.starter.promptCalls[0]; got != x.q.Prompt {
+					t.Errorf("prompt %q, want the stored one", got)
+				}
+			}
+		})
+	}
+}
+
+// The prompt is the stored one plus the note the move would have added, and
+// is sent once: the run is recorded and the row is gone.
+func TestQueuedStart_ReadySendsThePostOutputNoteOnce(t *testing.T) {
+	x := newQSTest(t)
+	x.readyRow("Idle")
+	x.q.PostOutput = true
+	sentAt := x.now
+	x.starter.prompts = []qsPrompt{{d: &SessionDispatch{RowID: x.old.ID, Outcome: DispatchPrompted, SentAt: &sentAt}}}
+	x.advance()
+	x.advance()
+
+	if len(x.starter.promptCalls) != 1 {
+		t.Fatalf("%d prompts, want 1", len(x.starter.promptCalls))
+	}
+	if want := x.q.Prompt + postOutputNote("PROJ-1"); x.starter.promptCalls[0] != want {
+		t.Errorf("prompt %q, want %q", x.starter.promptCalls[0], want)
+	}
+	if len(x.recorder.inputs) != 1 {
+		t.Fatalf("%d runs, want 1", len(x.recorder.inputs))
+	}
+	in := x.recorder.inputs[0]
+	if in.Dispatch == nil || in.Dispatch.Outcome != DispatchPrompted || in.Dispatch.RowID != x.old.ID || !in.Action.PostOutputAsComment {
+		t.Errorf("run %+v, want a prompted dispatch for the session", in)
+	}
+	ev := x.events.events[x.item.ID]
+	if len(ev) != 1 || ev[0].EventType != "transition_action_run" || ev[0].Metadata["outcome"] != DispatchPrompted ||
+		ev[0].Metadata["session_id"] != x.old.ID.String() {
+		t.Errorf("events %+v, want one prompted run for the session", ev)
+	}
+	if x.state() != nil {
+		t.Error("the queued start is still stored")
+	}
+}
+
+// A session that ended while the start waited gets a new session, started with
+// the stored prompt and marked with the queued start.
+func TestQueuedStart_ReadySessionEndedStartsANewOne(t *testing.T) {
+	x := newQSTest(t)
+	x.readyRow("Idle")
+	at := x.now.Add(-time.Minute)
+	x.old.EndedAt = &at
+	x.advance()
+
+	if len(x.starter.calls) != 1 || len(x.starter.promptCalls) != 0 {
+		t.Fatalf("%d starts and %d prompts, want 1 and 0", len(x.starter.calls), len(x.starter.promptCalls))
+	}
+	in := x.starter.calls[0].in
+	if in.TransitionPrompt != x.q.Prompt || in.QueuedStartID == nil || *in.QueuedStartID != x.q.ID {
+		t.Errorf("start input %+v, want the stored prompt and the queued start's ID", in)
+	}
+}
+
+// At its limit a start waiting for its session says what it waited on; a
+// transient failure it had wins.
+func TestQueuedStart_ReadyGivesUpWithWhatItWaitedOn(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, retryErr, want string
+	}{
+		{"paused", "Paused", "", "agent_session_paused"},
+		{"starting", "starting", "", "agent_session_starting"},
+		{"retry error wins", "Paused", "loom_unreachable", "loom_unreachable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			x.readyRow(tc.status)
+			x.q.RetryUntil = &x.now
+			if tc.retryErr != "" {
+				x.q.RetryError = &tc.retryErr
+			}
+			x.advance()
+
+			if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != tc.want {
+				t.Fatalf("row %+v, want failed with %s", row, tc.want)
+			}
+			if len(x.starter.log) != 0 {
+				t.Errorf("starter calls %v, want none", x.starter.log)
+			}
+		})
+	}
+}
+
+// Two prompts that never connected record the retrying event once.
+func TestQueuedStart_ReadyRetryRecordsTheRetryingEventOnce(t *testing.T) {
+	x := newQSTest(t)
+	x.readyRow("Idle")
+	x.starter.prompts = []qsPrompt{{err: qsPromptNotSent()}}
+	x.advance()
+	x.untilDue()
+	x.advance()
+
+	if len(x.starter.promptCalls) != 2 {
+		t.Fatalf("%d prompts, want 2", len(x.starter.promptCalls))
+	}
+	if got := strings.Join(x.eventNames(x.item.ID), ","); got != "transition_action_failed:queued_start_retrying" {
+		t.Errorf("events %q, want one retrying event", got)
+	}
+	if row := x.state(); row.Attempts != 2 || strVal(row.RetryError) != "loom_unreachable" {
+		t.Errorf("row %+v, want 2 attempts and loom_unreachable", row)
+	}
+}
+
+// The sweep: kept session rows nothing wants.
+
+// unwanted turns the test's queued start into one that no longer names own, as
+// a cancelled one does when its row is deleted.
+func (x *qsTest) unwanted() *model.LoomSession {
+	own := x.addOwn(x.now.Add(-2 * agentStaleStart))
+	delete(x.queue.rows, x.item.ID)
+	return own
+}
+
+func (x *qsTest) confirmedRows() []uuid.UUID {
+	var ids []uuid.UUID
+	for _, c := range x.starter.confirmCalls {
+		ids = append(ids, c.row.ID)
+		if c.create != nil {
+			x.t.Errorf("a confirm of %s carried a create, want a lookup only", c.row.ID)
+		}
+	}
+	return ids
+}
+
+func TestQueuedStart_SweepAdoptsAnUnwantedRow(t *testing.T) {
+	x := newQSTest(t)
+	own := x.unwanted()
+	x.advance()
+	x.advance()
+
+	if got := x.confirmedRows(); fmt.Sprint(got) != fmt.Sprint([]uuid.UUID{own.ID, own.ID}) {
+		t.Errorf("confirmed %v, want the row on each run", got)
+	}
+	if len(x.starter.calls) != 0 || len(x.starter.discards) != 0 {
+		t.Errorf("%d starts and %d discards, want none", len(x.starter.calls), len(x.starter.discards))
+	}
+	if got := x.events.events[x.item.ID]; len(got) != 0 {
+		t.Errorf("events %v, want none", got)
+	}
+}
+
+// A row whose queued start names it and has not failed is Advance's: queued but
+// not yet due, or starting and not stale.
+func TestQueuedStart_SweepSkipsAWantedRow(t *testing.T) {
+	for _, state := range []string{model.AgentQueuedStartQueued, model.AgentQueuedStartStarting} {
+		t.Run(state, func(t *testing.T) {
+			x := newQSTest(t)
+			x.addOwn(x.now.Add(-2 * agentStaleStart))
+			later := x.now.Add(time.Minute)
+			x.q.State, x.q.NextAttemptAt, x.q.UpdatedAt = state, &later, x.now
+			x.advance()
+
+			if len(x.starter.confirmCalls) != 0 || len(x.starter.discards) != 0 {
+				t.Errorf("%d confirms and %d discards, want none", len(x.starter.confirmCalls), len(x.starter.discards))
+			}
+		})
+	}
+}
+
+// A queued start that replaced the row's own no longer wants the row.
+func TestQueuedStart_SweepTakesOverAfterTheStartWasReplaced(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-2 * agentStaleStart))
+	later := x.now.Add(time.Minute)
+	replaced := x.q.ID
+	own.QueuedStartID = &replaced
+	x.q.ID, x.q.NextAttemptAt = uuid.New(), &later // a later queued start, not yet due
+	x.advance()
+
+	if got := x.confirmedRows(); fmt.Sprint(got) != fmt.Sprint([]uuid.UUID{own.ID}) {
+		t.Errorf("confirmed %v, want the replaced start's row", got)
+	}
+}
+
+// A worker that died between failing the start and discarding its row leaves
+// the sweep to take over.
+func TestQueuedStart_SweepTakesOverAfterTheStartFailed(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-2 * agentStaleStart))
+	key, at := "loom_unreachable", x.now.Add(-time.Second)
+	x.q.State, x.q.Error, x.q.FailedAt = model.AgentQueuedStartFailed, &key, &at
+	x.advance()
+
+	if got := x.confirmedRows(); fmt.Sprint(got) != fmt.Sprint([]uuid.UUID{own.ID}) {
+		t.Errorf("confirmed %v, want the failed start's row", got)
+	}
+}
+
+// A row this pass just confirmed for a start that goes on waiting is left to
+// that start: the sweep does not look it up a second time.
+func TestQueuedStart_SweepLeavesTheRowThisPassConfirmed(t *testing.T) {
+	x := newQSTest(t)
+	x.addOwn(x.now.Add(-2 * agentStaleStart))
+	x.advance()
+
+	if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create == nil {
+		t.Errorf("confirms %+v, want one, with a create, from the due row", x.starter.confirmCalls)
+	}
+}
+
+func TestQueuedStart_SweepDiscardsAtTheLimitAndOnAnOlderLoom(t *testing.T) {
+	t.Run("at the limit", func(t *testing.T) {
+		x := newQSTest(t)
+		own := x.unwanted()
+		own.CreatedAt = x.now.Add(-time.Hour)
+		x.advance()
+
+		if len(x.starter.confirmCalls) != 0 || fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
+			t.Errorf("%d confirms, discards %v, want only a discard of the row", len(x.starter.confirmCalls), x.starter.discards)
+		}
+	})
+	t.Run("just before it", func(t *testing.T) {
+		x := newQSTest(t)
+		own := x.unwanted()
+		own.CreatedAt = x.now.Add(-time.Hour + time.Second)
+		x.advance()
+
+		if len(x.starter.confirmCalls) != 1 || len(x.starter.discards) != 0 {
+			t.Errorf("%d confirms and %d discards, want 1 and 0", len(x.starter.confirmCalls), len(x.starter.discards))
+		}
+	})
+	t.Run("an older loom", func(t *testing.T) {
+		x := newQSTest(t)
+		own := x.unwanted()
+		x.starter.confirms = []qsResult{{err: fmt.Errorf("%w: %w", errLookupUnsupported, errLoomUnreachable())}}
+		x.advance()
+
+		if fmt.Sprint(x.starter.discards) != fmt.Sprint([]uuid.UUID{own.ID}) {
+			t.Errorf("discards %v, want the row", x.starter.discards)
+		}
+	})
+	t.Run("another failure", func(t *testing.T) {
+		x := newQSTest(t)
+		x.unwanted()
+		x.starter.confirms = []qsResult{{err: qsLookupFailed(errLoomUnreachable())}}
+		x.advance()
+
+		if len(x.starter.discards) != 0 || len(x.events.events[x.item.ID]) != 0 {
+			t.Errorf("discards %v, events %v, want neither", x.starter.discards, x.events.events[x.item.ID])
+		}
+	})
+}
+
+// A row whose create may still be under way (the move has not queued its
+// start yet) is not looked up and, on an older loom, not discarded; past
+// agentStaleStart it is.
+func TestQueuedStart_SweepLeavesAFreshRowAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		age       time.Duration
+		wantTouch bool
+	}{
+		{"fresh", agentStaleStart - time.Second, false},
+		{"stale", agentStaleStart, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			own := x.unwanted()
+			own.CreatedAt = x.now.Add(-tc.age)
+			x.starter.confirms = []qsResult{{err: fmt.Errorf("%w: %w", errLookupUnsupported, errLoomUnreachable())}}
+			x.advance()
+
+			confirmed, discarded := len(x.starter.confirmCalls) == 1, len(x.starter.discards) == 1
+			if confirmed != tc.wantTouch || discarded != tc.wantTouch {
+				t.Errorf("confirmed %v, discarded %v, want both %v", confirmed, discarded, tc.wantTouch)
+			}
+			if !tc.wantTouch && x.sessions.rows[own.ID] == nil {
+				t.Error("the fresh row was deleted")
+			}
+		})
+	}
+}
+
+// qsClaimThenCancel is a queue whose claim succeeds and is followed by a
+// shutdown; it counts its Fail calls.
+type qsClaimThenCancel struct {
+	*asFakeQueue
+	cancel context.CancelFunc
+	fails  *int
+}
+
+func (f qsClaimThenCancel) Claim(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	ok, err := f.asFakeQueue.Claim(ctx, id, at)
+	f.cancel()
+	return ok, err
+}
+
+func (f qsClaimThenCancel) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	*f.fails++
+	return f.asFakeQueue.Fail(ctx, id, key, at)
+}
+
+// A shutdown just after the claim puts the row back: it neither starts nor
+// fails for good.
+func TestQueuedStart_ShutdownAfterTheClaimReleasesTheRow(t *testing.T) {
+	x := newQSTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var fails int
+	x.queueDep = qsClaimThenCancel{asFakeQueue: x.queue, cancel: cancel, fails: &fails}
+	if err := x.service().Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || row.Error != nil {
+		t.Errorf("row %+v, want it queued again", row)
+	}
+	if len(x.starter.calls) != 0 || fails != 0 {
+		t.Errorf("%d starts and %d fails, want none", len(x.starter.calls), fails)
+	}
+}
+
+// The sweep stops at the budget: the same unwanted row is looked up when the
+// deadline has not passed.
+func TestQueuedStart_SweepRespectsTheBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		passDeadline bool
+	}{{"deadline passed", true}, {"deadline not passed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			if tc.passDeadline {
+				x.starter.onStart = func() { x.now = x.now.Add(queuedStartBudget + time.Second) }
+			}
+			id := uuid.New()
+			stray := &model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), QueuedStartID: &id,
+				CreatedAt: x.now.Add(-2 * agentStaleStart)}
+			x.sessions.rows[stray.ID] = stray
+			x.advance()
+
+			if len(x.starter.calls) != 1 {
+				t.Fatalf("%d starts, want 1", len(x.starter.calls))
+			}
+			if got, want := len(x.starter.confirmCalls), map[bool]int{true: 0, false: 1}[tc.passDeadline]; got != want {
+				t.Errorf("%d confirms, want %d", got, want)
+			}
+			if len(x.starter.discards) != 0 {
+				t.Errorf("%d discards, want none", len(x.starter.discards))
 			}
 		})
 	}

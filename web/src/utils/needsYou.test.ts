@@ -58,6 +58,9 @@ describe('stillWaiting', () => {
     expect(stillWaiting(undefined)).toBe(true)
     expect(stillWaiting(null)).toBe(true)
   })
+  it('is false for a view with no session, only a pending start', () => {
+    expect(stillWaiting({ session: null, loom: null })).toBe(false)
+  })
   it('is true when loom was unreachable and the row waits', () => {
     expect(stillWaiting(view({ loom: null, loom_error: 'loom_unreachable' }))).toBe(true)
   })

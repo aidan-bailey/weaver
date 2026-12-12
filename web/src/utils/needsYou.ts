@@ -18,11 +18,11 @@ export function isWaitingOnUser(s: {
 /**
  * stillWaiting: whether a Feed entry should stay listed given the live session view. Only a view that
  * shows the session ended, or loom saying it no longer waits, drops it; no view, an unreachable loom
- * and a missing loom session keep it.
+ * and a missing loom session keep it. A view with no session (only a pending start) has nothing waiting.
  */
 export function stillWaiting(view: AgentSessionView | null | undefined): boolean {
   if (!view) return true
-  if (view.session.ended_at) return false
+  if (!view.session || view.session.ended_at) return false
   if (view.loom) {
     return isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null })
   }

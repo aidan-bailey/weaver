@@ -26,9 +26,18 @@
 //     answers both;
 //   - memory sync: PUT /api/v1/weaver stores Weaver's origin and the Loom Agent
 //     key as loom does (204), refusing a key without the wvk_ prefix or a URL
-//     that is not an http(s) origin with a 400 quoting neither.
+//     that is not an http(s) origin with a 400 quoting neither;
+//   - lookup and resume (ADEVT-867): GET /api/v1/sessions?workspace=&title= lists the live sessions of the
+//     workspace with exactly that title as [{id, created_at}] (created_at RFC 3339 with milliseconds; 400 without
+//     both parameters), and POST /api/v1/sessions/{id}/resume makes a paused session Ready (409 `the session is
+//     not paused (<status>)` otherwise).
 // GET /__stub/sessions (no auth) returns what Weaver sent, for assertions; it
 // still lists a killed session, flagged killed, and reports paused.
+// PUT /__stub/create-faults (no auth) with {drop_before, drop_after, title_prefix?} makes creates fail as a dropped
+// connection does: the next `drop_before` creates destroy the socket without creating, and the `drop_after` after
+// those create the session, then destroy the socket without answering. Only a create whose title starts with
+// `title_prefix` (default: every title) uses a fault, so a spec's fault cannot be spent by another spec's start.
+// The body replaces the faults of its prefix: zero counts clear them.
 // GET /__stub/weaver (no auth) returns the last connection Weaver gave
 // ({url, api_key} or nulls) and how many PUTs it accepted.
 // PUT /__stub/sessions/{id}/mockup (no auth) with {screen, html, refuse?} sets the session's brainstorm
@@ -71,6 +80,10 @@ const EMPTY_ZIP = Buffer.from([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]
 let nextId = 1001
 
 const now = () => new Date().toISOString()
+
+// createFaults is what PUT /__stub/create-faults set, by title prefix: how many creates of titles starting with the
+// prefix still drop before and after. Prefixes are set apart so specs running in parallel keep their own faults.
+const createFaults = new Map()
 
 // weaver is the connection PUT /api/v1/weaver last stored.
 let weaver = { url: null, api_key: null, puts: 0 }
@@ -150,7 +163,7 @@ function view(s) {
 function inspect(s) {
   return {
     id: s.id, title: s.title, status: s.status, group: s.group, created: s.created, answers: s.answers, replies: s.replies,
-    paused: s.paused, killed: killed.has(s.id),
+    paused: s.paused, killed: killed.has(s.id), resumes: s.resumes, created_at: s.createdAt,
   }
 }
 
@@ -208,7 +221,53 @@ function mockupPage(res, s) {
   send(res, 200, { screen: s.mockup.screen, changed: s.mockup.changed, html: s.mockup.html })
 }
 
-function create(res, body) {
+function setCreateFaults(res, body) {
+  const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0)
+  const prefix = typeof body?.title_prefix === 'string' ? body.title_prefix : ''
+  const faults = { before: count(body?.drop_before), after: count(body?.drop_after) }
+  if (faults.before === 0 && faults.after === 0) createFaults.delete(prefix)
+  else createFaults.set(prefix, faults)
+  send(res, 200, {})
+}
+
+// takeCreateFault says which fault the create of title meets: 'before', 'after' or '' for none.
+function takeCreateFault(title) {
+  if (typeof title !== 'string') return ''
+  for (const [prefix, faults] of createFaults) {
+    if (!title.startsWith(prefix)) continue
+    if (faults.before > 0) {
+      faults.before--
+      return 'before'
+    }
+    if (faults.after > 0) {
+      faults.after--
+      return 'after'
+    }
+  }
+  return ''
+}
+
+// findSessions answers GET /sessions?workspace=&title=: the live sessions of the workspace with exactly that title.
+function findSessions(res, query) {
+  const workspace = query.get('workspace')
+  const title = query.get('title')
+  if (!workspace || !title) return send(res, 400, { error: 'workspace and title are required' })
+  const found = [...sessions.values()].filter((s) => s.created.workspace === workspace && s.title === title)
+  send(res, 200, found.map((s) => ({ id: s.id, created_at: s.createdAt })))
+}
+
+function resume(res, s) {
+  if (!s.paused) return send(res, 409, { error: `the session is not paused (${s.status})` })
+  s.paused = false
+  s.status = 'Ready'
+  s.group = 'your_turn'
+  s.verdict = 'waiting'
+  s.since = now()
+  s.resumes++
+  send(res, 200, { notices: null })
+}
+
+function create(req, res, body) {
   if (!body || typeof body.workspace !== 'string' || typeof body.title !== 'string' || typeof body.prompt !== 'string') {
     return send(res, 400, { error: 'workspace, title and prompt are required' })
   }
@@ -226,16 +285,20 @@ function create(res, body) {
   if ([...sessions.values()].some((s) => s.title === body.title)) {
     return send(res, 409, { error: `the workspace already holds a session titled ${body.title}` })
   }
+  const fault = takeCreateFault(body.title)
+  if (fault === 'before') return req.socket.destroy()
   const id = nextId++
   const s = {
     id, title: body.title, branch: `agent/${id}`, status: 'Prompting', group: 'needs_you', verdict: 'needs_you',
     since: now(), lastMessage: 'Claude asked a question',
     asks: [{ id: 'ask-1', kind: 'question', agent: '', opened: now(), answering: false, questions: [QUESTION] }],
     turns: [], nextTurn: 100, created: body, answers: [], replies: [],
-    convId: crypto.randomUUID(), paused: false,
+    convId: crypto.randomUUID(), paused: false, resumes: 0, createdAt: now(),
   }
   addTurn(s, body.prompt.split('\n')[0], 'I read the item and have a question before I start.')
   sessions.set(id, s)
+  // The fault is taken after the checks above, so a refused create spends none.
+  if (fault === 'after') return req.socket.destroy()
   send(res, 201, { id, notices: null })
 }
 
@@ -348,6 +411,15 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname
   if (path === '/health') return send(res, 200, { ok: true })
   if (req.method === 'GET' && path === '/__stub/sessions') return send(res, 200, [...sessions.values(), ...killed.values()].map(inspect))
+  if (req.method === 'PUT' && path === '/__stub/create-faults') {
+    let faults
+    try {
+      faults = await readBody(req)
+    } catch {
+      return send(res, 400, { error: 'invalid JSON' })
+    }
+    return setCreateFaults(res, faults)
+  }
   if (req.method === 'GET' && path === '/__stub/weaver') return send(res, 200, weaver)
   const hook = path.match(/^\/__stub\/sessions\/(\d+)\/mockup$/)
   if (hook && (req.method === 'PUT' || req.method === 'DELETE')) return stubMockup(req, res, Number(hook[1]))
@@ -365,7 +437,8 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET' && path === '/api/v1/workspaces') return send(res, 200, WORKSPACES)
   if (req.method === 'GET' && path === '/api/v1/launch-defaults') return launchDefaults(res, url.searchParams)
-  if (req.method === 'POST' && path === '/api/v1/sessions') return create(res, body)
+  if (req.method === 'GET' && path === '/api/v1/sessions') return findSessions(res, url.searchParams)
+  if (req.method === 'POST' && path === '/api/v1/sessions') return create(req, res, body)
   if (req.method === 'PUT' && path === '/api/v1/weaver') return connectWeaver(res, body)
 
   const m = path.match(/^\/api\/v1\/sessions\/(\d+)(\/.*)?$/)
@@ -380,6 +453,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && rest === '/send') return reply(res, s, body)
   const a = rest.match(/^\/asks\/([^/]+)\/answer$/)
   if (req.method === 'POST' && a) return answer(res, s, decodeURIComponent(a[1]), body)
+  if (req.method === 'POST' && rest === '/resume') return resume(res, s)
   if (req.method === 'POST' && rest === '/pause') {
     s.status = 'Paused'
     s.group = 'paused'

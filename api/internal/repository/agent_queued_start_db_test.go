@@ -29,7 +29,7 @@ func seedLoomSession(t *testing.T, db *sql.DB, item uuid.UUID) uuid.UUID {
 
 func newQueuedStart(w labelWorld, item, after uuid.UUID, prompt string) *model.AgentQueuedStart {
 	return &model.AgentQueuedStart{
-		ID: uuid.New(), WorkItemID: item, AfterSessionID: after, Prompt: prompt, PostOutput: true,
+		ID: uuid.New(), WorkItemID: item, AfterSessionID: &after, Prompt: prompt, PostOutput: true,
 		ActionType: "start_session", ActionPosition: 1, ActionNumber: 2,
 		FromStatus: "todo", ToStatus: "doing", FromName: "To do", ToName: "Doing", RequestedBy: w.User,
 	}
@@ -181,14 +181,14 @@ func TestDB_AgentQueuedStart_ListDue(t *testing.T) {
 	set(qs[2], "starting", now.Add(-15*time.Minute), now)
 	set(qs[3], "failed", now.Add(-40*time.Minute), now.Add(-40*time.Minute))
 
-	got, err := r.ListDue(ctx, now.Add(-5*time.Minute), 10)
+	got, err := r.ListDue(ctx, now, now.Add(-5*time.Minute), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || got[0].ID != qs[0].ID || got[1].ID != qs[1].ID {
 		t.Fatalf("ListDue = %+v, want the queued row then the stale starting one", got)
 	}
-	if got, _ = r.ListDue(ctx, now.Add(-5*time.Minute), 1); len(got) != 1 {
+	if got, _ = r.ListDue(ctx, now, now.Add(-5*time.Minute), 1); len(got) != 1 {
 		t.Errorf("ListDue limit 1 returned %d rows", len(got))
 	}
 }
@@ -267,7 +267,7 @@ func TestDB_AgentQueuedStart_KeepsAllowHomeRepo(t *testing.T) {
 	if err != nil || !got.AllowHomeRepo {
 		t.Fatalf("GetForItem = %+v, %v; want AllowHomeRepo", got, err)
 	}
-	due, err := r.ListDue(ctx, time.Now().Add(time.Hour), 10)
+	due, err := r.ListDue(ctx, time.Now(), time.Now().Add(time.Hour), 10)
 	if err != nil || len(due) != 1 || !due[0].AllowHomeRepo {
 		t.Fatalf("ListDue = %+v, %v; want one row with AllowHomeRepo", due, err)
 	}
@@ -277,5 +277,389 @@ func TestDB_AgentQueuedStart_KeepsAllowHomeRepo(t *testing.T) {
 	}
 	if got, err = r.GetForItem(ctx, w.I1); err != nil || got.AllowHomeRepo {
 		t.Fatalf("after replace = %+v, %v; want AllowHomeRepo false", got, err)
+	}
+}
+
+// A start with no anchor session and a ready wait round-trips; an empty WaitFor
+// reads back closed, and the retry columns come from the row given.
+func TestDB_AgentQueuedStart_NullAnchorAndWaitFor(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+
+	next, until := time.Now().Add(time.Minute).UTC().Truncate(time.Microsecond), time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	errKey := "loom_unreachable"
+	ready := newQueuedStart(w, w.I1, uuid.Nil, "ready")
+	ready.AfterSessionID, ready.WaitFor = nil, model.AgentQueuedStartWaitReady
+	ready.Attempts, ready.NextAttemptAt, ready.RetryUntil, ready.RetryError = 3, &next, &until, &errKey
+	if err := r.Upsert(ctx, ready); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AfterSessionID != nil || got.WaitFor != model.AgentQueuedStartWaitReady || got.Attempts != 3 ||
+		got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(next) || got.RetryUntil == nil || !got.RetryUntil.Equal(until) ||
+		got.RetryError == nil || *got.RetryError != errKey {
+		t.Fatalf("ready row = %+v, want nil anchor, ready, and the retry columns", got)
+	}
+
+	closed := newQueuedStart(w, w.I2, seedLoomSession(t, db, w.I2), "closed")
+	if err := r.Upsert(ctx, closed); err != nil {
+		t.Fatal(err)
+	}
+	if closed.WaitFor != model.AgentQueuedStartWaitClosed {
+		t.Errorf("Upsert left WaitFor %q on the row given, want closed", closed.WaitFor)
+	}
+	got, err = r.GetForItem(ctx, w.I2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WaitFor != model.AgentQueuedStartWaitClosed || got.AfterSessionID == nil || got.Attempts != 0 ||
+		got.NextAttemptAt != nil || got.RetryUntil != nil || got.RetryError != nil {
+		t.Errorf("closed row = %+v, want closed, anchored, no retry state", got)
+	}
+}
+
+func TestDB_AgentQueuedStart_DeletingTheSessionKeepsTheStart(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	s := seedLoomSession(t, db, w.I1)
+	if err := r.Upsert(ctx, newQueuedStart(w, w.I1, s, "A")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM loom_sessions WHERE id = $1`, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetForItem(ctx, w.I1)
+	if err != nil {
+		t.Fatalf("GetForItem after the session was deleted = %v, want the start kept", err)
+	}
+	if got.AfterSessionID != nil {
+		t.Errorf("AfterSessionID = %v, want nil", got.AfterSessionID)
+	}
+}
+
+func TestDB_AgentQueuedStart_ListDueSkipsFutureAttempts(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	items := []uuid.UUID{w.I1, w.I2, w.I3}
+	offsets := []*time.Duration{ptrDuration(time.Minute), ptrDuration(-time.Second), nil}
+	want := map[uuid.UUID]bool{}
+	for i, item := range items {
+		q := newQueuedStart(w, item, seedLoomSession(t, db, item), "p")
+		if offsets[i] != nil {
+			at := now.Add(*offsets[i])
+			q.NextAttemptAt = &at
+		}
+		if err := r.Upsert(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		want[q.ID] = offsets[i] == nil || *offsets[i] < 0
+	}
+	got, err := r.ListDue(ctx, now, now.Add(-time.Hour), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[uuid.UUID]bool{}
+	for _, q := range got {
+		seen[q.ID] = true
+	}
+	for id, due := range want {
+		if seen[id] != due {
+			t.Errorf("row %s listed = %v, want %v", id, seen[id], due)
+		}
+	}
+}
+
+func ptrDuration(d time.Duration) *time.Duration { return &d }
+
+func TestDB_AgentQueuedStart_Retry(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	q := newQueuedStart(w, w.I1, seedLoomSession(t, db, w.I1), "A")
+	if err := r.Upsert(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if ok, err := r.Claim(ctx, q.ID, now); err != nil || !ok {
+		t.Fatalf("Claim = %v, %v", ok, err)
+	}
+
+	next1, until1 := now.Add(15*time.Second), now.Add(time.Hour)
+	if err := r.Retry(ctx, q.ID, "loom_unreachable", next1, until1, now); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.GetForItem(ctx, w.I1)
+	if got.State != model.AgentQueuedStartQueued || got.Attempts != 1 || got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(next1) ||
+		got.RetryUntil == nil || !got.RetryUntil.Equal(until1) || got.RetryError == nil || *got.RetryError != "loom_unreachable" {
+		t.Fatalf("after the first Retry = %+v", got)
+	}
+
+	next2 := now.Add(45 * time.Second)
+	if err := r.Retry(ctx, q.ID, "loom_unreachable", next2, until1.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = r.GetForItem(ctx, w.I1)
+	if got.Attempts != 2 || !got.NextAttemptAt.Equal(next2) || !got.RetryUntil.Equal(until1) {
+		t.Fatalf("after the second Retry = attempts %d next %v until %v; want 2, %v, the first give-up %v",
+			got.Attempts, got.NextAttemptAt, got.RetryUntil, next2, until1)
+	}
+
+	if err := r.Fail(ctx, q.ID, "k", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Retry(ctx, q.ID, "loom_unreachable", next1, until1, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = r.GetForItem(ctx, w.I1); got.State != model.AgentQueuedStartFailed || got.Attempts != 2 {
+		t.Errorf("a failed row after Retry = %+v, want untouched", got)
+	}
+}
+
+func TestDB_AgentQueuedStart_Release(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewAgentQueuedStartRepository(db)
+	ctx := context.Background()
+	q := newQueuedStart(w, w.I1, seedLoomSession(t, db, w.I1), "A")
+	if err := r.Upsert(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := r.Retry(ctx, q.ID, "loom_unreachable", now, now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.Claim(ctx, q.ID, now); err != nil || !ok {
+		t.Fatalf("Claim = %v, %v", ok, err)
+	}
+	if err := r.Release(ctx, q.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.GetForItem(ctx, w.I1)
+	if got.State != model.AgentQueuedStartQueued || got.Attempts != 1 || got.RetryError == nil || got.RetryUntil == nil {
+		t.Fatalf("after Release = %+v, want queued with the retry state kept", got)
+	}
+
+	if err := r.Fail(ctx, q.ID, "k", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Release(ctx, q.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = r.GetForItem(ctx, w.I1); got.State != model.AgentQueuedStartFailed {
+		t.Errorf("a failed row after Release = %+v, want untouched", got)
+	}
+}
+
+// A failed close fails a start waiting on the session to close, and leaves one
+// waiting only for loom to be ready queued.
+func TestDB_FailClose_LeavesAReadyStartQueued(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	starts := NewAgentQueuedStartRepository(db)
+	sessions := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	for _, item := range []uuid.UUID{w.I1, w.I2} {
+		closing := seedLoomSession(t, db, item)
+		if _, err := db.Exec(`UPDATE loom_sessions SET close_requested_at = now(), close_step = 'archiving' WHERE id = $1`, closing); err != nil {
+			t.Fatal(err)
+		}
+		q := newQueuedStart(w, item, closing, "p")
+		if item == w.I2 {
+			q.WaitFor = model.AgentQueuedStartWaitReady
+		}
+		if err := starts.Upsert(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		if err := sessions.FailClose(ctx, closing, "archive_failed", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := starts.GetForItem(ctx, w.I1); got.State != model.AgentQueuedStartFailed {
+		t.Errorf("closed-wait start after FailClose = %+v, want failed", got)
+	}
+	if got, _ := starts.GetForItem(ctx, w.I2); got.State != model.AgentQueuedStartQueued || got.Error != nil {
+		t.Errorf("ready-wait start after FailClose = %+v, want queued", got)
+	}
+}
+
+func TestDB_LoomSession_MarkAndPendingKeys(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	mark := uuid.New()
+	s := &model.LoomSession{ID: uuid.New(), WorkItemID: w.I1, LoomWorkspace: "ws", Title: "t", Status: model.LoomSessionStarting, QueuedStartID: &mark}
+	if err := r.Create(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.GetByQueuedStart(ctx, mark)
+	if err != nil || got.ID != s.ID || got.QueuedStartID == nil || *got.QueuedStartID != mark {
+		t.Fatalf("GetByQueuedStart = %+v, %v; want the session carrying the mark", got, err)
+	}
+	if _, err := r.GetByQueuedStart(ctx, uuid.New()); !errors.Is(err, model.ErrNotFound) {
+		t.Errorf("GetByQueuedStart of an unknown mark = %v, want ErrNotFound", err)
+	}
+	if len(got.PendingKeyIDs) != 0 {
+		t.Errorf("a new row's PendingKeyIDs = %v, want none", got.PendingKeyIDs)
+	}
+
+	// A hand start has no mark and is never listed as unconfirmed.
+	hand := &model.LoomSession{ID: uuid.New(), WorkItemID: w.I2, LoomWorkspace: "ws", Title: "t", Status: model.LoomSessionStarting}
+	if err := r.Create(ctx, hand); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.GetForItem(ctx, hand.ID, w.I2); got.QueuedStartID != nil {
+		t.Errorf("a hand start's QueuedStartID = %v, want nil", got.QueuedStartID)
+	}
+	unconfirmed, err := r.ListUnconfirmed(ctx, 10)
+	if err != nil || len(unconfirmed) != 1 || unconfirmed[0].ID != s.ID {
+		t.Fatalf("ListUnconfirmed = %+v, %v; want only the marked session", unconfirmed, err)
+	}
+	if unconfirmed, _ = r.ListUnconfirmed(ctx, 0); len(unconfirmed) != 0 {
+		t.Errorf("ListUnconfirmed limit 0 = %d rows", len(unconfirmed))
+	}
+
+	k1, k2 := uuid.New(), uuid.New()
+	for _, k := range []uuid.UUID{k1, k2, k1} {
+		if err := r.AddPendingKey(ctx, s.ID, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ = r.GetByQueuedStart(ctx, mark)
+	if len(got.PendingKeyIDs) != 2 || got.PendingKeyIDs[0] != k1 || got.PendingKeyIDs[1] != k2 {
+		t.Fatalf("PendingKeyIDs = %v, want [%v %v] (k1 added twice, once kept)", got.PendingKeyIDs, k1, k2)
+	}
+	if err := r.ClearPendingKeys(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = r.GetByQueuedStart(ctx, mark); len(got.PendingKeyIDs) != 0 {
+		t.Errorf("after ClearPendingKeys = %v, want none", got.PendingKeyIDs)
+	}
+
+	// Once it has a loom ID the session is confirmed and no longer listed.
+	if err := r.SetLoomSessionID(ctx, s.ID, 42); err != nil {
+		t.Fatal(err)
+	}
+	if unconfirmed, _ = r.ListUnconfirmed(ctx, 10); len(unconfirmed) != 0 {
+		t.Errorf("ListUnconfirmed after SetLoomSessionID = %+v, want none", unconfirmed)
+	}
+
+	// An ended session is not listed either, and End empties the pending keys.
+	other := &model.LoomSession{ID: uuid.New(), WorkItemID: w.I3, LoomWorkspace: "ws", Title: "t", Status: model.LoomSessionStarting, QueuedStartID: &mark}
+	if err := r.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AddPendingKey(ctx, other.ID, k1); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = r.GetByQueuedStart(ctx, mark); got.ID != other.ID {
+		t.Errorf("GetByQueuedStart with two marked rows = %v, want the newest %v", got.ID, other.ID)
+	}
+	if err := r.End(ctx, other.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if unconfirmed, _ = r.ListUnconfirmed(ctx, 10); len(unconfirmed) != 0 {
+		t.Errorf("ListUnconfirmed after End = %+v, want none", unconfirmed)
+	}
+	if got, _ = r.GetByQueuedStart(ctx, mark); got.ID != other.ID || got.EndedAt == nil || len(got.PendingKeyIDs) != 0 {
+		t.Errorf("an ended session = %+v, want found (ended or not) with no pending keys", got)
+	}
+}
+
+// EndClose and EndGone empty the pending keys as End does.
+func TestDB_LoomSession_EndersEmptyPendingKeys(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+	closeErr := "x"
+
+	for name, end := range map[string]func(id uuid.UUID) error{
+		"EndClose": func(id uuid.UUID) error { return r.EndClose(ctx, id, model.LoomCloseStepClosed, &closeErr, time.Now()) },
+		"EndGone":  func(id uuid.UUID) error { return r.EndGone(ctx, id, time.Now()) },
+	} {
+		item := w.I1
+		if name == "EndGone" {
+			item = w.I2
+		}
+		id := seedLoomSession(t, db, item)
+		if err := r.AddPendingKey(ctx, id, uuid.New()); err != nil {
+			t.Fatal(err)
+		}
+		if err := end(id); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := r.GetForItem(ctx, id, item)
+		if err != nil || got.EndedAt == nil || len(got.PendingKeyIDs) != 0 {
+			t.Errorf("%s: session = %+v, %v; want ended with no pending keys", name, got, err)
+		}
+	}
+}
+
+// LoomSessionIDHeld sees every other row's loom ID, ended or not, and never the
+// asking row's own; AddPendingKey leaves an ended session alone; RemovePendingKey
+// drops one key.
+func TestDB_LoomSession_IDHeldAndPendingKeyWrites(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	holder := seedLoomSession(t, db, w.I1)
+	if err := r.SetLoomSessionID(ctx, holder, 5); err != nil {
+		t.Fatal(err)
+	}
+	asker := seedLoomSession(t, db, w.I2)
+	for _, c := range []struct {
+		loomID int64
+		except uuid.UUID
+		want   bool
+	}{{5, asker, true}, {5, holder, false}, {6, asker, false}} {
+		if got, err := r.LoomSessionIDHeld(ctx, c.loomID, c.except); err != nil || got != c.want {
+			t.Errorf("LoomSessionIDHeld(%d, except %v) = %v, %v; want %v", c.loomID, c.except, got, err, c.want)
+		}
+	}
+	if err := r.End(ctx, holder, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.LoomSessionIDHeld(ctx, 5, asker); err != nil || !got {
+		t.Errorf("LoomSessionIDHeld of an ended row's ID = %v, %v; want held", got, err)
+	}
+
+	if err := r.AddPendingKey(ctx, holder, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.GetForItem(ctx, holder, w.I1); len(got.PendingKeyIDs) != 0 {
+		t.Errorf("an ended session's PendingKeyIDs after AddPendingKey = %v, want none", got.PendingKeyIDs)
+	}
+
+	// RemovePendingKey drops one key and keeps the others in order.
+	k1, k2, k3 := uuid.New(), uuid.New(), uuid.New()
+	for _, k := range []uuid.UUID{k1, k2, k3} {
+		if err := r.AddPendingKey(ctx, asker, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range []uuid.UUID{k2, uuid.New()} {
+		if err := r.RemovePendingKey(ctx, asker, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := r.GetForItem(ctx, asker, w.I2); len(got.PendingKeyIDs) != 2 || got.PendingKeyIDs[0] != k1 || got.PendingKeyIDs[1] != k3 {
+		t.Errorf("PendingKeyIDs after RemovePendingKey = %v, want [%v %v]", got.PendingKeyIDs, k1, k3)
 	}
 }

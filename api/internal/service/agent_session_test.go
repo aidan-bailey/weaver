@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -52,6 +53,8 @@ type asFakeSessions struct {
 	failCloseQueue                   *asFakeQueue // when set, FailClose fails the start waiting on the row, as the statement does
 	createCalls                      int          // Create calls, including refused ones
 	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
+	heldErr                          error        // returned by LoomSessionIDHeld when set
+	addPendingErr                    error        // returned by AddPendingKey when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -103,7 +106,7 @@ func (f *asFakeSessions) SetSyncError(_ context.Context, id uuid.UUID, key strin
 func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	r := f.rows[id]
 	if r.EndedAt == nil {
-		r.EndedAt, r.APIKeyID = &at, nil
+		r.EndedAt, r.APIKeyID, r.PendingKeyIDs = &at, nil, nil
 	}
 	return nil
 }
@@ -257,7 +260,7 @@ func (f *asFakeSessions) SetArchived(_ context.Context, id uuid.UUID, zipKey *st
 func (f *asFakeSessions) EndClose(_ context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error {
 	r := f.rows[id]
 	if r.EndedAt == nil {
-		r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, closeErr
+		r.EndedAt, r.APIKeyID, r.PendingKeyIDs, r.CloseStep, r.CloseError = &at, nil, nil, &step, closeErr
 	}
 	return nil
 }
@@ -271,7 +274,7 @@ func (f *asFakeSessions) EndGone(_ context.Context, id uuid.UUID, at time.Time) 
 	if r.ArchivedAt != nil {
 		step, errp = model.LoomCloseStepClosed, nil
 	}
-	r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, errp
+	r.EndedAt, r.APIKeyID, r.PendingKeyIDs, r.CloseStep, r.CloseError = &at, nil, nil, &step, errp
 	return nil
 }
 func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
@@ -280,6 +283,84 @@ func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*m
 		return &cp, nil
 	}
 	return nil, model.ErrNotFound
+}
+
+// GetByQueuedStart returns the newest row carrying the mark, the higher ID on a
+// tie, as the repository's ORDER BY created_at DESC, id DESC does.
+func (f *asFakeSessions) GetByQueuedStart(_ context.Context, queuedStartID uuid.UUID) (*model.LoomSession, error) {
+	var best *model.LoomSession
+	for _, r := range f.rows {
+		if r.QueuedStartID == nil || *r.QueuedStartID != queuedStartID {
+			continue
+		}
+		if best == nil || r.CreatedAt.After(best.CreatedAt) ||
+			(r.CreatedAt.Equal(best.CreatedAt) && bytes.Compare(r.ID[:], best.ID[:]) > 0) {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil, model.ErrNotFound
+	}
+	cp := *best
+	return &cp, nil
+}
+
+// ListUnconfirmed returns the marked rows with no loom ID that have not ended,
+// oldest first, as the repository does.
+func (f *asFakeSessions) ListUnconfirmed(_ context.Context, limit int) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.QueuedStartID != nil && r.LoomSessionID == nil && r.EndedAt == nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// AddPendingKey appends keyID to a row that has not ended, unless it has it.
+func (f *asFakeSessions) AddPendingKey(_ context.Context, id, keyID uuid.UUID) error {
+	if f.addPendingErr != nil {
+		return f.addPendingErr
+	}
+	if r := f.rows[id]; r != nil && r.EndedAt == nil && !slices.Contains(r.PendingKeyIDs, keyID) {
+		r.PendingKeyIDs = append(r.PendingKeyIDs, keyID)
+	}
+	return nil
+}
+
+func (f *asFakeSessions) RemovePendingKey(_ context.Context, id, keyID uuid.UUID) error {
+	if r := f.rows[id]; r != nil {
+		r.PendingKeyIDs = slices.DeleteFunc(slices.Clone(r.PendingKeyIDs), func(k uuid.UUID) bool { return k == keyID })
+	}
+	return nil
+}
+
+func (f *asFakeSessions) LoomSessionIDHeld(_ context.Context, loomID int64, except uuid.UUID) (bool, error) {
+	if f.heldErr != nil {
+		return false, f.heldErr
+	}
+	for id, r := range f.rows {
+		if id != except && r.LoomSessionID != nil && *r.LoomSessionID == loomID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (f *asFakeSessions) ClearPendingKeys(_ context.Context, id uuid.UUID) error {
+	if r := f.rows[id]; r != nil {
+		r.PendingKeyIDs = nil
+	}
+	return nil
 }
 func (f *asFakeSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
 	var out []model.LoomSession
@@ -486,6 +567,22 @@ type asFakeLoom struct {
 	archiveErr  error
 	killErr     error
 	turnsErr    error
+
+	// queued-start confirmation
+	found     []loom.FoundSession
+	findErr   error
+	findCalls [][2]string // workspace, title per FindSessions call
+	resumeErr error
+	resumed   []int64
+}
+
+func (f *asFakeLoom) FindSessions(_ context.Context, workspace, title string) ([]loom.FoundSession, error) {
+	f.findCalls = append(f.findCalls, [2]string{workspace, title})
+	return f.found, f.findErr
+}
+func (f *asFakeLoom) Resume(_ context.Context, id int64) error {
+	f.resumed = append(f.resumed, id)
+	return f.resumeErr
 }
 
 func (f *asFakeLoom) called(name string) int {
@@ -769,11 +866,13 @@ func (e *asEnv) starter(role string) *model.AuthInfo {
 // repository's, Upsert refuses a starting row and CancelQueued deletes only a
 // queued one.
 type asFakeQueue struct {
-	rows      map[uuid.UUID]*model.AgentQueuedStart
-	upsertErr error
+	rows          map[uuid.UUID]*model.AgentQueuedStart
+	upsertErr     error
+	upsertCtxErrs []error // ctx.Err() at each Upsert
 }
 
-func (f *asFakeQueue) Upsert(_ context.Context, q *model.AgentQueuedStart) error {
+func (f *asFakeQueue) Upsert(ctx context.Context, q *model.AgentQueuedStart) error {
+	f.upsertCtxErrs = append(f.upsertCtxErrs, ctx.Err())
 	if f.upsertErr != nil {
 		return f.upsertErr
 	}
@@ -782,6 +881,9 @@ func (f *asFakeQueue) Upsert(_ context.Context, q *model.AgentQueuedStart) error
 	}
 	cp := *q
 	cp.State = model.AgentQueuedStartQueued
+	if cp.WaitFor == "" {
+		cp.WaitFor = model.AgentQueuedStartWaitClosed // as the repository stores it
+	}
 	f.rows[q.WorkItemID] = &cp
 	q.State = cp.State
 	return nil
@@ -802,12 +904,12 @@ func (f *asFakeQueue) GetForItem(_ context.Context, itemID uuid.UUID) (*model.Ag
 	return nil, model.ErrNotFound
 }
 
-// ListDue returns the queued rows and the starting ones last touched before
-// staleBefore, oldest first, as the repository does.
-func (f *asFakeQueue) ListDue(_ context.Context, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
+// ListDue returns the queued rows whose next attempt is due and the starting
+// ones last touched before staleBefore, oldest first, as the repository does.
+func (f *asFakeQueue) ListDue(_ context.Context, now, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
 	var out []model.AgentQueuedStart
 	for _, r := range f.rows {
-		if r.State == model.AgentQueuedStartQueued ||
+		if (r.State == model.AgentQueuedStartQueued && (r.NextAttemptAt == nil || !r.NextAttemptAt.After(now))) ||
 			(r.State == model.AgentQueuedStartStarting && r.UpdatedAt.Before(staleBefore)) {
 			out = append(out, *r)
 		}
@@ -851,11 +953,32 @@ func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.
 	return nil
 }
 
+// Retry puts a row back to queued after a transient failure, as the repository
+// does: a failed row is skipped, and the first give-up time sticks.
+func (f *asFakeQueue) Retry(_ context.Context, id uuid.UUID, key string, next, until, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State != model.AgentQueuedStartFailed {
+		r.State, r.Attempts, r.NextAttemptAt, r.RetryError, r.UpdatedAt = model.AgentQueuedStartQueued, r.Attempts+1, &next, &key, at
+		if r.RetryUntil == nil {
+			r.RetryUntil = &until
+		}
+	}
+	return nil
+}
+
+// Release puts a starting row back to queued and changes nothing else.
+func (f *asFakeQueue) Release(_ context.Context, id uuid.UUID, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State == model.AgentQueuedStartStarting {
+		r.State, r.UpdatedAt = model.AgentQueuedStartQueued, at
+	}
+	return nil
+}
+
 // failWaitingOn fails the queued start waiting for session id to close, with
 // queued_start_close_failed.
 func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {
 	for _, r := range f.rows {
-		if r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued {
+		if r.AfterSessionID != nil && *r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued &&
+			r.WaitFor != model.AgentQueuedStartWaitReady {
 			return f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
 		}
 	}
@@ -2210,5 +2333,116 @@ func TestAgentLaunchOptions_ReportsRepository(t *testing.T) {
 	}
 	if len(e.loom.launchFor) != 1 || e.loom.launchFor[0] != "home-ws" {
 		t.Fatalf("launch defaults asked of %v", e.loom.launchFor)
+	}
+}
+
+// --- a workflow start that gets no clear answer from loom ---
+
+func TestStart_MarkedRowCarriesTheQueuedStartID(t *testing.T) {
+	e := newASEnv(t)
+	id := uuid.New()
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := e.sessions.rows[row.ID]
+	if stored.QueuedStartID == nil || *stored.QueuedStartID != id {
+		t.Fatalf("stored row's queued start ID %v, want %v", stored.QueuedStartID, id)
+	}
+}
+
+func TestStart_NeverConnected_UndoesAndSaysSo(t *testing.T) {
+	id := uuid.New()
+	for name, mark := range map[string]*uuid.UUID{"marked": &id, "unmarked": nil} {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			e.loom.createErr = loom.ErrNotSent
+			_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: mark})
+			if !isStartNotSent(err) || isStartUnconfirmed(err) || asKey(err) != "loom_unreachable" {
+				t.Fatalf("got %v (key %q)", err, asKey(err))
+			}
+			if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+				t.Fatalf("rows %d, revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+			}
+		})
+	}
+}
+
+func TestStart_Unconfirmed_KeepsRowAndKeyForAWorkflowStart(t *testing.T) {
+	e := newASEnv(t)
+	id := uuid.New()
+	e.loom.createErr = loom.ErrUnreachable
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &id})
+	if !isStartUnconfirmed(err) || isStartNotSent(err) || asKey(err) != "loom_unreachable" {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+	if len(e.sessions.rows) != 1 {
+		t.Fatalf("rows %d, want the one kept", len(e.sessions.rows))
+	}
+	for _, r := range e.sessions.rows {
+		if r.EndedAt != nil || r.LoomSessionID != nil || r.APIKeyID == nil || r.QueuedStartID == nil || *r.QueuedStartID != id {
+			t.Fatalf("kept row %+v", r)
+		}
+	}
+	if len(e.keys.revoked) != 0 || len(e.loom.killed) != 0 || len(e.sessions.deleted) != 0 {
+		t.Fatalf("revoked %v, killed %v, deleted %v", e.keys.revoked, e.loom.killed, e.sessions.deleted)
+	}
+}
+
+func TestStart_Unconfirmed_HandStartStillUndoes(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = loom.ErrUnreachable
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if isStartUnconfirmed(err) || isStartNotSent(err) || asKey(err) != "loom_unreachable" {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+		t.Fatalf("rows %d, revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+	}
+}
+
+func TestStart_Refused_UndoesEvenWhenMarked(t *testing.T) {
+	e := newASEnv(t)
+	id := uuid.New()
+	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "x"}
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &id})
+	if asKey(err) != "loom_rejected" || isStartUnconfirmed(err) || isStartNotSent(err) {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+		t.Fatalf("rows %d, revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+	}
+}
+
+func TestSync_LeavesAMarkedStartingRowAlone(t *testing.T) {
+	e := newASEnv(t)
+	unmarked := e.seedRow(nil, e.now.Add(-6*time.Minute))
+	marked := e.seedRow(nil, e.now.Add(-6*time.Minute))
+	id := uuid.New()
+	marked.QueuedStartID = &id
+	if err := e.svc.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if unmarked.EndedAt == nil || marked.EndedAt != nil {
+		t.Fatalf("unmarked ended %v, marked ended %v", unmarked.EndedAt, marked.EndedAt)
+	}
+}
+
+func TestEnd_RevokesPendingKeys(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	p1, p2 := uuid.New(), uuid.New()
+	e.sessions.rows[row.ID].PendingKeyIDs = []uuid.UUID{p1, p2}
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := map[uuid.UUID]bool{*row.APIKeyID: true, p1: true, p2: true}
+	if len(e.keys.revoked) != 3 {
+		t.Fatalf("revoked %v, want 3 keys", e.keys.revoked)
+	}
+	for _, k := range e.keys.revoked {
+		if !want[k] {
+			t.Errorf("revoked unexpected key %v", k)
+		}
 	}
 }

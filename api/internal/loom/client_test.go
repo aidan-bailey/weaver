@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stub answers each "METHOD /path" with a status and body, and records the
@@ -511,6 +512,155 @@ func TestConnectWeaver_RefusedIsRejectedWithoutTheKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SECRET") {
 		t.Errorf("error carries the key: %v", err)
+	}
+}
+
+// hijackClose answers a request by closing its connection with no response.
+func hijackClose(w http.ResponseWriter, _ *http.Request) {
+	conn, _, err := w.(http.Hijacker).Hijack()
+	if err == nil {
+		_ = conn.Close()
+	}
+}
+
+func TestClient_NeverConnectedIsErrNotSent(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	c := New(srv.URL, "secret")
+	srv.Close()
+	_, err := c.Create(context.Background(), CreateRequest{Workspace: "w", Title: "t", Prompt: "p"})
+	if !errors.Is(err, ErrNotSent) || !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestClient_DroppedAfterSendIsNotErrNotSent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(hijackClose))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "secret")
+	_, err := c.Create(context.Background(), CreateRequest{Workspace: "w", Title: "t", Prompt: "p"})
+	if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestClient_5xxIsNotErrNotSent(t *testing.T) {
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions", 502, `bad gateway`)
+	s.on("POST", "/api/v1/sessions/7/send", 502, `bad gateway`)
+	_, err := c.Create(context.Background(), CreateRequest{Workspace: "w", Title: "t", Prompt: "p"})
+	if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("create: %v", err)
+	}
+	err = c.Send(context.Background(), 7, json.RawMessage(`{}`))
+	if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("send: %v", err)
+	}
+}
+
+func TestClient_TimeoutAfterSendIsNotErrNotSent(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	c := New(srv.URL, "secret")
+	c.createHTTP.Timeout = 50 * time.Millisecond
+	_, err := c.Create(context.Background(), CreateRequest{Workspace: "w", Title: "t", Prompt: "p"})
+	if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestClient_DeadPooledConnectionIsNotErrNotSent(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls > 1 {
+			hijackClose(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"Running"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "secret")
+	if _, _, err := c.Session(context.Background(), 7); err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	srv.CloseClientConnections()
+	err := c.Send(context.Background(), 7, json.RawMessage(`{"text":"hi"}`))
+	if !errors.Is(err, ErrUnreachable) || errors.Is(err, ErrNotSent) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestClient_FindSessions(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotQuery url.Values
+	body := `[{"id":7,"created_at":"2026-12-12T10:00:00.25Z"}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotQuery = r.Method, r.URL.Path, r.URL.Query()
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "secret")
+	got, err := c.FindSessions(context.Background(), "ws", "[P-1] T")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != "GET" || gotPath != "/api/v1/sessions" || gotQuery.Get("workspace") != "ws" || gotQuery.Get("title") != "[P-1] T" {
+		t.Fatalf("request %s %s %v", gotMethod, gotPath, gotQuery)
+	}
+	want := time.Date(2026, 12, 12, 10, 0, 0, 250_000_000, time.UTC)
+	if len(got) != 1 || got[0].ID != 7 || !got[0].CreatedAt.Equal(want) {
+		t.Fatalf("got %+v", got)
+	}
+	body = `[]`
+	got, err = c.FindSessions(context.Background(), "ws", "[P-1] T")
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("empty: %#v %v", got, err)
+	}
+	body = `null`
+	got, err = c.FindSessions(context.Background(), "ws", "[P-1] T")
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("null: %#v %v", got, err)
+	}
+}
+
+func TestClient_FindSessions_Unsupported(t *testing.T) {
+	status := http.StatusNotFound
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, "secret")
+	for _, st := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		status = st
+		_, err := c.FindSessions(context.Background(), "ws", "t")
+		if !errors.Is(err, ErrLookupUnsupported) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrUnreachable) {
+			t.Fatalf("status %d: %v", st, err)
+		}
+	}
+}
+
+func TestClient_Resume(t *testing.T) {
+	ctx := context.Background()
+	s, c := newStub(t)
+	s.on("POST", "/api/v1/sessions/7/resume", 200, `{}`)
+	if err := c.Resume(ctx, 7); err != nil {
+		t.Fatalf("resume 200: %v", err)
+	}
+	s.on("POST", "/api/v1/sessions/7/resume", 503, `{"error":"busy"}`)
+	if err := c.Resume(ctx, 7); !errors.Is(err, ErrNotFinished) {
+		t.Fatalf("resume 503: %v", err)
+	}
+	s.on("POST", "/api/v1/sessions/7/resume", 409, `{"error":"the session is not paused (Running)"}`)
+	var rej *RejectedError
+	if err := c.Resume(ctx, 7); !errors.As(err, &rej) || rej.Status != 409 {
+		t.Fatalf("resume 409: %v", err)
 	}
 }
 

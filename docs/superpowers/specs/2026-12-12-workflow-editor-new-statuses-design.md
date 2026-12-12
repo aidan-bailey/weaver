@@ -60,6 +60,15 @@ every system workflow (`w.project_id IS NULL`) instead of only the built-in ones
 In Progress as the pool's `in_progress`. Both pool endpoints (`GET /api/v1/admin/workflows/statuses`
 and the project one) use it, so both editors see the change.
 
+The project endpoint feeds more than the project editor (found in the whole-branch review; implementer's
+ruling, open to the owner): the list pages' default open-status filter and status filter
+(`useProjectItemsView`), the list page's bulk status move, the queue, watchlist and graph pages, and MCP's
+`get_projects` and `find_items` status resolution. The wider pool is kept for them too. Once a project uses
+Dev Workflow (ADEVT-754), its `triage` and `design` items would otherwise drop out of the default filter and
+`find_items`. Statuses a project's workflows don't use already appear there today (ticket statuses in a
+task-only project). The cost: more of them do, and a project-only status that shares its name with a later
+custom system status takes that row's category in those views.
+
 ### Web: the logic module
 
 `web/src/utils/workflowStatusDraft.ts`, pure, with `workflowStatusDraft.test.ts` beside it:

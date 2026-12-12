@@ -906,6 +906,31 @@ func TestQueuedStart_HomeRepoSwitch(t *testing.T) {
 func qsNotSent() error     { return fmt.Errorf("%w: %w", errStartNotSent, errLoomUnreachable()) }
 func qsUnconfirmed() error { return fmt.Errorf("%w: %w", errStartUnconfirmed, errLoomUnreachable()) }
 
+// qsLookupFailed is ConfirmStart's error for a lookup loom answered with err.
+func qsLookupFailed(err error) error { return fmt.Errorf("%w: %w", errLookupFailed, err) }
+
+// qsRetries is a queue that counts its Retry calls.
+type qsRetries struct {
+	*asFakeQueue
+	n int
+}
+
+func (f *qsRetries) Retry(ctx context.Context, id uuid.UUID, key string, next, until, at time.Time) error {
+	f.n++
+	return f.asFakeQueue.Retry(ctx, id, key, next, until, at)
+}
+
+// qsFails is a queue that counts its Fail calls.
+type qsFails struct {
+	*asFakeQueue
+	n int
+}
+
+func (f *qsFails) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	f.n++
+	return f.asFakeQueue.Fail(ctx, id, key, at)
+}
+
 // state is the item's queued start, or nil once deleted.
 func (x *qsTest) state() *model.AgentQueuedStart { return x.queue.rows[x.item.ID] }
 
@@ -995,7 +1020,7 @@ func TestQueuedStart_UnauthorizedForAnHourFailsWithIt(t *testing.T) {
 	x := newQSTest(t)
 	t0 := x.now
 	own := x.addOwn(x.now.Add(-time.Minute))
-	x.starter.confirms = []qsResult{{err: errLoomUnauthorized()}}
+	x.starter.confirms = []qsResult{{err: qsLookupFailed(errLoomUnauthorized())}}
 	var tries []time.Duration
 	for i := 0; i < 100 && x.state().State != model.AgentQueuedStartFailed; i++ {
 		before := len(x.starter.confirmCalls)
@@ -1433,5 +1458,85 @@ func TestQueuedStart_ClaimLostDoesNothing(t *testing.T) {
 				t.Errorf("row %+v, want it left queued", row)
 			}
 		})
+	}
+}
+
+// Loom refusing a fresh create, 401 included, fails the start at once.
+func TestQueuedStart_UnauthorizedStartFailsWithoutRetry(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	x.queueDep = retries
+	x.starter.err = errLoomUnauthorized()
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unauthorized" {
+		t.Fatalf("row %+v, want failed with loom_unauthorized", row)
+	}
+	if retries.n != 0 || len(x.starter.calls) != 1 {
+		t.Errorf("%d Retry calls and %d starts, want 0 and 1", retries.n, len(x.starter.calls))
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_failed:loom_unauthorized" {
+		t.Errorf("events %v", got)
+	}
+}
+
+// A lookup loom refused (400) is a failed try: retried, the own row kept.
+func TestQueuedStart_RefusedLookupRetries(t *testing.T) {
+	x := newQSTest(t)
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: qsLookupFailed(errLoomRejected(400, "bad query"))}}
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "loom_rejected" || row.Attempts != 1 {
+		t.Fatalf("row %+v, want queued to retry with loom_rejected", row)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row kept", x.starter.discards)
+	}
+}
+
+// Loom refusing the create again with a 401 (not a lookup) fails the start and
+// leaves the own row to the sweep.
+func TestQueuedStart_UnauthorizedCreateAgainFails(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	x.queueDep = retries
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: errLoomUnauthorized()}}
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != "loom_unauthorized" {
+		t.Fatalf("row %+v, want failed with loom_unauthorized", row)
+	}
+	if retries.n != 0 {
+		t.Errorf("%d Retry calls, want none", retries.n)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row left to the sweep", x.starter.discards)
+	}
+}
+
+// A session that exists is never reported as failed: an own row with a loom ID
+// finishes the start even past its give-up time.
+func TestQueuedStart_OwnRowWithALoomIDPastTheLimitFinishes(t *testing.T) {
+	x := newQSTest(t)
+	fails := &qsFails{asFakeQueue: x.queue}
+	x.queueDep = fails
+	own := x.addOwn(x.now.Add(-time.Hour))
+	loomID := int64(12)
+	own.LoomSessionID = &loomID
+	until, key := x.now.Add(-time.Minute), "loom_unreachable"
+	x.q.RetryUntil, x.q.Attempts, x.q.RetryError = &until, 12, &key
+	x.advance()
+	x.advance()
+
+	if fails.n != 0 || x.state() != nil {
+		t.Fatalf("%d Fail calls, row %+v, want no Fail and the row gone", fails.n, x.state())
+	}
+	if got := x.eventNames(x.item.ID); strings.Join(got, ",") != "transition_action_run:started" {
+		t.Errorf("events %v, want the start recorded once", got)
+	}
+	if len(x.starter.discards) != 0 || len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
+		t.Errorf("discards %v, %d starts, %d confirms, want none", x.starter.discards, len(x.starter.calls), len(x.starter.confirmCalls))
 	}
 }

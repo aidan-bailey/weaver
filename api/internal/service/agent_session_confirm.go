@@ -19,6 +19,11 @@ import (
 // reason such a start fails with.
 var errLookupUnsupported = errors.New("loom cannot look sessions up")
 
+// errLookupFailed is a lookup of loom's sessions that failed for any other
+// reason (never connected, no clear answer, refused): a failed try, unlike a
+// refused create. It is joined to loom's keyed error.
+var errLookupFailed = errors.New("looking loom's sessions up failed")
+
 // ConfirmCreate is what ConfirmStart needs to create the session again when
 // loom has none: the mover, the item, and the start's input, as for Start.
 type ConfirmCreate struct {
@@ -48,8 +53,9 @@ type ConfirmCreate struct {
 //
 // A revoked new key leaves the pending list.
 //
-// A failed lookup returns errLookupUnsupported for a loom without the lookup,
-// else loom's keyed error. A session loom has but the row failed to record
+// A failed lookup, the first or the one after a 409, returns
+// errLookupUnsupported for a loom without the lookup, else errLookupFailed
+// joined to loom's keyed error. A session loom has but the row failed to record
 // returns errStartUnconfirmed, so the next try looks it up again. No session
 // is ever killed.
 func (s *AgentSessionService) ConfirmStart(ctx context.Context, row *model.LoomSession, create *ConfirmCreate) (adopted bool, err error) {
@@ -94,7 +100,7 @@ func (s *AgentSessionService) findStarted(ctx context.Context, row *model.LoomSe
 		if errors.Is(err, loom.ErrLookupUnsupported) {
 			return nil, fmt.Errorf("%w: %w", errLookupUnsupported, errLoomUnreachable())
 		}
-		return nil, loomError(err)
+		return nil, fmt.Errorf("%w: %w", errLookupFailed, loomError(err))
 	}
 	since := row.CreatedAt.Truncate(time.Second)
 	var best *loom.FoundSession

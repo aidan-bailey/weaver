@@ -209,8 +209,8 @@ func TestConfirmStart_409AndNothingFoundIsRejected(t *testing.T) {
 	e := newConfirmEnv(t)
 	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
 	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
-	if adopted || asKey(err) != "loom_rejected" {
-		t.Fatalf("ConfirmStart = %v, %v (key %q); want loom_rejected", adopted, err, asKey(err))
+	if adopted || asKey(err) != "loom_rejected" || errors.Is(err, errLookupFailed) {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want a refused create, loom_rejected", adopted, err, asKey(err))
 	}
 	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
 	if e.sessions.rows[e.row.ID] == nil || e.row.LoomSessionID != nil || len(e.sessions.deleted) != 0 {
@@ -223,8 +223,8 @@ func TestConfirmStart_409ThenLookupFails(t *testing.T) {
 	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "title taken"}
 	e.loom.onCreate = func() { e.loom.findErr = loom.ErrUnreachable }
 	adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
-	if adopted || asKey(err) != "loom_unreachable" {
-		t.Fatalf("ConfirmStart = %v, %v (key %q); want loom_unreachable", adopted, err, asKey(err))
+	if adopted || asKey(err) != "loom_unreachable" || !errors.Is(err, errLookupFailed) {
+		t.Fatalf("ConfirmStart = %v, %v (key %q); want a failed lookup, loom_unreachable", adopted, err, asKey(err))
 	}
 	e.keysAre(t, nil, []uuid.UUID{e.minted(t)})
 }
@@ -322,6 +322,7 @@ func TestConfirmStart_LookupErrors(t *testing.T) {
 	}{
 		"unsupported":  {loom.ErrLookupUnsupported, true, "loom_unreachable"},
 		"unreachable":  {loom.ErrUnreachable, false, "loom_unreachable"},
+		"not sent":     {loom.ErrNotSent, false, "loom_unreachable"},
 		"unauthorized": {loom.ErrUnauthorized, false, "loom_unauthorized"},
 		"rejected":     {&loom.RejectedError{Status: 400, Message: "x"}, false, "loom_rejected"},
 	} {
@@ -331,6 +332,10 @@ func TestConfirmStart_LookupErrors(t *testing.T) {
 			adopted, err := e.svc.ConfirmStart(context.Background(), e.arg(), e.create())
 			if adopted || errors.Is(err, errLookupUnsupported) != c.unsupported || asKey(err) != c.key {
 				t.Fatalf("ConfirmStart = %v, %v (key %q); want unsupported %v, key %q", adopted, err, asKey(err), c.unsupported, c.key)
+			}
+			// Every failed lookup but an unsupported one is a failed try.
+			if errors.Is(err, errLookupFailed) == c.unsupported {
+				t.Fatalf("ConfirmStart = %v; lookup failed %v, want %v", err, errors.Is(err, errLookupFailed), !c.unsupported)
 			}
 			if len(e.loom.created) != 0 || len(e.keys.minted) != 0 {
 				t.Fatalf("created %d, minted %d", len(e.loom.created), len(e.keys.minted))

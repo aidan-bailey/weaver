@@ -184,13 +184,14 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 	if !ok {
 		return
 	}
-	if q.RetryUntil != nil && !s.d.Now().UTC().Before(*q.RetryUntil) {
-		s.giveUp(ctx, q, own)
+	if own != nil && own.LoomSessionID != nil {
+		// Someone adopted or finished the start: it worked, even past its
+		// give-up time. A session that exists is never reported as failed.
+		s.finish(ctx, q, own.ID, own.CreatedAt)
 		return
 	}
-	if own != nil && own.LoomSessionID != nil {
-		// Someone adopted or finished the start: it worked.
-		s.finish(ctx, q, own.ID, own.CreatedAt)
+	if q.RetryUntil != nil && !s.d.Now().UTC().Before(*q.RetryUntil) {
+		s.giveUp(ctx, q, own)
 		return
 	}
 	if q.WaitFor == model.AgentQueuedStartWaitReady {
@@ -374,7 +375,9 @@ func (s *QueuedStartService) notReadyReason(ctx context.Context, q *model.AgentQ
 
 // tryFailed settles a try that did not start the session (err nil: loom has
 // none, and nothing was created). own is the start's marked row, or nil when
-// the try was a Start.
+// the try was a Start. A create that never connected or got no clear answer,
+// a failed lookup and loom unreachable are failed tries, retried; a create
+// loom refused (401 included) fails the start.
 func (s *QueuedStartService) tryFailed(ctx context.Context, q *model.AgentQueuedStart, own *model.LoomSession, err error) {
 	logger := log.Ctx(ctx)
 	if errors.Is(err, errLookupUnsupported) {
@@ -387,16 +390,13 @@ func (s *QueuedStartService) tryFailed(ctx context.Context, q *model.AgentQueued
 	}
 	key, params := model.ErrorKey(err)
 	switch {
-	case err == nil, isStartNotSent(err), isStartUnconfirmed(err):
+	case err == nil, errors.Is(err, errLookupFailed), isStartNotSent(err), isStartUnconfirmed(err), key == "loom_unreachable":
 		if key == "" {
 			key = "loom_unreachable"
 		}
 		if err != nil {
 			logger.Warn().Err(err).Msg("queued agent start: a try failed; retrying")
 		}
-		s.retry(ctx, q, key)
-	case key == "loom_unreachable", key == "loom_unauthorized":
-		logger.Warn().Err(err).Msg("queued agent start: a try failed; retrying")
 		s.retry(ctx, q, key)
 	case key == "agent_session_active":
 		// A session already runs (a hand Start won the race): the start is
@@ -406,8 +406,9 @@ func (s *QueuedStartService) tryFailed(ctx context.Context, q *model.AgentQueued
 		logger.Error().Err(err).Msg("queued agent start: starting the session")
 		s.fail(ctx, q, reasonTransitionDispatchError, nil)
 	default:
-		// Loom refused the create again: the unconfirmed row goes. A failed
-		// check leaves it to the unconfirmed sweep.
+		// A refused create or a failed check fails the start. Loom refusing a
+		// create again (loom_rejected) also discards the unconfirmed row; any
+		// other failure leaves it to the unconfirmed sweep.
 		if s.fail(ctx, q, key, params) && key == "loom_rejected" && own != nil {
 			s.d.Starter.DiscardUnconfirmed(ctx, own)
 		}

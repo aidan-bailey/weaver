@@ -5,6 +5,7 @@ import {
   closeAgentSession,
   copyAgentNow,
   getAgentLaunchOptions,
+  getAgentDiff,
   getAgentMockup,
   getAgentSession,
   getArchivedChat,
@@ -30,6 +31,7 @@ import {
   agentSessionQueryKey,
   sessionsByItem,
 } from '@/utils/agentSession'
+import { agentDiffQueryKey } from '@/utils/agentChanges'
 import { agentMockupQueryKey } from '@/utils/agentMockup'
 import { namespacedKey } from '@/utils/namespacedKey'
 import { needsYouBadge } from '@/utils/needsYou'
@@ -251,6 +253,25 @@ export function useAgentMockup(projectKey: string, itemNumber: number, opts: { s
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+  })
+}
+
+/**
+ * The session's diff against its base commit. It has no `enabled` flag: it reads while its component is mounted, and
+ * the component mounts only while the Changes tab shows. Its key sits outside `projects` and the session view's key,
+ * so the broad invalidations under those never refetch a large diff; only the component's `refetch` (a changed
+ * count, a stopped session, the reload button) reads it again, and a mount always does.
+ */
+export function useAgentDiff(projectKey: string, itemNumber: number, namespace?: string) {
+  return useQuery({
+    queryKey: agentDiffQueryKey(projectKey, itemNumber, namespace),
+    queryFn: () => getAgentDiff(projectKey, itemNumber, namespace),
+    staleTime: Infinity,
+    retry: false,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: 'always',
   })
 }
 

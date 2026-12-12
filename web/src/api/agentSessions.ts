@@ -1,6 +1,6 @@
 import { isAxiosError } from 'axios'
 import { api, nsPrefix } from './client'
-import type { AnswerBody, Session, Turn, Turns, TurnsParams } from './loomTypes'
+import type { AnswerBody, Patch, Session, Turn, Turns, TurnsParams } from './loomTypes'
 import type { AgentEnvOption } from './agentEnvTypes'
 
 interface DataResponse<T> {
@@ -292,6 +292,12 @@ export interface MockupPage {
 /** The session's brainstorm companion page (session-written HTML: draw it only through `mockupFrameProps`). */
 export async function getAgentMockup(projectKey: string, itemNumber: number, namespace?: string): Promise<MockupPage> {
   const res = await api.get<DataResponse<MockupPage>>(`${sessionPath(projectKey, itemNumber, namespace)}/mockup`)
+  return res.data.data
+}
+
+/** The session's change against its base commit, as loom reads it. */
+export async function getAgentDiff(projectKey: string, itemNumber: number, namespace?: string): Promise<Patch> {
+  const res = await api.get<DataResponse<Patch>>(`${sessionPath(projectKey, itemNumber, namespace)}/diff`)
   return res.data.data
 }
 

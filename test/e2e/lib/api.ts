@@ -760,7 +760,7 @@ export async function listProjectWorkflows(
   token: string,
   projectKey: string,
   namespaceSlug = 'default',
-): Promise<{ id: string; name: string; is_default: boolean }[]> {
+): Promise<{ id: string; name: string; is_default: boolean; statuses: WorkflowStatusDetail[] }[]> {
   const res = await request.get(`${BASE_URL}/api/v1/${namespaceSlug}/projects/${projectKey}/workflows`, {
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -800,11 +800,19 @@ export async function setProjectDefaultWorkflow(
   if (!res.ok()) throw new Error(`Set project default workflow failed (${res.status()}): ${await res.text()}`);
 }
 
+/** A workflow status as the API returns it. */
+export interface WorkflowStatusDetail {
+  name: string;
+  display_name: string;
+  category: string;
+  position: number;
+}
+
 export interface WorkflowDetail {
   id: string;
   project_id?: string;
   name: string;
-  statuses: { name: string; category: string }[];
+  statuses: WorkflowStatusDetail[];
   transitions: { id: string; from_status: string; to_status: string; name?: string | null }[];
 }
 

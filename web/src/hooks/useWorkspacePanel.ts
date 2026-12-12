@@ -1,0 +1,98 @@
+import { useCallback, useEffect, useState } from 'react'
+import type { AgentSessionView } from '@/api/agentSessions'
+import {
+  NO_CHOICE,
+  afterMockupAppeared,
+  holdView,
+  keepWidened,
+  mockupAppeared,
+  mockupWent,
+  panelFacts,
+  panelForm,
+  panelOpen,
+  panelTabs,
+  selectedTab,
+  type HeldView,
+  type PanelChoice,
+  type PanelFacts,
+  type PanelForm,
+  type PanelTab,
+} from '@/utils/agentPanel'
+
+/** WorkspacePanel is what the Agents workspace draws the side panel from, and the actions that move it. */
+export interface WorkspacePanel {
+  facts: PanelFacts
+  tabs: PanelTab[]
+  /** The tab that shows; null while there are no tabs. */
+  tab: PanelTab | null
+  form: PanelForm
+  selectTab(tab: PanelTab): void
+  hide(): void
+  /** A header button: opens the panel on `tab` (widened below xl, where there is no side column). */
+  openFrom(tab: PanelTab): void
+  widen(): void
+  showChat(): void
+  /** The shown item's open files in the Changes tab: null until its first patch seeds them (see `AgentChanges`). */
+  changesOpen: Set<string> | null
+  setChangesOpen(open: Set<string>): void
+}
+
+/**
+ * The side panel's state for the shown item: the held view its rules read, each item's choices (kept for the page's
+ * life, across switches between agents) and the item the panel is widened for, and the Changes tab's open files, which outlive its body's mounts (a widen, a tab
+ * switch or a hide remounts it) and reset when the shown item changes. The rules are in `utils/agentPanel`;
+ * this holds the state and applies them. `view` is the shown item's session view, `xl` whether the side column fits.
+ */
+export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView | null | undefined, xl: boolean): WorkspacePanel {
+  const [held, setHeld] = useState<HeldView | null>(null)
+  const [choices, setChoices] = useState<Record<string, PanelChoice>>({})
+  const [widenedFor, setWidenedFor] = useState<string | null>(null)
+  const [openFiles, setOpenFiles] = useState<{ itemKey: string; open: Set<string> } | null>(null)
+
+  // The held view of this render. The rules below read it at once, so the render that brings a view shows no stale
+  // panel; the effect stores it and applies what an appearing mockup means (it takes the tab, one commit later).
+  const next = holdView(held, itemKey, view)
+  const facts = panelFacts(next)
+  const tabs = panelTabs(facts)
+  const choice = (itemKey && choices[itemKey]) || NO_CHOICE
+  useEffect(() => {
+    if (next === held) return
+    if (itemKey && mockupAppeared(held, next)) setChoices((c) => ({ ...c, [itemKey]: afterMockupAppeared(c[itemKey] ?? NO_CHOICE) }))
+    setHeld(next)
+  }, [next, held, itemKey])
+
+  // Widening holds for the shown item while it has a panel, and ends in the render where the tab it was set on goes
+  // (the mockup goes while the Mockup tab shows), so the Changes body never mounts widened. The state follows in an effect.
+  const endsWidened = mockupWent(held, next) && selectedTab(panelTabs(panelFacts(held)), choice.pick) === 'mockup'
+  const kept = endsWidened ? null : keepWidened(widenedFor, itemKey, tabs.length > 0)
+  useEffect(() => {
+    if (kept !== widenedFor) setWidenedFor(kept)
+  }, [kept, widenedFor])
+
+  const change = useCallback(
+    (patch: Partial<PanelChoice>) => {
+      if (!itemKey) return
+      setChoices((c) => ({ ...c, [itemKey]: { ...(c[itemKey] ?? NO_CHOICE), ...patch } }))
+    },
+    [itemKey],
+  )
+
+  return {
+    facts,
+    tabs,
+    tab: selectedTab(tabs, choice.pick),
+    form: panelForm(tabs.length > 0, panelOpen(choice, facts), xl, kept !== null),
+    selectTab: (tab) => change({ pick: tab }),
+    hide: () => change({ open: 'hidden' }),
+    openFrom: (tab) => {
+      change({ open: 'opened', pick: tab })
+      if (!xl) setWidenedFor(itemKey)
+    },
+    widen: () => setWidenedFor(itemKey),
+    showChat: () => setWidenedFor(null),
+    changesOpen: openFiles && openFiles.itemKey === itemKey ? openFiles.open : null,
+    setChangesOpen: (open) => {
+      if (itemKey) setOpenFiles({ itemKey, open })
+    },
+  }
+}

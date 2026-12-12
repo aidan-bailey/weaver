@@ -108,6 +108,7 @@ type LoomClient interface {
 	Session(ctx context.Context, id int64) (json.RawMessage, loom.SessionState, error)
 	Turns(ctx context.Context, id int64, query url.Values) (json.RawMessage, error)
 	Mockup(ctx context.Context, id int64) (json.RawMessage, error)
+	Diff(ctx context.Context, id int64) (json.RawMessage, error)
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
@@ -361,6 +362,16 @@ func errAgentSessionGone() error {
 // errAgentMockupUnavailable is loom answering 404 to the mockup read.
 func errAgentMockupUnavailable() error {
 	return model.NewKeyedError(model.ErrNotFound, "agent_mockup_unavailable", "loom can't serve this session's mockup", nil)
+}
+
+// errAgentDiffUnavailable is loom answering 404 to the diff read.
+func errAgentDiffUnavailable() error {
+	return model.NewKeyedError(model.ErrNotFound, "agent_diff_unavailable", "loom can't serve this session's diff", nil)
+}
+
+// errAgentDiffUnreadable is loom's diff arriving cut short or malformed.
+func errAgentDiffUnreadable() error {
+	return model.NewKeyedError(model.ErrUnavailable, "agent_diff_unreadable", "loom's diff is too large to read", nil)
 }
 
 func errAgentSessionActive() error {
@@ -1280,6 +1291,31 @@ func (s *AgentSessionService) Mockup(ctx context.Context, info *model.AuthInfo, 
 		return nil, errAgentMockupUnavailable()
 	}
 	if err != nil {
+		return nil, loomError(err)
+	}
+	return raw, nil
+}
+
+// Diff relays the active session's changes against its base, loom's JSON
+// unchanged. Requires owner/admin/member/viewer.
+//
+// It never ends the row, and does not use relayError, for Mockup's reason: a
+// 404 here may be a loom that lacks the diff route while the session is live.
+// loom.ErrNotFound is agent_diff_unavailable; a body that isn't valid JSON is
+// agent_diff_unreadable; a session that is really gone is ended by the session
+// read the page polls.
+func (s *AgentSessionService) Diff(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (json.RawMessage, error) {
+	row, err := s.active(ctx, info, projectKey, itemNumber, agentReadRoles)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.loom.Diff(ctx, *row.LoomSessionID)
+	switch {
+	case errors.Is(err, loom.ErrNotFound):
+		return nil, errAgentDiffUnavailable()
+	case errors.Is(err, loom.ErrInvalidBody):
+		return nil, errAgentDiffUnreadable()
+	case err != nil:
 		return nil, loomError(err)
 	}
 	return raw, nil

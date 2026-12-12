@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -305,6 +306,8 @@ type ashLoom struct {
 	turnsErr   error
 	mockupRaw  string
 	mockupErr  error
+	diffRaw    string
+	diffErr    error
 	launch     loom.LaunchDefaults
 	launchErr  error
 	created    []loom.CreateRequest
@@ -338,6 +341,12 @@ func (f *ashLoom) Mockup(context.Context, int64) (json.RawMessage, error) {
 		return nil, f.mockupErr
 	}
 	return json.RawMessage(f.mockupRaw), nil
+}
+func (f *ashLoom) Diff(context.Context, int64) (json.RawMessage, error) {
+	if f.diffErr != nil {
+		return nil, f.diffErr
+	}
+	return json.RawMessage(f.diffRaw), nil
 }
 func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
 	f.sent = string(b)
@@ -475,6 +484,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Post("/", e.h.Start)
 		r.Get("/turns", e.h.Turns)
 		r.Get("/mockup", e.h.Mockup)
+		r.Get("/diff", e.h.Diff)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
@@ -1890,6 +1900,106 @@ func TestAgentSessionHandler_Mockup_Loom404LeavesTheSessionLive(t *testing.T) {
 	w := e.serve(http.MethodGet, ashBase+"/mockup", "", viewer)
 	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_mockup_unavailable" {
 		t.Fatalf("mockup: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", viewer)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// --- diff ---
+
+const ashPatch = `{"base":"6aebaa2","files":[{"path":"a.go","old_path":"","status":"M","binary":false,"added":1,"removed":0,"hunks":[{"header":"@@ -1 +1,2 @@","lines":[" a","+b"],"cut":null}],"omitted":""}]}`
+
+func TestAgentSessionHandler_Diff(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+
+	w := e.serve(http.MethodGet, ashBase+"/diff", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("diff before start: %d %s", w.Code, w.Body.String())
+	}
+
+	e.startAgent(t)
+	e.loom.diffRaw = ashPatch
+	w = e.serve(http.MethodGet, ashBase+"/diff", "", viewer)
+	var patch struct {
+		Base  string `json:"base"`
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	srData(t, w, &patch)
+	if w.Code != http.StatusOK || patch.Base != "6aebaa2" || len(patch.Files) != 1 || patch.Files[0].Path != "a.go" {
+		t.Fatalf("diff: %d %s", w.Code, w.Body.String())
+	}
+
+	// A user with no project role is refused as the turns route refuses them.
+	stranger := e.user("")
+	turns := e.serve(http.MethodGet, ashBase+"/turns", "", stranger)
+	w = e.serve(http.MethodGet, ashBase+"/diff", "", stranger)
+	if w.Code == http.StatusOK || w.Code != turns.Code {
+		t.Fatalf("stranger: diff %d, turns %d", w.Code, turns.Code)
+	}
+}
+
+func TestAgentSessionHandler_Diff_LoomErrors(t *testing.T) {
+	rejected := &loom.RejectedError{Status: 409, Message: "the worktree is gone"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"unreachable", loom.ErrUnreachable, http.StatusServiceUnavailable, "loom_unreachable"},
+		{"unreadable", fmt.Errorf("%w: GET /sessions/1/diff", loom.ErrInvalidBody), http.StatusServiceUnavailable, "agent_diff_unreadable"},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			viewer := e.user(model.ProjectRoleViewer)
+			e.startAgent(t)
+			if tc.wantStatus == 0 {
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", viewer)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for ErrUnauthorized: %d %s", turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.diffErr = tc.err
+			w := e.serve(http.MethodGet, ashBase+"/diff", "", viewer)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("diff: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the diff route answers 404 for a session that is live, so
+// the read must not end the row the way the turns route does.
+func TestAgentSessionHandler_Diff_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	viewer := e.user(model.ProjectRoleViewer)
+	e.startAgent(t)
+	e.loom.diffErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodGet, ashBase+"/diff", "", viewer)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_diff_unavailable" {
+		t.Fatalf("diff: %d %s", w.Code, w.Body.String())
 	}
 	if row := e.onlyRow(t); row.EndedAt != nil {
 		t.Fatalf("the row was ended at %v", row.EndedAt)

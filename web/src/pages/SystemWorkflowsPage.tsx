@@ -18,12 +18,14 @@ import { Badge } from '@/components/ui/Badge'
 import { Link } from 'react-router-dom'
 import { Plus, Pencil, Trash2, ArrowRight, Check, Eye, Bot } from 'lucide-react'
 import { Tooltip } from '@/components/ui/Tooltip'
-import type { CreateWorkflowInput, WorkflowStatus, WorkflowTransition } from '@/api/workflows'
+import type { CreateWorkflowInput, WorkflowTransition } from '@/api/workflows'
 import { getLocalizedError } from '@/utils/apiError'
 import { CATEGORY_COLORS, transitionLabel } from '@/utils/workflowStatus'
 import { useTransitionActionLists } from '@/hooks/useTransitionActions'
 import { dropWarnings, type DropWarning } from '@/utils/transitionActions'
 import { TransitionBadges } from '@/components/transitionActions/TransitionBadges'
+import { WorkflowStatusesEditor } from '@/components/workflows/WorkflowStatusesEditor'
+import { firstBlankDisplayName, type StatusDraft, type TransitionDraft } from '@/utils/workflowStatusDraft'
 
 export function SystemWorkflowsPage() {
   const { t } = useTranslation()
@@ -313,19 +315,6 @@ function SystemWorkflowDetailModal({
 
 // --- Workflow Editor Modal ---
 
-interface StatusDraft {
-  name: string
-  display_name: string
-  category: 'todo' | 'in_progress' | 'done' | 'cancelled'
-  position: number
-}
-
-interface TransitionDraft {
-  from_status: string
-  to_status: string
-  name: string
-}
-
 function SystemWorkflowEditorModal({
   workflowId,
   onClose,
@@ -387,24 +376,6 @@ function SystemWorkflowEditorModal({
 
   const statusPool = availableStatuses ?? []
 
-  function toggleStatus(status: WorkflowStatus) {
-    const exists = statuses.find((s) => s.name === status.name)
-    if (exists) {
-      setStatuses(statuses.filter((s) => s.name !== status.name).map((s, i) => ({ ...s, position: i })))
-      setTransitions(transitions.filter((tr) => tr.from_status !== status.name && tr.to_status !== status.name))
-    } else {
-      setStatuses([
-        ...statuses,
-        {
-          name: status.name,
-          display_name: status.display_name,
-          category: status.category,
-          position: statuses.length,
-        },
-      ])
-    }
-  }
-
   function addTransition() {
     if (statuses.length < 2) return
     setTransitions([...transitions, { from_status: statuses[0].name, to_status: statuses[1].name, name: '' }])
@@ -434,6 +405,11 @@ function SystemWorkflowEditorModal({
     }
     if (statuses.length === 0) {
       setValidationError(t('workflows.statusRequired'))
+      return
+    }
+    const blankName = firstBlankDisplayName(statuses)
+    if (blankName) {
+      setValidationError(t('workflows.displayNameRequired', { name: blankName }))
       return
     }
     const hasTodo = statuses.some((s) => s.category === 'todo')
@@ -471,7 +447,7 @@ function SystemWorkflowEditorModal({
       description: description.trim() || undefined,
       statuses: reindexedStatuses.map((s) => ({
         name: s.name,
-        display_name: s.display_name,
+        display_name: s.display_name.trim(),
         category: s.category,
         position: s.position,
         color: null,
@@ -602,42 +578,15 @@ function SystemWorkflowEditorModal({
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
               {t('workflows.selectStatuses')}
             </label>
-            <div className="flex flex-wrap gap-2">
-              {statusPool.map((status) => {
-                const isSelected = statuses.some((s) => s.name === status.name)
-                return (
-                  <button
-                    key={status.name}
-                    type="button"
-                    aria-pressed={isSelected}
-                    onClick={() => toggleStatus(status)}
-                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium border transition-colors ${
-                      isSelected
-                        ? 'bg-indigo-50 border-indigo-300 text-indigo-700 dark:bg-indigo-900/30 dark:border-indigo-600 dark:text-indigo-300'
-                        : 'bg-white border-gray-300 text-gray-600 hover:bg-gray-50 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-400 dark:hover:bg-gray-700'
-                    }`}
-                  >
-                    {isSelected && <span className="text-indigo-500">&#10003;</span>}
-                    {t(`workitems.statuses.${status.name}`, { defaultValue: status.display_name })}
-                    <span className="text-[10px] opacity-60">({status.category})</span>
-                  </button>
-                )
-              })}
-            </div>
-
-            {/* Selected statuses order */}
-            {statuses.length > 0 && (
-              <div className="mt-3">
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">{t('workflows.statusOrder')}</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {[...statuses].sort((a, b) => a.position - b.position).map((s, idx) => (
-                    <Badge key={s.name} color={CATEGORY_COLORS[s.category] ?? 'gray'}>
-                      {idx + 1}. {t(`workitems.statuses.${s.name}`, { defaultValue: s.display_name })}
-                    </Badge>
-                  ))}
-                </div>
-              </div>
-            )}
+            <WorkflowStatusesEditor
+              statuses={statuses}
+              transitions={transitions}
+              pool={statusPool}
+              onChange={(next) => {
+                setStatuses(next.statuses)
+                setTransitions(next.transitions)
+              }}
+            />
           </div>
 
           {/* Transitions */}

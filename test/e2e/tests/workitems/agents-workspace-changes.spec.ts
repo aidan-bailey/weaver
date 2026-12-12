@@ -1,0 +1,375 @@
+import type { APIRequestContext, Page, Response } from '@playwright/test';
+import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
+import * as api from '../../lib/api';
+import {
+  STUB_BASE,
+  clearStubMockup,
+  loomSessionId,
+  sendAgentReply,
+  setStubDiff,
+  setStubMockup,
+  setUpAgentItem,
+  startAgentAndWait,
+} from '../../lib/loom';
+
+// Every stub agent's first turn reads the same.
+const FIRST_TURN = 'I read the item and have a question before I start.';
+const SHORT_BASE = STUB_BASE.slice(0, 7);
+const TITLE_B = 'Second agent item';
+
+const panelOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
+const replyOf = (page: Page) => page.getByRole('textbox', { name: 'Reply', exact: true });
+const rowOf = (page: Page, displayId: string) =>
+  page.getByTestId('agent-workspace-row').filter({ has: page.getByText(displayId, { exact: true }) });
+const isDiffGet = (r: { method(): string; url(): string }) =>
+  r.method() === 'GET' && new URL(r.url()).pathname.endsWith('/agent-session/diff');
+const isSessionGet = (r: { method(): string; url(): string }, itemNumber: number) =>
+  r.method() === 'GET' && new URL(r.url()).pathname.endsWith(`/items/${itemNumber}/agent-session`);
+
+interface HunkIn {
+  header: string;
+  lines: string[];
+  cut?: number[];
+}
+interface FileIn {
+  old_path?: string;
+  status?: string;
+  binary?: boolean;
+  added?: number;
+  removed?: number;
+  hunks?: HunkIn[] | null;
+  omitted?: string;
+}
+
+/** One of loom's file objects; `added` and `removed` are counted from the `+` and `-` lines of the hunks given. */
+function f(path: string, over: FileIn = {}) {
+  const hunks = over.hunks === undefined ? [] : over.hunks;
+  const lines = (hunks ?? []).flatMap((h) => h.lines);
+  return {
+    path,
+    old_path: '',
+    status: 'M',
+    binary: false,
+    added: lines.filter((l) => l.startsWith('+')).length,
+    removed: lines.filter((l) => l.startsWith('-')).length,
+    omitted: '',
+    ...over,
+    hunks: hunks === null ? null : hunks.map((h) => ({ header: h.header, lines: h.lines, cut: h.cut ?? null })),
+  };
+}
+
+const GO_FILE = 'api/internal/handler/agent_session.go';
+const goFile = (lines: string[]) => f(GO_FILE, { hunks: [{ header: '@@ -401,6 +401,8 @@ func Turns', lines }] });
+const tsxFile = () => f('web/src/x.tsx', { status: 'A', hunks: [{ header: '@@ -0,0 +1 @@', lines: ['+a'] }] });
+const rowFor = (page: Page, path: string) => panelOf(page).getByRole('button', { name: new RegExp(path.split('/').pop()!.replace(/\./g, '\\.')) });
+
+test.describe('Agents workspace changes', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  /** An item with a started agent, its loom session and the page's URL; `fn` runs, then the repository goes. */
+  async function withAgent(
+    request: APIRequestContext,
+    testUser: TestUser,
+    testProject: TestProject,
+    fn: (a: { path: string; sessionId: number; itemNumber: number }) => Promise<void>,
+  ) {
+    const { repo, item } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+      const sessionId = await loomSessionId(request, testUser, testProject.key, item.item_number);
+      await fn({ path: `/user/agents/d/${testProject.key}-${item.item_number}`, sessionId, itemNumber: item.item_number });
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  }
+
+  test('with no changes the panel stays shut, and the header opens it', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, itemNumber }) => {
+      const read = page.waitForResponse((r) => isSessionGet(r.request(), itemNumber));
+      await page.goto(path);
+      await read;
+      await expect(page.getByText(FIRST_TURN)).toBeVisible({ timeout: 15000 });
+      const button = page.getByRole('button', { name: 'Changes', exact: true });
+      await expect(button).toBeVisible({ timeout: 15000 });
+      await expect(panelOf(page)).toHaveCount(0);
+
+      await button.click();
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible();
+      await expect(panel.getByText(`No changes since ${SHORT_BASE}.`)).toBeVisible({ timeout: 15000 });
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+    });
+  });
+
+  test('changes open the panel by themselves, and diff text is only text', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { files: [goFile([' }', '+func Diff() {}', '+<b>bold</b>', '-// old']), tsxFile()] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByRole('tab', { name: 'Changes +3 −1', exact: true })).toHaveAttribute('aria-selected', 'true');
+      await expect(panel.getByText('2 files')).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText(`since ${SHORT_BASE}`)).toBeVisible();
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+
+      const row = rowFor(page, GO_FILE);
+      await expect(row).toHaveAttribute('aria-expanded', 'false');
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+      await expect(panel.getByText('+<b>bold</b>', { exact: true })).toBeVisible();
+      await expect(panel.locator('b')).toHaveCount(0);
+    });
+  });
+
+  test('left-out hunks say why', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, {
+        files: [
+          f('web/package-lock.json', { omitted: 'lines', added: 9104, hunks: null }),
+          f('test/e2e/fixtures.json', { omitted: 'budget', added: 12, hunks: null }),
+          f('web/public/logo.png', { binary: true, hunks: null }),
+          f('long.txt', { hunks: [{ header: '@@ -0,0 +1 @@', lines: ['+' + 'x'.repeat(1999)], cut: [0] }] }),
+        ],
+      });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText('4 files')).toBeVisible({ timeout: 15000 });
+
+      await rowFor(page, 'web/package-lock.json').click();
+      await expect(panel.getByText('Too long to show here (9104 changed lines).')).toBeVisible();
+      await rowFor(page, 'test/e2e/fixtures.json').click();
+      await expect(panel.getByText('Not shown: the whole diff is over 1 MiB.')).toBeVisible();
+      await rowFor(page, 'web/public/logo.png').click();
+      await expect(panel.getByText('Binary file.')).toBeVisible();
+      await rowFor(page, 'long.txt').click();
+      await expect(panel.getByText(/^\+x{1999}…$/)).toBeVisible();
+
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    });
+  });
+
+  test('new counts re-read without a reload, and the open file stays open', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { files: [goFile(['+first']), tsxFile()] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      const row = rowFor(page, GO_FILE);
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+      await expect(panel.getByText('+first', { exact: true })).toBeVisible();
+
+      // The patch is read again when the session's counts change, which the 5 s session poll brings.
+      const reread = page.waitForRequest(isDiffGet, { timeout: 20000 });
+      await setStubDiff(request, sessionId, { files: [goFile(['+first', '+second']), tsxFile()] });
+      await reread;
+      await expect(panel.getByText('+second', { exact: true })).toBeVisible({ timeout: 15000 });
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+
+      const reload = page.waitForRequest(isDiffGet, { timeout: 10000 });
+      await panel.getByRole('button', { name: 'Reload the changes', exact: true }).click();
+      await reload;
+    });
+  });
+
+  test('hide holds across agents', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    const { repo, item, displayId: idA } = await setUpAgentItem(request, testUser, testProject);
+    try {
+      const key = testProject.key;
+      const b = await api.createWorkItem(request, testUser.token, key, {
+        title: TITLE_B, type: 'task', repository_ids: [repo.id], assignee_id: testUser.id,
+      });
+      await startAgentAndWait(request, testUser, key, item.item_number);
+      await startAgentAndWait(request, testUser, key, b.item_number);
+      await setStubDiff(request, await loomSessionId(request, testUser, key, item.item_number), { files: [goFile(['+a1'])] });
+      await setStubDiff(request, await loomSessionId(request, testUser, key, b.item_number), { files: [tsxFile(), goFile(['+b1', '+b2'])] });
+
+      await page.goto(`/user/agents/d/${idA}`);
+      const panel = panelOf(page);
+      const changesButton = page.getByRole('button', { name: /^Changes/ });
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await panel.getByRole('button', { name: 'Hide the panel', exact: true }).click();
+      await expect(panel).toHaveCount(0);
+      await expect(changesButton).toBeVisible();
+
+      await rowOf(page, `${key}-${b.item_number}`).click();
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText('2 files')).toBeVisible({ timeout: 15000 });
+
+      await rowOf(page, idA).click();
+      await expect(page).toHaveURL(new RegExp(`/user/agents/d/${idA}$`));
+      await expect(changesButton).toBeVisible({ timeout: 15000 });
+      await expect(panel).toHaveCount(0);
+      await changesButton.click();
+      await expect(panel).toBeVisible();
+    } finally {
+      await api.deleteNamespaceRepository(request, getAdminToken(), 'default', repo.id);
+    }
+  });
+
+  test('a mockup takes the tab, and a pick holds', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { files: [goFile(['+only'])] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText(`since ${SHORT_BASE}`)).toBeVisible({ timeout: 15000 });
+
+      // A mockup that appears opens a hidden panel again, on its tab.
+      await panel.getByRole('button', { name: 'Hide the panel', exact: true }).click();
+      await expect(panel).toHaveCount(0);
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: '<h2>Which layout?</h2>' });
+      await expect(panel).toBeVisible({ timeout: 20000 });
+      const mockupTab = panel.getByRole('tab', { name: /^Mockup/ });
+      const changesTab = panel.getByRole('tab', { name: /^Changes/ });
+      await expect(mockupTab).toHaveAttribute('aria-selected', 'true');
+      await expect(changesTab).toBeVisible();
+
+      await changesTab.click();
+      await expect(changesTab).toHaveAttribute('aria-selected', 'true');
+      await expect(panel.getByText(`since ${SHORT_BASE}`)).toBeVisible({ timeout: 15000 });
+
+      // A new screen does not take the tab back from the user's pick.
+      await setStubMockup(request, sessionId, { screen: 'layout-v2.html', html: '<h2>Now which colours?</h2>' });
+      await expect(panel.getByRole('tab', { name: 'Mockup new', exact: true })).toBeVisible({ timeout: 20000 });
+      await expect(changesTab).toHaveAttribute('aria-selected', 'true');
+
+      await clearStubMockup(request, sessionId);
+      await expect(panel.getByRole('tab', { name: /^Mockup/ })).toHaveCount(0, { timeout: 20000 });
+      await expect(changesTab).toHaveAttribute('aria-selected', 'true');
+      await expect(panel.getByText(`since ${SHORT_BASE}`)).toBeVisible();
+    });
+  });
+
+  test('widening keeps the draft and the open files', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      // Two files, so nothing starts open.
+      await setStubDiff(request, sessionId, { files: [goFile(['+only']), tsxFile()] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText('2 files')).toBeVisible({ timeout: 15000 });
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await replyOf(page).fill('half a thought');
+      const row = rowFor(page, GO_FILE);
+      await expect(row).toHaveAttribute('aria-expanded', 'false');
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+
+      await panel.getByRole('button', { name: 'Widen the panel', exact: true }).click();
+      await expect(page.getByText(FIRST_TURN)).toBeHidden();
+      await expect(panel.getByRole('tabpanel')).toBeVisible();
+      await expect(replyOf(page)).toHaveValue('half a thought');
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+
+      await panel.getByRole('button', { name: 'Show chat', exact: true }).click();
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect(replyOf(page)).toHaveValue('half a thought');
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+
+      // A trip to the Mockup tab and back keeps the open file too.
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: '<h2>Which layout?</h2>' });
+      const mockupTab = panel.getByRole('tab', { name: /^Mockup/ });
+      await expect(mockupTab).toHaveAttribute('aria-selected', 'true', { timeout: 20000 });
+      await panel.getByRole('tab', { name: /^Changes/ }).click();
+      await expect(panel.getByText('2 files')).toBeVisible({ timeout: 15000 });
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+      await expect(rowFor(page, 'web/src/x.tsx')).toHaveAttribute('aria-expanded', 'false');
+    });
+  });
+
+  test('below xl a button opens the panel', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { files: [goFile(['+only'])] });
+      await page.goto(path);
+      const button = page.getByRole('button', { name: /^Changes/ });
+      await expect(button).toBeVisible({ timeout: 15000 });
+      await expect(page.getByText(FIRST_TURN)).toBeVisible();
+      await expect(panelOf(page)).toHaveCount(0);
+
+      await button.click();
+      await expect(panelOf(page)).toBeVisible();
+      await expect(page.getByText(FIRST_TURN)).toBeHidden();
+    });
+  });
+
+  test('a refused read says why', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
+      await setStubDiff(request, sessionId, { refuse: 'the worktree is gone', files: [goFile(['+only'])] });
+      await page.goto(path);
+      const panel = panelOf(page);
+      await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText(/the worktree is gone/)).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByRole('button', { name: 'Reload the changes', exact: true })).toBeVisible();
+    });
+  });
+
+  test('a reply that leaves the session Ready reads no diff', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(90_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await setStubDiff(request, sessionId, { files: [goFile(['+first']), tsxFile()] });
+      const reads: string[] = [];
+      page.on('request', (r) => {
+        if (isDiffGet(r)) reads.push(r.url());
+      });
+      await page.goto(path);
+      await expect(panelOf(page).getByText('2 files')).toBeVisible({ timeout: 15000 });
+      const before = reads.length;
+      expect(before).toBeGreaterThan(0);
+
+      const text = 'Go with the first layout';
+      await replyOf(page).fill(text);
+      const session = page.waitForResponse((r) => isSessionGet(r.request(), itemNumber), { timeout: 20000 });
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      await expect(page.getByText(text, { exact: true })).toBeVisible({ timeout: 15000 });
+      await session;
+      // A short bounded settle: a read would have started by now.
+      await page.waitForTimeout(2000);
+      expect(reads).toHaveLength(before);
+    });
+  });
+
+  test('a busy turn reads once, when it ends', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
+    await withAgent(request, testUser, testProject, async ({ path, sessionId, itemNumber }) => {
+      await setStubDiff(request, sessionId, { files: [goFile(['+first']), tsxFile()] });
+      const reads: string[] = [];
+      page.on('request', (r) => {
+        if (isDiffGet(r)) reads.push(r.url());
+      });
+      await page.goto(path);
+      await expect(panelOf(page).getByText('2 files')).toBeVisible({ timeout: 15000 });
+      const before = reads.length;
+      expect(before).toBeGreaterThan(0);
+
+      const statusIs = (status: string) => async (r: Response) =>
+        isSessionGet(r.request(), itemNumber) &&
+        ((await r.json().catch(() => null)) as { data?: { loom?: { status?: string } } } | null)?.data?.loom?.status === status;
+
+      const running = page.waitForResponse(statusIs('Running'), { timeout: 30000 });
+      await sendAgentReply(request, testUser.token, testProject.key, itemNumber, '[e2e] busy');
+      await running;
+      // A short bounded settle: a read would have started by now.
+      await page.waitForTimeout(2000);
+      expect(reads).toHaveLength(before);
+
+      const ready = page.waitForResponse(statusIs('Ready'), { timeout: 30000 });
+      await sendAgentReply(request, testUser.token, testProject.key, itemNumber, 'done');
+      await ready;
+      await expect.poll(() => reads.length, { timeout: 15000 }).toBe(before + 1);
+      await page.waitForTimeout(2000);
+      expect(reads).toHaveLength(before + 1);
+    });
+  });
+});

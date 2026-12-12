@@ -3,16 +3,16 @@ import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft } from 'lucide-react'
 import { AgentItemHeader } from '@/components/agent/AgentItemHeader'
-import { AgentMockup } from '@/components/agent/AgentMockup'
 import { AgentRail } from '@/components/agent/AgentRail'
 import { AgentSessionPane } from '@/components/agent/AgentSessionPane'
+import { AgentSidePanel } from '@/components/agent/AgentSidePanel'
 import { Spinner } from '@/components/ui/Spinner'
 import { useDockHalves } from '@/hooks/useDock'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
 import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
 import { usePublicSettings } from '@/hooks/useSystemSettings'
-import { mockupForm, mockupOf, nextWidenedFor } from '@/utils/agentMockup'
+import { useWorkspacePanel } from '@/hooks/useWorkspacePanel'
 import { dockItemOfRow, resolveDockItem, sameDockItem, type DockItem } from '@/utils/agentDock'
 import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '@/utils/agentWorkspace'
 
@@ -20,6 +20,8 @@ import { AGENT_WORKSPACE_PATH, keptWorkspaceItem, workspaceItemFromPath } from '
  * The Agents workspace: the user's agents in a rail, and the selected agent's item header and chat beside it.
  * The URL selects the agent. With none selected, the page keeps the agent it first showed without a selection (the
  * first row's at the time), else none; below lg nothing shows beside the rail until an agent is picked.
+ * A live agent's side panel (its Changes and Mockup tabs, `AgentSidePanel`) shows as a third column from xl, widened
+ * over the conversation, or behind buttons in the item header. The rules for which are in `utils/agentPanel`.
  */
 export function AgentWorkspacePage() {
   const { t } = useTranslation()
@@ -40,18 +42,11 @@ export function AgentWorkspacePage() {
   const chatColumn = !!selection || (isLg && (!!shown || (rows === undefined && !error)))
   // The hook polls the shown agent's session, so it runs only while that chat shows: not while the page is off
   // (loom off, a customer-only user, settings still loading), nor below lg with nothing selected.
-  // It returns that view, so the mockup below reads it from the same query as the pane: no second request.
+  // It returns that view, so the side panel below reads it from the same query as the pane: no second request.
   const view = useRefreshStaleAgentRows(available && chatColumn ? shown : null, rows)
-  const mockup = mockupOf(view)
   const isXl = useMediaQuery(XL_MEDIA_QUERY)
-  // The item whose mockup is widened over its chat. It holds only while that item is shown and still has a mockup.
   const itemKey = shown ? `${shown.namespace}/${shown.projectKey}-${shown.itemNumber}` : null
-  const [widenedFor, setWidenedFor] = useState<string | null>(null)
-  const keptWidened = nextWidenedFor(widenedFor, itemKey, mockup !== null)
-  useEffect(() => {
-    if (keptWidened !== widenedFor) setWidenedFor(keptWidened)
-  }, [keptWidened, widenedFor])
-  const form = mockupForm(mockup !== null, isXl, keptWidened !== null)
+  const panel = useWorkspacePanel(itemKey, view, isXl)
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
@@ -105,7 +100,11 @@ export function AgentWorkspacePage() {
                   rowTitle={rows?.find((r) => sameDockItem(dockItemOfRow(r), shown))?.item_title}
                   descriptionOpen={descriptionOpen}
                   onToggleDescription={() => setDescriptionOpen((o) => !o)}
-                  mockupButton={mockup && form === 'button' ? { fresh: mockup.fresh, onClick: () => setWidenedFor(itemKey) } : undefined}
+                  panelButtons={
+                    panel.form === 'buttons'
+                      ? { mockup: panel.facts.mockup, added: panel.facts.added, removed: panel.facts.removed, onOpen: panel.openFrom }
+                      : undefined
+                  }
                 />
                 <div className="flex min-h-0 flex-1 flex-col">
                   <AgentSessionPane
@@ -114,12 +113,18 @@ export function AgentWorkspacePage() {
                     projectKey={shown.projectKey}
                     itemNumber={shown.itemNumber}
                     cover={
-                      mockup && form === 'widened' ? (
-                        <AgentMockup
+                      panel.form === 'widened' && panel.tab ? (
+                        <AgentSidePanel
+                          key={itemKey}
                           item={shown}
-                          mockup={mockup}
+                          facts={panel.facts}
+                          tabs={panel.tabs}
+                          tab={panel.tab}
+                          onSelectTab={panel.selectTab}
                           widened
-                          onToggleWidened={() => setWidenedFor(null)}
+                          onToggleWidened={panel.showChat}
+                          changesOpen={panel.changesOpen}
+                          onChangesOpenChange={panel.setChangesOpen}
                           className="flex min-h-48 flex-1 flex-col"
                         />
                       ) : undefined
@@ -134,12 +139,19 @@ export function AgentWorkspacePage() {
             )}
           </div>
         )}
-        {chatColumn && shown && mockup && form === 'beside' && (
-          <AgentMockup
+        {chatColumn && shown && panel.form === 'beside' && panel.tab && (
+          <AgentSidePanel
+            key={itemKey}
             item={shown}
-            mockup={mockup}
+            facts={panel.facts}
+            tabs={panel.tabs}
+            tab={panel.tab}
+            onSelectTab={panel.selectTab}
             widened={false}
-            onToggleWidened={() => setWidenedFor(itemKey)}
+            onToggleWidened={panel.widen}
+            onHide={panel.hide}
+            changesOpen={panel.changesOpen}
+            onChangesOpenChange={panel.setChangesOpen}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

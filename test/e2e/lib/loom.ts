@@ -137,6 +137,28 @@ export async function clearStubMockup(request: APIRequestContext, id: number): P
   if (!res.ok()) throw new Error(`Stub mockup clear failed (${res.status()}): ${await res.text()}`);
 }
 
+/** The base commit the stub's patch is against when a test names none. */
+export const STUB_BASE = '0123456789abcdef0123456789abcdef01234567';
+
+/**
+ * Gives the stub's session a worktree patch (loom's GET /sessions/{id}/diff): `files` are loom's file objects, and the
+ * session's diff counts are their sums; `refuse` makes loom refuse to serve the patch (409) with that reason.
+ */
+export async function setStubDiff(
+  request: APIRequestContext,
+  id: number,
+  patch: { base?: string; files?: unknown[]; refuse?: string },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`, { data: patch });
+  if (!res.ok()) throw new Error(`Stub diff set failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Takes the stub session's patch away. */
+export async function clearStubDiff(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.delete(`${LOOM_STUB_URL}/__stub/sessions/${id}/diff`);
+  if (!res.ok()) throw new Error(`Stub diff clear failed (${res.status()}): ${await res.text()}`);
+}
+
 /** Replies to the item's agent session as the user does (POST .../agent-session/send). */
 export async function sendAgentReply(
   request: APIRequestContext,

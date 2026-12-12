@@ -1,0 +1,123 @@
+import type { AgentSessionView } from '@/api/agentSessions'
+import type { Mockup, Session } from '@/api/loomTypes'
+import { mockupOf } from '@/utils/agentMockup'
+import { isLive } from '@/utils/agentSession'
+
+/**
+ * The state rules of the Agents workspace's side panel (its Mockup and Changes tabs). Pure and client-free:
+ * the hook that holds the state applies these.
+ */
+
+/** PanelTab is one tab of the side panel. */
+export type PanelTab = 'mockup' | 'changes'
+
+/** HeldView is the last view of the shown item that the panel's rules read, with the item it belongs to. */
+export interface HeldView {
+  itemKey: string
+  view: AgentSessionView
+}
+
+/**
+ * holdView is the view the panel's rules read: the last view of the shown item that carried `loom`, or one of
+ * an ended session, not the view of the moment. A view without `loom` (a blip, a read error) and a view still
+ * loading change nothing, so the mockup and the counts last seen stay. Another item's held view is never kept.
+ * The same view object returns `prev` itself, so a caller can compare by identity.
+ */
+export function holdView(prev: HeldView | null, itemKey: string | null, view: AgentSessionView | null | undefined): HeldView | null {
+  if (itemKey === null) return null
+  const kept = prev !== null && prev.itemKey === itemKey ? prev : null
+  if (!view) return kept
+  if (kept !== null && kept.view === view) return kept
+  if (!view.loom && isLive(view.session)) return kept
+  return { itemKey, view }
+}
+
+/** PanelFacts is what the panel's rules need to know of the held view. */
+export interface PanelFacts {
+  /** The live session loom reported; null when the session has ended or nothing has been held. */
+  loom: Session | null
+  mockup: Mockup | null
+  added: number
+  removed: number
+}
+
+/** panelFacts reads the held view: loom's session while the session is live, its mockup, and its counts (0 when loom sent no `diff`). */
+export function panelFacts(held: HeldView | null): PanelFacts {
+  if (!held) return { loom: null, mockup: null, added: 0, removed: 0 }
+  const loom = isLive(held.view.session) ? held.view.loom : null
+  return { loom, mockup: mockupOf(held.view), added: loom?.diff?.added ?? 0, removed: loom?.diff?.removed ?? 0 }
+}
+
+/**
+ * mockupAppeared: a mockup "appears" between two views of the same item, both carrying `loom`, seen while that
+ * item is shown, the earlier with no mockup and the later with one. The first view of an item after the page
+ * loads or the agent is switched to (`prev` null, or another item's) is not an appearance, so coming back to an
+ * agent never reopens a panel that was hidden or moves a picked tab. A mockup that only changes is not one.
+ */
+export function mockupAppeared(prev: HeldView | null, next: HeldView | null): boolean {
+  if (!prev || !next || prev.itemKey !== next.itemKey) return false
+  const before = panelFacts(prev)
+  const after = panelFacts(next)
+  return before.loom !== null && after.loom !== null && before.mockup === null && after.mockup !== null
+}
+
+/** mockupWent: the same item had a mockup in the earlier view and has none in the later one. */
+export function mockupWent(prev: HeldView | null, next: HeldView | null): boolean {
+  if (!prev || !next || prev.itemKey !== next.itemKey) return false
+  return panelFacts(prev).mockup !== null && panelFacts(next).mockup === null
+}
+
+/** panelTabs: a live session whose view has carried `loom` has a Changes tab, and a Mockup tab while it has a mockup; else none. */
+export function panelTabs(facts: PanelFacts): PanelTab[] {
+  if (!facts.loom) return []
+  return facts.mockup ? ['mockup', 'changes'] : ['changes']
+}
+
+/** PanelChoice is what the user chose for an item: whether the panel is opened or hidden (null: no choice), and the tab picked (null: none). */
+export interface PanelChoice {
+  open: 'opened' | 'hidden' | null
+  pick: PanelTab | null
+}
+
+/** NO_CHOICE is an item the user has not touched. */
+export const NO_CHOICE: PanelChoice = { open: null, pick: null }
+
+/** selectedTab is the tab that shows: the pick while it is among the tabs; else Mockup when there is one, else Changes. */
+export function selectedTab(tabs: PanelTab[], pick: PanelTab | null): PanelTab | null {
+  if (tabs.length === 0) return null
+  if (pick !== null && tabs.includes(pick)) return pick
+  return tabs.includes('mockup') ? 'mockup' : 'changes'
+}
+
+/**
+ * panelOpen: hidden keeps the panel closed whatever changes arrive, and opened keeps it open at zero counts too.
+ * With no choice it is open while the session has a mockup or changed lines (either count above zero).
+ */
+export function panelOpen(choice: PanelChoice, facts: PanelFacts): boolean {
+  if (choice.open === 'hidden') return false
+  if (choice.open === 'opened') return true
+  return facts.mockup !== null || facts.added > 0 || facts.removed > 0
+}
+
+/** afterMockupAppeared: a mockup that appears takes the tab by clearing the pick, and clears hidden back to no choice so the panel opens. */
+export function afterMockupAppeared(choice: PanelChoice): PanelChoice {
+  return { open: choice.open === 'hidden' ? null : choice.open, pick: null }
+}
+
+/** How the workspace lays the panel out: none, beside the chat, widened over it, or behind the header's buttons. */
+export type PanelForm = 'none' | 'beside' | 'widened' | 'buttons'
+
+/** panelForm: without a panel it is 'none'; then a widened one is 'widened'; else 'beside' when open from xl, and 'buttons' otherwise. */
+export function panelForm(hasPanel: boolean, open: boolean, xl: boolean, widened: boolean): PanelForm {
+  if (!hasPanel) return 'none'
+  if (widened) return 'widened'
+  return xl && open ? 'beside' : 'buttons'
+}
+
+/**
+ * keepWidened is the item the panel stays widened for. It keeps the item only while that item is the one shown
+ * and still has a panel, so a widened panel does not carry over to another item's session or outlive its tabs.
+ */
+export function keepWidened(widenedFor: string | null, itemKey: string | null, hasPanel: boolean): string | null {
+  return widenedFor !== null && widenedFor === itemKey && hasPanel ? widenedFor : null
+}

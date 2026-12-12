@@ -1232,8 +1232,9 @@ func TestQueuedStart_FailedCheckLeavesTheRowToTheSweep(t *testing.T) {
 	}
 }
 
-// A confirm that ends with no error key (a store failure after loom answered)
-// is a failed try, never a failure for good, and keeps the own row.
+// A confirm that ends with no error key (a store failure after loom answered,
+// or in the checks before a create again) is a failed try, never a failure for
+// good, and keeps the own row.
 func TestQueuedStart_UnkeyedUnclearConfirmRetries(t *testing.T) {
 	for name, res := range map[string]qsResult{
 		"not found":         {},
@@ -1538,5 +1539,53 @@ func TestQueuedStart_OwnRowWithALoomIDPastTheLimitFinishes(t *testing.T) {
 	}
 	if len(x.starter.discards) != 0 || len(x.starter.calls) != 0 || len(x.starter.confirmCalls) != 0 {
 		t.Errorf("discards %v, %d starts, %d confirms, want none", x.starter.discards, len(x.starter.calls), len(x.starter.confirmCalls))
+	}
+}
+
+// qsCounted is a queue that counts both its Retry and its Fail calls.
+type qsCounted struct {
+	*qsRetries
+	fails *qsFails
+}
+
+func (f qsCounted) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	return f.fails.Fail(ctx, id, key, at)
+}
+
+// An unkeyed, unmarked confirm error (a store failure in the lookup's held-ID
+// check) is retried with loom_unreachable: loom may hold the session.
+func TestQueuedStart_UnkeyedConfirmErrorRetries(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	fails := &qsFails{asFakeQueue: x.queue}
+	x.queueDep = qsCounted{retries, fails}
+	own := x.addOwn(x.now.Add(-time.Minute))
+	x.starter.confirms = []qsResult{{err: fmt.Errorf("checking whether loom session 9 is taken: %w", errors.New("db down"))}}
+	x.advance()
+
+	if retries.n != 1 || fails.n != 0 {
+		t.Fatalf("%d Retry and %d Fail calls, want 1 and 0", retries.n, fails.n)
+	}
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || strVal(row.RetryError) != "loom_unreachable" {
+		t.Fatalf("row %+v, want queued to retry with loom_unreachable", row)
+	}
+	if len(x.starter.discards) != 0 || x.sessions.rows[own.ID] == nil {
+		t.Errorf("discards %v, want the own row kept", x.starter.discards)
+	}
+}
+
+// An unkeyed error from a fresh Start failed inside Weaver: the start fails.
+func TestQueuedStart_UnkeyedStartErrorFails(t *testing.T) {
+	x := newQSTest(t)
+	retries := &qsRetries{asFakeQueue: x.queue}
+	x.queueDep = retries
+	x.starter.err = errors.New("db down")
+	x.advance()
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartFailed || strVal(row.Error) != reasonTransitionDispatchError {
+		t.Fatalf("row %+v, want failed with %s", row, reasonTransitionDispatchError)
+	}
+	if retries.n != 0 {
+		t.Errorf("%d Retry calls, want none", retries.n)
 	}
 }

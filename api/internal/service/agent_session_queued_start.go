@@ -376,8 +376,9 @@ func (s *QueuedStartService) notReadyReason(ctx context.Context, q *model.AgentQ
 // tryFailed settles a try that did not start the session (err nil: loom has
 // none, and nothing was created). own is the start's marked row, or nil when
 // the try was a Start. A create that never connected or got no clear answer,
-// a failed lookup and loom unreachable are failed tries, retried; a create
-// loom refused (401 included) fails the start.
+// a failed lookup, loom unreachable and any unkeyed failure while confirming
+// are failed tries, retried; a create loom refused (401 included), and an
+// unkeyed failure of a fresh Start, fail the start.
 func (s *QueuedStartService) tryFailed(ctx context.Context, q *model.AgentQueuedStart, own *model.LoomSession, err error) {
 	logger := log.Ctx(ctx)
 	if errors.Is(err, errLookupUnsupported) {
@@ -390,7 +391,11 @@ func (s *QueuedStartService) tryFailed(ctx context.Context, q *model.AgentQueued
 	}
 	key, params := model.ErrorKey(err)
 	switch {
-	case err == nil, errors.Is(err, errLookupFailed), isStartNotSent(err), isStartUnconfirmed(err), key == "loom_unreachable":
+	case err == nil, errors.Is(err, errLookupFailed), isStartNotSent(err), isStartUnconfirmed(err), key == "loom_unreachable",
+		key == "" && own != nil:
+		// An unkeyed failure while confirming (a store error in the lookup's
+		// checks or the create again) may leave loom holding the session: it is
+		// a failed try too, and own is kept.
 		if key == "" {
 			key = "loom_unreachable"
 		}

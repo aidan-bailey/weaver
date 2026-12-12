@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +35,14 @@ const (
 var (
 	// ErrUnreachable is a dial failure, a timeout or a 5xx from loom.
 	ErrUnreachable = errors.New("loom is unreachable")
+	// ErrNotSent is an ErrUnreachable that provably sent nothing: no connection
+	// to loom was obtained, on any attempt, so the request never left Weaver.
+	// A timeout, a dropped connection or a 5xx may follow a request loom
+	// already received, and is plain ErrUnreachable.
+	ErrNotSent = fmt.Errorf("%w: no connection was opened", ErrUnreachable)
+	// ErrLookupUnsupported is loom answering 404 or 405 to FindSessions: it is
+	// too old to serve the session lookup.
+	ErrLookupUnsupported = errors.New("loom cannot look sessions up")
 	// ErrUnauthorized is loom refusing the integration token (401).
 	ErrUnauthorized = errors.New("loom refused the integration token")
 	// ErrNotFound is loom answering 404: it has no such session.
@@ -243,6 +253,31 @@ func (c *Client) Create(ctx context.Context, req CreateRequest) (int64, error) {
 	return out.ID, nil
 }
 
+// FoundSession is one session of loom's lookup: its ID and when loom created it.
+type FoundSession struct {
+	ID        int64     `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// FindSessions lists the sessions of workspace (a registered name) titled
+// exactly title, never nil. A loom too old to serve the lookup answers 404 or
+// 405, which is ErrLookupUnsupported (and not ErrNotFound) for this call only.
+func (c *Client) FindSessions(ctx context.Context, workspace, title string) ([]FoundSession, error) {
+	q := url.Values{"workspace": {workspace}, "title": {title}}
+	data, err := c.do(ctx, c.http, http.MethodGet, "/sessions", q, nil, lookupUnsupportedOn404or405)
+	if err != nil {
+		return nil, err
+	}
+	var out []FoundSession
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("decoding loom session lookup: %w", err)
+	}
+	if out == nil {
+		out = []FoundSession{}
+	}
+	return out, nil
+}
+
 // Session returns loom's Session object unchanged, and the fields Weaver stores.
 func (c *Client) Session(ctx context.Context, id int64) (json.RawMessage, SessionState, error) {
 	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, ""), nil, nil)
@@ -312,6 +347,13 @@ func (c *Client) Answer(ctx context.Context, id int64, ask string, body json.Raw
 // Pause pauses the session. A 503 is ErrNotFinished.
 func (c *Client) Pause(ctx context.Context, id int64) error {
 	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/pause"), nil, nil, notFinishedOn503)
+	return err
+}
+
+// Resume resumes a paused session. A 503 is ErrNotFinished; a session that is
+// not paused is a RejectedError (409).
+func (c *Client) Resume(ctx context.Context, id int64) error {
+	_, err := c.do(ctx, c.http, http.MethodPost, sessionPath(id, "/resume"), nil, nil, notFinishedOn503)
 	return err
 }
 
@@ -426,6 +468,15 @@ func notFinishedOn503(status int) error {
 	return nil
 }
 
+// lookupUnsupportedOn404or405 maps the statuses of a loom without the session
+// lookup to ErrLookupUnsupported, for FindSessions alone.
+func lookupUnsupportedOn404or405(status int) error {
+	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+		return ErrLookupUnsupported
+	}
+	return nil
+}
+
 // do sends one request and maps loom's status to the package's errors. It
 // never puts the token or a body in an error.
 func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, query url.Values, body []byte, opts ...callOption) ([]byte, error) {
@@ -446,8 +497,18 @@ func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, q
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	// connected is set when any attempt obtains a connection, a pooled one
+	// included, and never cleared: Go may retry a request on a fresh connection
+	// after a dead pooled one, and that case stays "maybe sent".
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	resp, err := hc.Do(req)
 	if err != nil {
+		if !connected.Load() {
+			return nil, fmt.Errorf("%w: %s %s: %v", ErrNotSent, method, path, err)
+		}
 		return nil, fmt.Errorf("%w: %s %s: %v", ErrUnreachable, method, path, err)
 	}
 	defer resp.Body.Close()

@@ -77,6 +77,32 @@ export interface Session {
   verdict?: StopVerdict
   gist?: string
   mockup?: Mockup | null
+  /** The size of the session's change against its base; absent from an older loom. */
+  diff?: { added: number; removed: number }
+}
+
+/** One hunk of a file's diff. `lines` and `cut` are null when loom sent none. */
+export interface Hunk {
+  header: string
+  lines: string[] | null
+  cut: number[] | null
+}
+
+export interface PatchFile {
+  path: string
+  old_path: string
+  status: string
+  binary: boolean
+  added: number
+  removed: number
+  hunks: Hunk[] | null
+  omitted: string
+}
+
+/** A session's change against its base commit (loom docs/specs/web-api.md). */
+export interface Patch {
+  base: string
+  files: PatchFile[] | null
 }
 
 export interface MdNode {

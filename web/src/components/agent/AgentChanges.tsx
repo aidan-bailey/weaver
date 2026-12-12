@@ -110,8 +110,9 @@ export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSig
     last.current = next
   }, [status, added, removed, refetch])
 
-  // null until a file is toggled: the open set is then the one the first patch seeds.
-  const [toggled, setToggled] = useState<Set<string> | null>(null)
+  // The open files: null until the first patch arrives, seeded from it once (even an empty one), then kept by path.
+  const [open, setOpen] = useState<Set<string> | null>(null)
+  if (open === null && data) setOpen(initialOpenFiles(data))
 
   if (!data) {
     if (error && !isFetching) return <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
@@ -124,11 +125,10 @@ export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSig
 
   const files = data.files ?? []
   const totals = patchTotals(data.files)
-  const open = toggled ?? initialOpenFiles(data)
   const toggle = (path: string) => {
     const next = new Set(open)
     if (!next.delete(path)) next.add(path)
-    setToggled(next)
+    setOpen(next)
   }
   const base = shortBase(data.base)
 
@@ -150,7 +150,7 @@ export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSig
           </p>
           <ul className="space-y-2">
             {files.map((file) => {
-              const isOpen = open.has(file.path)
+              const isOpen = open?.has(file.path) ?? false
               const sub = fileSubline(file)
               const word = statusKey(file.status)
               return (

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { Mockup, Session } from '@/api/loomTypes'
 import { agentSessionQueryKey } from './agentSession'
-import { MOCKUP_CSP, agentMockupQueryKey, mockupForm, mockupFrameProps, mockupOf, mockupSrcdoc, nextWidenedFor } from './agentMockup'
+import { MOCKUP_CSP, agentMockupQueryKey, mockupFrameProps, mockupOf, mockupSrcdoc } from './agentMockup'
 
 const CSP = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; connect-src 'none'; form-action 'none'; base-uri 'none'"
 const PAGE = '<!DOCTYPE html><html><head><title>x</title></head><body>"a" & </iframe><script>1</script></body></html>'
@@ -86,30 +86,5 @@ describe('mockupOf', () => {
   })
   it('is null once the session has ended', () => {
     expect(mockupOf(view(MOCKUP, { ended_at: '2026-12-11T00:00:00Z' }))).toBeNull()
-  })
-})
-
-describe('mockupForm', () => {
-  it.each([
-    [false, true, false, 'none'],
-    [false, true, true, 'none'],
-    [true, true, false, 'beside'],
-    [true, true, true, 'widened'],
-    [true, false, false, 'button'],
-    [true, false, true, 'widened'],
-  ] as const)('hasMockup %s, xl %s, widened %s is %s', (hasMockup, xl, widened, want) => {
-    expect(mockupForm(hasMockup, xl, widened)).toBe(want)
-  })
-})
-
-describe('nextWidenedFor', () => {
-  it.each([
-    ['d/ADEVT-748', 'd/ADEVT-748', true, 'd/ADEVT-748'],
-    ['d/ADEVT-748', 'd/ADEVT-749', true, null],
-    ['d/ADEVT-748', 'd/ADEVT-748', false, null],
-    ['d/ADEVT-748', null, true, null],
-    [null, 'd/ADEVT-748', true, null],
-  ] as const)('widenedFor %s, item %s, mockup %s is %s', (widenedFor, itemKey, hasMockup, want) => {
-    expect(nextWidenedFor(widenedFor, itemKey, hasMockup)).toBe(want)
   })
 })

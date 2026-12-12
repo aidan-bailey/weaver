@@ -42,22 +42,3 @@ export function mockupOf(view: AgentSessionView | null | undefined): Mockup | nu
   const mockup = view.loom?.mockup
   return mockup && mockup.screen ? mockup : null
 }
-
-/** How the Agents workspace lays the mockup out: not at all, beside the chat, widened over it, or behind a button. */
-export type MockupForm = 'none' | 'beside' | 'widened' | 'button'
-
-/** mockupForm: no mockup is 'none'; then a widened one is 'widened'; else 'beside' on a wide screen and 'button' on a narrow one. */
-export function mockupForm(hasMockup: boolean, xl: boolean, widened: boolean): MockupForm {
-  if (!hasMockup) return 'none'
-  if (widened) return 'widened'
-  return xl ? 'beside' : 'button'
-}
-
-/**
- * nextWidenedFor is the item the mockup stays widened for. It keeps the item only while that item is
- * the one shown and still has a mockup, so a widened frame does not carry over to another item's
- * session or outlive its page.
- */
-export function nextWidenedFor(widenedFor: string | null, itemKey: string | null, hasMockup: boolean): string | null {
-  return widenedFor !== null && widenedFor === itemKey && hasMockup ? widenedFor : null
-}

@@ -21,7 +21,7 @@ const fullPage = (heading: string) =>
 const fragment = (heading: string) => `<h2>${heading}</h2>${PROBE}`;
 const BLOCKED = 'storage=blocked parent=blocked fetch=blocked';
 
-const columnOf = (page: Page) => page.getByRole('region', { name: 'Mockup', exact: true });
+const columnOf = (page: Page) => page.getByRole('region', { name: 'Agent panel', exact: true });
 // The header's button below xl: its name is "Mockup", and "Mockup new" while the screen is fresh.
 const mockupButtonOf = (page: Page) => page.getByRole('button', { name: /^Mockup\b/ });
 const isMockupGet = (r: { method(): string; url(): string }) =>
@@ -189,7 +189,7 @@ test.describe('Agents workspace mockup', () => {
       expect(middle).toBeGreaterThan(0);
       expect(await turns.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(middle + 20);
       await reply.fill('half a thought');
-      await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
+      await page.getByRole('button', { name: 'Widen the panel', exact: true }).click();
 
       await expect(column).toBeVisible();
       await expect(page.getByText(FIRST_TURN)).toBeHidden();
@@ -197,7 +197,7 @@ test.describe('Agents workspace mockup', () => {
       await expect(reply).toBeVisible();
       await expect(reply).toHaveValue('half a thought');
       await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
-      await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Widen the panel', exact: true })).toHaveCount(0);
 
       // A turn that lands while the list is hidden must not move the reader either.
       await sendAgentReply(request, testUser.token, testProject.key, itemNumber, `Reply 7: ${'a late line '.repeat(8)}`);
@@ -208,7 +208,7 @@ test.describe('Agents workspace mockup', () => {
       await expect.poll(() => turns.evaluate((el) => el.scrollTop)).toBe(middle);
       await expect(reply).toHaveValue('half a thought');
       await expect(column).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Widen the panel', exact: true })).toBeVisible();
       // Beside the chat again: the column is to the right of the turns.
       const turnsBox = await turns.boundingBox();
       const columnBox = await column.boundingBox();
@@ -238,7 +238,7 @@ test.describe('Agents workspace mockup', () => {
       await page.getByRole('button', { name: 'Earlier sessions (1)', exact: true }).click();
       await expect(page.getByRole('region', { name: 'Archived chats', exact: true })).toBeVisible();
 
-      await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
+      await page.getByRole('button', { name: 'Widen the panel', exact: true }).click();
       await expect(column.frameLocator('iframe').getByRole('heading', { name: 'Which layout works better?' })).toBeVisible({ timeout: 15000 });
       await expect(column.locator('iframe')).toBeVisible();
       await expect(page.getByRole('region', { name: 'Archived chats', exact: true })).toHaveCount(0);
@@ -284,7 +284,7 @@ test.describe('Agents workspace mockup', () => {
       await page.goto(path);
       const column = columnOf(page);
       await expect(column).toBeVisible({ timeout: 15000 });
-      await page.getByRole('button', { name: 'Widen the mockup', exact: true }).click();
+      await page.getByRole('button', { name: 'Widen the panel', exact: true }).click();
       await expect(page.getByText(FIRST_TURN)).toBeHidden();
 
       await clearStubMockup(request, sessionId);
@@ -295,7 +295,7 @@ test.describe('Agents workspace mockup', () => {
       await setStubMockup(request, sessionId, { screen: 'next.html', html: fullPage('A later screen') });
       await expect(column).toBeVisible({ timeout: 20000 });
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Widen the mockup', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Widen the panel', exact: true })).toBeVisible();
     });
   });
 });

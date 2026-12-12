@@ -43,6 +43,9 @@ var (
 	// ErrArchiveBusy is loom answering 504 to ChatsArchive: it is still
 	// building the archive, and the call may be retried.
 	ErrArchiveBusy = errors.New("loom is still building the chat archive")
+	// ErrInvalidBody is a 2xx answer whose body isn't valid JSON, such as one
+	// cut at maxBody.
+	ErrInvalidBody = errors.New("loom's answer could not be read")
 )
 
 // RejectedError is loom answering 400 or 409; Message is loom's error text.
@@ -293,6 +296,24 @@ func (c *Client) Mockup(ctx context.Context, id int64) (json.RawMessage, error) 
 	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, mockupPagePath), nil, nil)
 	if err != nil {
 		return nil, err
+	}
+	return json.RawMessage(data), nil
+}
+
+// diffPath is the session's worktree diff. The path is loom's to name; a
+// different one is changed here alone.
+const diffPath = "/diff"
+
+// Diff returns the session's changes as loom answers them ({base, files}),
+// unchanged. A body that is not valid JSON, which is what one cut at maxBody
+// is, is ErrInvalidBody and is never relayed.
+func (c *Client) Diff(ctx context.Context, id int64) (json.RawMessage, error) {
+	data, err := c.do(ctx, c.http, http.MethodGet, sessionPath(id, diffPath), nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("%w: GET %s", ErrInvalidBody, sessionPath(id, diffPath))
 	}
 	return json.RawMessage(data), nil
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -262,43 +263,138 @@ func (s *AgentSessionService) startForTransition(ctx context.Context, info *mode
 	return &SessionDispatch{RowID: row.ID, Outcome: DispatchStarted, SentAt: &sentAt}, nil
 }
 
-// promptRow sends prompt to the active session row once loom reports it able
-// to take a message. It makes no start attempt: a session loom no longer has
-// is ended and reported as agent_session_gone.
-func (s *AgentSessionService) promptRow(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+// errPromptNotSent marks a failed prompt that provably delivered nothing and
+// whose cause is transient: loom could not be reached to read the session, or
+// the send never connected. It is joined to the keyed loom error, so
+// model.ErrorKey still answers loom_unreachable. A send loom gave no clear
+// answer to is not one: the prompt may have been delivered.
+var errPromptNotSent = errors.New("the prompt was not delivered")
+
+func isPromptNotSent(err error) bool { return errors.Is(err, errPromptNotSent) }
+
+// promptNotSent is err as the keyed loom error, marked errPromptNotSent.
+func promptNotSent(err error) error {
+	return fmt.Errorf("%w: %w", errPromptNotSent, loomError(err))
+}
+
+// readPromptState reads the row's session from loom and stores the state on
+// the row. A session loom no longer has is ended and reported as
+// agent_session_gone; a read that fails with ErrUnreachable is an
+// errPromptNotSent error, since nothing was sent yet.
+func (s *AgentSessionService) readPromptState(ctx context.Context, row *model.LoomSession) (loom.SessionState, error) {
 	if row.Closing() {
-		return nil, errAgentSessionClosing()
+		return loom.SessionState{}, errAgentSessionClosing()
 	}
 	if row.LoomSessionID == nil {
-		return nil, errAgentSessionStarting()
+		return loom.SessionState{}, errAgentSessionStarting()
 	}
 	_, st, err := s.loom.Session(ctx, *row.LoomSessionID)
 	if err != nil {
-		if errors.Is(err, loom.ErrNotFound) {
+		switch {
+		case errors.Is(err, loom.ErrNotFound):
 			if eerr := s.endGone(ctx, row); eerr != nil {
-				return nil, eerr
+				return loom.SessionState{}, eerr
 			}
-			return nil, errAgentSessionGone()
+			return loom.SessionState{}, errAgentSessionGone()
+		case errors.Is(err, loom.ErrUnreachable):
+			return loom.SessionState{}, promptNotSent(err)
 		}
-		return nil, loomError(err)
+		return loom.SessionState{}, loomError(err)
 	}
 	s.applyState(ctx, row, st)
+	return st, nil
+}
+
+// promptRow sends prompt to the active session row once loom reports it able
+// to take a message. It makes no start attempt: a session loom no longer has
+// is ended and reported as agent_session_gone. A failure that provably sent
+// nothing (see errPromptNotSent) is marked so.
+func (s *AgentSessionService) promptRow(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+	st, err := s.readPromptState(ctx, row)
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case st.Status == loomStatusLoading:
 		return nil, errAgentSessionStarting()
 	case atRest(st.Status):
 		return nil, errAgentSessionPaused()
 	}
+	d, err := s.sendPrompt(ctx, row, prompt, st)
+	if err != nil {
+		return nil, s.promptSendError(ctx, row, err)
+	}
+	return d, nil
+}
+
+// sendPrompt sends prompt to the row's session, whose state st was just read.
+// A failure is returned as it came, for promptSendError.
+func (s *AgentSessionService) sendPrompt(ctx context.Context, row *model.LoomSession, prompt string,
+	st loom.SessionState) (*SessionDispatch, error) {
 	body, err := json.Marshal(map[string]string{"text": prompt})
 	if err != nil {
 		return nil, fmt.Errorf("encoding the prompt: %w", err)
 	}
 	sentAt := s.now().UTC()
 	if err := s.loom.Send(ctx, *row.LoomSessionID, body); err != nil {
-		return nil, s.relayError(ctx, row, err)
+		return nil, err
 	}
 	return &SessionDispatch{RowID: row.ID, Outcome: DispatchPrompted, SentAt: &sentAt,
 		SinceBefore: st.Since, StatusBefore: st.Status}, nil
+}
+
+// promptSendError is a failed send as the service's error: an errPromptNotSent
+// error when the send never connected, else what relayError makes of it.
+func (s *AgentSessionService) promptSendError(ctx context.Context, row *model.LoomSession, err error) error {
+	if errors.Is(err, loom.ErrNotSent) {
+		return promptNotSent(err)
+	}
+	return s.relayError(ctx, row, err)
+}
+
+// PromptQueued is one try at delivering a move's prompt to a session that was
+// paused or still starting when the move happened. row is open, not closing,
+// with a loom ID. It returns (nil, nil) when the session cannot take the
+// prompt yet: still loading, recoverable, paused (which it resumes), or loom
+// refused with a 409. A session loom no longer has is ended
+// (agent_session_gone). It sends at most once per call and never repeats a
+// send that may have reached loom: only an errPromptNotSent error is safe to
+// try again. prompt is sent as given.
+func (s *AgentSessionService) PromptQueued(ctx context.Context, row *model.LoomSession, prompt string) (*SessionDispatch, error) {
+	st, err := s.readPromptState(ctx, row)
+	if err != nil {
+		return nil, err
+	}
+	switch st.Status {
+	case loomStatusLoading, loomStatusRecoverable:
+		return nil, nil
+	case loomStatusPaused:
+		return nil, s.resumeForPrompt(ctx, row)
+	}
+	d, err := s.sendPrompt(ctx, row, prompt, st)
+	if err != nil {
+		var rej *loom.RejectedError
+		if errors.As(err, &rej) && rej.Status == http.StatusConflict {
+			return nil, nil // loom cannot take a message now
+		}
+		return nil, s.promptSendError(ctx, row, err)
+	}
+	return d, nil
+}
+
+// resumeForPrompt resumes the paused session so a later try can send. Loom
+// refusing, or not finishing in time, is not yet; a resume that failed with
+// ErrUnreachable is an errPromptNotSent error, since no prompt was sent.
+func (s *AgentSessionService) resumeForPrompt(ctx context.Context, row *model.LoomSession) error {
+	err := s.loom.Resume(ctx, *row.LoomSessionID)
+	var rej *loom.RejectedError
+	switch {
+	case err == nil, errors.Is(err, loom.ErrNotFinished), errors.As(err, &rej):
+		return nil
+	case errors.Is(err, loom.ErrUnreachable):
+		return promptNotSent(err)
+	}
+	return s.relayError(ctx, row, err)
 }
 
 // requestTransitionClose records a close request on the active row, with

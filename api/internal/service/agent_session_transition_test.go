@@ -930,3 +930,136 @@ func TestApplyTransitionAction_QueuedStartKeepsHomeSwitch(t *testing.T) {
 		})
 	}
 }
+
+func TestPromptQueued(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      string
+		sessionErr  error
+		resumeErr   error
+		sendErr     error
+		wantOutcome string // "" means (nil, nil)
+		wantErrKey  string
+		wantNotSent bool
+		wantSent    int
+		wantResumed int
+		wantEnded   bool
+	}{
+		{name: "gone ends the row", sessionErr: loom.ErrNotFound, wantErrKey: "agent_session_gone", wantEnded: true},
+		{name: "status unreachable", sessionErr: loom.ErrUnreachable, wantErrKey: "loom_unreachable", wantNotSent: true},
+		{name: "status never connected", sessionErr: loom.ErrNotSent, wantErrKey: "loom_unreachable", wantNotSent: true},
+		{name: "loading waits", status: "Loading"},
+		{name: "recoverable waits", status: "Recoverable"},
+		{name: "paused resumes", status: "Paused", wantResumed: 1},
+		{name: "paused refused resume waits", status: "Paused", resumeErr: rejected(409), wantResumed: 1},
+		{name: "paused unfinished resume waits", status: "Paused", resumeErr: loom.ErrNotFinished, wantResumed: 1},
+		{name: "paused unreachable resume", status: "Paused", resumeErr: loom.ErrUnreachable, wantErrKey: "loom_unreachable", wantNotSent: true, wantResumed: 1},
+		{name: "paused unauthorized resume", status: "Paused", resumeErr: loom.ErrUnauthorized, wantErrKey: "loom_unauthorized", wantResumed: 1},
+		{name: "ready sends", status: "Ready", wantOutcome: DispatchPrompted, wantSent: 1},
+		{name: "running sends", status: "Running", wantOutcome: DispatchPrompted, wantSent: 1},
+		{name: "send refused waits", status: "Ready", sendErr: rejected(409), wantSent: 1},
+		{name: "send bad request is relayed", status: "Ready", sendErr: rejected(400), wantErrKey: "loom_rejected", wantSent: 1},
+		{name: "send never connected", status: "Ready", sendErr: loom.ErrNotSent, wantErrKey: "loom_unreachable", wantNotSent: true, wantSent: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.seed(t, "Ready")
+			if tc.status != "" {
+				e.setLoom(tc.status, wrapUpSince)
+			}
+			if tc.sessionErr != nil {
+				e.loom.sessionErr[closeLoomID] = tc.sessionErr
+			}
+			e.loom.resumeErr, e.loom.sendErr = tc.resumeErr, tc.sendErr
+
+			d, err := e.svc.PromptQueued(context.Background(), row, "the move's prompt")
+
+			if k := asKey(err); k != tc.wantErrKey {
+				t.Fatalf("error key %q (%v), want %q", k, err, tc.wantErrKey)
+			}
+			if tc.wantErrKey == "" && err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if isPromptNotSent(err) != tc.wantNotSent {
+				t.Errorf("isPromptNotSent = %v, want %v (%v)", isPromptNotSent(err), tc.wantNotSent, err)
+			}
+			switch {
+			case tc.wantOutcome == "" && d != nil:
+				t.Errorf("dispatch %+v, want nil", d)
+			case tc.wantOutcome != "" && (d == nil || d.Outcome != tc.wantOutcome || d.RowID != row.ID):
+				t.Errorf("dispatch %+v, want %s on the row", d, tc.wantOutcome)
+			}
+			if len(e.loom.sent) != tc.wantSent {
+				t.Errorf("sent %d prompts, want %d", len(e.loom.sent), tc.wantSent)
+			}
+			if len(e.loom.resumed) != tc.wantResumed {
+				t.Errorf("resumed %v, want %d resumes", e.loom.resumed, tc.wantResumed)
+			}
+			if (row.EndedAt != nil) != tc.wantEnded {
+				t.Errorf("row ended = %v, want %v", row.EndedAt != nil, tc.wantEnded)
+			}
+		})
+	}
+}
+
+func TestPromptQueued_SendsThePromptAsGiven(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "Ready")
+	d, err := e.svc.PromptQueued(context.Background(), row, "  the move's prompt\n")
+	if err != nil || d == nil {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	if got := sentTexts(t, e); len(got) != 1 || got[0] != "  the move's prompt\n" {
+		t.Errorf("sent %q", got)
+	}
+	if d.StatusBefore != "Ready" || d.SentAt == nil {
+		t.Errorf("dispatch %+v lacks the status and time before the send", d)
+	}
+}
+
+func TestPromptQueued_UnclearSendIsNotRetryable(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "Ready")
+	e.loom.sendErr = loom.ErrUnreachable
+	d, err := e.svc.PromptQueued(context.Background(), row, "p")
+	if d != nil || asKey(err) != "loom_unreachable" || isPromptNotSent(err) {
+		t.Fatalf("%+v, %v: want loom_unreachable that is not a not-sent", d, err)
+	}
+	if row.EndedAt != nil {
+		t.Error("the row was ended")
+	}
+}
+
+func TestPromptRow_ClassifiesNotSent(t *testing.T) {
+	cases := []struct {
+		name        string
+		sessionErr  error
+		sendErr     error
+		wantNotSent bool
+	}{
+		{name: "status read unreachable", sessionErr: loom.ErrUnreachable, wantNotSent: true},
+		{name: "status read never connected", sessionErr: loom.ErrNotSent, wantNotSent: true},
+		{name: "status read unauthorized", sessionErr: loom.ErrUnauthorized},
+		{name: "send never connected", sendErr: loom.ErrNotSent, wantNotSent: true},
+		{name: "send unclear", sendErr: loom.ErrUnreachable},
+		{name: "send rejected", sendErr: rejected(409)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.seed(t, "Ready")
+			if tc.sessionErr != nil {
+				e.loom.sessionErr[closeLoomID] = tc.sessionErr
+			}
+			e.loom.sendErr = tc.sendErr
+			_, err := e.svc.promptRow(context.Background(), row, "p")
+			if err == nil {
+				t.Fatal("no error")
+			}
+			if isPromptNotSent(err) != tc.wantNotSent {
+				t.Errorf("isPromptNotSent = %v, want %v (%v)", isPromptNotSent(err), tc.wantNotSent, err)
+			}
+		})
+	}
+}

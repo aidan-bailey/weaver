@@ -21,11 +21,18 @@ const dict: Record<string, string> = {
   'activity.transitionActionRun': 'ran action {{number}} ({{action}}) on {{from}} → {{to}}',
   'activity.transitionActionQueued':
     'queued action {{number}} ({{action}}) on {{from}} → {{to}}; it starts once the current session has closed',
+  'activity.transitionActionQueuedReady':
+    "queued action {{number}} ({{action}}) on {{from}} → {{to}}; its prompt is sent once the session is ready",
+  'errors.queued_start_retrying': 'Loom could not be reached. Weaver keeps trying until {{until}}.',
+  'errors.queued_start_retrying_no_time': 'Loom could not be reached. Weaver keeps trying.',
   'activity.transitionActionFailed': 'action {{number}} ({{action}}) failed on {{from}} → {{to}}: {{reason}}',
   'workitems.statuses.done': 'Erledigt',
   'admin.workflowActions.types.prompt_session': 'Prompt session',
   'admin.workflowActions.types.start_session': 'Start session',
 }
+
+/** A stand-in for the app's formatter: the zone and locale are the caller's, so a test sees which time it got. */
+const fmt = (iso: string): string => `local(${iso})`
 
 const t: TranslateFn = (key, params) => {
   const tpl = dict[key]
@@ -71,13 +78,13 @@ describe('transitionActionWarnings', () => {
 
 describe('formatTransitionWarning', () => {
   it('formats a failure with remaining actions', () => {
-    expect(formatTransitionWarning(failed({}), t)).toBe(
+    expect(formatTransitionWarning(failed({}), t, fmt)).toBe(
       "Moved from In Progress to In Review, but action 1 of 2 (Prompt session) failed: This item has no active agent session to prompt. The remaining actions didn't run.",
     )
   })
 
   it('omits the remaining sentence for the last action', () => {
-    const msg = formatTransitionWarning(failed({ action_number: '2', action_count: '2' }), t)
+    const msg = formatTransitionWarning(failed({ action_number: '2', action_count: '2' }), t, fmt)
     expect(msg).not.toContain('remaining')
   })
 
@@ -85,11 +92,11 @@ describe('formatTransitionWarning', () => {
     const w = failed({ from: 'open', to: 'in_progress' })
     delete w.params!.from_name
     delete w.params!.to_name
-    expect(formatTransitionWarning(w, t)).toContain('from open to in_progress')
+    expect(formatTransitionWarning(w, t, fmt)).toContain('from open to in_progress')
   })
 
   it('translates built-in status names and keeps the display name of others', () => {
-    const msg = formatTransitionWarning(failed({ from: 'qa_hold', from_name: 'QA Hold', to: 'done', to_name: 'Done' }), t)
+    const msg = formatTransitionWarning(failed({ from: 'qa_hold', from_name: 'QA Hold', to: 'done', to_name: 'Done' }), t, fmt)
     expect(msg).toContain('Moved from QA Hold to Erledigt,')
   })
 
@@ -97,6 +104,7 @@ describe('formatTransitionWarning', () => {
     const msg = formatTransitionWarning(
       failed({ reason: 'transition_action_brand_new', action_number: '2' }),
       t,
+      fmt,
     )
     expect(msg.endsWith('failed: The action could not be started.')).toBe(true)
   })
@@ -112,7 +120,7 @@ describe('formatTransitionWarning', () => {
         reason: 'transition_action_lookup_failed',
       },
     }
-    expect(formatTransitionWarning(w, t)).toBe(
+    expect(formatTransitionWarning(w, t, fmt)).toBe(
       "Moved from Open to In Progress, but its actions could not run: The transition's actions could not be loaded.",
     )
   })
@@ -125,12 +133,27 @@ describe('formatTransitionWarning', () => {
     }
     const w = failed({})
     w.reason_params = { max: '5' }
-    formatTransitionWarning(w, spy)
+    formatTransitionWarning(w, spy, fmt)
     expect(seen[0]).toEqual({ max: '5' })
   })
 
+  it('names the time Weaver gives up on a retrying start, formatted by the caller', () => {
+    const w = failed({ reason: 'queued_start_retrying', action_number: '2' })
+    w.reason_params = { until: '2026-12-12T09:00:00Z' }
+    expect(formatTransitionWarning(w, t, fmt).endsWith('failed: Loom could not be reached. Weaver keeps trying until local(2026-12-12T09:00:00Z).')).toBe(true)
+  })
+
+  it('drops the time from a retrying start when until is missing or not a date', () => {
+    const noTime = 'failed: Loom could not be reached. Weaver keeps trying.'
+    const missing = failed({ reason: 'queued_start_retrying', action_number: '2' })
+    expect(formatTransitionWarning(missing, t, fmt).endsWith(noTime)).toBe(true)
+    const bad = failed({ reason: 'queued_start_retrying', action_number: '2' })
+    bad.reason_params = { until: 'not a date' }
+    expect(formatTransitionWarning(bad, t, fmt).endsWith(noTime)).toBe(true)
+  })
+
   it('prefixes display id', () => {
-    expect(formatTransitionWarning(failed({}), t, 'ADEVT-7').startsWith('ADEVT-7: Moved from')).toBe(true)
+    expect(formatTransitionWarning(failed({}), t, fmt, 'ADEVT-7').startsWith('ADEVT-7: Moved from')).toBe(true)
   })
 })
 
@@ -149,6 +172,7 @@ describe('formatTransitionActionEvent', () => {
       formatTransitionActionEvent(
         { event_type: 'transition_action_run', metadata: { ...base, outcome: 'started', session_id: 's1' } },
         t,
+        fmt,
       ),
     ).toBe('ran action 1 (Start session) on In Progress → In Review')
     expect(
@@ -158,6 +182,7 @@ describe('formatTransitionActionEvent', () => {
           metadata: { ...base, action_type: 'prompt_session', reason: 'transition_action_no_session' },
         },
         t,
+        fmt,
       ),
     ).toBe(
       'action 1 (Prompt session) failed on In Progress → In Review: This item has no active agent session to prompt.',
@@ -174,10 +199,10 @@ describe('formatTransitionActionEvent', () => {
       action_number: 2,
     }
     expect(
-      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, outcome: 'queued' } }, t),
+      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, outcome: 'queued' } }, t, fmt),
     ).toBe('queued action 2 (Start session) on In Progress → In Review; it starts once the current session has closed')
     expect(
-      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, outcome: 'started' } }, t),
+      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, outcome: 'started' } }, t, fmt),
     ).toBe('ran action 2 (Start session) on In Progress → In Review')
   })
 
@@ -189,6 +214,7 @@ describe('formatTransitionActionEvent', () => {
           metadata: { from: 'qa_hold', to: 'done', from_name: 'QA Hold', to_name: 'Done', action_type: 'start_session', action_number: 1 },
         },
         t,
+        fmt,
       ),
     ).toBe('ran action 1 (Start session) on QA Hold → Erledigt')
   })
@@ -203,6 +229,7 @@ describe('formatTransitionActionEvent', () => {
           metadata: { from: 'open', to: 'done', action_type: 'prompt_session', action_number: 1, reason: 'agent_transition_prompt_too_long', reason_params: { max: '49152' } },
         },
         withParams,
+        fmt,
       ),
     ).toContain('Too long, max 49152')
   })
@@ -215,11 +242,42 @@ describe('formatTransitionActionEvent', () => {
           metadata: { from: 'open', to: 'shipped', action_type: 'end_session', action_number: 3, reason: 'nope' },
         },
         t,
+        fmt,
       ),
     ).toContain('on open → shipped: The action could not be started.')
   })
 
+  it('says the prompt waits for the session when a queued prompt waits for it to be ready', () => {
+    const base = {
+      from: 'in_progress',
+      to: 'in_review',
+      from_name: 'In Progress',
+      to_name: 'In Review',
+      action_type: 'prompt_session',
+      action_number: 2,
+      outcome: 'queued',
+    }
+    expect(
+      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, waiting_for: 'ready' } }, t, fmt),
+    ).toBe('queued action 2 (Prompt session) on In Progress → In Review; its prompt is sent once the session is ready')
+    expect(
+      formatTransitionActionEvent({ event_type: 'transition_action_run', metadata: { ...base, waiting_for: 'closed' } }, t, fmt),
+    ).toContain('it starts once the current session has closed')
+  })
+
+  it('formats a retrying failure with the time Weaver gives up, in the caller\'s zone', () => {
+    const meta = (reason_params?: Record<string, unknown>) => ({
+      from: 'open', to: 'shipped', action_type: 'start_session', action_number: 1, reason: 'queued_start_retrying', reason_params,
+    })
+    expect(
+      formatTransitionActionEvent({ event_type: 'transition_action_failed', metadata: meta({ until: '2026-12-12T09:00:00Z' }) }, t, fmt),
+    ).toBe('action 1 (Start session) failed on open → shipped: Loom could not be reached. Weaver keeps trying until local(2026-12-12T09:00:00Z).')
+    expect(
+      formatTransitionActionEvent({ event_type: 'transition_action_failed', metadata: meta() }, t, fmt),
+    ).toContain('Weaver keeps trying.')
+  })
+
   it('ignores other events', () => {
-    expect(formatTransitionActionEvent({ event_type: 'created', metadata: {} }, t)).toBeNull()
+    expect(formatTransitionActionEvent({ event_type: 'created', metadata: {} }, t, fmt)).toBeNull()
   })
 })

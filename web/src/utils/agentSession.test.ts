@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { AxiosError, AxiosHeaders } from 'axios'
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentQueuedStart, AgentSession, AgentSessionView } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import {
@@ -12,6 +12,7 @@ import {
   agentIndicatorTooltip,
   agentStateLines,
   agentPollMs,
+  queuedStartLine,
   agentSessionQueryKey,
   agentStartableBy,
   agentRepoChoices,
@@ -98,12 +99,85 @@ describe('isLive and agentPollMs', () => {
     const withStart = (state: 'queued' | 'starting' | 'failed' | null): AgentSessionView => ({
       session: ended,
       loom: null,
-      queued_start: state && { state, to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: state === 'failed' ? 'queued_start_item_moved' : null },
+      queued_start: state && {
+        state, to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: state === 'failed' ? 'queued_start_item_moved' : null,
+        reason: null, next_attempt_at: null, retry_until: null,
+      },
     })
     expect(agentPollMs(withStart('queued'), true)).toBe(AGENT_POLL_OPEN_MS)
     expect(agentPollMs(withStart('starting'), false)).toBe(AGENT_POLL_IDLE_MS)
     expect(agentPollMs(withStart('failed'), true)).toBe(false)
     expect(agentPollMs(withStart(null), true)).toBe(false)
+  })
+})
+
+describe('agentPollMs with no session', () => {
+  const noSession = (state: AgentQueuedStart['state'] | null): AgentSessionView => ({
+    session: null,
+    loom: null,
+    queued_start: state && {
+      state, to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: state === 'failed' ? 'loom_unreachable' : null,
+      waiting_for: 'loom', reason: 'loom_unreachable', next_attempt_at: '2026-12-11T12:00:15Z', retry_until: '2026-12-11T13:00:00Z',
+    },
+  })
+  it('keeps polling a pending start, whichever way it waits', () => {
+    expect(agentPollMs(noSession('queued'), true)).toBe(AGENT_POLL_OPEN_MS)
+    expect(agentPollMs(noSession('starting'), false)).toBe(AGENT_POLL_IDLE_MS)
+  })
+  it('stops for a failed start or none', () => {
+    expect(agentPollMs(noSession('failed'), true)).toBe(false)
+    expect(agentPollMs(noSession(null), true)).toBe(false)
+  })
+})
+
+describe('queuedStartLine', () => {
+  const fmt = (iso: string): string => `local(${iso})`
+  const start = (over: Partial<AgentQueuedStart> = {}): AgentQueuedStart => ({
+    state: 'queued', to_status: 'design', requested_at: '2026-12-11T12:00:00Z', error: null,
+    waiting_for: 'closed', reason: null, next_attempt_at: null, retry_until: null,
+    ...over,
+  })
+  it('waits for the close of a live session, and starts once there is none', () => {
+    expect(queuedStartLine(start(), true, fmt)).toEqual({ key: 'agent.queuedStart.waiting', params: {}, tone: 'attention' })
+    expect(queuedStartLine(start(), false, fmt)).toEqual({ key: 'agent.queuedStart.starting', params: {}, tone: 'attention' })
+    expect(queuedStartLine(start({ state: 'starting' }), true, fmt).key).toBe('agent.queuedStart.starting')
+  })
+  it('reads an absent waiting_for as the close', () => {
+    expect(queuedStartLine(start({ waiting_for: undefined }), true, fmt).key).toBe('agent.queuedStart.waiting')
+  })
+  it('waits for a session to be ready, whether or not one is live', () => {
+    expect(queuedStartLine(start({ waiting_for: 'ready' }), true, fmt)).toEqual({ key: 'agent.queuedStart.ready', params: {}, tone: 'attention' })
+    expect(queuedStartLine(start({ waiting_for: 'ready' }), false, fmt).key).toBe('agent.queuedStart.ready')
+  })
+  it('names the next try and the give-up time, in the caller\'s format, while loom is unreachable', () => {
+    const q = start({ waiting_for: 'loom', reason: 'loom_unreachable', next_attempt_at: '2026-12-11T12:00:15Z', retry_until: '2026-12-11T13:00:00Z' })
+    expect(queuedStartLine(q, false, fmt)).toEqual({
+      key: 'agent.queuedStart.retrying',
+      params: { next: 'local(2026-12-11T12:00:15Z)', until: 'local(2026-12-11T13:00:00Z)' },
+      tone: 'attention',
+    })
+  })
+  it('says starting when a retry is due now', () => {
+    const q = start({ waiting_for: 'loom', next_attempt_at: null, retry_until: '2026-12-11T13:00:00Z' })
+    expect(queuedStartLine(q, false, fmt)).toEqual({ key: 'agent.queuedStart.starting', params: {}, tone: 'attention' })
+  })
+  it('says it is checking whether the session started, until the give-up time', () => {
+    const q = start({ waiting_for: 'confirm', retry_until: '2026-12-11T13:00:00Z' })
+    expect(queuedStartLine(q, false, fmt)).toEqual({
+      key: 'agent.queuedStart.confirming', params: { until: 'local(2026-12-11T13:00:00Z)' }, tone: 'attention',
+    })
+  })
+  it('reports a failed start with its error, ignoring the retry fields the row still holds', () => {
+    const q = start({
+      state: 'failed', error: 'queued_start_item_moved', waiting_for: 'loom', reason: 'loom_unreachable',
+      next_attempt_at: '2026-12-11T12:00:15Z', retry_until: '2026-12-11T13:00:00Z',
+    })
+    expect(queuedStartLine(q, false, fmt)).toEqual({
+      key: 'agent.queuedStart.failed', params: {}, reasonKey: 'errors.queued_start_item_moved', tone: 'error',
+    })
+  })
+  it('reports a failed start with no error as an empty reason', () => {
+    expect(queuedStartLine(start({ state: 'failed' }), false, fmt)).toEqual({ key: 'agent.queuedStart.failed', params: { reason: '' }, tone: 'error' })
   })
 })
 

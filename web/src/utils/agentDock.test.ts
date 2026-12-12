@@ -149,6 +149,9 @@ describe('rowOutOfDate', () => {
   it('is false for a view without loom whose session is the row', () => {
     expect(rowOutOfDate(row(), view({ id: 's1', ended_at: null }))).toBe(false)
   })
+  it('is true when the view has no session', () => {
+    expect(rowOutOfDate(row(), { session: null, loom: null })).toBe(true)
+  })
   it('is true when the view session ended', () => {
     expect(rowOutOfDate(row(), view({ id: 's1', ended_at: '2026-01-01T00:00:00Z' }))).toBe(true)
   })

@@ -54,10 +54,13 @@ export function agentRoleCanManage(role: string | null | undefined, globalAdmin:
   return globalAdmin || role === 'owner' || role === 'admin' || role === 'member'
 }
 
-/** rowOutOfDate: the live view disagrees with its row in the agents list, so the list is stale and refetches ("Polling"). */
+/**
+ * rowOutOfDate: the live view disagrees with its row in the agents list, so the list is stale and refetches
+ * ("Polling"). A view with no session (only a pending start) disagrees with any row.
+ */
 export function rowOutOfDate(row: MyAgentSession | undefined, view: AgentSessionView | null | undefined): boolean {
   if (!row || !view) return false
-  if (view.session.ended_at || view.session.id !== row.id) return true
+  if (!view.session || view.session.ended_at || view.session.id !== row.id) return true
   if (!view.loom) return false
   return isWaitingOnUser(row) !== isWaitingOnUser({ session_group: view.loom.group, verdict: view.loom.verdict ?? null })
 }

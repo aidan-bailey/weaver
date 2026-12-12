@@ -35,6 +35,7 @@ import { openInNewWindow } from '@/utils/middleClick'
 import { countNeedingStartConfirm } from '@/utils/dependencies'
 import { useStartBlockedConfirm } from '@/components/workitems/StartBlockedConfirm'
 import { TransitionWarningsBanner } from '@/components/workitems/TransitionWarningsBanner'
+import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning } from '@/utils/transitionWarnings'
 import type { WorkflowStatus } from '@/api/workflows'
 
@@ -54,7 +55,7 @@ function getDescriptionPreview(description: string): string {
 }
 
 export function QueueWorkItemsPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { projectKey = '', queueId = '' } = useParams<{ projectKey: string; queueId: string }>()
   const navigate = useNavigate()
   const { p } = useNamespacePath()
@@ -157,7 +158,7 @@ export function QueueWorkItemsPage() {
   function handleBulkResult(result: BulkUpdateResult) {
     setBulkWarnings(
       result.warnings.map(({ itemNumber, displayId, warning }) =>
-        formatTransitionWarning(warning, t, displayId ?? allItems.find((i) => i.item_number === itemNumber)?.display_id ?? `#${itemNumber}`),
+        formatTransitionWarning(warning, t, localTimeFormatter(i18n.language), displayId ?? allItems.find((i) => i.item_number === itemNumber)?.display_id ?? `#${itemNumber}`),
       ),
     )
     if (result.failed.length === 0) {

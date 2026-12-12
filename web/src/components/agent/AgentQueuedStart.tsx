@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentQueuedStart as QueuedStart } from '@/api/agentSessions'
+import { queuedStartLine } from '@/utils/agentSession'
+import { localTimeFormatter } from '@/utils/localTime'
 import { ATTENTION, ERROR_TEXT } from './styles'
 
 interface AgentQueuedStartProps {
@@ -10,21 +12,19 @@ interface AgentQueuedStartProps {
 }
 
 /**
- * The next session's start, as a status move queued it behind the closing session: waiting for the
- * close, starting, or failed (with the reason). Nothing when the item has none to show.
+ * The next session's start, as a status move queued it: waiting for the closing session's close or
+ * for a session to be ready, retrying while loom can't be reached, starting, or failed (with the
+ * reason). Nothing when the item has none to show. What it says comes from `queuedStartLine`.
  */
 export function AgentQueuedStart({ queuedStart, live }: AgentQueuedStartProps): ReactElement | null {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   if (!queuedStart) return null
-  if (queuedStart.state === 'failed') {
-    // The key may carry a {{message}} placeholder (loom_rejected) that it has no value for.
-    const reason = queuedStart.error ? t(`errors.${queuedStart.error}`, { message: '' }) : ''
-    return <p className={`text-sm ${ERROR_TEXT}`}>{t('agent.queuedStart.failed', { reason })}</p>
-  }
-  const waiting = queuedStart.state === 'queued' && live
+  const line = queuedStartLine(queuedStart, live, localTimeFormatter(i18n.language))
+  const params = line.reasonKey ? { reason: t(line.reasonKey, { message: '' }) } : line.params
+  if (line.tone === 'error') return <p className={`text-sm ${ERROR_TEXT}`}>{t(line.key, params)}</p>
   return (
     <p className={`rounded-md border p-3 text-sm ${ATTENTION}`} aria-live="polite">
-      {t(waiting ? 'agent.queuedStart.waiting' : 'agent.queuedStart.starting')}
+      {t(line.key, params)}
     </p>
   )
 }

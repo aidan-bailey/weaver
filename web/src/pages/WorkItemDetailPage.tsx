@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { DetailSidebar } from '@/components/workitems/DetailSidebar'
 import type { UpdateWorkItemInput } from '@/api/workitems'
+import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionWarning, transitionActionWarnings } from '@/utils/transitionWarnings'
 import { ParentBreadcrumb } from '@/components/workitems/ParentBreadcrumb'
 import { SubItemList } from '@/components/workitems/SubItemList'
@@ -64,7 +65,7 @@ import { trackStickyHeaderHeight } from '@/utils/stickyHeader'
 type Tab = 'comments' | 'activity' | 'relations' | 'repositories' | 'attachments' | 'time' | 'watchers'
 
 export function WorkItemDetailPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { projectKey, itemNumber: itemNumberParam } = useParams<{ projectKey: string; itemNumber: string }>()
   const navigate = useNavigate()
   const { p } = useNamespacePath()
@@ -110,7 +111,7 @@ export function WorkItemDetailPage() {
       if (input.status !== undefined) {
         setStatusEdit((prev) => (prev && prev.projectKey === target.projectKey && prev.itemNumber === target.itemNumber ? { ...prev, settled: true } : prev))
       }
-      const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t))
+      const added = transitionActionWarnings(data.warnings).map((w) => formatTransitionWarning(w, t, localTimeFormatter(i18n.language)))
       if (added.length === 0) return
       setTransitionState((prev) => {
         const kept = prev && prev.projectKey === target.projectKey && prev.itemNumber === target.itemNumber ? prev.messages : []

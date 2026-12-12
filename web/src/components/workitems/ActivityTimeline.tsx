@@ -16,6 +16,7 @@ import type { Label } from '@/api/labelTypes'
 import { labelFromEvent } from '@/utils/labels'
 import { safeRepoHref } from '@/utils/sourceRepo'
 import { middleClickProps, openInNewWindow } from '@/utils/middleClick'
+import { localTimeFormatter } from '@/utils/localTime'
 import { formatTransitionActionEvent } from '@/utils/transitionWarnings'
 
 /** Fields whose values are user UUIDs that should be resolved to display names */
@@ -43,8 +44,8 @@ function fieldLabel(name: string, t: TFunction): string {
   return translated || name.replace(/_/g, ' ')
 }
 
-function formatEventLabel(event: WorkItemEvent, t: TFunction): string {
-  const transitionAction = formatTransitionActionEvent(event, (k, p) => t(k, p))
+function formatEventLabel(event: WorkItemEvent, t: TFunction, language: string): string {
+  const transitionAction = formatTransitionActionEvent(event, (k, p) => t(k, p), localTimeFormatter(language))
   if (transitionAction) return transitionAction
   if (event.event_type === 'created') return t('activity.createdItem')
   if (event.event_type === 'comment_added') return t('activity.addedComment')
@@ -71,7 +72,7 @@ function formatEventLabel(event: WorkItemEvent, t: TFunction): string {
 }
 
 export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', onAttachmentClick, onCommentClick }: ActivityTimelineProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { data: events, isLoading } = useEvents(projectKey, itemNumber)
   const { data: members } = useMembers(projectKey)
   const { data: projectLabels } = useProjectLabels(projectKey)
@@ -94,7 +95,7 @@ export function ActivityTimeline({ projectKey, itemNumber, sortOrder = 'desc', o
             <div className="text-sm">
               <span className="font-medium text-gray-700 dark:text-gray-300">{event.actor?.display_name ?? t('common.system')}</span>
               {' '}
-              <span className="text-gray-500 dark:text-gray-400">{formatEventLabel(event, t)}</span>
+              <span className="text-gray-500 dark:text-gray-400">{formatEventLabel(event, t, i18n.language)}</span>
               <CommentLink event={event} onClick={onCommentClick} t={t} />
               <AttachmentLink event={event} onClick={onAttachmentClick} />
               <RepositoryLink event={event} />

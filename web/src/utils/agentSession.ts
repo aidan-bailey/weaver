@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentLaunchRepo, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
+import type { AgentAccountUsage, AgentChat, AgentLaunchOptions, AgentLaunchRepo, AgentQueuedStart, AgentSession, AgentSessionView, AgentUsageWindow } from '@/api/agentSessions'
 import type { WorkItemRepo } from '@/api/repositories'
 import type { Session } from '@/api/loomTypes'
 import { getErrorKey } from '@/utils/apiError'
@@ -122,14 +122,51 @@ export function groupArchiveChats(chats: AgentChat[]): ArchiveChatGroup[] {
 
 /**
  * agentPollMs is the refetch interval for an item's session view; false stops polling. An ended
- * session keeps polling while a queued start waits on the worker, which starts the next session or
- * fails the start without any request of the user's.
+ * session, or none, keeps polling while a queued start waits on the worker, which starts the next
+ * session or fails the start without any request of the user's.
  */
 export function agentPollMs(view: AgentSessionView | null | undefined, tabOpen: boolean): number | false {
   if (!view) return false
   const startPending = view.queued_start?.state === 'queued' || view.queued_start?.state === 'starting'
   if (!isLive(view.session) && !startPending) return false
   return tabOpen ? AGENT_POLL_OPEN_MS : AGENT_POLL_IDLE_MS
+}
+
+/** What the Agent tab says about a pending start: an i18n key with its params, and how to draw it. */
+export interface QueuedStartLine {
+  key: string
+  params: Record<string, string>
+  /** Set for a failed start: the `errors.*` key to translate into the `reason` param. */
+  reasonKey?: string
+  tone: 'attention' | 'error'
+}
+
+/**
+ * queuedStartLine is the line for an item's queued start. A failed start gives its error (the retry
+ * fields stay as stored on a failed row, and say nothing). Otherwise it follows what the start waits
+ * for: loom's answer (checking), loom's return (the next try and the give-up time, or starting when a
+ * try is due now), a ready session, or the session's close (`live`: still open, else the start is under way).
+ * `formatTime` converts the API's UTC times to the user's.
+ */
+export function queuedStartLine(q: AgentQueuedStart, live: boolean, formatTime: (iso: string) => string): QueuedStartLine {
+  if (q.state === 'failed') {
+    // The key may carry a {{message}} placeholder (loom_rejected) that it has no value for.
+    return q.error
+      ? { key: 'agent.queuedStart.failed', params: {}, reasonKey: `errors.${q.error}`, tone: 'error' }
+      : { key: 'agent.queuedStart.failed', params: { reason: '' }, tone: 'error' }
+  }
+  const until = q.retry_until ? formatTime(q.retry_until) : ''
+  switch (q.waiting_for) {
+    case 'confirm':
+      return { key: 'agent.queuedStart.confirming', params: { until }, tone: 'attention' }
+    case 'loom':
+      if (!q.next_attempt_at) return { key: 'agent.queuedStart.starting', params: {}, tone: 'attention' }
+      return { key: 'agent.queuedStart.retrying', params: { next: formatTime(q.next_attempt_at), until }, tone: 'attention' }
+    case 'ready':
+      return { key: 'agent.queuedStart.ready', params: {}, tone: 'attention' }
+    default:
+      return { key: q.state === 'queued' && live ? 'agent.queuedStart.waiting' : 'agent.queuedStart.starting', params: {}, tone: 'attention' }
+  }
 }
 
 /** sessionsByItem indexes a project's sessions (one per item) by work item ID. */

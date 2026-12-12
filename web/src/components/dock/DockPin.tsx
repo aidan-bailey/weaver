@@ -38,7 +38,7 @@ export function DockPin({ row, namespace }: DockPinProps): ReactElement | null {
   if (!stillWaiting(view)) return null
 
   const session = view?.session ?? row
-  const draftId = view?.session.id ?? row.id
+  const draftId = view?.session?.id ?? row.id
 
   return (
     <section

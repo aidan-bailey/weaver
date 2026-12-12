@@ -2,7 +2,10 @@ import { randomUUID } from 'crypto';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import { test, expect, getAdminToken, type TestProject, type TestUser } from '../../lib/fixtures';
 import * as api from '../../lib/api';
-import { createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, setUpAgentItem, startAgentAndWait, stubSessions } from '../../lib/loom';
+import {
+  createWorkspaceRepo, driveAgent, LOOM_WORKSPACE, loomSessionId, pauseStubSession, setStubCreateFaults, setUpAgentItem, startAgentAndWait,
+  stubSessions,
+} from '../../lib/loom';
 
 // A person's move across a workflow transition runs that transition's agentic
 // actions (through the loom stub here) and reports the first failure as a
@@ -228,6 +231,105 @@ test.describe('Transition actions on a person\'s move', () => {
         await page.getByRole('button', { name: 'Activity', exact: true }).click();
         await expect(page.getByText('queued action 2 (Start session) on Open → In Progress; it starts once the current session has closed')).toBeVisible({ timeout: 10000 });
         await expect(page.getByText('ran action 2 (Start session) on Open → In Progress')).toBeVisible({ timeout: 10000 });
+      },
+    );
+  });
+
+  /** Moves the card and waits for the PATCH that runs the actions: leaving the page first would cancel it mid-run. */
+  async function moveAndAwaitPatch(page: Page, itemNumber: number, title: string, toStatus: string) {
+    const moved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes(`/items/${itemNumber}`));
+    await moveCard(page, title, toStatus);
+    expect((await moved).status()).toBe(200);
+  }
+
+  const START_ON_MOVE = [
+    { from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'new', prompt: 'Plan the work on {{display_id}}.' } },
+  ];
+  const FIRST_TURN = 'I read the item and have a question before I start.';
+
+  // The stub's fault is global to the stub, so it names the item's title: another spec's start can't spend it.
+  // The worker's loom.queued_starts task runs every 15 s and retries back off at 15 s, 30 s, then 1 min.
+
+  test('a start loom answered with a dropped connection is adopted, not started twice', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(150000);
+    await withWorkflow(request, testUser, testProject, START_ON_MOVE, async ({ item, displayId }) => {
+      await setStubCreateFaults(request, { drop_after: 1, title_prefix: `[${displayId}]` });
+      try {
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+        await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
+        await expect(warning(page)).toContainText("Loom couldn't be reached. Weaver keeps trying until", { timeout: 15000 });
+
+        // Loom made the session before it dropped the answer: the retry finds it by its title and adopts it.
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+        await expect(page.getByText(FIRST_TURN)).toBeVisible({ timeout: 90000 });
+        expect(await sessionsFor(request, displayId)).toHaveLength(1);
+      } finally {
+        await setStubCreateFaults(request, { title_prefix: `[${displayId}]` });
+      }
+    });
+  });
+
+  test('a start is retried once loom is back', async ({ page, request, testUser, testProject }) => {
+    // Two dropped creates: the move's try, then the first retry (about 15 s on), then the next one 30 s after.
+    test.setTimeout(240000);
+    await withWorkflow(request, testUser, testProject, START_ON_MOVE, async ({ item, displayId }) => {
+      await setStubCreateFaults(request, { drop_before: 2, title_prefix: `[${displayId}]` });
+      try {
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+        await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
+        await expect(warning(page)).toContainText("Loom couldn't be reached. Weaver keeps trying until", { timeout: 15000 });
+
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+        // A connection the stub closes after Weaver sent the request is "no clear answer" (the client can't know the
+        // create wasn't read), so the tab says Weaver is checking whether it started; only a connection that was never
+        // made reads "tries again at". Both retry.
+        await expect(page.getByText(/Weaver is checking whether it started, until/)).toBeVisible({ timeout: 15000 });
+        expect(await sessionsFor(request, displayId)).toHaveLength(0);
+
+        // No further move: the worker's retries start it.
+        await expect(page.getByText(FIRST_TURN)).toBeVisible({ timeout: 180000 });
+        expect(await sessionsFor(request, displayId)).toHaveLength(1);
+      } finally {
+        await setStubCreateFaults(request, { title_prefix: `[${displayId}]` });
+      }
+    });
+  });
+
+  test('a reuse-or-new start on a paused session resumes it and sends the prompt once', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(150000);
+    await withWorkflow(
+      request, testUser, testProject,
+      [{ from: 'open', to: 'in_progress', input: { action_type: 'start_session', session_policy: 'reuse_or_new', prompt: 'Carry on with {{display_id}}.' } }],
+      async ({ item, displayId }) => {
+        // Starting by hand moved the item to In Progress: put it back so the board's move is Open -> In Progress.
+        await startAgentAndWait(request, testUser, testProject.key, item.item_number);
+        await pauseStubSession(request, await loomSessionId(request, testUser, testProject.key, item.item_number));
+        await api.updateWorkItem(request, testUser.token, testProject.key, item.item_number, { status: 'open' });
+
+        await openBoard(page, testProject.key);
+        await expect(card(page, 'Fix login redirect')).toBeVisible({ timeout: 10000 });
+        await moveAndAwaitPatch(page, item.item_number, 'Fix login redirect', 'In Progress');
+        await expect(page.getByRole('alert').filter({ hasText: 'failed' })).toHaveCount(0);
+
+        await page.goto(`/d/projects/${testProject.key}/items/${item.item_number}`);
+        await page.getByRole('button', { name: 'Agents panel', exact: true }).click();
+        await expect(page.getByText("The move's prompt is sent once this session is ready.")).toBeVisible({ timeout: 15000 });
+
+        // The worker resumes the session, then sends the prompt, once.
+        const prompted = async () => {
+          const [session] = await sessionsFor(request, displayId);
+          return session.replies.filter((r) => r.includes(`Carry on with ${displayId}.`)).length;
+        };
+        await expect.poll(prompted, { timeout: 90000 }).toBe(1);
+        const sessions = await sessionsFor(request, displayId);
+        expect(sessions).toHaveLength(1);
+        expect(sessions[0].resumes).toBe(1);
+        expect(sessions[0].paused).toBe(false);
+        await expect(page.getByText("The move's prompt is sent once this session is ready.")).toHaveCount(0);
       },
     );
   });

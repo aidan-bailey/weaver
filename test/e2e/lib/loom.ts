@@ -58,6 +58,9 @@ export interface StubSession {
   replies: string[];
   paused: boolean;
   killed: boolean;
+  /** How many times loom was asked to resume the session. */
+  resumes: number;
+  created_at: string;
 }
 
 /** What Weaver sent the stub, session by session. */
@@ -65,6 +68,28 @@ export async function stubSessions(request: APIRequestContext): Promise<StubSess
   const res = await request.get(`${LOOM_STUB_URL}/__stub/sessions`);
   if (!res.ok()) throw new Error(`Loom stub sessions failed (${res.status()})`);
   return res.json();
+}
+
+/**
+ * Makes the stub drop the connection of creates, as loom does when it dies mid-request: the next `drop_before` creates
+ * create nothing, and the `drop_after` after those create the session and answer nothing. Only a create whose title
+ * starts with `title_prefix` counts, so another spec's start cannot spend the fault, and the faults of different prefixes
+ * are kept apart. Zero counts clear the prefix's fault.
+ */
+export async function setStubCreateFaults(
+  request: APIRequestContext,
+  faults: { drop_before?: number; drop_after?: number; title_prefix?: string },
+): Promise<void> {
+  const res = await request.put(`${LOOM_STUB_URL}/__stub/create-faults`, { data: faults });
+  if (!res.ok()) throw new Error(`Stub create faults failed (${res.status()}): ${await res.text()}`);
+}
+
+/** Pauses the stub's session as loom's pause does (POST /api/v1/sessions/{id}/pause). */
+export async function pauseStubSession(request: APIRequestContext, id: number): Promise<void> {
+  const res = await request.post(`${LOOM_STUB_URL}/api/v1/sessions/${id}/pause`, {
+    headers: { Authorization: `Bearer ${LOOM_STUB_TOKEN}` },
+  });
+  if (!res.ok()) throw new Error(`Stub pause failed (${res.status()}): ${await res.text()}`);
 }
 
 /** The memory sync connection Weaver last gave the stub (PUT /api/v1/weaver), nulls before the first. */

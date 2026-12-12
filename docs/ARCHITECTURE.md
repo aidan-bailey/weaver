@@ -646,6 +646,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   frame under a content policy (`web/src/utils/agentMockup.ts`; `docs/claude/session-written-html.md`). The Agents
   workspace shows it in a third column beside the chat (`AgentMockup`, `web/src/components/agent/AgentMockup.tsx`),
   widened over the turn list, or behind a button below the `xl` breakpoint.
+- `…/agent-session/diff` (`AgentSessionHandler.Diff`) relays loom's `GET /sessions/{id}/diff` (`{base, files}`)
+  unchanged. As with the mockup, a loom 404 becomes `agent_diff_unavailable` and never ends the row; a body
+  that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
   revokes the ended session's key. A relay that meets a 404 ends the row at once.

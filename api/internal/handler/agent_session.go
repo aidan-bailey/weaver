@@ -426,6 +426,21 @@ func (h *AgentSessionHandler) Mockup(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, raw)
 }
 
+// Diff handles GET …/agent-session/diff: the session's changes, as loom
+// answers them. Nothing here logs the body.
+func (h *AgentSessionHandler) Diff(w http.ResponseWriter, r *http.Request) {
+	info, itemNumber, ok := agentRequest(w, r)
+	if !ok {
+		return
+	}
+	raw, err := h.svc.Diff(r.Context(), info, chi.URLParam(r, "projectKey"), itemNumber)
+	if err != nil {
+		handleAgentSessionError(w, r, err, "failed to read agent session diff")
+		return
+	}
+	writeData(w, http.StatusOK, raw)
+}
+
 // Send handles POST …/agent-session/send
 func (h *AgentSessionHandler) Send(w http.ResponseWriter, r *http.Request) {
 	info, itemNumber, ok := agentRequest(w, r)

@@ -27,7 +27,8 @@ Copy the query out of its Go constant, write each parameter as `$N` with an expl
 - **Each SQL file runs in its own `psql` session.** A statement `PREPARE`d in one file is gone in the next (`prepared statement "q" does not exist`), so keep the `PREPARE`s and the `EXECUTE`s that use them in one file.
 - **The script uses the worktree's migrations.** A migration you are still writing is applied as it stands, so a mistake in it fails here as `MIGRATION FAILED: <file>`.
 - **Docker must be able to pull `pgvector/pgvector:pg16`.** The E2E stack and the dev services use the same image, so it is normally cached.
+- **To check what a query returns, a `TestDB_*` test beats an E2E build, but its database holds the schema only.** `dbtest.Migrated(t)` gives each test its own migrated database (`make test-db` runs them), and the rows the services seed at startup are missing: the built-in Task and Ticket workflows come from `WorkflowService.SeedDefaultWorkflows`, not a migration. A test that needs them calls the seed itself; model: `TestDB_ListAllStatuses_EverySystemWorkflowBuiltInWins` (`api/internal/repository/workflow_db_test.go`).
 
 ## What the gates won't tell you
 
-`PREPARE` proves a statement is valid, not that it returns the right rows: a join that drops a row, or a `deleted_at` filter in the wrong clause, still prepares. Only an E2E spec with data does that.
+`PREPARE` proves a statement is valid, not that it returns the right rows: a join that drops a row, or a `deleted_at` filter in the wrong clause, still prepares. Only a `TestDB_*` test or an E2E spec with data does that.

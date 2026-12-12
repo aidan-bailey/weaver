@@ -333,9 +333,10 @@ test.describe('Graph selection card', () => {
       await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
       await expect(dialog).toBeHidden();
       await expect.poll(async () => (await api.getWorkItem(request, testUser.token, key, blocked.item_number)).status).toBe('started');
-      // Started is outside the page's open-status filter (the project default workflow's), so the
-      // item is now drawn as a stand-in, which names its status as the tooltip does: no workflow is read for it.
-      await expect(cardStatus(page)).toHaveText('started', { timeout: 10000 });
+      // Started is an open status of a system workflow, so the page's open-status filter (built from
+      // the status pool, which holds every system workflow's statuses since ADEVT-869) keeps the item
+      // drawn in full, and its card names the status by its display name.
+      await expect(cardStatus(page)).toHaveText('Started', { timeout: 10000 });
     } finally {
       await api.deleteWorkflow(request, getAdminToken(), wf.id).catch(() => {});
     }

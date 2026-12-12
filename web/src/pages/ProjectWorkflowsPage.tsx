@@ -247,7 +247,12 @@ export function ProjectWorkflowsPage() {
                     {canManage && (
                       <>
                         <Tooltip content={t('common.edit')}>
-                          <Button variant="ghost" size="sm" onClick={() => openEditor(wf.id)}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t('admin.workflows.editFor', { name: wf.name })}
+                            onClick={() => openEditor(wf.id)}
+                          >
                             <Pencil className="h-3.5 w-3.5" />
                           </Button>
                         </Tooltip>

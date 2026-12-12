@@ -1118,14 +1118,22 @@ const (
 	queuedWaitingForClosed  = "closed"  // the session it waits on to close
 )
 
-// queuedWaitingFor is what a queued or starting start waits on, first match:
-// its own marked row with no loom ID is a start to confirm; a next try in the
-// future is loom's backoff; else the session it waits on (to be ready, or to
-// close); else loom. It is empty for a failed start.
+// queuedWaitingFor is what a queued or starting start waits on. A failed start
+// waits on nothing (empty). A start whose try is under way (starting) is not
+// waiting on loom, so it is never confirm or loom: it is ready when it waits
+// on a ready session, else closed, which the web reads as "starting". A queued
+// start, first match: its own marked row with no loom ID is a start to
+// confirm; a next try in the future is loom's backoff; else the session it
+// waits on (to be ready, or to close); else loom.
 func (s *AgentSessionService) queuedWaitingFor(q *model.AgentQueuedStart, latest *model.LoomSession) string {
 	switch {
 	case q.State == model.AgentQueuedStartFailed:
 		return ""
+	case q.State == model.AgentQueuedStartStarting:
+		if q.AfterSessionID != nil && q.WaitFor == model.AgentQueuedStartWaitReady {
+			return queuedWaitingForReady
+		}
+		return queuedWaitingForClosed
 	case ownsQueuedStart(q, latest) && latest.LoomSessionID == nil:
 		return queuedWaitingForConfirm
 	case q.NextAttemptAt != nil && q.NextAttemptAt.After(s.now()):

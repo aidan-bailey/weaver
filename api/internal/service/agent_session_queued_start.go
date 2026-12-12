@@ -125,8 +125,11 @@ type QueuedStartDeps struct {
 	RetryLimit time.Duration
 }
 
-// QueuedStartService starts the agent sessions that a status move queued
-// behind the item's closing session.
+// QueuedStartService starts the agent sessions that a status move queued. It
+// waits for the item's session to close, or to be ready for a prompt; retries
+// a start loom could not take, with backoff; confirms a start whose create had
+// no clear answer; gives up at the start's limit; settles tries that died; and
+// sweeps unwanted kept session rows.
 type QueuedStartService struct {
 	d QueuedStartDeps
 }
@@ -199,8 +202,6 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		s.giveUp(ctx, q, own)
 		return
 	}
-	// A dropped or failed start leaves own alone: the unconfirmed sweep looks
-	// it up and discards it.
 	var target *model.LoomSession // a ready row's open session, which gets the prompt
 	if q.WaitFor == model.AgentQueuedStartWaitReady {
 		var wait bool
@@ -628,7 +629,8 @@ func (s *QueuedStartService) release(ctx context.Context, q *model.AgentQueuedSt
 // advanceOne drives it, and this pass may have just confirmed it. A row
 // younger than agentStaleStart is skipped whole: its create may still be under
 // way, with no queued start yet. A failed lookup is logged, and nothing is
-// recorded on the item. It stops when stopped says so.
+// recorded on the item. A dropped or failed start leaves its row alone, for
+// this pass to look up and discard. It stops when stopped says so.
 func (s *QueuedStartService) sweepUnwanted(ctx context.Context, stopped func() bool) {
 	if stopped() {
 		return

@@ -154,14 +154,14 @@ const (
 )
 
 // What a queued start waits for (AgentQueuedStart.WaitFor): the anchor session
-// to be closed, or only for loom to be reachable.
+// to be closed, or to be able to take a prompt.
 const (
 	AgentQueuedStartWaitClosed = "closed"
 	AgentQueuedStartWaitReady  = "ready"
 )
 
 // AgentQueuedStart is an agent session start waiting for the item's closing
-// session (AfterSessionID) to close, or for loom to be reachable (WaitFor)
+// session (AfterSessionID) to close, or to be able to take a prompt (WaitFor)
 // (agent_session_queued_starts). It holds a snapshot of every start input,
 // taken at the move and never re-read from the action. At most one exists per
 // work item. AfterSessionID is nil when the anchor session row was deleted or

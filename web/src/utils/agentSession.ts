@@ -155,12 +155,15 @@ export function queuedStartLine(q: AgentQueuedStart, live: boolean, formatTime: 
       ? { key: 'agent.queuedStart.failed', params: {}, reasonKey: `errors.${q.error}`, tone: 'error' }
       : { key: 'agent.queuedStart.failed', params: { reason: '' }, tone: 'error' }
   }
+  // Without a give-up time (a start that never failed has none) "until ." would read as broken: it is starting.
+  const starting: QueuedStartLine = { key: 'agent.queuedStart.starting', params: {}, tone: 'attention' }
   const until = q.retry_until ? formatTime(q.retry_until) : ''
   switch (q.waiting_for) {
     case 'confirm':
+      if (!q.retry_until) return starting
       return { key: 'agent.queuedStart.confirming', params: { until }, tone: 'attention' }
     case 'loom':
-      if (!q.next_attempt_at) return { key: 'agent.queuedStart.starting', params: {}, tone: 'attention' }
+      if (!q.next_attempt_at || !q.retry_until) return starting
       return { key: 'agent.queuedStart.retrying', params: { next: formatTime(q.next_attempt_at), until }, tone: 'attention' }
     case 'ready':
       return { key: 'agent.queuedStart.ready', params: {}, tone: 'attention' }

@@ -167,6 +167,11 @@ describe('queuedStartLine', () => {
       key: 'agent.queuedStart.confirming', params: { until: 'local(2026-12-11T13:00:00Z)' }, tone: 'attention',
     })
   })
+  it('says starting, never "until .", when a confirm or loom wait has no give-up time', () => {
+    const starting = { key: 'agent.queuedStart.starting', params: {}, tone: 'attention' }
+    expect(queuedStartLine(start({ waiting_for: 'confirm', retry_until: null }), false, fmt)).toEqual(starting)
+    expect(queuedStartLine(start({ waiting_for: 'loom', next_attempt_at: '2026-12-11T12:00:15Z', retry_until: null }), false, fmt)).toEqual(starting)
+  })
   it('reports a failed start with its error, ignoring the retry fields the row still holds', () => {
     const q = start({
       state: 'failed', error: 'queued_start_item_moved', waiting_for: 'loom', reason: 'loom_unreachable',

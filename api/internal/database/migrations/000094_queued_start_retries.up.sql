@@ -3,8 +3,8 @@
 -- A queued start no longer always waits for a closing session: a start that
 -- waits only for loom to answer has no session to anchor to (after_session_id
 -- may be NULL), and a deleted session leaves the start in place. wait_for says
--- what the row waits for: the anchor session to be closed ('closed') or loom to
--- be reachable ('ready'). attempts, next_attempt_at, retry_until and
+-- what the row waits for: the anchor session to be closed ('closed') or to be
+-- able to take a prompt ('ready'). attempts, next_attempt_at, retry_until and
 -- retry_error are the retry's backoff; the worker writes them.
 ALTER TABLE agent_session_queued_starts
     ALTER COLUMN after_session_id DROP NOT NULL,

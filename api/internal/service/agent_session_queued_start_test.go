@@ -875,7 +875,7 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 	}{
 		{name: "no session: queued shows with a null session, waiting for loom", noSession: true, state: model.AgentQueuedStartQueued,
 			wantShown: true, wantWaitOn: "loom"},
-		{name: "no session: starting shows", noSession: true, state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "loom"},
+		{name: "no session: starting shows, a try under way", noSession: true, state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed"},
 		{name: "no session: a failed start shows while the item is in to_status", noSession: true, state: model.AgentQueuedStartFailed,
 			status: "design", wantShown: true, wantWaitOn: ""},
 		{name: "no session: a failed start hides once the item moved on", noSession: true, state: model.AgentQueuedStartFailed,
@@ -899,7 +899,7 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 				next := e.now.Add(time.Minute)
 				q.NextAttemptAt = &next
 			}},
-		{name: "its own marked row with no loom ID is confirmed, before a future next attempt", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "confirm",
+		{name: "its own marked row with no loom ID is confirmed, before a future next attempt", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "confirm",
 			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
 				latest.QueuedStartID, latest.LoomSessionID, latest.EndedAt = &q.ID, nil, nil
 				latest.Status = model.LoomSessionStarting
@@ -907,7 +907,23 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 				next := e.now.Add(time.Minute)
 				q.NextAttemptAt = &next
 			}},
-		{name: "its own marked row shows though a later one began after the move", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "loom",
+		{name: "a try under way with its own marked row is not confirmed", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.QueuedStartID, latest.LoomSessionID, latest.EndedAt = &q.ID, nil, nil
+				latest.Status = model.LoomSessionStarting
+				q.AfterSessionID = nil
+			}},
+		{name: "a try under way, retried before, is not backing off", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.AfterSessionID = nil
+				past := e.now.Add(-time.Second)
+				q.NextAttemptAt = &past
+			}},
+		{name: "a try under way, waiting for a ready session, stays ready", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "ready",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitReady
+			}},
+		{name: "its own marked row shows though a later one began after the move", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "closed",
 			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
 				latest.QueuedStartID = &q.ID
 				latest.CreatedAt = later(e)

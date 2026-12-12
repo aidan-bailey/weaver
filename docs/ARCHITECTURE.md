@@ -810,7 +810,8 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
 - `GET …/items/{n}/agent-session` answers 200 with `"session": null` when the item has no session but
   has a queued start to show (it was 404 `agent_session_not_found`); `queued_start` carries
   `waiting_for` (`closed`, `ready`, `loom`, `confirm`), `reason`, `next_attempt_at` and `retry_until`
-  (UTC; the web formats them in the user's timezone).
+  (UTC; the web formats them in the user's timezone). A start whose try is under way (`starting`) is never `confirm` or `loom`: it
+  is `ready` or `closed`, and the web says "Starting the next session…".
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,

@@ -329,7 +329,9 @@ test.describe('Transition actions on a person\'s move', () => {
         expect(sessions).toHaveLength(1);
         expect(sessions[0].resumes).toBe(1);
         expect(sessions[0].paused).toBe(false);
-        await expect(page.getByText("The move's prompt is sent once this session is ready.")).toHaveCount(0);
+        // The queued row is gone: the prompt reached the session exactly once, not once at the first poll.
+        await expect(page.getByText("The move's prompt is sent once this session is ready.")).toHaveCount(0, { timeout: 15000 });
+        expect(await prompted()).toBe(1);
       },
     );
   });

@@ -285,11 +285,16 @@ func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*m
 	return nil, model.ErrNotFound
 }
 
-// GetByQueuedStart returns the newest row carrying the mark, as the repository does.
+// GetByQueuedStart returns the newest row carrying the mark, the higher ID on a
+// tie, as the repository's ORDER BY created_at DESC, id DESC does.
 func (f *asFakeSessions) GetByQueuedStart(_ context.Context, queuedStartID uuid.UUID) (*model.LoomSession, error) {
 	var best *model.LoomSession
 	for _, r := range f.rows {
-		if r.QueuedStartID != nil && *r.QueuedStartID == queuedStartID && (best == nil || r.CreatedAt.After(best.CreatedAt)) {
+		if r.QueuedStartID == nil || *r.QueuedStartID != queuedStartID {
+			continue
+		}
+		if best == nil || r.CreatedAt.After(best.CreatedAt) ||
+			(r.CreatedAt.Equal(best.CreatedAt) && bytes.Compare(r.ID[:], best.ID[:]) > 0) {
 			best = r
 		}
 	}

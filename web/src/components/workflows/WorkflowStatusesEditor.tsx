@@ -102,25 +102,26 @@ export function WorkflowStatusesEditor({
       {ordered.length > 0 && (
         <div className="mt-3">
           <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">{t('workflows.statusOrder')}</p>
-          <ol className="space-y-1.5">
+          {/* One grid for every row (subgrid), so the columns line up whatever the label lengths. */}
+          <ol className="grid grid-cols-[1.25rem_minmax(0,1fr)_auto_1.75rem] items-center gap-x-2 gap-y-1.5 sm:grid-cols-[1.25rem_minmax(0,1fr)_minmax(0,9rem)_auto_1.75rem]">
             {ordered.map((s, idx) => (
-              <li key={s.name} className="flex items-center gap-2">
-                <span className="w-5 shrink-0 text-right text-xs text-gray-500 dark:text-gray-400">{idx + 1}.</span>
+              <li key={s.name} className="col-span-full grid grid-cols-subgrid items-center">
+                <span className="text-right text-xs text-gray-500 dark:text-gray-400">{idx + 1}.</span>
                 <input
                   type="text"
                   aria-label={t('workflows.statusDisplayNameFor', { name: s.name })}
                   value={s.display_name}
                   onChange={(e) => onChange(renameStatus(draft, s.name, e.target.value))}
-                  className="min-w-0 flex-1 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="min-w-0 rounded-md border border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 px-2 py-1.5 text-xs shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
-                <code className="min-w-0 max-w-[35%] truncate text-[11px] text-gray-500 dark:text-gray-400">{s.name}</code>
-                <span className="shrink-0">
+                <code className="hidden truncate text-[11px] text-gray-500 dark:text-gray-400 sm:block">{s.name}</code>
+                <span className="justify-self-start">
                   <Badge color={CATEGORY_COLORS[s.category] ?? 'gray'}>{t(`global.categories.${s.category}`)}</Badge>
                 </span>
                 <button
                   type="button"
                   aria-label={t('workflows.removeStatus', { name: s.name })}
-                  className="shrink-0 text-gray-400 hover:text-red-500 p-1"
+                  className="text-gray-400 hover:text-red-500 p-1"
                   onClick={() => onChange(removeStatus(draft, s.name))}
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

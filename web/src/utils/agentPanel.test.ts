@@ -1,0 +1,204 @@
+import { describe, it, expect } from 'vitest'
+import type { AgentSession, AgentSessionView } from '@/api/agentSessions'
+import type { Mockup, Session } from '@/api/loomTypes'
+import {
+  NO_CHOICE, afterMockupAppeared, holdView, keepWidened, mockupAppeared, mockupWent, panelFacts, panelForm, panelOpen, panelTabs, selectedTab,
+  type HeldView, type PanelFacts,
+} from './agentPanel'
+
+const row = (over: Partial<AgentSession> = {}): AgentSession => ({
+  id: 'r1', work_item_id: 'w1', source_repository_id: 's1', loom_workspace: 'weaver', loom_session_id: 7,
+  title: '[P-1] t', started_by: 'u1', status: 'Running', session_group: 'working', verdict: null,
+  wait_reason: null, synced_at: null, sync_error: null, ended_at: null, created_at: '', updated_at: '',
+  close_requested_at: null, close_step: null, close_error: null, close_skip_jobs: false, close_wrap_up_sent_at: null, close_skip_wrap_up: false, archived_at: null,
+  model: null, effort: null,
+  ...over,
+})
+
+const loom = (over: Partial<Session> = {}): Session => ({
+  id: 7, title: 't', branch: 'b', group: 'working', status: 'Running', since: '',
+  wait: { reason: '', detail: '' }, last_message: '', remote_url: '', asks: null, jobs: null, ...over,
+})
+
+const v = (o: { mockup?: Mockup | null; diff?: { added: number; removed: number }; ended?: boolean; noLoom?: boolean } = {}): AgentSessionView => ({
+  session: row({ ended_at: o.ended ? '2026-12-12T00:00:00Z' : null }),
+  loom: o.noLoom || o.ended ? null : loom({ mockup: o.mockup ?? null, diff: o.diff }),
+})
+const M: Mockup = { screen: 'layout.html', changed: 't1', fresh: true }
+const held = (view: AgentSessionView, itemKey = 'd/A-1'): HeldView => ({ itemKey, view })
+const facts = (over: Partial<PanelFacts> = {}): PanelFacts => ({ loom: loom(), mockup: null, added: 0, removed: 0, ...over })
+
+describe('holdView', () => {
+  it('is null without an item', () => {
+    expect(holdView(null, null, v())).toBeNull()
+    expect(holdView(held(v()), null, v())).toBeNull()
+  })
+
+  it('holds a view that carries loom', () => {
+    const view = v()
+    expect(holdView(null, 'd/A-1', view)).toEqual({ itemKey: 'd/A-1', view })
+  })
+
+  it('returns prev itself for the same view object', () => {
+    const prev = held(v())
+    expect(holdView(prev, 'd/A-1', prev.view)).toBe(prev)
+  })
+
+  it('keeps prev through a blip or a load of the same item', () => {
+    const prev = held(v({ mockup: M }))
+    expect(holdView(prev, 'd/A-1', v({ noLoom: true }))).toBe(prev)
+    expect(holdView(prev, 'd/A-1', undefined)).toBe(prev)
+    expect(holdView(prev, 'd/A-1', null)).toBe(prev)
+  })
+
+  it('does not carry a blip or a load across to another item', () => {
+    const prev = held(v({ mockup: M }))
+    expect(holdView(prev, 'd/A-2', undefined)).toBeNull()
+    expect(holdView(prev, 'd/A-2', v({ noLoom: true }))).toBeNull()
+  })
+
+  it('replaces prev with a newer view that carries loom', () => {
+    const prev = held(v())
+    const view = v({ mockup: M })
+    expect(holdView(prev, 'd/A-1', view)).toEqual({ itemKey: 'd/A-1', view })
+  })
+
+  it('holds an ended view, whose facts carry no loom', () => {
+    const prev = held(v({ mockup: M, diff: { added: 3, removed: 1 } }))
+    const next = holdView(prev, 'd/A-1', v({ ended: true }))
+    expect(next).not.toBe(prev)
+    expect(panelFacts(next)).toEqual({ loom: null, mockup: null, added: 0, removed: 0 })
+  })
+})
+
+describe('panelFacts', () => {
+  it('is empty without a held view', () => {
+    expect(panelFacts(null)).toEqual({ loom: null, mockup: null, added: 0, removed: 0 })
+  })
+
+  it('reads the mockup and the counts of a live view', () => {
+    const view = v({ mockup: M, diff: { added: 3, removed: 1 } })
+    expect(panelFacts(held(view))).toEqual({ loom: view.loom, mockup: M, added: 3, removed: 1 })
+  })
+
+  it('reads zero counts when loom sent no diff', () => {
+    const f = panelFacts(held(v()))
+    expect(f.loom).not.toBeNull()
+    expect([f.added, f.removed]).toEqual([0, 0])
+  })
+})
+
+describe('mockupAppeared', () => {
+  it('is true when the same item goes from no mockup to one', () => {
+    expect(mockupAppeared(held(v()), held(v({ mockup: M })))).toBe(true)
+  })
+  it('is false for an item first view', () => {
+    expect(mockupAppeared(null, held(v({ mockup: M })))).toBe(false)
+  })
+  it('is false when prev is another item', () => {
+    expect(mockupAppeared(held(v(), 'd/A-2'), held(v({ mockup: M })))).toBe(false)
+  })
+  it('is false for a mockup that only changed', () => {
+    expect(mockupAppeared(held(v({ mockup: M })), held(v({ mockup: { ...M, changed: 't2' } })))).toBe(false)
+  })
+})
+
+describe('mockupWent', () => {
+  it('is true when the same item goes from a mockup to none', () => {
+    expect(mockupWent(held(v({ mockup: M })), held(v()))).toBe(true)
+  })
+  it('is false across items', () => {
+    expect(mockupWent(held(v({ mockup: M }), 'd/A-2'), held(v()))).toBe(false)
+    expect(mockupWent(null, held(v()))).toBe(false)
+  })
+  it('is false for none to none', () => {
+    expect(mockupWent(held(v()), held(v()))).toBe(false)
+  })
+})
+
+describe('panelTabs', () => {
+  it('is empty without loom', () => {
+    expect(panelTabs(facts({ loom: null }))).toEqual([])
+  })
+  it('has Mockup and Changes while there is a mockup', () => {
+    expect(panelTabs(facts({ mockup: M }))).toEqual(['mockup', 'changes'])
+  })
+  it('has Changes alone otherwise', () => {
+    expect(panelTabs(facts())).toEqual(['changes'])
+  })
+})
+
+describe('selectedTab', () => {
+  it('is null without tabs', () => {
+    expect(selectedTab([], null)).toBeNull()
+    expect(selectedTab([], 'changes')).toBeNull()
+  })
+  it('is the pick while it is among the tabs', () => {
+    expect(selectedTab(['mockup', 'changes'], 'changes')).toBe('changes')
+    expect(selectedTab(['mockup', 'changes'], 'mockup')).toBe('mockup')
+  })
+  it('falls back to Changes when the picked Mockup has gone', () => {
+    expect(selectedTab(['changes'], 'mockup')).toBe('changes')
+  })
+  it('is Mockup with no pick when there is one, else Changes', () => {
+    expect(selectedTab(['mockup', 'changes'], null)).toBe('mockup')
+    expect(selectedTab(['changes'], null)).toBe('changes')
+  })
+})
+
+describe('panelOpen', () => {
+  it('with no choice, is open for a mockup or changed lines', () => {
+    expect(panelOpen(NO_CHOICE, facts({ mockup: M }))).toBe(true)
+    expect(panelOpen(NO_CHOICE, facts({ added: 2 }))).toBe(true)
+    expect(panelOpen(NO_CHOICE, facts({ removed: 2 }))).toBe(true)
+  })
+  it('with no choice, is closed at zero with no mockup', () => {
+    expect(panelOpen(NO_CHOICE, facts())).toBe(false)
+  })
+  it('stays closed when hidden, whatever changes', () => {
+    expect(panelOpen({ open: 'hidden', pick: null }, facts({ added: 5, removed: 1, mockup: M }))).toBe(false)
+  })
+  it('stays open when opened, at zero too', () => {
+    expect(panelOpen({ open: 'opened', pick: null }, facts())).toBe(true)
+  })
+})
+
+describe('afterMockupAppeared', () => {
+  it('clears hidden and the pick', () => {
+    expect(afterMockupAppeared({ open: 'hidden', pick: 'changes' })).toEqual({ open: null, pick: null })
+  })
+  it('keeps opened and clears the pick', () => {
+    expect(afterMockupAppeared({ open: 'opened', pick: 'changes' })).toEqual({ open: 'opened', pick: null })
+  })
+  it('leaves no choice as it is', () => {
+    expect(afterMockupAppeared(NO_CHOICE)).toEqual(NO_CHOICE)
+  })
+})
+
+describe('panelForm', () => {
+  it('is none without a panel', () => {
+    expect(panelForm(false, true, true, true)).toBe('none')
+  })
+  it('is widened, from xl and below it', () => {
+    expect(panelForm(true, false, true, true)).toBe('widened')
+    expect(panelForm(true, true, false, true)).toBe('widened')
+  })
+  it('is beside from xl while open, else buttons', () => {
+    expect(panelForm(true, true, true, false)).toBe('beside')
+    expect(panelForm(true, false, true, false)).toBe('buttons')
+  })
+  it('is buttons below xl while open', () => {
+    expect(panelForm(true, true, false, false)).toBe('buttons')
+  })
+})
+
+describe('keepWidened', () => {
+  it('keeps the item while it is shown and has a panel', () => {
+    expect(keepWidened('d/A-1', 'd/A-1', true)).toBe('d/A-1')
+  })
+  it('drops it for another item, with no panel, or from null', () => {
+    expect(keepWidened('d/A-1', 'd/A-2', true)).toBeNull()
+    expect(keepWidened('d/A-1', 'd/A-1', false)).toBeNull()
+    expect(keepWidened(null, 'd/A-1', true)).toBeNull()
+  })
+})

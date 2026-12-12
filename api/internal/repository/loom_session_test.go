@@ -229,6 +229,8 @@ func TestQueuedStartSessionQueries_Shape(t *testing.T) {
 		getByQueuedStartQuery: {"WHERE queued_start_id = $1", "ORDER BY created_at DESC", "LIMIT 1"},
 		listUnconfirmedQuery: {"queued_start_id IS NOT NULL", "loom_session_id IS NULL", "ended_at IS NULL",
 			"ORDER BY created_at, id", "LIMIT $1"},
+		addPendingKeyQuery:     {"WHERE id = $1 AND ended_at IS NULL", "NOT ($2::uuid = ANY(pending_key_ids))"},
+		loomSessionIDHeldQuery: {"SELECT EXISTS", "loom_session_id = $1 AND id <> $2"},
 	} {
 		for _, w := range wants {
 			if !strings.Contains(q, w) {

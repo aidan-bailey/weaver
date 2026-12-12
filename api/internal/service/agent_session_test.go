@@ -53,6 +53,7 @@ type asFakeSessions struct {
 	failCloseQueue                   *asFakeQueue // when set, FailClose fails the start waiting on the row, as the statement does
 	createCalls                      int          // Create calls, including refused ones
 	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
+	heldErr                          error        // returned by LoomSessionIDHeld when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -319,12 +320,24 @@ func (f *asFakeSessions) ListUnconfirmed(_ context.Context, limit int) ([]model.
 	return out, nil
 }
 
-// AddPendingKey appends keyID unless the row has it.
+// AddPendingKey appends keyID to a row that has not ended, unless it has it.
 func (f *asFakeSessions) AddPendingKey(_ context.Context, id, keyID uuid.UUID) error {
-	if r := f.rows[id]; r != nil && !slices.Contains(r.PendingKeyIDs, keyID) {
+	if r := f.rows[id]; r != nil && r.EndedAt == nil && !slices.Contains(r.PendingKeyIDs, keyID) {
 		r.PendingKeyIDs = append(r.PendingKeyIDs, keyID)
 	}
 	return nil
+}
+
+func (f *asFakeSessions) LoomSessionIDHeld(_ context.Context, loomID int64, except uuid.UUID) (bool, error) {
+	if f.heldErr != nil {
+		return false, f.heldErr
+	}
+	for id, r := range f.rows {
+		if id != except && r.LoomSessionID != nil && *r.LoomSessionID == loomID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (f *asFakeSessions) ClearPendingKeys(_ context.Context, id uuid.UUID) error {

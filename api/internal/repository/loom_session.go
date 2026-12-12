@@ -326,12 +326,31 @@ func (r *LoomSessionRepository) EndGone(ctx context.Context, id uuid.UUID, at ti
 	return r.exec(ctx, "ending gone loom session", endGoneQuery, id, at.UTC())
 }
 
+// addPendingKeyQuery appends a pending key to a session that has not ended,
+// unless it holds the key already.
+const addPendingKeyQuery = `UPDATE loom_sessions SET pending_key_ids = array_append(pending_key_ids, $2::uuid), updated_at = now()
+	WHERE id = $1 AND ended_at IS NULL AND NOT ($2::uuid = ANY(pending_key_ids))`
+
 // AddPendingKey records an agent key minted for a start loom has not confirmed
-// yet, so a retry can revoke it. Adding a key already recorded changes nothing.
+// yet, so a retry can revoke it. Adding a key already recorded, or to an ended
+// session, changes nothing.
 func (r *LoomSessionRepository) AddPendingKey(ctx context.Context, id, keyID uuid.UUID) error {
-	return r.exec(ctx, "recording loom session pending key",
-		`UPDATE loom_sessions SET pending_key_ids = array_append(pending_key_ids, $2::uuid), updated_at = now()
-		 WHERE id = $1 AND NOT ($2::uuid = ANY(pending_key_ids))`, id, keyID)
+	return r.exec(ctx, "recording loom session pending key", addPendingKeyQuery, id, keyID)
+}
+
+// loomSessionIDHeldQuery reports whether a row other than $2, ended or not,
+// holds loom session ID $1.
+const loomSessionIDHeldQuery = `SELECT EXISTS (
+	SELECT 1 FROM loom_sessions WHERE loom_session_id = $1 AND id <> $2)`
+
+// LoomSessionIDHeld reports whether a session row other than exceptRowID,
+// ended or not, holds loomID.
+func (r *LoomSessionRepository) LoomSessionIDHeld(ctx context.Context, loomID int64, exceptRowID uuid.UUID) (bool, error) {
+	var held bool
+	if err := r.db.QueryRowContext(ctx, loomSessionIDHeldQuery, loomID, exceptRowID).Scan(&held); err != nil {
+		return false, fmt.Errorf("checking who holds loom session %d: %w", loomID, err)
+	}
+	return held, nil
 }
 
 // ClearPendingKeys forgets the session's pending keys (the caller revoked them).

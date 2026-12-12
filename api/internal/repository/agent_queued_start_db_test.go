@@ -609,3 +609,40 @@ func TestDB_LoomSession_EndersEmptyPendingKeys(t *testing.T) {
 		}
 	}
 }
+
+// LoomSessionIDHeld sees every other row's loom ID, ended or not, and never the
+// asking row's own; AddPendingKey leaves an ended session alone.
+func TestDB_LoomSession_IDHeldAndPendingKeyOnEnded(t *testing.T) {
+	db := dbtest.Migrated(t)
+	w := seedLabelWorld(t, db)
+	r := NewLoomSessionRepository(db)
+	ctx := context.Background()
+
+	holder := seedLoomSession(t, db, w.I1)
+	if err := r.SetLoomSessionID(ctx, holder, 5); err != nil {
+		t.Fatal(err)
+	}
+	asker := seedLoomSession(t, db, w.I2)
+	for _, c := range []struct {
+		loomID int64
+		except uuid.UUID
+		want   bool
+	}{{5, asker, true}, {5, holder, false}, {6, asker, false}} {
+		if got, err := r.LoomSessionIDHeld(ctx, c.loomID, c.except); err != nil || got != c.want {
+			t.Errorf("LoomSessionIDHeld(%d, except %v) = %v, %v; want %v", c.loomID, c.except, got, err, c.want)
+		}
+	}
+	if err := r.End(ctx, holder, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.LoomSessionIDHeld(ctx, 5, asker); err != nil || !got {
+		t.Errorf("LoomSessionIDHeld of an ended row's ID = %v, %v; want held", got, err)
+	}
+
+	if err := r.AddPendingKey(ctx, holder, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.GetForItem(ctx, holder, w.I1); len(got.PendingKeyIDs) != 0 {
+		t.Errorf("an ended session's PendingKeyIDs after AddPendingKey = %v, want none", got.PendingKeyIDs)
+	}
+}

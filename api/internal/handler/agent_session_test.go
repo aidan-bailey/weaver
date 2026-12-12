@@ -147,6 +147,9 @@ func (f *ashSessions) EndClose(context.Context, uuid.UUID, string, *string, time
 func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error       { return nil }
 func (f *ashSessions) AddPendingKey(context.Context, uuid.UUID, uuid.UUID) error { return nil }
 func (f *ashSessions) ClearPendingKeys(context.Context, uuid.UUID) error         { return nil }
+func (f *ashSessions) LoomSessionIDHeld(context.Context, int64, uuid.UUID) (bool, error) {
+	return false, nil
+}
 func (f *ashSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
 	if r, ok := f.rows[id]; ok && r.WorkItemID == itemID {
 		cp := *r

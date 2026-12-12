@@ -996,27 +996,46 @@ func (s *AgentSessionService) revoke(ctx context.Context, keyID uuid.UUID) {
 // active session, loom's Session object unchanged. LoomError is an error key
 // when loom could not be read; the row then holds the last known state.
 type AgentSessionView struct {
+	// Session is nil only when the item has no session row and a queued start
+	// to show.
 	Session   *model.LoomSession
 	Loom      json.RawMessage
 	LoomError string
-	// QueuedStart is the start waiting for this session to close, or the one
-	// that failed since; see queuedStartFor. Nil otherwise.
+	// QueuedStart is the start the Agent tab shows beside the session, or in
+	// its place: one waiting to begin, retrying or confirming, or the one that
+	// failed since; see queuedStartFor. Nil otherwise.
 	QueuedStart *model.AgentQueuedStart
+	// QueuedWaitingFor is what QueuedStart waits on (queuedWaitingFor); empty
+	// for a failed one.
+	QueuedWaitingFor string
 }
 
 // Get returns the item's active session, else its latest ended one, reading
 // an active session's state from loom and storing it. A session loom no
-// longer has is ended. Requires project owner/admin/member/viewer.
+// longer has is ended. An item with no session but a queued start to show
+// returns a view with a nil Session. Requires project owner/admin/member/viewer.
 func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*AgentSessionView, error) {
 	_, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentReadRoles)
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.latest(ctx, item.ID)
+	row, err := s.sessions.LatestForItem(ctx, item.ID)
+	if errors.Is(err, model.ErrNotFound) {
+		row, err = nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("loading the item's agent session: %w", err)
 	}
 	view := &AgentSessionView{Session: row, QueuedStart: s.queuedStartFor(ctx, item, row)}
+	if view.QueuedStart != nil {
+		view.QueuedWaitingFor = s.queuedWaitingFor(view.QueuedStart, row)
+	}
+	if row == nil {
+		if view.QueuedStart == nil {
+			return nil, errAgentSessionNotFound()
+		}
+		return view, nil
+	}
 	if row.EndedAt != nil || row.LoomSessionID == nil {
 		return view, nil
 	}
@@ -1040,13 +1059,21 @@ func (s *AgentSessionService) Get(ctx context.Context, info *model.AuthInfo, pro
 	return view, nil
 }
 
-// queuedStartFor is the item's queued start as the Agent tab shows it: a
-// queued or starting one only while it waits on the latest session (a hand
-// Start after the move supersedes it, and the worker drops the row on its next
-// run), or a failed one only while it still explains the
-// item, which is still in the status the move put it in and failed after the
-// latest session began (a newer start or a move away hides it). A failed
-// lookup is logged and shows nothing: the session still shows.
+// queuedStartFor is the item's queued start as the Agent tab shows it; latest
+// is the item's latest session, nil when it has none.
+//
+// A queued or starting one shows when the item has no session, or the latest
+// session is the one it waits on (AfterSessionID) or its own marked row, or it
+// waits on no session and the latest one was not created after it. Any other
+// latest session means a hand Start or a later move superseded it, and the
+// worker drops the row on its next run.
+//
+// A failed one shows only while it still explains the item: the item is still
+// in the status the move put it in, and either has no session or the start
+// failed after the latest session began (a newer start or a move away hides
+// it).
+//
+// A failed lookup is logged and shows nothing: the session still shows.
 func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.WorkItem, latest *model.LoomSession) *model.AgentQueuedStart {
 	if s.queuedStarts == nil {
 		return nil
@@ -1058,16 +1085,58 @@ func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.Wo
 		}
 		return nil
 	}
-	if q.State != model.AgentQueuedStartFailed {
-		if q.AfterSessionID == nil || *q.AfterSessionID != latest.ID {
+	if q.State == model.AgentQueuedStartFailed {
+		if item.Status != q.ToStatus {
+			return nil
+		}
+		if latest != nil && (q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt)) {
 			return nil
 		}
 		return q
 	}
-	if item.Status != q.ToStatus || q.FailedAt == nil || !q.FailedAt.After(latest.CreatedAt) {
+	switch {
+	case latest == nil:
+	case q.AfterSessionID != nil && *q.AfterSessionID == latest.ID:
+	case ownsQueuedStart(q, latest):
+	case q.AfterSessionID == nil && !latest.CreatedAt.After(q.CreatedAt):
+	default:
 		return nil
 	}
 	return q
+}
+
+// ownsQueuedStart reports whether the session row is the one q's start created.
+func ownsQueuedStart(q *model.AgentQueuedStart, row *model.LoomSession) bool {
+	return row != nil && row.QueuedStartID != nil && *row.QueuedStartID == q.ID
+}
+
+// Values of AgentSessionView.QueuedWaitingFor.
+const (
+	queuedWaitingForConfirm = "confirm" // its own session's create is unclear and being looked up
+	queuedWaitingForLoom    = "loom"    // loom's answer: the next try is due, or backing off after a failure
+	queuedWaitingForReady   = "ready"   // the session it waits on to be ready
+	queuedWaitingForClosed  = "closed"  // the session it waits on to close
+)
+
+// queuedWaitingFor is what a queued or starting start waits on, first match:
+// its own marked row with no loom ID is a start to confirm; a next try in the
+// future is loom's backoff; else the session it waits on (to be ready, or to
+// close); else loom. It is empty for a failed start.
+func (s *AgentSessionService) queuedWaitingFor(q *model.AgentQueuedStart, latest *model.LoomSession) string {
+	switch {
+	case q.State == model.AgentQueuedStartFailed:
+		return ""
+	case ownsQueuedStart(q, latest) && latest.LoomSessionID == nil:
+		return queuedWaitingForConfirm
+	case q.NextAttemptAt != nil && q.NextAttemptAt.After(s.now()):
+		return queuedWaitingForLoom
+	case q.AfterSessionID != nil && q.WaitFor == model.AgentQueuedStartWaitReady:
+		return queuedWaitingForReady
+	case q.AfterSessionID != nil:
+		return queuedWaitingForClosed
+	default:
+		return queuedWaitingForLoom
+	}
 }
 
 // ListForProject returns each of the project's work items' latest session,

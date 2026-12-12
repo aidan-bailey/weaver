@@ -860,6 +860,138 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 			t.Fatalf("got %+v, %v", view, err)
 		}
 	})
+
+	// The show rules for a pending start beyond AfterSessionID, and what it
+	// waits on, from one ended latest session (nil: the item has none).
+	later := func(e *asEnv) time.Time { return e.now.Add(time.Hour) }
+	pending := []struct {
+		name       string
+		noSession  bool
+		session    func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) // shapes the row and the start
+		state      string
+		status     string
+		wantShown  bool
+		wantWaitOn string
+	}{
+		{name: "no session: queued shows with a null session, waiting for loom", noSession: true, state: model.AgentQueuedStartQueued,
+			wantShown: true, wantWaitOn: "loom"},
+		{name: "no session: starting shows", noSession: true, state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "loom"},
+		{name: "no session: a failed start shows while the item is in to_status", noSession: true, state: model.AgentQueuedStartFailed,
+			status: "design", wantShown: true, wantWaitOn: ""},
+		{name: "no session: a failed start hides once the item moved on", noSession: true, state: model.AgentQueuedStartFailed,
+			status: "review", wantShown: false},
+		{name: "the session it waits on, closed", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitClosed
+			}},
+		{name: "the session it waits on, ready", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "ready",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitReady
+			}},
+		{name: "a due next attempt is not backing off", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "closed",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				past := e.now.Add(-time.Second)
+				q.NextAttemptAt = &past
+			}},
+		{name: "a future next attempt waits for loom, before the session it follows", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				q.WaitFor = model.AgentQueuedStartWaitReady
+				next := e.now.Add(time.Minute)
+				q.NextAttemptAt = &next
+			}},
+		{name: "its own marked row with no loom ID is confirmed, before a future next attempt", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "confirm",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.QueuedStartID, latest.LoomSessionID, latest.EndedAt = &q.ID, nil, nil
+				latest.Status = model.LoomSessionStarting
+				q.AfterSessionID = nil
+				next := e.now.Add(time.Minute)
+				q.NextAttemptAt = &next
+			}},
+		{name: "its own marked row shows though a later one began after the move", state: model.AgentQueuedStartStarting, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.QueuedStartID = &q.ID
+				latest.CreatedAt = later(e)
+				q.AfterSessionID = nil
+			}},
+		{name: "waiting on no session: a session older than the move shows", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.CreatedAt = e.now.Add(-time.Hour)
+				q.AfterSessionID = nil
+			}},
+		{name: "waiting on no session: a session begun with the move shows", state: model.AgentQueuedStartQueued, wantShown: true, wantWaitOn: "loom",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.CreatedAt = q.CreatedAt
+				q.AfterSessionID = nil
+			}},
+		{name: "waiting on no session: a session begun after the move hides it", state: model.AgentQueuedStartQueued, wantShown: false,
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				latest.CreatedAt = later(e)
+				q.AfterSessionID = nil
+			}},
+		{name: "a failed start is not waiting for anything", state: model.AgentQueuedStartFailed, status: "design", wantShown: true, wantWaitOn: "",
+			session: func(e *asEnv, latest *model.LoomSession, q *model.AgentQueuedStart) {
+				at := later(e)
+				q.FailedAt = &at
+				next := e.now.Add(time.Minute)
+				q.NextAttemptAt = &next
+			}},
+	}
+	for _, c := range pending {
+		t.Run(c.name, func(t *testing.T) {
+			e := newASEnv(t)
+			var latest *model.LoomSession
+			if !c.noSession {
+				latest = e.sessions.rows[e.start(t).ID]
+				ended := e.now
+				latest.EndedAt = &ended
+			}
+			e.item.Status = "design"
+			if c.status != "" {
+				e.item.Status = c.status
+			}
+			q := &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, ToStatus: "design", State: c.state,
+				CreatedAt: e.now, WaitFor: model.AgentQueuedStartWaitClosed}
+			if latest != nil {
+				q.AfterSessionID = &latest.ID
+			}
+			if c.state == model.AgentQueuedStartFailed {
+				at, key := e.now.Add(time.Minute), "loom_rejected"
+				q.FailedAt, q.Error = &at, &key
+			}
+			if c.session != nil {
+				c.session(e, latest, q)
+			}
+			e.queue.rows[e.item.ID] = q
+
+			view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+			if !c.wantShown && c.noSession {
+				if key, _ := model.ErrorKey(err); key != "agent_session_not_found" || !errors.Is(err, model.ErrNotFound) {
+					t.Fatalf("got %+v, %v; want agent_session_not_found", view, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := view.QueuedStart != nil; got != c.wantShown {
+				t.Fatalf("shown %v, want %v: %+v", got, c.wantShown, view.QueuedStart)
+			}
+			if (view.Session == nil) != c.noSession {
+				t.Fatalf("session %+v, want nil %v", view.Session, c.noSession)
+			}
+			if view.QueuedWaitingFor != c.wantWaitOn {
+				t.Fatalf("waiting for %q, want %q", view.QueuedWaitingFor, c.wantWaitOn)
+			}
+		})
+	}
+
+	t.Run("no session and no start is not found", func(t *testing.T) {
+		e := newASEnv(t)
+		_, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)
+		if key, _ := model.ErrorKey(err); key != "agent_session_not_found" {
+			t.Fatalf("got %v", err)
+		}
+	})
 }
 
 // A queued start runs in the project's home repository, on an item linked to

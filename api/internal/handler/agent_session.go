@@ -122,27 +122,57 @@ func toNeedsYouAgentSessionResponse(s *model.NeedsYouLoomSession, info *model.Au
 }
 
 type agentSessionViewResponse struct {
-	Session   agentSessionResponse `json:"session"`
-	Loom      json.RawMessage      `json:"loom"`
-	LoomError string               `json:"loom_error,omitempty"`
-	// QueuedStart is always present: null unless a start waits for the
-	// session to close, or one failed since.
+	// Session is null only when the item has no session row and a queued start
+	// to show.
+	Session   *agentSessionResponse `json:"session"`
+	Loom      json.RawMessage       `json:"loom"`
+	LoomError string                `json:"loom_error,omitempty"`
+	// QueuedStart is always present: null unless a start is pending (waiting,
+	// retrying or confirming), or one failed since.
 	QueuedStart *queuedStartResponse `json:"queued_start"`
 }
 
-// queuedStartResponse is the part of a queued start the Agent tab shows.
-type queuedStartResponse struct {
-	State       string    `json:"state"`
-	ToStatus    string    `json:"to_status"`
-	RequestedAt time.Time `json:"requested_at"`
-	Error       *string   `json:"error"`
+// toAgentSessionViewResponse is the view as the route answers it: a nil
+// session is null, with the rest of the response as it is.
+func toAgentSessionViewResponse(view *service.AgentSessionView) agentSessionViewResponse {
+	out := agentSessionViewResponse{Loom: view.Loom, LoomError: view.LoomError,
+		QueuedStart: toQueuedStartResponse(view.QueuedStart, view.QueuedWaitingFor)}
+	if view.Session != nil {
+		session := toAgentSessionResponse(view.Session)
+		out.Session = &session
+	}
+	return out
 }
 
-func toQueuedStartResponse(q *model.AgentQueuedStart) *queuedStartResponse {
+// queuedStartResponse is the part of a queued start the Agent tab shows.
+// WaitingFor is "closed" (the session it follows), "ready" (that session to be
+// ready), "loom" (loom's answer, or the backoff after a failure) or "confirm"
+// (its own session being confirmed); absent for a failed start. Reason is the
+// error key of the last transient failure. The times are RFC 3339 UTC.
+type queuedStartResponse struct {
+	State         string     `json:"state"`
+	ToStatus      string     `json:"to_status"`
+	RequestedAt   time.Time  `json:"requested_at"`
+	Error         *string    `json:"error"`
+	WaitingFor    string     `json:"waiting_for,omitempty"`
+	Reason        *string    `json:"reason"`
+	NextAttemptAt *time.Time `json:"next_attempt_at"`
+	RetryUntil    *time.Time `json:"retry_until"`
+}
+
+func toQueuedStartResponse(q *model.AgentQueuedStart, waitingFor string) *queuedStartResponse {
 	if q == nil {
 		return nil
 	}
-	return &queuedStartResponse{State: q.State, ToStatus: q.ToStatus, RequestedAt: q.CreatedAt.UTC(), Error: q.Error}
+	utc := func(t *time.Time) *time.Time {
+		if t == nil {
+			return nil
+		}
+		u := t.UTC()
+		return &u
+	}
+	return &queuedStartResponse{State: q.State, ToStatus: q.ToStatus, RequestedAt: q.CreatedAt.UTC(), Error: q.Error,
+		WaitingFor: waitingFor, Reason: q.RetryError, NextAttemptAt: utc(q.NextAttemptAt), RetryUntil: utc(q.RetryUntil)}
 }
 
 // agentChatResponse is one archived chat's index row.
@@ -252,10 +282,7 @@ func (h *AgentSessionHandler) Get(w http.ResponseWriter, r *http.Request) {
 		handleAgentSessionError(w, r, err, "failed to get agent session")
 		return
 	}
-	writeData(w, http.StatusOK, agentSessionViewResponse{
-		Session: toAgentSessionResponse(view.Session), Loom: view.Loom, LoomError: view.LoomError,
-		QueuedStart: toQueuedStartResponse(view.QueuedStart),
-	})
+	writeData(w, http.StatusOK, toAgentSessionViewResponse(view))
 }
 
 // ListProject handles GET /api/v1/{namespace}/projects/{projectKey}/agent-sessions:
@@ -473,7 +500,7 @@ func (h *AgentSessionHandler) Close(w http.ResponseWriter, r *http.Request) {
 		handleAgentSessionError(w, r, err, "failed to close agent session")
 		return
 	}
-	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+	writeData(w, http.StatusAccepted, toAgentSessionViewResponse(view))
 }
 
 // CopyNow handles POST …/agent-session/close/copy-now: a closing session stops
@@ -488,7 +515,7 @@ func (h *AgentSessionHandler) CopyNow(w http.ResponseWriter, r *http.Request) {
 		handleAgentSessionError(w, r, err, "failed to copy agent session chats now")
 		return
 	}
-	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+	writeData(w, http.StatusAccepted, toAgentSessionViewResponse(view))
 }
 
 // SkipWrapUp handles POST …/agent-session/close/skip-wrap-up: a closing
@@ -503,7 +530,7 @@ func (h *AgentSessionHandler) SkipWrapUp(w http.ResponseWriter, r *http.Request)
 		handleAgentSessionError(w, r, err, "failed to skip agent session wrap-up")
 		return
 	}
-	writeData(w, http.StatusAccepted, agentSessionViewResponse{Session: toAgentSessionResponse(view.Session)})
+	writeData(w, http.StatusAccepted, toAgentSessionViewResponse(view))
 }
 
 // ListArchives handles GET …/agent-session/archives

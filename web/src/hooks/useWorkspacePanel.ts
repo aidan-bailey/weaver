@@ -44,8 +44,8 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
   const [choices, setChoices] = useState<Record<string, PanelChoice>>({})
   const [widenedFor, setWidenedFor] = useState<string | null>(null)
 
-  // The held view of this render. The rules below read it at once, so a render never shows a stale panel for a frame;
-  // the effect stores it and applies what its arrival means (an appearing mockup takes the tab, a going one ends widening).
+  // The held view of this render. The rules below read it at once, so the render that brings a view shows no stale
+  // panel; the effect stores it and applies what an appearing mockup means (it takes the tab, one commit later).
   const next = holdView(held, itemKey, view)
   const facts = panelFacts(next)
   const tabs = panelTabs(facts)
@@ -53,12 +53,13 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
   useEffect(() => {
     if (next === held) return
     if (itemKey && mockupAppeared(held, next)) setChoices((c) => ({ ...c, [itemKey]: afterMockupAppeared(c[itemKey] ?? NO_CHOICE) }))
-    if (mockupWent(held, next) && selectedTab(panelTabs(panelFacts(held)), choice.pick) === 'mockup') setWidenedFor(null)
     setHeld(next)
-  }, [next, held, itemKey, choice.pick])
+  }, [next, held, itemKey])
 
-  // Widening holds for the shown item while it has a panel; the state follows in an effect.
-  const kept = keepWidened(widenedFor, itemKey, tabs.length > 0)
+  // Widening holds for the shown item while it has a panel, and ends in the render where the tab it was set on goes
+  // (the mockup goes while the Mockup tab shows), so the Changes body never mounts widened. The state follows in an effect.
+  const endsWidened = mockupWent(held, next) && selectedTab(panelTabs(panelFacts(held)), choice.pick) === 'mockup'
+  const kept = endsWidened ? null : keepWidened(widenedFor, itemKey, tabs.length > 0)
   useEffect(() => {
     if (kept !== widenedFor) setWidenedFor(kept)
   }, [kept, widenedFor])

@@ -151,7 +151,9 @@ func NewQueuedStartService(d QueuedStartDeps) *QueuedStartService {
 // that waits on none), confirms with loom a start an earlier try left unclear,
 // and leaves one whose old session is still closing for the next run. A try
 // that fails transiently is retried with a backoff until the start's give-up
-// time. It returns an error only when listing the due rows fails; a row's
+// time. A start waiting for its session to be ready prompts it once it can
+// take the prompt. After the due rows it sweeps the kept session rows nothing
+// wants. It returns an error only when listing the due rows fails; a row's
 // failure is recorded on the row and logged, and the next row goes on. It
 // stops before the next row once queuedStartBudget has passed or ctx is done:
 // a shutdown must not claim a row it will then fail.
@@ -162,12 +164,14 @@ func (s *QueuedStartService) Advance(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("listing the queued agent session starts: %w", err)
 	}
+	stopped := func() bool { return ctx.Err() != nil || !s.d.Now().Before(deadline) }
 	for i := range rows {
-		if ctx.Err() != nil || !s.d.Now().Before(deadline) {
+		if stopped() {
 			return nil
 		}
 		s.advanceOne(ctx, &rows[i])
 	}
+	s.sweepUnwanted(ctx, stopped)
 	return nil
 }
 
@@ -194,13 +198,15 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		s.giveUp(ctx, q, own)
 		return
 	}
-	if q.WaitFor == model.AgentQueuedStartWaitReady {
-		return // its wait and its try are the prompt's
-	}
-
 	// A dropped or failed start leaves own alone: the unconfirmed sweep looks
 	// it up and discards it.
-	if q.AfterSessionID != nil {
+	var target *model.LoomSession // a ready row's open session, which gets the prompt
+	if q.WaitFor == model.AgentQueuedStartWaitReady {
+		var wait bool
+		if target, wait = s.readyTarget(ctx, q); wait {
+			return
+		}
+	} else if q.AfterSessionID != nil {
 		old, err := s.d.Sessions.GetForItem(ctx, *q.AfterSessionID, q.WorkItemID)
 		if err != nil {
 			logger.Error().Err(err).Msg("queued agent start: loading the session it waits for")
@@ -252,7 +258,11 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 
-	claimed, err := s.d.Queue.Claim(ctx, q.ID, s.d.Now().UTC())
+	// The session may take a minute to start, and the shutdown that cuts it
+	// short must not leave the row starting with no record of why: from the
+	// claim on, nothing is cut short.
+	base := context.WithoutCancel(ctx)
+	claimed, err := s.d.Queue.Claim(base, q.ID, s.d.Now().UTC())
 	if err != nil {
 		logger.Error().Err(err).Msg("queued agent start: claiming")
 		return
@@ -261,9 +271,6 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 
-	// The session may take a minute to start, and the shutdown that cuts it
-	// short must not leave the row starting with no record of why.
-	base := context.WithoutCancel(ctx)
 	user, err := s.d.Users.GetByID(base, q.RequestedBy)
 	switch {
 	case errors.Is(err, model.ErrNotFound) || (err == nil && !user.IsActive):
@@ -282,6 +289,11 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		AllowHomeRepo:     q.AllowHomeRepo,
 		SkipStartProgress: true,
 		QueuedStartID:     &queuedID,
+	}
+
+	if target != nil && own == nil {
+		s.promptReady(base, q, target, project.Key, item.ItemNumber)
+		return
 	}
 
 	if own != nil {
@@ -307,6 +319,64 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 	s.finish(base, q, row.ID, sentAt)
+}
+
+// readyTarget is the session a start waiting for it to be ready prompts: the
+// row's open session. wait is true when this run does nothing more: the
+// session is closing (the start waits for the close) or has no loom ID yet. A
+// session that is gone or has ended returns nil and no wait: the start goes on
+// as a start of a new session.
+func (s *QueuedStartService) readyTarget(ctx context.Context, q *model.AgentQueuedStart) (target *model.LoomSession, wait bool) {
+	if q.AfterSessionID == nil {
+		return nil, false
+	}
+	row, err := s.d.Sessions.GetForItem(ctx, *q.AfterSessionID, q.WorkItemID)
+	switch {
+	case errors.Is(err, model.ErrNotFound):
+		return nil, false
+	case err != nil:
+		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: loading the session it waits for")
+		return nil, true
+	case row.EndedAt != nil:
+		return nil, false
+	case row.Closing(), row.LoomSessionID == nil:
+		return nil, true
+	}
+	return row, false
+}
+
+// promptReady is one try at prompting target, the open session q waited for,
+// with q's prompt (and, for a post-output action, the note the move would have
+// added). A prompt that was sent finishes the start. One that cannot be taken
+// yet, or whose session loom no longer has (the next run starts a new one),
+// puts the row back unchanged. One that provably delivered nothing is retried
+// with a backoff. Any other failure fails the start, the prompt never sent
+// again: it may have been delivered.
+func (s *QueuedStartService) promptReady(ctx context.Context, q *model.AgentQueuedStart, target *model.LoomSession, projectKey string, itemNumber int) {
+	sent := q.Prompt
+	if q.PostOutput {
+		sent += postOutputNote(fmt.Sprintf("%s-%d", projectKey, itemNumber))
+	}
+	d, err := s.d.Starter.PromptQueued(ctx, target, sent)
+	key, params := model.ErrorKey(err)
+	switch {
+	case err == nil && d != nil:
+		s.complete(ctx, q, d)
+	case err == nil, key == "agent_session_gone":
+		s.release(ctx, q)
+	case isPromptNotSent(err):
+		if key == "" {
+			key = "loom_unreachable"
+		}
+		log.Ctx(ctx).Warn().Err(err).Msg("queued agent start: the prompt was not sent; retrying")
+		s.retry(ctx, q, key)
+	default:
+		if key == "" {
+			log.Ctx(ctx).Error().Err(err).Msg("queued agent start: prompting the session")
+			key = reasonTransitionDispatchError
+		}
+		s.fail(ctx, q, key, params)
+	}
 }
 
 // ownRow is the session row q's start marked, or nil when it has none. ok is
@@ -449,6 +519,12 @@ func (s *QueuedStartService) retry(ctx context.Context, q *model.AgentQueuedStar
 // sent at sentAt. A delete that fails records nothing: the row stays and a
 // later run finds the marked row's loom ID and finishes it then.
 func (s *QueuedStartService) finish(ctx context.Context, q *model.AgentQueuedStart, rowID uuid.UUID, sentAt time.Time) {
+	s.complete(ctx, q, &SessionDispatch{RowID: rowID, Outcome: DispatchStarted, SentAt: &sentAt})
+}
+
+// complete ends a start whose action worked as d says (a started session, or a
+// prompted one): the delete first, then the run and the event, as finish does.
+func (s *QueuedStartService) complete(ctx context.Context, q *model.AgentQueuedStart, d *SessionDispatch) {
 	logger := log.Ctx(ctx)
 	if err := s.d.Queue.Delete(ctx, q.ID); err != nil {
 		logger.Error().Err(err).Msg("queued agent start: deleting the started row")
@@ -465,7 +541,7 @@ func (s *QueuedStartService) finish(ctx context.Context, q *model.AgentQueuedSta
 			Action:      action,
 			WorkItemID:  q.WorkItemID,
 			WorkflowID:  derefUUID(q.WorkflowID),
-			Dispatch:    &SessionDispatch{RowID: rowID, Outcome: DispatchStarted, SentAt: &sentAt},
+			Dispatch:    d,
 			FromStatus:  q.FromStatus,
 			ToStatus:    q.ToStatus,
 			TriggeredBy: q.RequestedBy,
@@ -474,8 +550,8 @@ func (s *QueuedStartService) finish(ctx context.Context, q *model.AgentQueuedSta
 		}
 	}
 	createTransitionActionEvent(ctx, s.d.Events, moverInfo(q), transitionActionRunEvent, s.eventFor(q), map[string]interface{}{
-		"outcome":    DispatchStarted,
-		"session_id": rowID.String(),
+		"outcome":    d.Outcome,
+		"session_id": d.RowID.String(),
 	})
 }
 
@@ -526,8 +602,66 @@ func (s *QueuedStartService) resolveStale(ctx context.Context, q *model.AgentQue
 			return
 		}
 	}
+	s.release(ctx, q)
+}
+
+// release puts a starting row back to queued, as it was.
+func (s *QueuedStartService) release(ctx context.Context, q *model.AgentQueuedStart) {
 	if err := s.d.Queue.Release(ctx, q.ID, s.d.Now().UTC()); err != nil {
-		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: putting a stale row back to queued")
+		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: putting the row back to queued")
+	}
+}
+
+// sweepUnwanted looks at each marked session row with no loom ID that no
+// queued start drives: its queued start was cancelled, dropped, replaced or
+// failed, or a worker died between failing the start and discarding the row.
+// Such a row is looked up and adopted if loom has its session (never created
+// again, never killed); one an hour old, or on a loom too old to look up, is
+// discarded. A row whose queued start names it and has not failed is skipped:
+// advanceOne drives it, and this pass may have just confirmed it. A failed
+// lookup is logged, and nothing is recorded on the item. It stops when stopped
+// says so.
+func (s *QueuedStartService) sweepUnwanted(ctx context.Context, stopped func() bool) {
+	if stopped() {
+		return
+	}
+	rows, err := s.d.Sessions.ListUnconfirmed(ctx, queuedStartBatch)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: listing the unconfirmed sessions")
+		return
+	}
+	for i := range rows {
+		if stopped() {
+			return
+		}
+		s.sweepOne(ctx, &rows[i])
+	}
+}
+
+func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSession) {
+	logger := log.Ctx(ctx).With().Str("loom_session_row", row.ID.String()).Str("work_item", row.WorkItemID.String()).Logger()
+	ctx = logger.WithContext(ctx)
+
+	q, err := s.d.Queue.GetForItem(ctx, row.WorkItemID)
+	switch {
+	case err == nil:
+		if row.QueuedStartID != nil && q.ID == *row.QueuedStartID && q.State != model.AgentQueuedStartFailed {
+			return
+		}
+	case !errors.Is(err, model.ErrNotFound):
+		logger.Error().Err(err).Msg("queued agent start: loading the queued start of an unconfirmed session")
+		return
+	}
+
+	if !s.d.Now().UTC().Before(row.CreatedAt.Add(s.d.RetryLimit)) {
+		s.d.Starter.DiscardUnconfirmed(ctx, row)
+		return
+	}
+	switch _, err := s.d.Starter.ConfirmStart(ctx, row, nil); {
+	case errors.Is(err, errLookupUnsupported):
+		s.d.Starter.DiscardUnconfirmed(ctx, row)
+	case err != nil:
+		logger.Warn().Err(err).Msg("queued agent start: looking an unwanted session up")
 	}
 }
 

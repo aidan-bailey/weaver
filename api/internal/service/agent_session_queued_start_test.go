@@ -1309,19 +1309,9 @@ func TestQueuedStart_ChecksRunBeforeEveryTry(t *testing.T) {
 			c.change(x)
 			x.advance()
 
-			// A kept own row is looked up, never created again, by the sweep that
-			// follows the due rows.
-			wantConfirms := 0
-			if own != nil {
-				wantConfirms = 1
-			}
-			if len(x.starter.calls) != 1 || len(x.starter.confirmCalls) != wantConfirms {
-				t.Errorf("%d starts and %d confirms, want 1 and %d", len(x.starter.calls), len(x.starter.confirmCalls), wantConfirms)
-			}
-			for _, cc := range x.starter.confirmCalls {
-				if cc.create != nil {
-					t.Errorf("confirm %+v carried a create, want a lookup only", cc)
-				}
+			// The kept own row is fresh, so the sweep leaves it for now.
+			if len(x.starter.calls) != 1 || len(x.starter.confirmCalls) != 0 {
+				t.Errorf("%d starts and %d confirms, want 1 and 0", len(x.starter.calls), len(x.starter.confirmCalls))
 			}
 			row := x.state()
 			switch {
@@ -1835,7 +1825,7 @@ func TestQueuedStart_ReadyRetryRecordsTheRetryingEventOnce(t *testing.T) {
 // unwanted turns the test's queued start into one that no longer names own, as
 // a cancelled one does when its row is deleted.
 func (x *qsTest) unwanted() *model.LoomSession {
-	own := x.addOwn(x.now.Add(-time.Minute))
+	own := x.addOwn(x.now.Add(-2 * agentStaleStart))
 	delete(x.queue.rows, x.item.ID)
 	return own
 }
@@ -1874,7 +1864,7 @@ func TestQueuedStart_SweepSkipsAWantedRow(t *testing.T) {
 	for _, state := range []string{model.AgentQueuedStartQueued, model.AgentQueuedStartStarting} {
 		t.Run(state, func(t *testing.T) {
 			x := newQSTest(t)
-			x.addOwn(x.now.Add(-time.Minute))
+			x.addOwn(x.now.Add(-2 * agentStaleStart))
 			later := x.now.Add(time.Minute)
 			x.q.State, x.q.NextAttemptAt, x.q.UpdatedAt = state, &later, x.now
 			x.advance()
@@ -1889,7 +1879,7 @@ func TestQueuedStart_SweepSkipsAWantedRow(t *testing.T) {
 // A queued start that replaced the row's own no longer wants the row.
 func TestQueuedStart_SweepTakesOverAfterTheStartWasReplaced(t *testing.T) {
 	x := newQSTest(t)
-	own := x.addOwn(x.now.Add(-time.Minute))
+	own := x.addOwn(x.now.Add(-2 * agentStaleStart))
 	later := x.now.Add(time.Minute)
 	replaced := x.q.ID
 	own.QueuedStartID = &replaced
@@ -1905,7 +1895,7 @@ func TestQueuedStart_SweepTakesOverAfterTheStartWasReplaced(t *testing.T) {
 // the sweep to take over.
 func TestQueuedStart_SweepTakesOverAfterTheStartFailed(t *testing.T) {
 	x := newQSTest(t)
-	own := x.addOwn(x.now.Add(-time.Minute))
+	own := x.addOwn(x.now.Add(-2 * agentStaleStart))
 	key, at := "loom_unreachable", x.now.Add(-time.Second)
 	x.q.State, x.q.Error, x.q.FailedAt = model.AgentQueuedStartFailed, &key, &at
 	x.advance()
@@ -1919,7 +1909,7 @@ func TestQueuedStart_SweepTakesOverAfterTheStartFailed(t *testing.T) {
 // that start: the sweep does not look it up a second time.
 func TestQueuedStart_SweepLeavesTheRowThisPassConfirmed(t *testing.T) {
 	x := newQSTest(t)
-	x.addOwn(x.now.Add(-time.Minute))
+	x.addOwn(x.now.Add(-2 * agentStaleStart))
 	x.advance()
 
 	if len(x.starter.confirmCalls) != 1 || x.starter.confirmCalls[0].create == nil {
@@ -1970,18 +1960,102 @@ func TestQueuedStart_SweepDiscardsAtTheLimitAndOnAnOlderLoom(t *testing.T) {
 	})
 }
 
-func TestQueuedStart_SweepRespectsTheBudget(t *testing.T) {
-	x := newQSTest(t)
-	x.starter.onStart = func() { x.now = x.now.Add(queuedStartBudget + time.Second) }
-	id := uuid.New()
-	x.sessions.rows[uuid.New()] = &model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), QueuedStartID: &id,
-		CreatedAt: x.now.Add(-time.Minute)}
-	x.advance()
+// A row whose create may still be under way (the move has not queued its
+// start yet) is not looked up and, on an older loom, not discarded; past
+// agentStaleStart it is.
+func TestQueuedStart_SweepLeavesAFreshRowAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		age       time.Duration
+		wantTouch bool
+	}{
+		{"fresh", agentStaleStart - time.Second, false},
+		{"stale", agentStaleStart, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			own := x.unwanted()
+			own.CreatedAt = x.now.Add(-tc.age)
+			x.starter.confirms = []qsResult{{err: fmt.Errorf("%w: %w", errLookupUnsupported, errLoomUnreachable())}}
+			x.advance()
 
-	if len(x.starter.calls) != 1 {
-		t.Fatalf("%d starts, want 1", len(x.starter.calls))
+			confirmed, discarded := len(x.starter.confirmCalls) == 1, len(x.starter.discards) == 1
+			if confirmed != tc.wantTouch || discarded != tc.wantTouch {
+				t.Errorf("confirmed %v, discarded %v, want both %v", confirmed, discarded, tc.wantTouch)
+			}
+			if !tc.wantTouch && x.sessions.rows[own.ID] == nil {
+				t.Error("the fresh row was deleted")
+			}
+		})
 	}
-	if len(x.starter.confirmCalls) != 0 || len(x.starter.discards) != 0 {
-		t.Errorf("%d confirms and %d discards, want none", len(x.starter.confirmCalls), len(x.starter.discards))
+}
+
+// qsClaimThenCancel is a queue whose claim succeeds and is followed by a
+// shutdown; it counts its Fail calls.
+type qsClaimThenCancel struct {
+	*asFakeQueue
+	cancel context.CancelFunc
+	fails  *int
+}
+
+func (f qsClaimThenCancel) Claim(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
+	ok, err := f.asFakeQueue.Claim(ctx, id, at)
+	f.cancel()
+	return ok, err
+}
+
+func (f qsClaimThenCancel) Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error {
+	*f.fails++
+	return f.asFakeQueue.Fail(ctx, id, key, at)
+}
+
+// A shutdown just after the claim puts the row back: it neither starts nor
+// fails for good.
+func TestQueuedStart_ShutdownAfterTheClaimReleasesTheRow(t *testing.T) {
+	x := newQSTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var fails int
+	x.queueDep = qsClaimThenCancel{asFakeQueue: x.queue, cancel: cancel, fails: &fails}
+	if err := x.service().Advance(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if row := x.state(); row == nil || row.State != model.AgentQueuedStartQueued || row.Error != nil {
+		t.Errorf("row %+v, want it queued again", row)
+	}
+	if len(x.starter.calls) != 0 || fails != 0 {
+		t.Errorf("%d starts and %d fails, want none", len(x.starter.calls), fails)
+	}
+}
+
+// The sweep stops at the budget: the same unwanted row is looked up when the
+// deadline has not passed.
+func TestQueuedStart_SweepRespectsTheBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		passDeadline bool
+	}{{"deadline passed", true}, {"deadline not passed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			if tc.passDeadline {
+				x.starter.onStart = func() { x.now = x.now.Add(queuedStartBudget + time.Second) }
+			}
+			id := uuid.New()
+			stray := &model.LoomSession{ID: uuid.New(), WorkItemID: uuid.New(), QueuedStartID: &id,
+				CreatedAt: x.now.Add(-2 * agentStaleStart)}
+			x.sessions.rows[stray.ID] = stray
+			x.advance()
+
+			if len(x.starter.calls) != 1 {
+				t.Fatalf("%d starts, want 1", len(x.starter.calls))
+			}
+			if got, want := len(x.starter.confirmCalls), map[bool]int{true: 0, false: 1}[tc.passDeadline]; got != want {
+				t.Errorf("%d confirms, want %d", got, want)
+			}
+			if len(x.starter.discards) != 0 {
+				t.Errorf("%d discards, want none", len(x.starter.discards))
+			}
+		})
 	}
 }

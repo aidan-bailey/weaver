@@ -156,7 +156,8 @@ func NewQueuedStartService(d QueuedStartDeps) *QueuedStartService {
 // wants. It returns an error only when listing the due rows fails; a row's
 // failure is recorded on the row and logged, and the next row goes on. It
 // stops before the next row once queuedStartBudget has passed or ctx is done:
-// a shutdown must not claim a row it will then fail.
+// a shutdown must not claim a row it will then fail, and a shutdown that comes
+// just after a claim puts the row back to queued.
 func (s *QueuedStartService) Advance(ctx context.Context) error {
 	now := s.d.Now().UTC()
 	deadline := now.Add(queuedStartBudget)
@@ -268,6 +269,12 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 	if !claimed {
+		return
+	}
+	if ctx.Err() != nil {
+		// Shut down since the checks: a start begun now would fail on the
+		// cancelled context and be recorded as failed for good.
+		s.release(base, q)
 		return
 	}
 
@@ -618,9 +625,10 @@ func (s *QueuedStartService) release(ctx context.Context, q *model.AgentQueuedSt
 // Such a row is looked up and adopted if loom has its session (never created
 // again, never killed); one an hour old, or on a loom too old to look up, is
 // discarded. A row whose queued start names it and has not failed is skipped:
-// advanceOne drives it, and this pass may have just confirmed it. A failed
-// lookup is logged, and nothing is recorded on the item. It stops when stopped
-// says so.
+// advanceOne drives it, and this pass may have just confirmed it. A row
+// younger than agentStaleStart is skipped whole: its create may still be under
+// way, with no queued start yet. A failed lookup is logged, and nothing is
+// recorded on the item. It stops when stopped says so.
 func (s *QueuedStartService) sweepUnwanted(ctx context.Context, stopped func() bool) {
 	if stopped() {
 		return
@@ -642,6 +650,12 @@ func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSessio
 	logger := log.Ctx(ctx).With().Str("loom_session_row", row.ID.String()).Str("work_item", row.WorkItemID.String()).Logger()
 	ctx = logger.WithContext(ctx)
 
+	// A row young enough may belong to a create still under way (the move
+	// writes the row, calls loom, and queues the start only if that fails): it
+	// is not yet a to-be-confirmed session, and is left alone.
+	if s.d.Now().UTC().Sub(row.CreatedAt) < agentStaleStart {
+		return
+	}
 	q, err := s.d.Queue.GetForItem(ctx, row.WorkItemID)
 	switch {
 	case err == nil:

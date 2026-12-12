@@ -713,8 +713,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   `wait_for` says what it waits on `after_session_id` for, and that column is null for a start that
   waits on nothing). A later `end_session` action cancels a `queued` row, a later queued start replaces
   it, any newer session supersedes it, and it runs only while the item is in the move's `to` status
-  and the mover is active; each is checked before every try, not only the first. A row waiting on a
-  session (`closed`, `ready`) does not count that wait towards any limit. The task starts the session
+  and the mover is active; each is checked before every try, not only the first. A row waiting
+  for a session to be `closed` has no limit on that wait; one waiting for `ready` gives up an hour
+  after the move. The task starts the session
   as the person who moved the item, with the rendered prompt, and records the run on the item's
   Activity tab ("ran action N"); a close that fails for good fails a start waiting for `closed` in
   the same statement, and a start waiting for `ready` goes on waiting on the session, which is active
@@ -736,13 +737,17 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
     title (`FindSessions`, `GET /api/v1/sessions?workspace=&title=`) that no other Weaver row holds and
     that loom created at or after the row's `created_at`, to the whole second. One found is adopted:
     its ID goes on the row and the start is done, recorded as for any worker start. None found while
-    the start is wanted creates again on the same row, with a new key, after `Start`'s checks; loom's
-    core refuses a second session with a taken title, so a first attempt that lands late cannot become
-    a second session. A 409 means the next try looks again, and a session found then is an earlier
-    attempt's; none found fails the start with `loom_rejected`, the only reason that discards the kept
-    row. A row keeps the key of every create that got no clear answer (`pending_key_ids`) because
-    Weaver can't tell which one a found session carries; all stay valid until the session ends and are
-    revoked with the row's own. A session that is found is always adopted, never killed, even when
+    the start is wanted creates again on the same row, with a new key, after `Start`'s checks. Weaver
+    relies on ADEVT-871's atomic title check in loom's core, which ships with the lookup, so that a
+    first attempt that lands late cannot become a second session; on an older loom the lookup fails
+    first (404 or 405), so a create-again never runs there. A 409 drops the new key and looks up again
+    in the same try: a session found is an earlier attempt's and is adopted, and none found fails the
+    start with `loom_rejected`. Of the failures a refused create gives, only `loom_rejected` discards
+    the kept row. The first create's key is the row's own (`api_key_id`); the key of each create-again
+    that got no clear answer is kept beside it (`pending_key_ids`), and an answered create-again makes
+    its new key the row's own and revokes the earlier ones. When a session is adopted and Weaver can't
+    tell which key it carries (no create-again was answered), every key stays valid until the session
+    ends and is revoked with it. A session that is found is always adopted, never killed, even when
     nothing wants the start any more. Confirming compares loom's `created_at` with the row's to the
     whole second, so it assumes loom, Postgres and Weaver share one host's clock (true today); a skew
     over a second can hide the first attempt's session.

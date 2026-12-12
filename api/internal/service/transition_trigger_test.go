@@ -940,3 +940,44 @@ func TestTransitionTrigger_EndThenStartQueues(t *testing.T) {
 		t.Fatalf("stored runs = %d, want 0", len(runs.created))
 	}
 }
+
+// A start queued to retry was cut by the action's own deadline as often as not:
+// the move reports the retry, not a timeout.
+func TestTransitionTrigger_RetryingWinsOverTimeout(t *testing.T) {
+	tt := newTriggerTest()
+	tt.rebuild(func(d *TransitionTriggerDeps) { d.ActionTimeout = 20 * time.Millisecond })
+	until := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	tt.setActions(trigAction(model.TransitionActionStartSession, model.SessionPolicyNew))
+	tt.sessions.fn = func(ctx context.Context, _ model.TransitionAction, _ string) (*SessionDispatch, error) {
+		<-ctx.Done()
+		return nil, errQueuedStartRetrying(until)
+	}
+
+	w := wantReason(t, tt.run(context.Background()), reasonQueuedStartRetrying)
+	if got := w.ReasonParams["until"]; got != until.Format(time.RFC3339) {
+		t.Errorf("until = %q, want %q", got, until.Format(time.RFC3339))
+	}
+	evs := tt.itemEvents()
+	if len(evs) != 1 || evs[0].EventType != transitionActionFailedEvent || evs[0].Metadata["reason"] != reasonQueuedStartRetrying {
+		t.Fatalf("events = %+v", evs)
+	}
+	params, _ := evs[0].Metadata["reason_params"].(map[string]string)
+	if params["until"] != until.Format(time.RFC3339) {
+		t.Errorf("event reason_params = %v", evs[0].Metadata["reason_params"])
+	}
+}
+
+func TestTransitionTrigger_QueuedRunRecordsWaitingFor(t *testing.T) {
+	tt := newTriggerTest()
+	tt.setActions(trigAction(model.TransitionActionStartSession, model.SessionPolicyReuseOrNew))
+	tt.sessions.fn = func(context.Context, model.TransitionAction, string) (*SessionDispatch, error) {
+		return &SessionDispatch{RowID: uuid.New(), Outcome: DispatchQueued, QueuedFor: model.AgentQueuedStartWaitReady}, nil
+	}
+	if ws := tt.run(context.Background()); len(ws) != 0 {
+		t.Fatalf("warnings = %+v", ws)
+	}
+	evs := tt.itemEvents()
+	if len(evs) != 1 || evs[0].Metadata["outcome"] != DispatchQueued || evs[0].Metadata["waiting_for"] != "ready" {
+		t.Fatalf("events = %+v", evs)
+	}
+}

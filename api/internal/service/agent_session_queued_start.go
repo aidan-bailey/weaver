@@ -45,6 +45,23 @@ const (
 	queuedStartMoverInactive = "queued_start_mover_inactive"
 )
 
+// queuedStartBackoff is how long a queued start waits after its first, second,
+// ... failed try; past the end the last step repeats. The worker task runs
+// every 15 s, so these are lower bounds.
+var queuedStartBackoff = []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
+
+// queuedStartRetryLimit is how long a queued start keeps trying: from its first
+// transient failure (for a start that waits for a session to be ready, from
+// the move). The give-up time is fixed once and never moves.
+const queuedStartRetryLimit = time.Hour
+
+// queuedStartDelay is the wait after the attempts-th failed try (1-based):
+// steps[attempts-1], or the last step past the end.
+func queuedStartDelay(steps []time.Duration, attempts int) time.Duration {
+	i := min(max(attempts, 1), len(steps)) - 1
+	return steps[i]
+}
+
 // queuedStartBatch is how many due rows one Advance looks at.
 const queuedStartBatch = 50
 

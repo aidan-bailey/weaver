@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/aidan-bailey/weaver/internal/loom"
 	"github.com/aidan-bailey/weaver/internal/model"
@@ -27,6 +28,10 @@ const (
 	DispatchQueued = "queued"
 )
 
+// reasonQueuedStartRetrying is the keyed reason of a move whose start Weaver
+// keeps trying: the move's first failure, with the give-up time as a parameter.
+const reasonQueuedStartRetrying = "queued_start_retrying"
+
 // SessionDispatch is what one transition action did to the item's agent
 // session, with what output collection needs to find the agent's reply.
 type SessionDispatch struct {
@@ -41,6 +46,9 @@ type SessionDispatch struct {
 	// it sends the prompt. A row that moved past wrapping_up, or ended, with
 	// close_prompt_sent_at still NULL means the worker dropped the prompt.
 	FinalPrompt bool
+	// QueuedFor: queued only; what the start waits for, a model.AgentQueuedStartWait*
+	// constant. The trigger records it on the run event as waiting_for.
+	QueuedFor string
 }
 
 // ActionMove is the move a transition action runs for: what a queued start
@@ -58,6 +66,14 @@ func errAgentSessionStarting() error {
 
 func errAgentSessionPaused() error {
 	return model.NewKeyedError(model.ErrConflict, "agent_session_paused", "this agent session is paused", nil)
+}
+
+// errQueuedStartRetrying is the failure of a move whose start is queued to be
+// tried again until the give-up time.
+func errQueuedStartRetrying(until time.Time) error {
+	return model.NewKeyedError(model.ErrUnavailable, reasonQueuedStartRetrying,
+		"loom could not be reached; the start will be retried",
+		map[string]string{"until": until.UTC().Format(time.RFC3339)})
 }
 
 func errTransitionNoSession() error {
@@ -96,6 +112,13 @@ func hasErrorKey(err error, key string) bool {
 // service has a queue: the worker starts it once the close ends, and an
 // end_session action cancels a start still queued. move is what the queued
 // start stores.
+//
+// A start_session action is also queued, when the service has a queue, rather
+// than failed when it can be retried: its create never connected or got no
+// clear answer (the start keeps its row, marked with the queued start's ID),
+// or, with reuse_or_new, the session cannot take a prompt yet (starting,
+// paused, recoverable) or the status read or send never connected. A prompt
+// send with no clear answer is never queued: it may have been delivered.
 func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *model.AuthInfo,
 	projectKey string, itemNumber int, action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
 	// A skill action runs in the assistant's chat, through the trigger's run
@@ -133,8 +156,31 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 		return nil, err
 	}
 
+	// Only a start_session action queues what can be retried: a prompt_session
+	// that falls through to a start behaves as a hand start does.
+	queueing := action.ActionType == model.TransitionActionStartSession && s.queuedStarts != nil
 	start := func() (*SessionDispatch, error) {
-		return s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment, action.AllowHomeRepo)
+		var queuedID *uuid.UUID
+		if queueing {
+			id := uuid.Must(uuid.NewV7())
+			queuedID = &id
+		}
+		d, err := s.startForTransition(ctx, info, projectKey, itemNumber, prompt, action.PostOutputAsComment, action.AllowHomeRepo, queuedID)
+		if queuedID != nil && (isStartNotSent(err) || isStartUnconfirmed(err)) {
+			q := newQueuedStart(info, item.ID, action, prompt, move)
+			q.ID = *queuedID
+			return nil, s.queueRetry(ctx, q, err)
+		}
+		return d, err
+	}
+	// promptOrQueue prompts the row; for a queueing action, a row that cannot
+	// take the prompt yet, or a prompt that never connected, queues instead.
+	promptOrQueue := func(row *model.LoomSession) (*SessionDispatch, error) {
+		d, err := s.promptRow(ctx, row, sent)
+		if err == nil || !queueing {
+			return d, err
+		}
+		return s.queueNotReady(ctx, info, item.ID, row, action, prompt, move, err)
 	}
 	switch {
 	case action.ActionType == model.TransitionActionEndSession:
@@ -182,9 +228,9 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 			if winner == nil {
 				return nil, errAgentSessionStarting()
 			}
-			return s.promptRow(ctx, winner, sent)
+			return promptOrQueue(winner)
 		}
-		d, err := s.promptRow(ctx, row, sent)
+		d, err := promptOrQueue(row)
 		if hasErrorKey(err, "agent_session_gone") {
 			return start()
 		}
@@ -192,17 +238,13 @@ func (s *AgentSessionService) ApplyTransitionAction(ctx context.Context, info *m
 	}
 }
 
-// queueStart queues the start of a new session behind the closing row,
-// replacing the item's queued or failed start. A start already under way
-// (starting) is refused with agent_session_starting. The start's task is the
-// trimmed prompt, without the post-output note: the worker's start adds the
-// note to its template.
-func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthInfo, itemID, closingID uuid.UUID,
-	action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
-	q := &model.AgentQueuedStart{
+// newQueuedStart is a queued start for action's move, with a new ID and no
+// wait set. Its task is the trimmed prompt, without the post-output note: the
+// worker's start adds the note to its template.
+func newQueuedStart(info *model.AuthInfo, itemID uuid.UUID, action model.TransitionAction, prompt string, move ActionMove) *model.AgentQueuedStart {
+	return &model.AgentQueuedStart{
 		ID:             uuid.Must(uuid.NewV7()),
 		WorkItemID:     itemID,
-		AfterSessionID: &closingID,
 		Prompt:         prompt,
 		PostOutput:     action.PostOutputAsComment,
 		AllowHomeRepo:  action.AllowHomeRepo,
@@ -217,13 +259,92 @@ func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthIn
 		ToName:         move.ToName,
 		RequestedBy:    info.UserID,
 	}
+}
+
+// upsertQueuedStart writes q, replacing the item's queued or failed start. An
+// item whose start is already under way (starting) is refused with
+// agent_session_starting.
+func (s *AgentSessionService) upsertQueuedStart(ctx context.Context, q *model.AgentQueuedStart) error {
 	if err := s.queuedStarts.Upsert(ctx, q); err != nil {
 		if errors.Is(err, model.ErrConflict) {
-			return nil, errAgentSessionStarting()
+			return errAgentSessionStarting()
 		}
-		return nil, fmt.Errorf("queuing the start: %w", err)
+		return fmt.Errorf("queuing the start: %w", err)
 	}
-	return &SessionDispatch{RowID: closingID, Outcome: DispatchQueued}, nil
+	return nil
+}
+
+// queueStart queues the start of a new session behind the closing row,
+// replacing the item's queued or failed start.
+func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthInfo, itemID, closingID uuid.UUID,
+	action model.TransitionAction, prompt string, move ActionMove) (*SessionDispatch, error) {
+	q := newQueuedStart(info, itemID, action, prompt, move)
+	q.AfterSessionID = &closingID
+	q.WaitFor = model.AgentQueuedStartWaitClosed
+	if err := s.upsertQueuedStart(ctx, q); err != nil {
+		return nil, err
+	}
+	return &SessionDispatch{RowID: closingID, Outcome: DispatchQueued, QueuedFor: model.AgentQueuedStartWaitClosed}, nil
+}
+
+// queueRetry writes q as a start to try again after a failed first try, whose
+// error is cause, and returns the move's failure: errQueuedStartRetrying with
+// the give-up time. The write runs on a context the action's deadline does not
+// cut, as a create cut by that deadline is the usual cause. When it fails the
+// move reports cause itself: nothing is retried.
+func (s *AgentSessionService) queueRetry(ctx context.Context, q *model.AgentQueuedStart, cause error) error {
+	now := s.now().UTC()
+	until := now.Add(queuedStartRetryLimit)
+	next := now.Add(queuedStartDelay(queuedStartBackoff, 1))
+	key, _ := model.ErrorKey(cause)
+	q.Attempts, q.NextAttemptAt, q.RetryUntil, q.RetryError = 1, &next, &until, &key
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
+	defer cancel()
+	if err := s.upsertQueuedStart(wctx, q); err != nil {
+		if hasErrorKey(err, "agent_session_starting") {
+			return err
+		}
+		log.Ctx(ctx).Error().Err(err).Str("work_item_id", q.WorkItemID.String()).
+			Msg("queuing a start to retry; the move reports the plain failure")
+		return cause
+	}
+	return errQueuedStartRetrying(until)
+}
+
+// queueNotReady turns promptRow's err for a reuse_or_new start_session into a
+// queued start waiting for the row to be ready, when it can be: the row is
+// starting or paused (the start is queued, not failed), or the prompt never
+// reached loom (the move reports errQueuedStartRetrying). Any other err comes
+// back as it is.
+func (s *AgentSessionService) queueNotReady(ctx context.Context, info *model.AuthInfo, itemID uuid.UUID, row *model.LoomSession,
+	action model.TransitionAction, prompt string, move ActionMove, err error) (*SessionDispatch, error) {
+	now := s.now().UTC()
+	until := now.Add(queuedStartRetryLimit)
+	q := newQueuedStart(info, itemID, action, prompt, move)
+	q.AfterSessionID, q.WaitFor, q.RetryUntil = &row.ID, model.AgentQueuedStartWaitReady, &until
+	switch {
+	case hasErrorKey(err, "agent_session_starting"), hasErrorKey(err, "agent_session_paused"):
+		if uerr := s.upsertQueuedStart(ctx, q); uerr != nil {
+			return nil, uerr
+		}
+		return &SessionDispatch{RowID: row.ID, Outcome: DispatchQueued, QueuedFor: model.AgentQueuedStartWaitReady}, nil
+	case isPromptNotSent(err):
+		next := now.Add(queuedStartDelay(queuedStartBackoff, 1))
+		key, _ := model.ErrorKey(err)
+		q.Attempts, q.NextAttemptAt, q.RetryError = 1, &next, &key
+		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
+		defer cancel()
+		if uerr := s.upsertQueuedStart(wctx, q); uerr != nil {
+			if hasErrorKey(uerr, "agent_session_starting") {
+				return nil, uerr
+			}
+			log.Ctx(ctx).Error().Err(uerr).Str("work_item_id", itemID.String()).
+				Msg("queuing a prompt to retry; the move reports the plain failure")
+			return nil, err
+		}
+		return nil, errQueuedStartRetrying(until)
+	}
+	return nil, err
 }
 
 // activeRow is the item's active session row, or nil when it has none.
@@ -252,11 +373,13 @@ func postOutputNote(displayID string) string {
 // startForTransition starts the item's session with prompt as its task. With
 // postOutput its prompt tells the agent that Weaver posts the reply. With
 // allowHome an item linked to no repository or several runs in the project's
-// home repository.
+// home repository. A non-nil queuedStartID marks the start for a queued start
+// to retry (see StartAgentInput.QueuedStartID).
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
-	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool) (*SessionDispatch, error) {
+	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome, SkipStartProgress: true})
+	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome,
+		SkipStartProgress: true, QueuedStartID: queuedStartID})
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +522,9 @@ func (s *AgentSessionService) resumeForPrompt(ctx context.Context, row *model.Lo
 
 // requestTransitionClose records a close request on the active row, with
 // prompt as its final prompt when it is not blank. Like Close, it makes no
-// loom call: the close machine does the rest.
+// loom call: the close machine does the rest. A row with no loom ID yet takes
+// the request too: the machine skips a closing row until it has one, so the
+// close begins once the session does, and a start queued behind it waits.
 func (s *AgentSessionService) requestTransitionClose(ctx context.Context, info *model.AuthInfo,
 	row *model.LoomSession, prompt string) (*SessionDispatch, error) {
 	switch {
@@ -407,8 +532,6 @@ func (s *AgentSessionService) requestTransitionClose(ctx context.Context, info *
 		return &SessionDispatch{Outcome: DispatchNoop}, nil
 	case row.Closing():
 		return &SessionDispatch{RowID: row.ID, Outcome: DispatchNoop}, nil
-	case row.LoomSessionID == nil:
-		return nil, errAgentSessionStarting()
 	}
 	final := nilIfBlank(prompt)
 	if err := s.sessions.RequestClose(ctx, row.ID, info.UserID, s.now().UTC(), final); err != nil {

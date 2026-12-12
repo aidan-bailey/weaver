@@ -873,6 +873,9 @@ func (f *asFakeQueue) Upsert(_ context.Context, q *model.AgentQueuedStart) error
 	}
 	cp := *q
 	cp.State = model.AgentQueuedStartQueued
+	if cp.WaitFor == "" {
+		cp.WaitFor = model.AgentQueuedStartWaitClosed // as the repository stores it
+	}
 	f.rows[q.WorkItemID] = &cp
 	q.State = cp.State
 	return nil

@@ -82,21 +82,29 @@ type transitionCell struct {
 func policyCells(action, policy string) []transitionCell {
 	// A start on a closing session queues; a prompt on one is refused.
 	closing := transitionCell{"closing", "", "agent_session_closing", 0, 0, 0}
+	// A start can wait for a session that cannot take a prompt yet; a prompt
+	// fails on one.
+	noLoomID := transitionCell{"no-loom-id", "", "agent_session_starting", 0, 0, 0}
+	loading := transitionCell{"Loading", "", "agent_session_starting", 0, 1, 0}
+	paused := transitionCell{"Paused", "", "agent_session_paused", 0, 1, 0}
+	recoverable := transitionCell{"Recoverable", "", "agent_session_paused", 0, 1, 0}
 	if action == model.TransitionActionStartSession {
 		closing = transitionCell{"closing", DispatchQueued, "", 0, 0, 0}
+		noLoomID = transitionCell{"no-loom-id", DispatchQueued, "", 0, 0, 0}
+		loading = transitionCell{"Loading", DispatchQueued, "", 0, 1, 0}
+		paused = transitionCell{"Paused", DispatchQueued, "", 0, 1, 0}
+		recoverable = transitionCell{"Recoverable", DispatchQueued, "", 0, 1, 0}
 	}
 	reuseOrNew := []transitionCell{
 		{"none", DispatchStarted, "", 1, 0, 0}, {"ended", DispatchStarted, "", 1, 0, 0},
 		{"Ready", DispatchPrompted, "", 0, 1, 1}, {"Running", DispatchPrompted, "", 0, 1, 1}, {"Prompting", DispatchPrompted, "", 0, 1, 1},
-		closing, {"no-loom-id", "", "agent_session_starting", 0, 0, 0},
-		{"Loading", "", "agent_session_starting", 0, 1, 0},
-		{"Paused", "", "agent_session_paused", 0, 1, 0}, {"Recoverable", "", "agent_session_paused", 0, 1, 0},
+		closing, noLoomID, loading, paused, recoverable,
 	}
 	switch {
 	case action == model.TransitionActionEndSession:
 		cells := []transitionCell{
 			{"none", DispatchNoop, "", 0, 0, 0}, {"ended", DispatchNoop, "", 0, 0, 0}, {"closing", DispatchNoop, "", 0, 0, 0},
-			{"no-loom-id", "", "agent_session_starting", 0, 0, 0},
+			{"no-loom-id", DispatchCloseRequested, "", 0, 0, 0},
 		}
 		for _, s := range []string{"Ready", "Running", "Prompting", "Loading", "Paused", "Recoverable"} {
 			cells = append(cells, transitionCell{s, DispatchCloseRequested, "", 0, 0, 0})
@@ -234,6 +242,13 @@ func TestApplyTransitionAction_PolicyTable(t *testing.T) {
 					if q := e.queue.rows[e.item.ID]; q == nil || q.AfterSessionID == nil || *q.AfterSessionID != seeded.ID {
 						t.Errorf("queued row %+v", q)
 					}
+					wantFor := model.AgentQueuedStartWaitClosed
+					if cell.state != "closing" {
+						wantFor = model.AgentQueuedStartWaitReady
+					}
+					if d.QueuedFor != wantFor || e.queue.rows[e.item.ID].WaitFor != wantFor {
+						t.Errorf("QueuedFor = %q, WaitFor = %q, want %q", d.QueuedFor, e.queue.rows[e.item.ID].WaitFor, wantFor)
+					}
 				case DispatchNoop:
 					want := uuid.Nil
 					if cell.state == "closing" {
@@ -273,9 +288,20 @@ func TestApplyTransitionAction_StartRaceThenPrompt(t *testing.T) {
 	t.Run("a winner without a loom id is still starting", func(t *testing.T) {
 		e := newASEnv(t)
 		e.winner(nil)
-		_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+		_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuseOrNew, startPrompt)
 		if asKey(err) != "agent_session_starting" {
 			t.Fatalf("err = %v", err)
+		}
+		if e.sessions.createCalls != 1 || len(e.loom.sent) != 0 || len(e.queue.rows) != 0 {
+			t.Errorf("create attempts %d, sends %d, queued %d", e.sessions.createCalls, len(e.loom.sent), len(e.queue.rows))
+		}
+	})
+	t.Run("a start waits for a winner without a loom id", func(t *testing.T) {
+		e := newASEnv(t)
+		w := e.winner(nil)
+		d, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+		if err != nil || d.Outcome != DispatchQueued || d.QueuedFor != "ready" || d.RowID != w.ID {
+			t.Fatalf("dispatch %+v, err %v, want queued for ready on the winner", d, err)
 		}
 		if e.sessions.createCalls != 1 || len(e.loom.sent) != 0 {
 			t.Errorf("create attempts %d, sends %d", e.sessions.createCalls, len(e.loom.sent))
@@ -428,9 +454,9 @@ func TestApplyTransitionAction_TwoQuickStartsOneSession(t *testing.T) {
 		t.Fatalf("first: %+v, %v", d, err)
 	}
 	e.setLoom("Loading", "")
-	_, err, _ = e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
-	if asKey(err) != "agent_session_starting" {
-		t.Fatalf("second: %v", err)
+	d, err, _ = e.apply(t, model.TransitionActionStartSession, model.SessionPolicyReuseOrNew, startPrompt)
+	if err != nil || d.Outcome != DispatchQueued || d.QueuedFor != "ready" {
+		t.Fatalf("second: %+v, %v, want the start queued for the session to be ready", d, err)
 	}
 	active := 0
 	for _, r := range e.sessions.rows {
@@ -928,6 +954,270 @@ func TestApplyTransitionAction_QueuedStartKeepsHomeSwitch(t *testing.T) {
 				t.Fatalf("queued start %+v, want AllowHomeRepo %v", q, allowHome)
 			}
 		})
+	}
+}
+
+// startAction applies a start_session action with the given policy and prompt
+// as an assignee-mover.
+func (e *asEnv) startAction(t *testing.T, policy, prompt string) (*SessionDispatch, error) {
+	t.Helper()
+	d, err := e.svc.ApplyTransitionAction(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23,
+		model.TransitionAction{ID: uuid.New(), ActionType: model.TransitionActionStartSession, SessionPolicy: policy,
+			PostOutputAsComment: true, Position: 1}, prompt, testMove)
+	return d, err
+}
+
+func wantRetryingUntil(t *testing.T, err error, until time.Time) {
+	t.Helper()
+	key, params := model.ErrorKey(err)
+	if key != "queued_start_retrying" || !errors.Is(err, model.ErrUnavailable) || params["until"] != until.UTC().Format(time.RFC3339) {
+		t.Fatalf("err = %v (key %q, params %v), want queued_start_retrying until %s", err, key, params, until)
+	}
+}
+
+func TestQueuedStartDelay(t *testing.T) {
+	want := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 5 * time.Minute, 5 * time.Minute}
+	for i, w := range want {
+		if got := queuedStartDelay(queuedStartBackoff, i+1); got != w {
+			t.Errorf("attempts %d: delay %s, want %s", i+1, got, w)
+		}
+	}
+	if got := queuedStartDelay(queuedStartBackoff, 0); got != 15*time.Second {
+		t.Errorf("attempts 0: delay %s, want the first step", got)
+	}
+}
+
+func TestApplyTransitionAction_StartNeverConnectedIsQueued(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = loom.ErrNotSent
+
+	_, err := e.startAction(t, model.SessionPolicyNew, "  "+startPrompt+"  ")
+	wantRetryingUntil(t, err, e.now.Add(time.Hour))
+
+	q := e.queue.rows[e.item.ID]
+	if q == nil {
+		t.Fatal("nothing queued")
+	}
+	if q.AfterSessionID != nil || q.Attempts != 1 || q.NextAttemptAt == nil || !q.NextAttemptAt.Equal(e.now.Add(15*time.Second)) ||
+		q.RetryUntil == nil || !q.RetryUntil.Equal(e.now.Add(time.Hour)) || q.RetryError == nil || *q.RetryError != "loom_unreachable" {
+		t.Errorf("retry fields %+v", q)
+	}
+	if q.WaitFor != model.AgentQueuedStartWaitClosed || q.State != model.AgentQueuedStartQueued {
+		t.Errorf("WaitFor %q, State %q", q.WaitFor, q.State)
+	}
+	if q.Prompt != startPrompt || !q.PostOutput || q.RequestedBy != *e.item.AssigneeID ||
+		q.WorkflowID == nil || *q.WorkflowID != testMove.WorkflowID || q.FromStatus != "triage" || q.ToStatus != "design" ||
+		q.FromName != "Triage" || q.ToName != "Design" || q.ActionNumber != 2 || q.ActionPosition != 1 || q.ActionType != model.TransitionActionStartSession {
+		t.Errorf("move fields %+v", q)
+	}
+	if len(e.sessions.rows) != 0 {
+		t.Errorf("session rows = %d, want the attempt undone", len(e.sessions.rows))
+	}
+}
+
+func TestApplyTransitionAction_StartUnclearIsQueuedWithItsRow(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = loom.ErrUnreachable
+
+	_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+	wantRetryingUntil(t, err, e.now.Add(time.Hour))
+
+	q := e.queue.rows[e.item.ID]
+	if q == nil || q.Attempts != 1 || q.RetryError == nil || *q.RetryError != "loom_unreachable" {
+		t.Fatalf("queued start %+v", q)
+	}
+	if len(e.sessions.rows) != 1 {
+		t.Fatalf("session rows = %d, want the kept row", len(e.sessions.rows))
+	}
+	for _, r := range e.sessions.rows {
+		if r.QueuedStartID == nil || *r.QueuedStartID != q.ID || r.LoomSessionID != nil || r.EndedAt != nil {
+			t.Errorf("kept row %+v, want marked with %v and no loom ID", r, q.ID)
+		}
+	}
+}
+
+func TestApplyTransitionAction_StartRefusedIsNotQueued(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = rejected(409)
+	_, err := e.startAction(t, model.SessionPolicyNew, startPrompt)
+	if asKey(err) != "loom_rejected" {
+		t.Fatalf("err = %v", err)
+	}
+	if len(e.queue.rows) != 0 {
+		t.Errorf("queued %+v", e.queue.rows)
+	}
+}
+
+func TestApplyTransitionAction_QueueWriteFailsReportsThePlainFailure(t *testing.T) {
+	for name, createErr := range map[string]error{"never connected": loom.ErrNotSent, "unclear": loom.ErrUnreachable} {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			e.loom.createErr = createErr
+			e.queue.upsertErr = errors.New("db down")
+			_, err := e.startAction(t, model.SessionPolicyNew, startPrompt)
+			if asKey(err) != "loom_unreachable" {
+				t.Fatalf("err = %v (key %q), want loom_unreachable", err, asKey(err))
+			}
+			if len(e.queue.rows) != 0 {
+				t.Errorf("queued %+v", e.queue.rows)
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_StartRetryRefusedWhileStarting(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = loom.ErrNotSent
+	e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, State: model.AgentQueuedStartStarting}
+	_, err := e.startAction(t, model.SessionPolicyNew, startPrompt)
+	if asKey(err) != "agent_session_starting" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestApplyTransitionAction_PromptSessionIsNeverQueued(t *testing.T) {
+	for name, createErr := range map[string]error{"never connected": loom.ErrNotSent, "unclear": loom.ErrUnreachable} {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			e.loom.createErr = createErr
+			_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuseOrNew, startPrompt)
+			if asKey(err) != "loom_unreachable" {
+				t.Fatalf("err = %v (key %q), want loom_unreachable", err, asKey(err))
+			}
+			if len(e.queue.rows) != 0 {
+				t.Errorf("queued %+v", e.queue.rows)
+			}
+			for _, r := range e.sessions.rows {
+				if r.QueuedStartID != nil {
+					t.Errorf("row %+v is marked", r)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_ReuseOrNewOnNotReadyQueues(t *testing.T) {
+	for _, state := range []string{"no-loom-id", "Loading", "Paused", "Recoverable"} {
+		t.Run(state, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.seed(t, state)
+			created, sent := len(e.loom.created), len(e.loom.sent)
+
+			d, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Outcome != DispatchQueued || d.QueuedFor != "ready" || d.RowID != row.ID {
+				t.Fatalf("dispatch %+v, want queued for ready on the row", d)
+			}
+			q := e.queue.rows[e.item.ID]
+			if q == nil || q.WaitFor != model.AgentQueuedStartWaitReady || q.AfterSessionID == nil || *q.AfterSessionID != row.ID ||
+				q.RetryUntil == nil || !q.RetryUntil.Equal(e.now.Add(time.Hour)) || q.Attempts != 0 || q.NextAttemptAt != nil || q.RetryError != nil {
+				t.Fatalf("queued start %+v", q)
+			}
+			if q.Prompt != startPrompt || !q.PostOutput {
+				t.Errorf("prompt %q, post-output %v", q.Prompt, q.PostOutput)
+			}
+			if len(e.loom.created) != created || len(e.loom.sent) != sent {
+				t.Error("something was sent to loom")
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_ReuseOrNewLoomDownQueues(t *testing.T) {
+	cases := map[string]func(e *asEnv){
+		"status read unreachable": func(e *asEnv) { e.loom.sessionErr[closeLoomID] = loom.ErrUnreachable },
+		"send never connected":    func(e *asEnv) { e.loom.sendErr = loom.ErrNotSent },
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.seed(t, "Ready")
+			setup(e)
+
+			_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+			wantRetryingUntil(t, err, e.now.Add(time.Hour))
+
+			q := e.queue.rows[e.item.ID]
+			if q == nil || q.WaitFor != model.AgentQueuedStartWaitReady || q.AfterSessionID == nil || *q.AfterSessionID != row.ID ||
+				q.Attempts != 1 || q.NextAttemptAt == nil || !q.NextAttemptAt.Equal(e.now.Add(15*time.Second)) ||
+				q.RetryError == nil || *q.RetryError != "loom_unreachable" || q.RetryUntil == nil || !q.RetryUntil.Equal(e.now.Add(time.Hour)) {
+				t.Fatalf("queued start %+v", q)
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_ReuseOrNewUnclearSendFails(t *testing.T) {
+	e := newASEnv(t)
+	e.seed(t, "Ready")
+	e.loom.sendErr = loom.ErrUnreachable
+	_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+	if asKey(err) != "loom_unreachable" {
+		t.Fatalf("err = %v (key %q)", err, asKey(err))
+	}
+	if len(e.queue.rows) != 0 {
+		t.Errorf("queued %+v", e.queue.rows)
+	}
+}
+
+func TestApplyTransitionAction_ReuseOrNewNotReadyQueueWriteFails(t *testing.T) {
+	t.Run("not ready", func(t *testing.T) {
+		e := newASEnv(t)
+		e.seed(t, "Paused")
+		e.queue.upsertErr = errors.New("db down")
+		_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+		if err == nil || !strings.Contains(err.Error(), "db down") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("loom down", func(t *testing.T) {
+		e := newASEnv(t)
+		e.seed(t, "Ready")
+		e.loom.sendErr = loom.ErrNotSent
+		e.queue.upsertErr = errors.New("db down")
+		_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+		if asKey(err) != "loom_unreachable" {
+			t.Fatalf("err = %v (key %q), want the plain loom_unreachable", err, asKey(err))
+		}
+	})
+}
+
+func TestApplyTransitionAction_NewOnPausedStillFails(t *testing.T) {
+	for _, state := range []string{"Paused", "no-loom-id"} {
+		t.Run(state, func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, state)
+			_, err := e.startAction(t, model.SessionPolicyNew, startPrompt)
+			if asKey(err) != "transition_action_session_active" {
+				t.Fatalf("err = %v (key %q)", err, asKey(err))
+			}
+			if len(e.queue.rows) != 0 {
+				t.Errorf("queued %+v", e.queue.rows)
+			}
+		})
+	}
+}
+
+func TestApplyTransitionAction_EndOnStartingRecordsTheClose(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "no-loom-id")
+
+	d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+	if err != nil || d.Outcome != DispatchCloseRequested || d.RowID != row.ID {
+		t.Fatalf("end: %+v, %v", d, err)
+	}
+	if e.sessions.rows[row.ID].CloseRequestedAt == nil {
+		t.Fatal("the close was not recorded on the row")
+	}
+
+	d, err = e.startAction(t, model.SessionPolicyNew, startPrompt)
+	if err != nil || d.Outcome != DispatchQueued || d.QueuedFor != "closed" || d.RowID != row.ID {
+		t.Fatalf("start: %+v, %v", d, err)
+	}
+	if q := e.queue.rows[e.item.ID]; q == nil || q.WaitFor != model.AgentQueuedStartWaitClosed || q.AfterSessionID == nil || *q.AfterSessionID != row.ID {
+		t.Errorf("queued start %+v", q)
 	}
 }
 

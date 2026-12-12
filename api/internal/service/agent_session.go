@@ -107,6 +107,8 @@ type LoomClient interface {
 	Send(ctx context.Context, id int64, body json.RawMessage) error
 	Answer(ctx context.Context, id int64, ask string, body json.RawMessage) error
 	Kill(ctx context.Context, id int64) error
+	FindSessions(ctx context.Context, workspace, title string) ([]loom.FoundSession, error)
+	Resume(ctx context.Context, id int64) error
 	Pause(ctx context.Context, id int64) error
 	Chats(ctx context.Context, id int64) (loom.Chats, error)
 	ChatTurns(ctx context.Context, id int64, of, agent, before string) (loom.ChatPage, error)
@@ -522,6 +524,11 @@ type StartAgentInput struct {
 	// EnvPicked. Without EnvPicked the session gets the repository's defaults.
 	Env       []string
 	EnvPicked bool
+	// QueuedStartID marks a start a queued start triggers (a workflow start):
+	// it is stored on the row, and a create loom gives no clear answer to then
+	// keeps the row and key for the queued start to confirm. nil for a hand
+	// start, which undoes such a create.
+	QueuedStartID *uuid.UUID
 }
 
 // Start starts a loom session for the work item. It records the row first,
@@ -534,6 +541,9 @@ type StartAgentInput struct {
 // moves to in progress, best-effort: a failed move is logged and the session
 // stands, unless in.SkipStartProgress is set.
 // in.TransitionPrompt, when set, is added to the agent's prompt as its task.
+// A create that never connected undoes the start and returns errStartNotSent; a
+// create loom gave no clear answer to returns errStartUnconfirmed and keeps the
+// row and key when in.QueuedStartID is set, and undoes the start when not.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
 	if !s.Enabled() {
 		return nil, errLoomNotConfigured()
@@ -634,6 +644,7 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		EnvNames:           envNames,
 		StartedBy:          &info.UserID,
 		Status:             model.LoomSessionStarting,
+		QueuedStartID:      in.QueuedStartID,
 	}
 	if err := s.sessions.Create(ctx, row); err != nil {
 		if errors.Is(err, model.ErrConflict) {
@@ -674,6 +685,16 @@ func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, p
 		}},
 	})
 	if err != nil {
+		switch {
+		case errors.Is(err, loom.ErrNotSent):
+			// No connection was opened, so loom has nothing: undo and say so.
+			s.undoStart(ctx, row, &key.ID, nil)
+			return nil, fmt.Errorf("%w: %w", errStartNotSent, loomError(err))
+		case errors.Is(err, loom.ErrUnreachable) && in.QueuedStartID != nil:
+			// The request may have reached loom: keep the row and key, so the
+			// queued start can find the session it may have made.
+			return nil, fmt.Errorf("%w: %w", errStartUnconfirmed, loomError(err))
+		}
 		s.undoStart(ctx, row, &key.ID, nil)
 		return nil, loomError(err)
 	}
@@ -881,6 +902,30 @@ func (s *AgentSessionService) discard(ctx context.Context, row *model.LoomSessio
 	}
 	if err := s.sessions.Delete(ctx, row.ID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("deleting an abandoned agent session")
+	}
+}
+
+// errStartNotSent and errStartUnconfirmed classify a failed Start for a queued
+// start: the create never connected to loom (everything is undone), or loom
+// gave no clear answer (the row and key are kept). Each is joined to the keyed
+// loom error, so model.ErrorKey still answers loom_unreachable.
+var (
+	errStartNotSent     = errors.New("the start never reached loom")
+	errStartUnconfirmed = errors.New("loom gave no clear answer to the start")
+)
+
+func isStartNotSent(err error) bool     { return errors.Is(err, errStartNotSent) }
+func isStartUnconfirmed(err error) bool { return errors.Is(err, errStartUnconfirmed) }
+
+// revokeKeys revokes the row's key and every key minted for a start that has
+// not been confirmed. Call it before ending the row: ending empties
+// PendingKeyIDs.
+func (s *AgentSessionService) revokeKeys(ctx context.Context, row *model.LoomSession) {
+	if row.APIKeyID != nil {
+		s.revoke(ctx, *row.APIKeyID)
+	}
+	for _, id := range row.PendingKeyIDs {
+		s.revoke(ctx, id)
 	}
 }
 
@@ -1237,20 +1282,18 @@ func nilIfBlank(s string) *string {
 	return &s
 }
 
-// end marks the row ended and revokes its key; ending an ended row is a no-op.
+// end marks the row ended and revokes its keys; ending an ended row is a no-op.
 func (s *AgentSessionService) end(ctx context.Context, row *model.LoomSession) error {
 	if row.EndedAt != nil {
 		return nil
 	}
-	if row.APIKeyID != nil {
-		s.revoke(ctx, *row.APIKeyID)
-	}
+	s.revokeKeys(ctx, row)
 	at := s.now().UTC()
 	if err := s.sessions.End(ctx, row.ID, at); err != nil {
 		return fmt.Errorf("ending agent session: %w", err)
 	}
 	row.EndedAt = &at
-	row.APIKeyID = nil
+	row.APIKeyID, row.PendingKeyIDs = nil, nil
 	return nil
 }
 
@@ -1317,7 +1360,7 @@ func (s *AgentSessionService) AdminStatus(ctx context.Context, info *model.AuthI
 // Sync refreshes every active session from loom (the worker's loom.sync
 // task). A session loom no longer has is ended (a closing one through
 // closeGone); a row still waiting for loom's ID after agentStaleStart is given
-// up. When loom is unreachable or refuses the token, every remaining row
+// up, unless a queued start marks it: that start confirms it with loom. When loom is unreachable or refuses the token, every remaining row
 // records the error and the run stops. Closes advance in AdvanceCloses, so a
 // slow close never delays this refresh.
 func (s *AgentSessionService) Sync(ctx context.Context) error {
@@ -1332,6 +1375,9 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 	for i := range rows {
 		row := &rows[i]
 		if row.LoomSessionID == nil {
+			if row.QueuedStartID != nil {
+				continue // a queued start confirms this one with loom
+			}
 			if now.Sub(row.CreatedAt) > agentStaleStart {
 				if err := s.end(ctx, row); err != nil {
 					log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("giving up a stale agent session start")

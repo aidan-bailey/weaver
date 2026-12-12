@@ -506,9 +506,7 @@ func (s *AgentSessionService) closeGone(ctx context.Context, row *model.LoomSess
 	if row.EndedAt != nil {
 		return nil
 	}
-	if row.APIKeyID != nil {
-		s.revoke(ctx, *row.APIKeyID)
-	}
+	s.revokeKeys(ctx, row)
 	at := s.now().UTC()
 	if err := s.sessions.EndGone(ctx, row.ID, at); err != nil {
 		return fmt.Errorf("ending gone agent session: %w", err)
@@ -518,7 +516,7 @@ func (s *AgentSessionService) closeGone(ctx context.Context, row *model.LoomSess
 		key := "agent_session_gone"
 		step, closeErr = model.LoomCloseStepFailed, &key
 	}
-	row.EndedAt, row.APIKeyID, row.CloseStep, row.CloseError = &at, nil, &step, closeErr
+	row.EndedAt, row.APIKeyID, row.PendingKeyIDs, row.CloseStep, row.CloseError = &at, nil, nil, &step, closeErr
 	return nil
 }
 
@@ -528,14 +526,12 @@ func (s *AgentSessionService) endClose(ctx context.Context, row *model.LoomSessi
 	if row.EndedAt != nil {
 		return nil
 	}
-	if row.APIKeyID != nil {
-		s.revoke(ctx, *row.APIKeyID)
-	}
+	s.revokeKeys(ctx, row)
 	at := s.now().UTC()
 	if err := s.sessions.EndClose(ctx, row.ID, step, closeErr, at); err != nil {
 		return fmt.Errorf("ending closed agent session: %w", err)
 	}
-	row.EndedAt, row.APIKeyID, row.CloseStep, row.CloseError = &at, nil, &step, closeErr
+	row.EndedAt, row.APIKeyID, row.PendingKeyIDs, row.CloseStep, row.CloseError = &at, nil, nil, &step, closeErr
 	return nil
 }
 

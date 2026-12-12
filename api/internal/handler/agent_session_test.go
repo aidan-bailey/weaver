@@ -346,6 +346,10 @@ func (f *ashLoom) Chats(context.Context, int64) (loom.Chats, error)             
 func (f *ashLoom) ChatTurns(context.Context, int64, string, string, string) (loom.ChatPage, error) {
 	return loom.ChatPage{}, nil
 }
+func (f *ashLoom) FindSessions(context.Context, string, string) ([]loom.FoundSession, error) {
+	return nil, nil
+}
+func (f *ashLoom) Resume(context.Context, int64) error { return nil }
 func (f *ashLoom) ChatsArchive(context.Context, int64) (io.ReadCloser, int64, error) {
 	return nil, 0, loom.ErrNotFound
 }

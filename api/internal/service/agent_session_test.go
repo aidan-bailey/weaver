@@ -538,6 +538,22 @@ type asFakeLoom struct {
 	archiveErr  error
 	killErr     error
 	turnsErr    error
+
+	// queued-start confirmation
+	found     []loom.FoundSession
+	findErr   error
+	findCalls [][2]string // workspace, title per FindSessions call
+	resumeErr error
+	resumed   []int64
+}
+
+func (f *asFakeLoom) FindSessions(_ context.Context, workspace, title string) ([]loom.FoundSession, error) {
+	f.findCalls = append(f.findCalls, [2]string{workspace, title})
+	return f.found, f.findErr
+}
+func (f *asFakeLoom) Resume(_ context.Context, id int64) error {
+	f.resumed = append(f.resumed, id)
+	return f.resumeErr
 }
 
 func (f *asFakeLoom) called(name string) int {
@@ -2282,5 +2298,116 @@ func TestAgentLaunchOptions_ReportsRepository(t *testing.T) {
 	}
 	if len(e.loom.launchFor) != 1 || e.loom.launchFor[0] != "home-ws" {
 		t.Fatalf("launch defaults asked of %v", e.loom.launchFor)
+	}
+}
+
+// --- a workflow start that gets no clear answer from loom ---
+
+func TestStart_MarkedRowCarriesTheQueuedStartID(t *testing.T) {
+	e := newASEnv(t)
+	id := uuid.New()
+	row, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := e.sessions.rows[row.ID]
+	if stored.QueuedStartID == nil || *stored.QueuedStartID != id {
+		t.Fatalf("stored row's queued start ID %v, want %v", stored.QueuedStartID, id)
+	}
+}
+
+func TestStart_NeverConnected_UndoesAndSaysSo(t *testing.T) {
+	id := uuid.New()
+	for name, mark := range map[string]*uuid.UUID{"marked": &id, "unmarked": nil} {
+		t.Run(name, func(t *testing.T) {
+			e := newASEnv(t)
+			e.loom.createErr = loom.ErrNotSent
+			_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: mark})
+			if !isStartNotSent(err) || isStartUnconfirmed(err) || asKey(err) != "loom_unreachable" {
+				t.Fatalf("got %v (key %q)", err, asKey(err))
+			}
+			if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+				t.Fatalf("rows %d, revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+			}
+		})
+	}
+}
+
+func TestStart_Unconfirmed_KeepsRowAndKeyForAWorkflowStart(t *testing.T) {
+	e := newASEnv(t)
+	id := uuid.New()
+	e.loom.createErr = loom.ErrUnreachable
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &id})
+	if !isStartUnconfirmed(err) || isStartNotSent(err) || asKey(err) != "loom_unreachable" {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+	if len(e.sessions.rows) != 1 {
+		t.Fatalf("rows %d, want the one kept", len(e.sessions.rows))
+	}
+	for _, r := range e.sessions.rows {
+		if r.EndedAt != nil || r.LoomSessionID != nil || r.APIKeyID == nil || r.QueuedStartID == nil || *r.QueuedStartID != id {
+			t.Fatalf("kept row %+v", r)
+		}
+	}
+	if len(e.keys.revoked) != 0 || len(e.loom.killed) != 0 || len(e.sessions.deleted) != 0 {
+		t.Fatalf("revoked %v, killed %v, deleted %v", e.keys.revoked, e.loom.killed, e.sessions.deleted)
+	}
+}
+
+func TestStart_Unconfirmed_HandStartStillUndoes(t *testing.T) {
+	e := newASEnv(t)
+	e.loom.createErr = loom.ErrUnreachable
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{})
+	if isStartUnconfirmed(err) || isStartNotSent(err) || asKey(err) != "loom_unreachable" {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+		t.Fatalf("rows %d, revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+	}
+}
+
+func TestStart_Refused_UndoesEvenWhenMarked(t *testing.T) {
+	e := newASEnv(t)
+	id := uuid.New()
+	e.loom.createErr = &loom.RejectedError{Status: 409, Message: "x"}
+	_, err := e.svc.Start(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23, StartAgentInput{QueuedStartID: &id})
+	if asKey(err) != "loom_rejected" || isStartUnconfirmed(err) || isStartNotSent(err) {
+		t.Fatalf("got %v (key %q)", err, asKey(err))
+	}
+	if len(e.sessions.rows) != 0 || len(e.keys.revoked) != 1 {
+		t.Fatalf("rows %d, revoked %d", len(e.sessions.rows), len(e.keys.revoked))
+	}
+}
+
+func TestSync_LeavesAMarkedStartingRowAlone(t *testing.T) {
+	e := newASEnv(t)
+	unmarked := e.seedRow(nil, e.now.Add(-6*time.Minute))
+	marked := e.seedRow(nil, e.now.Add(-6*time.Minute))
+	id := uuid.New()
+	marked.QueuedStartID = &id
+	if err := e.svc.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if unmarked.EndedAt == nil || marked.EndedAt != nil {
+		t.Fatalf("unmarked ended %v, marked ended %v", unmarked.EndedAt, marked.EndedAt)
+	}
+}
+
+func TestEnd_RevokesPendingKeys(t *testing.T) {
+	e := newASEnv(t)
+	row := e.start(t)
+	p1, p2 := uuid.New(), uuid.New()
+	e.sessions.rows[row.ID].PendingKeyIDs = []uuid.UUID{p1, p2}
+	if err := e.svc.EndForItem(context.Background(), e.item.ID); err != nil {
+		t.Fatal(err)
+	}
+	want := map[uuid.UUID]bool{*row.APIKeyID: true, p1: true, p2: true}
+	if len(e.keys.revoked) != 3 {
+		t.Fatalf("revoked %v, want 3 keys", e.keys.revoked)
+	}
+	for _, k := range e.keys.revoked {
+		if !want[k] {
+			t.Errorf("revoked unexpected key %v", k)
+		}
 	}
 }

@@ -32,17 +32,22 @@ export interface WorkspacePanel {
   openFrom(tab: PanelTab): void
   widen(): void
   showChat(): void
+  /** The shown item's open files in the Changes tab: null until its first patch seeds them (see `AgentChanges`). */
+  changesOpen: Set<string> | null
+  setChangesOpen(open: Set<string>): void
 }
 
 /**
  * The side panel's state for the shown item: the held view its rules read, each item's choices (kept for the page's
- * life, across switches between agents) and the item the panel is widened for. The rules are in `utils/agentPanel`;
+ * life, across switches between agents) and the item the panel is widened for, and the Changes tab's open files, which outlive its body's mounts (a widen, a tab
+ * switch or a hide remounts it) and reset when the shown item changes. The rules are in `utils/agentPanel`;
  * this holds the state and applies them. `view` is the shown item's session view, `xl` whether the side column fits.
  */
 export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView | null | undefined, xl: boolean): WorkspacePanel {
   const [held, setHeld] = useState<HeldView | null>(null)
   const [choices, setChoices] = useState<Record<string, PanelChoice>>({})
   const [widenedFor, setWidenedFor] = useState<string | null>(null)
+  const [openFiles, setOpenFiles] = useState<{ itemKey: string; open: Set<string> } | null>(null)
 
   // The held view of this render. The rules below read it at once, so the render that brings a view shows no stale
   // panel; the effect stores it and applies what an appearing mockup means (it takes the tab, one commit later).
@@ -85,5 +90,9 @@ export function useWorkspacePanel(itemKey: string | null, view: AgentSessionView
     },
     widen: () => setWidenedFor(itemKey),
     showChat: () => setWidenedFor(null),
+    changesOpen: openFiles && openFiles.itemKey === itemKey ? openFiles.open : null,
+    setChangesOpen: (open) => {
+      if (itemKey) setOpenFiles({ itemKey, open })
+    },
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import type { Hunk, PatchFile } from '@/api/loomTypes'
@@ -81,7 +81,7 @@ function FileBody({ file }: { file: PatchFile }) {
     return <p className={`px-3 py-2 text-xs ${MUTED}`}>{text}</p>
   }
   return (
-    <div className={`overflow-x-auto border-t font-mono text-xs leading-5 ${BORDER}`}>
+    <div className={`overflow-x-auto overscroll-x-contain border-t font-mono text-xs leading-5 ${BORDER}`}>
       <div className="w-max min-w-full">
         {(file.hunks ?? []).map((hunk, i) => (
           <HunkView key={i} hunk={hunk} />
@@ -93,10 +93,21 @@ function FileBody({ file }: { file: PatchFile }) {
 
 /**
  * The Changes tab's body: the session's diff against its base commit as a file list, each file a fold that opens to
- * its hunks. It reads while mounted (see `useAgentDiff`) and reads again when `signal` says the diff changed. Mount
- * it under a `key` of the item, so its open files reset on a switch. Every path and line is a React text child.
+ * its hunks. It reads while mounted (see `useAgentDiff`) and reads again when `signal` says the diff changed. The open
+ * files are the parent's (`open`, null until seeded), so they survive this body's remounts and reset when it resets
+ * them on an item switch; mount this under a `key` of the item. Every path and line is a React text child.
  */
-export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSignal }) {
+export function AgentChanges({
+  item,
+  signal,
+  open,
+  onOpenChange,
+}: {
+  item: DockItem
+  signal: DiffSignal
+  open: Set<string> | null
+  onOpenChange: (open: Set<string>) => void
+}) {
   const { t } = useTranslation()
   const { activeNamespace } = useNamespaceContext()
   const ns = paneNamespace(item.namespace, activeNamespace?.slug)
@@ -111,11 +122,15 @@ export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSig
   }, [status, added, removed, refetch])
 
   // The open files: null until the first patch arrives, seeded from it once (even an empty one), then kept by path.
-  const [open, setOpen] = useState<Set<string> | null>(null)
-  if (open === null && data) setOpen(initialOpenFiles(data))
+  // Until the seed is stored above, this render draws from it, so there is no flash of closed folds.
+  const effective = open ?? (data ? initialOpenFiles(data) : null)
+  const seed = open === null && data ? effective : null
+  useEffect(() => {
+    if (seed) onOpenChange(seed)
+  }, [seed, onOpenChange])
 
   if (!data) {
-    if (error && !isFetching) return <p className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
+    if (error && !isFetching) return <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(error, t, 'agentChanges.loadFailed')}</p>
     return (
       <div className="flex justify-center py-8">
         <Spinner />
@@ -126,16 +141,16 @@ export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSig
   const files = data.files ?? []
   const totals = patchTotals(data.files)
   const toggle = (path: string) => {
-    const next = new Set(open)
+    const next = new Set(effective)
     if (!next.delete(path)) next.add(path)
-    setOpen(next)
+    onOpenChange(next)
   }
   const base = shortBase(data.base)
 
   return (
     <div className="space-y-2">
       {error && (
-        <p className={`text-sm ${ERROR_TEXT}`}>
+        <p role="alert" className={`text-sm ${ERROR_TEXT}`}>
           {t('agentChanges.refreshFailed', { reason: getLocalizedError(error, t, 'agentChanges.loadFailed') })}
         </p>
       )}
@@ -150,7 +165,7 @@ export function AgentChanges({ item, signal }: { item: DockItem; signal: DiffSig
           </p>
           <ul className="space-y-2">
             {files.map((file) => {
-              const isOpen = open?.has(file.path) ?? false
+              const isOpen = effective?.has(file.path) ?? false
               const sub = fileSubline(file)
               const word = statusKey(file.status)
               return (

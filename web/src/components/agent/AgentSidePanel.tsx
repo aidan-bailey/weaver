@@ -26,6 +26,9 @@ interface AgentSidePanelProps {
   onToggleWidened: () => void
   /** Beside the chat only: below xl there is no side column to hide. */
   onHide?: () => void
+  /** The Changes tab's open files, held above the panel (see `AgentChanges`). */
+  changesOpen: Set<string> | null
+  onChangesOpenChange: (open: Set<string>) => void
   className?: string
 }
 
@@ -46,9 +49,9 @@ function IconButton({ label, onClick, children }: { label: string; onClick: () =
  * The Agents workspace's side panel: a strip of tabs (Mockup while the session has one, and Changes), then reload,
  * widen (or "Show chat") and, beside the chat, hide, over the selected tab's body. Only the selected tab's body is
  * mounted: the mockup's frame is never hidden, the diff isn't read while the mockup shows, and each comes back from
- * its query's cache. Mount it under a `key` of the item, so the Changes tab's open files reset on a switch.
+ * its query's cache. Mount it under a `key` of the item. The Changes tab's open files are held above it, so they outlive the body's mounts.
  */
-export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, className }: AgentSidePanelProps) {
+export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, onToggleWidened, onHide, changesOpen, onChangesOpenChange, className }: AgentSidePanelProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const { activeNamespace } = useNamespaceContext()
@@ -148,7 +151,7 @@ export function AgentSidePanel({ item, facts, tabs, tab, onSelectTab, widened, o
           <AgentMockupBody item={item} mockup={facts.mockup} />
         ) : tab === 'changes' && facts.loom ? (
           <div className="h-full overflow-y-auto overscroll-contain">
-            <AgentChanges item={item} signal={diffSignal(facts.loom)} />
+            <AgentChanges item={item} signal={diffSignal(facts.loom)} open={changesOpen} onOpenChange={onChangesOpenChange} />
           </div>
         ) : null}
       </div>

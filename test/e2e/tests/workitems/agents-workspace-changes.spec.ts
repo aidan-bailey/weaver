@@ -248,24 +248,41 @@ test.describe('Agents workspace changes', () => {
     });
   });
 
-  test('widening keeps the draft', async ({ page, request, testUser, testProject }) => {
-    test.setTimeout(90_000);
+  test('widening keeps the draft and the open files', async ({ page, request, testUser, testProject }) => {
+    test.setTimeout(120_000);
     await withAgent(request, testUser, testProject, async ({ path, sessionId }) => {
-      await setStubDiff(request, sessionId, { files: [goFile(['+only'])] });
+      // Two files, so nothing starts open.
+      await setStubDiff(request, sessionId, { files: [goFile(['+only']), tsxFile()] });
       await page.goto(path);
       const panel = panelOf(page);
       await expect(panel).toBeVisible({ timeout: 15000 });
+      await expect(panel.getByText('2 files')).toBeVisible({ timeout: 15000 });
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
       await replyOf(page).fill('half a thought');
+      const row = rowFor(page, GO_FILE);
+      await expect(row).toHaveAttribute('aria-expanded', 'false');
+      await row.click();
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
 
       await panel.getByRole('button', { name: 'Widen the panel', exact: true }).click();
       await expect(page.getByText(FIRST_TURN)).toBeHidden();
       await expect(panel.getByRole('tabpanel')).toBeVisible();
       await expect(replyOf(page)).toHaveValue('half a thought');
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
 
       await panel.getByRole('button', { name: 'Show chat', exact: true }).click();
       await expect(page.getByText(FIRST_TURN)).toBeVisible();
       await expect(replyOf(page)).toHaveValue('half a thought');
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+
+      // A trip to the Mockup tab and back keeps the open file too.
+      await setStubMockup(request, sessionId, { screen: 'layout.html', html: '<h2>Which layout?</h2>' });
+      const mockupTab = panel.getByRole('tab', { name: /^Mockup/ });
+      await expect(mockupTab).toHaveAttribute('aria-selected', 'true', { timeout: 20000 });
+      await panel.getByRole('tab', { name: /^Changes/ }).click();
+      await expect(panel.getByText('2 files')).toBeVisible({ timeout: 15000 });
+      await expect(row).toHaveAttribute('aria-expanded', 'true');
+      await expect(rowFor(page, 'web/src/x.tsx')).toHaveAttribute('aria-expanded', 'false');
     });
   });
 
@@ -343,6 +360,8 @@ test.describe('Agents workspace changes', () => {
       const running = page.waitForResponse(statusIs('Running'), { timeout: 30000 });
       await sendAgentReply(request, testUser.token, testProject.key, itemNumber, '[e2e] busy');
       await running;
+      // A short bounded settle: a read would have started by now.
+      await page.waitForTimeout(2000);
       expect(reads).toHaveLength(before);
 
       const ready = page.waitForResponse(statusIs('Ready'), { timeout: 30000 });

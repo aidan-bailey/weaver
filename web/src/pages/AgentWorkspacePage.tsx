@@ -123,6 +123,8 @@ export function AgentWorkspacePage() {
                           onSelectTab={panel.selectTab}
                           widened
                           onToggleWidened={panel.showChat}
+                          changesOpen={panel.changesOpen}
+                          onChangesOpenChange={panel.setChangesOpen}
                           className="flex min-h-48 flex-1 flex-col"
                         />
                       ) : undefined
@@ -148,6 +150,8 @@ export function AgentWorkspacePage() {
             widened={false}
             onToggleWidened={panel.widen}
             onHide={panel.hide}
+            changesOpen={panel.changesOpen}
+            onChangesOpenChange={panel.setChangesOpen}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

@@ -1036,6 +1036,40 @@ func TestApplyTransitionAction_StartUnclearIsQueuedWithItsRow(t *testing.T) {
 	}
 }
 
+// The action's deadline is often what cut the create: the queued start is still
+// written, on a context that deadline does not reach.
+func TestApplyTransitionAction_StartCutByTheDeadlineIsStillQueued(t *testing.T) {
+	e := newASEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.loom.onCreate = cancel
+	e.loom.createErr = loom.ErrUnreachable
+
+	_, err := e.svc.ApplyTransitionAction(ctx, e.starter(model.ProjectRoleMember), "PROJ", 23,
+		model.TransitionAction{ID: uuid.New(), ActionType: model.TransitionActionStartSession, SessionPolicy: model.SessionPolicyNew},
+		startPrompt, testMove)
+	wantRetryingUntil(t, err, e.now.Add(time.Hour))
+
+	if ctx.Err() == nil {
+		t.Fatal("the action's context was not cut")
+	}
+	q := e.queue.rows[e.item.ID]
+	if q == nil {
+		t.Fatal("nothing queued")
+	}
+	if len(e.queue.upsertCtxErrs) != 1 || e.queue.upsertCtxErrs[0] != nil {
+		t.Errorf("the write's context errors = %v, want one live context", e.queue.upsertCtxErrs)
+	}
+	if len(e.sessions.rows) != 1 {
+		t.Fatalf("session rows = %d, want the kept row", len(e.sessions.rows))
+	}
+	for _, r := range e.sessions.rows {
+		if r.QueuedStartID == nil || *r.QueuedStartID != q.ID {
+			t.Errorf("kept row %+v, want marked with %v", r, q.ID)
+		}
+	}
+}
+
 func TestApplyTransitionAction_StartRefusedIsNotQueued(t *testing.T) {
 	e := newASEnv(t)
 	e.loom.createErr = rejected(409)
@@ -1163,13 +1197,26 @@ func TestApplyTransitionAction_ReuseOrNewUnclearSendFails(t *testing.T) {
 }
 
 func TestApplyTransitionAction_ReuseOrNewNotReadyQueueWriteFails(t *testing.T) {
-	t.Run("not ready", func(t *testing.T) {
+	// The move reports the plain failure the policy gave before queues existed.
+	for state, key := range map[string]string{"Paused": "agent_session_paused", "Recoverable": "agent_session_paused",
+		"Loading": "agent_session_starting", "no-loom-id": "agent_session_starting"} {
+		t.Run(state, func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, state)
+			e.queue.upsertErr = errors.New("db down")
+			_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
+			if asKey(err) != key || !errors.Is(err, model.ErrConflict) {
+				t.Fatalf("err = %v (key %q), want a conflict with key %s", err, asKey(err), key)
+			}
+		})
+	}
+	t.Run("a start under way", func(t *testing.T) {
 		e := newASEnv(t)
 		e.seed(t, "Paused")
-		e.queue.upsertErr = errors.New("db down")
+		e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, State: model.AgentQueuedStartStarting}
 		_, err := e.startAction(t, model.SessionPolicyReuseOrNew, startPrompt)
-		if err == nil || !strings.Contains(err.Error(), "db down") {
-			t.Fatalf("err = %v", err)
+		if asKey(err) != "agent_session_starting" {
+			t.Fatalf("err = %v (key %q)", err, asKey(err))
 		}
 	})
 	t.Run("loom down", func(t *testing.T) {

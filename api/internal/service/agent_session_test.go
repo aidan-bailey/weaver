@@ -860,11 +860,13 @@ func (e *asEnv) starter(role string) *model.AuthInfo {
 // repository's, Upsert refuses a starting row and CancelQueued deletes only a
 // queued one.
 type asFakeQueue struct {
-	rows      map[uuid.UUID]*model.AgentQueuedStart
-	upsertErr error
+	rows          map[uuid.UUID]*model.AgentQueuedStart
+	upsertErr     error
+	upsertCtxErrs []error // ctx.Err() at each Upsert
 }
 
-func (f *asFakeQueue) Upsert(_ context.Context, q *model.AgentQueuedStart) error {
+func (f *asFakeQueue) Upsert(ctx context.Context, q *model.AgentQueuedStart) error {
+	f.upsertCtxErrs = append(f.upsertCtxErrs, ctx.Err())
 	if f.upsertErr != nil {
 		return f.upsertErr
 	}

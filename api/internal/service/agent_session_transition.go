@@ -298,17 +298,30 @@ func (s *AgentSessionService) queueRetry(ctx context.Context, q *model.AgentQueu
 	next := now.Add(queuedStartDelay(queuedStartBackoff, 1))
 	key, _ := model.ErrorKey(cause)
 	q.Attempts, q.NextAttemptAt, q.RetryUntil, q.RetryError = 1, &next, &until, &key
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
-	defer cancel()
-	if err := s.upsertQueuedStart(wctx, q); err != nil {
-		if hasErrorKey(err, "agent_session_starting") {
-			return err
-		}
-		log.Ctx(ctx).Error().Err(err).Str("work_item_id", q.WorkItemID.String()).
-			Msg("queuing a start to retry; the move reports the plain failure")
-		return cause
+	if err := s.upsertOrPlainFailure(ctx, q, cause); err != nil {
+		return err
 	}
 	return errQueuedStartRetrying(until)
+}
+
+// upsertOrPlainFailure writes q on a context the action's deadline does not
+// cut. When the write fails it is logged and plain, the failure the move would
+// report without the queue, is returned instead; an item whose queued start is
+// under way (starting) is refused with agent_session_starting. It returns nil
+// when q is written.
+func (s *AgentSessionService) upsertOrPlainFailure(ctx context.Context, q *model.AgentQueuedStart, plain error) error {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
+	defer cancel()
+	err := s.upsertQueuedStart(wctx, q)
+	switch {
+	case err == nil:
+		return nil
+	case hasErrorKey(err, "agent_session_starting"):
+		return err
+	}
+	log.Ctx(ctx).Error().Err(err).Str("work_item_id", q.WorkItemID.String()).
+		Msg("queuing a start; the move reports the plain failure")
+	return plain
 }
 
 // queueNotReady turns promptRow's err for a reuse_or_new start_session into a
@@ -324,25 +337,12 @@ func (s *AgentSessionService) queueNotReady(ctx context.Context, info *model.Aut
 	q.AfterSessionID, q.WaitFor, q.RetryUntil = &row.ID, model.AgentQueuedStartWaitReady, &until
 	switch {
 	case hasErrorKey(err, "agent_session_starting"), hasErrorKey(err, "agent_session_paused"):
-		if uerr := s.upsertQueuedStart(ctx, q); uerr != nil {
+		if uerr := s.upsertOrPlainFailure(ctx, q, err); uerr != nil {
 			return nil, uerr
 		}
 		return &SessionDispatch{RowID: row.ID, Outcome: DispatchQueued, QueuedFor: model.AgentQueuedStartWaitReady}, nil
 	case isPromptNotSent(err):
-		next := now.Add(queuedStartDelay(queuedStartBackoff, 1))
-		key, _ := model.ErrorKey(err)
-		q.Attempts, q.NextAttemptAt, q.RetryError = 1, &next, &key
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
-		defer cancel()
-		if uerr := s.upsertQueuedStart(wctx, q); uerr != nil {
-			if hasErrorKey(uerr, "agent_session_starting") {
-				return nil, uerr
-			}
-			log.Ctx(ctx).Error().Err(uerr).Str("work_item_id", itemID.String()).
-				Msg("queuing a prompt to retry; the move reports the plain failure")
-			return nil, err
-		}
-		return nil, errQueuedStartRetrying(until)
+		return nil, s.queueRetry(ctx, q, err)
 	}
 	return nil, err
 }

@@ -652,7 +652,7 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   that isn't valid JSON (cut at the client's 8 MiB cap) becomes `agent_diff_unreadable`.
 - The worker's `loom.sync` periodic task (30 s) stores each active session's status, group and
   verdict, ends a session loom no longer has, gives up a start that never got loom's ID, and
-  revokes the ended session's key. A relay that meets a 404 ends the row at once.
+  revokes the ended session's key. Every relay but the mockup and the diff ends the row at once on a 404.
 - `GET /{namespace}/projects/{projectKey}/agent-sessions` (`AgentSessionService.ListForProject`)
   returns each item's latest row, as `LatestForItem` picks it, for the List and Board status pill
   (`web/src/components/agent/AgentIndicator.tsx`). It reads only the rows `loom.sync` keeps

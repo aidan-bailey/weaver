@@ -708,16 +708,104 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   2 minutes.
 - The worker's `loom.queued_starts` periodic task (`QueuedStartService.Advance`,
   `api/internal/service/agent_session_queued_start.go`, 15 s, its own task so a start's 60 s loom
-  create never holds up `loom.close`) starts the sessions that a status move queued. A start whose
-  item's session is closing is not refused: it is queued in `agent_session_queued_starts`, one row
-  per item (state `queued`, `starting` or `failed`), and a later `end_session` action cancels a queued
-  row. Once the old session has ended the task starts the new one as the person who moved the item,
-  with the rendered prompt, and records the run on the item's Activity tab ("ran action N"). A close
-  that fails for good fails the waiting start in the same statement, and the task records its
-  `transition_action_failed` event, as it does for an item moved on, a mover who is no longer
-  active, or a start that was interrupted. The Agent tab shows a queued or failed start
-  (`web/src/components/agent/AgentQueuedStart.tsx`). E2E: `a move that ends the session and starts a
-  new one starts it once the close is done` in `test/e2e/tests/workitems/transition-actions-trigger.spec.ts`.
+  create never holds up `loom.close`) carries out the `start_session` actions a status move could not
+  finish. One row per item in `agent_session_queued_starts` (state `queued`, `starting` or `failed`;
+  `wait_for` says what it waits on `after_session_id` for, and that column is null for a start that
+  waits on nothing). A later `end_session` action cancels a `queued` row, a later queued start replaces
+  it, any newer session supersedes it, and it runs only while the item is in the move's `to` status
+  and the mover is active; each is checked before every try, not only the first. A row waiting on a
+  session (`closed`, `ready`) does not count that wait towards any limit. The task starts the session
+  as the person who moved the item, with the rendered prompt, and records the run on the item's
+  Activity tab ("ran action N"); a close that fails for good fails a start waiting for `closed` in
+  the same statement, and a start waiting for `ready` goes on waiting on the session, which is active
+  again. The Agent tab shows a pending or failed start
+  (`web/src/components/agent/AgentQueuedStart.tsx`), also for an item with no session.
+- A queued start's failures come in two kinds (ADEVT-867). The loom client tells *never connected*
+  (`loom.ErrNotSent`, learned from `httptrace`'s `GotConn`, and still an `ErrUnreachable`) from *no
+  clear answer* (the request went out, then a timeout, a dropped connection or a 5xx), and from
+  *refused* (400, 401, 404, 409). Only a workflow start (one a `start_session` action began, at the
+  move or in the worker; `StartAgentInput.QueuedStartID`) retries; a hand start and a `prompt_session`
+  action undo and fail as before.
+  - A create that never connected is undone (row deleted, key revoked) and tried again later. A create
+    with no clear answer keeps its session row and agent key, and the row carries the queued start's
+    ID (the *mark*, `loom_sessions.queued_start_id`, written in the insert; no foreign key, since the
+    queued start may be replaced first). A create loom refuses, 401 included, or a check `Start` makes
+    that fails (not the assignee, no repository) fails the start with no retry.
+  - **Confirming.** The next try for a marked row with no loom ID is a *to-be-confirmed session*:
+    `ConfirmStart` (`api/internal/service/agent_session_confirm.go`) asks loom for the workspace's sessions with the row's
+    title (`FindSessions`, `GET /api/v1/sessions?workspace=&title=`) that no other Weaver row holds and
+    that loom created at or after the row's `created_at`, to the whole second. One found is adopted:
+    its ID goes on the row and the start is done, recorded as for any worker start. None found while
+    the start is wanted creates again on the same row, with a new key, after `Start`'s checks; loom's
+    core refuses a second session with a taken title, so a first attempt that lands late cannot become
+    a second session. A 409 means the next try looks again, and a session found then is an earlier
+    attempt's; none found fails the start with `loom_rejected`, the only reason that discards the kept
+    row. A row keeps the key of every create that got no clear answer (`pending_key_ids`) because
+    Weaver can't tell which one a found session carries; all stay valid until the session ends and are
+    revoked with the row's own. A session that is found is always adopted, never killed, even when
+    nothing wants the start any more. Confirming compares loom's `created_at` with the row's to the
+    whole second, so it assumes loom, Postgres and Weaver share one host's clock (true today); a skew
+    over a second can hide the first attempt's session.
+  - **A lookup that fails** is wrapped in `errLookupFailed` and is a failed try, retried, whatever the
+    cause (never connected, no clear answer, 400 or 401); while the start's own row exists, an unkeyed
+    error during confirming is retried with `loom_unreachable` too. A loom that answers the lookup 404
+    or 405 (older than ADEVT-871) is `errLookupUnsupported`: the start fails with `loom_unreachable`
+    and the kept row is discarded; starts that never connected still retry.
+  - **Backoff and limit.** After a failed try the next waits 15 s, 30 s, 1 min, 2 min, then 5 min each
+    time (`queuedStartBackoff`, lower bounds, as the task runs every 15 s). The give-up time is fixed
+    once, `queuedStartRetryLimit` (one hour) after the first transient failure, and never moves; a
+    start waiting for `ready` has it one hour after the move. At that time the start fails with its
+    last transient reason (`loom_unreachable`, `loom_unauthorized`; for a `ready` start that never
+    failed, `agent_session_starting` or `agent_session_paused`), and only then is its kept row
+    discarded, so a crash between the two leaves a row the sweep handles. The first transient failure,
+    at the move or in the worker, records the `transition_action_failed` event with
+    `queued_start_retrying` (parameter `until`, RFC 3339 UTC) once; later failed tries record nothing.
+    A session found past the limit still finishes the start.
+  - **At the move**, a start whose create never connected, or got no clear answer, is written as a
+    queued start by `ApplyTransitionAction` (on a context the action's deadline does not cut) and the
+    move reports `queued_start_retrying`, which `reasonFor` (`api/internal/service/transition_trigger.go`) lets win over
+    `transition_action_timeout`. When the queued start can't be written the move reports the plain
+    `loom_unreachable` failure, and the kept row is left to the sweep.
+  - **A worker that died mid-try:** a `starting` row older than `agentStaleStart` (5 min) is settled by
+    what the try left. A marked row with a loom ID means the start worked (finished); one without is
+    put back to be confirmed; with no marked row it is tried again; a start that was sending a prompt
+    fails with `queued_start_interrupted` and is never sent again. A worker shutdown right after the
+    claim releases the row, so the shutdown is not recorded as a failed start. `Sync` leaves a marked
+    row with no loom ID to this task.
+  - **The sweep** (`sweepUnwanted`, at the end of each run) looks up marked rows with no loom ID that
+    no live queued start drives (its start was cancelled, replaced, dropped or failed, or a worker died
+    between failing the start and discarding the row). It adopts one it finds, never creates again,
+    and discards one an hour old or on a loom too old to look up. It skips a marked row younger than
+    `agentStaleStart`, because the move writes the row, calls loom, and queues the start only if that
+    fails, so the create may still be under way.
+  - **A session that isn't ready.** `start_session` with `reuse_or_new` on an open session that can't
+    take a prompt (no loom ID yet; Loading, Paused or Recoverable in loom; a status read that failed
+    transiently; a send that never connected) queues a `ready` row instead of failing; with policy
+    `new` alone it fails as before. Each try reads the session from loom first. No loom ID or Loading
+    waits; Paused is resumed (`loom.Client.Resume`, `POST /sessions/{id}/resume`; a 409 or 503 is not a
+    failure) and then waited on; Recoverable waits, since loom's integration API has no recover; any
+    other status gets the move's prompt (`PromptQueued`) with the post-output note the move would have
+    added, and the run is recorded as the move would have. **A prompt is sent at most once**: only a
+    send that never connected is repeated, and a send with no clear answer fails with
+    `loom_unreachable` at the move and in the worker. A session that ends first means a new one is
+    started; one that starts closing means waiting for the close. An `end_session` that meets a
+    session with no loom ID records the close on it, and the close machine begins once it has one (a
+    paused session's final prompt and wrap-up are still skipped, ADEVT-872).
+  - The loom half is ADEVT-871: the lookup and the atomic refusal of a taken title, to ship in one loom
+    release. An older loom answers the lookup 404 or 405.
+  - Tests: `TestQueuedStart_LoomDownRetriesUntilItWorks`, `TestQueuedStart_UnclearThenAdopted`,
+    `TestQueuedStart_OlderLoomFailsThenDiscards` and `TestQueuedStart_Ready` in
+    `api/internal/service/agent_session_queued_start_test.go`. E2E, all in
+    `test/e2e/tests/workitems/transition-actions-trigger.spec.ts`:
+    `a move that ends the session and starts a new one starts it once the close is done`,
+    `a start loom answered with a dropped connection is adopted, not started twice`,
+    `a start is retried once loom is back` and
+    `a reuse-or-new start on a paused session resumes it and sends the prompt once`; the loom stub's
+    `PUT /__stub/create-faults` drops creates before or after the session exists.
+- `GET …/items/{n}/agent-session` answers 200 with `"session": null` when the item has no session but
+  has a queued start to show (it was 404 `agent_session_not_found`); `queued_start` carries
+  `waiting_for` (`closed`, `ready`, `loom`, `confirm`), `reason`, `next_attempt_at` and `retry_until`
+  (UTC; the web formats them in the user's timezone).
 - `AgentSessionService.ApplyTransitionAction` (`api/internal/service/agent_session_transition.go`)
   applies one transition action's session policy, for the trigger engine: it starts the session,
   prompts the active one, or requests its close. It returns a `SessionDispatch` (`started`,
@@ -741,7 +829,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   of the same move, or a close already running) does not fail: it queues the start in
   `agent_session_queued_starts` and leaves a `transition_action_run` event saying it is queued, and
   the worker's `loom.queued_starts` task runs it once the old session has ended (see the agent session
-  section). A failed close fails the queued start instead.
+  section). A failed close fails the queued start instead. A `start_session` whose create never
+  connected or got no clear answer, or whose `reuse_or_new` session is paused or starting, is queued too
+  (see the agent session section).
 - `source_repositories.loom_workspace` maps a repository to a loom workspace by name.
 - The frontend polls: 5 s for the session the dock's agent view or the workspace shows, and for the
   shown item's session on the assistant view while that item has an active agent (the pin reads it), 30 s

@@ -79,6 +79,7 @@ type AgentSessionRepository interface {
 	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
 	AddPendingKey(ctx context.Context, id, keyID uuid.UUID) error
 	ClearPendingKeys(ctx context.Context, id uuid.UUID) error
+	RemovePendingKey(ctx context.Context, id, keyID uuid.UUID) error
 	// LoomSessionIDHeld reports whether a row other than exceptRowID, ended or
 	// not, holds loomID.
 	LoomSessionIDHeld(ctx context.Context, loomID int64, exceptRowID uuid.UUID) (bool, error)

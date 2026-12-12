@@ -54,6 +54,7 @@ type asFakeSessions struct {
 	createCalls                      int          // Create calls, including refused ones
 	beforeCreate                     func()       // called first in Create, once, to stage a concurrent request
 	heldErr                          error        // returned by LoomSessionIDHeld when set
+	addPendingErr                    error        // returned by AddPendingKey when set
 }
 
 func (f *asFakeSessions) Create(_ context.Context, s *model.LoomSession) error {
@@ -322,8 +323,18 @@ func (f *asFakeSessions) ListUnconfirmed(_ context.Context, limit int) ([]model.
 
 // AddPendingKey appends keyID to a row that has not ended, unless it has it.
 func (f *asFakeSessions) AddPendingKey(_ context.Context, id, keyID uuid.UUID) error {
+	if f.addPendingErr != nil {
+		return f.addPendingErr
+	}
 	if r := f.rows[id]; r != nil && r.EndedAt == nil && !slices.Contains(r.PendingKeyIDs, keyID) {
 		r.PendingKeyIDs = append(r.PendingKeyIDs, keyID)
+	}
+	return nil
+}
+
+func (f *asFakeSessions) RemovePendingKey(_ context.Context, id, keyID uuid.UUID) error {
+	if r := f.rows[id]; r != nil {
+		r.PendingKeyIDs = slices.DeleteFunc(slices.Clone(r.PendingKeyIDs), func(k uuid.UUID) bool { return k == keyID })
 	}
 	return nil
 }

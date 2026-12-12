@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,14 +36,17 @@ type ConfirmCreate struct {
 // since Weaver can't tell which the session carries. None found and create
 // nil: nothing happens. None found and create set: Start's checks run for
 // create (a failed one returns its keyed error) and loom is asked again, on
-// the same row under its title and workspace, with a new key:
+// the same row under its title and workspace, with a new key, recorded as
+// pending before the create is sent:
 //   - answered: the new key becomes the row's and every earlier key is revoked;
 //   - refused 409: the new key is revoked and loom looked up once more, a
 //     session found then being adopted; none found fails with loom_rejected;
 //   - never connected: the new key is revoked, and errStartNotSent returned;
-//   - no clear answer: the new key is kept as pending, and errStartUnconfirmed
+//   - no clear answer: the new key stays pending, and errStartUnconfirmed
 //     returned;
 //   - refused otherwise: the new key is revoked.
+//
+// A revoked new key leaves the pending list.
 //
 // A failed lookup returns errLookupUnsupported for a loom without the lookup,
 // else loom's keyed error. A session loom has but the row failed to record
@@ -137,6 +141,15 @@ func (s *AgentSessionService) createAgain(ctx context.Context, row *model.LoomSe
 	if err != nil {
 		return false, err
 	}
+	// Record the key before loom can hold it: a try that dies mid-create
+	// leaves the next try a session carrying it, which it adopts.
+	if err := s.sessions.AddPendingKey(ctx, row.ID, key.ID); err != nil {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
+		defer cancel()
+		s.revoke(cctx, key.ID)
+		return false, fmt.Errorf("recording the agent key of a start being confirmed: %w", err)
+	}
+	row.PendingKeyIDs = append(slices.Clone(row.PendingKeyIDs), key.ID)
 	loomID, err := s.createInLoom(ctx, plan, row, secret)
 	if err == nil {
 		if err := s.takeCreated(ctx, row, loomID, key.ID); err != nil {
@@ -153,7 +166,7 @@ func (s *AgentSessionService) createAgain(ctx context.Context, row *model.LoomSe
 	switch {
 	case errors.As(err, &rej) && rej.Status == 409:
 		// Loom refuses a taken title: an earlier attempt may have landed late.
-		s.revoke(cctx, key.ID)
+		s.dropPending(cctx, row, key.ID)
 		found, ferr := s.findStarted(ctx, row)
 		if ferr != nil {
 			return false, ferr
@@ -166,36 +179,35 @@ func (s *AgentSessionService) createAgain(ctx context.Context, row *model.LoomSe
 		}
 		return true, nil
 	case errors.Is(err, loom.ErrNotSent):
-		s.revoke(cctx, key.ID)
+		s.dropPending(cctx, row, key.ID)
 		return false, fmt.Errorf("%w: %w", errStartNotSent, loomError(err))
 	case errors.Is(err, loom.ErrUnreachable):
-		// The session may carry this key: keep it beside the earlier ones.
-		s.keepPending(cctx, row, key.ID)
+		// The session may carry this key: it stays pending beside the earlier ones.
 		return false, fmt.Errorf("%w: %w", errStartUnconfirmed, loomError(err))
 	}
-	s.revoke(cctx, key.ID)
+	s.dropPending(cctx, row, key.ID)
 	return false, loomError(err)
 }
 
-// takeCreated records an answered create on row: loomID, and keyID as the
-// row's key, revoking every earlier key. A failed write keeps keyID pending,
-// so it is revoked with the others when the session ends.
+// takeCreated records an answered create on row: loomID, and keyID (pending
+// since before the create) as the row's key, revoking every earlier key. A
+// failed write leaves keyID pending, so it is revoked with the others when the
+// session ends.
 func (s *AgentSessionService) takeCreated(ctx context.Context, row *model.LoomSession, loomID int64, keyID uuid.UUID) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentCleanupTimeout)
 	defer cancel()
 	if err := s.sessions.SetLoomSessionID(ctx, row.ID, loomID); err != nil {
 		// Loom has the session; the next try's lookup finds it.
-		s.keepPending(ctx, row, keyID)
 		return fmt.Errorf("%w: recording the loom session id: %w", errStartUnconfirmed, err)
 	}
 	row.LoomSessionID = &loomID
 	if err := s.sessions.SetAPIKey(ctx, row.ID, keyID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).
 			Msg("recording the agent key of a confirmed start; keeping every key until the session ends")
-		s.keepPending(ctx, row, keyID)
 		return nil
 	}
 	earlier := *row
+	earlier.PendingKeyIDs = withoutKey(row.PendingKeyIDs, keyID) // the session's own key is never revoked
 	row.APIKeyID = &keyID
 	s.revokeKeys(ctx, &earlier)
 	if err := s.sessions.ClearPendingKeys(ctx, row.ID); err != nil {
@@ -206,13 +218,29 @@ func (s *AgentSessionService) takeCreated(ctx context.Context, row *model.LoomSe
 	return nil
 }
 
-// keepPending records keyID as one of row's pending keys. A failed write is
-// logged and the key left valid: a session may carry it.
-func (s *AgentSessionService) keepPending(ctx context.Context, row *model.LoomSession, keyID uuid.UUID) {
-	if err := s.sessions.AddPendingKey(ctx, row.ID, keyID); err != nil {
-		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Str("api_key_id", keyID.String()).
-			Msg("recording an unconfirmed start's agent key")
+// dropPending revokes keyID, a new key loom never took, and removes it from
+// row's pending keys. A key that can't be revoked stays pending, so it is
+// revoked with the others when the session ends; failures are logged.
+func (s *AgentSessionService) dropPending(ctx context.Context, row *model.LoomSession, keyID uuid.UUID) {
+	if err := s.keyRevoker.DeleteByID(ctx, keyID); err != nil && !errors.Is(err, model.ErrNotFound) {
+		log.Ctx(ctx).Error().Err(err).Str("api_key_id", keyID.String()).Msg("revoking an agent key loom never took; it stays pending")
 		return
 	}
-	row.PendingKeyIDs = append(row.PendingKeyIDs, keyID)
+	if err := s.sessions.RemovePendingKey(ctx, row.ID, keyID); err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Str("api_key_id", keyID.String()).
+			Msg("removing a revoked agent key from a start's pending keys")
+		return
+	}
+	row.PendingKeyIDs = withoutKey(row.PendingKeyIDs, keyID)
+}
+
+// withoutKey returns a copy of keys without keyID.
+func withoutKey(keys []uuid.UUID, keyID uuid.UUID) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(keys))
+	for _, k := range keys {
+		if k != keyID {
+			out = append(out, k)
+		}
+	}
+	return out
 }

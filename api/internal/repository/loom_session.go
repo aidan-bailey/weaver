@@ -338,6 +338,16 @@ func (r *LoomSessionRepository) AddPendingKey(ctx context.Context, id, keyID uui
 	return r.exec(ctx, "recording loom session pending key", addPendingKeyQuery, id, keyID)
 }
 
+// removePendingKeyQuery drops one pending key from a session.
+const removePendingKeyQuery = `UPDATE loom_sessions SET pending_key_ids = array_remove(pending_key_ids, $2::uuid), updated_at = now()
+	WHERE id = $1`
+
+// RemovePendingKey forgets one pending key (the caller revoked it). Removing a
+// key the session doesn't hold changes nothing.
+func (r *LoomSessionRepository) RemovePendingKey(ctx context.Context, id, keyID uuid.UUID) error {
+	return r.exec(ctx, "removing loom session pending key", removePendingKeyQuery, id, keyID)
+}
+
 // loomSessionIDHeldQuery reports whether a row other than $2, ended or not,
 // holds loom session ID $1.
 const loomSessionIDHeldQuery = `SELECT EXISTS (

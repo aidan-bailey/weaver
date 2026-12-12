@@ -230,6 +230,7 @@ func TestQueuedStartSessionQueries_Shape(t *testing.T) {
 		listUnconfirmedQuery: {"queued_start_id IS NOT NULL", "loom_session_id IS NULL", "ended_at IS NULL",
 			"ORDER BY created_at, id", "LIMIT $1"},
 		addPendingKeyQuery:     {"WHERE id = $1 AND ended_at IS NULL", "NOT ($2::uuid = ANY(pending_key_ids))"},
+		removePendingKeyQuery:  {"array_remove(pending_key_ids, $2::uuid)", "WHERE id = $1"},
 		loomSessionIDHeldQuery: {"SELECT EXISTS", "loom_session_id = $1 AND id <> $2"},
 	} {
 		for _, w := range wants {

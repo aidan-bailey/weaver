@@ -136,7 +136,7 @@ func (x *qsTest) addRow(number int, status string) (*model.WorkItem, *model.Loom
 	actionID := uuid.New()
 	wf := uuid.New()
 	q := &model.AgentQueuedStart{
-		ID: uuid.New(), WorkItemID: item.ID, AfterSessionID: old.ID,
+		ID: uuid.New(), WorkItemID: item.ID, AfterSessionID: &old.ID,
 		Prompt: "Design " + fmt.Sprint(number), PostOutput: true,
 		ActionID: &actionID, ActionType: model.TransitionActionStartSession, ActionPosition: 1, ActionNumber: 2,
 		WorkflowID: &wf, FromStatus: "triage", ToStatus: "design", FromName: "Triage", ToName: "Design",
@@ -208,6 +208,11 @@ func TestQueuedStart_Advance(t *testing.T) {
 			id := uuid.New()
 			x.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: x.item.ID, CreatedAt: x.now.Add(-time.Second)}
 		}},
+		{name: "anchor-session-deleted", setup: func(x *qsTest) { x.q.AfterSessionID = nil }},
+		{name: "retry-not-due-yet", setup: func(x *qsTest) {
+			next := x.now.Add(time.Minute)
+			x.q.NextAttemptAt = &next
+		}, wantState: model.AgentQueuedStartQueued},
 		{name: "item-moved", setup: func(x *qsTest) { x.item.Status = "done" },
 			wantEvents: []string{"transition_action_failed:" + queuedStartItemMoved}},
 		{name: "mover-inactive", setup: func(x *qsTest) { x.mover.IsActive = false },
@@ -507,7 +512,7 @@ func TestQueuedStart_ListDueFailureIsReturned(t *testing.T) {
 
 type qsListFails struct{ *asFakeQueue }
 
-func (qsListFails) ListDue(context.Context, time.Time, int) ([]model.AgentQueuedStart, error) {
+func (qsListFails) ListDue(context.Context, time.Time, time.Time, int) ([]model.AgentQueuedStart, error) {
 	return nil, errors.New("db down")
 }
 
@@ -600,7 +605,8 @@ func TestQueuedStart_CloseFailed(t *testing.T) {
 		{name: "failed for another reason", setup: failedWith(queuedStartInterrupted)},
 		{name: "waits for another session", setup: func(x *qsTest) {
 			failedWith(queuedStartCloseFailed)(x)
-			x.q.AfterSessionID = uuid.New()
+			other := uuid.New()
+			x.q.AfterSessionID = &other
 		}},
 		{name: "no row", setup: func(x *qsTest) { delete(x.queue.rows, x.item.ID) }},
 	}
@@ -745,7 +751,7 @@ func TestAgentSessionGet_QueuedStartShown(t *testing.T) {
 			e.item.Status = c.status
 			if c.row != nil {
 				q := c.row(e)
-				q.ID, q.WorkItemID, q.AfterSessionID, q.ToStatus, q.CreatedAt = uuid.New(), e.item.ID, row.ID, "design", e.now
+				q.ID, q.WorkItemID, q.AfterSessionID, q.ToStatus, q.CreatedAt = uuid.New(), e.item.ID, &row.ID, "design", e.now
 				e.queue.rows[e.item.ID] = q
 			}
 			view, err := e.svc.Get(ctx, e.user(model.ProjectRoleViewer), "PROJ", 23)

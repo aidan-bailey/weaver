@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -103,7 +104,7 @@ func (f *asFakeSessions) SetSyncError(_ context.Context, id uuid.UUID, key strin
 func (f *asFakeSessions) End(_ context.Context, id uuid.UUID, at time.Time) error {
 	r := f.rows[id]
 	if r.EndedAt == nil {
-		r.EndedAt, r.APIKeyID = &at, nil
+		r.EndedAt, r.APIKeyID, r.PendingKeyIDs = &at, nil, nil
 	}
 	return nil
 }
@@ -257,7 +258,7 @@ func (f *asFakeSessions) SetArchived(_ context.Context, id uuid.UUID, zipKey *st
 func (f *asFakeSessions) EndClose(_ context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error {
 	r := f.rows[id]
 	if r.EndedAt == nil {
-		r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, closeErr
+		r.EndedAt, r.APIKeyID, r.PendingKeyIDs, r.CloseStep, r.CloseError = &at, nil, nil, &step, closeErr
 	}
 	return nil
 }
@@ -271,7 +272,7 @@ func (f *asFakeSessions) EndGone(_ context.Context, id uuid.UUID, at time.Time) 
 	if r.ArchivedAt != nil {
 		step, errp = model.LoomCloseStepClosed, nil
 	}
-	r.EndedAt, r.APIKeyID, r.CloseStep, r.CloseError = &at, nil, &step, errp
+	r.EndedAt, r.APIKeyID, r.PendingKeyIDs, r.CloseStep, r.CloseError = &at, nil, nil, &step, errp
 	return nil
 }
 func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
@@ -280,6 +281,57 @@ func (f *asFakeSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*m
 		return &cp, nil
 	}
 	return nil, model.ErrNotFound
+}
+
+// GetByQueuedStart returns the newest row carrying the mark, as the repository does.
+func (f *asFakeSessions) GetByQueuedStart(_ context.Context, queuedStartID uuid.UUID) (*model.LoomSession, error) {
+	var best *model.LoomSession
+	for _, r := range f.rows {
+		if r.QueuedStartID != nil && *r.QueuedStartID == queuedStartID && (best == nil || r.CreatedAt.After(best.CreatedAt)) {
+			best = r
+		}
+	}
+	if best == nil {
+		return nil, model.ErrNotFound
+	}
+	cp := *best
+	return &cp, nil
+}
+
+// ListUnconfirmed returns the marked rows with no loom ID that have not ended,
+// oldest first, as the repository does.
+func (f *asFakeSessions) ListUnconfirmed(_ context.Context, limit int) ([]model.LoomSession, error) {
+	var out []model.LoomSession
+	for _, r := range f.rows {
+		if r.QueuedStartID != nil && r.LoomSessionID == nil && r.EndedAt == nil {
+			out = append(out, *r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID.String() < out[j].ID.String()
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// AddPendingKey appends keyID unless the row has it.
+func (f *asFakeSessions) AddPendingKey(_ context.Context, id, keyID uuid.UUID) error {
+	if r := f.rows[id]; r != nil && !slices.Contains(r.PendingKeyIDs, keyID) {
+		r.PendingKeyIDs = append(r.PendingKeyIDs, keyID)
+	}
+	return nil
+}
+
+func (f *asFakeSessions) ClearPendingKeys(_ context.Context, id uuid.UUID) error {
+	if r := f.rows[id]; r != nil {
+		r.PendingKeyIDs = nil
+	}
+	return nil
 }
 func (f *asFakeSessions) ListArchivedForItem(_ context.Context, itemID uuid.UUID) ([]model.LoomSession, error) {
 	var out []model.LoomSession
@@ -801,12 +853,12 @@ func (f *asFakeQueue) GetForItem(_ context.Context, itemID uuid.UUID) (*model.Ag
 	return nil, model.ErrNotFound
 }
 
-// ListDue returns the queued rows and the starting ones last touched before
-// staleBefore, oldest first, as the repository does.
-func (f *asFakeQueue) ListDue(_ context.Context, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
+// ListDue returns the queued rows whose next attempt is due and the starting
+// ones last touched before staleBefore, oldest first, as the repository does.
+func (f *asFakeQueue) ListDue(_ context.Context, now, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error) {
 	var out []model.AgentQueuedStart
 	for _, r := range f.rows {
-		if r.State == model.AgentQueuedStartQueued ||
+		if (r.State == model.AgentQueuedStartQueued && (r.NextAttemptAt == nil || !r.NextAttemptAt.After(now))) ||
 			(r.State == model.AgentQueuedStartStarting && r.UpdatedAt.Before(staleBefore)) {
 			out = append(out, *r)
 		}
@@ -850,11 +902,32 @@ func (f *asFakeQueue) Fail(_ context.Context, id uuid.UUID, key string, at time.
 	return nil
 }
 
+// Retry puts a row back to queued after a transient failure, as the repository
+// does: a failed row is skipped, and the first give-up time sticks.
+func (f *asFakeQueue) Retry(_ context.Context, id uuid.UUID, key string, next, until, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State != model.AgentQueuedStartFailed {
+		r.State, r.Attempts, r.NextAttemptAt, r.RetryError, r.UpdatedAt = model.AgentQueuedStartQueued, r.Attempts+1, &next, &key, at
+		if r.RetryUntil == nil {
+			r.RetryUntil = &until
+		}
+	}
+	return nil
+}
+
+// Release puts a starting row back to queued and changes nothing else.
+func (f *asFakeQueue) Release(_ context.Context, id uuid.UUID, at time.Time) error {
+	if r := f.byID(id); r != nil && r.State == model.AgentQueuedStartStarting {
+		r.State, r.UpdatedAt = model.AgentQueuedStartQueued, at
+	}
+	return nil
+}
+
 // failWaitingOn fails the queued start waiting for session id to close, with
 // queued_start_close_failed.
 func (f *asFakeQueue) failWaitingOn(id uuid.UUID) error {
 	for _, r := range f.rows {
-		if r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued {
+		if r.AfterSessionID != nil && *r.AfterSessionID == id && r.State == model.AgentQueuedStartQueued &&
+			r.WaitFor != model.AgentQueuedStartWaitReady {
 			return f.Fail(context.Background(), r.ID, queuedStartCloseFailed, time.Time{})
 		}
 	}

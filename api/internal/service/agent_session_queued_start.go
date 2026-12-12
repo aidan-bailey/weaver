@@ -22,9 +22,18 @@ type AgentQueuedStartRepository interface {
 	// CancelQueued deletes the item's row only when it is queued.
 	CancelQueued(ctx context.Context, workItemID uuid.UUID) error
 	GetForItem(ctx context.Context, workItemID uuid.UUID) (*model.AgentQueuedStart, error)
-	ListDue(ctx context.Context, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error)
+	// ListDue returns the queued rows whose next attempt is due at now (none
+	// set means due) and the starting rows last touched before staleBefore,
+	// oldest first.
+	ListDue(ctx context.Context, now, staleBefore time.Time, limit int) ([]model.AgentQueuedStart, error)
 	Claim(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
 	Fail(ctx context.Context, id uuid.UUID, key string, at time.Time) error
+	// Retry puts a row back to queued after a transient failure: one more
+	// attempt, due at next, error key stored, give-up time set to until unless
+	// already set. A failed row is skipped.
+	Retry(ctx context.Context, id uuid.UUID, key string, next, until, at time.Time) error
+	// Release puts a starting row back to queued, nothing else changed.
+	Release(ctx context.Context, id uuid.UUID, at time.Time) error
 	Delete(ctx context.Context, id uuid.UUID) error
 }
 
@@ -54,6 +63,12 @@ type QueuedStarter interface {
 type QueuedStartSessions interface {
 	LatestForItem(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error)
 	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
+	// GetByQueuedStart returns the newest session the queued start created,
+	// ended or not; model.ErrNotFound when none.
+	GetByQueuedStart(ctx context.Context, queuedStartID uuid.UUID) (*model.LoomSession, error)
+	// ListUnconfirmed returns marked sessions with no loom ID that have not
+	// ended, oldest first.
+	ListUnconfirmed(ctx context.Context, limit int) ([]model.LoomSession, error)
 }
 
 // QueuedStartItems loads the work item a queued start is for (*repository.WorkItemRepository).
@@ -109,7 +124,7 @@ func NewQueuedStartService(d QueuedStartDeps) *QueuedStartService {
 func (s *QueuedStartService) Advance(ctx context.Context) error {
 	now := s.d.Now().UTC()
 	deadline := now.Add(queuedStartBudget)
-	rows, err := s.d.Queue.ListDue(ctx, now.Add(-agentStaleStart), queuedStartBatch)
+	rows, err := s.d.Queue.ListDue(ctx, now, now.Add(-agentStaleStart), queuedStartBatch)
 	if err != nil {
 		return fmt.Errorf("listing the queued agent session starts: %w", err)
 	}
@@ -131,7 +146,13 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 
-	old, err := s.d.Sessions.GetForItem(ctx, q.AfterSessionID, q.WorkItemID)
+	if q.AfterSessionID == nil {
+		// Its anchor session row was deleted (a row nothing yet queues without
+		// one): the start has nothing to wait for or to supersede.
+		s.drop(ctx, q)
+		return
+	}
+	old, err := s.d.Sessions.GetForItem(ctx, *q.AfterSessionID, q.WorkItemID)
 	if err != nil {
 		logger.Error().Err(err).Msg("queued agent start: loading the session it waits for")
 		return
@@ -151,7 +172,7 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		logger.Error().Err(err).Msg("queued agent start: loading the item's latest session")
 		return
 	}
-	if latest.ID != q.AfterSessionID {
+	if latest.ID != *q.AfterSessionID {
 		// Another session started after the old one: it supersedes this start.
 		s.drop(ctx, q)
 		return
@@ -273,7 +294,7 @@ func (s *QueuedStartService) CloseFailed(ctx context.Context, row *model.LoomSes
 		}
 		return
 	}
-	if q.AfterSessionID != row.ID || q.State != model.AgentQueuedStartFailed || q.Error == nil || *q.Error != queuedStartCloseFailed {
+	if q.AfterSessionID == nil || *q.AfterSessionID != row.ID || q.State != model.AgentQueuedStartFailed || q.Error == nil || *q.Error != queuedStartCloseFailed {
 		return
 	}
 	s.recordFailed(ctx, q, &model.AuthInfo{UserID: q.RequestedBy}, queuedStartCloseFailed, nil)

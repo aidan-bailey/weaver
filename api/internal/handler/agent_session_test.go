@@ -144,7 +144,9 @@ func (f *ashSessions) SetArchived(context.Context, uuid.UUID, *string, *int64, t
 func (f *ashSessions) EndClose(context.Context, uuid.UUID, string, *string, time.Time) error {
 	return nil
 }
-func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error { return nil }
+func (f *ashSessions) EndGone(context.Context, uuid.UUID, time.Time) error       { return nil }
+func (f *ashSessions) AddPendingKey(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+func (f *ashSessions) ClearPendingKeys(context.Context, uuid.UUID) error         { return nil }
 func (f *ashSessions) GetForItem(_ context.Context, id, itemID uuid.UUID) (*model.LoomSession, error) {
 	if r, ok := f.rows[id]; ok && r.WorkItemID == itemID {
 		cp := *r
@@ -617,8 +619,9 @@ func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 	}
 
 	// A row waiting on an older session than the latest is not shown.
+	older := uuid.New()
 	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
-		WorkItemID: e.item.ID, AfterSessionID: uuid.New(), State: model.AgentQueuedStartQueued, ToStatus: "design",
+		WorkItemID: e.item.ID, AfterSessionID: &older, State: model.AgentQueuedStartQueued, ToStatus: "design",
 	}
 	if raw := get()["queued_start"]; string(raw) != "null" {
 		t.Fatalf("queued_start for an older session: %s", raw)
@@ -626,7 +629,7 @@ func TestAgentSessionHandler_GetQueuedStart(t *testing.T) {
 
 	zone := time.FixedZone("x", 3600)
 	e.queued.rows[e.item.ID] = &model.AgentQueuedStart{
-		WorkItemID: e.item.ID, AfterSessionID: session.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
+		WorkItemID: e.item.ID, AfterSessionID: &session.ID, State: model.AgentQueuedStartQueued, ToStatus: "design",
 		CreatedAt: time.Date(2026, 12, 11, 13, 0, 0, 0, zone),
 	}
 	var qs struct {

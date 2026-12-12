@@ -148,7 +148,7 @@ func TestLoomSessionColumns_IncludeModelEffort(t *testing.T) {
 // Create runs only against Postgres; this pins that the insert writes the
 // start's model, effort and env names beside the row's other fields.
 func TestCreateLoomSessionQuery_WritesModelEffort(t *testing.T) {
-	for _, want := range []string{"model, effort, env_names)", "$8, $9, $10)"} {
+	for _, want := range []string{"model, effort, env_names,", "queued_start_id)", "$10, $11)"} {
 		if !strings.Contains(createLoomSessionQuery, want) {
 			t.Errorf("createLoomSessionQuery lacks %q", want)
 		}
@@ -160,6 +160,7 @@ func TestLoomSessionColumns_IncludeClose(t *testing.T) {
 		"close_requested_at", "close_requested_by", "close_step", "close_error",
 		"close_skip_jobs", "close_wrap_up_sent_at", "close_wrap_up_since", "close_skip_wrap_up",
 		"close_prompt", "close_prompt_sent_at", "close_prompt_since", "archive_zip_key", "archive_zip_bytes", "archived_at",
+		"queued_start_id", "pending_key_ids",
 	} {
 		if !strings.Contains(loomSessionColumns, want) {
 			t.Errorf("loomSessionColumns lacks %q", want)
@@ -203,10 +204,36 @@ func TestEndGoneQuery_Shape(t *testing.T) {
 		"close_step = CASE WHEN archived_at IS NOT NULL THEN 'closed' ELSE 'failed' END",
 		"close_error = CASE WHEN archived_at IS NOT NULL THEN NULL ELSE 'agent_session_gone' END",
 		"api_key_id = NULL",
+		"pending_key_ids = '{}'",
 		"WHERE id = $1 AND ended_at IS NULL",
 	} {
 		if !strings.Contains(endGoneQuery, want) {
 			t.Errorf("endGoneQuery lacks %q", want)
+		}
+	}
+}
+
+// The ending writers empty pending_key_ids with the key, so a session that has
+// ended never keeps a key a retry would try to revoke. They run only against
+// Postgres; TestDB_LoomSession_MarkAndPendingKeys covers End.
+func TestEndingWriters_ClearPendingKeys(t *testing.T) {
+	for _, fn := range []string{"End", "EndClose"} {
+		if body := funcBody(t, fn); !strings.Contains(body, "pending_key_ids = '{}'") {
+			t.Errorf("%s does not empty pending_key_ids", fn)
+		}
+	}
+}
+
+func TestQueuedStartSessionQueries_Shape(t *testing.T) {
+	for q, wants := range map[string][]string{
+		getByQueuedStartQuery: {"WHERE queued_start_id = $1", "ORDER BY created_at DESC", "LIMIT 1"},
+		listUnconfirmedQuery: {"queued_start_id IS NOT NULL", "loom_session_id IS NULL", "ended_at IS NULL",
+			"ORDER BY created_at, id", "LIMIT $1"},
+	} {
+		for _, w := range wants {
+			if !strings.Contains(q, w) {
+				t.Errorf("query lacks %q:\n%s", w, q)
+			}
 		}
 	}
 }

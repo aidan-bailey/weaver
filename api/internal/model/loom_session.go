@@ -43,19 +43,25 @@ type LoomSession struct {
 	Effort             *string // the effort it asked for; nil likewise
 	StartedBy          *uuid.UUID
 	APIKeyID           *uuid.UUID // the minted agent key; nil once revoked
-	EnvNames           []string   // names of the environment variables the session was given; written by Create, not read back by scanLoomSession
-	Status             string
-	SessionGroup       *string
-	Verdict            *string
-	WaitReason         *string
-	SyncedAt           *time.Time
-	SyncError          *string // an error key: loom_unreachable or loom_unauthorized
-	EndedAt            *time.Time
-	CloseRequestedAt   *time.Time // set by Close, cleared when a close fails for good
-	CloseRequestedBy   *uuid.UUID
-	CloseStep          *string // one of the LoomCloseStep values
-	CloseError         *string // error key of the last failed attempt
-	CloseSkipJobs      bool    // "Copy now": stop waiting for loom's jobs
+	// QueuedStartID marks a session a queued start created: the start's ID, kept
+	// after the start row is gone, so a start whose answer never arrived can find
+	// its session. nil for a hand start. PendingKeyIDs are agent keys minted for
+	// a start loom has not confirmed; ending the session empties them.
+	QueuedStartID    *uuid.UUID
+	PendingKeyIDs    []uuid.UUID
+	EnvNames         []string // names of the environment variables the session was given; written by Create, not read back by scanLoomSession
+	Status           string
+	SessionGroup     *string
+	Verdict          *string
+	WaitReason       *string
+	SyncedAt         *time.Time
+	SyncError        *string // an error key: loom_unreachable or loom_unauthorized
+	EndedAt          *time.Time
+	CloseRequestedAt *time.Time // set by Close, cleared when a close fails for good
+	CloseRequestedBy *uuid.UUID
+	CloseStep        *string // one of the LoomCloseStep values
+	CloseError       *string // error key of the last failed attempt
+	CloseSkipJobs    bool    // "Copy now": stop waiting for loom's jobs
 	// CloseWrapUpSentAt is when the wrap-up message was sent to the agent;
 	// CloseWrapUpSince is loom's `since` read just before, so the wait can tell
 	// a turn that began after the send. A retried close keeps both.
@@ -147,24 +153,42 @@ const (
 	AgentQueuedStartFailed   = "failed"
 )
 
+// What a queued start waits for (AgentQueuedStart.WaitFor): the anchor session
+// to be closed, or only for loom to be reachable.
+const (
+	AgentQueuedStartWaitClosed = "closed"
+	AgentQueuedStartWaitReady  = "ready"
+)
+
 // AgentQueuedStart is an agent session start waiting for the item's closing
-// session (AfterSessionID) to close (agent_session_queued_starts). It holds a
-// snapshot of every start input, taken at the move and never re-read from the
-// action. At most one exists per work item.
+// session (AfterSessionID) to close, or for loom to be reachable (WaitFor)
+// (agent_session_queued_starts). It holds a snapshot of every start input,
+// taken at the move and never re-read from the action. At most one exists per
+// work item. AfterSessionID is nil when the anchor session row was deleted or
+// the start never had one.
 type AgentQueuedStart struct {
-	ID, WorkItemID, AfterSessionID uuid.UUID
-	Prompt                         string
-	PostOutput                     bool
-	AllowHomeRepo                  bool // the action's home-repository switch
-	ActionID                       *uuid.UUID
-	ActionType                     string
-	ActionPosition, ActionNumber   int
-	WorkflowID                     *uuid.UUID
-	FromStatus, ToStatus           string
-	FromName, ToName               string
-	RequestedBy                    uuid.UUID
-	State                          string
-	Error                          *string // an error key, when State is failed
-	FailedAt                       *time.Time
-	CreatedAt, UpdatedAt           time.Time
+	ID, WorkItemID               uuid.UUID
+	AfterSessionID               *uuid.UUID
+	WaitFor                      string // AgentQueuedStartWaitClosed or AgentQueuedStartWaitReady
+	Prompt                       string
+	PostOutput                   bool
+	AllowHomeRepo                bool // the action's home-repository switch
+	ActionID                     *uuid.UUID
+	ActionType                   string
+	ActionPosition, ActionNumber int
+	WorkflowID                   *uuid.UUID
+	FromStatus, ToStatus         string
+	FromName, ToName             string
+	RequestedBy                  uuid.UUID
+	State                        string
+	Error                        *string // an error key, when State is failed
+	FailedAt                     *time.Time
+	// The retry's backoff, written by the worker: tries so far, when the next is
+	// due (nil: now), when to give up (fixed at the first transient failure) and
+	// the error key of the last try.
+	Attempts             int
+	NextAttemptAt        *time.Time
+	RetryUntil           *time.Time
+	RetryError           *string
+	CreatedAt, UpdatedAt time.Time
 }

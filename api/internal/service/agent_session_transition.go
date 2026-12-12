@@ -201,7 +201,7 @@ func (s *AgentSessionService) queueStart(ctx context.Context, info *model.AuthIn
 	q := &model.AgentQueuedStart{
 		ID:             uuid.Must(uuid.NewV7()),
 		WorkItemID:     itemID,
-		AfterSessionID: closingID,
+		AfterSessionID: &closingID,
 		Prompt:         prompt,
 		PostOutput:     action.PostOutputAsComment,
 		AllowHomeRepo:  action.AllowHomeRepo,

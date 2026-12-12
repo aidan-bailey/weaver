@@ -77,6 +77,8 @@ type AgentSessionRepository interface {
 	EndClose(ctx context.Context, id uuid.UUID, step string, closeErr *string, at time.Time) error
 	EndGone(ctx context.Context, id uuid.UUID, at time.Time) error
 	GetForItem(ctx context.Context, id, workItemID uuid.UUID) (*model.LoomSession, error)
+	AddPendingKey(ctx context.Context, id, keyID uuid.UUID) error
+	ClearPendingKeys(ctx context.Context, id uuid.UUID) error
 	ListArchivedForItem(ctx context.Context, workItemID uuid.UUID) ([]model.LoomSession, error)
 }
 
@@ -957,7 +959,7 @@ func (s *AgentSessionService) queuedStartFor(ctx context.Context, item *model.Wo
 		return nil
 	}
 	if q.State != model.AgentQueuedStartFailed {
-		if q.AfterSessionID != latest.ID {
+		if q.AfterSessionID == nil || *q.AfterSessionID != latest.ID {
 			return nil
 		}
 		return q

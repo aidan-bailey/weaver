@@ -231,7 +231,7 @@ func TestApplyTransitionAction_PolicyTable(t *testing.T) {
 					if d.RowID != seeded.ID {
 						t.Error("queued reports another row")
 					}
-					if q := e.queue.rows[e.item.ID]; q == nil || q.AfterSessionID != seeded.ID {
+					if q := e.queue.rows[e.item.ID]; q == nil || q.AfterSessionID == nil || *q.AfterSessionID != seeded.ID {
 						t.Errorf("queued row %+v", q)
 					}
 				case DispatchNoop:
@@ -802,7 +802,7 @@ func TestApplyTransitionAction_StartOnClosingQueues(t *testing.T) {
 	if q.ID == uuid.Nil || q.ID.Version() != 7 {
 		t.Errorf("ID = %v, want a UUIDv7", q.ID)
 	}
-	if q.Prompt != startPrompt || !q.PostOutput || q.AfterSessionID != closing.ID || q.RequestedBy != mover.UserID ||
+	if q.Prompt != startPrompt || !q.PostOutput || q.AfterSessionID == nil || *q.AfterSessionID != closing.ID || q.RequestedBy != mover.UserID ||
 		q.WorkItemID != e.item.ID || q.State != model.AgentQueuedStartQueued {
 		t.Errorf("queued start %+v", q)
 	}
@@ -820,7 +820,7 @@ func TestApplyTransitionAction_EndCancelsQueuedStart(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			e := newASEnv(t)
 			closing := e.seed(t, "closing")
-			e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, AfterSessionID: closing.ID, State: state}
+			e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, AfterSessionID: &closing.ID, State: state}
 
 			d, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
 			if err != nil || d.Outcome != DispatchNoop {
@@ -837,7 +837,7 @@ func TestApplyTransitionAction_EndCancelsQueuedStart(t *testing.T) {
 func TestApplyTransitionAction_QueueRefusedWhileStarting(t *testing.T) {
 	e := newASEnv(t)
 	closing := e.seed(t, "closing")
-	e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, AfterSessionID: closing.ID,
+	e.queue.rows[e.item.ID] = &model.AgentQueuedStart{ID: uuid.New(), WorkItemID: e.item.ID, AfterSessionID: &closing.ID,
 		State: model.AgentQueuedStartStarting}
 
 	_, err, _ := e.apply(t, model.TransitionActionStartSession, model.SessionPolicyNew, startPrompt)

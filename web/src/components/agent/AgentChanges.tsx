@@ -128,7 +128,7 @@ export function AgentChanges({
   land: LandState
   /** Lands at the reviewed head (null: none sent); settles when the land does. */
   onLand: (head: string | null) => Promise<void>
-  /** The agent's turn is running: loom holds a push until it ends. */
+  /** The agent's turn is on (working, or paused on a question): loom accepts a push mid-turn and would commit work in progress, so Weaver offers Push only between turns. */
   working: boolean
   /** The session's branch, for the push's outcome line; empty when loom names none. */
   branch: string

@@ -6,7 +6,7 @@ import { ATTENTION, MUTED } from './styles'
 
 interface PushAgentModalProps {
   running: boolean
-  /** The agent's turn is running: loom holds a push until it ends, so confirming waits. */
+  /** The agent's turn is on: loom accepts a push mid-turn and would commit work in progress, so Weaver's confirm waits for the turn to end. */
   working: boolean
   onConfirm: () => void
   onClose: () => void

@@ -820,6 +820,12 @@ func TestLand_MapsLoomsStatuses(t *testing.T) {
 		body   string
 		check  func(t *testing.T, err error)
 	}{
+		{"400 is a rejection", 400, `{"error":"invalid body"}`, func(t *testing.T, err error) {
+			var rej *RejectedError
+			if !errors.As(err, &rej) || rej.Status != 400 || rej.Message != "invalid body" {
+				t.Fatalf("got %v", err)
+			}
+		}},
 		{"409 is a refusal", 409, `{"error":"` + refusal + `"}`, func(t *testing.T, err error) {
 			var rej *RejectedError
 			if !errors.As(err, &rej) || rej.Status != 409 || rej.Message != refusal {

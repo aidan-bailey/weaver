@@ -7,7 +7,8 @@
 //   records whose key it is. A message containing "close" asks for approval of
 //   update_items (status Done; with the page's work item as its input when the page
 //   context names one, else with no input, as for an input too large to send) and
-//   waits; otherwise it replies "Stub reply.". turn_done ends it.
+//   waits; a message containing "ask me" replies "Which do you want, A or B?"; otherwise it
+//   replies "Stub reply.". turn_done ends it.
 //   A message containing "draft action" or "improve prompt" plays an agentic-workflow turn
 //   against the workflow named in the turn's "Page: agentic actions for workflow" line,
 //   acting with the conversation's key:
@@ -263,6 +264,8 @@ async function playTurn(c, proc, record) {
   // "link /some/path" replies with a link to that path on Weaver's web URL, as the agent builds them.
   const link = userText.match(/link (\/\S+)/)
   if (link) reply = `Here it is: [the item](${WEB_URL}${link[1]})`
+  // "ask me" ends the turn on a question, which the model stub's judge reads as waiting on the person.
+  if (/ask me/i.test(userText)) reply = 'Which do you want, A or B?'
   if (/close/i.test(userText)) {
     const preamble = afterSkill.includes(PREAMBLE_END) ? afterSkill.slice(0, afterSkill.indexOf(PREAMBLE_END)) : ''
     const item = preamble.match(ITEM_PAGE)?.[1]

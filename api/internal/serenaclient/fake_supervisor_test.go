@@ -62,6 +62,11 @@ type fakeSupervisor struct {
 	// blockRepos holds the tool handlers of the repositories it names, as block
 	// holds every one's.
 	blockRepos map[uuid.UUID]chan struct{}
+	// hangFirst makes the first tool call wait until its request ends, never
+	// for a lift; later calls answer. firstEnded is closed when it has.
+	hangFirst  bool
+	firstEnded chan struct{}
+	stop       chan struct{} // closed at cleanup, so a hung call never keeps the server open
 	// noCommit leaves X-Weaver-Commit off proxied responses.
 	noCommit bool
 
@@ -75,6 +80,7 @@ func newFakeSupervisor(t *testing.T) *fakeSupervisor {
 	t.Helper()
 	f := &fakeSupervisor{
 		status:  map[uuid.UUID]statusAnswer{},
+		stop:    make(chan struct{}),
 		inits:   map[uuid.UUID]int{},
 		deletes: map[uuid.UUID]int{},
 	}
@@ -92,6 +98,7 @@ func newFakeSupervisor(t *testing.T) *fakeSupervisor {
 
 	f.Server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.Server.Close)
+	t.Cleanup(func() { close(f.stop) }) // runs first
 	return f
 }
 
@@ -196,7 +203,16 @@ func (f *fakeSupervisor) handleTool(tool string) server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		f.mu.Lock()
 		f.toolCalls++
+		first := f.toolCalls == 1
 		f.mu.Unlock()
+		if first && f.hangFirst {
+			select {
+			case <-ctx.Done():
+				close(f.firstEnded)
+			case <-f.stop:
+			}
+			return nil, ctx.Err()
+		}
 		for _, ch := range []chan struct{}{f.block, f.blockRepos[ctx.Value(repoKey{}).(uuid.UUID)]} {
 			if ch == nil {
 				continue

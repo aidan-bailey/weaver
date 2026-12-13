@@ -96,19 +96,21 @@ func TestClient_WaitingBehindALiveCallIsBusy(t *testing.T) {
 
 func TestClient_HoldBound(t *testing.T) {
 	f := newFakeSupervisor(t)
-	f.block = make(chan struct{})
-	var unblock sync.Once
-	t.Cleanup(func() { unblock.Do(func() { close(f.block) }) })
+	// The first tool call never answers, and nothing lifts it: only the bound
+	// ends it. Later calls answer.
+	f.hangFirst, f.firstEnded = true, make(chan struct{})
 	c := New(Options{URL: f.URL, Token: fakeToken, Deadline: 100 * time.Millisecond, HoldBound: 300 * time.Millisecond})
 	id := uuid.New()
 
 	errorIs(t, callOverview(c, context.Background(), id), ErrWarming)
 	errorIs(t, callOverview(c, context.Background(), id), ErrWarming)
 
-	// The bound cancels the held call, which frees the slot even though Serena
-	// never answered; with the block lifted, a call succeeds.
-	time.Sleep(500 * time.Millisecond)
-	unblock.Do(func() { close(f.block) })
+	// The bound cancels the held call's request, which frees the slot.
+	select {
+	case <-f.firstEnded:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the held call's request was never cancelled")
+	}
 	answersWithin(t, c, id, 2*time.Second)
 }
 

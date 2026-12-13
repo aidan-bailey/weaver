@@ -1,10 +1,14 @@
 package repository
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,10 +21,12 @@ import (
 // their guarantees rest on; they run only against Postgres. The casts are the
 // ones scripts/pg-scratch.sh needed to PREPARE them.
 const (
-	// itemCheckLockQuery locks the subject's queue row, so two checks of one
-	// item (or a check and a forget) apply one after the other. It selects only
-	// the row's own columns: whatever is read from other tables comes in a second
-	// statement, after the wait.
+	// itemCheckLockQuery locks the subject's queue row, so a check of an item, a
+	// stop of its reporting and a forget of it (which deletes the row) run one
+	// after the other; each starts its finding statements after the wait, so it
+	// sees what the one before it committed. It selects only the row's own
+	// columns: whatever is read from other tables comes in a second statement,
+	// after the wait.
 	itemCheckLockQuery = `SELECT seq FROM item_check_queue WHERE work_item_id = $1::uuid FOR UPDATE`
 
 	// itemCheckSubjectQuery reads the subject's status category and project. It
@@ -80,10 +86,11 @@ const (
 
 	// itemCheckStopQuery makes an item that is no longer open not due, and
 	// forgets its input hash, so a reopened item is checked again even when its
-	// text never changed. It clears the due time whatever seq says: nothing of
-	// a closed item is owed a check.
+	// text never changed. It clears the due time whatever seq says (nothing of
+	// a closed item is owed a check) and the retry state, so a reopened item
+	// does not start with the old backoff.
 	itemCheckStopQuery = `UPDATE item_check_queue SET due_at = NULL, first_change_at = NULL,
-		leased_until = NULL, input_hash = NULL
+		leased_until = NULL, input_hash = NULL, attempts = 0, next_attempt_at = NULL, last_error = NULL
 	WHERE work_item_id = $1::uuid`
 
 	itemFindingForgetQuery = `DELETE FROM item_findings WHERE item_a_id = $1::uuid OR item_b_id = $1::uuid`
@@ -123,7 +130,7 @@ const (
 	WHERE NOT reported_by_a AND NOT reported_by_b AND dismissed_at IS NULL`
 
 	itemCheckBackfillStopQuery = `UPDATE item_check_queue q SET due_at = NULL, first_change_at = NULL,
-		leased_until = NULL, input_hash = NULL
+		leased_until = NULL, input_hash = NULL, attempts = 0, next_attempt_at = NULL, last_error = NULL
 	WHERE NOT EXISTS (SELECT 1 FROM work_item_categories c
 		WHERE c.work_item_id = q.work_item_id AND c.category IN ('todo', 'in_progress'))`
 
@@ -185,9 +192,9 @@ const (
 	WHERE id = $1::uuid AND dismissed_at IS NOT NULL`
 )
 
-// execer is what the statements shared by a stand-alone call and a
+// itemFindingExecer is what the statements shared by a stand-alone call and a
 // transaction need: *sql.DB and *sql.Tx both satisfy it.
-type execer interface {
+type itemFindingExecer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
@@ -203,28 +210,27 @@ func (r *ItemCheckRepository) ApplyCheck(ctx context.Context, a model.ItemCheckA
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
 
-	var seq int64
-	if err := tx.QueryRowContext(ctx, itemCheckLockQuery, a.SubjectID).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("locking the queue row of work item %s: %w", a.SubjectID, err)
+	category, projectID, err := lockItemCheck(ctx, tx, a.SubjectID)
+	if err != nil {
+		return err
 	}
-	var category string
-	var projectID uuid.UUID
-	err = tx.QueryRowContext(ctx, itemCheckSubjectQuery, a.SubjectID).Scan(&category, &projectID)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		category = ""
-	case err != nil:
-		return fmt.Errorf("reading work item %s for its check: %w", a.SubjectID, err)
-	}
-	if category != model.CategoryTodo && category != model.CategoryInProgress {
+	if !itemCheckOpen(category) {
 		if err := stopReporting(ctx, tx, a.SubjectID); err != nil {
 			return err
 		}
 		return commitItemCheck(tx, a.SubjectID)
 	}
 
-	ids := make([]uuid.UUID, 0, len(a.Findings))
-	for _, f := range a.Findings {
+	// Upsert in the order of the rows' keys: two checks that share rows lock
+	// them in the same order, so they wait for each other instead of deadlocking.
+	findings := slices.Clone(a.Findings)
+	slices.SortStableFunc(findings, func(p, q model.ItemFindingUpsert) int {
+		pa, pb, _ := model.FindingKey(p.Kind, a.SubjectID, p.OtherID)
+		qa, qb, _ := model.FindingKey(q.Kind, a.SubjectID, q.OtherID)
+		return cmp.Or(bytes.Compare(pa[:], qa[:]), bytes.Compare(pb[:], qb[:]), strings.Compare(p.Kind, q.Kind))
+	})
+	ids := make([]uuid.UUID, 0, len(findings))
+	for _, f := range findings {
 		x, y, subjectIsA := model.FindingKey(f.Kind, a.SubjectID, f.OtherID)
 		stmtA, stmtB := f.SubjectStatement, f.OtherStatement
 		if !subjectIsA {
@@ -250,6 +256,28 @@ func (r *ItemCheckRepository) ApplyCheck(ctx context.Context, a model.ItemCheckA
 	return commitItemCheck(tx, a.SubjectID)
 }
 
+// lockItemCheck takes the subject's queue-row lock and reads its status
+// category and project ("" category when the item is gone). A subject without
+// a queue row has no check in flight to wait for.
+func lockItemCheck(ctx context.Context, tx *sql.Tx, itemID uuid.UUID) (category string, projectID uuid.UUID, err error) {
+	var seq int64
+	if err := tx.QueryRowContext(ctx, itemCheckLockQuery, itemID).Scan(&seq); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", uuid.Nil, fmt.Errorf("locking the queue row of work item %s: %w", itemID, err)
+	}
+	err = tx.QueryRowContext(ctx, itemCheckSubjectQuery, itemID).Scan(&category, &projectID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", uuid.Nil, nil
+	}
+	if err != nil {
+		return "", uuid.Nil, fmt.Errorf("reading work item %s for its check: %w", itemID, err)
+	}
+	return category, projectID, nil
+}
+
+func itemCheckOpen(category string) bool {
+	return category == model.CategoryTodo || category == model.CategoryInProgress
+}
+
 func commitItemCheck(tx *sql.Tx, subjectID uuid.UUID) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing the apply of item check %s: %w", subjectID, err)
@@ -259,7 +287,7 @@ func commitItemCheck(tx *sql.Tx, subjectID uuid.UUID) error {
 
 // unmarkAndSweep clears the item's mark on every finding not among kept, then
 // deletes the findings nobody reports.
-func unmarkAndSweep(ctx context.Context, db execer, itemID uuid.UUID, kept []uuid.UUID) error {
+func unmarkAndSweep(ctx context.Context, db itemFindingExecer, itemID uuid.UUID, kept []uuid.UUID) error {
 	if kept == nil {
 		kept = []uuid.UUID{} // pq.Array sends a nil slice as NULL, and NOT (id = ANY(NULL)) matches nothing
 	}
@@ -272,14 +300,14 @@ func unmarkAndSweep(ctx context.Context, db execer, itemID uuid.UUID, kept []uui
 	return nil
 }
 
-func finishCheck(ctx context.Context, db execer, itemID uuid.UUID, hash sql.NullString, seq int64, now time.Time) error {
+func finishCheck(ctx context.Context, db itemFindingExecer, itemID uuid.UUID, hash sql.NullString, seq int64, now time.Time) error {
 	if _, err := db.ExecContext(ctx, itemCheckFinishQuery, itemID, hash, now, seq); err != nil {
 		return fmt.Errorf("recording the check of work item %s: %w", itemID, err)
 	}
 	return nil
 }
 
-func stopReporting(ctx context.Context, db execer, itemID uuid.UUID) error {
+func stopReporting(ctx context.Context, db itemFindingExecer, itemID uuid.UUID) error {
 	if err := unmarkAndSweep(ctx, db, itemID, nil); err != nil {
 		return err
 	}
@@ -299,15 +327,23 @@ func (r *ItemCheckRepository) MarkChecked(ctx context.Context, itemID uuid.UUID,
 // StopReporting is what an item that is no longer open does: it loses its mark
 // on every finding, open findings nobody reports are deleted, its row is no
 // longer due, and its input_hash is cleared, so a reopened item is asked again
-// even when its text never changed.
+// even when its text never changed. It waits for a check of the item that is
+// running, and does nothing when the item is open by then: a close that
+// arrives after a reopen must not clear an open item.
 func (r *ItemCheckRepository) StopReporting(ctx context.Context, itemID uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning the stop of item check %s: %w", itemID, err)
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
-	if err := stopReporting(ctx, tx, itemID); err != nil {
+	category, _, err := lockItemCheck(ctx, tx, itemID)
+	if err != nil {
 		return err
+	}
+	if !itemCheckOpen(category) {
+		if err := stopReporting(ctx, tx, itemID); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing the stop of item check %s: %w", itemID, err)
@@ -315,18 +351,20 @@ func (r *ItemCheckRepository) StopReporting(ctx context.Context, itemID uuid.UUI
 	return nil
 }
 
-// ForgetItem deletes every finding naming the item, and its queue row.
+// ForgetItem deletes every finding naming the item, and its queue row. It
+// deletes the row first, which waits for a check of the item that is running,
+// so the findings that check stored are deleted too.
 func (r *ItemCheckRepository) ForgetItem(ctx context.Context, itemID uuid.UUID) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning the forget of work item %s: %w", itemID, err)
 	}
 	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
-	if _, err := tx.ExecContext(ctx, itemFindingForgetQuery, itemID); err != nil {
-		return fmt.Errorf("deleting the findings of work item %s: %w", itemID, err)
-	}
 	if _, err := tx.ExecContext(ctx, itemCheckForgetQueueQuery, itemID); err != nil {
 		return fmt.Errorf("deleting the queue row of work item %s: %w", itemID, err)
+	}
+	if _, err := tx.ExecContext(ctx, itemFindingForgetQuery, itemID); err != nil {
+		return fmt.Errorf("deleting the findings of work item %s: %w", itemID, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing the forget of work item %s: %w", itemID, err)
@@ -426,9 +464,9 @@ func (r *ItemCheckRepository) GetForItem(ctx context.Context, itemID, findingID 
 	return f, nil
 }
 
-type rowScanner interface{ Scan(dest ...any) error }
+type itemFindingRowScanner interface{ Scan(dest ...any) error }
 
-func scanItemFinding(row rowScanner) (*model.ItemFinding, error) {
+func scanItemFinding(row itemFindingRowScanner) (*model.ItemFinding, error) {
 	var f model.ItemFinding
 	var dismissedAt sql.NullTime
 	var dismissedBy uuid.NullUUID
@@ -494,18 +532,32 @@ func (r *ItemCheckRepository) Dismiss(ctx context.Context, findingID uuid.UUID, 
 // Restore clears the dismissal, and deletes the finding when no item reports
 // it any more; changed is false when it was not dismissed.
 func (r *ItemCheckRepository) Restore(ctx context.Context, findingID uuid.UUID) (changed bool, err error) {
-	res, err := r.db.ExecContext(ctx, itemFindingRestoreDeleteQuery, findingID)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("beginning the restore of finding %s: %w", findingID, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	res, err := tx.ExecContext(ctx, itemFindingRestoreDeleteQuery, findingID)
 	if err != nil {
 		return false, fmt.Errorf("deleting the unreported finding %s: %w", findingID, err)
 	}
-	if deleted, err := rowsChanged(res, "deleting an unreported finding"); err != nil || deleted {
-		return deleted, err
-	}
-	res, err = r.db.ExecContext(ctx, itemFindingRestoreQuery, findingID)
+	changed, err = rowsChanged(res, "deleting an unreported finding")
 	if err != nil {
-		return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
+		return false, err
 	}
-	return rowsChanged(res, "restoring finding")
+	if !changed {
+		res, err = tx.ExecContext(ctx, itemFindingRestoreQuery, findingID)
+		if err != nil {
+			return false, fmt.Errorf("restoring finding %s: %w", findingID, err)
+		}
+		if changed, err = rowsChanged(res, "restoring finding"); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("committing the restore of finding %s: %w", findingID, err)
+	}
+	return changed, nil
 }
 
 func rowsChanged(res sql.Result, what string) (bool, error) {

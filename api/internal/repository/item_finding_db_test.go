@@ -9,6 +9,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"testing"
@@ -169,8 +170,8 @@ func (e *findingEnv) items(n int) []uuid.UUID {
 
 func TestDB_ItemFindings_ApplyInsertsAndUpdates(t *testing.T) {
 	e := newFindingEnv(t)
-	x, y := e.items(2)[0], uuid.Nil
-	y = e.item(e.P1, "open", "y")
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
 
 	e.apply(x, finding(model.FindingStale, y, "x says", "y says", "first"))
 	first := e.onlyRow()
@@ -363,11 +364,14 @@ func TestDB_ItemFindings_StopReportingKeepsMirror(t *testing.T) {
 	x, y, z := ids[0], ids[1], ids[2]
 	e.apply(y, finding(model.FindingDuplicate, x, "y", "x", "same"))
 	e.apply(x, finding(model.FindingDuplicate, y, "x", "y", "same"), finding(model.FindingStale, z, "x", "z", "old"))
-	if err := e.r.MarkDue(context.Background(), []uuid.UUID{x}, e.now, itemCheckDelay, itemCheckMaxWait); err != nil {
+	// x is marked, leased and has failed twice; then it is closed.
+	c := e.claim(x)
+	if err := e.r.Retry(context.Background(), x, c.Seq, 2, e.now.Add(time.Hour), "boom"); err != nil {
 		t.Fatal(err)
 	}
-	if e.hash(x) == nil || e.queue(x).Due == nil {
-		t.Fatalf("setup: x's row = %+v, hash %v, want a hash and a due time", e.queue(x), e.hash(x))
+	e.exec(`UPDATE work_items SET status = 'done' WHERE id = $1`, x)
+	if q := e.queue(x); e.hash(x) == nil || q.Due == nil || q.Attempts != 2 || q.NextTry == nil || q.LastError == nil {
+		t.Fatalf("setup: x's row = %+v, hash %v, want a hash, a due time and a retry state", q, e.hash(x))
 	}
 
 	if err := e.r.StopReporting(context.Background(), x); err != nil {
@@ -377,8 +381,152 @@ func TestDB_ItemFindings_StopReportingKeepsMirror(t *testing.T) {
 	if row.Kind != model.FindingDuplicate || row.reportedBy(x) || !row.reportedBy(y) {
 		t.Errorf("remaining row = %+v, want the duplicate with only y's mark", row)
 	}
-	if q := e.queue(x); q.Due != nil || q.FirstAt != nil || e.hash(x) != nil {
-		t.Errorf("x's queue row = %+v, hash %v, want no due time, first change or hash", q, e.hash(x))
+	if q := e.queue(x); q.Due != nil || q.FirstAt != nil || q.Leased != nil || q.Attempts != 0 || q.NextTry != nil ||
+		q.LastError != nil || e.hash(x) != nil {
+		t.Errorf("x's queue row = %+v, hash %v, want no due time, first change, lease, retry state or hash", q, e.hash(x))
+	}
+}
+
+// A close event that arrives after a reopen must not clear an open item.
+func TestDB_ItemFindings_StopReportingLeavesOpenItem(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
+	e.apply(x, finding(model.FindingConflict, y, "x", "y", "why"))
+	c := e.claim(x)
+	if err := e.r.StopReporting(context.Background(), x); err != nil {
+		t.Fatalf("StopReporting: %v", err)
+	}
+	if row := e.onlyRow(); !row.reportedBy(x) {
+		t.Errorf("row = %+v, want x's mark kept", row)
+	}
+	if q := e.queue(x); q.Due == nil || q.Leased == nil || q.Seq != c.Seq {
+		t.Errorf("x's queue row = %+v, want it still due and leased", q)
+	}
+	if h := e.hash(x); h == nil {
+		t.Error("x's input_hash was cleared")
+	}
+}
+
+// holdQueueLock opens a transaction that holds the item's queue-row lock, as
+// a check being applied does, and returns it.
+func (e *findingEnv) holdQueueLock(item uuid.UUID) *sql.Tx {
+	e.t.Helper()
+	tx, err := e.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { tx.Rollback() }) //nolint:errcheck // a no-op once committed
+	var seq int64
+	if err := tx.QueryRow(itemCheckLockQuery, item).Scan(&seq); err != nil {
+		e.t.Fatalf("locking the queue row: %v", err)
+	}
+	return tx
+}
+
+// insertMarked inserts, in tx, a both-ways conflict finding of item and other
+// that only item reports, as an in-flight apply of item would.
+func (e *findingEnv) insertMarked(tx *sql.Tx, item, other uuid.UUID) {
+	e.t.Helper()
+	a, b, itemIsA := model.FindingKey(model.FindingConflict, item, other)
+	if _, err := tx.Exec(`INSERT INTO item_findings (project_id, kind, item_a_id, item_b_id, statement_a, statement_b,
+		explanation, confidence, reported_by_a, reported_by_b) VALUES ($1, 'conflict', $2, $3, 'a', 'b', 'racing', 'high', $4, $5)`,
+		e.P1, a, b, itemIsA, !itemIsA); err != nil {
+		e.t.Fatalf("inserting a finding in the transaction: %v", err)
+	}
+}
+
+// runBlocked runs fn in a goroutine, asserts it is still waiting after a short
+// time, then commits tx and asserts fn finishes without error.
+func (e *findingEnv) runBlocked(tx *sql.Tx, fn func() error) {
+	e.t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		e.t.Fatalf("returned while the item's queue row was locked: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		e.t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			e.t.Fatalf("after the lock was released: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		e.t.Fatal("still waiting 10s after the lock was released")
+	}
+}
+
+// StopReporting waits for a check of the item that is running, so the
+// findings that check stored lose the item's mark too.
+func TestDB_ItemFindings_StopReportingWaitsForApply(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
+	e.apply(x)
+	e.exec(`UPDATE work_items SET status = 'done' WHERE id = $1`, x)
+	tx := e.holdQueueLock(x)
+	e.insertMarked(tx, x, y)
+
+	e.runBlocked(tx, func() error { return e.r.StopReporting(context.Background(), x) })
+	if rows := e.rows(); len(rows) != 0 {
+		t.Errorf("rows = %+v, want the finding the check stored unmarked and deleted", rows)
+	}
+}
+
+// ForgetItem waits for a check of the item that is running, so the findings
+// that check stored are deleted too.
+func TestDB_ItemFindings_ForgetItemWaitsForApply(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
+	e.apply(x)
+	tx := e.holdQueueLock(x)
+	e.insertMarked(tx, x, y)
+
+	e.runBlocked(tx, func() error { return e.r.ForgetItem(context.Background(), x) })
+	if rows := e.rows(); len(rows) != 0 {
+		t.Errorf("rows = %+v, want the finding the check stored deleted", rows)
+	}
+	if e.queue(x).RowPresent {
+		t.Error("x still has a queue row")
+	}
+}
+
+// Two checks that share two both-ways rows and report them in opposite orders
+// must not deadlock: ApplyCheck stores its findings in the order of the rows'
+// keys. Unsorted, each round has a fair chance of failing with 40P01.
+func TestDB_ItemFindings_ApplyStoresInKeyOrder(t *testing.T) {
+	e := newFindingEnv(t)
+	ids := e.items(2)
+	x, y := ids[0], ids[1]
+	for round := 0; round < 25; round++ {
+		cx, cy := e.claim(x), e.claim(y)
+		errs := make(chan error, 2)
+		for _, c := range []struct {
+			claim model.ItemCheckClaim
+			fs    []model.ItemFindingUpsert
+		}{
+			{cx, []model.ItemFindingUpsert{finding(model.FindingOverlap, y, "x", "y", "o"), finding(model.FindingConflict, y, "x", "y", "c")}},
+			{cy, []model.ItemFindingUpsert{finding(model.FindingConflict, x, "y", "x", "c"), finding(model.FindingOverlap, x, "y", "x", "o")}},
+		} {
+			go func() {
+				errs <- e.r.ApplyCheck(context.Background(), model.ItemCheckApply{
+					SubjectID: c.claim.WorkItemID, Seq: c.claim.Seq, InputHash: "h", Findings: c.fs, Now: e.now,
+				})
+			}()
+		}
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: ApplyCheck: %v", round, err)
+			}
+		}
+	}
+	if rows := e.rows(); len(rows) != 2 || !rows[0].reportedBy(x) || !rows[0].reportedBy(y) {
+		t.Errorf("rows = %+v, want the two both-ways findings reported by both items", rows)
 	}
 }
 
@@ -404,7 +552,9 @@ func TestDB_ItemCheck_MarkCheckedLeavesFindings(t *testing.T) {
 	if err := e.db.QueryRow(`SELECT checked_at FROM item_check_queue WHERE work_item_id = $1`, x).Scan(&checkedAt); err != nil || !checkedAt.Equal(e.now) {
 		t.Errorf("checked_at = %v, %v, want %v", checkedAt, err, e.now)
 	}
-	if after := e.onlyRow(); after != before {
+	after := e.onlyRow()
+	if after.ID != before.ID || after.Explanation != before.Explanation || after.ReportedByA != before.ReportedByA ||
+		after.ReportedByB != before.ReportedByB || after.DismissedAt != nil || !after.CreatedAt.Equal(before.CreatedAt) {
 		t.Errorf("finding changed: %+v, want %+v", after, before)
 	}
 

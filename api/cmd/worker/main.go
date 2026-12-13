@@ -487,6 +487,7 @@ func main() {
 			Milestones:      milestoneService,
 			WrapUpItems:     workItemRepo,
 			WrapUpProjects:  projectRepo,
+			Log:             activityLog,
 			BaseURL:         cfg.BaseURL,
 		})
 		scheduler.Add(workers.PeriodicTask{
@@ -525,6 +526,7 @@ func main() {
 			Users:          userRepo,
 			Members:        memberRepo,
 			AgentUserEmail: loomCfg.AgentUser,
+			Log:            activityLog,
 			Timeout:        loomCfg.TransitionOutputTimeout,
 		})
 		agentSessions.SetOutputHold(transitionRuns)

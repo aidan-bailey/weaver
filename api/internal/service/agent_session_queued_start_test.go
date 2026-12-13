@@ -2274,3 +2274,140 @@ func TestQueuedStart_LoomRejectionTextNeverReachesTheLog(t *testing.T) {
 		t.Fatalf("the item event lost its params: %+v", evs[0].Metadata)
 	}
 }
+
+// endEntries are the entries that say a queued start ended: its action's
+// outcome (transition.<type>, as complete and recordFailed record it) or
+// queued_start.* where neither ran.
+func endEntries(act *fakeActivity, item uuid.UUID) []model.ServerLogEntry {
+	var out []model.ServerLogEntry
+	for _, en := range act.all() {
+		if en.WorkItemID == nil || *en.WorkItemID != item {
+			continue
+		}
+		if strings.HasPrefix(en.Name, "transition.") || strings.HasPrefix(en.Name, "queued_start.") {
+			out = append(out, en)
+		}
+	}
+	return out
+}
+
+// Every end of a queued start is exactly one entry: the ones complete and
+// recordFailed already record count, so giving up, going stale and failing add
+// none of their own, and only an end that reaches neither (a drop) records its
+// own.
+func TestQueuedStart_EveryEndIsOneEntry(t *testing.T) {
+	loomID := int64(11)
+	until := func(x *qsTest) *time.Time { u := x.now; return &u }
+	cases := []struct {
+		name     string
+		setup    func(x *qsTest)
+		stale    bool // the row is one a dead try left starting
+		wantName string
+		wantOut  string
+		wantKey  string
+	}{
+		{name: "complete", wantName: "transition.start_session", wantOut: model.ServerLogOutcomeOK},
+		{name: "fail", setup: func(x *qsTest) { x.starter.err = errAgentNotAssignee() },
+			wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: "agent_not_assignee"},
+		{name: "mover inactive", setup: func(x *qsTest) { x.mover.IsActive = false },
+			wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: queuedStartMoverInactive},
+		{name: "give up", setup: func(x *qsTest) {
+			key := "loom_unreachable"
+			x.q.RetryUntil, x.q.Attempts, x.q.RetryError = until(x), 12, &key
+		}, wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: "loom_unreachable"},
+		{name: "give up with its own unconfirmed row", setup: func(x *qsTest) {
+			x.addOwn(x.now.Add(-time.Hour))
+			key := "loom_unreachable"
+			x.q.RetryUntil, x.q.Attempts, x.q.RetryError = until(x), 12, &key
+		}, wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: "loom_unreachable"},
+		{name: "give up waiting for a ready session", setup: func(x *qsTest) {
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep, x.old.Status = nil, nil, nil, "Paused"
+			x.q.WaitFor, x.q.RetryUntil = model.AgentQueuedStartWaitReady, until(x)
+		}, wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: "agent_session_paused"},
+		{name: "stale: the start worked", stale: true, setup: func(x *qsTest) {
+			x.addOwn(x.now.Add(-9 * time.Minute)).LoomSessionID = &loomID
+		}, wantName: "transition.start_session", wantOut: model.ServerLogOutcomeOK},
+		{name: "stale: the prompt may have been delivered", stale: true, setup: func(x *qsTest) {
+			x.old.EndedAt, x.old.CloseRequestedAt, x.old.CloseStep, x.old.LoomSessionID = nil, nil, nil, &loomID
+			x.q.WaitFor = model.AgentQueuedStartWaitReady
+		}, wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: queuedStartInterrupted},
+		{name: "dropped: superseded", setup: func(x *qsTest) {
+			id := uuid.New()
+			x.sessions.rows[id] = &model.LoomSession{ID: id, WorkItemID: x.item.ID, CreatedAt: x.now.Add(-time.Second)}
+		}, wantName: "queued_start.dropped", wantOut: model.ServerLogOutcomeOK},
+		{name: "dropped: the item is gone", setup: func(x *qsTest) { delete(x.items.byID, x.item.ID) },
+			wantName: "queued_start.dropped", wantOut: model.ServerLogOutcomeOK},
+		{name: "dropped: the project is gone", setup: func(x *qsTest) { delete(x.projects.byKey, "PROJ") },
+			wantName: "queued_start.dropped", wantOut: model.ServerLogOutcomeOK},
+		{name: "dropped: a hand start won", setup: func(x *qsTest) {
+			x.starter.err = model.NewKeyedError(model.ErrConflict, "agent_session_active", "already active", nil)
+		}, wantName: "queued_start.dropped", wantOut: model.ServerLogOutcomeOK},
+		// Dropping the row is followed by the failed event: that is the one entry.
+		{name: "the item moved on", setup: func(x *qsTest) { x.item.Status = "done" },
+			wantName: "transition.start_session", wantOut: model.ServerLogOutcomeError, wantKey: queuedStartItemMoved},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newQSTest(t)
+			act := &fakeActivity{}
+			x.log = act
+			if tc.stale {
+				x.q.State, x.q.UpdatedAt = model.AgentQueuedStartStarting, x.now.Add(-10*time.Minute)
+			}
+			if tc.setup != nil {
+				tc.setup(x)
+			}
+			x.advance()
+
+			if x.state() != nil && x.state().State != model.AgentQueuedStartFailed {
+				t.Fatalf("row %+v, want the start ended", x.state())
+			}
+			got := endEntries(act, x.item.ID)
+			if len(got) != 1 {
+				t.Fatalf("%d end entries, want 1: %+v", len(got), got)
+			}
+			en := got[0]
+			if en.Name != tc.wantName || en.Outcome != tc.wantOut || en.ErrorKey != tc.wantKey || en.Trigger != model.ServerLogTriggerQueuedStart {
+				t.Fatalf("entry = %+v, want %s %s %q by queued_start", en, tc.wantName, tc.wantOut, tc.wantKey)
+			}
+			// Another run finds nothing more to end.
+			x.advance()
+			if n := len(endEntries(act, x.item.ID)); n != 1 {
+				t.Fatalf("%d end entries after another run, want 1", n)
+			}
+		})
+	}
+}
+
+func TestQueuedStart_DroppedEntry(t *testing.T) {
+	x := newQSTest(t)
+	act := &fakeActivity{}
+	x.log = act
+	delete(x.items.byID, x.item.ID)
+	x.advance()
+
+	en := act.only(t, "queued_start.dropped")
+	if en.Kind != model.ServerLogKindAction || en.Trigger != model.ServerLogTriggerQueuedStart || en.Outcome != model.ServerLogOutcomeOK ||
+		en.ErrorKey != "" || en.ActorType != model.ServerLogActorSystem {
+		t.Fatalf("entry = %+v", en)
+	}
+	if en.WorkItemID == nil || *en.WorkItemID != x.item.ID || en.SessionID != nil || en.NamespaceID != nil || en.NamespaceSlug != "" {
+		t.Fatalf("entry = %+v, want the item only", en)
+	}
+	if en.UserID == nil || *en.UserID != x.mover.ID {
+		t.Fatalf("UserID = %v, want the mover", en.UserID)
+	}
+}
+
+// A row that cannot be deleted is not dropped, so nothing is recorded.
+func TestQueuedStart_FailedDropRecordsNothing(t *testing.T) {
+	x := newQSTest(t)
+	act := &fakeActivity{}
+	x.log = act
+	x.queueDep = &qsFaults{asFakeQueue: x.queue, deleteErr: errors.New("db down")}
+	delete(x.items.byID, x.item.ID)
+	x.advance()
+	if got := act.all(); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}

@@ -1396,3 +1396,133 @@ func TestPromptRow_ClassifiesNotSent(t *testing.T) {
 		})
 	}
 }
+
+// --- server log entries ---
+
+func TestAgentSession_TransitionPromptRecordsTheSendNotItsText(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "Ready")
+	act := e.logged()
+	if d, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt); err != nil || d.Outcome != DispatchPrompted {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	en := act.only(t, "session.prompt")
+	wantSessionEntry(t, en, "session.prompt", model.ServerLogTriggerTransition, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	wantSystemActor(t, en, row.StartedBy)
+	assertEntryHasNoText(t, en, startPrompt)
+
+	e.loom.sendErr = &loom.RejectedError{Status: 400, Message: "SECRET loom text"}
+	if _, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt); asKey(err) != "loom_rejected" {
+		t.Fatalf("err = %v", err)
+	}
+	got := act.named("session.prompt")
+	if len(got) != 2 {
+		t.Fatalf("%d entries, want 2", len(got))
+	}
+	wantSessionEntry(t, got[1], "session.prompt", model.ServerLogTriggerTransition, model.ServerLogOutcomeError, "loom_rejected", e.item.ID, &row.ID)
+	assertEntryHasNoText(t, got[1], "SECRET loom text")
+}
+
+// A session that cannot take the prompt yet is sent nothing, so records no prompt.
+func TestAgentSession_NotReadyTransitionPromptRecordsNothing(t *testing.T) {
+	for _, status := range []string{"Loading", "Paused"} {
+		t.Run(status, func(t *testing.T) {
+			e := newASEnv(t)
+			e.seed(t, status)
+			act := e.logged()
+			_, err, _ := e.apply(t, model.TransitionActionPromptSession, model.SessionPolicyReuse, startPrompt)
+			if err == nil {
+				t.Fatal("the prompt was taken")
+			}
+			if got := act.named("session.prompt"); len(got) != 0 {
+				t.Fatalf("entries = %+v, want none", got)
+			}
+		})
+	}
+}
+
+func TestAgentSession_NotReadyQueuedPromptRecordsNothing(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  string
+		sendErr error
+		resume  error
+	}{
+		{name: "loading", status: "Loading"},
+		{name: "recoverable", status: "Recoverable"},
+		{name: "paused resumes", status: "Paused"},
+		{name: "paused refused resume", status: "Paused", resume: rejected(409)},
+		{name: "send refused for now", status: "Ready", sendErr: rejected(409)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASEnv(t)
+			row := e.seed(t, "Ready")
+			e.setLoom(tc.status, wrapUpSince)
+			e.loom.sendErr, e.loom.resumeErr = tc.sendErr, tc.resume
+			act := e.logged()
+			d, err := e.svc.PromptQueued(context.Background(), row, "p")
+			if d != nil || err != nil {
+				t.Fatalf("%+v, %v, want (nil, nil)", d, err)
+			}
+			if got := act.all(); len(got) != 0 {
+				t.Fatalf("entries = %+v, want none", got)
+			}
+		})
+	}
+}
+
+func TestAgentSession_QueuedPromptRecordsTheSend(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "Ready")
+	act := e.logged()
+	if d, err := e.svc.PromptQueued(context.Background(), row, "SECRET prompt"); err != nil || d == nil {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	en := act.only(t, "session.prompt")
+	wantSessionEntry(t, en, "session.prompt", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	wantSystemActor(t, en, row.StartedBy)
+	assertEntryHasNoText(t, en, "SECRET prompt")
+
+	e.loom.sendErr = loom.ErrNotSent
+	if _, err := e.svc.PromptQueued(context.Background(), row, "SECRET prompt"); asKey(err) != "loom_unreachable" {
+		t.Fatalf("err = %v", err)
+	}
+	got := act.named("session.prompt")
+	if len(got) != 2 {
+		t.Fatalf("%d entries, want 2", len(got))
+	}
+	wantSessionEntry(t, got[1], "session.prompt", model.ServerLogTriggerQueuedStart, model.ServerLogOutcomeError, "loom_unreachable", e.item.ID, &row.ID)
+}
+
+func TestAgentSession_RecordsTransitionCloseRequest(t *testing.T) {
+	e := newASEnv(t)
+	row := e.seed(t, "Ready")
+	act := e.logged()
+	d, err, mover := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt)
+	if err != nil || d.Outcome != DispatchCloseRequested {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	en := act.only(t, "session.close_requested")
+	wantSessionEntry(t, en, "session.close_requested", model.ServerLogTriggerTransition, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.ActorType != model.ServerLogActorUser || en.UserID == nil || *en.UserID != mover.UserID {
+		t.Fatalf("actor = %s %v, want the mover", en.ActorType, en.UserID)
+	}
+	assertEntryHasNoText(t, en, endPrompt)
+
+	// A close already requested, and an item with no session, request nothing.
+	if _, err, _ := e.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(act.named("session.close_requested")); n != 1 {
+		t.Fatalf("%d entries after a repeat, want 1", n)
+	}
+	none := newASEnv(t)
+	noneLog := none.logged()
+	if _, err, _ := none.apply(t, model.TransitionActionEndSession, model.SessionPolicyEnd, endPrompt); err != nil {
+		t.Fatal(err)
+	}
+	if got := noneLog.all(); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}

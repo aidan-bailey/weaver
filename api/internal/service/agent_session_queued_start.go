@@ -246,7 +246,8 @@ func (s *QueuedStartService) advanceOne(ctx context.Context, q *model.AgentQueue
 		return
 	}
 	if item.Status != q.ToStatus {
-		if s.drop(ctx, q) {
+		// The failed event is this end's entry, so the drop records none.
+		if s.deleteRow(ctx, q) {
 			s.recordFailed(ctx, q, moverInfo(q), queuedStartItemMoved, nil)
 		}
 		return
@@ -681,8 +682,23 @@ func (s *QueuedStartService) sweepOne(ctx context.Context, row *model.LoomSessio
 	}
 }
 
-// drop deletes the row and reports whether it did.
+// drop ends q as superseded or moot, deleting the row and recording
+// queued_start.dropped, and reports whether it deleted it. Every end of a
+// queued start is one server log entry: a start that completes or fails is
+// recorded by complete and recordFailed (giving up and going stale end through
+// fail or finish), so only a drop with no event of its own records here.
 func (s *QueuedStartService) drop(ctx context.Context, q *model.AgentQueuedStart) bool {
+	if !s.deleteRow(ctx, q) {
+		return false
+	}
+	e := actionEntry("queued_start.dropped", model.ServerLogTriggerQueuedStart)
+	e.WorkItemID, e.UserID = uuidRef(q.WorkItemID), uuidRef(q.RequestedBy)
+	recordActivity(ctx, s.d.Log, e)
+	return true
+}
+
+// deleteRow deletes the row and reports whether it did.
+func (s *QueuedStartService) deleteRow(ctx context.Context, q *model.AgentQueuedStart) bool {
 	if err := s.d.Queue.Delete(ctx, q.ID); err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("queued agent start: deleting the row")
 		return false

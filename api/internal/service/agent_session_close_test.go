@@ -1048,3 +1048,205 @@ func TestAgentClose_PausingNoHoldOnLookupError(t *testing.T) {
 		t.Errorf("calls: %v", e.loom.calls)
 	}
 }
+
+// --- server log entries ---
+
+func TestAgentSession_RecordsCloseRequested(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	row := e.start(t)
+	member := e.starter(model.ProjectRoleMember)
+	if _, err := e.svc.Close(context.Background(), member, "PROJ", 23); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.close_requested")
+	wantSessionEntry(t, en, "session.close_requested", model.ServerLogTriggerRequest, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+	if en.ActorType != model.ServerLogActorUser || en.UserID == nil || *en.UserID != member.UserID {
+		t.Fatalf("actor = %s %v, want the requester", en.ActorType, en.UserID)
+	}
+	// A close already under way is returned as it is: no second request.
+	if _, err := e.svc.Close(context.Background(), member, "PROJ", 23); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(act.named("session.close_requested")); n != 1 {
+		t.Fatalf("%d entries after a repeat, want 1", n)
+	}
+}
+
+func TestAgentSession_CloseRequestRefusedRecordsNothing(t *testing.T) {
+	e := newASEnv(t)
+	act := e.logged()
+	e.start(t)
+	e.sessions.requestCloseErr = errors.New("db down")
+	if _, err := e.svc.Close(context.Background(), e.starter(model.ProjectRoleMember), "PROJ", 23); err == nil {
+		t.Fatal("Close succeeded")
+	}
+	if got := act.named("session.close_requested"); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none", got)
+	}
+}
+
+// One flow passes through every step: each one moved to is an entry, in order,
+// and the last act is session.close.closed.
+func TestAgentSession_RecordsEachCloseStep(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepWrappingUp)
+	act := e.logged()
+	by := uuid.New()
+	row.CloseRequestedBy, row.CloseSkipWrapUp = &by, true
+	e.loom.sessions = []loom.SessionState{{Status: "Running"}, {Status: "Paused"}}
+	e.loom.archive, e.loom.archiveSize = []byte("ZIP"), 3
+	e.loom.chats = loom.Chats{Conversations: []loom.ChatConversation{{ID: "c1", Entrypoint: "cli", Current: true, Started: "2026-11-30T10:00:00Z", Bytes: 100}}}
+	e.loom.pages = map[string][]loom.ChatPage{"c1|": {page(nil, 1, 2)}}
+	e.advance(t)
+	if row.EndedAt == nil || strVal(row.CloseStep) != "closed" {
+		t.Fatalf("row: ended %v step %s", row.EndedAt, strVal(row.CloseStep))
+	}
+
+	var names []string
+	for _, en := range act.all() {
+		names = append(names, en.Name)
+		wantSessionEntry(t, en, en.Name, model.ServerLogTriggerSchedule, model.ServerLogOutcomeOK, "", e.item.ID, &row.ID)
+		wantSystemActor(t, en, &by)
+	}
+	want := []string{
+		"session.close.pausing", "session.close.waiting_jobs", "session.close.copying",
+		"session.close.archiving", "session.close.killing", "session.close.closed",
+	}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("entries = %v, want %v", names, want)
+	}
+}
+
+// A wait that only forgets an earlier error stores the step it is already in:
+// that is no step moved to.
+func TestAgentSession_ClearingACloseErrorIsNoStep(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+	e.loom.pauseErr = loom.ErrUnreachable
+	act := e.logged()
+	e.advance(t)
+	e.loom.pauseErr = loom.ErrNotFinished
+	e.advance(t)
+	if row.CloseError != nil {
+		t.Fatalf("the error was not forgotten: %s", strVal(row.CloseError))
+	}
+	for _, en := range act.all() {
+		if strings.HasPrefix(en.Name, "session.close.") && en.Name != "session.close.stalled" {
+			t.Fatalf("entry %+v, want only the stall", en)
+		}
+	}
+}
+
+// A close that cannot get on is one entry, not one every run, until the error
+// changes or clears.
+func TestAgentSession_StalledCloseRecordedOnce(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepPausing)
+	by := uuid.New()
+	row.CloseRequestedBy = &by
+	e.loom.states[closeLoomID] = loom.SessionState{Status: "Running"}
+	e.loom.pauseErr = loom.ErrUnreachable
+	act := e.logged()
+
+	e.advance(t)
+	e.advance(t)
+	e.advance(t)
+	en := act.only(t, "session.close.stalled")
+	wantSessionEntry(t, en, "session.close.stalled", model.ServerLogTriggerSchedule, model.ServerLogOutcomeError, "loom_unreachable", e.item.ID, &row.ID)
+	wantSystemActor(t, en, &by)
+
+	// The error changing is a new stall.
+	e.loom.pauseErr = loom.ErrUnauthorized
+	e.advance(t)
+	e.advance(t)
+	got := act.named("session.close.stalled")
+	if len(got) != 2 || got[1].ErrorKey != "loom_unauthorized" {
+		t.Fatalf("entries = %+v, want a second for the changed error", got)
+	}
+
+	// A wait forgets the error, so the same error afterwards is a new stall.
+	e.loom.pauseErr = loom.ErrNotFinished
+	e.advance(t)
+	e.loom.pauseErr = loom.ErrUnauthorized
+	e.advance(t)
+	if n := len(act.named("session.close.stalled")); n != 3 {
+		t.Fatalf("%d stalls, want 3", n)
+	}
+}
+
+// Loom unreachable for the whole run stalls every closing session once.
+func TestAgentSession_StalledWhenLoomCannotBeRead(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.sessionErr[closeLoomID] = loom.ErrUnreachable
+	act := e.logged()
+	e.advance(t)
+	e.advance(t)
+	en := act.only(t, "session.close.stalled")
+	wantSessionEntry(t, en, "session.close.stalled", model.ServerLogTriggerSchedule, model.ServerLogOutcomeError, "loom_unreachable", e.item.ID, &row.ID)
+}
+
+func TestAgentSession_StalledStoredErrorFailureRecordsNothing(t *testing.T) {
+	e := newASEnv(t)
+	e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.sessionErr[closeLoomID] = loom.ErrUnreachable
+	e.sessions.setCloseErrorErr = errors.New("db down")
+	act := e.logged()
+	e.advance(t)
+	if got := act.all(); len(got) != 0 {
+		t.Fatalf("entries = %+v, want none: the error was not stored", got)
+	}
+}
+
+func TestAgentSession_RecordsFailedClose(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepCopying)
+	e.loom.chatsErr = rejected(409)
+	act := e.logged()
+	e.advance(t)
+	en := act.only(t, "session.close.failed")
+	wantSessionEntry(t, en, "session.close.failed", model.ServerLogTriggerSchedule, model.ServerLogOutcomeError, "loom_chats_unreadable", e.item.ID, &row.ID)
+	if got := act.named("session.close.closed"); len(got) != 0 {
+		t.Fatalf("closed entries = %+v", got)
+	}
+}
+
+// endClose is the one place a close ends, so a failed end is recorded there too.
+func TestAgentSession_EndCloseFailedRecordsTheStoredError(t *testing.T) {
+	e := newASEnv(t)
+	row := e.closingRow(t, model.LoomCloseStepKilling)
+	act := e.logged()
+	key := "agent_session_gone"
+	if err := e.svc.endClose(context.Background(), row, model.LoomCloseStepFailed, &key); err != nil {
+		t.Fatal(err)
+	}
+	en := act.only(t, "session.close.failed")
+	wantSessionEntry(t, en, "session.close.failed", model.ServerLogTriggerSchedule, model.ServerLogOutcomeError, key, e.item.ID, &row.ID)
+	if err := e.svc.endClose(context.Background(), row, model.LoomCloseStepFailed, &key); err != nil || len(act.all()) != 1 {
+		t.Fatalf("ending an ended row: %v, entries %+v", err, act.all())
+	}
+}
+
+// The stored archive decides whether a gone close ended closed or failed; the
+// entry says which in its step, never the error text.
+func TestAgentSession_GoneRecordsTheCloseStepItEndedIn(t *testing.T) {
+	for _, archived := range []bool{true, false} {
+		e := newASEnv(t)
+		row := e.closingRow(t, model.LoomCloseStepKilling)
+		row.ArchivedAt = nil
+		if archived {
+			at := e.now
+			row.ArchivedAt = &at
+		}
+		e.loom.sessionErr[closeLoomID] = loom.ErrNotFound
+		act := e.logged()
+		e.sync(t)
+		en := act.only(t, "session.gone")
+		want := map[bool]string{true: "closed", false: "failed"}[archived]
+		if en.Metadata["close_step"] != want {
+			t.Errorf("archived=%v: metadata = %+v, want close_step %s", archived, en.Metadata, want)
+		}
+	}
+}

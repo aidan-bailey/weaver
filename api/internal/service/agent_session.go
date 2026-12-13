@@ -247,6 +247,7 @@ type AgentSessionDeps struct {
 	WrapUpItems       AgentWrapUpItems
 	WrapUpProjects    AgentWrapUpProjects
 	QueuedStarts      AgentQueuedStartRepository // optional: unset, a start on a closing session fails with agent_session_closing
+	Log               ActivityRecorder           // optional: gets one server log entry per step of a session's life
 	BaseURL           string                     // Weaver's web URL, for the item link in the prompt
 	Now               func() time.Time           // defaults to time.Now
 }
@@ -281,6 +282,7 @@ type AgentSessionService struct {
 	queuedStarts      AgentQueuedStartRepository
 	outputHold        AgentOutputHold
 	closeFailures     AgentCloseFailures
+	log               ActivityRecorder
 	now               func() time.Time
 }
 
@@ -295,7 +297,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
-		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
+		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, log: d.Log, now: now,
 	}
 }
 
@@ -566,50 +568,74 @@ type StartAgentInput struct {
 // create loom gave no clear answer to returns errStartUnconfirmed and keeps the
 // row and key when in.QueuedStartID is set, and undoes the start when not.
 func (s *AgentSessionService) Start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*model.LoomSession, error) {
-	plan, err := s.planStart(ctx, info, projectKey, itemNumber, in)
+	return s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, false))
+}
+
+// start is Start for a start of the given trigger (a model.ServerLogTrigger…
+// value), which says in the server log what asked for it. It records one
+// session.start entry at each return: the item once it is known, and the
+// session once its row is stored, whether the start then keeps it or undoes it.
+func (s *AgentSessionService) start(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput, trigger string) (row *model.LoomSession, err error) {
+	var item *model.WorkItem
+	var stored *uuid.UUID
+	defer func() {
+		e := actorFromInfo(actionEntry("session.start", trigger), info)
+		if item != nil {
+			e.WorkItemID = uuidRef(item.ID)
+		}
+		e.SessionID = stored
+		s.record(ctx, withOutcome(e, err))
+	}()
+
+	project, item, err := s.startTarget(ctx, info, projectKey, itemNumber)
 	if err != nil {
 		return nil, err
 	}
-	row := plan.row
-	if err := s.sessions.Create(ctx, row); err != nil {
+	plan, err := s.planStartFor(ctx, info, project, item, in)
+	if err != nil {
+		return nil, err
+	}
+	sess := plan.row
+	if err := s.sessions.Create(ctx, sess); err != nil {
 		if errors.Is(err, model.ErrConflict) {
 			return nil, errAgentSessionActive()
 		}
 		return nil, fmt.Errorf("recording agent session: %w", err)
 	}
+	stored = uuidRef(sess.ID)
 
 	key, secret, err := s.mintAgentKey(ctx, plan)
 	if err != nil {
-		s.undoStart(ctx, row, nil, nil)
+		s.undoStart(ctx, sess, nil, nil)
 		return nil, err
 	}
-	if err := s.sessions.SetAPIKey(ctx, row.ID, key.ID); err != nil {
-		s.undoStart(ctx, row, &key.ID, nil)
+	if err := s.sessions.SetAPIKey(ctx, sess.ID, key.ID); err != nil {
+		s.undoStart(ctx, sess, &key.ID, nil)
 		return nil, fmt.Errorf("recording the agent key: %w", err)
 	}
-	row.APIKeyID = &key.ID
+	sess.APIKeyID = &key.ID
 
-	loomID, err := s.createInLoom(ctx, plan, row, secret)
+	loomID, err := s.createInLoom(ctx, plan, sess, secret)
 	if err != nil {
 		switch {
 		case errors.Is(err, loom.ErrNotSent):
 			// No connection was opened, so loom has nothing: undo and say so.
-			s.undoStart(ctx, row, &key.ID, nil)
+			s.undoStart(ctx, sess, &key.ID, nil)
 			return nil, fmt.Errorf("%w: %w", errStartNotSent, loomError(err))
 		case errors.Is(err, loom.ErrUnreachable) && in.QueuedStartID != nil:
 			// The request may have reached loom: keep the row and key, so the
 			// queued start can find the session it may have made.
 			return nil, fmt.Errorf("%w: %w", errStartUnconfirmed, loomError(err))
 		}
-		s.undoStart(ctx, row, &key.ID, nil)
+		s.undoStart(ctx, sess, &key.ID, nil)
 		return nil, loomError(err)
 	}
-	if err := s.sessions.SetLoomSessionID(ctx, row.ID, loomID); err != nil {
-		s.undoStart(ctx, row, &key.ID, &loomID)
+	if err := s.sessions.SetLoomSessionID(ctx, sess.ID, loomID); err != nil {
+		s.undoStart(ctx, sess, &key.ID, &loomID)
 		return nil, fmt.Errorf("recording the loom session id: %w", err)
 	}
-	row.LoomSessionID = &loomID
-	return row, nil
+	sess.LoomSessionID = &loomID
+	return sess, nil
 }
 
 // startPlan is what a start's checks resolve: the row to record (not yet
@@ -627,16 +653,27 @@ type startPlan struct {
 	slug      string
 }
 
+// startTarget resolves the project and item a start is for, checking that loom
+// is configured and the caller may start sessions there.
+func (s *AgentSessionService) startTarget(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int) (*model.Project, *model.WorkItem, error) {
+	if !s.Enabled() {
+		return nil, nil, errLoomNotConfigured()
+	}
+	return s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
+}
+
 // planStart makes Start's checks and renders the agent's prompt; a failed
 // check returns its keyed error. It writes nothing.
 func (s *AgentSessionService) planStart(ctx context.Context, info *model.AuthInfo, projectKey string, itemNumber int, in StartAgentInput) (*startPlan, error) {
-	if !s.Enabled() {
-		return nil, errLoomNotConfigured()
-	}
-	project, item, err := s.itemFor(ctx, info, projectKey, itemNumber, agentWriteRoles)
+	project, item, err := s.startTarget(ctx, info, projectKey, itemNumber)
 	if err != nil {
 		return nil, err
 	}
+	return s.planStartFor(ctx, info, project, item, in)
+}
+
+// planStartFor is planStart for the project and item startTarget resolved.
+func (s *AgentSessionService) planStartFor(ctx context.Context, info *model.AuthInfo, project *model.Project, item *model.WorkItem, in StartAgentInput) (*startPlan, error) {
 	// The agent bot may start a session (on an item it assigned itself) but
 	// never choose its variables: it gets the repository's defaults, so a
 	// prompt-injected session can't hand a sibling a variable nobody picked.
@@ -1414,10 +1451,12 @@ func (s *AgentSessionService) Send(ctx context.Context, info *model.AuthInfo, pr
 	if row.Closing() {
 		return errAgentSessionClosing()
 	}
-	if err := s.loom.Send(ctx, *row.LoomSessionID, body); err != nil {
-		return s.relayError(ctx, row, err)
+	err = s.loom.Send(ctx, *row.LoomSessionID, body)
+	if err != nil {
+		err = s.relayError(ctx, row, err)
 	}
-	return nil
+	s.record(ctx, withOutcome(actorFromInfo(sessionEntry("session.prompt", model.ServerLogTriggerRequest, row, nil), info), err))
+	return err
 }
 
 // Answer relays an answer to one of the active session's asks. Loom refusing
@@ -1430,14 +1469,19 @@ func (s *AgentSessionService) Answer(ctx context.Context, info *model.AuthInfo, 
 	if row.Closing() {
 		return errAgentSessionClosing()
 	}
-	if err := s.loom.Answer(ctx, *row.LoomSessionID, ask, body); err != nil {
+	err = s.loom.Answer(ctx, *row.LoomSessionID, ask, body)
+	if err != nil {
 		var rej *loom.RejectedError
 		if errors.As(err, &rej) && rej.Status == 409 {
-			return errAgentAskClosed(rej.Message)
+			err = errAgentAskClosed(rej.Message)
+		} else {
+			err = s.relayError(ctx, row, err)
 		}
-		return s.relayError(ctx, row, err)
 	}
-	return nil
+	e := actorFromInfo(sessionEntry("session.answer", model.ServerLogTriggerRequest, row, nil), info)
+	e.Metadata = map[string]any{"ask": ask} // the ask's identifier, never the question or the answer
+	s.record(ctx, withOutcome(e, err))
+	return err
 }
 
 // EndForItem ends the work item's active session, if any, revoking its key.
@@ -1454,7 +1498,14 @@ func (s *AgentSessionService) EndForItem(ctx context.Context, workItemID uuid.UU
 	if row.Closing() {
 		return nil
 	}
-	return s.end(ctx, row)
+	wasOpen := row.EndedAt == nil
+	if err := s.end(ctx, row); err != nil {
+		return err
+	}
+	if wasOpen {
+		s.recordRow(ctx, "session.ended_with_item", model.ServerLogTriggerRequest, row, startedBy(row), nil)
+	}
+	return nil
 }
 
 func (s *AgentSessionService) latest(ctx context.Context, workItemID uuid.UUID) (*model.LoomSession, error) {
@@ -1495,9 +1546,27 @@ func (s *AgentSessionService) active(ctx context.Context, info *model.AuthInfo, 
 // closing, else plainly.
 func (s *AgentSessionService) endGone(ctx context.Context, row *model.LoomSession) error {
 	if row.Closing() {
-		return s.closeGone(ctx, row)
+		return s.closeGone(ctx, row) // records the session as gone itself
 	}
-	return s.end(ctx, row)
+	wasOpen := row.EndedAt == nil
+	if err := s.end(ctx, row); err != nil {
+		return err
+	}
+	if wasOpen {
+		s.recordGone(ctx, row, startedBy(row), "")
+	}
+	return nil
+}
+
+// recordGone records that row's session, which loom no longer has, was ended,
+// on behalf of by. closeStep is the step a close ended in (closed or failed,
+// by whether its chats were stored), or "" for a session that was not closing.
+func (s *AgentSessionService) recordGone(ctx context.Context, row *model.LoomSession, by *uuid.UUID, closeStep string) {
+	e := withErrorKey(sessionEntry("session.gone", model.ServerLogTriggerSchedule, row, by), "agent_session_gone")
+	if closeStep != "" {
+		e.Metadata = map[string]any{"close_step": closeStep}
+	}
+	s.record(ctx, e)
 }
 
 // relayError ends a session loom no longer has, else maps loom's error.
@@ -1649,6 +1718,10 @@ func (s *AgentSessionService) Sync(ctx context.Context) error {
 			if now.Sub(row.CreatedAt) > agentStaleStart {
 				if err := s.end(ctx, row); err != nil {
 					log.Ctx(ctx).Error().Err(err).Str("loom_session_row", row.ID.String()).Msg("giving up a stale agent session start")
+				} else {
+					e := sessionEntry("session.start_abandoned", model.ServerLogTriggerSchedule, row, startedBy(row))
+					e.Outcome = model.ServerLogOutcomeError
+					s.record(ctx, e)
 				}
 			}
 			continue

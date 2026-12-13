@@ -415,6 +415,7 @@ func main() {
 		Milestones:        milestoneService,
 		WrapUpItems:       workItemRepo,
 		WrapUpProjects:    projectRepo,
+		Log:               activityLog,
 		BaseURL:           cfg.BaseURL,
 	}
 	// loomWeaver gives loom the Weaver URL and the Loom Agent's memory sync
@@ -462,6 +463,7 @@ func main() {
 	})
 	transitionOutputs := service.NewTransitionOutputService(service.TransitionOutputDeps{
 		Runs: repository.NewTransitionActionRunRepository(db),
+		Log:  activityLog,
 	})
 	triggerDeps := service.TransitionTriggerDeps{
 		Actions:  transitionActionService,

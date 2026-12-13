@@ -378,8 +378,8 @@ func postOutputNote(displayID string) string {
 func (s *AgentSessionService) startForTransition(ctx context.Context, info *model.AuthInfo,
 	projectKey string, itemNumber int, prompt string, postOutput, allowHome bool, queuedStartID *uuid.UUID) (*SessionDispatch, error) {
 	sentAt := s.now().UTC()
-	row, err := s.Start(ctx, info, projectKey, itemNumber, StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome,
-		QueuedStartID: queuedStartID})
+	in := StartAgentInput{TransitionPrompt: prompt, PostOutput: postOutput, AllowHomeRepo: allowHome, QueuedStartID: queuedStartID}
+	row, err := s.start(ctx, info, projectKey, itemNumber, in, startTrigger(in, true))
 	if err != nil {
 		return nil, err
 	}
@@ -445,8 +445,11 @@ func (s *AgentSessionService) promptRow(ctx context.Context, row *model.LoomSess
 	}
 	d, err := s.sendPrompt(ctx, row, prompt, st)
 	if err != nil {
-		return nil, s.promptSendError(ctx, row, err)
+		err = s.promptSendError(ctx, row, err)
+		s.recordRow(ctx, "session.prompt", model.ServerLogTriggerTransition, row, startedBy(row), err)
+		return nil, err
 	}
+	s.recordRow(ctx, "session.prompt", model.ServerLogTriggerTransition, row, startedBy(row), nil)
 	return d, nil
 }
 
@@ -498,10 +501,13 @@ func (s *AgentSessionService) PromptQueued(ctx context.Context, row *model.LoomS
 	if err != nil {
 		var rej *loom.RejectedError
 		if errors.As(err, &rej) && rej.Status == http.StatusConflict {
-			return nil, nil // loom cannot take a message now
+			return nil, nil // loom cannot take a message now: nothing was sent, nothing is recorded
 		}
-		return nil, s.promptSendError(ctx, row, err)
+		err = s.promptSendError(ctx, row, err)
+		s.recordRow(ctx, "session.prompt", model.ServerLogTriggerQueuedStart, row, startedBy(row), err)
+		return nil, err
 	}
+	s.recordRow(ctx, "session.prompt", model.ServerLogTriggerQueuedStart, row, startedBy(row), nil)
 	return d, nil
 }
 
@@ -540,5 +546,6 @@ func (s *AgentSessionService) requestTransitionClose(ctx context.Context, info *
 		}
 		return nil, fmt.Errorf("requesting the close: %w", err)
 	}
+	s.record(ctx, actorFromInfo(sessionEntry("session.close_requested", model.ServerLogTriggerTransition, row, nil), info))
 	return &SessionDispatch{RowID: row.ID, Outcome: DispatchCloseRequested, FinalPrompt: final != nil}, nil
 }

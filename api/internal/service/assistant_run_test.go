@@ -31,6 +31,8 @@ type runStoreMock struct {
 	refused  []model.AssistantRunRefusal
 	refusals map[uuid.UUID][]model.AssistantRunRefusal
 	refErr   error
+	getErr   error // GetByID's error
+	getCalls int   // GetByID calls
 }
 
 type runSvcEndCall struct {
@@ -50,6 +52,10 @@ func (m *runStoreMock) Enqueue(_ context.Context, r *model.AssistantRun) (bool, 
 func (m *runStoreMock) GetByID(_ context.Context, id uuid.UUID) (*model.AssistantRun, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.getCalls++
+	if m.getErr != nil {
+		return nil, m.getErr
+	}
 	for _, rows := range [][]model.AssistantRun{m.running, m.queued} {
 		for _, r := range rows {
 			if r.ID == id {
@@ -1240,6 +1246,7 @@ func TestAssistantRun_RecordsStartedAndFinished(t *testing.T) {
 		started.WorkItemID == nil || *started.WorkItemID != r.WorkItemID ||
 		started.UserID == nil || *started.UserID != r.UserID ||
 		started.ConversationID == nil || *started.ConversationID != r.WorkItemID || // the mock's chat ID is the item's
+		started.Trigger != model.ServerLogTriggerTransition ||
 		started.Metadata["run_id"] != r.ID.String() || started.Metadata["skill"] != "triage" {
 		t.Fatalf("started = %+v", started)
 	}
@@ -1247,12 +1254,55 @@ func TestAssistantRun_RecordsStartedAndFinished(t *testing.T) {
 		t.Fatal("a capture site set a namespace")
 	}
 
+	// The run is running now (the mock store keeps its queue apart).
 	conv := *started.ConversationID
+	r.State, r.ConversationID = model.AssistantRunRunning, &conv
+	e.store.running = append(e.store.running, r)
 	e.svc.RunTurnEnded(context.Background(), r.ID, conv, "")
 	fin := act.only(t, "assistant_run.finished")
 	if fin.Outcome != model.ServerLogOutcomeOK || fin.ErrorKey != "" || fin.Metadata["result"] != "done" ||
-		fin.Metadata["run_id"] != r.ID.String() || fin.ConversationID == nil || *fin.ConversationID != conv {
+		fin.Metadata["run_id"] != r.ID.String() || fin.Metadata["skill"] != "triage" ||
+		fin.ConversationID == nil || *fin.ConversationID != conv || fin.Trigger != model.ServerLogTriggerTransition ||
+		fin.WorkItemID == nil || *fin.WorkItemID != r.WorkItemID || fin.UserID == nil || *fin.UserID != r.UserID {
 		t.Fatalf("finished = %+v", fin)
+	}
+}
+
+func TestAssistantRun_FinishedWithoutRunStillRecorded(t *testing.T) {
+	act := &fakeActivity{}
+	e := newRunSvcEnv(t, 2, withRunLog(act))
+	r := e.runningRun()
+	e.store.getErr = errors.New("db down")
+	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "")
+
+	fin := act.only(t, "assistant_run.finished")
+	if fin.Outcome != model.ServerLogOutcomeOK || fin.Metadata["run_id"] != r.ID.String() || fin.Metadata["result"] != "done" ||
+		fin.ConversationID == nil || *fin.ConversationID != *r.ConversationID {
+		t.Fatalf("finished = %+v", fin)
+	}
+	if fin.WorkItemID != nil || fin.UserID != nil {
+		t.Fatalf("an entry for a run that did not load names its item or user: %+v", fin)
+	}
+	if got := e.endedRuns(); len(got) != 1 || got[0].state != model.AssistantRunDone {
+		t.Fatalf("ended = %+v", got)
+	}
+	if len(e.chats.idled) != 1 {
+		t.Fatal("the chat was not stopped")
+	}
+	select {
+	case <-e.svc.wake:
+	default:
+		t.Fatal("the dispatcher was not woken")
+	}
+}
+
+func TestAssistantRun_NoLogLoadsNothingForIt(t *testing.T) {
+	e := newRunSvcEnv(t, 2)
+	r := e.runningRun()
+	e.svc.RunTurnEnded(context.Background(), r.ID, *r.ConversationID, "")
+	e.svc.RunCallRefused(context.Background(), r.ID, model.AssistantRunRefusal{Tool: "t", Reason: "r"})
+	if e.store.getCalls != 0 {
+		t.Fatalf("GetByID calls = %d, want 0: a nil Log must cost no load", e.store.getCalls)
 	}
 }
 
@@ -1265,7 +1315,7 @@ func TestAssistantRun_TurnFailureRecordsError(t *testing.T) {
 	fin := act.only(t, "assistant_run.finished")
 	if fin.Outcome != model.ServerLogOutcomeError || fin.ErrorKey != "assistant_run_turn_failed" ||
 		fin.Metadata["code"] != "x" || fin.Metadata["result"] != "failed" || fin.Metadata["run_id"] != r.ID.String() ||
-		fin.ConversationID == nil || *fin.ConversationID != *r.ConversationID {
+		fin.ConversationID == nil || *fin.ConversationID != *r.ConversationID || fin.Trigger != model.ServerLogTriggerTransition {
 		t.Fatalf("finished = %+v", fin)
 	}
 }
@@ -1292,7 +1342,7 @@ func TestAssistantRun_TimeoutAndInterruptResults(t *testing.T) {
 
 	got := act.named("assistant_run.finished")
 	if len(got) != 1 || got[0].Metadata["result"] != "timeout" || got[0].Outcome != model.ServerLogOutcomeError ||
-		got[0].ErrorKey != assistantRunTimedOut || got[0].Trigger == model.ServerLogTriggerStartup {
+		got[0].ErrorKey != assistantRunTimedOut || got[0].Trigger != model.ServerLogTriggerTransition {
 		t.Fatalf("timeout entries = %+v", got)
 	}
 
@@ -1344,23 +1394,36 @@ func TestAssistantRun_RequeueRecorded(t *testing.T) {
 func TestAssistantRun_CallRefusedRecorded(t *testing.T) {
 	act := &fakeActivity{}
 	e := newRunSvcEnv(t, 2, withRunLog(act))
-	id := uuid.New()
-	e.svc.RunCallRefused(context.Background(), id, model.AssistantRunRefusal{Tool: "delete_item", Reason: "not_allowed", Params: map[string]string{"a": "b"}})
+	r := e.runningRun()
+	e.svc.RunCallRefused(context.Background(), r.ID, model.AssistantRunRefusal{Tool: "delete_item", Reason: "not_allowed", Params: map[string]string{"a": "b"}})
 	e.store.refErr = errors.New("db down")
-	e.svc.RunCallRefused(context.Background(), id, model.AssistantRunRefusal{Tool: "other", Reason: "not_allowed"})
+	e.svc.RunCallRefused(context.Background(), r.ID, model.AssistantRunRefusal{Tool: "other", Reason: "not_allowed"})
 
 	got := act.named("assistant_run.call_refused")
 	if len(got) != 2 {
 		t.Fatalf("entries = %+v, want one per refusal, stored or not", act.all())
 	}
-	if got[0].Outcome != model.ServerLogOutcomeError || got[0].ErrorKey != "not_allowed" ||
-		got[0].Metadata["tool"] != "delete_item" || got[0].Metadata["run_id"] != id.String() {
+	if got[0].Outcome != model.ServerLogOutcomeError || got[0].ErrorKey != "not_allowed" || got[0].Trigger != model.ServerLogTriggerTransition ||
+		got[0].Metadata["tool"] != "delete_item" || got[0].Metadata["run_id"] != r.ID.String() || got[0].Metadata["skill"] != "triage" ||
+		got[0].WorkItemID == nil || *got[0].WorkItemID != r.WorkItemID || got[0].UserID == nil || *got[0].UserID != r.UserID {
 		t.Fatalf("entry = %+v", got[0])
 	}
 	for k, v := range got[0].Metadata {
 		if k != "tool" && k != "run_id" && k != "skill" {
 			t.Fatalf("unexpected metadata %q = %v (params and input stay out)", k, v)
 		}
+	}
+}
+
+func TestAssistantRun_CallRefusedWithoutRunStillRecorded(t *testing.T) {
+	act := &fakeActivity{}
+	e := newRunSvcEnv(t, 2, withRunLog(act))
+	id := uuid.New() // no such run: GetByID reports not found
+	e.svc.RunCallRefused(context.Background(), id, model.AssistantRunRefusal{Tool: "delete_item", Reason: "not_allowed"})
+	got := act.only(t, "assistant_run.call_refused")
+	if got.Metadata["run_id"] != id.String() || got.Metadata["tool"] != "delete_item" || got.Trigger != model.ServerLogTriggerTransition ||
+		got.WorkItemID != nil || got.UserID != nil || got.Metadata["skill"] != nil {
+		t.Fatalf("entry = %+v", got)
 	}
 }
 

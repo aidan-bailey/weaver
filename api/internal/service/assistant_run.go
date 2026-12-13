@@ -484,9 +484,7 @@ func (s *AssistantRunService) RunTurnEnded(ctx context.Context, runID, conv uuid
 			s.noteFailure(ctx, run, reason, params, true)
 		}
 	} else {
-		// A finished turn has only its run and chat IDs in hand; the log does
-		// not load the run for more.
-		s.recordTurnEnded(ctx, nil, runID, conv, state, reason, params)
+		s.recordTurnEnded(ctx, s.runForLog(ctx, runID), runID, conv, state, reason, params)
 	}
 	s.Wake()
 }
@@ -497,11 +495,20 @@ func (s *AssistantRunService) RunCallRefused(ctx context.Context, runID uuid.UUI
 	if err := s.runs.AddRefusal(ctx, runID, r); err != nil {
 		log.Ctx(ctx).Error().Err(err).Str("run", runID.String()).Msg("assistant runs: recording a refused call")
 	}
+	if s.log == nil {
+		return
+	}
 	// The call was refused whether or not the refusal was stored. The entry
 	// holds the tool's name and the refusal's reason, never the call's input.
-	e := actionEntry("assistant_run.call_refused", "")
+	var e model.ServerLogEntry
+	if run := s.runForLog(ctx, runID); run != nil {
+		e = s.runEntry("assistant_run.call_refused", run)
+	} else {
+		e = actionEntry("assistant_run.call_refused", model.ServerLogTriggerTransition)
+		e.Metadata = map[string]any{"run_id": runID.String()}
+	}
 	e.Outcome, e.ErrorKey = model.ServerLogOutcomeError, r.Reason
-	e.Metadata = map[string]any{"run_id": runID.String(), "tool": r.Tool}
+	e.Metadata["tool"] = r.Tool
 	recordActivity(ctx, s.log, e)
 }
 
@@ -660,11 +667,26 @@ func (s *AssistantRunService) recordFailureEntry(ctx context.Context, info *mode
 // runEntry starts an entry about run r: its item, its mover and its ids. The
 // mover is the user the run acts for, not the actor: the server does the work.
 func (s *AssistantRunService) runEntry(name string, r *model.AssistantRun) model.ServerLogEntry {
-	e := actionEntry(name, "")
+	e := actionEntry(name, model.ServerLogTriggerTransition)
 	itemID, userID := r.WorkItemID, r.UserID
 	e.WorkItemID, e.UserID = &itemID, &userID
 	e.Metadata = map[string]any{"run_id": r.ID.String(), "skill": r.SkillName}
 	return e
+}
+
+// runForLog loads run id so an entry can name its item, mover and skill. It
+// returns nil when there is no log or the load fails (logged): an entry then
+// carries what the caller has in hand, and the caller does nothing differently.
+func (s *AssistantRunService) runForLog(ctx context.Context, id uuid.UUID) *model.AssistantRun {
+	if s.log == nil {
+		return nil
+	}
+	run, err := s.runs.GetByID(ctx, id)
+	if err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("run", id.String()).Msg("assistant runs: loading a run for its log entry")
+		return nil
+	}
+	return run
 }
 
 // runResult is the result a finished run's entry carries: timeout and
@@ -717,7 +739,7 @@ func (s *AssistantRunService) recordTurnEnded(ctx context.Context, run *model.As
 	if run != nil {
 		e = s.runEntry("assistant_run.finished", run)
 	} else {
-		e = actionEntry("assistant_run.finished", "")
+		e = actionEntry("assistant_run.finished", model.ServerLogTriggerTransition)
 		e.Metadata = map[string]any{"run_id": runID.String()}
 	}
 	e = finishedEntry(e, state, reason, params)

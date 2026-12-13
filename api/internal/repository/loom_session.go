@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,7 +30,7 @@ const loomSessionColumns = `id, work_item_id, source_repository_id, loom_workspa
 	close_requested_at, close_requested_by, close_step, close_error, close_skip_jobs,
 	close_wrap_up_sent_at, close_wrap_up_since, close_skip_wrap_up,
 	close_prompt, close_prompt_sent_at, close_prompt_since, archive_zip_key, archive_zip_bytes, archived_at,
-	queued_start_id, pending_key_ids, created_at, updated_at`
+	queued_start_id, pending_key_ids, usage, created_at, updated_at`
 
 type loomSessionScanner interface {
 	Scan(dest ...any) error
@@ -41,11 +42,12 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	var launchModel, launchEffort, group, verdict, wait, syncErr, closeStep, closeErr, wrapSince, promptText, promptSince, zipKey sql.NullString
 	var synced, ended, closeAt, wrapSent, promptSent, archived sql.NullTime
 	var pendingKeys []uuid.UUID
+	var usage []byte
 	if err := s.Scan(&r.ID, &r.WorkItemID, &srcRepo, &r.LoomWorkspace, &loomID, &r.Title, &launchModel, &launchEffort,
 		&startedBy, &keyID, &r.Status, &group, &verdict, &wait, &synced, &syncErr, &ended,
 		&closeAt, &closeBy, &closeStep, &closeErr, &r.CloseSkipJobs, &wrapSent, &wrapSince, &r.CloseSkipWrapUp,
 		&promptText, &promptSent, &promptSince, &zipKey, &zipBytes, &archived,
-		&queuedStart, pq.Array(&pendingKeys), &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&queuedStart, pq.Array(&pendingKeys), &usage, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return err
 	}
 	if srcRepo.Valid {
@@ -97,6 +99,12 @@ func scanLoomSession(s loomSessionScanner, r *model.LoomSession) error {
 	r.ArchiveZipKey = sourceRepoNullString(zipKey)
 	if zipBytes.Valid {
 		r.ArchiveZipBytes = &zipBytes.Int64
+	}
+	if usage != nil {
+		r.Usage = &model.LoomSessionUsage{}
+		if err := json.Unmarshal(usage, r.Usage); err != nil {
+			return fmt.Errorf("decoding loom session usage: %w", err)
+		}
 	}
 	if archived.Valid {
 		t := archived.Time.UTC()
@@ -152,6 +160,21 @@ func (r *LoomSessionRepository) exec(ctx context.Context, what, query string, ar
 func (r *LoomSessionRepository) SetAPIKey(ctx context.Context, id, keyID uuid.UUID) error {
 	return r.exec(ctx, "recording loom session key",
 		`UPDATE loom_sessions SET api_key_id = $2, updated_at = now() WHERE id = $1`, id, keyID)
+}
+
+// setUsageQuery writes the session's usage as JSONB, to an active row only: an
+// ended row's figures are the final ones.
+const setUsageQuery = `UPDATE loom_sessions SET usage = $2::jsonb, updated_at = now()
+	WHERE id = $1 AND ended_at IS NULL`
+
+// SetUsage stores what loom last reported the session as having used. An ended
+// row is left alone.
+func (r *LoomSessionRepository) SetUsage(ctx context.Context, id uuid.UUID, u *model.LoomSessionUsage) error {
+	b, err := json.Marshal(u)
+	if err != nil {
+		return fmt.Errorf("encoding loom session usage: %w", err)
+	}
+	return r.exec(ctx, "storing loom session usage", setUsageQuery, id, string(b))
 }
 
 // SetLoomSessionID records loom's ID for the session.

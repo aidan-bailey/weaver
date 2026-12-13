@@ -34,6 +34,7 @@ import { clearCurrent, closePinned, NO_CARDS, selectCard, syncCards, type GraphC
 import type { GraphData, GraphItem } from '@/utils/workItemGraphData'
 import { agentInk, fadeColor, priorityMark, workItemGraphColors, type WorkItemGraphColors } from '@/utils/workItemGraphPaint'
 import { GraphCardLayer, type GraphCardLayerHandle } from './GraphCardLayer'
+import type { GraphCanvasControls } from './WorkItemGraphCanvas'
 import { BlockedChip } from './GraphSelectionCard'
 
 const WorkItemGraphCanvas = lazy(() => import('./WorkItemGraphCanvas'))
@@ -400,6 +401,8 @@ export function WorkItemGraphView({
   const stageRef = useRef<HTMLDivElement>(null)
   // The card layer, which the canvas's frames and Shift-clicks reach without a render.
   const layerRef = useRef<GraphCardLayerHandle>(null)
+  // The canvas, which the small cards hand the wheel turns, presses and clicks that land on them.
+  const canvasRef = useRef<GraphCanvasControls>(null)
   // Whether a new card opens with its Details: the user's preference, or the last toggle on this page,
   // which a new card follows at once, before the preference's save comes back.
   const { data: detailsPreference } = usePreference<boolean>('graphCardDetails')
@@ -497,6 +500,7 @@ export function WorkItemGraphView({
             }
           >
             <WorkItemGraphCanvas
+              ref={canvasRef}
               key={layoutKey}
               graph={graph}
               colors={colors}
@@ -539,6 +543,7 @@ export function WorkItemGraphView({
           statuses={statuses}
           markInk={colors.label}
           onSelect={select}
+          canvas={canvasRef}
           update={setCards}
           agents={agents}
           move={move}

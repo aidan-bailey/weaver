@@ -3,7 +3,7 @@
 // the view loads it with React.lazy, so none of them reach the main bundle. The layout runs in the
 // memory graph's layout worker; this module imports only types from the layout module, so
 // ForceAtlas2, Louvain and Noverlap stay out of this chunk too.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MultiDirectedGraph } from 'graphology'
 import Sigma from 'sigma'
@@ -31,7 +31,21 @@ import {
 } from '@/utils/workItemGraphPaint'
 import { cardsShow, DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inView, needsInView } from '@/utils/workItemGraphZoom'
 
+/**
+ * What the card layer hands the canvas: a small card covers its node, so the wheel, a drag and a
+ * double-click that start on one reach Sigma through these.
+ */
+export interface GraphCanvasControls {
+  /** A wheel turn over a card: zooms as the same turn over the canvas would. */
+  wheel(e: WheelEvent): void
+  /** A left press over a card: Sigma's own press, so a drag from it pans the canvas. */
+  press(e: PointerEvent): void
+  /** A plain click on a node's card: a second click on the canvas within the double-click window opens that node. */
+  noteClick(nodeId: string, clientX: number, clientY: number): void
+}
+
 export interface WorkItemGraphCanvasProps {
+  ref?: Ref<GraphCanvasControls>
   graph: WorkItemGraph
   colors: WorkItemGraphColors
   /** Whether the nodes with no line show; the camera refits to what shows when it changes. */
@@ -467,6 +481,7 @@ const CONTAINER_CLASS = 'h-[60vh] min-h-80 w-full overflow-hidden rounded-lg'
  * rest and hidden through state, so showing them moves nothing; the camera refits to what shows.
  */
 export default function WorkItemGraphCanvas({
+  ref,
   graph,
   colors,
   showUnlinked,
@@ -513,6 +528,8 @@ export default function WorkItemGraphCanvas({
   const fitRatioRef = useRef<number | null>(null)
   // Gives the view the frame (`onCards`, then `onFrame`); set while the renderer lives.
   const reportFrameRef = useRef<((resize?: boolean) => void) | null>(null)
+  // Records a card's plain click as the first half of a double-click; set while the renderer lives.
+  const noteClickRef = useRef<GraphCanvasControls['noteClick'] | null>(null)
   const [laidOut, setLaidOut] = useState(false)
   // A failed layout is rethrown during render, so the view's error boundary shows Retry.
   const [layoutError, setLayoutError] = useState<Error | null>(null)
@@ -522,6 +539,54 @@ export default function WorkItemGraphCanvas({
     handlers.current = { onHover, onOpen, onSelect, onPinToggle, onFrame, onCards }
     showUnlinkedRef.current = showUnlinked
   })
+
+  // Copies of the card's events, dispatched on Sigma's mouse layer, where its own listeners take them.
+  useImperativeHandle(
+    ref,
+    () => ({
+      wheel: (e) => {
+        rendererRef.current?.getMouseCaptor().container.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: e.clientX,
+            clientY: e.clientY,
+            screenX: e.screenX,
+            screenY: e.screenY,
+            deltaX: e.deltaX,
+            deltaY: e.deltaY,
+            deltaZ: e.deltaZ,
+            deltaMode: e.deltaMode,
+            ctrlKey: e.ctrlKey,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+            metaKey: e.metaKey,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      },
+      press: (e) => {
+        rendererRef.current?.getMouseCaptor().container.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            isPrimary: e.isPrimary,
+            button: e.button,
+            buttons: e.buttons,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            screenX: e.screenX,
+            screenY: e.screenY,
+            ctrlKey: e.ctrlKey,
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+            metaKey: e.metaKey,
+          }),
+        )
+      },
+      noteClick: (nodeId, clientX, clientY) => noteClickRef.current?.(nodeId, clientX, clientY),
+    }),
+    [],
+  )
 
   useEffect(() => {
     const container = containerRef.current
@@ -701,8 +766,12 @@ export default function WorkItemGraphCanvas({
     // The node a plain click selected, and where and when: the selection can open the dock, which
     // narrows the canvas and moves every node before the second click of a double-click lands, so
     // Sigma resolves that click against the new positions (empty canvas, or another node). A second
-    // click on the first one's screen point within the window opens the node the first one hit.
+    // click on the first one's screen point within the window opens the node the first one hit. A
+    // click on a node's card, which Sigma never sees, is recorded here too (`noteClick`).
     let lastClick: { node: string; x: number; y: number; at: number } | null = null
+    noteClickRef.current = (node, x, y) => {
+      lastClick = { node, x, y, at: performance.now() }
+    }
     const pointOf = (original: MouseEvent | TouchEvent) =>
       'clientX' in original ? { x: original.clientX, y: original.clientY } : null
     const firstClickNode = (original: MouseEvent | TouchEvent) => {
@@ -713,8 +782,16 @@ export default function WorkItemGraphCanvas({
       if (Math.hypot(point.x - first.x, point.y - first.y) > DOUBLE_CLICK_SLOP_PX) return null
       return nodeOf(first.node)
     }
-    renderer.on('clickStage', () => {
-      lastClick = null
+    // A click on the empty canvas clears the selection, unless it is the second half of a double-click
+    // on a card that moved away under it (a dot's own first click never arrives here within the window:
+    // Sigma reports the second as a double-click; Sigma never sees a card's).
+    renderer.on('clickStage', ({ event }) => {
+      const original = event.original
+      const item = firstClickNode(original)
+      if (item && !original.shiftKey && !original.ctrlKey && !original.metaKey) {
+        handlers.current.onOpen(item, false)
+        return
+      }
       handlers.current.onSelect(null)
     })
     // A click on the empty canvas within the double-click window of a node click arrives as this
@@ -732,13 +809,19 @@ export default function WorkItemGraphCanvas({
       if (!original.ctrlKey && !original.metaKey && !original.shiftKey) handlers.current.onOpen(item, false)
     })
     // The first click of a double-click arrives here and selects (or with Shift, toggles the node's
-    // pinned card); Sigma reports the second as a double-click only.
+    // pinned card); Sigma reports the second as a double-click only. A plain second click after a card's
+    // first arrives here too, on the node under the card: the full card that replaced the small one is
+    // hidden until it is measured, so the click can reach the canvas. It opens the card's node.
     renderer.on('clickNode', ({ node, event }) => {
       const original = event.original
-      lastClick = null
+      const first = firstClickNode(original)
       if ('button' in original && original.button !== 0) return
       const item = nodeOf(node)
       if (!item) return
+      if (first && !original.ctrlKey && !original.metaKey && !original.shiftKey) {
+        handlers.current.onOpen(first, false)
+        return
+      }
       if (original.ctrlKey || original.metaKey) {
         handlers.current.onOpen(item, true)
         return
@@ -824,6 +907,7 @@ export default function WorkItemGraphCanvas({
       live = false
       respawnRef.current = null
       reportFrameRef.current = null
+      noteClickRef.current = null
       handlers.current.onCards(NO_CARDS)
       handlers.current.onFrame(null)
       worker.terminate()

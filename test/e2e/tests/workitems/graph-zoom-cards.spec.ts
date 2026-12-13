@@ -2,10 +2,13 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../../lib/fixtures';
 import * as api from '../../lib/api';
 import {
+  canvas,
   cardIds,
   completeWorkItem,
   createBlockedPair,
+  DOUBLE_CLICK_WINDOW_MS,
   findNode,
+  graphCard,
   itemIn,
   layoutCount,
   nodePagePoint,
@@ -13,6 +16,7 @@ import {
   relate,
   selectedNode,
   selectionCard,
+  viewportPoint,
   waitReady,
   zoomCard,
   zoomIntoCards,
@@ -24,6 +28,61 @@ import {
 // Data is set up through the API; only the camera, the clicks and the toggles go through the page.
 
 test.use({ viewport: { width: 1600, height: 1000 } });
+
+/** The centre of an item's small card, in page coordinates. */
+async function zoomCardCentre(page: Page, displayId: string) {
+  const box = await zoomCard(page, displayId).boundingBox();
+  expect(box, `${displayId} has no card`).not.toBeNull();
+  return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
+}
+
+/**
+ * Pans the canvas with a drag from its centre (a small card there hands the press to the canvas), so the
+ * midpoint of the named nodes comes to the centre. A pause before the release ends the pan without
+ * Sigma's inertia.
+ */
+async function centreOn(page: Page, ids: string[]) {
+  const box = (await canvas(page).boundingBox())!;
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const points = await Promise.all(ids.map((id) => nodePagePoint(page, id)));
+  const dx = centre.x - points.reduce((sum, p) => sum + p.x, 0) / points.length;
+  const dy = centre.y - points.reduce((sum, p) => sum + p.y, 0) / points.length;
+  if (Math.hypot(dx, dy) < 5) return centre;
+  await page.mouse.move(centre.x, centre.y);
+  await page.mouse.down();
+  await page.mouse.move(centre.x + dx, centre.y + dy, { steps: 10 });
+  await page.waitForTimeout(300);
+  await page.mouse.up();
+  await waitReady(page);
+  return centre;
+}
+
+/**
+ * Zooms in until every one of `ids` has a card wholly inside the canvas: before each wheel step, and
+ * after the last, the nodes' midpoint is panned to the centre, where the step turns, so they stay in
+ * view as the camera closes in.
+ */
+async function zoomIntoCardsOf(page: Page, ids: string[]) {
+  let seen = await cardIds(page);
+  for (let i = 0; i < 6 && !ids.every((id) => seen.includes(id)); i++) {
+    const centre = await centreOn(page, ids);
+    await page.mouse.move(centre.x, centre.y);
+    await page.mouse.wheel(0, -100);
+    await waitReady(page);
+    seen = await cardIds(page);
+  }
+  await centreOn(page, ids);
+  seen = await cardIds(page);
+  const box = (await canvas(page).boundingBox())!;
+  for (const id of ids) {
+    expect(seen, `zooming in never gave ${id} a card`).toContain(id);
+    const card = (await zoomCard(page, id).boundingBox())!;
+    expect(
+      card.x >= box.x && card.y >= box.y && card.x + card.width <= box.x + box.width && card.y + card.height <= box.y + box.height,
+      `${id}'s card is not wholly on the canvas`,
+    ).toBe(true);
+  }
+}
 
 /** Clicks Fit and waits until the dots are back. */
 async function fit(page: Page) {
@@ -175,5 +234,147 @@ test.describe('Graph cards by zoom', () => {
     expect(await cardIds(page)).not.toContain(id);
     await expect(zoomCard(page, id)).toHaveCount(0);
     expect((await nodeState(page, id))!.visible).toBe(false);
+  });
+  test('a wheel turn over a card zooms, and a drag on a card pans without selecting', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const key = testProject.key;
+    const a = await itemIn(request, testUser, key, 'Wheel A', []);
+    const b = await itemIn(request, testUser, key, 'Wheel B', []);
+    await relate(request, testUser, key, a, b);
+
+    await page.goto(`/d/projects/${key}/items?view=graph`);
+    await waitReady(page);
+    await zoomIntoCards(page, a.display_id);
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const startY = await scrollY();
+
+    // The wheel over a card zooms the canvas as over the canvas itself, and never scrolls the page.
+    let seen = await cardIds(page);
+    for (let i = 0; i < 4 && seen.length > 0; i++) {
+      const { x, y } = await zoomCardCentre(page, a.display_id);
+      await page.mouse.move(x, y);
+      await page.mouse.wheel(0, 100);
+      await waitReady(page);
+      expect(await scrollY()).toBe(startY);
+      seen = await cardIds(page);
+    }
+    expect(seen, 'the wheel over a card never zoomed out of the cards').toEqual([]);
+    expect(await scrollY()).toBe(startY);
+
+    // A press on a card that moves pans the canvas, and its release selects nothing.
+    await zoomIntoCards(page, a.display_id);
+    const { x, y } = await zoomCardCentre(page, a.display_id);
+    const from = (await viewportPoint(page, b.display_id))!;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 100, y, { steps: 10 });
+    await page.mouse.up();
+    await waitReady(page);
+    const to = (await viewportPoint(page, b.display_id))!;
+    expect(Math.hypot(to.x - from.x, to.y - from.y)).toBeGreaterThan(50);
+    expect(await selectedNode(page)).toBeNull();
+  });
+
+  test('a double-click on a card opens the item page and presses nothing on the card that replaced it', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+  }) => {
+    const key = testProject.key;
+    const m = await itemIn(request, testUser, key, 'Double M', ['in_progress', 'in_review']);
+    const n = await itemIn(request, testUser, key, 'Double N', []);
+    await relate(request, testUser, key, m, n);
+    const itemUrl = new RegExp(`/d/projects/${key}/items/${m.item_number}$`);
+    const patches: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'PATCH') patches.push(new URL(r.url()).pathname);
+    });
+
+    // Closed: the first click's selection opens the dock, which narrows the canvas and moves the nodes,
+    // and the full card that replaced the small one, before the second click lands. M is brought to the
+    // middle first, so the second click's point stays on the narrowed canvas.
+    await api.setPreference(request, testUser.token, 'dock_open', false);
+    await page.goto(`/d/projects/${key}/graph`);
+    await waitReady(page);
+    await expect(page.getByTestId('dock')).toBeHidden();
+    await zoomIntoCardsOf(page, [m.display_id]);
+    patches.length = 0;
+    let { x, y } = await zoomCardCentre(page, m.display_id);
+    await page.mouse.dblclick(x, y);
+    await expect(page).toHaveURL(itemUrl);
+    expect(patches).toEqual([]);
+
+    // Open: nothing moves, so the second click, a moment after the first (as a hand's is), lands on the
+    // full card standing in place of the small one, and stops there.
+    await api.setPreference(request, testUser.token, 'dock_open', true);
+    await page.goto(`/d/projects/${key}/graph`);
+    await waitReady(page);
+    await expect(page.getByTestId('dock')).toBeVisible();
+    await zoomIntoCardsOf(page, [m.display_id]);
+    await page.evaluate(() => {
+      const w = window as unknown as { lastClickOnCard?: boolean };
+      document.addEventListener(
+        'click',
+        (e) => (w.lastClickOnCard = e.target instanceof Element && e.target.closest('[data-testid="work-item-graph-card"]') !== null),
+        true,
+      );
+    });
+    patches.length = 0;
+    ({ x, y } = await zoomCardCentre(page, m.display_id));
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(100);
+    await page.mouse.click(x, y);
+    await expect(page).toHaveURL(itemUrl);
+    expect(await page.evaluate(() => (window as unknown as { lastClickOnCard?: boolean }).lastClickOnCard)).toBe(true);
+    expect(patches).toEqual([]);
+  });
+
+  test('Enter on a focused card makes it current; Shift-click on a card pins its full card; Ctrl-click opens a new tab', async ({
+    request,
+    testUser,
+    testProject,
+    page,
+    context,
+  }) => {
+    const key = testProject.key;
+    const a = await itemIn(request, testUser, key, 'Pin A', []);
+    const b = await itemIn(request, testUser, key, 'Pin B', []);
+    await relate(request, testUser, key, a, b);
+    const id = a.display_id;
+
+    await page.goto(`/d/projects/${key}/graph`);
+    await waitReady(page);
+    // A in the middle: the selection opens the dock, which narrows the canvas, and A stays in view.
+    await zoomIntoCardsOf(page, [id]);
+
+    // Enter on a focused card makes its item current, and the focus moves into the full card in its place.
+    await zoomCard(page, id).focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => selectedNode(page)).toBe(id);
+    await expect(selectionCard(page)).toBeVisible();
+    await expect.poll(() => selectionCard(page).evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(selectionCard(page)).toHaveCount(0);
+    await expect(zoomCard(page, id)).toBeVisible();
+
+    // Shift-click toggles its pinned card, beside the small card, and selects nothing.
+    await zoomCard(page, id).click({ modifiers: ['Shift'] });
+    await expect(graphCard(page, id)).toHaveAttribute('data-pinned', 'true');
+    expect(await selectedNode(page)).toBeNull();
+
+    // A modifier key is the browser's: a new tab, and nothing is selected here. Out of the Shift-click's
+    // double-click window first: a second click there is the double-click's, and does nothing more.
+    await page.waitForTimeout(DOUBLE_CLICK_WINDOW_MS);
+    const popup = context.waitForEvent('page');
+    await zoomCard(page, id).click({ modifiers: ['ControlOrMeta'] });
+    const opened = await popup;
+    await opened.waitForURL(new RegExp(`/d/projects/${key}/items/${a.item_number}$`));
+    await opened.close();
+    expect(await selectedNode(page)).toBeNull();
   });
 });

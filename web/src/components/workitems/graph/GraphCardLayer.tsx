@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -31,8 +32,9 @@ import {
   type NodeLocator,
   type Size,
 } from '@/utils/workItemGraphCards'
-import { inPlacePosition } from '@/utils/workItemGraphZoom'
+import { DOUBLE_CLICK_SLOP_PX, DOUBLE_CLICK_WINDOW_MS, inPlacePosition, ZOOM_CARD } from '@/utils/workItemGraphZoom'
 import { GraphSelectionCard } from './GraphSelectionCard'
+import type { GraphCanvasControls } from './WorkItemGraphCanvas'
 import { GraphZoomCard } from './GraphZoomCard'
 
 export interface GraphCardLayerHandle {
@@ -58,6 +60,8 @@ export interface GraphCardLayerProps {
   markInk: string
   /** A click on a small card: its item becomes current, as a click on its dot makes it. */
   onSelect: (node: GraphNode) => void
+  /** The canvas, which takes the wheel turns, presses and clicks that land on a small card instead of its node. */
+  canvas: RefObject<GraphCanvasControls | null>
   update: (fn: (s: GraphCards) => GraphCards) => void
   agents: ReadonlyMap<string, NodeAgent>
   move: GraphItemMove
@@ -73,7 +77,7 @@ export interface GraphCardLayerProps {
   onDetailsChange: (open: boolean) => void
 }
 
-/** How far a press on a pinned card's header must move to be a drag, not a click. */
+/** How far a press on a pinned card's header, or on a small card, must move to be a drag, not a click. */
 const DRAG_SLOP_PX = 4
 /** The ring's gap outside the node's edge. */
 const RING_GAP_PX = 3
@@ -88,6 +92,22 @@ interface Drag {
   from: Point
   at: Point
   moved: boolean
+}
+
+/** The card that holds the focus: a small card, or a full one. */
+interface Focused {
+  id: string
+  small: boolean
+}
+
+/** A pointer click on a small card, which a second click within the double-click window pairs with. */
+interface CardClick {
+  id: string
+  x: number
+  y: number
+  /** The event's `timeStamp`, on `performance.now()`'s clock. */
+  at: number
+  shift: boolean
 }
 
 /** The element of `els` that holds `target`, by item ID. */
@@ -112,7 +132,9 @@ function placeZoomCard(el: HTMLElement, at: NodeAt | null) {
 /**
  * The open cards over the canvas: the current item's unpinned card hanging beside its dot, pinned
  * cards where they were put, the ring around the current dot, and a tie line from each pinned card to
- * its dot. It sits in the stage beside the canvas's container, so Sigma never sees a press on a card.
+ * its dot. It sits in the stage beside the canvas's container, so Sigma never sees a press on a card,
+ * except what a small card hands it (`canvas`): its wheel turns, its left presses (a drag pans) and its
+ * plain clicks (for a double-click that lands on the canvas).
  * While the canvas is zoomed in (`zoomed`), each node in view has a small card centred on it
  * (`GraphZoomCard`), and the current item's unpinned card stands in place of its small card instead of
  * hanging beside it; the small cards and that card share one stack, under the pinned cards.
@@ -131,6 +153,7 @@ export function GraphCardLayer({
   statuses,
   markInk,
   onSelect,
+  canvas,
   update,
   agents,
   move,
@@ -164,13 +187,20 @@ export function GraphCardLayer({
   const dragRef = useRef<Drag | null>(null)
   // A drag just ended: the click that follows its release is not a click on the card.
   const swallowClick = useRef(false)
-  // The card that last held the focus, so the focus can go back to the canvas when it closes.
-  const focusedRef = useRef<string | null>(null)
+  // The card that last held the focus, so the focus can go back to the canvas when it closes, or into the
+  // full card that replaces a small one.
+  const focusedRef = useRef<Focused | null>(null)
+  // The current card that takes the focus once it is placed, from the small card it replaced.
+  const focusNextRef = useRef<string | null>(null)
+  // Where a small card was last pressed, so its click can tell a pan from a click.
+  const pressRef = useRef<{ id: string; x: number; y: number } | null>(null)
+  // The last pointer click on a small card, so the second click of a double-click opens its item.
+  const cardClickRef = useRef<CardClick | null>(null)
   // One ref callback per item for its card and its line, kept while the card is open: a new callback each
   // render would detach and attach the element again.
   const cardRefs = useRef(new Map<string, (el: HTMLDivElement | null) => (() => void) | undefined>())
   const lineRefs = useRef(new Map<string, (el: SVGLineElement | null) => (() => void) | undefined>())
-  const zoomRefs = useRef(new Map<string, (el: HTMLAnchorElement | null) => (() => void) | undefined>())
+  const zoomRefs = useRef(new Map<string, (el: HTMLAnchorElement | null) => void>())
 
   /**
    * Moves the small cards, the current unpinned card (onto its node while it has a small card's place,
@@ -194,6 +224,12 @@ export function GraphCardLayer({
           drawnAt.current.set(current.id, p)
           el.style.transform = translate(p)
           el.style.visibility = ''
+          // Visible now, so it can take the focus from the small card it replaced.
+          if (focusNextRef.current === current.id) {
+            focusNextRef.current = null
+            const active = document.activeElement
+            if (!active || active === document.body) el.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true })
+          }
         } else {
           el.style.visibility = 'hidden'
         }
@@ -299,7 +335,7 @@ export function GraphCardLayer({
   }, [layout])
 
   // A commit: the cards as they are now, stacked in their order and placed with the cached sizes (a new
-  // card waits for its first measure, hidden). A card with the focus that closed hands the focus to the canvas.
+  // card waits for its first measure, hidden).
   useLayoutEffect(() => {
     cardsRef.current = cards
     // The ref callbacks of items whose card (or line) has gone; their elements were detached in this commit.
@@ -307,13 +343,7 @@ export function GraphCardLayer({
     for (const id of lineRefs.current.keys()) if (!cards.cards.some((c) => c.id === id && c.pinned)) lineRefs.current.delete(id)
     stack()
     layout()
-    const focused = focusedRef.current
-    if (focused !== null && !cards.cards.some((c) => c.id === focused)) {
-      focusedRef.current = null
-      const active = document.activeElement
-      if (!active || active === document.body) stageRef.current?.focus({ preventScroll: true })
-    }
-  }, [cards, layout, stack, stageRef])
+  }, [cards, layout, stack])
 
   // A new zoomed set: the ring shows or hides, and the current card moves onto its node or off it, at
   // once, not at the next frame.
@@ -325,20 +355,65 @@ export function GraphCardLayer({
     place(locateRef.current)
   }, [zoomed, place, stack])
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      place,
-      shiftToggle: (node) => {
-        // The current item's card pins where it is drawn; a new card where it would hang, sized as the
-        // last closed card measured (it has no size of its own yet).
-        const dot = locateRef.current?.(node.id) ?? null
-        const at = drawnAt.current.get(node.id) ?? (dot ? hangPosition(dot, closedSize.current, stageSize.current) : { x: 0, y: 0 })
-        update((s) => toggleShiftCard(s, node.id, detailsDefault, at))
-      },
-    }),
-    [place, update, detailsDefault],
+  // After both commits above: a card with the focus that is gone hands the focus on, if the focus fell to
+  // nowhere. A small card's goes to the full card now standing in its place, once that card is placed
+  // (`place`; a card hidden until measured takes no focus); any other's to the canvas.
+  useLayoutEffect(() => {
+    const current = cards.cards.find((c) => c.id === cards.current && !c.pinned)
+    const inPlace = current && zoomedRef.current.has(current.id) ? current.id : null
+    const lost = () => {
+      const active = document.activeElement
+      return !active || active === document.body
+    }
+    // The card due to take the focus closed before it was placed.
+    if (focusNextRef.current !== null && focusNextRef.current !== inPlace) {
+      focusNextRef.current = null
+      if (lost()) stageRef.current?.focus({ preventScroll: true })
+    }
+    const focused = focusedRef.current
+    if (focused === null) return
+    const gone = focused.small ? !zoomEls.current.has(focused.id) : !cards.cards.some((c) => c.id === focused.id)
+    if (!gone) return
+    focusedRef.current = null
+    if (!lost()) return
+    if (focused.small && focused.id === inPlace) {
+      focusNextRef.current = focused.id
+      place(locateRef.current)
+    } else {
+      stageRef.current?.focus({ preventScroll: true })
+    }
+  }, [cards, zoomed, place, stageRef])
+
+  // A wheel turn over a small card zooms the canvas under it. Native and not passive (React's `onWheel`
+  // is), so the page doesn't scroll; a full card keeps the wheel for its own content.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const onWheel = (e: WheelEvent) => {
+      if (cardOf(zoomEls.current, e.target) === null) return
+      e.preventDefault()
+      canvas.current?.wheel(e)
+    }
+    root.addEventListener('wheel', onWheel, { passive: false })
+    return () => root.removeEventListener('wheel', onWheel)
+  }, [canvas])
+
+  /**
+   * A Shift-click on a dot or a small card: the current item's card pins where it is drawn; a new card
+   * where it would hang beside the dot, or beside the small card while the node has one, sized as the
+   * last closed card measured (it has no size of its own yet).
+   */
+  const shiftToggle = useCallback(
+    (node: GraphNode) => {
+      const dot = locateRef.current?.(node.id) ?? null
+      const beside = dot && zoomedRef.current.has(node.id) ? { point: dot.point, radius: ZOOM_CARD.w / 2 } : dot
+      const at = drawnAt.current.get(node.id) ?? (beside ? hangPosition(beside, closedSize.current, stageSize.current) : { x: 0, y: 0 })
+      update((s) => toggleShiftCard(s, node.id, detailsDefault, at))
+    },
+    [update, detailsDefault],
   )
+
+  useImperativeHandle(ref, () => ({ place, shiftToggle }), [place, shiftToggle])
 
   /** Holds a card's root while it is mounted, measured by the observer. */
   const cardRef = (id: string) => {
@@ -382,23 +457,60 @@ export function GraphCardLayer({
     let fn = zoomRefs.current.get(id)
     if (!fn) {
       fn = (el) => {
-        if (!el) return
+        // A null, not a returned cleanup: `Link` merges this ref with its own, calls the merged one with
+        // null on detach and drops what it returns, and detaches and attaches it again at every render.
+        if (!el) {
+          zoomEls.current.delete(id)
+          return
+        }
         zoomEls.current.set(id, el)
         placeZoomCard(el, locateRef.current?.(id) ?? null)
-        return () => {
-          zoomEls.current.delete(id)
-        }
       }
       zoomRefs.current.set(id, fn)
     }
     return fn
   }
 
-  /** A small card's click: a Ctrl or Cmd click is the browser's (a new tab); otherwise its item becomes current. */
+  /** A left mouse or pen press on a small card is Sigma's too, so a drag from it pans the canvas. */
+  const onZoomPointerDown = (node: GraphNode) => (e: PointerEvent<HTMLAnchorElement>) => {
+    if (e.button !== 0 || e.pointerType === 'touch') return
+    pressRef.current = { id: node.id, x: e.clientX, y: e.clientY }
+    canvas.current?.press(e.nativeEvent)
+  }
+
+  /**
+   * A small card's click, as a click on its dot: the end of a pan is nothing; a Ctrl or Cmd click is the
+   * browser's (a new tab); Shift toggles its pinned card; otherwise its item becomes current. A pointer
+   * click is recorded, here and on the canvas, as the first half of a double-click.
+   */
   const onZoomClick = (node: GraphNode) => (e: MouseEvent<HTMLAnchorElement>) => {
+    const pointer = e.detail !== 0
+    const press = pressRef.current
+    pressRef.current = null
+    if (pointer && press?.id === node.id && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_SLOP_PX) {
+      e.preventDefault()
+      return
+    }
     if (e.ctrlKey || e.metaKey) return
     e.preventDefault()
+    if (pointer) cardClickRef.current = { id: node.id, x: e.clientX, y: e.clientY, at: e.timeStamp, shift: e.shiftKey }
+    if (e.shiftKey) {
+      shiftToggle(node)
+      return
+    }
     onSelect(node)
+    if (pointer) canvas.current?.noteClick(node.id, e.clientX, e.clientY)
+  }
+
+  /**
+   * The first click of a double-click on a small card, when `e` is its second: a pointer click within the
+   * window and the slop of it, wherever it lands (the first click may have put the item's full card there).
+   */
+  const secondClick = (e: MouseEvent) => {
+    const first = cardClickRef.current
+    if (!first || e.detail === 0 || e.timeStamp - first.at > DOUBLE_CLICK_WINDOW_MS) return null
+    if (Math.hypot(e.clientX - first.x, e.clientY - first.y) > DOUBLE_CLICK_SLOP_PX) return null
+    return first
   }
 
   // A press anywhere on a card brings it to the front.
@@ -408,9 +520,19 @@ export function GraphCardLayer({
     if (id !== null) update((s) => raiseCard(s, id))
   }
 
-  // A click on a pinned card that isn't current makes its item current, unless it is on Close or Pin
-  // or ends a drag. Captured, so the click that ends a drag stops here.
+  // The second click of a double-click on a small card opens its item, and reaches nothing under it (a
+  // control of the full card that replaced the small one). A click on a pinned card that isn't current
+  // makes its item current, unless it is on Close or Pin or ends a drag. Captured, so these clicks stop here.
   const onClickCapture = (e: MouseEvent<HTMLDivElement>) => {
+    const first = secondClick(e)
+    if (first) {
+      cardClickRef.current = null
+      e.stopPropagation()
+      e.preventDefault()
+      const node = graph.nodes.get(first.id)
+      if (node && !first.shift && !e.shiftKey && !e.ctrlKey && !e.metaKey) onOpen(node)
+      return
+    }
     if (swallowClick.current) {
       swallowClick.current = false
       e.stopPropagation()
@@ -428,23 +550,32 @@ export function GraphCardLayer({
     onActivate(node)
   }
 
+  /** The small or full card that holds `target`. */
+  const focusedCard = (target: EventTarget | null): Focused | null => {
+    const small = cardOf(zoomEls.current, target)
+    if (small !== null) return { id: small, small: true }
+    const id = cardOf(cardEls.current, target)
+    return id === null ? null : { id, small: false }
+  }
+  const isFocused = (card: Focused) => focusedRef.current?.id === card.id && focusedRef.current.small === card.small
+
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
-    const id = cardOf(cardEls.current, e.target)
-    if (id !== null) focusedRef.current = id
+    const card = focusedCard(e.target)
+    if (card !== null) focusedRef.current = card
   }
   // The focus left the cards, for another element or for nowhere: closing a card no longer takes it.
   // Removing the focused card can fire this with no `relatedTarget` too, so a move to nowhere is judged
   // once the task ends, and only while the card is still in the document.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
-    const id = cardOf(cardEls.current, e.target)
-    if (id === null) return
+    const card = focusedCard(e.target)
+    if (card === null) return
     if (e.relatedTarget !== null) {
-      if (cardOf(cardEls.current, e.relatedTarget) === null && focusedRef.current === id) focusedRef.current = null
+      if (focusedCard(e.relatedTarget) === null && isFocused(card)) focusedRef.current = null
       return
     }
     setTimeout(() => {
-      const el = cardEls.current.get(id)
-      if (focusedRef.current === id && el?.isConnected && !el.contains(document.activeElement)) focusedRef.current = null
+      const el = (card.small ? zoomEls : cardEls).current.get(card.id)
+      if (isFocused(card) && el?.isConnected && !el.contains(document.activeElement)) focusedRef.current = null
     }, 0)
   }
 
@@ -534,6 +665,7 @@ export function GraphCardLayer({
           current={node.id === cards.current}
           markInk={markInk}
           onClick={onZoomClick(node)}
+          onPointerDown={onZoomPointerDown(node)}
         />
       ))}
       {shown.map((card) => {

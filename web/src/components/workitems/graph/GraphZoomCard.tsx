@@ -39,7 +39,9 @@ export function GraphZoomCard({ node, agent, statuses, href, current, markInk, r
   const faded = nodeFaded(node)
   const mark = priorityMark(node.priority)
   const border = current ? 'border-2 border-indigo-500 px-[7px] py-[5px]' : 'border border-gray-200 px-2 py-1.5 dark:border-gray-700'
-  const ready = node.readyToClose ? 'outline-2 outline-amber-500 dark:outline-amber-400' : ''
+  // A ready card's amber outline stands in for the browser's focus outline; any other card hides it, so
+  // the ring is its one focus mark.
+  const ready = node.readyToClose ? 'outline-2 outline-amber-500 dark:outline-amber-400' : 'focus-visible:outline-none'
   return (
     <Link
       ref={ref}

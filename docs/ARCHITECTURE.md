@@ -162,8 +162,9 @@ project (design: `docs/superpowers/specs/2026-12-03-read-only-repo-mirror-design
 
 An optional service runs [Serena](https://github.com/oraios/serena) language servers over checkouts
 of the mirrored repositories, so their memory is spent once per repository however many sessions
-ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). Nothing in
-the API queries it yet.
+ask (design: `docs/superpowers/specs/2026-12-11-code-intelligence-serena-design.md`). The API
+queries it for symbols (the routes below; design:
+`docs/superpowers/specs/2026-12-13-code-intelligence-api-design.md`).
 
 - **The switch.** `source_repositories.code_intelligence` (default false) is set by
   `PATCH /api/v1/namespaces/{slug}/repositories/{repoId}` with a boolean `code_intelligence`, and
@@ -176,6 +177,24 @@ the API queries it yet.
 - **Availability.** `config.LoadSerena` reads `SERENA_URL` and `SERENA_TOKEN`, both or neither.
   `GET /api/v1/settings/public` always carries `code_intelligence_available`, false when they are
   unset.
+- **The symbol routes.** `GET /api/v1/repositories/{repoId}/symbols?path=` (a file's overview),
+  `/symbols/find?name=&path=&body=&substring=` and `/symbols/references?name=&path=` are served by
+  `RepoCodeHandler` and answer from the repository's Serena instance at the mirror's head.
+  `RepoCodeService` checks, in order, visibility (a bare 404), that Serena is configured
+  (`code_intelligence_unavailable`), the repository's switch (`code_intelligence_off`), the mirror,
+  the path against the mirror's head (`path_not_found`, `path_not_a_file`), then makes the call.
+  `api/internal/serenaclient` makes it: one MCP session per call through the supervisor, within a
+  10 s deadline that covers the wait for the repository's single call slot, the session and the
+  tool call. A call still running at the deadline answers `code_intelligence_warming` and keeps
+  the slot until Serena answers, for at most 245 s (the hold), so a cold instance is not hit
+  twice. The answers are capped: the overview at 1,000 entries, find at 100 symbols and 256 KiB
+  of bodies, references at 200, and a response is read up to 4 MiB; `truncated` says that
+  something was left out. The error keys are `code_intelligence_unavailable`, `_busy` (503,
+  `Retry-After: 10`), `_warming` (503, 30), `_off`, `_not_ready` (409, 30, `params.state`),
+  `_unsupported`, and `path_not_a_file`, `symbol_not_found`, `symbol_ambiguous`
+  (`params.candidates`), `symbol_file_unsupported`, `symbol_answer_too_large`,
+  `symbol_query_failed` and `invalid_symbol_name`, each in all nine locale files. A Serena version
+  bump re-records the parser's fixtures (`docs/claude/checking-the-serena-service.md`).
 - **The list.** At the start of every run (before the prune), `MirrorTask.writeList` writes
   `<MIRROR_DIR>/code-intelligence.json` with the wanted repositories whose switch is on
   (`ListCodeIntelligence`): `{"version": 1, "repositories": [{"id", "name"}]}`, sorted by id, `name`

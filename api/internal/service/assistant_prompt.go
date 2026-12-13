@@ -46,20 +46,6 @@ type promptAgent struct {
 	Set          assistant.ToolSet
 }
 
-// builtinPromptAgent is a built-in agent as code defines it, with its default
-// instructions.
-func builtinPromptAgent(key string) (promptAgent, error) {
-	b, ok := assistant.BuiltinAgentByKey(key)
-	if !ok {
-		return promptAgent{}, fmt.Errorf("unknown built-in agent %q", key)
-	}
-	set, ok := assistant.ToolSetByName(b.ToolSet)
-	if !ok {
-		return promptAgent{}, fmt.Errorf("built-in agent %q has unknown tool set %q", key, b.ToolSet)
-	}
-	return promptAgent{Name: b.Name, Instructions: b.Instructions, Set: set}, nil
-}
-
 // setAgent fills the fields of d that come from the agent.
 func (d *assistantPromptData) setAgent(a promptAgent) {
 	d.AgentName = a.Name

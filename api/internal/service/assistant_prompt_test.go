@@ -2,6 +2,7 @@ package service
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,20 @@ import (
 	"github.com/aidan-bailey/weaver/internal/assistant"
 	"github.com/aidan-bailey/weaver/internal/model"
 )
+
+// builtinPromptAgent is a built-in agent as code defines it, with its default
+// instructions.
+func builtinPromptAgent(key string) (promptAgent, error) {
+	b, ok := assistant.BuiltinAgentByKey(key)
+	if !ok {
+		return promptAgent{}, fmt.Errorf("unknown built-in agent %q", key)
+	}
+	set, ok := assistant.ToolSetByName(b.ToolSet)
+	if !ok {
+		return promptAgent{}, fmt.Errorf("built-in agent %q has unknown tool set %q", key, b.ToolSet)
+	}
+	return promptAgent{Name: b.Name, Instructions: b.Instructions, Set: set}, nil
+}
 
 var updateAssistantGolden = flag.Bool("update-assistant-golden", false, "rewrite testdata/assistant_prompt.golden")
 

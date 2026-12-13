@@ -331,6 +331,13 @@ func (r *asvRepo) ListMessages(_ context.Context, id uuid.UUID, _ *uuid.UUID, li
 	return out, nil
 }
 
+// closeLog is the SetClosed calls so far, "<id> true|false" each.
+func (r *asvRepo) closeLog() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.closes...)
+}
+
 func (r *asvRepo) messages() []model.AssistantMessage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -3204,6 +3211,48 @@ func TestCloseAgentChats_NoRunner(t *testing.T) {
 	}
 }
 
+// reopenDeleter answers as the real resolver until the chat is reopened, then
+// as if the agent was deleted right after: the Delete that raced the send.
+type reopenDeleter struct {
+	AssistantAgentResolver
+	repo *asvRepo
+	conv uuid.UUID
+}
+
+func (r reopenDeleter) ResolveByID(ctx context.Context, id uuid.UUID) (*ResolvedAgent, error) {
+	if slices.Contains(r.repo.closeLog(), r.conv.String()+" false") {
+		return nil, errAssistantAgentUnknown
+	}
+	return r.AssistantAgentResolver.ResolveByID(ctx, id)
+}
+
+// An agent deleted between a send's lookup and its reopen of the chat is not
+// missed: the send closes the chat again and answers as for a deleted agent.
+func TestSend_AgentDeletedDuringReopen_ClosesAgain(t *testing.T) {
+	e := newAsvEnv(t)
+	ctx := context.Background()
+	conv := e.readerChat(t, 7)
+	_ = e.repo.SetClosed(ctx, conv, true)
+	e.svc.agents = reopenDeleter{AssistantAgentResolver: e.svc.agents, repo: e.repo, conv: conv}
+
+	_, err := e.svc.Send(ctx, e.admin, conv, "hi", nil)
+	if errKey(err) != "assistant_agent_unknown" {
+		t.Fatalf("err = %v, want assistant_agent_unknown", err)
+	}
+	if e.repo.conv(conv).ClosedAt == nil {
+		t.Fatalf("chat left open; closes %v", e.repo.closeLog())
+	}
+	if n := len(e.keys.minted); n != 0 {
+		t.Fatalf("%d keys minted", n)
+	}
+	if turns := e.runner.turnsCopy(); len(turns) != 0 {
+		t.Fatalf("turns sent: %+v", turns)
+	}
+	if len(e.repo.messages()) != 0 {
+		t.Fatalf("messages stored: %+v", e.repo.messages())
+	}
+}
+
 // A deleted agent's chats close even when the runner can't be reached, since
 // nothing could close them later; a user's own close still reports it.
 func TestCloseAgentChats_RunnerUnreachableStillCloses(t *testing.T) {
@@ -3242,6 +3291,23 @@ func TestCloseAgentChats_RunnerUnreachableStillCloses(t *testing.T) {
 	}
 	if got := content(t, e.repo.messages()[0])["outcome"]; got != assistant.OutcomeCancelled {
 		t.Fatalf("approval outcome %v, want cancelled", got)
+	}
+}
+
+// An unauthorized runner is as unreachable as a down one for closing a deleted
+// agent's chats: the key is revoked, so the process can do nothing more.
+func TestCloseAgentChats_RunnerUnauthorizedStillCloses(t *testing.T) {
+	e := newAsvEnv(t)
+	agentA := uuid.New()
+	conv, key := e.agentChat(t, e.admin.UserID, agentA, 1)
+	e.runner.mu.Lock()
+	e.runner.stopErr = fmt.Errorf("%w: status 401", assistant.ErrRunnerUnauthorized)
+	e.runner.mu.Unlock()
+	if err := e.svc.CloseAgentChats(context.Background(), agentA); err != nil {
+		t.Fatalf("CloseAgentChats: err = %v, want nil", err)
+	}
+	if row := e.repo.conv(conv); row.ClosedAt == nil || row.APIKeyID != nil || !e.keys.wasRevoked(key) {
+		t.Fatalf("row after close %+v, revoked %v", row, e.keys.wasRevoked(key))
 	}
 }
 

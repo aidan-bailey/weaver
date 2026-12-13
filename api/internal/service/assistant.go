@@ -848,6 +848,16 @@ func (s *AssistantService) send(ctx context.Context, info *model.AuthInfo, c *as
 			return nil, fmt.Errorf("reopening assistant conversation: %w", err)
 		}
 		row.ClosedAt = nil
+		// Delete closes the agent's open chats after it soft-deletes the
+		// agent. If the agent is still live now, this reopen committed before
+		// that, so Delete will list and close the chat; if not, close it
+		// again here.
+		if _, err := s.agentByID(ctx, row.AgentID); err != nil {
+			if cerr := s.repo.SetClosed(ctx, id, true); cerr != nil {
+				log.Ctx(ctx).Error().Err(cerr).Msg("closing the chat of a deleted agent again")
+			}
+			return nil, err
+		}
 	}
 	needKey := row.APIKeyID == nil
 	if run != nil {
@@ -1548,8 +1558,8 @@ func (s *AssistantService) CloseConversation(ctx context.Context, info *model.Au
 
 // closeConv closes the conversation c as CloseConversation does, with no
 // runner to stop when the assistant is unconfigured. With tolerateUnreachable,
-// an unreachable runner is logged and the chat closes anyway: its key is
-// revoked, so a process the runner still holds can do nothing more.
+// an unreachable or unauthorized runner is logged and the chat closes anyway:
+// its key is revoked, so a process the runner still holds can do nothing more.
 func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tolerateUnreachable bool) error {
 	lock := s.convLock(c.id)
 	lock.Lock()
@@ -1574,7 +1584,7 @@ func (s *AssistantService) closeConv(ctx context.Context, c *assistantConv, tole
 		err := s.runner.Stop(ctx, c.id)
 		switch {
 		case err == nil, errors.Is(err, assistant.ErrNoConversation):
-		case tolerateUnreachable && errors.Is(err, assistant.ErrRunnerUnreachable):
+		case tolerateUnreachable && (errors.Is(err, assistant.ErrRunnerUnreachable) || errors.Is(err, assistant.ErrRunnerUnauthorized)):
 			log.Ctx(ctx).Warn().Err(err).Str("conversation_id", c.id.String()).
 				Msg("assistant runner unreachable; closing the conversation anyway")
 		default:

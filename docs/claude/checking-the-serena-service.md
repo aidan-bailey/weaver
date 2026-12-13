@@ -72,6 +72,14 @@ This runs the same supervisor against the real Serena and real language servers,
 
 What a native run cannot show: that the image builds with its pins (gopls at its pinned version, Debian's Python as Serena's interpreter), the run as uid 10001 over a root-owned read-only language-server tree and read-only mirror mount, the `serena` network's isolation, and the container's memory against `SERENA_MEMORY_LIMIT` (`docker stats`).
 
+## A Serena version bump
+
+The code intelligence API (`api/internal/serenaclient`) parses Serena's text answers, which change between releases, so a bump to `SERENA_VERSION` in `docker/Dockerfile.serena` is not done until the parser has been checked against the new version. Do this natively (second procedure above) before the pin moves:
+
+1. Re-record the fixtures against the new version (`api/internal/serenaclient/testdata/serena-<version>/README.md` says how: one Serena per language, then `TestRecordFixtures`), into a new `serena-<new version>` directory, and diff them against the old ones.
+2. Check that the overview call still returns every top-level symbol with its range: `find_symbol` with `name_path_pattern: "/"`, `substring_matching: true` and a file as `relative_path` must list each top-level symbol with `body_location`, and members under `children`. The API builds its file overview on that undocumented matcher behaviour.
+3. Fix `api/internal/serenaclient/parse.go` until its tests pass against the new fixtures, then move the pin, and keep the old fixtures' directory only if the old version is still pinned anywhere.
+
 ## Traps
 
 - **The first start of a repository is slow, and a slow start can drop a language.** Dependencies download, and the first Python repository fetches Pyright and its interpreter into the service's home and uv cache on the `serena_data` volume. A start attempt that is not ready within five minutes (`readyTimeout`) counts as a failed start, so the supervisor retries it without the least common language and records it in `languages_dropped`. If `python` is dropped on the first run, look at the log before blaming the image, then let the commit move or restart the service and check again once Pyright is cached.

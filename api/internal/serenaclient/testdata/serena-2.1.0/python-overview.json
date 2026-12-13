@@ -1,0 +1,13 @@
+{
+ "tool": "find_symbol",
+ "arguments": {
+  "name_path_pattern": "/",
+  "substring_matching": true,
+  "relative_path": "pkg/shapes.py",
+  "depth": 1,
+  "include_body": false,
+  "max_answer_chars": 1000000
+ },
+ "isError": false,
+ "text": "[{\"name_path\": \"UNIT\", \"kind\": \"Constant\", \"relative_path\": \"pkg/shapes.py\", \"body_location\": {\"start_line\": 4, \"end_line\": 4}}, {\"name_path\": \"Shape\", \"kind\": \"Class\", \"relative_path\": \"pkg/shapes.py\", \"body_location\": {\"start_line\": 7, \"end_line\": 14}, \"children\": {\"Method\": [{\"name\": \"area\", \"body_location\": {\"start_line\": 10, \"end_line\": 11}}], \"Class\": [{\"name\": \"Meta\", \"body_location\": {\"start_line\": 13, \"end_line\": 14}}]}}, {\"name_path\": \"Circle\", \"kind\": \"Class\", \"relative_path\": \"pkg/shapes.py\", \"body_location\": {\"start_line\": 17, \"end_line\": 26}, \"children\": {\"Variable\": [{\"name\": \"radius\", \"body_location\": {\"start_line\": 19, \"end_line\": 19}}], \"Method\": [{\"name\": \"area\", \"body_location\": {\"start_line\": 21, \"end_line\": 22}}, {\"name\": \"diameter\", \"body_location\": {\"start_line\": 24, \"end_line\": 26}}]}}, {\"name_path\": \"total\", \"kind\": \"Function\", \"relative_path\": \"pkg/shapes.py\", \"body_location\": {\"start_line\": 29, \"end_line\": 30}, \"children\": {\"Variable\": [{\"name\": \"shapes\", \"body_location\": {\"start_line\": 29, \"end_line\": 29}}]}}]"
+}

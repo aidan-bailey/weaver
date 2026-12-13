@@ -34,7 +34,7 @@ export default defineConfig({
       // first so other tests that depend on that state don't race.
       name: 'admin',
       testMatch: /tests\/admin\//,
-      testIgnore: /assistant-agentic-workflow|assistant-runs/,
+      testIgnore: /assistant-agentic-workflow|assistant-runs|item-checks/,
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
     },
@@ -56,11 +56,19 @@ export default defineConfig({
       dependencies: ['admin-assistant'],
     },
     {
+      // The Item checks card turns semantic search on, which semantic-search.spec.ts
+      // (admin project) expects off, so it runs after the whole assistant chain.
+      name: 'admin-item-checks',
+      testMatch: /item-checks/,
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['admin-assistant-runs'],
+    },
+    {
       // After admin tests: configure SMTP (Mailpit) and enable auth providers
       // so chromium tests can use email registration without touching settings.
       name: 'chromium-setup',
       testMatch: /chromium\.setup\.ts/,
-      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs'],
+      dependencies: ['admin', 'admin-assistant', 'admin-assistant-runs', 'admin-item-checks'],
     },
     {
       name: 'chromium',

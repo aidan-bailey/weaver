@@ -283,6 +283,10 @@ services:
       MIRROR_DIR: "/var/lib/weaver/mirrors"
       MIRROR_POLL_INTERVAL: "2s"
       ISSUE_SYNC_POLL_INTERVAL: "2s"
+      # Item checks tick every few seconds, and an item is due a second after its
+      # last change, so a spec sees a check run without waiting minutes.
+      ITEM_CHECK_INTERVAL: "5s"
+      ITEM_CHECK_DELAY: "1s"
     volumes:
       - github-app-key:/keys:ro
       # Shared with the API, which mounts it read-only.

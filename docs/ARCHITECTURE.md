@@ -47,7 +47,8 @@ with `.env` sourced), or `/bin/weaver -migrate-only` on the built API image.
 - The `Scheduler` runs `PeriodicTask`s on intervals (`stats.summarize`, `sla.monitor`,
   `oncall.rotation`, `token.cleanup`, `repository.refresh`, `repository.mirror` when
   `MIRROR_DIR` is set, `repository.issues` (always scheduled; it asks the issue sync setting
-  before every claim), and
+  before every claim), `item_check.run` (always scheduled; it asks the item checks switch before every
+  claim), and
   `memory.ingest` and `memory.curate` when Graphiti is configured, plus `memory.embed` when
   `OLLAMA_URL` is also set).
 
@@ -1151,6 +1152,89 @@ the provider's message, never the key. The client ignores the `ANTHROPIC_*` envi
 `option.WithHeader`, because the SDK's `option.WithAPIKey` sends `Authorization: Bearer`. The assistant
 container (`ASSISTANT_ANTHROPIC_API_KEY`) and the Graphiti service still take their keys from the environment.
 The card is on System Settings, Integrations (`web/src/components/modelProvider/ModelProviderCard.tsx`).
+
+### Item checks
+
+A check asks the model provider whether an open work item repeats, overlaps, contradicts or has been made stale
+by another item of its project, or contradicts its own comments. Only open items (status category `todo` or
+`in_progress`, read from the `work_item_categories` view) are subjects; a candidate may have any status. The
+model sees the title, description and comments, internal ones included, of the subject and of up to five nearby
+items. The kinds are `duplicate`, `overlap`, `conflict`, `stale` and `self_stale`, with confidence `high` or
+`medium`: the model's `low` answers are dropped. The switch is the `feature_item_checks` system setting, off
+when absent.
+
+Migration `000095_item_checks` adds two tables. `item_check_queue` has one row per touched item: `due_at`,
+`first_change_at`, `seq`, the lease (`leased_until`), the backoff (`attempts`, `next_attempt_at`, `last_error`),
+and the `input_hash` and `checked_at` of the last check. `item_findings` is unique on `(kind, item_a_id,
+item_b_id)`. A both-ways kind (`duplicate`, `overlap`, `conflict`) stores its two items in UUID order, so either
+side's report lands on one row; a subject-only kind (`stale`, `self_stale`) stores the subject as `a` and the
+other item as `b`, and `self_stale` has `b = a`. `reported_by_a` and `reported_by_b` mirror whose latest check
+reported the finding. Work items are soft-deleted, so the foreign keys never cascade for them: every read joins
+live items, and a finding that names a deleted item is deleted in code.
+
+An item becomes due after `embed.index` or `embed.delete` for it or one of its comments
+(`api/internal/workers/embed_index.go` calls `ItemCheckService.ItemChanged` and `CommentChanged` once the
+embedding is current), and after an `item_check.mark` event, which the work item and sub-item services publish
+when a relation or a parent changes (`publishItemCheckMark` in `api/internal/service/item_check_publish.go`,
+best effort: an item write never waits on it). A change marks the item, its nearest open neighbours and the open
+items it shares a finding with. `ItemCheckRepository.MarkDue` makes the row due `ITEM_CHECK_DELAY` (2 minutes)
+after the latest change, and never later than 10 minutes after the first change not yet handled. Every mark
+bumps `seq` and resets the backoff; a finished check clears `due_at` only while `seq` is the one it claimed, so
+a change made during a check stays queued.
+
+`item_check.run` ticks every `ITEM_CHECK_INTERVAL` (30 s) and does nothing while the switch is off or the worker
+is paused. `ItemCheckService.Advance` builds the client from the model provider setting, then claims due rows
+(`Claim` leases them for 10 minutes and skips rows being claimed elsewhere) and checks up to four at once, until
+nothing is due or a 2-minute budget is spent, asking the switch again before every claim. Each check builds its
+input (`api/internal/service/item_check_input.go`) and hashes it with the system prompt and the model name: a
+row whose hash is unchanged makes no call and is only marked checked. An item without an embedding waits 5
+minutes. The caps, in runes, are 9,000 for the subject's description and 14,000 for its newest comments, 6,000
+and 6,000 for a candidate's, and 500 for each statement and the explanation. `parseItemCheckFindings` validates
+the answer in Go: a finding whose kind or confidence is unknown, whose explanation is empty, or whose other item
+is not one shown to the model is dropped, a `duplicate` or `overlap` between items joined by a parent link or a
+relation is dropped, and of findings with the same kind and other item the most confident stays. `ApplyCheck`
+stores the result in one transaction under the subject's queue-row lock, replaces what the subject reports and
+deletes the findings no item reports and no one dismissed.
+
+The nearest-items queries (`itemCheckNearestOpenQuery` and `itemCheckNearestAnyQuery`) are exact within the
+subject's project: they select its embeddings in a `MATERIALIZED` CTE and sort by cosine distance after, since
+an index scan would return its nearest rows over every project and filter afterwards. A failure of one item (an
+answer that does not parse, a bad request) spends an attempt: `retryDelay` waits 1 minute, 5 minutes, 30 minutes
+and 2 hours, and the fifth failure gives up, leaving the item until it next changes. `Retry` and `GiveUp` act on
+the attempt count only while the row's `seq` is the claimed one. A provider-level failure (the
+`modelprovider.Kind`s `key_rejected`, `billing`, `no_such_model`, `rate_limited` and `unavailable`, a call that
+outlives its 2-minute deadline, a missing or unreadable key) spends no attempt: the row is released and the
+worker writes the `item_checks_status` setting, `{reason, message, since, retry_at}`, with `reason` one of those
+kinds, `not_configured` or `key_unreadable`. Ticks then wait for `retry_at` (2 minutes), probe with one row at a
+time, and delete the setting when a call succeeds or nothing is waiting. Saving the model provider, or turning
+the switch on, clears it so the worker tries at once.
+
+A closed item stops reporting (`StopReporting` takes the queue-row lock, clears the item's marks and its
+`input_hash`, deletes the findings nobody reports, and does nothing for an item that is open again by then), and
+its neighbours and finding partners are checked again. A deleted item, or one in a deleted project, is forgotten
+(`ForgetItem` deletes its queue row and every finding naming it), and its partners are checked again. A
+dismissed finding nobody reports any more is kept so the same report does not return as new; restoring one
+nobody reports deletes it.
+
+The findings routes are `GET /api/v1/{namespace}/projects/{key}/items/{n}/findings` (`?include_dismissed=true`
+adds dismissed ones) and `POST …/findings/{findingId}/dismiss` and `…/restore`
+(`api/internal/handler/workitem_findings.go`); work item responses carry `open_findings_count`. A finding is
+shown by each of its items when that item is open and the other item is live, and the routes answer empty (or
+404 for a change) while the switch is off. `GET /api/v1/admin/item-checks` answers `{enabled, waiting, paused}`,
+and `POST /api/v1/admin/item-checks/recheck` marks every open item due and answers the same, or 400
+`item_checks_off`.
+
+`PUT /admin/settings/feature_item_checks` takes a JSON boolean (`item_checks_value_invalid`) and turns on only
+with semantic search stored as true (`item_checks_needs_semantic_search`) and a model provider holding a key
+(`item_checks_needs_model_key`); turning it on marks every open item due, through `MarkAllOpenDue`. Turning
+semantic search off, or deleting its setting, turns item checks off. `DELETE /admin/settings/model_provider` is
+refused with `model_provider_in_use` while it is on. The setting is public: `GET /settings/public` carries
+`feature_item_checks` beside `feature_semantic_search`. The API reads it through its own `FeatureFlagCache` (60
+s), which the settings change hook empties with `Invalidate` so the replica that took the change serves or hides
+findings at once. The card is on System Settings, Features (`web/src/components/itemChecks/ItemChecksCard.tsx`).
+`ITEM_CHECK_INTERVAL` and `ITEM_CHECK_DELAY` are read by the worker (`api/internal/config/config.go`), and the
+E2E stack sets them to 5 s and 1 s. The item page, the list filter, the MCP tools and the assistant's prompt do
+not show findings yet (ADEVT-629).
 
 ### Blocking dependencies
 

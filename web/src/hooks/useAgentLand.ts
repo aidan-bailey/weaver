@@ -41,6 +41,8 @@ export function useAgentLand(): AgentLand {
           landed = await landAgentSession(item.projectKey, item.itemNumber, head, ns)
         } catch (error) {
           setStates((prev) => landSettled(prev, itemKey, { kind: 'failed', error }))
+          // Settled: the button is enabled again, so a click during the refetch below must not be dropped.
+          inFlight.current.delete(itemKey)
           // Loom refused: the change may have moved since it was reviewed, so show it as it is now.
           if (isAxiosError(error) && error.response?.status === 409) {
             await qc.refetchQueries({ queryKey: agentDiffQueryKey(item.projectKey, item.itemNumber, ns), exact: true }).catch(() => undefined)
@@ -48,8 +50,10 @@ export function useAgentLand(): AgentLand {
           return
         }
         setStates((prev) => landSettled(prev, itemKey, landOutcome(landed)))
+        inFlight.current.delete(itemKey)
         await qc.invalidateQueries({ queryKey: agentSessionQueryKey(item.projectKey, item.itemNumber, ns) }).catch(() => undefined)
       } finally {
+        // A safety net: both paths above have released the guard already.
         inFlight.current.delete(itemKey)
       }
     },

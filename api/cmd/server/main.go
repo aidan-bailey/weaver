@@ -539,7 +539,17 @@ func main() {
 		assistantService.SetRunHooks(assistantRuns)
 		transitionTrigger.SetAssistantRuns(assistantRuns)
 	}
+	itemCheckRepo := repository.NewItemCheckRepository(db)
+	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
+	workItemService.SetItemCheckCache(itemCheckCache)
+	workItemService.SetItemFindings(itemCheckRepo)
+	systemSettingService.SetItemChecks(itemCheckRepo)
 	systemSettingService.SetOnChange(func(ctx context.Context, key string, value json.RawMessage) {
+		if key == model.SettingFeatureItemChecks {
+			// Serve or hide findings at once on this replica; the others
+			// follow within the cache's TTL.
+			itemCheckCache.Invalidate()
+		}
 		if !service.AssistantSettingStopsChats(key, value) {
 			return
 		}
@@ -592,9 +602,6 @@ func main() {
 	// Set up embed feature flag cache (shared across services, 60s TTL)
 	embedCache := service.NewFeatureFlagCache(model.SettingFeatureSemanticSearch, 60*time.Second, systemSettingRepo)
 	workItemService.SetEmbedCache(embedCache)
-	itemCheckCache := service.NewFeatureFlagCache(model.SettingFeatureItemChecks, 60*time.Second, systemSettingRepo)
-	workItemService.SetItemCheckCache(itemCheckCache)
-	workItemService.SetItemFindings(repository.NewItemCheckRepository(db))
 	labelService.SetEmbedCache(embedCache)
 	sourceRepoService.SetEmbedCache(embedCache)
 	projectService.SetEmbedCache(embedCache)
@@ -1185,6 +1192,10 @@ func main() {
 				r.Route("/"+handler.PathAssistantSkills, assistantSkills.ScopeRoutes(model.AssistantSkillScopeGlobal))
 				r.Route("/"+handler.PathLabels, labels.ScopeRoutes(model.LabelScopeGlobal))
 				r.Get("/loom", agentSessions.AdminStatus)
+				r.Route("/item-checks", func(r chi.Router) {
+					r.Get("/", systemSettings.GetItemChecks)
+					r.Post("/recheck", systemSettings.RecheckItemChecks)
+				})
 				r.Post("/repositories/{repoId}/"+handler.PathMemories+"/rebuild", memories.RebuildFacts)
 				r.Route("/api-keys", func(r chi.Router) {
 					r.Get("/", auth.ListSystemAPIKeys)

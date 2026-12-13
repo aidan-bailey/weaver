@@ -415,6 +415,38 @@ func (h *SystemSettingHandler) DeleteModelProvider(w http.ResponseWriter, r *htt
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// GetItemChecks handles GET /api/v1/admin/item-checks: whether item checks is
+// on, how many items wait for a check and whether the worker is paused.
+func (h *SystemSettingHandler) GetItemChecks(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	status, err := h.settings.ItemChecksStatus(r.Context(), info)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to get item checks status")
+		return
+	}
+	writeData(w, http.StatusOK, status)
+}
+
+// RecheckItemChecks handles POST /api/v1/admin/item-checks/recheck: every open
+// item is checked again.
+func (h *SystemSettingHandler) RecheckItemChecks(w http.ResponseWriter, r *http.Request) {
+	info := model.AuthInfoFromContext(r.Context())
+	if info == nil {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized, "not authenticated")
+		return
+	}
+	status, err := h.settings.RecheckAllItems(r.Context(), info)
+	if err != nil {
+		handleSystemSettingError(w, r, err, "failed to recheck all items")
+		return
+	}
+	writeData(w, http.StatusOK, status)
+}
+
 // GetIssueSync handles GET /api/v1/admin/settings/github_issue_sync: the issue
 // sync settings in force, saved or from the environment.
 func (h *SystemSettingHandler) GetIssueSync(w http.ResponseWriter, r *http.Request) {

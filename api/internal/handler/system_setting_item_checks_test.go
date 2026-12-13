@@ -1,0 +1,230 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/aidan-bailey/weaver/internal/email"
+	"github.com/aidan-bailey/weaver/internal/model"
+	"github.com/aidan-bailey/weaver/internal/service"
+)
+
+// icQueue is the item check queue behind the settings service.
+type icQueue struct {
+	marks   int
+	waiting int
+}
+
+func (q *icQueue) MarkAllOpenDue(context.Context, time.Time) (int64, error) {
+	q.marks++
+	return int64(q.waiting), nil
+}
+
+func (q *icQueue) CountWaiting(context.Context) (int, error) { return q.waiting, nil }
+
+// itemChecksRouter wires the admin settings routes and the item checks routes
+// the way main.go does, plus the public settings route.
+func itemChecksRouter(t *testing.T) (http.Handler, *mockSystemSettingRepo, *icQueue) {
+	t.Helper()
+	repo := newMockSystemSettingRepo()
+	svc := service.NewSystemSettingService(repo)
+	queue := &icQueue{}
+	svc.SetItemChecks(queue)
+	enc := testEncryptor(t)
+	h := NewSystemSettingHandler(svc, enc, email.NewSender(enc, repo), testMaxUploadSize)
+
+	r := chi.NewRouter()
+	r.Get("/api/v1/settings/public", h.GetPublic)
+	r.Route("/api/v1/admin", func(r chi.Router) {
+		r.Route("/item-checks", func(r chi.Router) {
+			r.Get("/", h.GetItemChecks)
+			r.Post("/recheck", h.RecheckItemChecks)
+		})
+		r.Route("/settings", func(r chi.Router) {
+			r.Route("/model_provider", func(r chi.Router) {
+				r.Get("/", h.GetModelProvider)
+				r.Put("/", h.SetModelProvider)
+				r.Delete("/", h.DeleteModelProvider)
+			})
+			r.Route("/{key}", func(r chi.Router) {
+				r.Get("/", h.Get)
+				r.Put("/", h.Set)
+				r.Delete("/", h.Delete)
+			})
+		})
+	})
+	return r, repo, queue
+}
+
+func icDo(r http.Handler, ctx context.Context, method, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func icSeed(repo *mockSystemSettingRepo, key, value string) {
+	repo.settings[key] = &model.SystemSetting{Key: key, Value: json.RawMessage(value)}
+}
+
+func icSeedPrerequisites(repo *mockSystemSettingRepo) {
+	icSeed(repo, model.SettingFeatureSemanticSearch, `true`)
+	icSeed(repo, model.SettingModelProvider, `{"provider":"anthropic","model":"claude-haiku-5-5","api_key":"ciphertext"}`)
+}
+
+const icSwitchPath = "/api/v1/admin/settings/feature_item_checks"
+
+func TestItemChecks_GenericPutEnforcesPrerequisites(t *testing.T) {
+	r, repo, _ := itemChecksRouter(t)
+	w := icDo(r, sysAdminCtx(), http.MethodPut, icSwitchPath, `{"value": true}`)
+	if got := mpErrorKey(t, w, http.StatusBadRequest); got != "item_checks_needs_semantic_search" {
+		t.Fatalf("error_key = %q", got)
+	}
+
+	icSeed(repo, model.SettingFeatureSemanticSearch, `true`)
+	w = icDo(r, sysAdminCtx(), http.MethodPut, icSwitchPath, `{"value": true}`)
+	if got := mpErrorKey(t, w, http.StatusBadRequest); got != "item_checks_needs_model_key" {
+		t.Fatalf("error_key = %q", got)
+	}
+
+	icSeedPrerequisites(repo)
+	w = icDo(r, sysAdminCtx(), http.MethodPut, icSwitchPath, `{"value": true}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if got := string(repo.settings[model.SettingFeatureItemChecks].Value); got != "true" {
+		t.Fatalf("stored %s", got)
+	}
+
+	w = icDo(r, sysAdminCtx(), http.MethodPut, icSwitchPath, `{"value": "yes"}`)
+	if got := mpErrorKey(t, w, http.StatusBadRequest); got != "item_checks_value_invalid" {
+		t.Fatalf("error_key = %q", got)
+	}
+}
+
+func TestItemChecks_ModelProviderDeleteRefused(t *testing.T) {
+	r, repo, _ := itemChecksRouter(t)
+	// Save the key through its own route, so the mask below reads a real ciphertext.
+	mpDecode(t, mpPut(r, mpFirstSave, sysAdminCtx()), http.StatusOK)
+	icSeed(repo, model.SettingFeatureSemanticSearch, `true`)
+	icSeed(repo, model.SettingFeatureItemChecks, `true`)
+
+	w := icDo(r, sysAdminCtx(), http.MethodDelete, modelProviderPath, "")
+	if got := mpErrorKey(t, w, http.StatusBadRequest); got != "model_provider_in_use" {
+		t.Fatalf("error_key = %q", got)
+	}
+	w = icDo(r, sysAdminCtx(), http.MethodGet, modelProviderPath, "")
+	if d := mpDecode(t, w, http.StatusOK); d.APIKey != model.PasswordMask {
+		t.Fatalf("GET after the refused delete = %+v", d)
+	}
+
+	icSeed(repo, model.SettingFeatureItemChecks, `false`)
+	if w := icDo(r, sysAdminCtx(), http.MethodDelete, modelProviderPath, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete with the switch off: %d %s", w.Code, w.Body.String())
+	}
+}
+
+type icStatusBody struct {
+	Data map[string]json.RawMessage `json:"data"`
+}
+
+func icStatus(t *testing.T, w *httptest.ResponseRecorder, want int) icStatusBody {
+	t.Helper()
+	if w.Code != want {
+		t.Fatalf("status = %d, want %d: %s", w.Code, want, w.Body.String())
+	}
+	var b icStatusBody
+	if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+		t.Fatalf("body %s: %v", w.Body.String(), err)
+	}
+	return b
+}
+
+func TestItemChecks_StatusRoute(t *testing.T) {
+	r, repo, queue := itemChecksRouter(t)
+
+	b := icStatus(t, icDo(r, sysAdminCtx(), http.MethodGet, "/api/v1/admin/item-checks", ""), http.StatusOK)
+	for _, k := range []string{"enabled", "waiting", "paused"} {
+		if _, ok := b.Data[k]; !ok {
+			t.Fatalf("response has no %q: %v", k, b.Data)
+		}
+	}
+	if string(b.Data["enabled"]) != "false" || string(b.Data["waiting"]) != "0" || string(b.Data["paused"]) != "null" {
+		t.Fatalf("off status = %v", b.Data)
+	}
+
+	icSeed(repo, model.SettingFeatureItemChecks, `true`)
+	queue.waiting = 12
+	b = icStatus(t, icDo(r, sysAdminCtx(), http.MethodGet, "/api/v1/admin/item-checks", ""), http.StatusOK)
+	if string(b.Data["enabled"]) != "true" || string(b.Data["waiting"]) != "12" || string(b.Data["paused"]) != "null" {
+		t.Fatalf("on status = %v", b.Data)
+	}
+
+	icSeed(repo, model.SettingItemChecksStatus, `{"reason":"key_rejected","message":"The provider rejected the key.","since":"2026-12-13T10:00:00Z","retry_at":"2026-12-13T10:02:00Z"}`)
+	b = icStatus(t, icDo(r, sysAdminCtx(), http.MethodGet, "/api/v1/admin/item-checks", ""), http.StatusOK)
+	var paused map[string]string
+	if err := json.Unmarshal(b.Data["paused"], &paused); err != nil {
+		t.Fatal(err)
+	}
+	if paused["reason"] != "key_rejected" || paused["message"] == "" || paused["since"] == "" || paused["retry_at"] == "" {
+		t.Fatalf("paused = %v", paused)
+	}
+
+	if w := icDo(r, sysUserCtx(), http.MethodGet, "/api/v1/admin/item-checks", ""); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin status = %d", w.Code)
+	}
+	if w := icDo(r, context.Background(), http.MethodGet, "/api/v1/admin/item-checks", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d", w.Code)
+	}
+}
+
+func TestItemChecks_RecheckRoute(t *testing.T) {
+	r, repo, queue := itemChecksRouter(t)
+	const path = "/api/v1/admin/item-checks/recheck"
+
+	w := icDo(r, sysAdminCtx(), http.MethodPost, path, "")
+	if got := mpErrorKey(t, w, http.StatusBadRequest); got != "item_checks_off" {
+		t.Fatalf("error_key = %q", got)
+	}
+	if queue.marks != 0 {
+		t.Fatal("marked while off")
+	}
+
+	icSeed(repo, model.SettingFeatureItemChecks, `true`)
+	icSeed(repo, model.SettingItemChecksStatus, `{"reason":"unavailable","message":"m","since":"2026-12-13T10:00:00Z","retry_at":"2026-12-13T10:02:00Z"}`)
+	queue.waiting = 3
+	b := icStatus(t, icDo(r, sysAdminCtx(), http.MethodPost, path, ""), http.StatusOK)
+	if queue.marks != 1 {
+		t.Fatalf("marks = %d", queue.marks)
+	}
+	if string(b.Data["enabled"]) != "true" || string(b.Data["waiting"]) != "3" || string(b.Data["paused"]) != "null" {
+		t.Fatalf("recheck status = %v", b.Data)
+	}
+	if _, ok := repo.settings[model.SettingItemChecksStatus]; ok {
+		t.Fatal("the pause survived the recheck")
+	}
+
+	if w := icDo(r, sysUserCtx(), http.MethodPost, path, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("non-admin status = %d", w.Code)
+	}
+	if w := icDo(r, context.Background(), http.MethodPost, path, ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d", w.Code)
+	}
+}
+
+func TestItemChecks_PublicRouteShowsTheSwitch(t *testing.T) {
+	r, repo, _ := itemChecksRouter(t)
+	icSeed(repo, model.SettingFeatureItemChecks, `true`)
+	w := icDo(r, context.Background(), http.MethodGet, "/api/v1/settings/public", "")
+	b := icStatus(t, w, http.StatusOK)
+	if string(b.Data[model.SettingFeatureItemChecks]) != "true" {
+		t.Fatalf("public settings = %v", b.Data)
+	}
+}

@@ -2665,6 +2665,18 @@ func TestAgentAccountUsage_LoomOffEmpty(t *testing.T) {
 	}
 }
 
+func TestAgentAccountUsage_LoomOffStillRefusesReadRoles(t *testing.T) {
+	e := accountUsageEnv(t)
+	svc := NewAgentSessionService(e.deps(nil))
+	_, err := svc.AccountUsage(context.Background(), e.user(model.ProjectRoleViewer), e.scopeOf(model.ProjectRoleViewer))
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Errorf("err = %v, want ErrForbidden, as with loom on", err)
+	}
+	if e.workspaces.calls != 0 {
+		t.Errorf("workspace lookup ran %d times, want none", e.workspaces.calls)
+	}
+}
+
 func TestAgentAccountUsage_NoUsageIsEmptyNotNil(t *testing.T) {
 	e := accountUsageEnv(t)
 	e.loom.launch = loom.LaunchDefaults{}

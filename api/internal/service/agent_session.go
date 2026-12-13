@@ -836,13 +836,11 @@ type AgentAccounts struct {
 // where the caller may start agents (a write role, agentWriteRoles, or a
 // system admin). Refuses (ErrForbidden) a missing or system-key caller, and a
 // caller with no such project that has a repository with a loom workspace.
-// With loom off it returns no accounts and asks nothing.
+// A caller with no such project is refused whether or not loom is on; with
+// loom off, one who has it gets no accounts, and nothing is asked.
 func (s *AgentSessionService) AccountUsage(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope) (AgentAccounts, error) {
 	if info == nil || info.IsSystemKey() || scope == nil {
 		return AgentAccounts{}, model.ErrForbidden
-	}
-	if !s.Enabled() || s.workspaces == nil {
-		return AgentAccounts{Accounts: []loom.AccountUsage{}}, nil
 	}
 	var starters []uuid.UUID
 	for _, p := range scope.Projects {
@@ -852,6 +850,9 @@ func (s *AgentSessionService) AccountUsage(ctx context.Context, info *model.Auth
 	}
 	if len(starters) == 0 {
 		return AgentAccounts{}, model.ErrForbidden
+	}
+	if !s.Enabled() || s.workspaces == nil {
+		return AgentAccounts{Accounts: []loom.AccountUsage{}}, nil
 	}
 	workspace, err := s.workspaces.LoomWorkspaceForProjects(ctx, starters)
 	if err != nil {

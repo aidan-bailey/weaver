@@ -9,6 +9,7 @@ import { AgentSidePanel } from '@/components/agent/AgentSidePanel'
 import { Spinner } from '@/components/ui/Spinner'
 import { useDockHalves } from '@/hooks/useDock'
 import { useAgentLand } from '@/hooks/useAgentLand'
+import { useAgentPush } from '@/hooks/useAgentPush'
 import { useMyAgentSessions } from '@/hooks/useAgentSession'
 import { LG_MEDIA_QUERY, XL_MEDIA_QUERY, useMediaQuery } from '@/hooks/useMediaQuery'
 import { useRefreshStaleAgentRows } from '@/hooks/useRefreshStaleAgentRows'
@@ -50,6 +51,7 @@ export function AgentWorkspacePage() {
   const itemKey = shown ? `${shown.namespace}/${shown.projectKey}-${shown.itemNumber}` : null
   const panel = useWorkspacePanel(itemKey, view, isXl)
   const agentLand = useAgentLand()
+  const agentPush = useAgentPush()
   const [descriptionOpen, setDescriptionOpen] = useState(false)
 
   const heading = <h1 className="sr-only">{t('agentWorkspace.title')}</h1>
@@ -141,6 +143,8 @@ export function AgentWorkspacePage() {
                           onJobShown={panel.setLastJob}
                           land={agentLand.stateOf(itemKey)}
                           onLand={(head) => agentLand.land(shown, itemKey, head)}
+                          push={agentPush.stateOf(itemKey)}
+                          onPush={() => agentPush.push(shown, itemKey)}
                           className="flex min-h-48 flex-1 flex-col"
                         />
                       ) : undefined
@@ -174,6 +178,8 @@ export function AgentWorkspacePage() {
             onJobShown={panel.setLastJob}
             land={agentLand.stateOf(itemKey)}
             onLand={(head) => agentLand.land(shown, itemKey, head)}
+            push={agentPush.stateOf(itemKey)}
+            onPush={() => agentPush.push(shown, itemKey)}
             className="flex min-w-0 flex-1 flex-col border-l pl-4 border-gray-200 dark:border-gray-700"
           />
         )}

@@ -1,0 +1,25 @@
+import type { ReactElement } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Check } from 'lucide-react'
+import { getLocalizedError } from '@/utils/apiError'
+import { pushedText, type PushOutcome } from '@/utils/agentPush'
+import { AgentNotices } from './AgentNotices'
+import { ERROR_TEXT } from './styles'
+
+/** How the last push ended: a status line (with loom's notices) for a pushed branch, an alert for a failure. `branch` is the session's, empty when loom names none. */
+export function AgentPushOutcome({ outcome, branch }: { outcome: PushOutcome; branch: string }): ReactElement {
+  const { t } = useTranslation()
+  if (outcome.kind === 'failed') {
+    return <p role="alert" className={`text-sm ${ERROR_TEXT}`}>{getLocalizedError(outcome.error, t, 'agentPush.failed')}</p>
+  }
+  const { key, params } = pushedText(branch)
+  return (
+    <div role="status" className="space-y-1">
+      <p className="flex items-start gap-1.5 text-sm text-gray-700 dark:text-gray-300">
+        <Check className="mt-0.5 h-4 w-4 shrink-0 text-green-600 dark:text-green-400" aria-hidden />
+        <span className="min-w-0 break-words">{t(key, params)}</span>
+      </p>
+      <AgentNotices notices={outcome.notices} />
+    </div>
+  )
+}

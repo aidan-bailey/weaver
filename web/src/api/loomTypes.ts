@@ -166,6 +166,11 @@ export interface Landed {
   notices: Notice[] | null
 }
 
+/** What a push reports: loom's notices. */
+export interface Pushed {
+  notices: Notice[] | null
+}
+
 export interface MdNode {
   t: string
   v?: string

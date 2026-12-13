@@ -322,6 +322,9 @@ type ashLoom struct {
 	landRaw     string
 	landErr     error
 	landHeads   []string
+	pushCalls   int
+	pushErr     error
+	pushRaw     string
 	launch      loom.LaunchDefaults
 	launchErr   error
 	created     []loom.CreateRequest
@@ -376,6 +379,13 @@ func (f *ashLoom) Land(_ context.Context, _ int64, head string) (json.RawMessage
 		return nil, f.landErr
 	}
 	return json.RawMessage(f.landRaw), nil
+}
+func (f *ashLoom) Push(context.Context, int64) (json.RawMessage, error) {
+	f.pushCalls++
+	if f.pushErr != nil {
+		return nil, f.pushErr
+	}
+	return json.RawMessage(f.pushRaw), nil
 }
 func (f *ashLoom) Send(_ context.Context, _ int64, b json.RawMessage) error {
 	f.sent = string(b)
@@ -516,6 +526,7 @@ func (e *ashEnv) serve(method, target, body string, info *model.AuthInfo) *httpt
 		r.Get("/diff", e.h.Diff)
 		r.Get("/jobs/{job}/log", e.h.JobLog)
 		r.Post("/land", e.h.Land)
+		r.Post("/push", e.h.Push)
 		r.Get("/launch-options", e.h.LaunchOptions)
 		r.Post("/send", e.h.Send)
 		r.Post("/asks/{ask}/answer", e.h.Answer)
@@ -2426,5 +2437,127 @@ func TestAgentSessionHandler_JobLog_Loom404LeavesTheSessionLive(t *testing.T) {
 	srData(t, w, &view)
 	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
 		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// --- push ---
+
+const ashPushed = `{"notices":[{"text":"pushed agent/1","error":false,"at":"2026-12-13T00:00:00Z"}]}`
+
+func TestAgentSessionHandler_Push(t *testing.T) {
+	e := newASHEnv(t, true)
+
+	w := e.serve(http.MethodPost, ashBase+"/push", "", e.user(model.ProjectRoleMember))
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_session_not_found" {
+		t.Fatalf("push before start: %d %s", w.Code, w.Body.String())
+	}
+
+	member := e.startAgent(t)
+	e.loom.pushRaw = ashPushed
+	w = e.serve(http.MethodPost, ashBase+"/push", "", member)
+	var pushed struct {
+		Notices []struct {
+			Text string `json:"text"`
+		} `json:"notices"`
+	}
+	srData(t, w, &pushed)
+	if w.Code != http.StatusOK || len(pushed.Notices) != 1 || pushed.Notices[0].Text != "pushed agent/1" {
+		t.Fatalf("push: %d %s", w.Code, w.Body.String())
+	}
+	if e.loom.pushCalls != 1 {
+		t.Fatalf("push calls %d, want 1", e.loom.pushCalls)
+	}
+
+	// A viewer may not push, and a user with no role is refused as /send.
+	viewer := e.user(model.ProjectRoleViewer)
+	if w = e.serve(http.MethodPost, ashBase+"/push", "", viewer); w.Code != http.StatusForbidden {
+		t.Fatalf("viewer push: %d %s", w.Code, w.Body.String())
+	}
+	stranger := e.user("")
+	send := e.serve(http.MethodPost, ashBase+"/send", `{"text":"hi"}`, stranger)
+	w = e.serve(http.MethodPost, ashBase+"/push", "", stranger)
+	if w.Code != send.Code || w.Code == http.StatusOK {
+		t.Fatalf("stranger: push %d, send %d", w.Code, send.Code)
+	}
+	if e.loom.pushCalls != 1 {
+		t.Fatalf("a refused push reached loom: %d calls", e.loom.pushCalls)
+	}
+}
+
+func TestAgentSessionHandler_Push_LoomErrors(t *testing.T) {
+	rejected := &loom.RejectedError{Status: 409, Message: "push x: failed to push branch: rejected"}
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantKey    string
+	}{
+		{"rejected", rejected, http.StatusConflict, "loom_rejected"},
+		{"no answer", loom.ErrUnreachable, http.StatusServiceUnavailable, "agent_push_unconfirmed"},
+		{"unreadable answer", fmt.Errorf("%w: POST /sessions/1/push", loom.ErrInvalidBody), http.StatusServiceUnavailable, "agent_push_unconfirmed"},
+		{"not sent", loom.ErrNotSent, http.StatusServiceUnavailable, "loom_unreachable"},
+		{"unauthorized", loom.ErrUnauthorized, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newASHEnv(t, true)
+			member := e.startAgent(t)
+			if tc.wantStatus == 0 {
+				e.loom.turnsErr = tc.err
+				turns := e.serve(http.MethodGet, ashBase+"/turns", "", member)
+				e.loom.turnsErr = nil
+				tc.wantStatus, tc.wantKey = turns.Code, ashErrorKey(t, turns)
+				if tc.wantKey != "loom_unauthorized" {
+					t.Fatalf("turns for ErrUnauthorized: %d %s", turns.Code, turns.Body.String())
+				}
+			}
+			e.loom.pushErr = tc.err
+			w := e.serve(http.MethodPost, ashBase+"/push", "", member)
+			if w.Code != tc.wantStatus || ashErrorKey(t, w) != tc.wantKey {
+				t.Fatalf("push: %d %s, want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantKey)
+			}
+			if tc.err == rejected && !strings.Contains(w.Body.String(), rejected.Message) {
+				t.Fatalf("body lacks loom's reason: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+// A loom without the push route answers 404 for a session that is live, so
+// the push must not end the row the way the turns route does.
+func TestAgentSessionHandler_Push_Loom404LeavesTheSessionLive(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	e.loom.pushErr = loom.ErrNotFound
+
+	w := e.serve(http.MethodPost, ashBase+"/push", "", member)
+	if w.Code != http.StatusNotFound || ashErrorKey(t, w) != "agent_push_unavailable" {
+		t.Fatalf("push: %d %s", w.Code, w.Body.String())
+	}
+	if row := e.onlyRow(t); row.EndedAt != nil {
+		t.Fatalf("the row was ended at %v", row.EndedAt)
+	}
+	w = e.serve(http.MethodGet, ashBase+"/", "", member)
+	var view struct {
+		Session map[string]any `json:"session"`
+	}
+	srData(t, w, &view)
+	if w.Code != http.StatusOK || view.Session["ended_at"] != nil {
+		t.Fatalf("get after: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAgentSessionHandler_Push_ClosingSessionRefused(t *testing.T) {
+	e := newASHEnv(t, true)
+	member := e.startAgent(t)
+	if w := e.serve(http.MethodPost, ashBase+"/close", "", member); w.Code != http.StatusAccepted {
+		t.Fatalf("close: %d %s", w.Code, w.Body.String())
+	}
+	w := e.serve(http.MethodPost, ashBase+"/push", "", member)
+	if w.Code != http.StatusConflict || ashErrorKey(t, w) != "agent_session_closing" {
+		t.Fatalf("push while closing: %d %s", w.Code, w.Body.String())
+	}
+	if e.loom.pushCalls != 0 {
+		t.Fatalf("a refused push reached loom: %d calls", e.loom.pushCalls)
 	}
 }

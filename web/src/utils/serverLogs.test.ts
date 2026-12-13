@@ -8,6 +8,9 @@ import {
   SERVER_LOG_PARAM_KEYS,
   formatLogBytes,
   formatLogDuration,
+  isoToLocalInput,
+  localInputToIso,
+  logItemPath,
   logSummary,
   mergeServerLogParams,
   parseRetentionDays,
@@ -258,5 +261,42 @@ describe('logSummary', () => {
   it('shows the name for a task or an action', () => {
     expect(logSummary({ ...base, kind: 'task', source: 'worker', name: 'loom.close', method: undefined })).toBe('loom.close')
     expect(logSummary({ ...base, kind: 'action', name: 'transition.start_session', method: undefined })).toBe('transition.start_session')
+  })
+})
+
+describe('logItemPath', () => {
+  it('links an item of a namespace, and the default namespace as d', () => {
+    expect(logItemPath({ namespace_slug: 'acme', item_display_id: 'PROJ-23' })).toBe('/acme/projects/PROJ/items/23')
+    expect(logItemPath({ namespace_slug: 'default', item_display_id: 'TF-141' })).toBe('/d/projects/TF/items/141')
+  })
+
+  it('splits at the last dash, so a key may hold one', () => {
+    expect(logItemPath({ namespace_slug: 'acme', item_display_id: 'A-B-7' })).toBe('/acme/projects/A-B/items/7')
+  })
+
+  it('gives no link without both parts, or for an ID that is not KEY-number', () => {
+    expect(logItemPath({ item_display_id: 'PROJ-23' })).toBeUndefined()
+    expect(logItemPath({ namespace_slug: 'acme' })).toBeUndefined()
+    expect(logItemPath({ namespace_slug: 'acme', item_display_id: 'PROJ' })).toBeUndefined()
+    expect(logItemPath({ namespace_slug: 'acme', item_display_id: '../x-1/../y' })).toBeUndefined()
+  })
+})
+
+describe('datetime-local conversion', () => {
+  it('round-trips a time through the local input value, to the minute', () => {
+    const iso = '2026-12-13T10:30:00.000Z'
+    expect(localInputToIso(isoToLocalInput(iso))).toBe(iso)
+  })
+
+  it('reads an input value as local time', () => {
+    expect(localInputToIso('2026-12-13T10:30')).toBe(new Date(2026, 11, 13, 10, 30).toISOString())
+    expect(isoToLocalInput(new Date(2026, 11, 13, 10, 30).toISOString())).toBe('2026-12-13T10:30')
+  })
+
+  it('gives nothing for an empty or invalid value', () => {
+    expect(localInputToIso('')).toBeUndefined()
+    expect(localInputToIso('nonsense')).toBeUndefined()
+    expect(isoToLocalInput(undefined)).toBe('')
+    expect(isoToLocalInput('nonsense')).toBe('')
   })
 })

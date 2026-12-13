@@ -239,6 +239,26 @@ const SAME_VALUE_ALLOWED = new Set([
 
   // A session's per-model cost line: a model name, a colon and a dollar figure, with no words
   'agent.cost.detail.model',
+
+  // The server log: the word is the same in English and the language named
+  'logs.filter.status', // de, pt: "Status" is the word there too
+  'logs.detail.field.status', // de, pt: "Status" is the word there too
+  'logs.filter.namespace', // pt: the loanword "Namespace"
+  'logs.detail.field.namespace', // pt: the loanword "Namespace"
+  'logs.filter.item', // pt: "Item" is the word there too
+  'logs.detail.field.item', // pt: "Item" is the word there too
+  'logs.outcome.ok', // de, fr, pt: "OK" is the word there too
+  'logs.actor.system', // de: "System" is the German word too
+  'logs.detail.field.name', // de: "Name" is the word there too, as in labels.form.name
+  'logs.column.actor', // es: "Actor" is the Spanish word too
+  'logs.filter.actor', // es: "Actor" is the Spanish word too
+  'logs.detail.field.actor', // es: "Actor" is the Spanish word too
+  'logs.outcome.error', // es: "Error" is the Spanish word too
+  'logs.detail.field.error', // es: "Error" is the Spanish word too
+  'logs.filter.session', // fr: "Session" is the French word too
+  'logs.kind.action', // fr: "Action" is the French word too
+  'logs.actor.assistant', // fr: "Assistant" is the French word too
+  'logs.detail.field.source', // fr: "Source" is the French word too
 ])
 
 describe('i18n completeness', () => {

@@ -40,6 +40,7 @@ import {
   Tags,
   KeyRound,
   Network,
+  ScrollText,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { projectPath } from '@/utils/globalView'
@@ -215,5 +216,6 @@ export function systemSettingsNavItems(t: Translate, opts: { agentEnv?: boolean 
       ? [{ to: `${base}/agent-env`, label: t('admin.sidebar.agentEnv'), icon: KeyRound, end: false }]
       : []),
     { to: `${base}/assistant-skills`, label: t('admin.sidebar.assistantSkills'), icon: Sparkles, end: false },
+    { to: `${base}/logs`, label: t('admin.sidebar.logs'), icon: ScrollText, end: false },
   ]
 }

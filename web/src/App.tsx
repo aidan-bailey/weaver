@@ -20,6 +20,7 @@ import { SystemAPIKeysPage } from '@/pages/SystemAPIKeysPage'
 import { SystemAssistantSkillsPage } from '@/pages/SystemAssistantSkillsPage'
 import { SystemLabelsPage } from '@/pages/SystemLabelsPage'
 import { SystemAgentEnvPage } from '@/pages/SystemAgentEnvPage'
+import { SystemLogsPage } from '@/pages/SystemLogsPage'
 import { SystemDirectoryPage } from '@/pages/SystemDirectoryPage'
 import { SystemRepositoriesPage } from '@/pages/SystemRepositoriesPage'
 import { InviteAcceptPage } from '@/pages/InviteAcceptPage'
@@ -135,6 +136,7 @@ export default function App() {
             <Route path="labels" element={<SystemLabelsPage />} />
             <Route path="agent-env" element={<SystemAgentEnvPage />} />
             <Route path="assistant-skills" element={<SystemAssistantSkillsPage />} />
+            <Route path="logs" element={<SystemLogsPage />} />
           </Route>
         </Route>
         {/* Legacy /portal URLs redirect to AppShell support view */}

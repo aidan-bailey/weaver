@@ -8,6 +8,7 @@ import type {
   ServerLogScope,
   ServerLogStatusClass,
 } from '@/api/serverLogs'
+import { itemPath } from './globalView'
 
 // Pure helpers for the server log pages. Types only come from the api module, so a test loads no axios.
 
@@ -213,4 +214,31 @@ export function formatLogBytes(bytes: number): string {
 export function logSummary(entry: ServerLogEntry): string {
   if (entry.kind === 'api' && entry.method) return `${entry.method} ${entry.name}`
   return entry.name
+}
+
+/** The page of the item an entry names, or undefined unless it has both a namespace slug and a display ID of the form `KEY-12`. Never built from the entry's `path`. */
+export function logItemPath(entry: Pick<ServerLogEntry, 'namespace_slug' | 'item_display_id'>): string | undefined {
+  const { namespace_slug: slug, item_display_id: displayId } = entry
+  if (!slug || !displayId) return undefined
+  const match = /^([A-Za-z0-9][A-Za-z0-9_-]*)-(\d+)$/.exec(displayId)
+  return match ? itemPath(slug, match[1], Number(match[2])) : undefined
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+/** An ISO time as the value of a `datetime-local` input (the user's local time, to the minute); '' when it is not a time. */
+export function isoToLocalInput(iso: string | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+/** The UTC ISO string of a `datetime-local` value, read as the user's local time; undefined when it is empty or not a time. */
+export function localInputToIso(value: string): string | undefined {
+  if (!value) return undefined
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }

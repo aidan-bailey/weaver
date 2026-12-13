@@ -665,6 +665,9 @@ at `LOOM_URL` with a bearer token (`api/internal/loom`), through `host.docker.in
   first, joined with each one's item number and title and repository name, for the project's
   Agents page (`web/src/pages/ProjectAgentsPage.tsx`). It reads the same synced rows and is polled
   every 30 s too.
+- `GET /agent-sessions/accounts` (`AgentSessionService.AccountUsage`) relays loom's per-account
+  plan usage from `/launch-defaults`, for the Agents pages' account bar. It is shown only to callers
+  with a write role in a scoped project that has a repository with a loom workspace.
 - `GET /user/agent-sessions/needs-you` (`AgentSessionService.ListNeedsYou`) returns the active
   sessions waiting on the user (`needs_you`, or `your_turn` with verdict `done`) on items assigned
   to them, in projects where they hold a read role, across namespaces. It never calls loom. The

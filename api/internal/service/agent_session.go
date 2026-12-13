@@ -142,6 +142,13 @@ type AgentHomeRepos interface {
 	HomeRepo(ctx context.Context, projectID uuid.UUID) (*model.SourceRepo, error)
 }
 
+// AgentLoomWorkspaces finds the loom workspace a set of projects can reach
+// (*repository.ProjectSourceRepoRepository): that of a non-deleted repository
+// assigned to one of them, "" when none has one.
+type AgentLoomWorkspaces interface {
+	LoomWorkspaceForProjects(ctx context.Context, projectIDs []uuid.UUID) (string, error)
+}
+
 // AgentNamespaceResolver resolves a project's namespace slug.
 type AgentNamespaceResolver interface {
 	ResolveNamespacesByIDs(ctx context.Context, projectIDs []uuid.UUID) (map[uuid.UUID]model.ProjectNamespaceInfo, error)
@@ -230,6 +237,7 @@ type AgentSessionDeps struct {
 	Items             AgentWorkItems
 	RepoLinks         AgentRepoLinks
 	HomeRepos         AgentHomeRepos
+	Workspaces        AgentLoomWorkspaces // the server sets it; the worker leaves it nil, and AccountUsage then returns no accounts
 	ProjectNamespaces AgentNamespaceResolver
 	Namespaces        SourceRepoNamespaceLookup
 	NSMembers         SourceRepoNamespaceMembers
@@ -260,6 +268,7 @@ type AgentSessionService struct {
 	items             AgentWorkItems
 	repoLinks         AgentRepoLinks
 	homeRepos         AgentHomeRepos
+	workspaces        AgentLoomWorkspaces
 	projectNamespaces AgentNamespaceResolver
 	namespaces        SourceRepoNamespaceLookup
 	nsMembers         SourceRepoNamespaceMembers
@@ -289,7 +298,7 @@ func NewAgentSessionService(d AgentSessionDeps) *AgentSessionService {
 	}
 	return &AgentSessionService{
 		sessions: d.Sessions, chats: d.Chats, storage: d.Storage, loom: d.Loom, projects: d.Projects, members: d.Members, items: d.Items,
-		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
+		repoLinks: d.RepoLinks, homeRepos: d.HomeRepos, workspaces: d.Workspaces, projectNamespaces: d.ProjectNamespaces, namespaces: d.Namespaces,
 		nsMembers: d.NSMembers, users: d.Users, keyMinter: d.KeyMinter, keyRevoker: d.KeyRevoker,
 		agentUserEmail: d.AgentUserEmail, agentWeaverURL: d.AgentWeaverURL, agentMCPCommand: d.AgentMCPCommand,
 		env: d.Env, baseURL: d.BaseURL, milestones: d.Milestones, wrapUpItems: d.WrapUpItems, wrapUpProjects: d.WrapUpProjects, queuedStarts: d.QueuedStarts, now: now,
@@ -813,6 +822,56 @@ func (s *AgentSessionService) LaunchOptions(ctx context.Context, info *model.Aut
 		return nil, loomError(err)
 	}
 	return &AgentLaunchOptions{LaunchDefaults: opts, Env: env, Repo: picked.Repo, HomeRepo: picked.Home}, nil
+}
+
+// AgentAccounts is every loom account's plan usage, for the Agents pages'
+// account bar.
+type AgentAccounts struct {
+	Accounts         []loom.AccountUsage
+	UsageStaleAfterS int
+}
+
+// AccountUsage returns loom's plan usage for every account, read from
+// /launch-defaults with the workspace of a repository in a project of scope
+// where the caller may start agents (a write role, agentWriteRoles, or a
+// system admin). Refuses (ErrForbidden) a missing or system-key caller, and a
+// caller with no such project that has a repository with a loom workspace.
+// With loom off it returns no accounts and asks nothing.
+func (s *AgentSessionService) AccountUsage(ctx context.Context, info *model.AuthInfo, scope *model.ProjectScope) (AgentAccounts, error) {
+	if info == nil || info.IsSystemKey() || scope == nil {
+		return AgentAccounts{}, model.ErrForbidden
+	}
+	if !s.Enabled() || s.workspaces == nil {
+		return AgentAccounts{Accounts: []loom.AccountUsage{}}, nil
+	}
+	var starters []uuid.UUID
+	for _, p := range scope.Projects {
+		if info.GlobalRole == model.RoleAdmin || hasRole(p.Role, agentWriteRoles) {
+			starters = append(starters, p.ProjectID)
+		}
+	}
+	if len(starters) == 0 {
+		return AgentAccounts{}, model.ErrForbidden
+	}
+	workspace, err := s.workspaces.LoomWorkspaceForProjects(ctx, starters)
+	if err != nil {
+		return AgentAccounts{}, fmt.Errorf("finding a loom workspace for the account usage: %w", err)
+	}
+	if workspace == "" {
+		return AgentAccounts{}, model.ErrForbidden
+	}
+	defaults, err := s.loom.LaunchDefaults(ctx, workspace)
+	if err != nil {
+		if errors.Is(err, loom.ErrNotFound) {
+			return AgentAccounts{}, errLoomLaunchDefaultsUnsupported()
+		}
+		return AgentAccounts{}, loomError(err)
+	}
+	accounts := defaults.Usage
+	if accounts == nil {
+		accounts = []loom.AccountUsage{}
+	}
+	return AgentAccounts{Accounts: accounts, UsageStaleAfterS: defaults.UsageStaleAfterS}, nil
 }
 
 // envOptions lists the variables in reach of a session in repo: none when no
